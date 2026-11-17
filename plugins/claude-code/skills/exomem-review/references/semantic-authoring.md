@@ -1,4 +1,4 @@
-<!-- exomem-semantic-authoring:v11 sha256:5de82f73c776018b7986148af8f57b17ad31db6508ee0ea4e42652e3325f3851 -->
+<!-- exomem-semantic-authoring:v12 sha256:c7682bb2f3a77f8ff88b39bd0928f0213b49d6b440a9074e0fd68bf580f84751 -->
 ## Semantic authoring contract
 
 Choose homes by future use and accumulated content, not mentions or broad scope. Keep coherent long notes; reuse or create a home for independent material.

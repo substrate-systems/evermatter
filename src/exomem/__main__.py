@@ -3388,6 +3388,11 @@ def _init_main(argv: list[str]) -> int:
     label = "vault" if report["layout"] == Layout.ROOT else managed_root_rel()
     print(f"Initialized {label} at {report['kb']}")
     print(f"  {len(report['created'])} files created + the typed folder tree.")
+    if (storage := report.get("original_storage")) is not None:
+        if storage["layout"] == "shared":
+            print("  Originals are stored once, however many filings share their bytes.")
+        else:
+            print(f"  {storage['action']}")
     print("Next:")
     print("  1. Point Claude Code at this vault (see QUICKSTART.md).")
     print(

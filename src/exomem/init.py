@@ -425,10 +425,14 @@ def init_vault(
     folder that already is a vault keeps its layout: ``init`` never converts a vault, and an explicit
     `vault_layout` that differs from it raises ``LayoutError``. It raises ``FileExistsError`` for an
     existing vault unless ``force=True`` (which overlays the scaffold without deleting any existing
-    files). A genuinely new vault also receives its empty external state manifest. Callers building a
-    renameable staging vault must pass ``initialize_state=False`` and initialize state only after
-    publication, because the per-vault state key binds the final vault path. The process is bound to
-    the vault's layout from here on, so the callers that follow read the same managed root.
+    files). A genuinely new vault also receives its empty external state manifest, which records that
+    the vault starts in shared original storage. The layout is active at once when this process proves
+    launcher support, and otherwise at the first service start that does (``original_storage`` in the
+    result says which). Callers building a renameable staging vault must pass ``initialize_state=False``,
+    initialize state only after publication and then call ``original_pool.activate_new``, because the
+    per-vault state key binds the final vault path. An overlay of an existing vault never changes its
+    original storage. The process is bound to the vault's layout from here on, so the callers that
+    follow read the same managed root.
     """
     vault_root = Path(vault_root)
     existing = _existing_layout(vault_root)
@@ -511,6 +515,16 @@ def init_vault(
             vault_root,
             authority=authority,
         )
+        from . import original_pool
+
+        storage = original_pool.activate_new(vault_root, authority=authority)
+        return {
+            "vault": str(vault_root),
+            "kb": str(kb),
+            "created": created,
+            "layout": chosen.value,
+            "original_storage": storage,
+        }
 
     return {"vault": str(vault_root), "kb": str(kb), "created": created, "layout": chosen.value}
 
