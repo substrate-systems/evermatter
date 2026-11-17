@@ -183,3 +183,16 @@ def test_a_cell_builds_a_root_vault_in_staging_and_recognises_it_on_the_next_run
     assert (first.vault_created, second.vault_created) == (True, False)
     assert _record(vault) == {"layout": "root", "unmanaged": []}
     assert not (vault / KB).exists()
+
+
+def test_a_new_vaults_top_index_links_only_the_hub_that_its_layout_has(tmp_path: Path) -> None:
+    """The scaffold index linked `Notes/index` in every vault, so a root vault opened on a link to a file it never has."""
+    root, nested = tmp_path / "flat", tmp_path / "wrapped"
+
+    init.init_vault(root, initialize_state=False, vault_layout="root")
+    init.init_vault(nested, initialize_state=False, vault_layout="nested")
+
+    root_index = (root / "index.md").read_text(encoding="utf-8")
+    assert "[[Notes/" not in root_index and "Notes — compiled material" in root_index
+    nested_index = (nested / KB / "index.md").read_text(encoding="utf-8")
+    assert "[[Notes/index|Notes]]" in nested_index and (nested / KB / "Notes" / "index.md").is_file()

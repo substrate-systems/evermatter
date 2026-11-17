@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 from pathlib import Path
 
 from . import indexes, layout, note_types
@@ -100,6 +101,11 @@ def shipped_schema_sources() -> list[Path]:
     return found
 
 
+# The scaffold's top index links the `nested` layout's Notes hub. The link syntax and the hub path are
+# fixed by the scaffold file, and a `root` vault has no hub, so it keeps the alias as plain text.
+_NOTES_HUB_LINK = re.compile(r"\[\[" + re.escape(f"{note_types.NOTES_FOLDER}/index") + r"\|([^\]]+)\]\]")
+
+
 def _shipped_text(src: Path) -> str:
     """Scaffold file text as deployed to a vault: release placeholders filled."""
     text = src.read_text(encoding="utf-8")
@@ -110,11 +116,26 @@ def _shipped_text(src: Path) -> str:
     return text
 
 
-def _shipped_bytes(src: Path) -> bytes:
+def _for_layout(text: str, vault_layout: Layout) -> str:
+    """Scaffold Markdown as a vault of `vault_layout` holds it."""
+    return _NOTES_HUB_LINK.sub(r"\1", text) if vault_layout is Layout.ROOT else text
+
+
+def _shipped_bytes(src: Path, vault_layout: Layout) -> bytes:
     """Scaffold file bytes as deployed to a vault store."""
     if src.suffix == ".md":
-        return _shipped_text(src).encode("utf-8")
+        return _for_layout(_shipped_text(src), vault_layout).encode("utf-8")
     return src.read_bytes()
+
+
+def _adapt_copy_to_layout(dest: Path, vault_layout: Layout) -> None:
+    """Rewrite a copied scaffold page for `vault_layout`, only when it differs."""
+    if dest.suffix != ".md":
+        return
+    text = dest.read_text(encoding="utf-8")
+    adapted = _for_layout(text, vault_layout)
+    if adapted != text:
+        dest.write_text(adapted, encoding="utf-8", newline="\n")
 
 
 def refresh_shipped_schema(vault_root: Path) -> list[str]:
@@ -280,7 +301,7 @@ def _overlay_in_store(vault_root: Path) -> dict:
         current = view.bodies(pages)
         puts: dict[str, bytes] = {}
         for rel, src in pages.items():
-            data = _shipped_bytes(src)
+            data = _shipped_bytes(src, vault_layout)
             if (rel == entity_index and rel in current) or current.get(rel) == data:
                 continue
             puts[rel] = data
@@ -330,6 +351,7 @@ def _overlay_in_store(vault_root: Path) -> dict:
         for src, dest in copies:
             dest.parent.mkdir(parents=True, exist_ok=True)
             package_skills.copy_shipped_file(src, dest)
+            _adapt_copy_to_layout(dest, vault_layout)
             created.append(dest.relative_to(vault_root).as_posix())
         for folder in _area_folders(vault_layout, vault_root):
             (kb / folder).mkdir(parents=True, exist_ok=True)
@@ -445,6 +467,7 @@ def init_vault(
         if dest.exists() and (not force or dest == kb / _entity_area(chosen) / "index.md"):
             continue
         package_skills.copy_shipped_file(src, dest)
+        _adapt_copy_to_layout(dest, chosen)
         created.append(dest.relative_to(vault_root).as_posix())
 
     for folder in _area_folders(chosen, vault_root):
