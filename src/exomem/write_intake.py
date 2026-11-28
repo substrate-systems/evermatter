@@ -192,6 +192,32 @@ def _limit_sqlite_work(conn: sqlite3.Connection, deadline: float | None) -> None
 
 
 @contextmanager
+def _retained_retry_snapshot(vault_root: Path) -> Iterator[sqlite3.Connection]:
+    """Keep the retained claim and caller-scope reads within one snapshot and allowance."""
+    deadline = time.monotonic() + _SCOPED_RETRY_SQL_SECONDS
+    if time.monotonic() >= deadline:
+        raise _scoped_retry_unavailable()
+    try:
+        with _store(vault_root, mode="read", deadline=deadline) as conn:
+            remaining_ms = math.floor((deadline - time.monotonic()) * 1000)
+            if remaining_ms <= 0:
+                raise _scoped_retry_unavailable()
+            conn.execute(f"PRAGMA busy_timeout={remaining_ms}")
+            _limit_sqlite_work(conn, deadline)
+            conn.execute("BEGIN")
+            yield conn
+            if time.monotonic() >= deadline:
+                raise _scoped_retry_unavailable()
+    except TimeoutError:
+        raise _scoped_retry_unavailable() from None
+    except sqlite3.OperationalError as error:
+        primary = getattr(error, "sqlite_errorcode", 0) & 0xFF
+        if primary not in (sqlite3.SQLITE_INTERRUPT, sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+            raise
+        raise _scoped_retry_unavailable() from None
+
+
+@contextmanager
 def _write(
     vault_root: Path, *, create: bool = False, deadline: float | None = None, work_deadline: float | None = None,
     wait_for_lock: bool = True,
@@ -1524,13 +1550,15 @@ class Admission:
 
     def _stored_answer(self, intake_id: str) -> dict[str, Any] | None:
         # A missing database leaves the indexed receipt as the only available evidence.
-        with _store(self.drainer.vault_root, mode="read") as conn:
+        with _retained_retry_snapshot(self.drainer.vault_root) as conn:
             now = time.time()
             row = conn.execute(
                 "SELECT * FROM intake WHERE id = ? AND origin = ? "
                 "AND (state IN ('queued', 'applying') OR finished_at + origin_ttl > ?)",
                 (intake_id, self.origin, now),
             ).fetchone()
+            # The first read pins the WAL snapshot. Later statements need no lock wait.
+            conn.execute("PRAGMA busy_timeout=0")
             if row is None:
                 # The partial unique index matches these two closed intake states.
                 row = conn.execute(
@@ -1538,11 +1566,8 @@ class Admission:
                     (self.origin,),
                 ).fetchone()
             if row is None:
-                # Dismissing the latest legacy failure can leave an older receipt for this origin.
-                row = conn.execute(
-                    "SELECT * FROM intake WHERE origin = ? AND finished_at + origin_ttl > ? ORDER BY seq DESC LIMIT 1",
-                    (self.origin, now),
-                ).fetchone()
+                # Expiry or dismissal of the latest receipt can leave an older claim for this origin.
+                row = self._latest_retained_retry(conn, now)
             if row is None:
                 return None
             scopes = self.receipt_scopes
@@ -1551,16 +1576,11 @@ class Admission:
                 row, scopes, prior_login=lambda stored: write_intake_access.same_legacy_family(conn, self.principal, stored),
             )
             position = _position(conn, row["seq"], scopes) if exact and row["state"] in _OPEN_STATES else None
-        if not owned:
-            deadline = time.monotonic() + _SCOPED_RETRY_SQL_SECONDS
-            try:
-                with _store(self.drainer.vault_root, mode="read", deadline=deadline) as conn:
-                    row = self._latest_scoped_retry(conn, scopes, now, deadline=deadline)
-            except TimeoutError:
-                raise _scoped_retry_unavailable() from None
-            if row is None:
-                # The claim remains known even when none of its receipts can be released.
-                raise _receipt_unavailable()
+            if not owned:
+                row = self._latest_scoped_retry(conn, scopes, now)
+        if row is None:
+            # The claim remains known even when none of its receipts can be released.
+            raise _receipt_unavailable()
         if row["state"] in _OPEN_STATES:
             return _receipt(row, position=position)
         if row["finished_at"] is None or row["finished_at"] + (row["origin_ttl"] or 0.0) <= now:
@@ -1575,44 +1595,49 @@ class Admission:
             return _index_answer(row["id"], FAILED, committed=committed if isinstance(committed, bool) else None)
         return None
 
+    def _latest_retained_retry(self, conn: sqlite3.Connection, now: float) -> sqlite3.Row | None:
+        if not write_intake_access.indexed(conn):
+            return conn.execute(
+                "SELECT * FROM intake WHERE origin = ? AND finished_at + origin_ttl > ? ORDER BY seq DESC LIMIT 1",
+                (self.origin, now),
+            ).fetchone()
+        pivot = conn.execute(
+            "SELECT seq FROM intake WHERE origin = ? AND finished_at + origin_ttl > ? "
+            "ORDER BY finished_at + origin_ttl DESC, seq DESC LIMIT 1", (self.origin, now),
+        ).fetchone()
+        if pivot is None:
+            return None
+        # The expiry seek supplies a live floor. The arrival index avoids sorting duplicates above it.
+        return conn.execute(
+            "SELECT intake.* FROM intake_scoped_receipts AS scope_row INDEXED BY intake_receipt_origin_sequence "
+            "JOIN intake USING (seq) WHERE scope_row.origin = ? AND scope_row.seq >= ? "
+            "AND scope_row.expires_at > ? ORDER BY scope_row.seq DESC LIMIT 1",
+            (self.origin, pivot["seq"], now),
+        ).fetchone()
+
     def _latest_scoped_retry(
-        self, conn: sqlite3.Connection, scopes: tuple[str, ...], now: float, *, deadline: float,
+        self, conn: sqlite3.Connection, scopes: tuple[str, ...], now: float,
     ) -> sqlite3.Row | None:
-        remaining_ms = math.floor((deadline - time.monotonic()) * 1000)
-        if remaining_ms <= 0:
-            raise _scoped_retry_unavailable()
-        conn.execute(f"PRAGMA busy_timeout={remaining_ms}")
-        _limit_sqlite_work(conn, deadline)
+        if not write_intake_access.indexed(conn):
+            return None
         rows = []
-        try:
-            if not conn.in_transaction:
-                conn.execute("BEGIN")
-            if not write_intake_access.indexed(conn):
-                return None
-            for scope in scopes:
-                # The expiry index proves absence and gives a lower sequence bound. The second
-                # index preserves arrival order when wall-clock changes put expiries out of order.
-                pivot = conn.execute(
-                    "SELECT seq FROM intake_scoped_receipts INDEXED BY intake_receipt_retry_scope "
-                    "WHERE origin = ? AND receipt_scope = ? AND expires_at > ? "
-                    "ORDER BY expires_at DESC, seq DESC LIMIT 1", (self.origin, scope, now),
+        for scope in scopes:
+            # Use expiry to prove eligibility, then arrival order to select the receipt.
+            pivot = conn.execute(
+                "SELECT seq FROM intake_scoped_receipts INDEXED BY intake_receipt_retry_scope "
+                "WHERE origin = ? AND receipt_scope = ? AND expires_at > ? "
+                "ORDER BY expires_at DESC, seq DESC LIMIT 1", (self.origin, scope, now),
+            ).fetchone()
+            if pivot is not None:
+                row = conn.execute(
+                    "SELECT intake.* FROM intake_scoped_receipts AS scope_row "
+                    "INDEXED BY intake_receipt_retry_sequence JOIN intake USING (seq) "
+                    "WHERE scope_row.origin = ? AND scope_row.receipt_scope = ? AND scope_row.seq >= ? "
+                    "AND scope_row.expires_at > ? ORDER BY scope_row.seq DESC LIMIT 1",
+                    (self.origin, scope, pivot["seq"], now),
                 ).fetchone()
-                if pivot is not None:
-                    row = conn.execute(
-                        "SELECT intake.* FROM intake_scoped_receipts AS scope_row "
-                        "INDEXED BY intake_receipt_retry_sequence JOIN intake USING (seq) "
-                        "WHERE scope_row.origin = ? AND scope_row.receipt_scope = ? AND scope_row.seq >= ? "
-                        "AND scope_row.expires_at > ? ORDER BY scope_row.seq DESC LIMIT 1",
-                        (self.origin, scope, pivot["seq"], now),
-                    ).fetchone()
-                    if row is not None:
-                        rows.append(row)
-        except sqlite3.OperationalError as error:
-            if error.sqlite_errorcode not in (sqlite3.SQLITE_INTERRUPT, sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
-                raise
-            raise _scoped_retry_unavailable() from None
-        if time.monotonic() >= deadline:
-            raise _scoped_retry_unavailable()
+                if row is not None:
+                    rows.append(row)
         return max(rows, key=lambda row: row["seq"], default=None)
 
     def _accept(self, *, reason: str, started: float) -> dict[str, Any]:

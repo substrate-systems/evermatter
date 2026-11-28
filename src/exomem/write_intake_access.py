@@ -144,6 +144,7 @@ def _install_scope_schema(conn: sqlite3.Connection) -> None:
     conn.execute("CREATE INDEX intake_receipt_retry_scope "
                  "ON intake_scoped_receipts(origin, receipt_scope, expires_at DESC, seq DESC)")
     conn.execute("CREATE INDEX intake_receipt_retry_sequence ON intake_scoped_receipts(origin, receipt_scope, seq DESC)")
+    conn.execute("CREATE INDEX intake_receipt_origin_sequence ON intake_scoped_receipts(origin, seq DESC)")
     conn.execute("CREATE INDEX intake_receipt_notice ON intake_scoped_receipts(receipt_scope) "
                  "WHERE state = 'failed' AND named_at IS NULL")
     conn.execute("CREATE TABLE intake_legacy_aliases (access_scope TEXT PRIMARY KEY, principal TEXT NOT NULL, "

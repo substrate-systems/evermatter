@@ -1779,6 +1779,11 @@ def test_oauth_refresh_keeps_the_original_receipt_and_retry_identity(vault, tmp_
     assert send(refreshed, "remember", now)["queued_write"]["ref"] == write_intake.ref_for("d" * 32)
     with monkeypatch.context() as clock:
         clock.setattr(write_intake, "time", SimpleNamespace(**{**vars(time), "time": lambda: original_expiry - 30}))
+        with clock.context() as blocked_lookup:
+            blocked_lookup.setattr(write_intake, "_SCOPED_RETRY_SQL_SECONDS", 0)
+            with pytest.raises(OpError) as unavailable:
+                send(refreshed, "remember", now)
+            assert unavailable.value.code == "QUEUED_WRITE_STATUS_UNAVAILABLE"
         assert send(refreshed, "remember", now)["queued_write"]["ref"] == current_ref
     own = send(refreshed, "review_memory", {"mode": "queued-write", "ref": older_ref})
     assert own["queued_write"]["ref"] == older_ref
@@ -2183,6 +2188,7 @@ def test_http_receipt_delivery_rechecks_authority_before_releasing_or_naming_a_f
                 assert withheld["isError"] and write_intake.REF_PREFIX not in str(withheld), withheld.get("content")
                 unreadable = False
                 retry = await call(writes[0])
+                assert not retry["isError"], retry.get("structuredContent")
                 ref = retry["structuredContent"]["queued_write"]["ref"]
                 assert [item["ref"] for item in write_intake.read(vault)["items"]] == [ref]
             claim = claim_head(vault)
