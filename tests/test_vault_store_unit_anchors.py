@@ -9,16 +9,16 @@ from types import SimpleNamespace
 import pytest
 from test_collection_store_s1_gate import _until
 from test_managed_collections_migration import coordinator_url  # noqa: F401
-from test_vault_store_migration import BETA, vault  # noqa: F401
+from test_vault_store_migration import ALPHA, BETA, vault  # noqa: F401
 from test_vault_store_read_write import rows, stored, stored_body, writer  # noqa: F401
 from test_vault_store_served import call, store_thread
 
-from exomem import commands, semantic_index, served_context
+from exomem import commands, context_refs, epistemic_graph, semantic_index, served_context
 from exomem import vault as vault_files
 from exomem.collection_store import connection, runtime
 from exomem.collection_store.writer import CollectionWriter
 from exomem.governance import principal
-from exomem.vault_store import batch, projector, unit_anchors, write
+from exomem.vault_store import batch, mode, projector, relationships, unit_anchors, write
 
 
 def test_the_saved_context_hands_off_only_its_unit_references(stored, writer, monkeypatch):  # noqa: F811
@@ -49,8 +49,8 @@ def test_the_saved_context_hands_off_only_its_unit_references(stored, writer, mo
     assert not unit_anchors.persist(inbox, writer)
 
 
-@pytest.mark.parametrize("allowed", [True, False], ids=["local-writer", "unbound-reader"])
-def test_a_saved_reference_uses_its_savers_current_authority(stored, monkeypatch, allowed):  # noqa: F811
+@pytest.mark.parametrize("saver", ["local-writer", "read-only-page", "unbound-reader"])
+def test_a_saved_reference_uses_its_savers_current_authority(stored, monkeypatch, saver):  # noqa: F811
     path = "Knowledge Base/Notes/Observations/Tide.md"
     original = (
         b"---\r\ntitle: Tide\r\ntype: insight\r\nstatus: active\r\n---\r\n\r\n# Tide\r\n\r\n"
@@ -78,7 +78,12 @@ def test_a_saved_reference_uses_its_savers_current_authority(stored, monkeypatch
         return real_check(request)
 
     monkeypatch.setattr(unit_anchors, "origin_authority", confirm)
-    who = principal.owner_principal() if allowed else principal.most_restrictive_principal(surface="mcp")
+    who = (
+        principal.most_restrictive_principal(surface="mcp")
+        if saver == "unbound-reader" else principal.owner_principal()
+    )
+    target = stored / path
+    unimported = original.replace(b"Check", b"Watch", 1)
     packet = {"positions": {"state": "present", "items": [{"ref": first.unit_ref}]}}
     with store_thread(stored):
         try:
@@ -87,12 +92,26 @@ def test_a_saved_reference_uses_its_savers_current_authority(stored, monkeypatch
             assert paused.wait(15)
             assert rows(stored, "SELECT unit_ref FROM store_unit_anchor_requests") == [(first.unit_ref,)]
             assert stored_body(stored, path) == original
+            if saver == "local-writer":
+                target.write_bytes(unimported)
+            if saver == "read-only-page":
+                (stored / "Knowledge Base/_access.yaml").write_text(
+                    "readonly:\n  - Notes/Observations/Tide.md\n",
+                )
         finally:
             resume.set()
+        if saver == "local-writer":
+            _until(lambda: rows(stored, "SELECT attempts FROM store_unit_anchor_requests") == [(1,)], seconds=18)
+            assert stored_body(stored, path) == original
+            assert target.read_bytes() == unimported
+            target.write_bytes(original)
         _until(lambda: rows(stored, "SELECT unit_ref FROM store_unit_anchor_requests") == [], seconds=18)
-        if not allowed:
+        if saver != "local-writer":
             assert stored_body(stored, path) == original
             assert rows(stored, "SELECT old_ref FROM store_unit_aliases") == []
+            assert mode.status(stored)["unit_anchors"]["ended"] == 1
+            unit_anchors.hand_off(stored, [second.unit_ref], who, expires_after=0.0)
+            _until(lambda: mode.status(stored)["unit_anchors"]["expired"] == 1)
             return
 
         [(saved, anchored_path, anchor)] = rows(stored, """
@@ -120,6 +139,13 @@ def test_a_saved_reference_uses_its_savers_current_authority(stored, monkeypatch
         assert found["status"] == "found"
         assert found["unit"]["content"] == "Check the spring tide."
         assert found["unit"]["anchor"] == anchor
+        call(
+            stored, "observe_memory", path=path, operation="remove", unit_ref=first.unit_ref,
+            expected_hash=found["parent"]["content_hash"], expected_fingerprint=found["unit"]["fingerprint"],
+            reason="Retire the corrected tide rule.",
+        )
+        with principal.library_scope():
+            assert commands.read_memory_stored(stored, path=path, unit_ref=first.unit_ref)["status"] == "stale"
 
 
 def test_governed_markdown_hands_off_durable_references_outside_literal_examples(stored, writer, monkeypatch):  # noqa: F811
@@ -138,3 +164,50 @@ def test_governed_markdown_hands_off_durable_references_outside_literal_examples
 
     assert unit_anchors.persist(inbox, writer)
     assert rows(stored, "SELECT unit_ref, expires_at FROM store_unit_anchor_requests") == [(reference, None)]
+    monkeypatch.delitem(runtime._SERVERS, stored)
+    owner = principal.owner_principal()
+    unit_anchors.hand_off(stored, [reference], owner)
+    with principal.request_scope(owner):
+        anchors = mode.status(stored)["unit_anchors"]
+    assert anchors["pending"] == 1 and anchors["oldest_age_seconds"] >= 0
+    assert anchors["dropped"] == 1 and anchors["dropped_source"] == "process"
+    assert anchors["pages"] == [{"ref": parent, "path": None}]
+    with principal.request_scope(principal.most_restrictive_principal(surface="mcp")):
+        assert "pages" not in mode.status(stored)["unit_anchors"]
+
+
+def test_a_link_follows_a_replaced_anchor_only_when_the_destination_is_visible(stored, writer):  # noqa: F811
+    destination = "Knowledge Base/Notes/Dispatch.md"
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Record the signal and its citation.", puts=(
+            write.PagePut(ALPHA, b"# Alpha\n\nSee [[Beta#^old]].\n"),
+            write.PagePut(BETA, b"# Beta\n\n- [rule] Check the tide. ^old\n"),
+            write.PagePut(destination, b"# Dispatch\n\nThe duty log.\n"),
+        ),
+    ))
+    projector.Projector(stored, run=lambda work: work(writer)).run_pass()
+    graph = epistemic_graph.EpistemicGraphIndex(stored)
+    assert graph.unit_links(ALPHA).total == 1
+    [(revision,)] = rows(stored, "SELECT revision FROM store_pages WHERE path = ?", destination)
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Move the signal to the duty log.", puts=(
+            write.PagePut(BETA, b"# Beta\n\nThe tide table.\n"),
+            write.PagePut(destination, b"# Dispatch\n\n- [rule] Check the tide. ^current\n"),
+        ),
+        expect={destination: write.Expect(revision=revision, projected=True)},
+        anchor_landing=unit_anchors.AnchorLanding(
+            context_refs.vault_ref(BETA) + "#old",
+            relationships.UnitIdentity("tide", destination, "current"),
+        ),
+    ))
+
+    assert rows(stored, "SELECT target_path, fragment, resolution FROM graph_unit_links WHERE source_path = ?", ALPHA) == [
+        (destination, "^old", "unit"),
+    ]
+    assert graph.unit_links(destination, incoming=True).total == 1
+    assert graph.unit_links(ALPHA, keep=lambda path: path != destination).total == 0
+    old_ref = context_refs.vault_ref(BETA) + "#old"
+    assert epistemic_graph.indexed_unit_parent_paths(stored, old_ref) == [destination]
+    assert epistemic_graph.indexed_unit_parent_path_resolution(
+        stored, old_ref, keep=lambda path: path != destination,
+    ) == ([], False)

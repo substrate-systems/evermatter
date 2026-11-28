@@ -30,6 +30,7 @@ from typing import NamedTuple
 import yaml
 
 from .. import (
+    context_refs,
     epistemic_graph,
     find_corpus,
     lexstore,
@@ -43,7 +44,7 @@ from .. import (
 from ..find_types import ParsedPage
 from ..governance import page_admission
 from ..semantic_index import SemanticParentIndexState
-from . import dependency_pass, read, relationships, resident_catalogue
+from . import dependency_pass, read, relationships, resident_catalogue, unit_anchors
 
 #: A page's parse and its parent state: what ``page_rows`` and ``page_graph_rows`` both take.
 _Parsed = tuple[ParsedPage | None, SemanticParentIndexState | None]
@@ -97,7 +98,6 @@ class _GraphInputs:
     resolver: vault.WikilinkResolver
     stamps: tuple[tuple[str, str], ...]
     type_basis: note_types.Basis
-    landing: Callable[[str, str], tuple[str, str, dict[str, str]]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -115,6 +115,7 @@ class _FragmentLanding:
     def __init__(self, tx: Connection, root: Path, page_bytes: Callable[[str], bytes]) -> None:
         self.tx = tx
         self.root = root
+        self.page_bytes = page_bytes
         self.byte_landing = epistemic_graph.landing_from_bytes(root, page_bytes)
         self.structures: dict[str, semantic_units.SelectedStructure | None] = {}
         self.landed: dict[tuple[str, str], tuple[str, str, dict[str, str]]] = {}
@@ -163,6 +164,50 @@ class _FragmentLanding:
                 answer = self.byte_landing(canonical, fragment)
             self.landed[key] = answer
         return answer
+
+    def parent_reference(self, path: str) -> str | None:
+        structure = self.structures.get(path)
+        if structure is not None:
+            return structure.parent_ref
+        try:
+            raw = self.page_bytes(path).decode("utf-8")
+            return memory_refs.ref_from_markdown(raw) or context_refs.vault_ref(path)
+        except (OSError, ValueError):
+            return None
+
+    def with_aliases(
+        self, targets: set[tuple[str, str]],
+    ) -> Callable[[str, str], tuple[str, str, dict[str, str]]]:
+        """Resolve a source page's missing fragments with one indexed alias lookup."""
+        wanted: dict[str, list[tuple[str, str]]] = {}
+        for canonical, fragment in targets:
+            if self(canonical, fragment)[2].get("fragment_resolution") != "missing":
+                continue
+            rel = epistemic_graph._page_rel(canonical)
+            if parent := self.parent_reference(rel):
+                reference = semantic_units._anchored_unit_ref(parent, fragment.removeprefix("^"))
+                wanted.setdefault(reference, []).append((canonical, fragment))
+        aliases = unit_anchors.lookup_many(self.tx, wanted)
+        self.prime({identity.parent_path for identity in aliases.values()})
+        landed = {}
+        for reference, identity in aliases.items():
+            path = identity.parent_path
+            if self.parent_reference(path) != unit_anchors.identity_parent(identity):
+                continue
+            destination, page, details = self(path, "^" + identity.anchor)
+            if details.get("fragment_resolution") != "unit":
+                continue
+            for canonical, fragment in wanted[reference]:
+                landed[canonical, fragment] = destination, page, {
+                    "target_fragment": fragment, "fragment_resolution": "unit",
+                    "alias_anchor": identity.anchor, "alias_source_path": epistemic_graph._page_rel(canonical),
+                    "alias_parent_ref": unit_anchors.identity_parent(identity),
+                }
+
+        def land(canonical: str, fragment: str) -> tuple[str, str, dict[str, str]]:
+            return landed.get((canonical, fragment)) or self(canonical, fragment)
+
+        return land if landed else self
 
 
 @dataclass(frozen=True, slots=True)
@@ -291,6 +336,7 @@ class _Derivation:
         } <= self.projections
         self.links = "inbound_links" in self.projections
         self.unit_links = "graph_unit_links" in self.projections
+        self.unit_aliases = "store_unit_aliases" in self.projections
         self.stamp_unit_links = self.unit_links and epistemic_graph.unit_links_generation_current(tx)
         # Both columns arrive together in the owner pass's DDL; a store lacking either writes neither.
         self.graph_derived_columns = all(
@@ -395,7 +441,6 @@ class _Derivation:
             resolver=resolver,
             stamps=epistemic_graph.graph_registry_stamps(self.root),
             type_basis=self.type_basis,
-            landing=self.fragment_landing,
         )
         for rel in self.removed:
             epistemic_graph.drop_page_graph_rows(self.tx, rel, unit_links=self.unit_links)
@@ -419,7 +464,7 @@ class _Derivation:
 
             resolver.bound_claims = prior_claims.from_connection(self.root, self.tx)
         inputs = _GraphInputs(
-            resolver, epistemic_graph.graph_registry_stamps(self.root), self.type_basis, self.fragment_landing,
+            resolver, epistemic_graph.graph_registry_stamps(self.root), self.type_basis,
         )
         paths, following = cursor.batch(
             self.tx, self.dependency_limit, include_relationships=self.stored_relationships,
@@ -544,17 +589,22 @@ class _Derivation:
                     (json.dumps([rel for rel in batch if owned[rel]]),),
                 )}
                 batch = [rel for rel in batch if not owned[rel] or rel in held]
-            pages = [(rel, self._graph_page(rel)) for rel in batch]
-            targets = epistemic_graph.fragment_dependency_paths(
-                self.root, graph.resolver,
-                (dependency for _, page in pages if page is not None for dependency in page.dependencies),
-            )
-            self.fragment_landing.prime(targets)
-            for rel, page in pages:
-                self._write_graph(rel, page, graph, charge=rel in charge)
+            pages = []
+            for rel in batch:
+                page = self._graph_page(rel)
+                targets = epistemic_graph.fragment_dependency_targets(
+                    self.root, graph.resolver, page.dependencies, source_path=rel,
+                ) if page is not None else set()
+                pages.append((rel, page, targets))
+            self.fragment_landing.prime({
+                epistemic_graph._page_rel(canonical) for _, _, targets in pages for canonical, _ in targets
+            })
+            for rel, page, targets in pages:
+                self._write_graph(rel, page, graph, targets=targets, charge=rel in charge)
 
     def _write_graph(
-        self, rel: str, page: _GraphPage | None, graph: _GraphInputs, *, charge: bool,
+        self, rel: str, page: _GraphPage | None, graph: _GraphInputs, *,
+        targets: set[tuple[str, str]], charge: bool,
     ) -> None:
         """Replace the graph rows of ``rel`` with the ones its bytes derive, or drop them."""
         rows = None
@@ -563,7 +613,8 @@ class _Derivation:
             rows = epistemic_graph.page_graph_rows(
                 self.root, rel, page.raw, page=page.page, state=page.state,
                 resolver=graph.resolver, type_basis=graph.type_basis,
-                target_exists=self.target_exists, landing=graph.landing,
+                target_exists=self.target_exists,
+                landing=self.fragment_landing.with_aliases(targets) if self.unit_aliases else self.fragment_landing,
                 prepared_structure=(
                     json.loads(lexical.structure_json) if lexical and lexical.structure_json else None
                 ),

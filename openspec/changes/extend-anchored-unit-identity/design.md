@@ -78,6 +78,8 @@ Cases 1 and 2 write into another page and need write admission on it, under stag
 
 **The hand-off.** When a reader or a writer saves a soft reference to an unanchored unit on a store-mode page, it hands one request to the store thread: the page's reference, the unit's fingerprint-bound reference and the saving principal. The hand-off goes through a bounded in-memory queue of 256 requests, so the save neither waits nor fails. A full queue drops the request, and a process without a store thread drops it too. Status counts the drops. A dropped request leaves today's behaviour, a fingerprint-bound reference.
 
+Served-context records offer their saved references after the context commit. Governed Markdown batches offer their authored citations after the page commit, including correction and curation output. Sealed curation leaves and retained episode readings keep their exact hash and fingerprint bindings.
+
 **The request.** The store thread records each request in its next transaction, in the anchor-request table, one row per unit and saving principal, with a next-attempt time. A request from a working-set entry expires after 30 days, the working set's retention. A request from a durable reference, a memory reference or a correction, does not expire; it ends when its anchor lands or its unit changes.
 
 **The anchor write.** Between requests, the store thread takes up to 32 requests whose next attempt is due, oldest first. For each one, it parses the page's current bytes.

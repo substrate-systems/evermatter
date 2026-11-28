@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import time
 import uuid
 from collections import deque
@@ -30,6 +31,8 @@ if TYPE_CHECKING:
 # This mailbox size is the bounded hand-off in the anchor request contract.
 HANDOFF_LIMIT = 256
 BATCH_LIMIT = 32
+DROPPED_COUNTER = "exomem_unit_anchor_handoffs_dropped_total"
+_TERMINAL_COUNTER_PREFIX = "store.unit-anchor-requests."
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,9 +80,15 @@ class AnchorInbox:
             return dropped
 
 
-def record_dropped(count: int) -> None:
-    if count:
-        metrics.inc_counter("exomem_unit_anchor_handoffs_dropped_total", value=count)
+def _metric_labels(root: Path) -> dict[str, str]:
+    return {"vault": hashlib.sha256(os.fsencode(root.absolute())).hexdigest()}
+
+
+def record_dropped(root: Path, count: int) -> None:
+    try:
+        metrics.inc_counter(DROPPED_COUNTER, labels=_metric_labels(root), value=count)
+    except OSError:
+        pass  # A counter never changes the outcome of a reference save or store shutdown.
 
 
 def hand_off(
@@ -101,7 +110,8 @@ def hand_off(
         dropped = runtime.offer_unit_anchors(root, requests)
     except Exception:  # noqa: BLE001 - the saved reference is valid even when an anchor cannot be queued
         dropped = len(refs)
-    record_dropped(dropped)
+    if dropped:
+        record_dropped(root, dropped)
 
 
 def note_written_pages(root: Path, pages: Iterable[tuple[str, PlannedWrite]]) -> None:
@@ -130,7 +140,8 @@ def note_written_pages(root: Path, pages: Iterable[tuple[str, PlannedWrite]]) ->
                     and markdown_regions.outside(text, match.start(), regions.comment_spans)):
                     found.add(ref)
     except Exception:  # noqa: BLE001 - this is a best-effort hand-off after the page already committed
-        record_dropped(len(found))
+        if found:
+            record_dropped(root, len(found))
         return
     hand_off(root, found, principal.effective_principal())
 
@@ -195,12 +206,12 @@ class Outcome(Enum):
 
 
 def pending(tx: Connection, now: float) -> tuple[PendingAnchor, ...]:
-    """Take at most one step's worth, beginning with the longest-due request."""
+    """Take the oldest requests whose next attempt is due."""
     return tuple(PendingAnchor(*row) for row in tx.execute("""
         SELECT unit_ref, principal_key, principal_json, attempts, expires_at
         FROM store_unit_anchor_requests
         WHERE next_attempt_at <= ?
-        ORDER BY next_attempt_at, requested_at, unit_ref, principal_key
+        ORDER BY requested_at, unit_ref, principal_key
         LIMIT ?
     """, (now, BATCH_LIMIT)))
 
@@ -278,7 +289,6 @@ def run(writer: CollectionWriter, request: PendingAnchor, authority: RequestPrin
         outcome = _apply(writer, request.unit_ref, authority, now)
     if outcome is Outcome.LANDED:
         return
-    ended = 0
     with (projector._holding_boundary(writer.root, "settle-unit-anchor"),
           writer.handle.transaction(collection_free=True) as tx):
         if outcome is Outcome.RETRY:
@@ -291,8 +301,12 @@ def run(writer: CollectionWriter, request: PendingAnchor, authority: RequestPrin
             ended = tx.execute(
                 "DELETE FROM store_unit_anchor_requests WHERE unit_ref = ? AND principal_key = ?", request.key,
             ).rowcount
-    if ended:
-        metrics.inc_counter("exomem_unit_anchor_requests_" + outcome.name.lower() + "_total")
+            if ended:
+                # Store-owned metadata keys share the existing key/value table.
+                tx.execute("""
+                    INSERT INTO store_meta (key, value) VALUES (?, '1')
+                    ON CONFLICT(key) DO UPDATE SET value = CAST(value AS INTEGER) + 1
+                """, (_TERMINAL_COUNTER_PREFIX + outcome.name.lower(),))
 
 
 def _apply(writer: CollectionWriter, unit_ref: str, who: RequestPrincipal, now: float) -> Outcome:
@@ -437,7 +451,80 @@ def identity_parent(identity: relationships.UnitIdentity) -> str:
 def hidden(reference: str) -> semantic_units.SemanticUnitResolution:
     """Answer a hidden alias with the same miss shape as an unavailable reference."""
     parent = semantic_units.fingerprint_bound_parent(reference)
-    return semantic_units.SemanticUnitDocument(parent_ref=parent).resolve_unit(reference)
+    return semantic_units.SemanticUnitDocument(units=(), parent_ref=parent).resolve_unit(reference)
+
+
+def _drop_figures(root: Path) -> dict[str, float | int | str]:
+    """Use the current process counter or its persisted service snapshot."""
+    from ..writer_lease import LeaseConfig
+
+    now = time.time()
+    source = "process"
+    labels = _metric_labels(root)
+
+    def dropped(data) -> int | None:
+        if not isinstance(data, dict) or not isinstance(data.get("counters"), list):
+            return None
+        for item in data["counters"]:
+            if (isinstance(item, dict) and item.get("name") == DROPPED_COUNTER
+                    and item.get("labels") == labels and type(item.get("value")) is int):
+                return item["value"]
+        return None
+
+    count = dropped(metrics.snapshot())
+    if count is None:
+        try:
+            path = metrics.snapshot_path(LeaseConfig.from_env().state_dir)
+            with path.open("r", encoding="utf-8") as snapshot:
+                now = os.fstat(snapshot.fileno()).st_mtime
+                count = dropped(json.load(snapshot))
+            source = "service_snapshot"
+        except (OSError, ValueError):
+            pass
+    if count is None:
+        return {"dropped": "unknown"}
+    return {"dropped": count, "dropped_source": source, "dropped_as_of": now}
+
+
+def figures(root: Path, tx: Connection) -> dict:
+    from .. import memory_refs
+    from ..governance import egress
+
+    count, oldest = tx.execute(
+        "SELECT COUNT(*), min(requested_at) FROM store_unit_anchor_requests",
+    ).fetchone()
+    age: float | str | None = None
+    if oldest is not None:
+        elapsed = time.time() - oldest
+        age = round(elapsed, 3) if elapsed >= 0 else "unknown"
+    terminal = dict(tx.execute(
+        "SELECT key, CAST(value AS INTEGER) FROM store_meta WHERE key IN (?, ?)",
+        (_TERMINAL_COUNTER_PREFIX + "ended", _TERMINAL_COUNTER_PREFIX + "expired"),
+    ))
+    report = {
+        "pending": count, "oldest_age_seconds": age,
+        "ended": terminal.get(_TERMINAL_COUNTER_PREFIX + "ended", 0),
+        "expired": terminal.get(_TERMINAL_COUNTER_PREFIX + "expired", 0),
+        **_drop_figures(root),
+    }
+    who = principal.effective_principal()
+    if who.resolved and who.audience_id == principal.OWNER_AUDIENCE and not egress.caller_restricted(root):
+        refs = dict.fromkeys(
+            ref for row in tx.execute("""
+                SELECT unit_ref FROM store_unit_anchor_requests
+                ORDER BY next_attempt_at, requested_at, unit_ref, principal_key LIMIT 50
+            """) if (ref := semantic_units.fingerprint_bound_parent(row[0]))
+        )
+        resolve_path = memory_refs.identifier_resolver_read_only(root, refs)
+        pages = []
+        for ref in refs:
+            try:
+                path = resolve_path(ref)
+            except memory_refs.ReferenceError:
+                path = None
+            pages.append({"ref": ref, "path": path})
+        report["pages"] = pages
+    return report
 
 
 def create_schema(conn: Connection) -> None:

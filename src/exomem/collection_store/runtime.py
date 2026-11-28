@@ -1489,10 +1489,11 @@ class StoreServer:
     """
 
     def __init__(self, root, manager):
-        from ..vault_store.unit_anchors import AnchorInbox
+        from ..vault_store.unit_anchors import AnchorInbox, record_dropped
 
         self.root, self.manager = root, manager
         self._anchor_inbox = AnchorInbox()
+        record_dropped(root, 0)
         self._anchor_wake = threading.Event()
         self._anchor_batch = deque()
         self._anchor_check = None
@@ -2867,7 +2868,7 @@ class StoreServer:
     def _close(self):
         from ..vault_store.unit_anchors import record_dropped
 
-        record_dropped(self._anchor_inbox.close())
+        record_dropped(self.root, self._anchor_inbox.close())
         with self._condition:
             self._closed = True
             for request in self._requests:
