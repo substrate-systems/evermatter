@@ -195,6 +195,34 @@ class AnchorLanding:
 
 
 @dataclass(frozen=True, slots=True)
+class AliasRebinding:
+    """The exact alias change that a duplicate fold or its compensation sealed."""
+
+    reference: str
+    before: str | None
+    after: str | None
+
+
+def rebind(tx: Connection, bindings: tuple[AliasRebinding, ...]) -> None:
+    wanted = json.dumps([binding.reference for binding in bindings])
+    current = dict(tx.execute(
+        "SELECT alias.old_ref, alias.unit_id FROM json_each(?) AS wanted "
+        "CROSS JOIN store_unit_aliases AS alias ON alias.old_ref = wanted.value", (wanted,),
+    ))
+    if any(current.get(binding.reference) != binding.before for binding in bindings):
+        raise OpError("UNIT_ALIAS_CHANGED", "a folded unit reference changed before the write")
+    tx.executemany(
+        "DELETE FROM store_unit_aliases WHERE old_ref = ?",
+        ((binding.reference,) for binding in bindings if binding.after is None),
+    )
+    tx.executemany(
+        "INSERT INTO store_unit_aliases (old_ref, unit_id) VALUES (?, ?) "
+        "ON CONFLICT(old_ref) DO UPDATE SET unit_id = excluded.unit_id",
+        ((binding.reference, binding.after) for binding in bindings if binding.after is not None),
+    )
+
+
+@dataclass(frozen=True, slots=True)
 class PendingAnchor:
     unit_ref: str
     principal_key: str

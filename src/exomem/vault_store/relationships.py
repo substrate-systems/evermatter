@@ -7,9 +7,13 @@ from collections.abc import Generator, Iterable, Iterator
 from contextlib import closing
 from dataclasses import asdict, dataclass
 from sqlite3 import Connection, OperationalError
+from typing import TYPE_CHECKING
 
 from .. import memory_refs
 from ..cli_ops import OpError
+
+if TYPE_CHECKING:
+    from .unit_anchors import AliasRebinding
 
 UnitLocator = tuple[str, str, str | None]
 
@@ -98,6 +102,8 @@ class Change:
     projected_base: ProjectedBase | None = None
     supersession_check: SupersessionCheck | None = None
     expected_retirement: tuple[str, tuple[RelationshipKey, ...], int] | None = None
+    expected_incident: tuple[str, frozenset[str]] | None = None
+    aliases: tuple[AliasRebinding, ...] = ()
 
 
 def incident(tx: Connection, path: str) -> Generator[BoundRelationship, None, None]:
@@ -479,6 +485,12 @@ def apply(
         source_id, keys, revision_read = change.expected_retirement
         if last_retirement(tx, source_id, keys) != revision_read:
             raise OpError("RELATIONSHIP_CHANGED", "a relationship changed before the write")
+    if change.expected_incident is not None:
+        path, expected = change.expected_incident
+        with closing(incident(tx, path)) as edges:
+            current = frozenset(edge.relationship.id for edge in edges)
+        if current != expected:
+            raise OpError("RELATIONSHIP_CHANGED", "the copy's relationships changed before the fold")
     if (base := change.projected_base) is not None:
         stamp = tx.execute(
             "SELECT revision FROM store_manifest WHERE path = ?", (base.path,),
@@ -502,6 +514,10 @@ def apply(
         if not current:
             raise OpError("RELATIONSHIP_CHANGED", "a relationship changed before the write")
     register_identities(tx, change.identities)
+    if change.aliases:
+        from .unit_anchors import rebind
+
+        rebind(tx, change.aliases)
     retirements = json.dumps([asdict(edge) for edge in change.retired])
     if change.retired:
         retired = tx.execute(

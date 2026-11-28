@@ -599,6 +599,60 @@ def test_retire_a_detached_reference_keeps_authored_embed_and_records_edge_retir
                 "link-to-lamp") == [("The lamp rule no longer applies.",)]
 
 
+def test_duplicate_fold_moves_unit_edges_and_aliases_and_compensation_restores_them(served, writer):  # noqa: F811
+    from test_curation_execution import _apply, _propose
+
+    from exomem import curation, memory_refs
+
+    kept = "Knowledge Base/Sources/Session/Original.md"
+    copy = "Knowledge Base/Sources/Session/Copy.md"
+    kept_id = "2cb24272-84a2-4593-8474-79d84b411bc1"
+    copy_id = "082e59a7-bfb4-4738-b324-fd32b8f5511c"
+    content = "## Capture\n\n- [rule] Check the lamp. ^lamp\n"
+    sources = {
+        path: (
+            f"---\ntype: source\nexomem_id: {identity}\ntitle: {title}\nsource_type: session\n"
+            f"captured: 2026-01-01\ningested_into: []\ntags: []\n---\n\n# {title}\n\n{content}"
+        ).encode() for path, identity, title in ((kept, kept_id, "Original"), (copy, copy_id, "Copy"))
+    }
+    copy_ref = memory_refs.memory_ref(copy_id)
+    old = relationships.UnitIdentity("duplicate-lamp", copy, "lamp", copy_ref)
+    saved_ref = f"{copy_ref}#unit-{'1' * 64}"
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Record two Source filings.",
+        puts=tuple(write.PagePut(path, body) for path, body in sources.items()),
+        relationship_change=relationships.Change(
+            actor="owner", identities=(old,),
+            added=(relationships.Relationship("original-lamp-edge", old.id, "supports", target_page_path=ALPHA),),
+            aliases=(unit_anchors.AliasRebinding(saved_ref, None, old.id),),
+        ),
+    ))
+    with principal.library_scope():
+        proposed = _propose(served, {
+            "step_id": "same-filing", "kind": "fold-duplicate", "args": {
+                "canonical": {"path": kept, "expected_hash": vault_files.content_hash(sources[kept].decode())},
+                "copy": {"path": copy, "expected_hash": vault_files.content_hash(sources[copy].decode())},
+                "why": "The Source filings contain the same capture.",
+            },
+        })
+        completed = _apply(served, proposed)
+        assert completed["phase"] == "completed"
+        current = unit_anchors.lookup(served, saved_ref)
+        assert current.parent_path == kept and current.anchor == "lamp"
+        assert unit_anchors.lookup(served, copy_ref + "#lamp") == current
+        assert rows(served, "SELECT source_unit_id FROM store_relationships WHERE retired_revision IS NULL") == [(current.id,)]
+
+        compensation = curation.propose_compensation(served, run_id=proposed["run_id"])
+        undone = curation.apply_compensation(
+            served, run_id=proposed["run_id"], plan_id=compensation["plan_id"],
+            expected_plan_fingerprint=compensation["plan_fingerprint"], why="Keep the separate filing.",
+        )
+    assert undone["phase"] == "compensated"
+    assert unit_anchors.lookup(served, saved_ref) == old and unit_anchors.lookup(served, copy_ref + "#lamp") is None
+    assert rows(served, "SELECT source_unit_id FROM store_relationships WHERE retired_revision IS NULL") == [(old.id,)]
+    assert {path: stored_body(served, path) for path in sources} == sources
+
+
 def test_promoting_an_embedded_compact_unit_keeps_the_obsidian_name(served, writer):  # noqa: F811
     home = "Knowledge Base/Notes/Observations/Signal.md"
     original = (

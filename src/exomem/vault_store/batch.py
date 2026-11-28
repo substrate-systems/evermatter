@@ -177,6 +177,9 @@ def commit_batch(
                 prepare,
             )
     if not caller_writes and lifecycle is None and relationship_change is None:
+        witness = curation_witness.pending_for(root)
+        if witness is not None and witness.ready:
+            raise NoStoreChange("the completed leaf witness belongs to the file writer")
         return []
     from .. import trash_metadata
 
