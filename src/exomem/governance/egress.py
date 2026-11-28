@@ -6829,17 +6829,6 @@ def postfilter(
     ):
         request_budget.checkpoint()
         value = _postfilter(command_name, result, vault_root, request_kwargs=request_kwargs)
-        if command_name == "activate_context" and isinstance(value, Mapping) and not value.get("abstained"):
-            invocation = invocation_served()
-            source_check = (_PROFILE_FIT_SOURCE, Path(vault_root))
-            if invocation is not None and source_check in invocation and not _current_unrestricted_source_access(
-                Path(vault_root), purpose=invocation[source_check],
-            ):
-                from .. import activation_result, working_set
-
-                value = working_set.abstained_packet(
-                    reason=activation_result.WITHHELD, max_chars=value["budget"]["limit_chars"], generation={},
-                )
         request_budget.checkpoint()
         if reprove_aggregate:
             # Filtering cannot remove a withheld page's contribution from aggregate counts.
@@ -6992,6 +6981,15 @@ def _postfilter(
     if command_name == "activate_context" and isinstance(cleaned, dict):
         from .. import context_views, served_context
 
+        invocation = invocation_served()
+        source_check = (_PROFILE_FIT_SOURCE, vault_root)
+        if not cleaned.get("abstained") and invocation is not None and source_check in invocation:
+            if not _current_unrestricted_source_access(vault_root, purpose=invocation[source_check]):
+                from .. import activation_result, working_set
+
+                return working_set.abstained_packet(
+                    reason=activation_result.WITHHELD, max_chars=cleaned["budget"]["limit_chars"], generation={},
+                )
         with call_spans.span("working_set.served_context"):
             served_context.finalize(
                 vault_root, cleaned, session=(request_kwargs or {}).get("session"),

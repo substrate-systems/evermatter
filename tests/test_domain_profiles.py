@@ -37,6 +37,7 @@ from exomem import (
     readiness,
     recall_policy,
     recall_space,
+    served_context,
     source_taxonomy,
     stance,
     working_set_index,
@@ -452,6 +453,7 @@ def test_profile_fitting_refuses_access_narrowed_at_dispatch(profiles_vault, mon
     assert packet["abstained"] and not packet.get("continuity")
     assert not packet.get("domain_profiles", {}).get("profiles")
     assert not packet["generation"].get("map_generation")
+    assert not served_context.sidecar_path(profiles_vault).exists()
 
 
 def test_a_held_profile_is_unchanged_and_spends_no_budget(profiles_vault) -> None:

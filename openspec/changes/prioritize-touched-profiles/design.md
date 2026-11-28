@@ -16,7 +16,7 @@ When the existing unrestricted source check passes, give the profile fitter the 
 
 Reuse the fitted block's order for emission. Keep ancestor interleaving when the unrestricted source check fails. Selection can score a whole readable page before release removes a line, so a withheld line must not gain a new way to change fitting order. Keep the separate catalogue order and its retrieval logic at the current contract.
 
-Keep the fitting decision in the private invocation record. Check full-source access when releasing the compiled packet. Carry the decision through dispatch and check it again after the command's terminal filter. If access narrows at either point, decline the reply, its continuation and the compiled generation. The caller can retry under the current scope.
+Keep the fitting decision in the private invocation record. Check full-source access when releasing the compiled packet. Carry the decision through dispatch and check it again after the command filters the response, before it records served context. If access narrows, decline the reply, its continuation and the compiled generation. The caller can retry under the current scope.
 
 ## Cost and verification
 
