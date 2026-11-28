@@ -117,7 +117,10 @@
     - an original whose plaintext exceeds the whole capacity blocks its job with `MEDIA_HYDRATION_TOO_LARGE`;
     - both download routes refuse such an original with that code, not with `ORIGINAL_UNAVAILABLE`;
     - eviction reads a bounded candidate set.
-  - [ ] 5.4.4 Make the import Job record each member's identity in the member manifest, after it sets the modification time. The identity is inode, size, `mtime_ns` and `ctime_ns`, without the device number. Verify: a Job test shows each entry's identity equals the stat of its staged file. The rehearsal shows the identity unchanged when the runtime pod mounts the volume.
+  - [x] 5.4.4 Make the import Job record each member's identity in the member manifest, after it sets the modification time. The identity is inode, size, `mtime_ns` and `ctime_ns`, without the device number.
+    - `test_adopt_receipt_records_each_staged_files_identity_as_the_job_left_it` compares each manifest entry with the staged file's stat.
+    - In the K3s rehearsal, a separate runtime pod mounted the same claim and found both identities unchanged.
+    - In a second rehearsal on v0.209.0, the runtime reopened the same disposable volume through OverlayFS and reported healthy. Both staged files had a different device number. All four fields still matched the manifest after the runtime started.
   - [x] 5.4.5 Add the rename primitive to the Source writer and file artifact members by rename. Verify these with tests:
     - a matched member files with no byte read, and its offload job exists when the call returns;
     - a mismatched member re-hashes once and files, or goes to the residual as changed;
