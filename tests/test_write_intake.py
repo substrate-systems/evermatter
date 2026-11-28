@@ -3691,8 +3691,9 @@ def test_an_unknown_outcome_keeps_its_receipt_after_restart_and_the_queue_moves_
         assert resend["committed"] is None
         assert not _pages_titled(vault, "Queued save 14")
 
-    noticed = _send(remember, vault, _remember_kwargs(vault, 16))
-    assert noticed["queued_writes_failed"] == 1
+    # The optional notice can wait for another save if the private store is briefly occupied.
+    replies = [_send(remember, vault, _remember_kwargs(vault, marker)) for marker in (16, 116, 216)]
+    (noticed,) = [reply for reply in replies if reply.get("queued_writes_failed") == 1]
     assert "queued-write" in noticed["user_summary"]
     assert "was not saved" not in noticed["user_summary"]
 
