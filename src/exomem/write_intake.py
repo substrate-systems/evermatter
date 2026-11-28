@@ -210,6 +210,10 @@ def _retained_retry_snapshot(vault_root: Path) -> Iterator[sqlite3.Connection]:
                 raise _scoped_retry_unavailable()
     except TimeoutError:
         raise _scoped_retry_unavailable() from None
+    except OpError as error:
+        if error.code != "MUTATION_BUSY":
+            raise
+        raise _scoped_retry_unavailable() from None
     except sqlite3.OperationalError as error:
         primary = getattr(error, "sqlite_errorcode", 0) & 0xFF
         if primary not in (sqlite3.SQLITE_INTERRUPT, sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):

@@ -1777,12 +1777,27 @@ def test_oauth_refresh_keeps_the_original_receipt_and_retry_identity(vault, tmp_
         send(refreshed, "remember", older)
     assert hidden_retry.value.code == "QUEUED_WRITE_NOT_FOUND"
     assert send(refreshed, "remember", now)["queued_write"]["ref"] == write_intake.ref_for("d" * 32)
+
+    identity_held, release_identity = threading.Event(), threading.Event()
+
+    def hold_intake_identity():
+        with holder.reserved_identity_guard(
+            vault, domains=(write_intake.STORE_ID,), exclusive=False, advance_generation=False,
+        ):
+            identity_held.set()
+            assert release_identity.wait(5)
+
     with monkeypatch.context() as clock:
         clock.setattr(write_intake, "time", SimpleNamespace(**{**vars(time), "time": lambda: original_expiry - 30}))
-        with clock.context() as blocked_lookup:
-            blocked_lookup.setattr(write_intake, "_SCOPED_RETRY_SQL_SECONDS", 0)
-            with pytest.raises(OpError) as unavailable:
-                send(refreshed, "remember", now)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            held = pool.submit(hold_intake_identity)
+            try:
+                assert identity_held.wait(5)
+                with pytest.raises(OpError) as unavailable:
+                    send(refreshed, "remember", now)
+            finally:
+                release_identity.set()
+            held.result(timeout=5)
             assert unavailable.value.code == "QUEUED_WRITE_STATUS_UNAVAILABLE"
         assert send(refreshed, "remember", now)["queued_write"]["ref"] == current_ref
     own = send(refreshed, "review_memory", {"mode": "queued-write", "ref": older_ref})
