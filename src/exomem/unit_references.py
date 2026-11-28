@@ -8,10 +8,64 @@ from collections.abc import Collection, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import epistemic_graph, semantic_units
+from . import epistemic_graph, memory_refs, semantic_index, semantic_units, vault
 from .cli_ops import OpError
 from .governance import egress
-from .vault_store import mode, read, relationships
+from .vault_store import mode, read, relationships, unit_anchors
+
+
+@dataclass(frozen=True, slots=True)
+class LocatedUnit:
+    raw: str
+    guard: vault.PathGuard
+    state: semantic_index.SemanticParentIndexState
+    unit: semantic_units.SemanticUnit
+
+
+def _missing(reference: str) -> OpError:
+    status = unit_anchors.hidden(reference).status
+    return OpError(
+        "STALE_UNIT_REFERENCE" if status == "stale" else "UNIT_NOT_FOUND",
+        "the unit is unavailable; read the page again for its current unit references",
+    )
+
+
+def locate(root: Path, reference: str, *, expected_fingerprint: str | None = None) -> LocatedUnit:
+    """Open an exact, fully released unit, including its current guarded source."""
+    alias = unit_anchors.lookup(root, reference)
+    if alias is None:
+        parent, separator, _fragment = reference.rpartition("#")
+        if not parent or not separator:
+            raise _missing(reference)
+        try:
+            home = memory_refs.resolve_identifier_read_only(root, parent)
+        except memory_refs.ReferenceError as error:
+            raise _missing(reference) from error
+    else:
+        home = alias.parent_path
+    try:
+        vault._safe_guard_target(home)
+    except vault.PathGuardError as error:
+        raise _missing(reference) from error
+    if home not in egress.full_release_among(root, (home,)):
+        raise _missing(reference)
+    try:
+        raw, guard = vault.read_guarded_text(root, root / home)
+        state = semantic_index.selected_parent_index_state(root, home, source=raw)
+    except (OSError, ValueError) as error:
+        raise _missing(reference) from error
+    resolved = (
+        state.document.resolve_unit(reference, expected_fingerprint=expected_fingerprint)
+        if alias is None else unit_anchors.resolve(
+            state.document, reference, alias, expected_fingerprint=expected_fingerprint,
+        )
+    )
+    if resolved.unit is None:
+        if resolved.status in {"stale", "ambiguous"}:
+            code = "STALE_UNIT_REFERENCE" if resolved.status == "stale" else "AMBIGUOUS_UNIT_REFERENCE"
+            raise OpError(code, "the unit reference needs to be read again")
+        raise _missing(reference)
+    return LocatedUnit(raw, guard, state, resolved.unit)
 
 
 @dataclass(frozen=True, slots=True)

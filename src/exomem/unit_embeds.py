@@ -15,11 +15,10 @@ from . import (
     edit,
     epistemic_graph,
     markdown_regions,
-    memory_refs,
     semantic_blocks,
-    semantic_index,
     semantic_units,
     semantic_writes,
+    unit_references,
     vault,
 )
 from .cli_ops import OpError
@@ -31,14 +30,6 @@ from .vault_store.write import Expect
 # The page expansion contract fixes both bounds, including repeated embeds.
 EXPANSION_LIMIT = 64
 EXPANSION_BYTES = 256 * 1024
-
-
-def _missing(reference: str) -> OpError:
-    error = unit_anchors.hidden(reference).status
-    return OpError(
-        "STALE_UNIT_REFERENCE" if error == "stale" else "UNIT_NOT_FOUND",
-        "the unit is unavailable; read the page again for its current unit references",
-    )
 
 
 def _choose_block(
@@ -79,40 +70,9 @@ def embed(
 
     if not mode.store_mode_for_reads(root):
         raise OpError("UNIT_STORE_MODE_REQUIRED", "this operation requires a store-mode vault")
-    alias = unit_anchors.lookup(root, unit_ref)
-    if alias is not None:
-        home = alias.parent_path
-    else:
-        parent, separator, _fragment = unit_ref.rpartition("#")
-        if not parent or not separator:
-            raise _missing(unit_ref)
-        try:
-            home = memory_refs.resolve_identifier_read_only(root, parent)
-        except memory_refs.ReferenceError as error:
-            raise _missing(unit_ref) from error
-    try:
-        vault._safe_guard_target(home)
-    except vault.PathGuardError as error:
-        raise _missing(unit_ref) from error
-    if home not in egress.full_release_among(root, (home,)):
-        raise _missing(unit_ref)
-    try:
-        raw, guard = vault.read_guarded_text(root, root / home)
-        state = semantic_index.selected_parent_index_state(root, home, source=raw)
-    except (OSError, ValueError) as error:
-        raise _missing(unit_ref) from error
-    resolved = (
-        state.document.resolve_unit(unit_ref, expected_fingerprint=expected_fingerprint)
-        if alias is None else unit_anchors.resolve(
-            state.document, unit_ref, alias, expected_fingerprint=expected_fingerprint,
-        )
-    )
-    unit = resolved.unit
-    if unit is None:
-        if resolved.status in {"stale", "ambiguous"}:
-            code = "STALE_UNIT_REFERENCE" if resolved.status == "stale" else "AMBIGUOUS_UNIT_REFERENCE"
-            raise OpError(code, "the unit reference needs to be read again")
-        raise _missing(unit_ref)
+    located = unit_references.locate(root, unit_ref, expected_fingerprint=expected_fingerprint)
+    raw, guard, state, unit = located.raw, located.guard, located.state, located.unit
+    home = state.path
     physical = Counter(marker.name for marker in markdown_regions.obsidian_blocks(state.body).names)
     others = {item.anchor for item in state.document.units if item is not unit and item.anchor}
     with read.snapshot(root) as snapshot:

@@ -395,6 +395,63 @@ def test_page_edit_requires_explicit_retirement_to_drop_an_embedded_block_name(s
     assert expanded["items"] == [{"status": "missing"}]
 
 
+def test_observe_move_rewrites_visible_referrers_and_preserves_relationship_identity(served, writer, monkeypatch):  # noqa: F811
+    from exomem import unit_moves
+    from exomem.move_file import MoverView
+
+    destination = "Knowledge Base/Notes/Workshop.md"
+    read_only = "Knowledge Base/Notes/Guide.md"
+    hidden = "Knowledge Base/Notes/Private route.md"
+    stable = relationships.UnitIdentity("shelf-unit", BETA, "shelf")
+    source = b"---\ntitle: Beta\n---\n\n# Beta\n\n- [rule] Keep the tools dry. ^shelf\n"
+    referrer = b"# Guide\n\n![[Beta#^shelf]]\n"
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Record the workshop rule and references.", puts=(
+            write.PagePut(BETA, source),
+            write.PagePut(ALPHA, b"# Alpha\n\nSee [[Beta#^shelf|the shelf rule]].\n"),
+            write.PagePut(read_only, referrer),
+            write.PagePut(hidden, referrer),
+            write.PagePut(destination, b"---\ntitle: Workshop\n---\n\n# Workshop\n\n- [rule] Label boxes. ^shelf\n"),
+        ), relationship_change=relationships.Change(
+            actor="owner", identities=(stable,),
+            added=(relationships.Relationship("shelf-link", stable.id, "supports", target_page_path=ALPHA),),
+        ),
+    ))
+    (served / "Knowledge Base/_access.yaml").write_text("readonly:\n  - Notes/Guide.md\n")
+    with principal.library_scope():
+        old = context_refs.vault_ref(BETA) + "#shelf"
+        with monkeypatch.context() as scoped:
+            scoped.setattr(unit_moves, "mover_view", lambda _root: MoverView(
+                visible=lambda path: path != hidden, restricted=True, limited=False,
+            ))
+            scoped.setenv("EXOMEM_UNIT_MOVE_MAX_REFERRERS", "1")
+            with pytest.raises(OpError, match="UNIT_MOVE_TOO_WIDE") as refused:
+                commands.op_observe_memory(
+                    served, destination, operation="move", unit_ref=old, reason="Keep workshop rules together.",
+                )
+            assert refused.value.details["referring_pages"] == 2
+            assert stored_body(served, BETA) == source
+            scoped.setenv("EXOMEM_UNIT_MOVE_MAX_REFERRERS", "2")
+            result = commands.op_observe_memory(
+                served, destination, operation="move", unit_ref=old, reason="Keep workshop rules together.",
+            )
+        unit = commands.read_memory_stored(served, BETA, unit_ref=old)
+        embedded = commands.read_memory_stored(served, read_only, expand_embeds=True)["embeds"]
+        hidden_embed = commands.read_memory_stored(served, hidden, expand_embeds=True)["embeds"]
+    assert result["unchanged_referrers"] == [read_only]
+    anchor = result["unit_ref"].split("#", 1)[1]
+    assert anchor != "shelf"
+    assert unit["parent"]["path"] == destination and unit["unit"]["content"] == "Keep the tools dry."
+    assert b"Keep the tools dry." not in stored_body(served, BETA)
+    assert f"Workshop#^{anchor}|the shelf rule".encode() in stored_body(served, ALPHA)
+    assert stored_body(served, read_only) == referrer and embedded["items"][0]["unit_ref"] == result["unit_ref"]
+    assert stored_body(served, hidden) == referrer and hidden_embed["items"][0]["unit_ref"] == result["unit_ref"]
+    assert rows(served, """
+        SELECT edge.source_unit_id, unit.parent_path, unit.anchor FROM store_relationships AS edge
+        JOIN store_unit_ids AS unit ON edge.source_unit_id = unit.id WHERE edge.retired_revision IS NULL
+    """) == [(stable.id, destination, anchor)]
+
+
 def test_promoting_an_embedded_compact_unit_keeps_the_obsidian_name(served, writer):  # noqa: F811
     home = "Knowledge Base/Notes/Observations/Signal.md"
     original = (

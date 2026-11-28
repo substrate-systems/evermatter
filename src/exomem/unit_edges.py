@@ -36,6 +36,7 @@ class StoredPlan:
     guards: tuple[vault.PathGuard, ...] = ()
     target_paths: tuple[str, ...] = ()
     anchor_landings: tuple[AnchorLanding, ...] = ()
+    moved_unit_refs: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

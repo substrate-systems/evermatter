@@ -2293,9 +2293,7 @@ def _preflight_existing(
         _check_unit_names(after.document, before.document)
         from . import unit_references
 
-        moved = tuple(
-            landing.old_ref for landing in relationship_plan.anchor_landings if landing.previous is not None
-        ) if relationship_plan is not None else ()
+        moved = relationship_plan.moved_unit_refs if relationship_plan is not None else ()
         unit_references.require_kept(root, path, before.document, after.document, kept=(*retire_units, *moved))
     if not validate_only:
         require_profile_preview(root, before.page_type, after.page_type, previewed=transition_token is not None)

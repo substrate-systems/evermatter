@@ -9434,8 +9434,8 @@ def op_observe_memory(
     Validate when semantic review is required.
 
     Args:
-        path: Parent path or memory ref. For embed, this is the destination page.
-        operation: add/update/remove/validate/supersede/assess/embed.
+        path: Parent path or memory ref. For embed and move, give the destination page.
+        operation: add/update/remove/validate/supersede/assess/embed/move.
         kind: Governed rich kind; omitted means compact observation.
         tags: Replaces on update.
         context: Replaces on update.
@@ -9445,7 +9445,7 @@ def op_observe_memory(
         as_of: Rich ISO start date; with no kind, saves in a dated block; '' clears.
         until: Rich ISO last valid date; with no kind, saves in a dated block; '' clears.
         id: Parent-unique anchor; derived on add if omitted.
-        unit_ref: Exact home unit ref for embed. Also used for update/remove or existing-unit preview.
+        unit_ref: Exact home unit ref for embed or move, update or remove, or an existing-unit preview.
         unit: Unit id from a read or a write reply, for update/remove. It stands for unit_ref and both guards.
         span: Exact claim text for supersede/assess when the unit id is unknown; names the one list item it lies in.
         expected_fingerprint: Current fingerprint for update/remove and existing-unit preview.

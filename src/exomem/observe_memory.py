@@ -49,7 +49,7 @@ from .vault_store import read as store_read
 from .vault_store import relationships as stored_relationships
 from .vault_store import unit_anchors
 
-ObserveOperation = Literal["add", "update", "remove", "validate", "supersede", "assess", "embed"]
+ObserveOperation = Literal["add", "update", "remove", "validate", "supersede", "assess", "embed", "move"]
 _OPERATIONS: tuple[str, ...] = get_args(ObserveOperation)
 _HEADING_RE = re.compile(r"^(#{1,6})[ \t]+(.*?)[ \t]*#*[ \t]*$")
 _FENCE_RE = re.compile(r"^ {0,3}(?P<fence>`{3,}|~{3,})(?P<info>.*)$")
@@ -158,17 +158,18 @@ def observe_memory(
             "INVALID_OBSERVE_OPERATION",
             f"operation must be one of: {', '.join(_OPERATIONS)}",
         )
-    if op == "embed":
-        from . import unit_embeds
+    if op in {"embed", "move"}:
+        from . import unit_embeds, unit_moves
 
         if not unit_ref or unit or span or validate_only or any(value is not None for value in (
             category, content, kind, tags, context, relations, verdict, check_by, as_of, until, id,
             relation_disposition, relation_review_hash, relation_review_reason, transition_token, target_fingerprints,
         )):
             raise ObserveMemoryError(
-                "INVALID_OBSERVE_INPUT", "embed requires the destination path and exact home unit reference",
+                "INVALID_OBSERVE_INPUT", f"{op} requires the destination path and exact home unit reference",
             )
-        return unit_embeds.embed(
+        relocate = unit_embeds.embed if op == "embed" else unit_moves.move
+        return relocate(
             vault_root, path=path, unit_ref=unit_ref, expected_hash=expected_hash,
             expected_revision=expected_revision, expected_fingerprint=expected_fingerprint, reason=reason,
         )

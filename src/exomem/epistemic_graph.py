@@ -17186,18 +17186,33 @@ class GraphView:
         bindings: Mapping[str, Collection[str] | None] | None = None,
     ) -> UnitLinkPage:
         """Resolve candidates under this view before counting or choosing a continuation."""
+        total = 0
+        window: list[tuple[str, UnitLink]] = []
+        for source, link in self.visible_unit_links(path, incoming=incoming, bindings=bindings):
+            total += 1
+            if (after is None or (source, link.occurrence) > after) and len(window) <= limit:
+                window.append((source, link))
+        more = len(window) > limit
+        links = tuple(window[:limit])
+        next_after = (links[-1][0], links[-1][1].occurrence) if more else None
+        return UnitLinkPage(links, total, next_after)
+
+    def visible_unit_links(
+        self, path: str, *, incoming: bool, bindings: Mapping[str, Collection[str] | None] | None = None,
+    ) -> Iterator[tuple[str, UnitLink]]:
+        """Stream current, selected unit links in source path and occurrence order."""
         self.parents.admit([path])
         if not self.allowed(path):
-            return UnitLinkPage(total=0)
+            return
         shared = self._shared_resolver()
         pending = self.conn.execute("SELECT path FROM store_derivation_queue ORDER BY path")
         while pending_paths := [row[0] for row in pending.fetchmany(_SQL_PARAMETER_BATCH)]:
             if self.keep is None or path in pending_paths:
-                return UnitLinkPage()
+                raise GraphSnapshotUnavailable("the unit link index has pending pages")
             # A visible pending page can add a link absent from the current dependency index.
             self.parents.admit(pending_paths)
             if any(self.allowed(source) for source in pending_paths):
-                return UnitLinkPage()
+                raise GraphSnapshotUnavailable("the unit link index has pending pages")
         if incoming:
             names = {path, *(prior for (prior,) in self.conn.execute(
                 "SELECT prior_path FROM prior_paths WHERE path = ?", (path,),
@@ -17224,8 +17239,6 @@ class GraphView:
             candidates = self.conn.execute(
                 "SELECT * FROM graph_unit_links WHERE source_path = ? ORDER BY occurrence", (path,),
             )
-        total = 0
-        window: list[tuple[str, UnitLink]] = []
         destinations: dict[str, str | None] = {}
         landed: dict[tuple[str, str], tuple[str, str] | None] = {}
         while batch := candidates.fetchmany(_SQL_PARAMETER_BATCH):
@@ -17242,7 +17255,7 @@ class GraphView:
             if not self._land_unit_addresses(
                 {(address, link.fragment) for _, link, address in addresses}, destinations, landed,
             ):
-                return UnitLinkPage()
+                raise GraphSnapshotUnavailable("the unit link index lacks a selected target")
             for source, link, address in addresses:
                 target = destinations[address]
                 resolved = landed.get((target, link.fragment)) if target is not None else None
@@ -17255,16 +17268,10 @@ class GraphView:
                     fragments = bindings[destination]
                     if fragments is not None and link.fragment not in fragments:
                         continue
-                total += 1
-                if (after is None or (source, link.occurrence) > after) and len(window) <= limit:
-                    window.append((source, replace(
-                        link, target_path=target, dst_key=destination,
-                        resolution="unit", embed=bool(link.embed),
-                    )))
-        more = len(window) > limit
-        links = tuple(window[:limit])
-        next_after = (links[-1][0], links[-1][1].occurrence) if more else None
-        return UnitLinkPage(links, total, next_after)
+                yield source, replace(
+                    link, target_path=target, dst_key=destination,
+                    resolution="unit", embed=bool(link.embed),
+                )
 
     def _land_unit_addresses(
         self, addresses: set[tuple[str, str]], destinations: dict[str, str | None],
