@@ -104,10 +104,12 @@ from .principal import (
     RequestPrincipal,
     current_principal,
     effective_principal,
+    invocation_served,
     request_scope,
 )
 
 log = logging.getLogger(__name__)
+_PROFILE_FIT_SOURCE = object()
 
 
 class SelectorCoverageError(RuntimeError):
@@ -2117,6 +2119,13 @@ def unrestricted_source_access(
     policy = policy_module.load(Path(vault_root))
     who = (principal if principal is not None else effective_principal()).with_purpose(purpose)
     return policy_empty_without_writer(vault_root, policy) and unrestricted_content_access(vault_root, who)
+
+
+def _current_unrestricted_source_access(
+    vault_root: Path, *, purpose: str | None, principal: RequestPrincipal | None = None,
+) -> bool:
+    with state_paths.outside_resolution_scope(), policy_module.outside_request_policy_snapshot():
+        return unrestricted_source_access(vault_root, purpose=purpose, principal=principal)
 
 
 def _independent_content_permits(vault_root: Path, path: str, who: RequestPrincipal, *,
@@ -4547,9 +4556,10 @@ def guard_working_set(
     if profile_order_requires_full_source or task_connections or working_set.packet_has_graph_quotes(guarded):
         # Direct-first profiles, task links and graph quotes require unrestricted source access. If it narrowed
         # during compilation, refuse the stale packet rather than releasing old material.
-        with state_paths.outside_resolution_scope(), policy_module.outside_request_policy_snapshot():
-            if not unrestricted_source_access(vault_root, purpose=purpose, principal=who):
-                return None
+        if not _current_unrestricted_source_access(vault_root, purpose=purpose, principal=who):
+            return None
+    if profile_order_requires_full_source and (invocation := invocation_served()) is not None:
+        invocation[_PROFILE_FIT_SOURCE, vault_root] = purpose
 
     ctx = _packet_release(
         vault_root,
@@ -6819,6 +6829,17 @@ def postfilter(
     ):
         request_budget.checkpoint()
         value = _postfilter(command_name, result, vault_root, request_kwargs=request_kwargs)
+        if command_name == "activate_context" and isinstance(value, Mapping) and not value.get("abstained"):
+            invocation = invocation_served()
+            source_check = (_PROFILE_FIT_SOURCE, Path(vault_root))
+            if invocation is not None and source_check in invocation and not _current_unrestricted_source_access(
+                Path(vault_root), purpose=invocation[source_check],
+            ):
+                from .. import activation_result, working_set
+
+                value = working_set.abstained_packet(
+                    reason=activation_result.WITHHELD, max_chars=value["budget"]["limit_chars"], generation={},
+                )
         request_budget.checkpoint()
         if reprove_aggregate:
             # Filtering cannot remove a withheld page's contribution from aggregate counts.

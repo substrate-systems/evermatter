@@ -8380,7 +8380,7 @@ def _op_activate_context_body(
                         vault_root, packet, egress_module.AnnotatedHits(hits=[]), purpose=purpose
                     )
             if guarded is None:
-                return _abstain(activation_result_module.WITHHELD, generation=packet["generation"])
+                return _abstain(activation_result_module.WITHHELD, carry_thread=False)
             packet = guarded
         except Exception:  # noqa: BLE001 - an unreadable map never grants disclosure
             log.warning("activation map unavailable; abstaining", exc_info=True)

@@ -417,9 +417,10 @@ def test_profile_fitting_refuses_a_reply_if_full_source_access_narrows(profiles_
     terminal_guard = egress.guard_working_set
 
     def narrow_access(root, packet, release, **options):
-        assert set(_served(packet)) == {"games", "music", "media"}
-        _withhold(profiles_vault, hidden, ceiling=0)
-        _reset_caches()
+        if "domain_profiles" in packet:
+            assert set(_served(packet)) == {"games", "music", "media"}
+            _withhold(profiles_vault, hidden, ceiling=0)
+            _reset_caches()
         return terminal_guard(root, packet, release, **options)
 
     monkeypatch.setattr(egress, "guard_working_set", narrow_access)
@@ -428,6 +429,29 @@ def test_profile_fitting_refuses_a_reply_if_full_source_access_narrows(profiles_
 
     assert packet["abstained"] and not packet.get("continuity")
     assert not packet.get("domain_profiles", {}).get("profiles")
+    assert not packet["generation"].get("map_generation")
+    assert not packet["generation"].get("freshness_key")
+    assert not packet["generation"].get("index_generation")
+
+
+def test_profile_fitting_refuses_access_narrowed_at_dispatch(profiles_vault, monkeypatch) -> None:
+    postfilter = egress._postfilter
+
+    def narrow_access(command, packet, root, **options):
+        if command == "activate_context":
+            assert set(_served(packet)) == {"games", "music", "media"}
+            assert packet["continuity"]
+            _withhold(profiles_vault, f"{PROFILES}/music.md", ceiling=0)
+            _reset_caches()
+        return postfilter(command, packet, root, **options)
+
+    monkeypatch.setattr(egress, "_postfilter", narrow_access)
+
+    packet = _activate(profiles_vault, BOTH_TURN)
+
+    assert packet["abstained"] and not packet.get("continuity")
+    assert not packet.get("domain_profiles", {}).get("profiles")
+    assert not packet["generation"].get("map_generation")
 
 
 def test_a_held_profile_is_unchanged_and_spends_no_budget(profiles_vault) -> None:
