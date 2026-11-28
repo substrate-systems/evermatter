@@ -427,6 +427,16 @@ def projection_samples(
     ).fetchall()
 
 
+def register_identities(tx: Connection, identities: tuple[UnitIdentity, ...]) -> None:
+    if identities:
+        tx.execute(
+            "INSERT INTO store_unit_ids(id,parent_path,parent_ref,anchor)"
+            " SELECT value->>'id',value->>'parent_path',value->>'parent_ref',value->>'anchor'"
+            " FROM json_each(?)",
+            (json.dumps([asdict(unit) for unit in identities]),),
+        )
+
+
 def apply(
     tx: Connection, change: Change, *, revision: int, reason: str, at: str,
 ) -> set[str]:
@@ -463,13 +473,7 @@ def apply(
         ).fetchone()
         if not current:
             raise OpError("RELATIONSHIP_CHANGED", "a relationship changed before the write")
-    if change.identities:
-        tx.execute(
-            "INSERT INTO store_unit_ids(id,parent_path,parent_ref,anchor)"
-            " SELECT value->>'id',value->>'parent_path',value->>'parent_ref',value->>'anchor'"
-            " FROM json_each(?)",
-            (json.dumps([asdict(unit) for unit in change.identities]),),
-        )
+    register_identities(tx, change.identities)
     retirements = json.dumps([asdict(edge) for edge in change.retired])
     if change.retired:
         retired = tx.execute(

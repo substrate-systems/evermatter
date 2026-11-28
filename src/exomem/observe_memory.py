@@ -269,6 +269,14 @@ def observe_memory(
         except provenance.OriginError as error:
             raise ObserveMemoryError(error.code, error.reason) from error
 
+    from .vault_store import unit_anchors
+
+    alias = unit_anchors.lookup(vault_root, unit_ref) if unit_ref else None
+    alias_admitted = alias is not None and alias.parent_path in egress.full_release_among(
+        vault_root, (alias.parent_path,),
+    )
+    if alias_admitted:
+        path = alias.parent_path
     try:
         editable = edit.load_editable(vault_root, path, expected_hash=expected_hash)
     except edit.EditError as error:
@@ -323,10 +331,12 @@ def observe_memory(
                 definitions_unavailable=current.definitions_unavailable,
             )
     if unit_ref:
-        resolution = current.document.resolve_unit(
-            unit_ref,
-            expected_fingerprint=expected_fingerprint,
-        )
+        if alias is None:
+            resolution = current.document.resolve_unit(unit_ref, expected_fingerprint=expected_fingerprint)
+        elif alias_admitted:
+            resolution = unit_anchors.resolve(current.document, unit_ref, alias, expected_fingerprint=expected_fingerprint)
+        else:
+            resolution = unit_anchors.hidden(unit_ref)
         if resolution.status != "found" or resolution.unit is None:
             if current.definitions_unavailable and (resolution.status == "missing" or (
                 resolution.status == "stale" and resolution.actual_fingerprint is None

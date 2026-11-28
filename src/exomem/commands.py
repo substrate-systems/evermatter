@@ -8717,6 +8717,68 @@ def _with_registry_lag(vault_root: Path, view: dict) -> dict:
     return view
 
 
+def _read_unit_page(vault_root: Path, resolved_path: str, unit_ref: str, *, resolve=None, probe=False):
+    """Read a unit only from a fully released page. A probe never names a withheld target."""
+    try:
+        prepared = get_page_module.prepare_page_read(vault_root, path=resolved_path)
+    except get_page_module.GetError as e:
+        if probe and e.code == "NOT_FOUND":
+            return None
+        raise _page_read_error(vault_root, e) from e
+    _refuse_policy_tree_read(
+        prepared.resolved_relative,
+        missing_path=prepared.missing_path,
+    )
+    try:
+        page = get_page_module.get_page(vault_root, path=resolved_path, _prepared=prepared)
+    except get_page_module.GetError as e:
+        if probe and e.code == "NOT_FOUND":
+            return None
+        raise _page_read_error(vault_root, e) from e
+    # The page decision `op_get` takes, taken BEFORE any unit is resolved.
+    # A unit, its parent citation and its surrounding Markdown are the
+    # page's own contents, and whether a reference resolves is itself a
+    # fact about the page. A unit is served only from a page released in
+    # full: its span and context are offsets into the raw body, and below
+    # L6 the released body is a projection no window of which is that
+    # span. Anything less answers exactly as an absent page does.
+    released = egress_module.annotate_page(
+        vault_root,
+        page.as_dict(include_raw=False),
+        snapshot_content=page.content,
+        stable_ref=_snapshot_memory_ref(vault_root, page.path, page.frontmatter),
+    )
+    withheld_spans: tuple[tuple[int, int], ...] = ()
+    if released is not None and released.get("body") != page.body:
+        # A full release whose only change is a removed origin carrier
+        # still serves every unit outside it.
+        carriers = provenance_module.withheld_spans(page.body, owner_path=page.path)
+        if released.get("body") == provenance_module.remove_carriers(page.body, carriers):
+            withheld_spans = carriers
+    if (
+        released is None
+        or (released.get("body") != page.body and not withheld_spans)
+        or released.get("content_hash") != page.content_hash
+    ):
+        if probe:
+            return None
+        raise ValueError(
+            "NOT_FOUND: file does not exist: "
+            f"{get_page_module.missing_path_for(resolved_path)}"
+        )
+    unit = semantic_unit_read_module.read_semantic_unit(
+        vault_root,
+        page=page,
+        unit_ref=unit_ref,
+        frontmatter=released.get("frontmatter"),
+        withheld_spans=withheld_spans,
+        resolve=resolve,
+    )
+    if probe and unit.status in ("missing", "unavailable"):
+        return None
+    return page, released, unit
+
+
 def read_memory_stored(
     vault_root: Path,
     path: str,
@@ -8813,68 +8875,33 @@ def read_memory_stored(
             conflicting=unit_ref is not None or frontmatter_only or include_history or links or include_raw
             or offset is not None or units,
         )
-    path = page_names_module.resolve_page(vault_root, path, serve_stale=True)
     if unit_ref is not None:
         if frontmatter_only or links or include_raw or offset is not None:
             raise ValueError(
                 "INVALID_UNIT_READ_OPTIONS: unit_ref cannot be combined with "
                 "frontmatter_only, links, include_raw, or offset"
             )
-        resolved_path = _resolve_memory_identifier(vault_root, path, serve_stale=True)
-        try:
-            prepared = get_page_module.prepare_page_read(vault_root, path=resolved_path)
-        except get_page_module.GetError as e:
-            raise _page_read_error(vault_root, e) from e
-        _refuse_policy_tree_read(
-            prepared.resolved_relative,
-            missing_path=prepared.missing_path,
-        )
-        try:
-            page = get_page_module.get_page(vault_root, path=resolved_path, _prepared=prepared)
-        except get_page_module.GetError as e:
-            raise _page_read_error(vault_root, e) from e
-        # The page decision `op_get` takes, taken BEFORE any unit is resolved.
-        # A unit, its parent citation and its surrounding Markdown are the
-        # page's own contents, and whether a reference resolves is itself a
-        # fact about the page. A unit is served only from a page released in
-        # full: its span and context are offsets into the raw body, and below
-        # L6 the released body is a projection no window of which is that
-        # span. Anything less answers exactly as an absent page does.
-        released = egress_module.annotate_page(
-            vault_root,
-            page.as_dict(include_raw=False),
-            snapshot_content=page.content,
-            stable_ref=_snapshot_memory_ref(vault_root, page.path, page.frontmatter),
-        )
-        withheld_spans: tuple[tuple[int, int], ...] = ()
-        if released is not None and released.get("body") != page.body:
-            # A full release whose only change is a removed origin carrier
-            # still serves every unit outside it.
-            carriers = provenance_module.withheld_spans(page.body, owner_path=page.path)
-            if released.get("body") == provenance_module.remove_carriers(page.body, carriers):
-                withheld_spans = carriers
-        if (
-            released is None
-            or (released.get("body") != page.body and not withheld_spans)
-            or released.get("content_hash") != page.content_hash
-        ):
-            raise ValueError(
-                "NOT_FOUND: file does not exist: "
-                f"{get_page_module.missing_path_for(resolved_path)}"
+        from .vault_store import unit_anchors
+
+        alias = unit_anchors.lookup(vault_root, unit_ref)
+        selected = None
+        if alias is not None:
+            selected = _read_unit_page(
+                vault_root, alias.parent_path, unit_ref,
+                resolve=lambda document: unit_anchors.resolve(document, unit_ref, alias),
+                probe=True,
             )
-        query_log.log_get_call(
-            read_path=page.path,
-            frontmatter_only=False,
-            include_history=False,
-        )
+        if selected is None:
+            resolve = None
+            if alias is not None:
+                def resolve(_document):
+                    return unit_anchors.hidden(unit_ref)
+            path = page_names_module.resolve_page(vault_root, path, serve_stale=True)
+            resolved_path = _resolve_memory_identifier(vault_root, path, serve_stale=True)
+            selected = _read_unit_page(vault_root, resolved_path, unit_ref, resolve=resolve)
+        page, released, unit = selected
+        query_log.log_get_call(read_path=page.path, frontmatter_only=False, include_history=False)
         working_set_heat_module.note_selection(vault_root, [page.path], "read")
-        unit = semantic_unit_read_module.read_semantic_unit(
-            vault_root,
-            page=page,
-            unit_ref=unit_ref,
-            frontmatter=released.get("frontmatter"),
-            withheld_spans=withheld_spans,
-        )
         out = unit.as_dict()
         if relationships_requested and unit.status == "found" and unit.unit is not None:
             from . import unit_edges
@@ -8911,6 +8938,7 @@ def read_memory_stored(
                 continuation=history_continuation,
             )
         return out
+    path = page_names_module.resolve_page(vault_root, path, serve_stale=True)
     result = op_get(
         vault_root,
         path=_source_of_part(vault_root, path),

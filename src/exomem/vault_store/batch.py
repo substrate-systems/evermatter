@@ -25,8 +25,9 @@ from typing import Any
 from .. import call_spans, mode, vault
 from ..cli_ops import OpError
 from ..collection_store.writer import CollectionWriter
-from . import ownership, read, relationships
+from . import ownership, read, relationships, unit_anchors
 from . import write as store_write
+from .unit_anchors import AnchorLanding
 from .write import (
     BinaryDelete,
     BinaryMove,
@@ -132,6 +133,7 @@ def commit_batch(
     publish_originals: Callable[[], None] | None = None,
     file_commit_witness: vault._BatchFileWitness | None = None,
     relationship_change: relationships.Change | None = None,
+    anchor_landing: AnchorLanding | None = None,
 ) -> list[Path]:
     """Commit one batch to the store of ``vault_root`` in place of the file-mode flip.
 
@@ -203,6 +205,7 @@ def commit_batch(
             retained_original,
             file_commit_witness,
             relationship_change,
+            anchor_landing,
         )
     except BaseException:
         working_set_heat.abandon_commit(heat)
@@ -211,6 +214,8 @@ def commit_batch(
     # for the audit rows now, not at its idle poll. It runs for a caller that defers its fan-out
     # too, which `_after_commit` does not reach. A hint creates no worker.
     semantic_drain.signal(root)
+    if anchor_landing is None:
+        unit_anchors.note_written_pages(root, plan.pages)
     with call_spans.span("commit_tail.census"):
         # Before the write acknowledges, so the free-text census names the pages that no file holds.
         artifact_census.note_created(root, [write.path for _rel, write in plan.pages])
@@ -436,6 +441,7 @@ def _commit(
     retained_original: vault.PathGuard | None = None,
     file_commit_witness: vault._BatchFileWitness | None = None,
     relationship_change: relationships.Change | None = None,
+    anchor_landing: AnchorLanding | None = None,
 ) -> _Plan:
     from ..writer_lease import (
         log_active_mutation_phase,
@@ -500,6 +506,7 @@ def _commit(
             refresh=tuple(plan.refresh),
             expect=plan.expectations(),
             relationship_change=relationship_change,
+            anchor_landing=anchor_landing,
         )
         try:
             store_write.commit(writer, change)

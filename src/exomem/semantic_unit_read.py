@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -95,6 +95,7 @@ def read_semantic_unit(
     withheld_spans: tuple[tuple[int, int], ...] = (),
     lifecycle_disposition: bool = True,
     status_basis: lifecycle_statuses.Basis | None = None,
+    resolve: Callable[[semantic_units.SemanticUnitDocument], semantic_units.SemanticUnitResolution] | None = None,
 ) -> SemanticUnitReadResponse:
     """Resolve one current unit exactly; never substitute a nearby unit.
 
@@ -112,7 +113,7 @@ def read_semantic_unit(
         source=page.content,
     )
     parsed_frontmatter, body, _ = vault.parse_frontmatter(page.content)
-    resolution = state.document.resolve_unit(unit_ref)
+    resolution = state.document.resolve_unit(unit_ref) if resolve is None else resolve(state.document)
     parent = _parent_citation(
         page,
         state.document.parent_ref,

@@ -5,18 +5,27 @@ from __future__ import annotations
 import hashlib
 import json
 import time
+import uuid
 from collections import deque
 from collections.abc import Iterable
-from dataclasses import dataclass
+from contextlib import closing
+from dataclasses import dataclass, replace
+from enum import Enum, auto
 from itertools import islice
 from pathlib import Path
-from sqlite3 import Connection
+from sqlite3 import Connection, OperationalError
+from sqlite3 import Error as SQLiteError
 from threading import Lock
+from typing import TYPE_CHECKING
 
-from .. import metrics, semantic_units
-from ..governance import background_principal
+from .. import context_refs, metrics, semantic_units
+from ..governance import background_principal, principal
 from ..governance.principal import RequestPrincipal
-from . import mode
+from . import mode, relationships
+
+if TYPE_CHECKING:
+    from ..collection_store.writer import CollectionWriter
+    from ..vault import PlannedWrite
 
 # This mailbox size is the bounded hand-off in the anchor request contract.
 HANDOFF_LIMIT = 256
@@ -95,6 +104,37 @@ def hand_off(
     record_dropped(dropped)
 
 
+def note_written_pages(root: Path, pages: Iterable[tuple[str, PlannedWrite]]) -> None:
+    """Offer durable references from a committed, governed Markdown save."""
+    from .. import compiled_history, markdown_regions
+    from . import ownership
+
+    found: set[str] = set()
+    try:
+        for rel, planned in pages:
+            text = planned.content
+            if (not ownership.is_markdown(rel) or not isinstance(text, str)
+                    or "#unit-" not in text or "exomem://" not in text
+                    or rel.startswith(compiled_history.history_root() + "/")):
+                continue
+            regions = markdown_regions.scan_markdown(text)
+            for match in context_refs.ARTIFACT_REFERENCE_TOKEN.finditer(text):
+                token = match.group()
+                if token.startswith("[["):
+                    token = token[2:-2].split("|", 1)[0].strip()
+                # Sentence punctuation can follow a bare reference. A fingerprint
+                # ends in hex and contains none of these delimiters.
+                ref = token.rstrip(".,;:?!")
+                if (ref.startswith(context_refs.SCHEME + "://") and semantic_units.fingerprint_bound_parent(ref)
+                    and markdown_regions.outside(text, match.start(), regions.code_spans)
+                    and markdown_regions.outside(text, match.start(), regions.comment_spans)):
+                    found.add(ref)
+    except Exception:  # noqa: BLE001 - this is a best-effort hand-off after the page already committed
+        record_dropped(len(found))
+        return
+    hand_off(root, found, principal.effective_principal())
+
+
 def persist(inbox: AnchorInbox, writer) -> bool:
     """Retain one batch in the owner store before releasing its mailbox slots."""
     if not (requests := inbox.batch(BATCH_LIMIT)):
@@ -107,11 +147,15 @@ def persist(inbox: AnchorInbox, writer) -> bool:
     for request in requests:
         bound = background_principal.record(request.principal)
         bound["resolved"] = request.principal.resolved
+        bound["local_ingress"] = request.principal.administrative_ingress
+        bound["unverified_session"] = (
+            request.principal.authorization_session_id is not None and bound["session"] is None
+        )
         principal_json = json.dumps(bound, sort_keys=True, separators=(",", ":"))
         principal_key = hashlib.sha256(principal_json.encode()).hexdigest()
         rows.append((request.unit_ref, principal_key, principal_json,
                      request.requested_at, request.requested_at, request.expires_at))
-    with writer.handle.transaction() as tx:
+    with writer.handle.transaction(collection_free=True) as tx:
         tx.executemany("""
             INSERT INTO store_unit_anchor_requests (
                 unit_ref, principal_key, principal_json, requested_at, next_attempt_at, expires_at
@@ -122,6 +166,278 @@ def persist(inbox: AnchorInbox, writer) -> bool:
         """, rows)
     inbox.committed(len(requests))
     return True
+
+
+@dataclass(frozen=True, slots=True)
+class AnchorLanding:
+    old_ref: str
+    identity: relationships.UnitIdentity
+
+
+@dataclass(frozen=True, slots=True)
+class PendingAnchor:
+    unit_ref: str
+    principal_key: str
+    principal_json: str
+    attempts: int
+    expires_at: float | None
+
+    @property
+    def key(self) -> tuple[str, str]:
+        return self.unit_ref, self.principal_key
+
+
+class Outcome(Enum):
+    LANDED = auto()
+    ENDED = auto()
+    EXPIRED = auto()
+    RETRY = auto()
+
+
+def pending(tx: Connection, now: float) -> tuple[PendingAnchor, ...]:
+    """Take at most one step's worth, beginning with the longest-due request."""
+    return tuple(PendingAnchor(*row) for row in tx.execute("""
+        SELECT unit_ref, principal_key, principal_json, attempts, expires_at
+        FROM store_unit_anchor_requests
+        WHERE next_attempt_at <= ?
+        ORDER BY next_attempt_at, requested_at, unit_ref, principal_key
+        LIMIT ?
+    """, (now, BATCH_LIMIT)))
+
+
+def origin_authority(request: PendingAnchor) -> RequestPrincipal | Outcome:
+    """Recheck the original ingress away from the store thread and all mutating resources."""
+    from .. import auth_sessions, cloud_cell
+
+    try:
+        bound = json.loads(request.principal_json)
+        if not bound["resolved"] or bound["unverified_session"]:
+            return Outcome.ENDED
+        who = background_principal.restore(bound)
+    except (KeyError, TypeError, ValueError):
+        return Outcome.ENDED
+    if who.origin_session is None:
+        # Local in-process ingress has no renewable login. Owner-labelled remote keys do.
+        local = principal.owner_principal(surface=who.surface)
+        if (bound["local_ingress"] and local.administrative_ingress
+                and local.audience_id == who.audience_id and local.issuer_family == who.issuer_family
+                and who.client_binding is None and not who.remote_owner and not who.local_owner):
+            return who
+        return Outcome.ENDED
+    check_owner = (who.audience_id == principal.OWNER_AUDIENCE
+                   and not cloud_cell.is_cloud_issuer_family(who.issuer_family))
+    state = auth_sessions.origin_login_state_sync(who, require_owner=check_owner)
+    if state is auth_sessions.OriginLogin.VALID:
+        return who
+    return Outcome.RETRY if state is auth_sessions.OriginLogin.UNREADABLE else Outcome.ENDED
+
+
+def _session_failure(root: Path, who: RequestPrincipal, now: int) -> Outcome | None:
+    """Recheck this cell's verified session as close to the page commit as possible."""
+    from ..governance import authorization_custody as custody
+    from ..governance import authorization_session_lifecycle as lifecycle
+    from ..governance import store
+
+    context = who.verified_authorization_session
+    if context is None:
+        return None
+    if context.principal_id != who.audience_id or context.issuer_family != who.issuer_family:
+        return Outcome.ENDED
+    try:
+        loaded = custody.load_authorization_custody(root, now=now, require_readable_membership=True)
+        with closing(store.open_active_governance_read_connection(root, deadline=time.monotonic() + 0.05)) as conn:
+            conn.execute("BEGIN")
+            lifecycle.status_verified_session(conn, custody=loaded, context=context, now=now)
+    except (custody.AuthorizationCustodyUnreadable, lifecycle.AuthorizationSessionUnreadable, OSError, SQLiteError):
+        return Outcome.RETRY
+    except (custody.AuthorizationCustodyUnavailable, lifecycle.AuthorizationSessionUnavailable,
+            store.UnsupportedGovernanceSchema):
+        return Outcome.ENDED
+    return None
+
+
+def run(writer: CollectionWriter, request: PendingAnchor, authority: RequestPrincipal | Outcome) -> None:
+    """Settle one admitted request, leaving an unsuccessful retry durably scheduled."""
+    from ..collection_store.edit_back import SETTLE_SECONDS
+    from . import projector
+
+    current = writer.connection.execute(
+        "SELECT expires_at FROM store_unit_anchor_requests WHERE unit_ref = ? AND principal_key = ?", request.key,
+    ).fetchone()
+    if current is None:
+        return  # A different saver could have landed this same anchor.
+    now = time.time()
+    (expires_at,) = current
+    if expires_at is not None and expires_at <= now:
+        outcome = Outcome.EXPIRED
+    elif authority is Outcome.EXPIRED:
+        return  # A durable save renewed the previously expired request while it waited.
+    elif isinstance(authority, Outcome):
+        outcome = authority
+    else:
+        outcome = _apply(writer, request.unit_ref, authority, now)
+    if outcome is Outcome.LANDED:
+        return
+    ended = 0
+    with (projector._holding_boundary(writer.root, "settle-unit-anchor"),
+          writer.handle.transaction(collection_free=True) as tx):
+        if outcome is Outcome.RETRY:
+            delay = min(300, SETTLE_SECONDS * 2 ** min(request.attempts, 8))
+            tx.execute(
+                "UPDATE store_unit_anchor_requests SET attempts = attempts + 1, next_attempt_at = ? "
+                "WHERE unit_ref = ? AND principal_key = ?", (now + delay, *request.key),
+            )
+        else:
+            ended = tx.execute(
+                "DELETE FROM store_unit_anchor_requests WHERE unit_ref = ? AND principal_key = ?", request.key,
+            ).rowcount
+    if ended:
+        metrics.inc_counter("exomem_unit_anchor_requests_" + outcome.name.lower() + "_total")
+
+
+def _apply(writer: CollectionWriter, unit_ref: str, who: RequestPrincipal, now: float) -> Outcome:
+    from .. import held_fs, memory_refs, request_budget, vault
+    from ..collection_store.edit_back import SETTLE_SECONDS
+    from ..governance import egress, policy
+    from . import batch, ownership, projector, read, write
+
+    root = writer.root
+    parent = semantic_units.fingerprint_bound_parent(unit_ref)
+    if parent is None or writer.connection.execute(
+        "SELECT 1 FROM store_unit_aliases WHERE old_ref = ?", (unit_ref,),
+    ).fetchone():
+        return Outcome.ENDED
+    try:
+        rel = memory_refs.resolve_identifier_read_only(root, parent)
+        vault._safe_guard_target(rel)
+    except (memory_refs.ReferenceError, vault.PathGuardError):
+        return Outcome.ENDED
+    if ownership.classify(rel) is not ownership.Ownership.PAGE:
+        return Outcome.ENDED
+    with read.snapshot(root) as view:
+        page = view.page(rel)
+        manifest = view.connection.execute(
+            "SELECT sha256, size FROM store_manifest WHERE path = ?", (rel,),
+        ).fetchone()
+        if page is None:
+            return Outcome.ENDED
+        expect = write.Expect(revision=page.meta.revision, sha256=page.meta.sha256, projected=True)
+        if manifest is None or not write._projected(view.connection, rel, page.meta.revision, page.meta.sha256):
+            return Outcome.RETRY
+
+    try:
+        with held_fs.acquire(projector.anchor(root)).require() as filesystem, principal.request_scope(who):
+            # Commit from canonical bytes. A projected relationship block is a separate file image.
+            version = projector.witness(filesystem, rel)
+            if (version is None or version.size != manifest[1]
+                    or max(version.mtime_ns, version.change_time_ns) > (now - SETTLE_SECONDS) * 1e9):
+                return Outcome.RETRY
+            disk = projector.observe(filesystem, rel)
+            if disk is None or disk.version != version or disk.sha256 != manifest[0]:
+                return Outcome.RETRY
+            with policy.request_policy_snapshot():
+                if not egress.quick_page_visible(root, rel):
+                    return Outcome.ENDED
+                prepared = _prepare(root, writer.connection, rel, unit_ref, page.body)
+            if prepared is None:
+                return Outcome.ENDED
+            text, landing = prepared
+            with projector._holding_boundary(root, "unit-anchor"):
+                if failure := _session_failure(root, who, int(time.time())):
+                    return failure
+                if projector.witness(filesystem, rel) != version:
+                    return Outcome.RETRY
+                batch.commit_batch(
+                    writer, [vault.PlannedWrite(root / rel, text)], vault_root=root,
+                    lifecycle=batch.Lifecycle(expect={rel: expect}), anchor_landing=landing,
+                    post_commit_fanout=False, commit_point=False,
+                )
+    except (held_fs.HeldFsError, OSError, projector.BoundaryBusy, write.StoreConflict,
+            vault.PathGuardError, request_budget.ReadBudgetExhausted):
+        return Outcome.RETRY
+    except ValueError:  # The existing batch admission declined the original saver or their page.
+        return Outcome.ENDED
+    return Outcome.LANDED
+
+
+def _prepare(
+    root: Path, tx: Connection, rel: str, unit_ref: str, raw: bytes,
+) -> tuple[str, AnchorLanding] | None:
+    from .. import observe_memory, semantic_index
+
+    text = raw.decode("utf-8")
+    state = semantic_index.selected_parent_index_state(root, rel, source=text)
+    unit = state.document.resolve_unit(unit_ref).unit
+    if unit is None or unit.anchor is not None:
+        return None
+    page = observe_memory._RelationshipPage(text, state)
+    # Existing orphan identities still own their anchor names.
+    page.used = {candidate.anchor for candidate in state.document.units}
+    page.used.update(identity.anchor for identity in relationships.units_on(tx, rel))
+    anchor = page.anchor(unit)
+    identity = relationships.UnitIdentity(uuid.uuid4().hex, rel, anchor, state.parent_ref)
+    return observe_memory._splice_relationship_anchors(page), AnchorLanding(unit_ref, identity)
+
+
+def land(tx: Connection, landing: AnchorLanding) -> None:
+    """Record the new identity and consume all requests in the page transaction."""
+    relationships.register_identities(tx, (landing.identity,))
+    tx.execute("INSERT INTO store_unit_aliases (old_ref, unit_id) VALUES (?, ?)",
+               (landing.old_ref, landing.identity.id))
+    tx.execute("DELETE FROM store_unit_anchor_requests WHERE unit_ref = ?", (landing.old_ref,))
+
+
+def lookup_many(tx: Connection, references: Iterable[str]) -> dict[str, relationships.UnitIdentity]:
+    """Resolve this batch's alias keys through the two identity indexes."""
+    keys = tuple(dict.fromkeys(references))
+    if not keys:
+        return {}
+    try:
+        return {row[0]: relationships.UnitIdentity(*row[1:]) for row in tx.execute("""
+            SELECT alias.old_ref, unit.id, unit.parent_path, unit.anchor, unit.parent_ref
+            FROM json_each(?) AS wanted
+            CROSS JOIN store_unit_aliases AS alias ON alias.old_ref = wanted.value
+            CROSS JOIN store_unit_ids AS unit ON unit.id = alias.unit_id
+        """, (json.dumps(keys),))}
+    except OperationalError:
+        if tx.execute("SELECT 1 FROM sqlite_schema WHERE name = 'store_unit_aliases'").fetchone():
+            raise
+        return {}  # The reader can reach a stage-2 store before its owner migration has run.
+
+
+def lookup(root: Path, reference: str) -> relationships.UnitIdentity | None:
+    if "#" not in reference or not mode.store_mode_for_reads(root):
+        return None
+    from . import read
+
+    with read.snapshot(root) as view:
+        return lookup_many(view.connection, (reference,)).get(reference)
+
+
+def resolve(
+    document: semantic_units.SemanticUnitDocument, reference: str, identity: relationships.UnitIdentity,
+    *, expected_fingerprint: str | None = None,
+) -> semantic_units.SemanticUnitResolution:
+    """Resolve an alias only against its current anchored unit and never against its old text."""
+    parent = identity_parent(identity)
+    if parent != document.parent_ref:
+        return semantic_units.SemanticUnitResolution(status="stale", unit_ref=reference)
+    result = document.resolve_unit(
+        semantic_units._anchored_unit_ref(parent, identity.anchor),
+        expected_fingerprint=expected_fingerprint,
+    )
+    return replace(result, unit_ref=reference, status="stale" if result.status == "missing" else result.status)
+
+
+def identity_parent(identity: relationships.UnitIdentity) -> str:
+    """Stage 2 keeps a null stored parent ref for pages without a stable memory id."""
+    return identity.parent_ref or context_refs.vault_ref(identity.parent_path)
+
+
+def hidden(reference: str) -> semantic_units.SemanticUnitResolution:
+    """Answer a hidden alias with the same miss shape as an unavailable reference."""
+    parent = semantic_units.fingerprint_bound_parent(reference)
+    return semantic_units.SemanticUnitDocument(parent_ref=parent).resolve_unit(reference)
 
 
 def create_schema(conn: Connection) -> None:

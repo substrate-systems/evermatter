@@ -53,6 +53,7 @@ from .. import (
     activation_result,
     call_spans,
     capture_metadata,
+    context_refs,
     find_corpus,
     held_fs,
     memory_refs,
@@ -8246,7 +8247,6 @@ def _binary_boundary(
 #: scrubber's notice: a per-item description would itself carry information.
 WITHHELD_REFERENCE = "[withheld]"
 
-_WRAPPED_ARTIFACT_REFERENCE = re.compile(r"\[\[[^\[\]]+\]\]|exomem://[^\s\"'<>)\]]+", re.IGNORECASE)
 class _ArtifactReferenceGate:
     """Resolve and gate references against the vault's actual artifact set.
 
@@ -8497,7 +8497,7 @@ class _ArtifactReferenceGate:
                 return WITHHELD_REFERENCE
             return token
 
-        out = _WRAPPED_ARTIFACT_REFERENCE.sub(lambda match: _replace_token(match.group(0)), text)
+        out = context_refs.ARTIFACT_REFERENCE_TOKEN.sub(lambda match: _replace_token(match.group(0)), text)
         spans = artifact_census.literal_alias_spans(
             out, (*self.census.literals, self.tombstone_literals)
         )
