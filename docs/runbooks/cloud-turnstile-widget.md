@@ -19,10 +19,13 @@ value and is never an output.
 - The root's Cloudflare token, the `cloudflare_api_token` variable, carries
   Account > Turnstile > Edit besides its Tunnel, DNS and Access scopes. With
   read access only, the plan succeeds and the apply fails.
+- For local sign-in, use the staging widget or pair Cloudflare's test site key
+  and secret key. Keep the production site key out of Vercel Development and
+  Preview. [Cloudflare test keys](https://developers.cloudflare.com/turnstile/troubleshooting/testing/)
 
 ## Change the hostnames
 
-1. Edit `turnstile_hostnames` in `infra/terraform/foundation/turnstile.tf`. Keep the existing entries in their order and append the new host.
+1. Set `turnstile_hostnames` in `infra/terraform/foundation/turnstile.tf` to the approved production sign-in hosts, in alphabetical order.
 2. Run `infra/scripts/plan.sh foundation /run/user/$UID/foundation-turnstile.tfplan`.
 3. Review the plan. It updates only `cloudflare_turnstile_widget.signin`. Besides `domains`, it shows `created_on`, `modified_on` and `secret` as known after apply. The provider sends no secret on update and does not rotate it.
 4. If the plan shows any other change, stop and fix the configuration.
