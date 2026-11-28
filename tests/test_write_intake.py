@@ -2863,6 +2863,7 @@ def test_stateless_reads_only_disclose_explicit_owned_pending_receipts(vault, ma
                      client_binding=ClientBinding("https://issuer.invalid", "client-one"),
                      origin_session=OriginSessionBinding("login-a", "1", "mcp"))
     another = replace(sender, origin_session=OriginSessionBinding("login-b", "1", "mcp"))
+    another_account = replace(another, audience_id="oauth:another-owner")
     monkeypatch.setattr(auth_sessions, "origin_login_state_sync",
                         lambda _who, **_kwargs: auth_sessions.OriginLogin.VALID)
     arguments = _remember_kwargs(vault, 972)
@@ -2879,6 +2880,8 @@ def test_stateless_reads_only_disclose_explicit_owned_pending_receipts(vault, ma
         guess = _send(_command("read_memory"), vault, {"path": write_intake.ref_for("0" * 32)},
                       principal=another, scope=None)
         assert withheld == guess and withheld["pending_write_refs"] == []
+        external = _send(_command("read_memory"), vault, {"path": ref}, principal=another_account, scope=None)
+        assert external == guess
         search = {"query": arguments["title"], "mode": "keyword", "rerank": False}
         for tool, query in (("ask_memory", search), ("activate_context", {"turn": ""})):
             without = _send(_command(tool), vault, query, principal=sender, scope=None)
@@ -3089,21 +3092,37 @@ def test_a_typed_mcp_edit_during_a_hold_is_queued_and_applied_after_it(
     edit = {"note": page, "action": "replace_text", "old_text": "1%, 5%, 25%, 100%",
             "new_text": "1%, 10%, 50%, 100%", "why": "A source corrected the cohort steps."}
 
-    # The hold covers only the call: the in-process client's teardown waits behind a held
-    # boundary, so the hold ends as soon as the receipt is back.
+    # End the hold within the client session so its teardown can stop the drainer.
     server = server_module.build_server(require_auth=False)
     hold = _Hold(holder, vault)
 
     async def send() -> dict:
         async with Client(server) as client:
             result = await client.call_tool(*public_call("edit_note", edit), raise_on_error=False)
-            hold.release.set()
             assert result.structured_content is not None
             receipt = result.structured_content
             assert receipt["state"] == "queued", receipt
+            ref = receipt["queued_write"]["ref"]
+            pending = [{"ref": ref, "status": "accepted"}]
+            with_refs = {"pending_write_refs": [ref]}
+            try:
+                read = await client.call_tool("read_page", {"page": page, "options": with_refs})
+                assert edit["old_text"] in _reply_text(read) and edit["new_text"] not in _reply_text(read)
+                assert read.structured_content["pending_write_refs"] == pending
+                search = await client.call_tool("search_memory", {
+                    "query": "feature flag rollout", "options": {**with_refs, "mode": "keyword"},
+                })
+                assert search.structured_content["result"]["pending_write_refs"] == pending
+                recall = await client.call_tool(*public_call("activate_context", {"turn": "", **with_refs}))
+                assert recall.structured_content.get("pending_write_refs") == pending, recall.structured_content
+            finally:
+                hold.release.set()
             # Wait inside the session: the server's shutdown stops the vault's drainer, and a replay
             # that met the hold retries only after its back-off.
-            _wait_for_state(vault, receipt["queued_write"]["ref"], "applied")
+            _wait_for_state(vault, ref, "applied")
+            committed = await client.call_tool("read_page", {"page": page, "options": with_refs})
+            assert edit["new_text"] in _reply_text(committed)
+            assert committed.structured_content["pending_write_refs"] == []
             return receipt
 
     with hold:
@@ -3595,6 +3614,8 @@ def test_an_unknown_outcome_keeps_its_receipt_after_restart_and_the_queue_moves_
     failed = _wait_for_state(vault, receipts[0]["queued_write"]["ref"], "failed")
     assert failed["status"] == "failed"
     assert failed["error"]["code"] == "MUTATION_OUTCOME_UNKNOWN"
+    pending = _send(_command("read_memory"), vault, {"path": receipts[0]["queued_write"]["ref"]}, scope=None)
+    assert pending["pending_write_refs"] == []
     assert failed["arguments"]["slug"] == "queued-save-14"
     read = write_intake.read(vault, ref=receipts[0]["queued_write"]["ref"])
     assert "may have landed" in read["user_summary"]
