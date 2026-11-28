@@ -93,7 +93,7 @@ _DEFAULT_INTAKE_WAIT_SECONDS = 2.0
 _MAX_INTAKE_WAIT_SECONDS = 600.0
 _STORE_TIMEOUT_SECONDS = 5.0
 _FINAL_NOTICE_SECONDS = 0.05
-_SCOPE_RETRY_LOOKUP_SECONDS = 0.05
+_SCOPED_RETRY_SQL_SECONDS = 0.05
 _SCOPE_INDEX_LOCK_SECONDS = 0.05
 _SCOPE_INDEX_RETRY_SECONDS = 30.0
 #: How often a drainer looks again at a row that another live process is applying.
@@ -375,10 +375,6 @@ def restore_principal(record: Mapping[str, Any]) -> Any:
             else None
         ),
     )
-
-
-def _same_legacy_family(current: Mapping[str, Any], stored: Mapping[str, Any]) -> bool:
-    return write_intake_access.same_legacy_family(current, stored, restore=restore_principal)
 
 
 def login_state(principal: Any) -> Any:
@@ -1320,6 +1316,16 @@ class Admission:
 
         _check_release(effective_principal())
 
+    def _verify_legacy_alias(self, stored: Mapping[str, Any]) -> bool:
+        from .governance.principal import effective_principal
+
+        if not write_intake_access.legacy_alias_candidate(self.principal, stored):
+            return False
+        _check_release(effective_principal(), record_delivery=False)
+        return write_intake_access.same_legacy_family(
+            self.principal, stored, restore=restore_principal, started_at=time.perf_counter(),
+        )
+
     def run(self, call: Callable[[], Any]) -> Any:
         """Run the save, or queue it when the boundary stays busy.
 
@@ -1453,7 +1459,7 @@ class Admission:
     def _known_answer(self, intake_id: str, state: str) -> dict[str, Any] | None:
         try:
             answer = _with_store_retry(lambda: self._stored_answer(intake_id))
-        except _ReceiptUnavailable:
+        except (_ReceiptUnavailable, _ScopedRetryUnavailable):
             raise
         except Exception:  # noqa: BLE001 - a known save is answered from the index, never run again
             log.warning("write intake answered a resend from its index", exc_info=True)
@@ -1486,13 +1492,13 @@ class Admission:
             scopes = self.receipt_scopes
             exact = write_intake_access.row_matches(row, scopes)
             position = _position(conn, row["seq"], scopes) if exact and row["state"] in _OPEN_STATES else None
-        if not exact and not write_intake_access.row_matches(
-            row, scopes, prior_login=lambda stored: _same_legacy_family(self.principal, stored),
-        ):
-            deadline = time.monotonic() + _SCOPE_RETRY_LOOKUP_SECONDS
-            with _store(self.drainer.vault_root, mode="read", deadline=deadline) as conn:
-                _limit_sqlite_work(conn, deadline)
-                row = self._latest_scoped_retry(conn, scopes, now)
+        if not exact and not write_intake_access.row_matches(row, scopes, prior_login=self._verify_legacy_alias):
+            deadline = time.monotonic() + _SCOPED_RETRY_SQL_SECONDS
+            try:
+                with _store(self.drainer.vault_root, mode="read", deadline=deadline) as conn:
+                    row = self._latest_scoped_retry(conn, scopes, now, deadline=deadline)
+            except TimeoutError:
+                raise _scoped_retry_unavailable() from None
             if row is None:
                 # The claim remains known even when none of its receipts can be released.
                 raise _receipt_unavailable()
@@ -1511,17 +1517,41 @@ class Admission:
         return None
 
     def _latest_scoped_retry(
-        self, conn: sqlite3.Connection, scopes: tuple[str, ...], now: float,
+        self, conn: sqlite3.Connection, scopes: tuple[str, ...], now: float, *, deadline: float,
     ) -> sqlite3.Row | None:
-        if not write_intake_access.indexed(conn):
-            return None
-        rows = [
-            row for scope in scopes if (row := conn.execute(
-                "SELECT * FROM intake INDEXED BY intake_receipt_retry_scope WHERE origin = ? AND receipt_scope = ? "
-                "AND finished_at + origin_ttl > ? ORDER BY seq DESC LIMIT 1",
-                (self.origin, scope, now),
-            ).fetchone()) is not None
-        ]
+        remaining_ms = math.floor((deadline - time.monotonic()) * 1000)
+        if remaining_ms <= 0:
+            raise _scoped_retry_unavailable()
+        conn.execute(f"PRAGMA busy_timeout={remaining_ms}")
+        _limit_sqlite_work(conn, deadline)
+        rows = []
+        try:
+            if not conn.in_transaction:
+                conn.execute("BEGIN")
+            if not write_intake_access.indexed(conn):
+                return None
+            for scope in scopes:
+                # The expiry index proves absence and gives a lower sequence bound. The second
+                # index preserves arrival order when wall-clock changes put expiries out of order.
+                pivot = conn.execute(
+                    "SELECT seq FROM intake INDEXED BY intake_receipt_retry_scope "
+                    "WHERE origin = ? AND receipt_scope = ? AND finished_at + origin_ttl > ? "
+                    "ORDER BY finished_at + origin_ttl DESC, seq DESC LIMIT 1", (self.origin, scope, now),
+                ).fetchone()
+                if pivot is not None:
+                    row = conn.execute(
+                        "SELECT * FROM intake INDEXED BY intake_receipt_retry_sequence "
+                        "WHERE origin = ? AND receipt_scope = ? AND seq >= ? AND finished_at + origin_ttl > ? "
+                        "ORDER BY seq DESC LIMIT 1", (self.origin, scope, pivot["seq"], now),
+                    ).fetchone()
+                    if row is not None:
+                        rows.append(row)
+        except sqlite3.OperationalError as error:
+            if error.sqlite_errorcode not in (sqlite3.SQLITE_INTERRUPT, sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                raise
+            raise _scoped_retry_unavailable() from None
+        if time.monotonic() >= deadline:
+            raise _scoped_retry_unavailable()
         return max(rows, key=lambda row: row["seq"], default=None)
 
     def _accept(self, *, reason: str, started: float) -> dict[str, Any]:
@@ -1853,17 +1883,20 @@ def _pending_failure_notice(admission: Admission) -> PendingFailureNotice | None
 
 
 def _mark_failure_notice(notice: PendingFailureNotice) -> int | None:
-    """Name exactly the still-unnamed candidates, with no wait on a SQLite writer."""
+    """Name still-unnamed candidates without waiting on either store lock."""
     drainer = notice.admission.drainer
     try:
-        deadline = time.monotonic() + _FINAL_NOTICE_SECONDS
-        with _write(drainer.vault_root, deadline=deadline, work_deadline=deadline, wait_for_lock=False) as conn:
+        immediately = time.monotonic()
+        deadline = immediately + _FINAL_NOTICE_SECONDS
+        with _write(drainer.vault_root, deadline=immediately, work_deadline=deadline, wait_for_lock=False) as conn:
             now = time.time()
             named = conn.executemany(
                 "UPDATE intake SET named_at = ? WHERE seq = ? AND id = ? AND state = 'failed' AND named_at IS NULL",
                 ((now, seq, intake_id) for seq, intake_id in notice.rows),
             ).rowcount
             unnamed = _unnamed_failure(conn)
+            if time.monotonic() >= deadline:
+                raise TimeoutError("notice delivery deadline ended")
     except Exception:  # noqa: BLE001 - the notice must never fail the save it rides on
         log.debug("write intake could not mark its failed saves in this reply", exc_info=True)
         return None
@@ -2039,6 +2072,17 @@ def _receipt_unavailable() -> _ReceiptUnavailable:
     )
 
 
+class _ScopedRetryUnavailable(OpError):
+    """Retained retry evidence could not be proved within the scoped read allowance."""
+
+
+def _scoped_retry_unavailable() -> _ScopedRetryUnavailable:
+    return _ScopedRetryUnavailable(
+        "QUEUED_WRITE_STATUS_UNAVAILABLE", "the service could not check the earlier save",
+        "Check the save by its receipt reference or retry shortly using the same request.",
+    )
+
+
 def _read_scope(principal: RequestPrincipal | None) -> write_intake_access.Scopes:
     # Local intake administration passes no request principal and can recover any receipt.
     if principal is None or principal.administrative_ingress:
@@ -2049,11 +2093,12 @@ def _read_scope(principal: RequestPrincipal | None) -> write_intake_access.Scope
     return write_intake_access.scopes(record)
 
 
-def _check_release(principal: RequestPrincipal | None) -> None:
+def _check_release(principal: RequestPrincipal | None, *, record_delivery: bool = True) -> None:
     if principal is not None and not write_intake_access.can_release(principal):
         raise _receipt_unavailable()
     delivery = _RECEIPT_DELIVERY.get()
-    if delivery is not None and principal is not None and write_intake_access.needs_authoritative_release(principal):
+    if (record_delivery and delivery is not None and principal is not None
+            and write_intake_access.needs_authoritative_release(principal)):
         delivery.receipt = True
 
 
@@ -2100,13 +2145,18 @@ def read(
                 "Pass the queued_write.ref from the receipt, or omit ref to list saves.",
             )
         intake_id = ref[len(REF_PREFIX):]
+        # Check this login independently of whether the named reference exists.
+        _check_release(principal, record_delivery=False)
+        started_at = time.perf_counter()
         try:
             with _store(vault_root, mode="read") as conn:
                 binding = conn.execute("SELECT principal FROM intake WHERE id = ?", (intake_id,)).fetchone()
         except FileNotFoundError:
             binding = None
         current = principal_record(principal) if principal is not None else None
-        if not write_intake_access.exact_lookup_matches(binding, current, scopes, restore=restore_principal):
+        if not write_intake_access.exact_lookup_matches(
+            binding, current, scopes, restore=restore_principal, started_at=started_at,
+        ):
             raise _receipt_unavailable()
         try:
             with _store(vault_root, mode="read") as conn:

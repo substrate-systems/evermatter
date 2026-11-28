@@ -1741,11 +1741,25 @@ def test_oauth_refresh_keeps_the_original_receipt_and_retry_identity(vault, tmp_
             "updated_at, next_attempt_at, finished_at FROM intake WHERE id = ?",
             ("b" * 32, json.dumps(foreign_binding), older_ref.removeprefix(write_intake.REF_PREFIX)),
         )
+        # A backward wall-clock adjustment put the later save's expiry before the first save's expiry.
+        database.execute(
+            "INSERT INTO intake (id, origin, origin_ttl, command, principal, state, accepted_at, updated_at, "
+            "next_attempt_at, finished_at, outcome) SELECT ?, origin, origin_ttl, command, principal, state, "
+            "accepted_at, updated_at, next_attempt_at, finished_at - 60, outcome FROM intake WHERE id = ?",
+            ("d" * 32, current_ref.removeprefix(write_intake.REF_PREFIX)),
+        )
+        database.execute(
+            "INSERT INTO intake (id, origin, origin_ttl, command, principal, state, accepted_at, updated_at, "
+            "next_attempt_at, finished_at) SELECT ?, origin, origin_ttl, command, ?, 'failed', accepted_at, "
+            "updated_at, next_attempt_at, finished_at FROM intake WHERE id = ?",
+            ("e" * 32, json.dumps(foreign_binding), current_ref.removeprefix(write_intake.REF_PREFIX)),
+        )
     write_intake.stop(vault)
     write_intake.start(vault)
     with pytest.raises(OpError) as hidden_retry:
         send(refreshed, "remember", older)
     assert hidden_retry.value.code == "QUEUED_WRITE_NOT_FOUND"
+    assert send(refreshed, "remember", now)["queued_write"]["ref"] == write_intake.ref_for("d" * 32)
     own = send(refreshed, "review_memory", {"mode": "queued-write", "ref": older_ref})
     assert own["queued_write"]["ref"] == older_ref
     assert len(_pages_titled(vault, "Queued save 971")) == 1
@@ -1756,23 +1770,25 @@ def test_oauth_refresh_keeps_the_original_receipt_and_retry_identity(vault, tmp_
         old_session = principal_module.resolve_mcp_principal().origin_session.session_id
     asyncio.run(authority.tombstone(old_session, reason="fixture logout"))
     storage_get = authority._storage.get
-    collection_reads = []
+    checked_old_login, let_issuer_finish = threading.Event(), threading.Event()
 
-    async def count_read(key, *, collection):
-        collection_reads.append(collection)
+    async def hold_old_login(key, *, collection):
+        if key == old_session and collection == authority.sessions_collection:
+            checked_old_login.set()
+            assert await asyncio.to_thread(let_issuer_finish.wait, 5)
         return await storage_get(key, collection=collection)
 
-    monkeypatch.setattr(authority._storage, "get", count_read)
+    monkeypatch.setattr(authority._storage, "get", hold_old_login)
     failures = []
-    read_shapes = []
-    for ref in (older_ref, write_intake.ref_for("c" * 32)):
-        collection_reads.clear()
-        with pytest.raises(OpError) as unavailable:
-            send(different, "review_memory", {"mode": "queued-write", "ref": ref})
-        failures.append(unavailable.value.as_public_dict())
-        read_shapes.append(tuple(collection_reads))
+    try:
+        for ref in (older_ref, write_intake.ref_for("c" * 32)):
+            with pytest.raises(OpError) as unavailable:
+                send(different, "review_memory", {"mode": "queued-write", "ref": ref})
+            failures.append(unavailable.value.as_public_dict())
+        assert checked_old_login.is_set()
+    finally:
+        let_issuer_finish.set()
     assert failures[0] == failures[1]
-    assert read_shapes[0] == read_shapes[1] and read_shapes[0].count(authority.sessions_collection) == 2
 
 
 def test_an_unconfirmed_login_cannot_tell_whether_intake_storage_exists(vault, managers, drainer, monkeypatch):
@@ -1881,10 +1897,12 @@ def test_another_login_does_not_consume_a_failure_notice(
     assert len(rebuilt) == 2 and all(worker != save_thread for worker in rebuilt)
     with write_intake._store(vault, mode="read") as database:
         assert write_intake.write_intake_access.indexed(database)
-    own_result = _send(remember, vault, _remember_kwargs(vault, 968), principal=sender)
-    assert own_result["queued_writes_failed"] == 1
-    later = _send(remember, vault, _remember_kwargs(vault, 969), principal=sender)
-    assert "queued_writes_failed" not in later
+    notices = []
+    for marker in range(968, 972):
+        result = _send(remember, vault, _remember_kwargs(vault, marker), principal=sender)
+        if "queued_writes_failed" in result:
+            notices.append(result["queued_writes_failed"])
+    assert notices == [1]
     assert write_intake.read(vault, ref=first["queued_write"]["ref"])["queued_write"]["state"] == "failed"
 
 

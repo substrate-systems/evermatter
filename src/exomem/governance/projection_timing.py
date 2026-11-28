@@ -761,7 +761,7 @@ _REFUSAL_SPIN_TAIL_S = 0.002
 _LOOP_WAKE_MARGIN_S = 0.003
 
 
-def pad_to_refusal_floor(started_at: float) -> bool:
+def pad_to_refusal_floor(started_at: float, *, floor_ms: int = RESTRICTED_REFUSAL_FLOOR_MS) -> bool:
     """Hold a refusal on this thread until the floor has passed since ``started_at``.
 
     Returns True when the refusal work alone ran past the floor. An overrun is
@@ -770,7 +770,7 @@ def pad_to_refusal_floor(started_at: float) -> bool:
     missing one.
     """
 
-    deadline = float(started_at) + RESTRICTED_REFUSAL_FLOOR_MS / 1000.0
+    deadline = float(started_at) + floor_ms / 1000.0
     now = time.perf_counter()
     if now > deadline:
         return True

@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
+import time
 from collections.abc import Mapping
 from typing import Any
 
-from . import auth_sessions, cloud_cell
+from . import auth_sessions, cloud_cell, request_budget
 from .governance.principal import RequestPrincipal
 
 # These paths belong to the intake's stored principal record, not user vocabulary.
@@ -19,6 +21,9 @@ _LEGACY_SCOPE = ""
 _INVALID_SCOPE = "invalid"
 _FAMILY_PREFIX = "family:"
 Scopes = tuple[str, ...] | None
+# One bounded issuer read for an earlier alias, with the same completion floor on misses.
+_LEGACY_LOOKUP_MS = 250
+_LEGACY_LOOKUP_SLOTS = threading.BoundedSemaphore(2)
 
 
 def _path_value(record: Mapping[str, Any], path: str) -> Any:
@@ -80,38 +85,47 @@ def row_matches(row: sqlite3.Row, allowed: Scopes, *, prior_login=None) -> bool:
         return False
 
 
-def same_legacy_family(current: Mapping[str, Any], stored: Mapping[str, Any], *, restore) -> bool:
+def same_legacy_family(current: Mapping[str, Any], stored: Mapping[str, Any], *, restore, started_at: float) -> bool:
     """Confirm one older access identifier belongs to the currently verified refresh family."""
-    family = current.get("receipt_family")
-    return bool(family and _legacy_binding_matches(current, stored)
-                and auth_sessions.legacy_receipt_family(restore(current), restore(stored)) == family)
+    deadline = started_at + _LEGACY_LOOKUP_MS / 1000.0
+    try:
+        return request_budget.bounded_blocking_call(
+            lambda: auth_sessions.legacy_receipt_family(restore(current), restore(stored)) == current["receipt_family"],
+            remaining=lambda: deadline - time.perf_counter(), slots=_LEGACY_LOOKUP_SLOTS, wait_for_slot=False,
+        )
+    except TimeoutError:
+        # Local administration can still recover the saved input. A late result never releases this reply.
+        return False
 
 
-def _legacy_binding_matches(current: Mapping[str, Any], stored: Mapping[str, Any]) -> bool:
+def legacy_alias_candidate(current: Mapping[str, Any], stored: Mapping[str, Any]) -> bool:
     return (
-        stored.get("receipt_family") is None
+        isinstance(current.get("receipt_family"), str)
+        and stored.get("receipt_family") is None
         and isinstance(_path_value(stored, "origin_session.session_id"), str)
         and all(_path_value(current, field) == _path_value(stored, field) for field in _BINDING_FIELDS)
     )
 
 
 def exact_lookup_matches(
-    row: sqlite3.Row | None, current: Mapping[str, Any] | None, allowed: Scopes, *, restore,
+    row: sqlite3.Row | None, current: Mapping[str, Any] | None, allowed: Scopes, *, restore, started_at: float,
 ) -> bool:
-    """Use the same number of issuer checks for a missing or withheld reference."""
+    """Release an exact match or finish an ambiguous denial at the legacy lookup floor."""
     exact = row is not None and row_matches(row, allowed)
-    if allowed is None or current is None or current.get("receipt_family") is None:
+    if exact or allowed is None or current is None or current.get("receipt_family") is None:
         return exact
-    stored = None
-    if row is not None and not exact:
+    from .governance import projection_timing
+
+    if row is not None:
         try:
             candidate = json.loads(row["principal"])
         except (TypeError, ValueError):
             candidate = None
-        if isinstance(candidate, Mapping) and _legacy_binding_matches(current, candidate):
-            stored = candidate
-    family = auth_sessions.legacy_receipt_family(restore(current), restore(stored or current))
-    return exact or (stored is not None and family == current["receipt_family"])
+        if (isinstance(candidate, Mapping) and legacy_alias_candidate(current, candidate)
+                and same_legacy_family(current, candidate, restore=restore, started_at=started_at)):
+            return True
+    projection_timing.pad_to_refusal_floor(started_at, floor_ms=_LEGACY_LOOKUP_MS)
+    return False
 
 
 def indexed(conn: sqlite3.Connection) -> bool:
@@ -135,7 +149,9 @@ def ensure_index(conn: sqlite3.Connection) -> None:
         ) VIRTUAL
     """)
     conn.execute("CREATE INDEX intake_receipt_scope ON intake(receipt_scope, state, seq)")
-    conn.execute("CREATE INDEX intake_receipt_retry_scope ON intake(origin, receipt_scope, finished_at + origin_ttl)")
+    conn.execute("CREATE INDEX intake_receipt_retry_scope "
+                 "ON intake(origin, receipt_scope, finished_at + origin_ttl DESC, seq DESC)")
+    conn.execute("CREATE INDEX intake_receipt_retry_sequence ON intake(origin, receipt_scope, seq DESC)")
     conn.execute("CREATE INDEX intake_receipt_notice ON intake(receipt_scope) "
                  "WHERE state = 'failed' AND named_at IS NULL")
     conn.execute("CREATE TABLE intake_receipt_counts (scope TEXT, state TEXT, n INTEGER, PRIMARY KEY(scope, state))")
