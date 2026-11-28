@@ -279,7 +279,7 @@ class StoreChange:
     #: left to move and it is empty.
     vacated_folders: tuple[str, ...] = ()
     relationship_change: relationships.Change | None = None
-    anchor_landing: unit_anchors.AnchorLanding | None = None
+    anchor_landings: tuple[unit_anchors.AnchorLanding, ...] = ()
 
     @property
     def paths(self) -> tuple[str, ...]:
@@ -313,13 +313,13 @@ class StoreChange:
             seen_paths.add(self.relationship_change.projected_base.path)
         if not {seen.rel for seen in self.files_seen} <= seen_paths:
             raise ValueError("a store change records a file that it does not change")
-        if self.anchor_landing is not None:
+        for landing in self.anchor_landings:
             # An alias can outlive the request. Keep it only with the revision that gains the anchor.
-            target = self.anchor_landing.identity.parent_path
+            target = landing.identity.parent_path
             expected = self.expect.get(target)
-            if (expected is None or expected.revision is None or not expected.projected
+            if (expected is None or expected.revision is None or (landing.require_projected and not expected.projected)
                     or not any(put.rel == target for put in self.puts)):
-                raise ValueError("an anchor landing requires a guarded projected page write")
+                raise ValueError("an anchor landing requires its guarded page write")
 
 
 @dataclass(frozen=True, slots=True)
@@ -1048,8 +1048,8 @@ def commit(
                 ).fetchone()
             ):
                 audit.intents[base.path] = ("delete", None)
-        if change.anchor_landing is not None:
-            unit_anchors.land(tx, change.anchor_landing)
+        if change.anchor_landings:
+            unit_anchors.land(tx, change.anchor_landings)
         if overlay:
             # The overlay job settles the rows that the registries under ``_Schema`` derive.
             rederive.record_overlay_change(tx, revision)

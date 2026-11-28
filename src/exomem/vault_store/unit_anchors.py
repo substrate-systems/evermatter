@@ -183,6 +183,13 @@ def persist(inbox: AnchorInbox, writer) -> bool:
 class AnchorLanding:
     old_ref: str
     identity: relationships.UnitIdentity
+    require_projected: bool = True
+
+    @classmethod
+    def proposed(
+        cls, reference: str, path: str, anchor: str, parent: str | None, *, require_projected: bool,
+    ) -> AnchorLanding:
+        return cls(reference, relationships.UnitIdentity(uuid.uuid4().hex, path, anchor, parent), require_projected)
 
 
 @dataclass(frozen=True, slots=True)
@@ -363,7 +370,7 @@ def _apply(writer: CollectionWriter, unit_ref: str, who: RequestPrincipal, now: 
                     return Outcome.RETRY
                 batch.commit_batch(
                     writer, [vault.PlannedWrite(root / rel, text)], vault_root=root,
-                    lifecycle=batch.Lifecycle(expect={rel: expect}), anchor_landing=landing,
+                    lifecycle=batch.Lifecycle(expect={rel: expect}), anchor_landings=(landing,),
                     post_commit_fanout=False, commit_point=False,
                 )
     except (held_fs.HeldFsError, OSError, projector.BoundaryBusy, write.StoreConflict,
@@ -389,16 +396,27 @@ def _prepare(
     page.used = {candidate.anchor for candidate in state.document.units}
     page.used.update(identity.anchor for identity in relationships.units_on(tx, rel))
     anchor = page.anchor(unit)
-    identity = relationships.UnitIdentity(uuid.uuid4().hex, rel, anchor, state.parent_ref)
-    return observe_memory._splice_relationship_anchors(page), AnchorLanding(unit_ref, identity)
+    landing = AnchorLanding.proposed(unit_ref, rel, anchor, state.parent_ref, require_projected=True)
+    return observe_memory._splice_relationship_anchors(page), landing
 
 
-def land(tx: Connection, landing: AnchorLanding) -> None:
+def land(tx: Connection, landings: tuple[AnchorLanding, ...]) -> None:
     """Record the new identity and consume all requests in the page transaction."""
-    relationships.register_identities(tx, (landing.identity,))
-    tx.execute("INSERT INTO store_unit_aliases (old_ref, unit_id) VALUES (?, ?)",
-               (landing.old_ref, landing.identity.id))
-    tx.execute("DELETE FROM store_unit_anchor_requests WHERE unit_ref = ?", (landing.old_ref,))
+    located = relationships.identities_at(tx, {landing.identity.locator for landing in landings})
+    added = []
+    for landing in landings:
+        if landing.identity.locator not in located:
+            located[landing.identity.locator] = landing.identity
+            added.append(landing.identity)
+    relationships.register_identities(tx, tuple(added))
+    tx.executemany(
+        "INSERT INTO store_unit_aliases (old_ref, unit_id) VALUES (?, ?) ON CONFLICT(old_ref) DO NOTHING",
+        ((landing.old_ref, located[landing.identity.locator].id) for landing in landings),
+    )
+    tx.executemany(
+        "DELETE FROM store_unit_anchor_requests WHERE unit_ref = ?",
+        ((landing.old_ref,) for landing in landings),
+    )
 
 
 def lookup_many(tx: Connection, references: Iterable[str]) -> dict[str, relationships.UnitIdentity]:

@@ -21,6 +21,7 @@ from .vault_store import relationships
 if TYPE_CHECKING:
     from . import epistemic_graph, semantic_contract, semantic_index, semantic_units, vault
     from .vault_store import read
+    from .vault_store.unit_anchors import AnchorLanding
 
 Edge = tuple[str, str]
 
@@ -34,6 +35,7 @@ class StoredPlan:
     writes: tuple[vault.PlannedWrite, ...] = ()
     guards: tuple[vault.PathGuard, ...] = ()
     target_paths: tuple[str, ...] = ()
+    anchor_landings: tuple[AnchorLanding, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -445,6 +447,26 @@ def plan_change(
         supersession_check=supersession_check, expected_retirement=(source_id, wanted_keys, last_retired),
     )
     return StoredPlan(digest, change if added or retired else None, writes, guards, tuple(sorted(paths)))
+
+
+def plan_retire(root: Path, location: relationships.UnitLocator, *, reason: str | None) -> StoredPlan | None:
+    """Retire this unit's own relationships in the commit that removes it."""
+    from .governance.principal import effective_principal
+    from .vault_store import read
+
+    with read.snapshot(root) as view:
+        identity = relationships.identities_at(view.connection, {location}).get(location)
+        if identity is None:
+            return None
+        retired = relationships.active_incident_ids(view.connection, identity.id)
+    if not retired:
+        return None
+    digest = hashlib.sha256(json.dumps(retired, separators=(",", ":")).encode()).hexdigest()
+    return StoredPlan(digest, relationships.Change(
+        actor=effective_principal().audience_id,
+        retired=tuple(relationships.Retirement(identity) for identity in retired),
+        reason=reason or "Retire a semantic unit.",
+    ))
 
 
 def with_stored_facts(

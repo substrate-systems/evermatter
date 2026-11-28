@@ -47,6 +47,7 @@ from .mutation_timings import MutationTimings, write_timings_enabled
 from .vault_store import mode as store_mode
 from .vault_store import read as store_read
 from .vault_store import relationships as stored_relationships
+from .vault_store import unit_anchors
 
 ObserveOperation = Literal["add", "update", "remove", "validate", "supersede", "assess"]
 _OPERATIONS: tuple[str, ...] = get_args(ObserveOperation)
@@ -136,6 +137,7 @@ def observe_memory(
     span: str | None = None,
     expected_fingerprint: str | None = None,
     expected_hash: str | None = None,
+    expected_revision: int | None = None,
     transition_token: str | None = None,
     relation_disposition: str | None = None,
     relation_review_hash: str | None = None,
@@ -164,6 +166,7 @@ def observe_memory(
             f"validate_only previews a supersede or assess; preview {op} as operation validate",
         )
     previewing = op == "validate" or bool(validate_only)
+    store_edges = store_mode.store_mode_for_reads(vault_root)
     if unit is not None and unit_ref:
         raise ObserveMemoryError(
             "INVALID_OBSERVE_INPUT",
@@ -217,7 +220,7 @@ def observe_memory(
             "UNIT_REFERENCE_REQUIRED",
             f"{op} requires the current unit_ref",
         )
-    if op in {"update", "remove"} and unit is None and (
+    if not store_edges and op in {"update", "remove"} and unit is None and (
         not expected_hash or not expected_fingerprint
     ):
         raise ObserveMemoryError(
@@ -269,8 +272,6 @@ def observe_memory(
         except provenance.OriginError as error:
             raise ObserveMemoryError(error.code, error.reason) from error
 
-    from .vault_store import unit_anchors
-
     alias = unit_anchors.lookup(vault_root, unit_ref) if unit_ref else None
     alias_admitted = alias is not None and alias.parent_path in egress.full_release_among(
         vault_root, (alias.parent_path,),
@@ -314,6 +315,15 @@ def observe_memory(
         code = "STALE_PARENT_HASH" if error.code == "STALE_EDIT" else error.code
         raise ObserveMemoryError(code, error.reason) from error
 
+    stored_page = store_read.owned_meta(vault_root, editable.rel_path) if store_edges else None
+    if expected_revision is not None and (
+        stored_page is None or type(expected_revision) is not int or stored_page.revision != expected_revision
+    ):
+        raise ObserveMemoryError(
+            "STALE_PAGE_REVISION", "the parent does not have the expected revision; read it again",
+        )
+    if stored_page is not None and stored_page.sha256 != editable.raw_hash:
+        raise ObserveMemoryError("STALE_PARENT_HASH", "the parent changed while it was read")
     current = semantic_index.selected_parent_index_state(
         vault_root, editable.rel_path, source=editable.original_text
     )
@@ -347,21 +357,29 @@ def observe_memory(
                     "are unavailable",
                     "Restore admitted definitions and read the unit again.",
                 )
+            status = resolution.status
+            if store_edges and status == "missing" and semantic_units.fingerprint_bound_parent(unit_ref):
+                status = "stale"
             code = {
                 "stale": "STALE_UNIT_REFERENCE",
                 "ambiguous": "AMBIGUOUS_UNIT_REFERENCE",
                 "missing": "UNIT_NOT_FOUND",
-            }.get(resolution.status, "UNIT_NOT_FOUND")
+            }.get(status, "UNIT_NOT_FOUND")
             raise ObserveMemoryError(
                 code,
-                f"unit reference is {resolution.status}; re-read the parent and retry",
+                f"unit reference is {status}; re-read the parent and retry",
             )
         current_unit = resolution.unit
 
     frontmatter, body, _ = vault.parse_frontmatter(editable.original_text)
     if current_unit is not None and proposal_mode in {"update", "remove"}:
         _guard_nested_observation_span(body, current_unit)
-    store_edges = store_mode.store_mode_for_reads(vault_root)
+    reserved_anchors = set()
+    if stored_page is not None:
+        with store_read.snapshot(vault_root) as snapshot:
+            reserved_anchors = stored_relationships.anchor_names(
+                snapshot.connection, (editable.rel_path,),
+            ).get(editable.rel_path, set())
     stored_arguments: tuple[unit_edges.Edge, ...] = ()
     target_anchor: str | None = None
     removed_unit = None
@@ -389,6 +407,7 @@ def observe_memory(
             for unit in current.document.units
             if unit.anchor
         }
+        existing_anchors.update(reserved_anchors)
         resolved = (
             _span_claim_target(body, str(span), current.document, existing_anchors)
             if span is not None
@@ -742,6 +761,9 @@ def observe_memory(
             for unit in current.document.units
             if unit.anchor and unit is not current_unit
         }
+        existing_anchors.update(reserved_anchors)
+        if current_unit is not None:
+            existing_anchors.discard(current_unit.anchor)
         requested_anchor = _requested_anchor(id, existing_anchors)
         target_anchor = requested_anchor or (
             current_unit.anchor
@@ -874,7 +896,11 @@ def observe_memory(
     )
     if unchanged_unit:
         after_body = body
-    if (store_edges and target_anchor is not None
+    if stored_page is not None and removed_unit is not None and proposal_mode == "remove" and removed_unit.anchor:
+        relationship_plan = unit_edges.plan_retire(
+            vault_root, (editable.rel_path, removed_unit.anchor, current.parent_ref), reason=reason,
+        )
+    elif (store_edges and target_anchor is not None
             and (stored_arguments or replace_stored)):
         predecessor_anchor = resolved.unit.anchor if op == "supersede" and resolved.unit else None
         try:
@@ -1017,6 +1043,33 @@ def observe_memory(
                 dated_default_outcome=dated_default_outcome,
                 placement_outcome=placement_outcome,
                 warnings=link_warnings,
+            )
+
+        if stored_page is not None:
+            from .vault_store.write import Expect
+
+            source_unit = resolved.unit if op in {"supersede", "assess"} else current_unit
+            alias_anchor = resolved.anchor if op == "supersede" else target_anchor
+            landings = list(relationship_plan.anchor_landings) if relationship_plan is not None else []
+            if source_unit is not None and source_unit.anchor is None and source_unit.unit_ref:
+                if alias_anchor is None:
+                    taken = {item.anchor for item in current.document.units} | reserved_anchors
+                    alias_anchor = _resolved_claim(body, source_unit, taken).anchor
+                landings.append(unit_anchors.AnchorLanding.proposed(
+                    source_unit.unit_ref, editable.rel_path, alias_anchor, current.parent_ref, require_projected=False,
+                ))
+            metas = {editable.rel_path: stored_page}
+            other_paths = {landing.identity.parent_path for landing in landings} - metas.keys()
+            if other_paths:
+                with store_read.snapshot(vault_root) as snapshot:
+                    metas.update(snapshot.page_metas(other_paths))
+                if not other_paths <= metas.keys():
+                    raise _relationship_end_missing()
+            preflight = replace(
+                preflight, anchor_landings=tuple(landings),
+                store_expectations={
+                    path: Expect(revision=meta.revision, sha256=meta.sha256) for path, meta in metas.items()
+                },
             )
 
         try:
@@ -1492,10 +1545,15 @@ def _plan_stored_relationships(
         if unit_paths and egress.caller_restricted(root):
             if egress.full_release_among(root, unit_paths) != unit_paths:
                 raise _relationship_end_missing()
+        anchor_names = {}
+        if unit_paths:
+            with store_read.snapshot(root) as snapshot:
+                anchor_names = stored_relationships.anchor_names(snapshot.connection, unit_paths)
         for kind, path, fragment in locators:
             request_budget.checkpoint()
             if path not in pages:
-                pages[path] = _read_relationship_page(root, path)
+                page = pages[path] = _read_relationship_page(root, path)
+                page.used = {unit.anchor for unit in page.state.document.units} | anchor_names.get(path, set())
             page = pages[path]
             unit = None if fragment is None else page.state.document.resolve_fragment(fragment).unit
             if fragment is not None and unit is None:
@@ -1539,6 +1597,15 @@ def _plan_stored_relationships(
             preserved_types=registry.keys_with("replaces"),
             supersession_check=supersession_check,
         )
+        if plan is not None and writes:
+            landings = tuple(
+                unit_anchors.AnchorLanding.proposed(
+                    reference, path, anchor, page.state.parent_ref, require_projected=False,
+                )
+                for path, page in pages.items() if page.guard is not None
+                for reference, anchor in page.anchored.items()
+            )
+            plan = replace(plan, anchor_landings=landings)
     return semantic_units.apply_splices(body, primary.edits), plan
 
 

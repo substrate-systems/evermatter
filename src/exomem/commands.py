@@ -9391,6 +9391,7 @@ def op_observe_memory(
     span: str | None = None,
     expected_fingerprint: str | None = None,
     expected_hash: str | None = None,
+    expected_revision: int | None = None,
     transition_token: str | None = None,
     relation_disposition: str | None = None,
     relation_review_hash: str | None = None,
@@ -9421,6 +9422,7 @@ def op_observe_memory(
         span: Exact claim text for supersede/assess when the unit id is unknown; names the one list item it lies in.
         expected_fingerprint: Current fingerprint for update/remove and existing-unit preview.
         expected_hash: Current parent hash for update/remove.
+        expected_revision: Optional store-mode parent revision. A stale revision refuses the write.
         transition_token: From validate.
         relation_disposition: Semantic review disposition (existing page).
         relation_review_hash: Transition hash the reviewed-none covers.
@@ -9534,6 +9536,7 @@ def op_observe_memory(
             span=span,
             expected_fingerprint=expected_fingerprint,
             expected_hash=expected_hash,
+            expected_revision=expected_revision,
             transition_token=transition_token,
             relation_disposition=relation_disposition,
             relation_review_hash=relation_review_hash,

@@ -23,9 +23,10 @@ class SemanticUnitParentCitation:
     updated: str
     superseded_by: tuple[str, ...]
     content_hash: str
+    revision: int | None = None
 
     def as_dict(self) -> dict[str, Any]:
-        return {
+        citation = {
             "path": self.path,
             "ref": self.ref,
             "title": self.title,
@@ -35,6 +36,9 @@ class SemanticUnitParentCitation:
             "superseded_by": list(self.superseded_by),
             "content_hash": self.content_hash,
         }
+        if self.revision is not None:
+            citation["revision"] = self.revision
+        return citation
 
 
 @dataclass(frozen=True, slots=True)
@@ -114,10 +118,14 @@ def read_semantic_unit(
     )
     parsed_frontmatter, body, _ = vault.parse_frontmatter(page.content)
     resolution = state.document.resolve_unit(unit_ref) if resolve is None else resolve(state.document)
+    from .vault_store import read as store_read
+
+    stored = store_read.owned_meta(vault_root, page.path)
     parent = _parent_citation(
         page,
         state.document.parent_ref,
         frontmatter=dict(frontmatter) if frontmatter is not None else parsed_frontmatter,
+        revision=stored.revision if stored is not None and stored.sha256 == page.content_hash else None,
     )
     if resolution.unit is not None and any(
         start < resolution.unit.span.end_offset and resolution.unit.span.start_offset < end
@@ -160,6 +168,7 @@ def _parent_citation(
     parsed_parent_ref: str | None,
     *,
     frontmatter: dict[str, Any],
+    revision: int | None = None,
 ) -> SemanticUnitParentCitation:
     return SemanticUnitParentCitation(
         path=page.path,
@@ -170,6 +179,7 @@ def _parent_citation(
         updated=_date_text(frontmatter.get("updated")),
         superseded_by=tuple(_string_list(frontmatter.get("superseded_by"))),
         content_hash=page.content_hash,
+        revision=revision,
     )
 
 

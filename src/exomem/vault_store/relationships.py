@@ -172,6 +172,28 @@ def units_on(tx: Connection, path: str) -> Iterator[UnitIdentity]:
         yield UnitIdentity(*row)
 
 
+def anchor_names(tx: Connection, paths: Iterable[str]) -> dict[str, set[str]]:
+    """Anchor names that still have a stable identity, including retained orphans."""
+    result: dict[str, set[str]] = {}
+    for path, anchor in tx.execute(
+        "SELECT unit.parent_path, unit.anchor FROM json_each(?) AS wanted"
+        " CROSS JOIN store_unit_ids AS unit ON unit.parent_path = wanted.value",
+        (json.dumps(tuple(dict.fromkeys(paths))),),
+    ):
+        result.setdefault(path, set()).add(anchor)
+    return result
+
+
+def active_incident_ids(tx: Connection, unit_id: str) -> tuple[str, ...]:
+    """The active relationships at either end of one unit, deduplicating self-links."""
+    return tuple(row[0] for row in tx.execute("""
+        SELECT id FROM store_relationships WHERE source_unit_id = ?1 AND retired_revision IS NULL
+        UNION
+        SELECT id FROM store_relationships WHERE target_unit_id = ?1 AND retired_revision IS NULL
+        ORDER BY id
+    """, (unit_id,)))
+
+
 def outgoing_on(tx: Connection, path: str) -> Iterator[BoundRelationship]:
     """Stream the active edges for a source page in stable anchor and relationship order."""
     yield from outgoing_for_paths(tx, (path,))

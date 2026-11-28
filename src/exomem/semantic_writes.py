@@ -18,7 +18,7 @@ from collections.abc import Callable, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from . import (
     activation_manifest,
@@ -55,6 +55,10 @@ from . import (
 from .kbdir import managed_form, managed_relative, managed_split
 from .mutation_timings import MutationTimings, mutation_timing_span
 from .vault_store import read
+
+if TYPE_CHECKING:
+    from .vault_store.unit_anchors import AnchorLanding
+    from .vault_store.write import Expect as StoreExpectation
 
 log = logging.getLogger(__name__)
 
@@ -1157,6 +1161,8 @@ class ExistingPreflight:
     #: Review fields the caller sent for a page that takes no relation review; the write drops them.
     ignored_review_fields: tuple[str, ...] = ()
     relationship_plan: unit_edges.StoredPlan | None = None
+    store_expectations: Mapping[str, StoreExpectation] | None = None
+    anchor_landings: tuple[AnchorLanding, ...] = ()
 
     @property
     def before_hash(self) -> str:
@@ -2809,6 +2815,8 @@ def _commit_existing_locked(
                 _vocabulary_auxiliaries=manifest,
                 _validate_prepared_bindings=validate_bindings,
                 _relationship_change=relationship_plan.change if relationship_plan else None,
+                _store_expectations=preflight.store_expectations,
+                _anchor_landings=preflight.anchor_landings,
             )
     except vault.PathGuardError as error:
         _recheck_origin_guards(root, origin_guards)

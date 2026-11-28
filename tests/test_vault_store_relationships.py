@@ -181,6 +181,10 @@ def test_assess_anchors_the_far_end_and_later_changes_only_relationships(
     assert stored_body(served, source_path) == alpha
     [(anchor,)] = rows(served, "SELECT anchor FROM store_unit_ids WHERE parent_path = ?", target_path)
     assert stored_body(served, target_path) == beta.replace(b"Light the lamp.", f"Light the lamp. ^{anchor}".encode())
+    assert rows(served, """
+        SELECT alias.old_ref FROM store_unit_aliases AS alias
+        JOIN store_relationships AS edge ON alias.unit_id = edge.target_unit_id
+    """) == [(old.unit_ref,)]
     assert rows(served, "SELECT reason FROM store_relationship_history") == [("Record the support.",)]
     page_revisions = "SELECT path,revision,sha256 FROM store_pages WHERE path IN (?,?) ORDER BY path"
     before = rows(served, page_revisions, source_path, target_path)

@@ -12,6 +12,7 @@ from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_migration import ALPHA, BETA, vault  # noqa: F401
 from test_vault_store_read_write import rows, stored, stored_body, writer  # noqa: F401
 from test_vault_store_served import call, store_thread
+from test_vault_store_write_path import served  # noqa: F401
 
 from exomem import commands, context_refs, epistemic_graph, semantic_index, served_context
 from exomem import vault as vault_files
@@ -195,10 +196,10 @@ def test_a_link_follows_a_replaced_anchor_only_when_the_destination_is_visible(s
             write.PagePut(destination, b"# Dispatch\n\n- [rule] Check the tide. ^current\n"),
         ),
         expect={destination: write.Expect(revision=revision, projected=True)},
-        anchor_landing=unit_anchors.AnchorLanding(
+        anchor_landings=(unit_anchors.AnchorLanding(
             context_refs.vault_ref(BETA) + "#old",
             relationships.UnitIdentity("tide", destination, "current"),
-        ),
+        ),),
     ))
 
     assert rows(stored, "SELECT target_path, fragment, resolution FROM graph_unit_links WHERE source_path = ?", ALPHA) == [
@@ -211,3 +212,57 @@ def test_a_link_follows_a_replaced_anchor_only_when_the_destination_is_visible(s
     assert epistemic_graph.indexed_unit_parent_path_resolution(
         stored, old_ref, keep=lambda path: path != destination,
     ) == ([], False)
+
+
+def test_update_pins_an_unanchored_reference_in_the_page_commit(served, writer):  # noqa: F811
+    path = "Knowledge Base/Notes/Observations/Ferry.md"
+    original = (
+        b"---\ntitle: Ferry\ntype: insight\nstatus: active\n---\n\n# Ferry\n\n"
+        b"- [rule] Check the tide.\n"
+        b"\n## Claim\n- category: rule\n- id: dock-old\n\nUse the west dock.\n"
+        b"\n## Claim\n- category: rule\n- id: dock-current\n- relations: supersedes: [[#^dock-old]]\n"
+        b"\nUse the east dock.\n"
+    )
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Record the ferry rules.", puts=(write.PagePut(path, original),),
+    ))
+    with principal.library_scope():
+        old = semantic_index.selected_parent_index_state(served, path).document.units[0]
+        before = commands.read_memory_stored(served, path=path, unit_ref=old.unit_ref)
+        assert before["unit"]["anchor"] is None
+        revision = before["parent"]["revision"]
+        arguments = {
+            "path": path, "unit_ref": old.unit_ref, "operation": "update",
+            "content": "Check the spring tide.", "category": "rule", "reason": "Clarify the tide rule.",
+            "kind": "claim",
+        }
+        with pytest.raises(ValueError, match="STALE_PAGE_REVISION"):
+            commands.op_observe_memory(served, **arguments, expected_revision=revision - 1)
+        assert stored_body(served, path) == original
+        result = commands.op_observe_memory(served, **arguments, expected_revision=revision)
+        found = commands.read_memory_stored(served, path=path, unit_ref=old.unit_ref)
+
+    assert found["status"] == "found"
+    assert found["unit"]["unit_ref"] == result["unit_ref"]
+    assert found["unit"]["content"] == "Check the spring tide."
+    assert found["parent"]["revision"] > revision
+    [(anchor, unit_id)] = rows(served, """
+        SELECT u.anchor, u.id FROM store_unit_aliases a JOIN store_unit_ids u ON u.id = a.unit_id
+        WHERE a.old_ref = ?
+    """, old.unit_ref)
+    assert anchor == found["unit"]["anchor"]
+
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Link the tide report.",
+        relationship_change=relationships.Change(actor="owner", added=(
+            relationships.Relationship("tide-table", unit_id, "supports", target_page_path=BETA),
+        )),
+    ))
+    with principal.library_scope():
+        commands.op_observe_memory(
+            served, path=path, unit_ref=old.unit_ref, operation="remove", reason="Retire the tide rule.",
+        )
+        assert commands.read_memory_stored(served, path=path, unit_ref=old.unit_ref)["status"] == "stale"
+    assert rows(served, """
+        SELECT action, reason FROM store_relationship_history WHERE relationship_id = ? ORDER BY revision
+    """, "tide-table") == [("add", "Link the tide report."), ("retire", "Retire the tide rule.")]
