@@ -636,7 +636,7 @@ def _owner_alive(owner: str | None, mine: str | None, state_dir: Path) -> bool:
 class _FinishedOrigin:
     intake_id: str
     state: str
-    expires_at: float
+    retained_until: float
 
 
 class Drainer:
@@ -812,7 +812,7 @@ class Drainer:
         finished = self._finished_origins.get(origin)
         if finished is None:
             return None
-        if finished.expires_at <= time.time():
+        if finished.retained_until <= time.time():
             del self._finished_origins[origin]
             return None
         return finished.intake_id, finished.state
@@ -859,10 +859,12 @@ class Drainer:
             if origin is not None and self._open_origins.get(origin) == intake_id:
                 del self._open_origins[origin]
             self._finished_origins = {
-                key: value for key, value in self._finished_origins.items() if value.expires_at > now
+                key: value for key, value in self._finished_origins.items() if value.retained_until > now
             }
             if origin is not None and expires_at is not None and expires_at > now:
-                self._finished_origins[origin] = _FinishedOrigin(intake_id, state, expires_at)
+                previous = self._finished_origins.get(origin)
+                retained_until = expires_at if previous is None else max(expires_at, previous.retained_until)
+                self._finished_origins[origin] = _FinishedOrigin(intake_id, state, retained_until)
 
     def _load(self, *, expect_store: bool = False, deadline: float | None = None) -> None:
         """Read the open count and the origin index in one query."""
@@ -888,8 +890,10 @@ class Drainer:
             # Sorting the selected rows preserves the expiry index scan and resolves legacy duplicates.
             for row in sorted(rows, key=lambda receipt: receipt["seq"]):
                 if row["state"] not in _OPEN_STATES:
+                    expiry = row["finished_at"] + row["origin_ttl"]
+                    previous = finished_origins.get(row["origin"])
                     finished_origins[row["origin"]] = _FinishedOrigin(
-                        row["id"], row["state"], row["finished_at"] + row["origin_ttl"],
+                        row["id"], row["state"], expiry if previous is None else max(expiry, previous.retained_until),
                     )
                     continue
                 open_count += 1
@@ -1474,7 +1478,11 @@ class Admission:
         # A missing database leaves the indexed receipt as the only available evidence.
         with _store(self.drainer.vault_root, mode="read") as conn:
             now = time.time()
-            row = conn.execute("SELECT * FROM intake WHERE id = ? AND origin = ?", (intake_id, self.origin)).fetchone()
+            row = conn.execute(
+                "SELECT * FROM intake WHERE id = ? AND origin = ? "
+                "AND (state IN ('queued', 'applying') OR finished_at + origin_ttl > ?)",
+                (intake_id, self.origin, now),
+            ).fetchone()
             if row is None:
                 # The partial unique index matches these two closed intake states.
                 row = conn.execute(

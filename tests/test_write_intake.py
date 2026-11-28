@@ -1676,6 +1676,8 @@ def test_personal_receipt_release_uses_the_original_verified_login(
 
 
 def test_oauth_refresh_keeps_the_original_receipt_and_retry_identity(vault, tmp_path, managers, drainer, monkeypatch):
+    from types import SimpleNamespace
+
     from fastmcp.server import dependencies
     from test_session_oauth import _proxy
 
@@ -1751,15 +1753,21 @@ def test_oauth_refresh_keeps_the_original_receipt_and_retry_identity(vault, tmp_
         database.execute(
             "INSERT INTO intake (id, origin, origin_ttl, command, principal, state, accepted_at, updated_at, "
             "next_attempt_at, finished_at) SELECT ?, origin, origin_ttl, command, ?, 'failed', accepted_at, "
-            "updated_at, next_attempt_at, finished_at FROM intake WHERE id = ?",
+            "updated_at, next_attempt_at, finished_at - 80 FROM intake WHERE id = ?",
             ("e" * 32, json.dumps(foreign_binding), current_ref.removeprefix(write_intake.REF_PREFIX)),
         )
+        (original_expiry,) = database.execute(
+            "SELECT finished_at + origin_ttl FROM intake WHERE id = ?", (current_ref.removeprefix(write_intake.REF_PREFIX),),
+        ).fetchone()
     write_intake.stop(vault)
     write_intake.start(vault)
     with pytest.raises(OpError) as hidden_retry:
         send(refreshed, "remember", older)
     assert hidden_retry.value.code == "QUEUED_WRITE_NOT_FOUND"
     assert send(refreshed, "remember", now)["queued_write"]["ref"] == write_intake.ref_for("d" * 32)
+    with monkeypatch.context() as clock:
+        clock.setattr(write_intake, "time", SimpleNamespace(**{**vars(time), "time": lambda: original_expiry - 30}))
+        assert send(refreshed, "remember", now)["queued_write"]["ref"] == current_ref
     own = send(refreshed, "review_memory", {"mode": "queued-write", "ref": older_ref})
     assert own["queued_write"]["ref"] == older_ref
     assert len(_pages_titled(vault, "Queued save 971")) == 1
