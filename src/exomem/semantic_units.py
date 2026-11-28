@@ -1630,6 +1630,12 @@ def _stable_json(value: Any) -> str:
     )
 
 
+def fingerprint_bound_parent(reference: str) -> str | None:
+    """Return the parent locator of a reference with the parser's fingerprint fragment."""
+    parent, separator, fragment = reference.rpartition("#")
+    return parent if parent and separator and _UNIT_IDENTITY_RE.fullmatch(fragment) else None
+
+
 def is_unit_anchor_shaped(fragment: str) -> bool:
     """Whether `fragment` is written the way a unit is addressed, found or not.
 

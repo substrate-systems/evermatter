@@ -1357,6 +1357,20 @@ def _server(root):
         return server
 
 
+def offer_unit_anchors(root, requests) -> int:
+    """Use an existing store thread only. Return the count that did not fit."""
+    server = _SERVERS.get(root) or _SERVERS.get(Path(root).resolve())
+    if server is None:
+        return len(requests)
+    dropped = server._anchor_inbox.offer(requests)
+    if dropped < len(requests) and server._condition.acquire(blocking=False):
+        try:
+            server._condition.notify()
+        finally:
+            server._condition.release()
+    return dropped
+
+
 def on_store_thread(vault_root) -> bool:
     """Whether this thread is the store thread of ``vault_root``, which derives what its commits owe
     before it takes a request, one slice at a time (``StoreServer._derive_owed``). A plain dict read."""
@@ -1468,7 +1482,10 @@ class StoreServer:
     """
 
     def __init__(self, root, manager):
+        from ..vault_store.unit_anchors import AnchorInbox
+
         self.root, self.manager = root, manager
+        self._anchor_inbox = AnchorInbox()
         self.session = self.runtime = None
         self.refusal = ("COLLECTION_STORE_UNAVAILABLE", "the collection store is opening")
         self._stack = self._scope = None
@@ -1839,6 +1856,10 @@ class StoreServer:
                 self._derive_owed()
                 if self._view_work_due(now):
                     self._ticks["views"] = min(self._ticks["views"], now)
+                if self._anchor_inbox.pending():
+                    self._ticks.setdefault("anchors", now)
+                else:
+                    self._ticks.pop("anchors", None)
                 name = self._next_tick(now)
                 request = self._take(self._idle_wait(name, now))
                 if request is not None:
@@ -2450,6 +2471,25 @@ class StoreServer:
         return {"advanced": 0.0, "done": 0.0,
                 "mismatched": IMPORT_RETRY_SECONDS}.get(outcome, IMPORT_IDLE_SECONDS)
 
+    def _anchors_tick(self):
+        """Persist a bounded hand-off from requests that saved soft unit references."""
+        from ..governance import principal
+        from ..vault_store import mode as store_mode
+        from ..vault_store import unit_anchors
+        from .preview import preview_store
+
+        if self.runtime is None or not self._anchor_inbox.pending():
+            return IMPORT_IDLE_SECONDS
+        try:
+            if not store_mode.store_mode_for_reads(self.root):
+                return IMPORT_IDLE_SECONDS
+            with principal.library_scope(), preview_store(self.root, self.runtime) as writer:
+                if unit_anchors.persist(self._anchor_inbox, writer):
+                    return 0.0
+        except Exception:  # noqa: BLE001 - the mailbox retains the requests until commit
+            logger.debug("unit anchor requests could not be retained", exc_info=True)
+        return IMPORT_RETRY_SECONDS
+
     def _registry_tick(self):
         """Derive a store-mode vault's pages again after a commit changed its registries or policy.
 
@@ -2766,6 +2806,9 @@ class StoreServer:
         return found
 
     def _close(self):
+        from ..vault_store.unit_anchors import record_dropped
+
+        record_dropped(self._anchor_inbox.close())
         with self._condition:
             self._closed = True
             for request in self._requests:
