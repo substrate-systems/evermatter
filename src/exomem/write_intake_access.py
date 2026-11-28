@@ -25,6 +25,7 @@ _BACKFILL_ROWS = 256
 # Use a small pool for authoritative checks, separate from the service's request workers.
 _ISSUER_RELEASE_SECONDS = 0.25
 _ISSUER_RELEASE_CAPACITY = 4
+_ISSUER_RELEASE_CLIENT_CAPACITY = 2
 _ISSUER_RELEASE_LOCK = threading.Lock()
 _ACTIVE_RELEASE_LOGINS: set[tuple[str, ...]] = set()
 
@@ -40,6 +41,8 @@ class _IssuerReleaseSlot:
             raise ValueError("an issuer release slot never waits")
         with _ISSUER_RELEASE_LOCK:
             if self.login in _ACTIVE_RELEASE_LOGINS or len(_ACTIVE_RELEASE_LOGINS) >= _ISSUER_RELEASE_CAPACITY:
+                return False
+            if sum(active[:2] == self.login[:2] for active in _ACTIVE_RELEASE_LOGINS) >= _ISSUER_RELEASE_CLIENT_CAPACITY:
                 return False
             _ACTIVE_RELEASE_LOGINS.add(self.login)
             return True

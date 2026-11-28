@@ -2102,37 +2102,47 @@ def test_a_typed_mcp_edit_during_a_hold_is_queued_and_applied_after_it(
     assert "1%, 10%, 50%, 100%" in (vault / page).read_text(encoding="utf-8")
 
 
-def test_a_stalled_issuer_check_does_not_take_other_logins_receipt_capacity(monkeypatch):
+def test_stalled_issuer_checks_do_not_take_other_logins_or_clients_receipt_capacity(monkeypatch):
     from exomem import write_intake_access
 
     caller = replace(local_owner_principal(surface="mcp"),
                      client_binding=ClientBinding("https://issuer.invalid", "client-one"),
                      origin_session=OriginSessionBinding("login-a", "1", "mcp"))
-    other = replace(caller, origin_session=OriginSessionBinding("login-b", "1", "mcp"))
-    started, finish, finished = threading.Event(), threading.Event(), threading.Event()
+    same_client = replace(caller, origin_session=OriginSessionBinding("login-b", "1", "mcp"))
+    third_login = replace(caller, origin_session=OriginSessionBinding("login-c", "1", "mcp"))
+    other = replace(third_login, client_binding=ClientBinding("https://issuer.invalid", "client-two"))
+    entered = {principal.origin_session.session_id: threading.Event() for principal in (caller, same_client)}
+    exited = {session: threading.Event() for session in entered}
+    finish = threading.Event()
     stalled_calls = []
 
     def check(who, *, require_owner):
         assert require_owner
-        if who == caller:
+        if who in (caller, same_client):
             stalled_calls.append(who)
-            started.set()
+            session = who.origin_session.session_id
+            entered[session].set()
             assert finish.wait(5)
-            finished.set()
+            exited[session].set()
         return auth_sessions.OriginLogin.VALID
 
     monkeypatch.setattr(auth_sessions, "origin_login_state_sync", check)
-    with ThreadPoolExecutor(max_workers=1) as worker:
+    with ThreadPoolExecutor(max_workers=2) as worker:
         held = worker.submit(write_intake_access.can_release, caller)
         try:
-            assert started.wait(2)
-            assert held.result(timeout=1) is False
+            assert entered[caller.origin_session.session_id].wait(2)
             assert all(not write_intake_access.can_release(caller) for _ in range(8))
+            assert write_intake_access.can_release(third_login)
+            second = worker.submit(write_intake_access.can_release, same_client)
+            assert entered[same_client.origin_session.session_id].wait(2)
+            assert held.result(timeout=1) is False
+            assert second.result(timeout=1) is False
+            assert not write_intake_access.can_release(third_login)
             assert write_intake_access.can_release(other)
-            assert stalled_calls == [caller]
+            assert stalled_calls == [caller, same_client]
         finally:
             finish.set()
-            assert finished.wait(2)
+        assert all(event.wait(2) for event in exited.values())
 
 
 def test_http_receipt_delivery_rechecks_authority_before_releasing_or_naming_a_failure(
