@@ -1,0 +1,26 @@
+## Prerequisite
+
+Use the shipped `retain-failed-write-receipts` and `scope-queued-write-receipts` contracts before enabling pre-dispatch intake.
+
+## 1. Receipt settlement
+
+- [ ] 1.1 Apply current caller authority to polling and terminal release. Verify that another client or login gets the same response for a known and a missing reference and that revocation withholds the data.
+- [ ] 1.2 Prove the existing receipt lookups and dispatcher fence establish exclusive ownership before new acceptance. Verify takeover and rollback against a competitive inline claim, a previous unresolved terminal, and a matching resend after expiry.
+
+## 2. Durable admission
+
+- [ ] 2.1 Submit covered replay-safe owner writes to the existing intake before dispatch. Use a public Records append to verify ordered validation, same-reference retries, an unavailable intake, and process exit before response or during application.
+- [ ] 2.2 Route covered captures with owned bytes through admission after their input custody is proven. Verify expiry, restart, input refusal, and a competing resend with the same bytes.
+- [ ] 2.3 Bound open work per vault. Verify expiry and removal of retained input do not let a full queue oversubscribe.
+- [ ] 2.4 Compare public admission during an occupied store, on a warm idle store, and at full backlog on the 8,000-page fixture. Verify admitted writes with owned inputs stay below one second p95. Record queue age, refusals, concurrent reads, settlement, and projection durations.
+
+## 3. Caller visibility
+
+- [ ] 3.1 Add bounded disclosure to recall, direct reads, and search. Verify two conversations under one login, a guessed reference from another account, a pending creation, and an unreadable intake.
+- [ ] 3.2 Verify the handover to the existing committed overlay and the removal of failed writes. Exercise both outcomes over MCP with the durable projection delayed.
+- [ ] 3.3 Teach the public tool contract to check the same reference until it settles. Prove with a real model that accepted, failed, and unknown results do not lead to duplicate writes or canonical claims. Obtain spend authority before any metered run.
+
+## 4. Integration
+
+- [ ] 4.1 Exercise accepted, committed, and failed responses on the installed candidate in disposable state. Verify compatibility with saved receipts after restart and with the previous version after rollback.
+- [ ] 4.2 Audit scope on all list and notice surfaces. Prove issuer-backed origin revocation before extending acceptance to a Cloud ingress.

@@ -182,7 +182,7 @@ def test_a_save_during_a_long_hold_comes_back_queued_and_lands_once_after_it(
         receipt = _send(_command("remember"), vault, _remember_kwargs(vault, 1))
         assert receipt["state"] == "queued"
         assert receipt["committed"] is False
-        assert receipt["user_summary"].startswith("Queued, not saved yet")
+        assert receipt["queued_write"]["status"] == "accepted"
         assert "title" not in receipt and "id" not in receipt
         ref = receipt["queued_write"]["ref"]
         assert write_intake.read(vault, ref=ref)["queued_write"]["state"] in {"queued", "applying"}
@@ -2857,6 +2857,49 @@ def test_a_refreshable_login_without_older_access_identifiers_gets_complete_cove
         assert latest["queued_write"]["position"] == 2
 
 
+def test_stateless_reads_only_disclose_explicit_owned_pending_receipts(vault, managers, drainer, monkeypatch):
+    _, holder = managers
+    sender = replace(local_owner_principal(surface="mcp"),
+                     client_binding=ClientBinding("https://issuer.invalid", "client-one"),
+                     origin_session=OriginSessionBinding("login-a", "1", "mcp"))
+    another = replace(sender, origin_session=OriginSessionBinding("login-b", "1", "mcp"))
+    monkeypatch.setattr(auth_sessions, "origin_login_state_sync",
+                        lambda _who, **_kwargs: auth_sessions.OriginLogin.VALID)
+    arguments = _remember_kwargs(vault, 972)
+    with _Hold(holder, vault):
+        reply = _send(_command("remember"), vault, arguments, principal=sender)
+        assert reply["queued_write"]["status"] == "accepted"
+        ref = reply["queued_write"]["ref"]
+        requested = {"pending_write_refs": [ref]}
+        expected = [{"ref": ref, "status": "accepted"}]
+        read = _send(_command("read_memory"), vault, {"path": ref}, principal=sender, scope=None)
+        assert read["pending_write_refs"] == expected
+        assert "body" not in read and "content_hash" not in read
+        withheld = _send(_command("read_memory"), vault, {"path": ref}, principal=another, scope=None)
+        guess = _send(_command("read_memory"), vault, {"path": write_intake.ref_for("0" * 32)},
+                      principal=another, scope=None)
+        assert withheld == guess and withheld["pending_write_refs"] == []
+        search = {"query": arguments["title"], "mode": "keyword", "rerank": False}
+        for tool, query in (("ask_memory", search), ("activate_context", {"turn": ""})):
+            without = _send(_command(tool), vault, query, principal=sender, scope=None)
+            with_receipt = _send(_command(tool), vault, {**query, **requested}, principal=sender, scope=None)
+            assert "pending_write_refs" not in without
+            assert with_receipt["pending_write_refs"] == expected
+            assert arguments["content"] not in str(with_receipt)
+
+        def unreadable(*_args, **_kwargs):
+            raise OSError("intake unavailable")
+
+        with monkeypatch.context() as offline:
+            offline.setattr(write_intake, "_store", unreadable)
+            result = _send(_command("read_memory"), vault, {"path": ref}, principal=sender, scope=None)
+            assert result["pending_write_refs"] is None
+    applied = _wait_for_state(vault, ref, "applied")
+    assert applied["status"] == "committed"
+    result = _send(_command("read_memory"), vault, {"path": ref}, principal=sender, scope=None)
+    assert result["pending_write_refs"] == []
+
+
 def test_another_login_does_not_consume_a_failure_notice(
     vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -3550,6 +3593,7 @@ def test_an_unknown_outcome_keeps_its_receipt_after_restart_and_the_queue_moves_
         then=lambda: monkeypatch.setattr(writer_lease, "invoke_command", unknown_for_the_first),
     )
     failed = _wait_for_state(vault, receipts[0]["queued_write"]["ref"], "failed")
+    assert failed["status"] == "failed"
     assert failed["error"]["code"] == "MUTATION_OUTCOME_UNKNOWN"
     assert failed["arguments"]["slug"] == "queued-save-14"
     read = write_intake.read(vault, ref=receipts[0]["queued_write"]["ref"])

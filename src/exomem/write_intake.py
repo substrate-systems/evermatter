@@ -68,6 +68,12 @@ APPLYING = "applying"
 APPLIED = "applied"
 FAILED = "failed"
 _OPEN_STATES = (QUEUED, APPLYING)
+ACCEPTED = "accepted"
+COMMITTED = "committed"
+
+#: Explicit lookup makes a stateless read independent of backlog and conversation labels.
+_PENDING_REFS_CAP = 5
+_PENDING_READ_SECONDS = 0.05
 
 #: Refusals that prove nothing committed because the boundary or the store was
 #: busy. Closed protocol codes: only these turn into a queued receipt.
@@ -1844,11 +1850,11 @@ class Admission:
 
         root, who = self.drainer.vault_root, principal.effective_principal()
         if not _stored_details_admitted(root, who):
-            return _index_answer(intake_id, APPLIED)
+            return {**_index_answer(intake_id, APPLIED), "committed": True}
         result = egress.postfilter(self.command.name, outcome, root, request_kwargs=self.arguments)
         if not isinstance(result, Mapping) or result != outcome:
-            return _index_answer(intake_id, APPLIED)
-        return {**result, "queued_write": {"ref": ref_for(intake_id), "state": APPLIED}}
+            return {**_index_answer(intake_id, APPLIED), "committed": True}
+        return {**result, "queued_write": {"ref": ref_for(intake_id), "state": APPLIED, "status": COMMITTED}}
 
     def _accept(self, *, reason: str, started: float) -> dict[str, Any]:
         from .governance.principal import effective_principal
@@ -2037,8 +2043,7 @@ def _receipt(row: sqlite3.Row, *, position: int | None) -> dict[str, Any]:
     ref = ref_for(row["id"])
     waiting = row["state"] == QUEUED and not row["commit_reached"]
     if waiting:
-        summary = ("Queued, not saved yet: Evermatter was busy, so it is holding this save durably and will "
-                   "apply it in arrival order. Do not resend it; check its outcome with the route below.")
+        summary = "Evermatter accepted this save and is holding it durably. Check the receipt for its outcome."
     else:
         summary = "Accepted. The commit is unconfirmed. Check the receipt for its outcome."
     return {
@@ -2046,7 +2051,9 @@ def _receipt(row: sqlite3.Row, *, position: int | None) -> dict[str, Any]:
         "state": QUEUED,
         "committed": False if waiting else None,
         "user_summary": summary,
-        "queued_write": {"ref": ref, "position": position, "accepted_at": _iso(row["accepted_at"])},
+        "queued_write": {
+            "ref": ref, "status": ACCEPTED, "position": position, "accepted_at": _iso(row["accepted_at"]),
+        },
         "route": {"tool": "review_memory", "args": {"mode": MODE, "ref": ref}},
     }
 
@@ -2063,16 +2070,15 @@ def _index_answer(intake_id: str, state: str, *, committed: bool | None = None) 
             "user_summary": ("Saved earlier from the queue. Check the receipt for the follow-up failure."
                              if committed is True else
                              "The earlier queued save failed. Check its receipt before sending it again."),
-            "queued_write": {"ref": ref, "state": FAILED},
+            "queued_write": {"ref": ref, "state": FAILED, "status": FAILED},
             "route": route,
         }
     if state == APPLIED:
         return {
             "success": True,
-            "committed": True,
-            "user_summary": "Saved earlier from the queue; its outcome could not be read just now. "
-            "Do not resend it; check it with the route below.",
-            "queued_write": {"ref": ref, "state": APPLIED},
+            "committed": None,
+            "user_summary": "The earlier save settled. Check the receipt when its full result is available.",
+            "queued_write": {"ref": ref, "state": APPLIED, "status": COMMITTED},
             "route": route,
         }
     return {
@@ -2080,7 +2086,7 @@ def _index_answer(intake_id: str, state: str, *, committed: bool | None = None) 
         "state": QUEUED,
         "committed": None,
         "user_summary": "Accepted. The commit is unconfirmed. Check the receipt for its outcome.",
-        "queued_write": {"ref": ref},
+        "queued_write": {"ref": ref, "status": ACCEPTED},
         "route": route,
     }
 
@@ -2419,10 +2425,12 @@ def _receipt_columns(*, full: bool, details: bool) -> str:
 def _view(
     row: sqlite3.Row, *, full: bool, position: int | None, details: bool = True, local_recovery: bool = False,
 ) -> dict[str, Any]:
+    state = row["state"]
     view: dict[str, Any] = {
         "ref": ref_for(row["id"]),
         "command": row["command"],
-        "state": row["state"],
+        "state": state,
+        "status": ACCEPTED if state in _OPEN_STATES else COMMITTED if state == APPLIED else FAILED,
         "attempts": row["attempts"],
         "accepted_at": _iso(row["accepted_at"]),
         "age_seconds": round(time.time() - row["accepted_at"], 1),
@@ -2688,6 +2696,54 @@ def _receipt_list_reader(
             reserved.close()
 
 
+def pending_refs(
+    vault_root: Path, refs: list[str], *, principal: RequestPrincipal,
+) -> list[dict[str, str]] | None:
+    """Explicit status hints at read release, without awaiting or opening proposed content."""
+    invalid = OpError("INVALID_PENDING_WRITE_REFS", "pass up to five queued save references from write replies")
+    if not isinstance(refs, list) or len(refs) > _PENDING_REFS_CAP:
+        raise invalid
+    ids = []
+    for ref in refs:
+        if not isinstance(ref, str) or not ref.startswith(REF_PREFIX):
+            raise invalid
+        identifier = ref[len(REF_PREFIX):]
+        if len(identifier) != 32 or any(char not in "0123456789abcdef" for char in identifier):
+            raise invalid
+        ids.append(identifier)
+    if not ids:
+        return []
+    try:
+        scopes = _read_scope(principal)
+        _check_login(principal, record_delivery=True)
+    except _StatusUnavailable:
+        # No row was read: an unconfirmed login leaves the status unknown, not empty.
+        return None
+    except _ReceiptUnavailable:
+        return []
+    caller = principal_record(principal)
+    keys = tuple(dict.fromkeys(ids))
+    parameters = ",".join("?" for _ in keys)
+    budget = request_budget.current()
+    seconds = _PENDING_READ_SECONDS if budget is None else min(_PENDING_READ_SECONDS, budget.remaining())
+    deadline = time.monotonic() + seconds
+    try:
+        with _store(vault_root, mode="read", deadline=deadline) as conn:
+            _limit_sqlite_work(conn, deadline)
+            conn.execute("BEGIN")
+            rows = conn.execute(
+                f"SELECT id, principal FROM intake WHERE id IN ({parameters}) AND state IN (?, ?)",  # noqa: S608
+                (*keys, *_OPEN_STATES),
+            ).fetchall()
+            matching = {row["id"] for row in rows if write_intake_access.exact_lookup_matches(conn, row, caller, scopes)}
+    except Exception:  # noqa: BLE001 - unreadable intake remains unknown; canonical reads still work
+        log.debug("write intake could not release pending references", exc_info=True)
+        return None
+    if time.monotonic() >= deadline:
+        return None
+    return [{"ref": ref_for(key), "status": ACCEPTED} for key in keys if key in matching]
+
+
 def _counts(conn: sqlite3.Connection, scopes: write_intake_access.Scopes) -> dict[str, int]:
     if scopes is None:
         rows = conn.execute("SELECT state, COUNT(*) AS n FROM intake GROUP BY state")
@@ -2787,7 +2843,7 @@ def read(
         local_recovery = principal is None or principal.administrative_ingress
         view = _view(row, full=True, position=position, details=details, local_recovery=local_recovery)
         summaries = {  # nosemgrep: ep-word-dict -- keyed by this store's own closed row states.
-            QUEUED: "Queued, not saved yet.",
+            QUEUED: "Accepted and waiting. Check the receipt for its outcome.",
             APPLYING: "Being applied now, not confirmed yet.",
             APPLIED: "Saved: the queued save was applied.",
             FAILED: "The queued save failed. Check its outcome and the refusal below before sending it again.",

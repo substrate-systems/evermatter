@@ -7082,6 +7082,7 @@ def op_ask_memory(
     include_timings: bool = False,
     explain: bool = False,
     purpose: str | None = None,
+    pending_write_refs: list[str] | None = None,
 ) -> _RecallOutput:
     """Search compiled knowledge and originals for an evidence gap.
 
@@ -7125,6 +7126,7 @@ def op_ask_memory(
         include_timings: Include retrieval timings.
         explain: Add retrieval-plan and ranking evidence.
         purpose: Declared purpose; governance may widen or narrow visibility.
+        pending_write_refs: Up to five receipts from your write replies. Shows their accepted status separately from matches.
     """
     if result_level == "passage":
         from . import passage_evidence
@@ -7403,6 +7405,7 @@ def op_activate_context(
     trigger: Literal["user_turn", "task_refresh"] = "user_turn",
     initiator: str | None = None,
     native_skills: list[str] | None = None,
+    pending_write_refs: list[str] | None = None,
 ) -> dict:
     """Recall authorized context; abstain if uncertain.
 
@@ -7425,6 +7428,7 @@ def op_activate_context(
         trigger: user_turn: initial recall. task_refresh: keep turn; task in focus.
         initiator: Caller label; no authority. Invalid labels ignored.
         native_skills: Skills the client loads itself; omitted from `skills`.
+        pending_write_refs: Up to five receipts from your write replies. Shows their accepted status separately from evidence.
     """
     # `RequestBudget` is bound in exactly one place, the MCP dispatch
     # middleware: `request_budget.current()` is always None on the REST and
@@ -8838,6 +8842,7 @@ def read_memory_stored(
     relationship_limit: int | None = None,
     relationship_after: tuple[str, str] | None = None,
     expand_embeds: bool = False,
+    pending_write_refs: list[str] | None = None,
 ) -> dict:
     """Read a page, exact unit, exomem://map view, or topic brief.
 
@@ -8863,6 +8868,7 @@ def read_memory_stored(
         relationship_limit: With an exact unit reference, list up to 50 stored relationships.
         relationship_after: The next_after value from the previous unit relationship page.
         expand_embeds: Include the contents of up to 64 units embedded by this page.
+        pending_write_refs: Up to five receipts from your write replies. Shows their accepted status alongside the page.
     """
     relationships_requested = relationship_limit is not None or relationship_after is not None
     if relationships_requested and unit_ref is None:
@@ -9024,8 +9030,13 @@ def read_memory_stored(
 # `read_memory_stored` and pays nothing for the title view.
 @wraps(read_memory_stored)
 def op_read_memory(vault_root: Path, *args: Any, **kwargs: Any) -> dict:
-    result = read_memory_stored(vault_root, *args, **kwargs)
+    from .write_intake import REF_PREFIX
+
     options = inspect.signature(read_memory_stored).bind(vault_root, *args, **kwargs).arguments
+    path = options["path"]
+    if path.startswith(REF_PREFIX):
+        return {"canonical_read": "not_requested"}
+    result = read_memory_stored(vault_root, *args, **kwargs)
     # The citations are decided under the purpose the read declared, as the page itself was.
     with principal_module.declared_purpose_scope(options.get("purpose")):
         result = _with_cited_by(vault_root, result, frontmatter_only=bool(options.get("frontmatter_only")))

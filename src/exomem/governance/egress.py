@@ -7137,8 +7137,36 @@ def _postfilter(
     from .. import origin_bindings
 
     cleaned = origin_bindings.release_origin_response(vault_root, cleaned)
+    cleaned = _release_pending_write_refs(command_name, vault_root, cleaned, request_kwargs or {})
     return (canonical_governance._seal_metadata_projection(cleaned, metadata_evidence)
             if metadata_evidence is not None else cleaned)
+
+
+def _release_pending_write_refs(command, vault_root, result, arguments):
+    """Append scoped status at release without adding proposed content to the read."""
+    # nosemgrep: ep-word-set -- fixed tool names in the read protocol.
+    if command not in {"ask_memory", "activate_context", "read_memory"} or not isinstance(result, dict):
+        return result
+    refs = arguments.get("pending_write_refs")
+    direct = False
+    if command == "read_memory":
+        from ..write_intake import REF_PREFIX
+
+        path = arguments.get("path")
+        if isinstance(path, str) and path.startswith(REF_PREFIX):
+            refs, direct = [path], True
+    if refs is None:
+        return result
+    from ..write_intake import pending_refs
+
+    pending = pending_refs(vault_root, refs, principal=effective_principal())
+    result = {**result, "pending_write_refs": pending}
+    if direct:
+        result["user_summary"] = (
+            "Evermatter accepted this save. Check the receipt for its outcome."
+            if pending else "Check the receipt to find the save's current outcome."
+        )
+    return result
 
 
 #: An error's human-readable payload, wherever the codebase parks it —

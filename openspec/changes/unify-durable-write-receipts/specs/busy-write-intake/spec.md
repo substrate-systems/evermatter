@@ -1,0 +1,103 @@
+## ADDED Requirements
+
+### Requirement: An accepted save has a durable receipt before dispatch
+
+The service SHALL persist a covered save and all inputs needed to resume it before a worker can take it or the response reports it accepted. It SHALL return one pollable reference for that save. If the service cannot establish durable custody, it SHALL refuse before acceptance with the reason. Authorisation and argument refusals that the service can decide at admission SHALL remain immediate.
+
+#### Scenario: The store cannot take the write
+
+- **WHEN** the collection store is occupied and a covered save passes admission
+- **THEN** the service returns its accepted reference without waiting for the store to take it
+- **AND** checking the reference reports the accepted state without claiming a canonical write
+
+#### Scenario: A write needs an original that the service cannot retain
+
+- **WHEN** a save requires input bytes that the service cannot retain and resume
+- **THEN** the service gives the specific input refusal before it issues an accepted receipt
+
+### Requirement: The same receipt resolves to one terminal outcome
+
+The service SHALL settle each accepted reference as committed or failed with a reason. It SHALL treat unsettled commit evidence as unknown and never replay it automatically. A matching resend within the retry window SHALL return the same reference, including when it failed. The service SHALL verify current authority at receipt lookup and before application.
+
+#### Scenario: The serving process exits before it responds
+
+- **WHEN** the service has persisted an accepted save and exits before it responds
+- **THEN** after restart a matching resend returns the same reference
+- **AND** the server applies the save once or settles it with a failure reason
+
+#### Scenario: The server cannot determine whether a write committed
+
+- **WHEN** the service recovers a write whose canonical effect cannot be proved or ruled out
+- **THEN** its reference reports a failed settlement with an unknown commit outcome
+- **AND** a matching resend returns the same reference without executing another write
+- **AND** the next save's notice does not claim that the unresolved save wrote nothing
+
+#### Scenario: A caller guesses another caller's receipt
+
+- **WHEN** a different account requests an accepted reference
+- **THEN** the lookup yields the same response as a missing reference
+- **AND** the receipt is absent from that caller's lists and failure notices
+
+#### Scenario: A caller resends a write after an upgrade
+
+- **WHEN** a matching save already has an outcome or an active claim under the previous version
+- **THEN** the new version returns that outcome or claim state without accepting the same save again
+
+#### Scenario: An earlier dispatcher can still execute the original write
+
+- **WHEN** an ingress cannot prove that the earlier dispatcher has relinquished the original identity
+- **THEN** the ingress does not use pre-dispatch acceptance for that identity
+- **AND** rollback to inline execution still returns any existing intake receipt for a matching resend
+
+### Requirement: Admission remains bounded under backlog
+
+The service SHALL bound accepted work by its configured open-save count and retained bytes. A save beyond either bound SHALL receive a retryable refusal before acceptance. Existing receipts keep their order and report the reason while a temporary dependency keeps them waiting.
+
+#### Scenario: The queue is full
+
+- **WHEN** the per-vault count or byte bound prevents admission
+- **THEN** the caller receives the retryable refusal and no accepted reference
+- **AND** the service can still settle receipts already in the queue
+
+## MODIFIED Requirements
+
+### Requirement: Only eligible saves are accepted
+
+A save SHALL be accepted only when the intake is enabled, its drainer runs in the same process, the registry marks the command and operation as queueable, the caller is the owner without a delegated session, the request has a key, and its arguments fit within 4 MiB. The contention path requires `MUTATION_BUSY`, `MUTATION_WARMING` or `COLLECTION_STORE_BUSY` with `committed: false`. Ineligible saves SHALL keep the existing `MUTATION_BUSY` contract.
+
+#### Scenario: An ineligible write keeps the busy refusal
+
+- **WHEN** a `maintain_memory` write meets the same busy boundary
+- **THEN** it returns `MUTATION_BUSY` with `committed: false` as before
+
+#### Scenario: A protocol step keeps the busy refusal
+
+- **WHEN** the owner sends an `episode_memory` `prepare` step, or a `capture_source` call that carries a capture reservation, while the boundary is busy
+- **THEN** it returns `MUTATION_BUSY` with `committed: false` as before
+- **AND** an `episode_memory` `record` sent in the same conditions is queued
+
+#### Scenario: A delegated caller keeps the busy refusal
+
+- **WHEN** a caller with a delegated authorization session sends an eligible save while the boundary is busy
+- **THEN** it returns `MUTATION_BUSY` with `committed: false` as before
+
+#### Scenario: A save without an idempotency identity keeps the busy refusal
+
+- **WHEN** a REST save without an `Idempotency-Key` header meets a busy boundary
+- **THEN** it returns `MUTATION_BUSY` and queues nothing
+
+#### Scenario: A process without a drainer keeps the busy refusal
+
+- **WHEN** a stdio server or the CLI meets a busy boundary on an eligible save
+- **THEN** it returns `MUTATION_BUSY` and queues nothing
+
+### Requirement: The intake stays off the uncontended path
+
+On the contention path, a save that meets no contention SHALL NOT read the intake store, and a fault in the intake SHALL NOT refuse a save that would otherwise run. A save covered by pre-dispatch durable acceptance SHALL instead record its receipt before it runs. A drainer with nothing queued SHALL NOT write to the store or change the vault's private identities, and SHALL read it at most once every few minutes.
+
+#### Scenario: An unreadable intake store does not block an ordinary save
+
+- **WHEN** the intake store cannot be read
+- **AND** the owner sends an eligible save while the boundary is free through the contention path
+- **THEN** the save commits as it would without the intake
+
