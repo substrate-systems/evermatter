@@ -11410,7 +11410,7 @@ def op_review_memory(
             apply-proposal or triage_memory. Modes: references/governance.md.
         categories: Category filter (attention, activation, audit) or upkeep family.
         limit: Result cap; vocabulary defaults to 4, other modes 25.
-        continuation: Opaque vocabulary pagination token.
+        continuation: Pagination token from vocabulary review or a unit-name review item.
         query: Topic for evolution when `path` is absent; in vocabulary mode, the
             meaning question to record.
         sources: Source paths for compilation.
@@ -11498,9 +11498,9 @@ def op_review_memory(
         )
     if family is not None:
         raise ValueError("INVALID_REVIEW_ARGUMENTS: family is only supported by vocabulary review")
-    if continuation is not None:
+    if continuation is not None and mode != "item":
         raise ValueError(
-            "INVALID_REVIEW_ARGUMENTS: continuation is only supported by vocabulary review"
+            "INVALID_REVIEW_ARGUMENTS: continuation requires a vocabulary review or a unit-name review item"
         )
     if mode == "upkeep":
         from . import upkeep as upkeep_module
@@ -11530,6 +11530,8 @@ def op_review_memory(
             raise ValueError("INVALID_REVIEW: item mode requires `ref`")
         from . import upkeep as upkeep_module
 
+        if continuation is not None:
+            return attention_module.continue_unit_name_links(vault_root, ref, continuation)
         if promotions_module.is_promotion_ref(ref):
             from . import promotion_revert as promotion_revert_module
 

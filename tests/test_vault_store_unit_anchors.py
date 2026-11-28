@@ -339,12 +339,38 @@ def test_embedding_a_rich_unit_changes_its_block_name_but_not_its_identity(serve
         with pytest.raises(semantic_writes.SemanticWriteError, match="DUPLICATE_SEMANTIC_ANCHOR"):
             semantic_writes.preflight_existing(served, path=home, after_source=conflicting, operation="edit")
     write.commit(writer, write.StoreChange(
-        write.Origin.OUTSIDE_EDITOR, "Import editor changes.", puts=(write.PagePut(home, conflicting.encode()),),
+        write.Origin.OUTSIDE_EDITOR, "Import editor changes.", puts=(
+            write.PagePut(home, conflicting.encode()),
+            write.PagePut(BETA, stored_body(served, BETA) + (response["embed"] + "\n").encode() * 54),
+        ),
     ))
     assert writer.connection.execute(
         "SELECT resolution FROM graph_unit_links WHERE source_path = ? AND fragment = ?", (BETA, "^" + name),
     ).fetchone() == ("ambiguous",)
     assert graph.unit_links(BETA).total == 0
+    from exomem import attention, audit
+
+    with principal.library_scope():
+        [conflict] = [finding for finding in audit._check_relationship_orphans(served) if finding.path == home]
+        report = attention.attention(served, categories=[audit.RELATIONSHIP_ORPHAN], record_surfacing=False)
+        [item] = [item for item in report.items if item.path == home]
+        first = conflict.meta["referring_links"]
+        next_page = commands.op_review_memory(served, mode="item", ref=item.ref, continuation=first["continuation"])
+        commands.op_triage_memory(
+            served, ref=item.ref, action="dismiss", expected_fingerprint=item.fingerprint,
+            why="Review the copied block name separately.",
+        )
+        reviewed = attention.attention(
+            served, categories=[audit.RELATIONSHIP_ORPHAN], state="all", record_surfacing=False,
+        )
+        [same] = [candidate for candidate in reviewed.items if candidate.path == home]
+    assert conflict.meta["block_name"] == name and first["total"] == 55
+    assert len(first["items"]) == 50 and {link["path"] for link in first["items"]} == {BETA}
+    remaining = next_page["referring_links"]
+    assert len(remaining["items"]) == 5 and remaining["total"] == 55 and remaining["continuation"] is None
+    assert same.ref == item.ref and same.fingerprint == item.fingerprint and same.state == "dismissed"
+    with principal.request_scope(principal.most_restrictive_principal(surface="mcp")):
+        assert attention._decided_findings(served, [conflict]) == []
 
 
 def test_page_read_expands_only_the_first_64_embeds_and_never_recurses(served, writer):  # noqa: F811

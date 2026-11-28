@@ -133,6 +133,8 @@ Writing the block id keeps the unit's identity, content and fingerprint; its spa
 
 **Expansion.** A page read can expand embeds one level deep; an embed inside an embedded unit stays an embed line. It returns each embedded unit's bytes from its home in one batched read, up to 64 embeds and 256 KiB per page, and says when it stopped at the bound.
 
+Block-name conflicts use the existing review item surface and its dismissal record. The review identity binds the page and block name. Read the same item with its continuation for the next page of links. The roster row “The model keeps misusing a tool/MCP surface” points to stable tool responses and meaningful context. [Writing effective tools for agents](https://www.anthropic.com/research/writing-tools-for-agents)
+
 *Alternative rejected: inline copies.* A hand edit of one copy would either have to change every copy, which writes and projects every page and turns a concurrent edit of any of them into a held correction, or fork the unit. A rebuild in file mode would also see several units with one anchor.
 
 *Alternative rejected: compact units only.* Refusing embeds of rich units would break the owner's decision for every rich claim, and a promotion would silently stop an embed that rendered.

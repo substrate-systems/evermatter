@@ -3,12 +3,37 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from dataclasses import dataclass
+from itertools import groupby
 from sqlite3 import Connection
 
 from .. import semantic_index
 
 TABLE = "store_unit_block_names"
+REVIEW_PAGE_SIZE = 50
+
+
+@dataclass(frozen=True, slots=True)
+class NameConflict:
+    path: str
+    name: str
+    units: int
+    links: tuple[tuple[str, int, int], ...]
+    total: int
+
+    @property
+    def next_after(self) -> tuple[str, int] | None:
+        return self.links[-1][:2] if self.links and len(self.links) < self.total else None
+
+    def link_page(self) -> dict:
+        return {
+            "items": [
+                {"path": path, "occurrence": occurrence, "line": line} for path, occurrence, line in self.links
+            ],
+            "total": self.total,
+            "continuation": _cursor(self.path, self.name, self.next_after),
+        }
 
 
 def create_schema(tx: Connection) -> None:
@@ -65,3 +90,70 @@ def lookup(
     ):
         result.setdefault((path, name), []).append((key, form))
     return result
+
+
+def review_current(tx: Connection) -> bool:
+    from . import rederive
+
+    return not rederive.owner_schema_behind(tx, required_version=rederive.BLOCK_NAMES_OWNER_VERSION) and not tx.execute(
+        "SELECT 1 FROM store_derivation_queue LIMIT 1",
+    ).fetchone()
+
+
+def review_conflicts(tx: Connection) -> Iterator[NameConflict]:
+    """List each colliding name once, with an indexed first page of its authored links."""
+    rows = tx.execute(
+        "WITH conflicts AS ("
+        " SELECT path, name, count(*) AS units FROM store_unit_block_names"
+        " GROUP BY path, name HAVING count(*) > 1"
+        "), linked AS ("
+        " SELECT c.path, c.name, l.source_path, l.occurrence, l.line,"
+        " row_number() OVER (PARTITION BY c.path, c.name ORDER BY l.source_path, l.occurrence) AS position,"
+        " count(*) OVER (PARTITION BY c.path, c.name) AS total"
+        " FROM conflicts AS c CROSS JOIN graph_unit_links AS l INDEXED BY idx_graph_unit_links_target"
+        " ON l.target_path = c.path AND l.fragment = '^' || c.name AND l.resolution = 'ambiguous'"
+        ") SELECT c.path, c.name, c.units, l.source_path, l.occurrence, l.line, COALESCE(l.total, 0)"
+        " FROM conflicts AS c LEFT JOIN linked AS l ON l.path = c.path AND l.name = c.name AND l.position <= ?"
+        " ORDER BY c.path, c.name, l.position",
+        (REVIEW_PAGE_SIZE,),
+    )
+    for (path, name, units), group in groupby(rows, key=lambda row: row[:3]):
+        records = tuple(group)
+        links = tuple((source, occurrence, line) for _, _, _, source, occurrence, line, _ in records if source)
+        yield NameConflict(path, name, units, links, records[0][-1])
+
+
+def _cursor(path: str, name: str, after: tuple[str, int] | None) -> str | None:
+    return json.dumps([path, name, *after], separators=(",", ":")) if after is not None else None
+
+
+def review_link_page(tx: Connection, path: str, name: str, continuation: str) -> dict:
+    """Continue an already admitted conflict, with its exact indexed link total."""
+    from ..cli_ops import OpError
+
+    (matches,) = tx.execute(
+        "SELECT count(*) FROM store_unit_block_names WHERE path = ? AND name = ?", (path, name),
+    ).fetchone()
+    if matches < 2:
+        raise OpError("REVIEW_ITEM_CHANGED", "the block name conflict has resolved")
+
+    try:
+        base, block, source, occurrence = json.loads(continuation)
+        if (base, block) != (path, name) or not isinstance(source, str) or type(occurrence) is not int:
+            raise ValueError
+    except (TypeError, ValueError) as error:
+        raise OpError("INVALID_CURSOR", "use the continuation from this review item") from error
+    parameters = path, "^" + name
+    where = " FROM graph_unit_links WHERE target_path = ? AND fragment = ? AND resolution = 'ambiguous'"
+    (count,) = tx.execute("SELECT count(*)" + where, parameters).fetchone()
+    links = tx.execute(
+        "SELECT source_path, occurrence, line" + where +
+        " AND (source_path, occurrence) > (?, ?) ORDER BY source_path, occurrence LIMIT ?",
+        (*parameters, source, occurrence, REVIEW_PAGE_SIZE + 1),
+    ).fetchall()
+    window = links[:REVIEW_PAGE_SIZE]
+    return {
+        "items": [{"path": path, "occurrence": occurrence, "line": line} for path, occurrence, line in window],
+        "total": count,
+        "continuation": _cursor(path, name, window[-1][:2] if len(links) > REVIEW_PAGE_SIZE else None),
+    }

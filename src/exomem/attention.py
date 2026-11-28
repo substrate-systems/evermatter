@@ -582,6 +582,11 @@ def _decided_findings(vault_root: Path, findings: list[AuditFinding]) -> list[Au
     the caller that decides whether the summary is dropped, not the filter.
     """
     from .governance import egress
+    from .governance.principal import effective_principal
+
+    if any(finding.category == audit_module.RELATIONSHIP_ORPHAN for finding in findings):
+        if not egress.unrestricted_content_access(vault_root, effective_principal()):
+            findings = [finding for finding in findings if finding.category != audit_module.RELATIONSHIP_ORPHAN]
 
     visible = egress.visible_page_filter(Path(vault_root))
     if visible is None:
@@ -931,6 +936,24 @@ def item_by_ref(
         return _resolve_item_by_ref(
             vault_root, reference, expected_fingerprint=expected_fingerprint, today=today
         )
+
+
+def continue_unit_name_links(vault_root: Path, reference: str, continuation: str) -> dict:
+    """Continue the referring links of an already admitted block-name review item."""
+    from .vault_store import block_names, read
+
+    item = item_by_ref(vault_root, reference)
+    name = next((
+        (reason.get("meta") or {}).get("block_name") for reason in item.reasons
+        if (reason.get("meta") or {}).get("block_name") is not None
+    ), None)
+    if not isinstance(name, str):
+        raise OpError("INVALID_CURSOR", "use the continuation from a block-name review item")
+    with read.snapshot(vault_root) as snapshot:
+        if not block_names.review_current(snapshot.connection):
+            raise OpError(read.DERIVED_BEHIND, "the block-name references are being derived", "Retry this review read.")
+        links = block_names.review_link_page(snapshot.connection, item.path, name, continuation)
+    return {"ref": item.ref, "block_name": name, "referring_links": links}
 
 
 @contextmanager

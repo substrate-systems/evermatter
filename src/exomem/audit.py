@@ -4525,7 +4525,7 @@ def _check_relationship_orphans(vault_root: Path) -> Iterator[AuditFinding]:
     from . import unit_edges
     from .governance import egress
     from .governance.principal import effective_principal
-    from .vault_store import mode, read, relationships
+    from .vault_store import block_names, mode, read, relationships
 
     if not mode.store_mode_for_reads(vault_root) or not egress.unrestricted_content_access(
         vault_root, effective_principal(),
@@ -4546,6 +4546,19 @@ def _check_relationship_orphans(vault_root: Path) -> Iterator[AuditFinding]:
             "SELECT 1 FROM sqlite_schema WHERE name='store_unit_ids'",
         ).fetchone():
             return
+        if block_names.review_current(view.connection):
+            for conflict in block_names.review_conflicts(view.connection):
+                request_budget.checkpoint()
+                partition = f"unit-block-name:{conflict.name}"
+                yield AuditFinding(
+                    category=RELATIONSHIP_ORPHAN, severity="warn", path=conflict.path,
+                    detail=f"{conflict.units} units share the block name ^{conflict.name}.",
+                    proposed_fix="Give each unit a distinct block name and update its referring links.",
+                    meta={
+                        "review_partition": partition, "signal_version": partition,
+                        "block_name": conflict.name, "referring_links": conflict.link_page(),
+                    },
+                )
         for unit in relationships.orphaned_units(view.connection):
             request_budget.checkpoint()
             external = external_parent(unit.parent_path)
