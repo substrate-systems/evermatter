@@ -19,7 +19,7 @@ import yaml
 from conftest import initialize_vault_state_offline
 from test_activation_related_pages import AXIS, FINGERPRINT, _passages, _planted_vault, _random_unit, _toward_turn
 from test_context_catalogue import _built, _page, _write
-from test_governance_egress import _external, _reset_caches
+from test_governance_egress import _external, _gov_dir, _reset_caches
 from test_working_set_withheld_twins import _withhold
 
 from exomem import (
@@ -28,6 +28,7 @@ from exomem import (
     context_catalogue,
     context_views,
     domain_profiles,
+    dreamer,
     embeddings,
     epistemic_graph,
     lexstore,
@@ -436,6 +437,11 @@ def test_profile_fitting_refuses_a_reply_if_full_source_access_narrows(profiles_
 
 
 def test_profile_fitting_refuses_access_narrowed_at_dispatch(profiles_vault, monkeypatch) -> None:
+    saved = _save_domains(profiles_vault, {"upsert": {"field-survey": {"label": "Field survey"}}})
+    assert saved["saved"]
+    _refresh(profiles_vault)
+    monkeypatch.setattr(dreamer, "delivering", lambda: True)
+    monkeypatch.setattr(dreamer, "failure", lambda: {"since": "2026-04-01T08:00:00Z"})
     postfilter = egress._postfilter
 
     def narrow_access(command, packet, root, **options):
@@ -446,14 +452,47 @@ def test_profile_fitting_refuses_access_narrowed_at_dispatch(profiles_vault, mon
             _reset_caches()
         return postfilter(command, packet, root, **options)
 
-    monkeypatch.setattr(egress, "_postfilter", narrow_access)
-
-    packet = _activate(profiles_vault, BOTH_TURN)
+    with monkeypatch.context() as change:
+        change.setattr(egress, "_postfilter", narrow_access)
+        packet = _activate(profiles_vault, BOTH_TURN, session="retry-profile-activation")
 
     assert packet["abstained"] and not packet.get("continuity")
     assert not packet.get("domain_profiles", {}).get("profiles")
     assert not packet["generation"].get("map_generation")
     assert not served_context.sidecar_path(profiles_vault).exists()
+
+    governance = _gov_dir(profiles_vault)
+    (governance / "scopes" / "patterns.yaml").unlink()
+    (governance / "rules" / "patterns-external.yaml").unlink()
+    _refresh(profiles_vault)
+    retry = _activate(profiles_vault, BOTH_TURN, session="retry-profile-activation")
+    assert set(_served(retry)) == {"games", "music", "media"}
+    assert (retry.get("vocabulary_delta"), retry.get("upkeep")) == (
+        {"entries": [{"registry": "domains", "key": "field-survey", "label": "Field survey"}]},
+        {"status": "failed", "since": "2026-04-01T08:00:00Z"},
+    )
+    next_turn = _activate(profiles_vault, BOTH_TURN, session="retry-profile-activation")
+    assert "vocabulary_delta" not in next_turn and "upkeep" not in next_turn
+
+
+def test_empty_profile_block_cannot_refuse_an_unrelated_turn(profiles_vault, monkeypatch) -> None:
+    hidden = _page(profiles_vault, "private", body="A private draft.")
+    _refresh(profiles_vault)
+    terminal_guard = egress.guard_working_set
+
+    def narrow_access(root, packet, release, **options):
+        if "domain_profiles" in packet:
+            assert packet["domain_profiles"]["state"] == "empty"
+            _withhold(profiles_vault, hidden, ceiling=0)
+            _reset_caches()
+        return terminal_guard(root, packet, release, **options)
+
+    monkeypatch.setattr(egress, "guard_working_set", narrow_access)
+
+    packet = _activate(profiles_vault, GENERAL_TURN)
+
+    assert not packet["abstained"]
+    assert packet["domain_profiles"]["state"] == "empty"
 
 
 def test_a_held_profile_is_unchanged_and_spends_no_budget(profiles_vault) -> None:

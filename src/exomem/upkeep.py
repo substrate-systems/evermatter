@@ -28,6 +28,7 @@ import sqlite3
 import threading
 import time
 from collections import OrderedDict
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -848,15 +849,17 @@ def _caller_hash(key: tuple[str, ...]) -> str:
     return hashlib.sha256("\0".join(key).encode("utf-8", "surrogatepass")).hexdigest()[:16]
 
 
-def _session_start(key: tuple[str, ...], now: float) -> bool:
-    """Note this activation; True when it opens a session for `key`."""
+def _session_start(key: tuple[str, ...], now: float, *, record: bool = True) -> bool:
+    """Check whether this activation opens a session, and record it when released."""
     from . import capture_sweep
 
     with _DELIVERY_LOCK:
-        last = _LAST_SEEN.pop(key, None)
-        _LAST_SEEN[key] = now
-        while len(_LAST_SEEN) > LEDGER_CAP:
-            _LAST_SEEN.popitem(last=False)
+        last = _LAST_SEEN.get(key)
+        if record:
+            _LAST_SEEN[key] = now
+            _LAST_SEEN.move_to_end(key)
+            while len(_LAST_SEEN) > LEDGER_CAP:
+                _LAST_SEEN.popitem(last=False)
     return last is None or now - last >= capture_sweep.QUIET_SECONDS
 
 
@@ -988,7 +991,10 @@ def _earlier(view: dreamer_store.StoreView, row: dict[str, Any]) -> list[tuple[s
     return sorted(set(seen), key=lambda pair: pair[1])
 
 
-def for_packet(vault_root: Path, packet: dict[str, Any], *, session: str | None = None) -> None:
+def for_packet(
+    vault_root: Path, packet: dict[str, Any], *, session: str | None = None,
+    after_release: list[Callable[[dict[str, Any]], None]] | None = None,
+) -> None:
     """Attach at most one upkeep item to a session-start packet. Never raises.
 
     Live only in the process that runs the worker (the managed service), which
@@ -1000,13 +1006,16 @@ def for_packet(vault_root: Path, packet: dict[str, Any], *, session: str | None 
     try:
         if not dreamer.delivering():
             return
-        _attach(Path(vault_root), packet, session=session, dreamer=dreamer)
+        _attach(Path(vault_root), packet, session=session, dreamer=dreamer, after_release=after_release)
     except Exception:  # noqa: BLE001 - upkeep never breaks an activation
         log.debug("upkeep carrier failed (non-fatal)", exc_info=True)
         packet.pop("upkeep", None)
 
 
-def _attach(vault_root: Path, packet: dict[str, Any], *, session: str | None, dreamer) -> None:
+def _attach(
+    vault_root: Path, packet: dict[str, Any], *, session: str | None, dreamer,
+    after_release: list[Callable[[dict[str, Any]], None]] | None,
+) -> None:
     from . import envelope, working_set
     from .governance import egress
 
@@ -1016,7 +1025,15 @@ def _attach(vault_root: Path, packet: dict[str, Any], *, session: str | None, dr
     if key is None:
         return
     now, wall = _monotonic(), _wall()
-    if not _session_start(key, now):
+    vault = str(vault_root)
+    row = None
+    charge = 0
+    if after_release is not None:
+        def finish(released: dict[str, Any]) -> None:
+            _finish_packet(released, key, vault, row, charge)
+
+        after_release.append(finish)
+    if not _session_start(key, now, record=after_release is None):
         return
     if envelope.active().get("structural_suggestions") == "off":
         return
@@ -1024,7 +1041,6 @@ def _attach(vault_root: Path, packet: dict[str, Any], *, session: str | None, dr
     failure = dreamer.failure()
     if failure is not None:
         block = {"status": "failed", "since": failure.get("since")}
-    vault = str(vault_root)
     if not working_set.budget_exhausted("working_set.upkeep") and _caps_allow(
         key, vault, now, wall
     ):
@@ -1032,11 +1048,34 @@ def _attach(vault_root: Path, packet: dict[str, Any], *, session: str | None, dr
         if chosen is not None:
             row, item = chosen
             block["items"] = [item]
+            charge = len(item_text(item))
             budget = packet.setdefault("budget", {})
-            budget["used_chars"] = int(budget.get("used_chars") or 0) + len(item_text(item))
-            _note_delivery(key, vault, row, now, wall)
+            budget["used_chars"] = int(budget.get("used_chars") or 0) + charge
+            if after_release is None:
+                _note_delivery(key, vault, row, now, wall)
     if block:
         packet["upkeep"] = block
+
+
+def _finish_packet(
+    packet: dict[str, Any], key: tuple[str, ...], vault: str, row: dict[str, Any] | None, charge: int,
+) -> None:
+    from . import context_views
+
+    now, wall = _monotonic(), _wall()
+    first = _session_start(key, now)
+    block = packet.get("upkeep")
+    if not first:
+        packet.pop("upkeep", None)
+    elif row is not None and block and block.get("items"):
+        if _caps_allow(key, vault, now, wall):
+            _note_delivery(key, vault, row, now, wall)
+            return
+        block.pop("items")
+        if not block:
+            packet.pop("upkeep", None)
+    if charge:
+        context_views.count_attached(packet, -charge)
 
 
 def _choose(

@@ -7548,8 +7548,10 @@ def op_activate_context(
 
                         # An empty turn is the hook's session-context fetch, which it may abandon at its deadline, so it
                         # must not consume this once-only delivery: the agent's first recall with a turn receives it.
-                        if str(turn or "").strip():
-                            upkeep_module.for_packet(vault_root, packet, session=session)
+                        carry_notices = bool(str(turn or "").strip()) and _abstention_reason(packet) != activation_result_module.WITHHELD
+                        deliveries = egress_module.profile_fit_deliveries(vault_root)
+                        if carry_notices:
+                            upkeep_module.for_packet(vault_root, packet, session=session, after_release=deliveries)
                         # Also outside the cache: each resolved anchor page's sensed status.
                         sensed_model.for_packet(vault_root, packet)
                         # The citations are decided under the purpose the request declared, as its leads were.
@@ -7565,10 +7567,11 @@ def op_activate_context(
                         # Guarded material supplies relevance; the agent decides whether to raise it.
                         due_state_module.for_activation(vault_root, packet, purpose=purpose)
                         # Vocabulary added since this conversation was last told, once per admitted
-                        # digest change and counted inside the packet's own `limit_chars`. Recorded
-                        # delivered on attach, so like upkeep it waits for the agent's first recall with a turn.
-                        if str(turn or "").strip():
-                            vocabulary_delta_module.for_packet(vault_root, packet, session=session)
+                        # digest change and counted inside the packet's own `limit_chars`.
+                        if carry_notices:
+                            vocabulary_delta_module.for_packet(
+                                vault_root, packet, session=session, after_release=deliveries,
+                            )
                         # A store-mode vault serves its rows while a registry pass re-derives them,
                         # or while the rows of recent saves are still being derived: the packet says
                         # so in the words of every store-mode reader, the diagnostics name the pass,

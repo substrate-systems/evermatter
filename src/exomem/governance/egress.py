@@ -112,6 +112,23 @@ log = logging.getLogger(__name__)
 _PROFILE_FIT_SOURCE = object()
 
 
+@dataclass
+class _ProfileFitRelease:
+    purpose: str | None
+    deliveries: list[Callable[[dict[str, Any]], None]] = field(default_factory=list)
+
+
+def _profile_fit_release(vault_root: Path) -> _ProfileFitRelease | None:
+    invocation = invocation_served()
+    return invocation.get((_PROFILE_FIT_SOURCE, vault_root)) if invocation is not None else None
+
+
+def profile_fit_deliveries(vault_root: Path) -> list[Callable[[dict[str, Any]], None]] | None:
+    """Once-only notices wait when dispatch still has to authorize the fitted reply."""
+    release = _profile_fit_release(vault_root)
+    return release.deliveries if release is not None else None
+
+
 class SelectorCoverageError(RuntimeError):
     """An invocation selector has no release/tombstone adapter.
 
@@ -4559,7 +4576,7 @@ def guard_working_set(
         if not _current_unrestricted_source_access(vault_root, purpose=purpose, principal=who):
             return None
     if profile_order_requires_full_source and (invocation := invocation_served()) is not None:
-        invocation[_PROFILE_FIT_SOURCE, vault_root] = purpose
+        invocation[_PROFILE_FIT_SOURCE, vault_root] = _ProfileFitRelease(purpose)
 
     ctx = _packet_release(
         vault_root,
@@ -6981,15 +6998,18 @@ def _postfilter(
     if command_name == "activate_context" and isinstance(cleaned, dict):
         from .. import context_views, served_context
 
-        invocation = invocation_served()
-        source_check = (_PROFILE_FIT_SOURCE, vault_root)
-        if not cleaned.get("abstained") and invocation is not None and source_check in invocation:
-            if not _current_unrestricted_source_access(vault_root, purpose=invocation[source_check]):
+        profile_release = _profile_fit_release(vault_root)
+        if profile_release is not None and not cleaned.get("abstained"):
+            if not _current_unrestricted_source_access(vault_root, purpose=profile_release.purpose):
                 from .. import activation_result, working_set
 
                 return working_set.abstained_packet(
                     reason=activation_result.WITHHELD, max_chars=cleaned["budget"]["limit_chars"], generation={},
                 )
+            deliveries = tuple(profile_release.deliveries)
+            profile_release.deliveries.clear()
+            for deliver in deliveries:
+                deliver(cleaned)
         with call_spans.span("working_set.served_context"):
             served_context.finalize(
                 vault_root, cleaned, session=(request_kwargs or {}).get("session"),

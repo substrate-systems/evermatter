@@ -184,11 +184,11 @@ def compile_block(
         block = _empty("unavailable")
         _pin(root, caller, block, [])
         return block
-    domains = reading.domains()
-    direct_first = egress.unrestricted_source_access(root, purpose=caller.purpose)
-    if direct_first:
-        domains = list(dict.fromkeys((*reading.touched, *domains)))
-    order = [domain for domain in domains if domain in by_domain]
+    inherited_order = [domain for domain in reading.domains() if domain in by_domain]
+    order = inherited_order
+    if len(reading.touched) > 1 and egress.unrestricted_source_access(root, purpose=caller.purpose):
+        direct = (domain for domain in reading.touched if domain in by_domain)
+        order = list(dict.fromkeys((*direct, *inherited_order)))
     domain_by_path = {page.path: domain for domain in order for page in by_domain[domain]}
     note_basis = note_types.Basis(root)
 
@@ -234,7 +234,7 @@ def compile_block(
         used += cost
     # A turn that touched a profile the budget could not hold is not an empty one: `omitted` names it.
     block["state"] = "ready" if block["profiles"] or block["omitted"] else "empty"
-    _pin(root, caller, block, pinned, requires_full_source=direct_first)
+    _pin(root, caller, block, pinned, requires_full_source=order != inherited_order and block["state"] == "ready")
     return block
 
 

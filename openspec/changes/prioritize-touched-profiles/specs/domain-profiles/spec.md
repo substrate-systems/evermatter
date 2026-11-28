@@ -43,7 +43,7 @@ Each profile entry SHALL carry `domain`, `label`, `generation`, `state`, `lines`
 - **THEN** For callers with unrestricted source access, the fitter SHALL consider directly touched domains first, in selection order. Remaining ancestors follow in that selection order, nearest ancestor first for each touched domain.
 - **AND** For other callers, the fitter SHALL consider each directly touched domain immediately followed by its ancestors, nearest first.
 - **AND** The block SHALL keep the fitter's order and include each domain once.
-- **AND** Before serving a reply fitted with unrestricted source access, the packet guard and the command release filter SHALL recheck that access. If it has narrowed, the fitted reply, its continuation and its compiled generation SHALL be withheld. The command release filter SHALL complete that check before recording served context.
+- **AND** When unrestricted source access changes the fitting order of a nonempty block, the packet guard and command release filter SHALL recheck access. If access has narrowed, the fitted reply, its continuation and its compiled generation SHALL be withheld. The command release filter SHALL complete that check before recording served context or one-time notices.
 - **AND** A profile that does not fit SHALL be listed in `omitted` with its `domain`, `label` and `ref`, so the agent can read it on demand.
 - **AND** Lines SHALL follow page path and unit order.
 - **AND** When several profile pages exist for one domain, their lines SHALL be joined in page path order.

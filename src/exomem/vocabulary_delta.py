@@ -24,7 +24,7 @@ import datetime as dt
 import hashlib
 import json
 import logging
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -224,7 +224,10 @@ def _suggestions_off() -> bool:
     return envelope.active().get("structural_suggestions") == "off"
 
 
-def for_packet(vault_root: Path, packet: dict[str, Any], *, session: str | None = None) -> None:
+def for_packet(
+    vault_root: Path, packet: dict[str, Any], *, session: str | None = None,
+    after_release: list[Callable[[dict[str, Any]], None]] | None = None,
+) -> None:
     """Attach the owed block to an activation packet, counted inside its `limit_chars`. Never raises."""
     try:
         if (packet.get("abstention") or {}).get("reason") == "disabled" or _suggestions_off():
@@ -235,12 +238,21 @@ def for_packet(vault_root: Path, packet: dict[str, Any], *, session: str | None 
         if room <= 0:
             return
         owed = pending(vault_root, session=session, limit=room)
-        block = deliver(owed, vault_root, session=session) if owed is not None else None
-        if block is not None:
-            from . import context_views
+        if owed is None or (after_release is None and deliver(owed, vault_root, session=session) is None):
+            return
+        from . import context_views
 
-            packet["vocabulary_delta"] = block
-            context_views.count_attached(packet, size(block))
+        charge = size(owed.block)
+        packet["vocabulary_delta"] = owed.block
+        context_views.count_attached(packet, charge)
+        if after_release is not None:
+            def finish(released: dict[str, Any]) -> None:
+                if released.get("vocabulary_delta") and deliver(owed, vault_root, session=session) is not None:
+                    return
+                released.pop("vocabulary_delta", None)
+                context_views.count_attached(released, -charge)
+
+            after_release.append(finish)
     except Exception:  # noqa: BLE001 - optional guidance never breaks an activation
         log.debug("vocabulary delta unavailable (non-fatal)", exc_info=True)
         packet.pop("vocabulary_delta", None)
