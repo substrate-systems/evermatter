@@ -2858,12 +2858,14 @@ def write_page_graph_rows(
     *,
     derived_columns: bool = True,
     unit_links: bool = True,
-    before_write: Callable[[str, tuple[PageGraphRecords, ...]], None] | None = None,
+    relationship_batches: Iterable[tuple[GraphEdge, ...]] = (),
+    before_write: Callable[[str, tuple[PageGraphRecords, ...], bool], None] | None = None,
 ) -> None:
     """Replace the page's graph rows with ``rows`` and store ``registry_stamps`` beside them.
 
     ``registry_stamps`` is `graph_registry_stamps` of the pass. ``before_write`` receives the page
-    and the records that replace its rows, before any row changes. ``derived_columns`` is False for
+    and its records before the write. Its last argument is true for the replacement and false
+    for appended relationship batches. ``derived_columns`` is False for
     a store whose tables lack the columns that the owner pass adds
     (``graph_dependencies.body_link``, ``graph_edges.raw_target``): its rows omit them. The caller
     owns the transaction.
@@ -2911,7 +2913,7 @@ def write_page_graph_rows(
             replace=True,
         )
         records = (nodes, parent, edges, dependencies, coverage)
-        before_write(rel, (*records, link_rows) if unit_links else records)
+        before_write(rel, (*records, link_rows) if unit_links else records, True)
 
     EpistemicGraphIndex._drop_own_rows(conn, rel, unit_links=unit_links)
     for key, value in registry_stamps:
@@ -2929,6 +2931,14 @@ def write_page_graph_rows(
     coverage.write(conn)
     if unit_links:
         link_rows.write(conn)
+    for batch in relationship_batches:
+        stored_edges = PageGraphRecords(
+            "graph_edges", edge_columns,
+            tuple(_edge_values(edge)[: len(edge_columns)] for edge in batch), replace=True,
+        )
+        if before_write is not None:
+            before_write(rel, (stored_edges,), False)
+        stored_edges.write(conn)
     _bump_generation(conn)
 
 
@@ -3582,11 +3592,12 @@ class EpistemicGraphIndex:
             (_DRAIN_COVERAGE_KEY,),
         ))
 
-    def _startup_state(self) -> _GraphStartupState | None:
+    def _startup_state(self, *, deadline: float | None = None) -> _GraphStartupState | None:
         """Sample bounded graph, canonical and observation state under the held boundary."""
         from .writer_lease import read_commit_generation
 
-        deadline = time.monotonic() + 0.05
+        if deadline is None:
+            deadline = time.monotonic() + 0.05
         floor = graph_sync.floor_state(self.vault_root, deadline=deadline)
         checkpoint = graph_sync.checkpoint_state(self.vault_root, deadline=deadline)
         if floor[0] == "unreadable" or checkpoint[0] == "unreadable":
@@ -3630,6 +3641,34 @@ class EpistemicGraphIndex:
         return _GraphStartupState(
             floor, checkpoint, generation, policy, observation, identity, values,
             freshness.recall_generation(self.vault_root, "vault"), epoch, coherent,
+        )
+
+    def _standalone_snapshot_state(self, *, deadline: float) -> _GraphStartupState | None:
+        """Sample the published generation without walking the corpus or waiting for a writer."""
+        try:
+            with self._canonical_mutation_coordinator().try_hold(
+                operation="epistemic_graph_standalone_snapshot", holder_kind="graph",
+            ) as held:
+                if (
+                    not held or time.monotonic() >= deadline
+                    or freshness.external_pending(self.vault_root)
+                ):
+                    return None
+                state = self._startup_state(deadline=deadline)
+                if state is not None and state.coherent and time.monotonic() < deadline:
+                    return state
+        except (OSError, OpError, reserved_paths.SqliteIdentityBusyError, sqlite3.Error):
+            pass  # Contention or unavailable metadata leaves coverage unknown.
+        return None
+
+    def _standalone_snapshot_is_current(
+        self, conn: sqlite3.Connection, state: _GraphStartupState, *, deadline: float,
+    ) -> bool:
+        # The lookup used this transaction. Only that same published state can seal its answer.
+        return (
+            time.monotonic() < deadline
+            and self._read_startup_metadata(conn) == state.values
+            and self._standalone_snapshot_state(deadline=deadline) == state
         )
 
     def promotion_proof_stamp(
@@ -15354,6 +15393,32 @@ def _page_level_edges(
     return edges
 
 
+def stored_relationship_edge(
+    relationship_id: str, relation_type: str, source: semantic_units.SemanticUnit,
+    path: str, target_path: str, target_key: str, target_parent: str | None,
+    target_anchor: str | None, target_kind: str | None,
+) -> GraphEdge:
+    """Project one canonical relationship as an exact unit relation candidate."""
+    occurrence = semantic_units.occurrence_key(source.form, source.span, source.source_hash)
+    candidate = _edge(
+        _candidate_key(path, occurrence, source.form), target_key, relation_type,
+        "semantic_relation",
+        source_path=path, source_anchor=source.anchor, source_hash=source.source_hash,
+        dst_page_key=_file_key(target_path), source_kind=source.kind, target_kind=target_kind,
+        metadata={
+            "occurrence_key": occurrence, "stored_relationship": relationship_id,
+            "bound_target_path": target_path, "bound_target_parent": target_parent,
+            "bound_source_parent": source.unit_ref.rpartition("#")[0] if source.unit_ref else None,
+            "target_fragment": target_anchor, "target_kind": target_kind,
+            "fragment_resolution": "unit" if target_anchor else None,
+        },
+    )
+    return replace(
+        candidate, edge_key=f"stored:{relationship_id}", relation_type=None,
+        parent_relation=None, registry_status=CANDIDATE_STATUS, resolver_source_kind=None,
+    )
+
+
 def _edges_for_page(
     vault_root: Path,
     page,
@@ -16605,14 +16670,15 @@ class GraphView:
         self._require_current_parser()
         if self.source_limit is not None:
             return self._bounded_summaries(paths)
-        return {
-            str(path): _json(metadata).get(STRUCTURAL_METADATA) or {}
-            for path, metadata in self.conn.execute(
-                "SELECT path, metadata FROM graph_nodes "
-                "WHERE node_key IN (SELECT 'file:' || value FROM json_each(?))",
-                (json.dumps(paths),),
-            )
-        }
+        summaries: dict[str, Mapping[str, Any]] = {}
+        for path, metadata in self.conn.execute(
+            "SELECT path, metadata FROM graph_nodes "
+            "WHERE node_key IN (SELECT 'file:' || value FROM json_each(?))",
+            (json.dumps(paths),),
+        ):
+            self._check()
+            summaries[str(path)] = _json(metadata).get(STRUCTURAL_METADATA) or {}
+        return summaries
 
     def _check(self) -> None:
         if self.check is not None:
@@ -16899,6 +16965,138 @@ class GraphView:
         """Serve one row selected as `EDGE_COLUMNS`."""
         return self.edge(_edge_row_to_dict(row))
 
+    def replaced_units(
+        self, predecessors: Mapping[str, tuple[str, str]], *, edge_limit: int, source_limit: int,
+    ) -> frozenset[str] | None:
+        """Find exact predecessor keys through incoming unit relations in an unrestricted view."""
+        # The graph snapshot must cover the predecessor bytes admitted earlier.
+        pages = json.dumps(dict(predecessors.values()))
+        different = self.conn.execute(
+            "SELECT 1 FROM json_each(?) AS predecessor "
+            "LEFT JOIN graph_nodes AS page ON page.node_key = 'file:' || predecessor.key "
+            "WHERE page.source_hash IS NOT predecessor.value LIMIT 1",
+            (pages,),
+        ).fetchone()
+        if different is not None:
+            return None
+        replacing, relation_parameters = _family_relation_predicate(
+            relation_registry.core_registry(), (), self.interpretations, ("replaces",),
+        )
+        self._check()
+        # The neutral row can land elsewhere. The selected parser owns the exact end.
+        rows = self.conn.execute(
+            f"SELECT predecessor.key, {EDGE_COLUMNS} FROM json_each(?) AS predecessor "
+            "CROSS JOIN graph_edges AS e ON e.dst_page_key = 'file:' || predecessor.key "
+            "WHERE e.origin = 'semantic_relation' AND e.source_path <> predecessor.key "
+            f"AND {replacing} "
+            "AND json_extract(e.metadata, '$.target_fragment') IS NOT NULL "
+            "LIMIT ?",
+            (pages, *relation_parameters, edge_limit + 1),
+        ).fetchall()
+        sources = {str(row[11]) for row in rows}
+        if len(rows) > edge_limit or len(sources) > source_limit:
+            return None
+        if not rows:
+            return frozenset()
+        paths = sources | {str(row[0]) for row in rows}
+        # The source-count cap cannot bound the combined parser summaries.
+        sizes = self.conn.execute(
+            "SELECT length(CAST(metadata AS BLOB)) FROM graph_nodes "
+            "WHERE node_key IN (SELECT 'file:' || value FROM json_each(?))",
+            (json.dumps(sorted(paths)),),
+        )
+        summary_bytes = 0
+        for size, in sizes:
+            self._check()
+            summary_bytes += size or 0
+            if summary_bytes > runtime_resources.SEMANTIC_SMALL_RESERVE_BYTES:
+                return None
+        self.prefetch(paths)
+        by_source: dict[str, list[dict[str, Any]]] = {}
+        for path, *row in rows:
+            self._node_paths[row[2]] = path
+            edge = self.edge_row(row)
+            if (
+                edge is not None
+                and edge["dst_key"] in predecessors
+                and (edge.get("metadata") or {}).get("unit_ref")
+                and relation_registry.traversable_resolution_status(edge.get("registry_status"))
+                and self.has(edge, "replaces")
+            ):
+                by_source.setdefault(edge["source_path"], []).append(edge)
+        if self.unavailable:
+            return None
+        return self._validate_replacement_sources(by_source)
+
+    def _validate_replacement_sources(
+        self, by_source: Mapping[str, Sequence[dict[str, Any]]],
+    ) -> frozenset[str] | None:
+        """Check normal unit diagnostics that the structural graph does not retain."""
+        from . import activation
+        from .vault_store import read as store_read
+
+        if not by_source:
+            return frozenset()
+        authors: dict[str, tuple[str, Sequence[dict[str, Any]]]] = {}
+        type_basis = note_types.Basis(self.vault_root)
+        status_basis = lifecycle_statuses.Basis(self.vault_root)
+        for path, edges in by_source.items():
+            parent = self.parent(path)
+            if parent is None:
+                return None
+            page = ParsedPage(
+                path=self.vault_root / path, rel_path=path, frontmatter=dict(parent.frontmatter),
+                body="", title="", mtime=0.0,
+            )
+            if not activation.structurally_eligible(
+                self.vault_root, page, selects=note_types.governed_endpoint, type_basis=type_basis,
+            ):
+                continue
+            status = status_basis.classify(
+                page.frontmatter.get("status"), path=path, frontmatter=page.frontmatter,
+            )
+            if status.lifecycle_class is None:
+                return None
+            # A later replacement or archival does not undo a historical author's decision.
+            if status.live or status.historical:
+                source_hash = parent.metadata.get("parent_source_hash")
+                if not source_hash:
+                    return None
+                authors[path] = (source_hash, edges)
+        if not authors:
+            return frozenset()
+        snapshot = store_read.snapshot_for_connection(self.conn)
+        batch = snapshot.prefetch(authors) if snapshot is not None else nullcontext()
+        replaced: set[str] = set()
+        with batch:
+            if snapshot is not None:
+                total_bytes = sum(meta.size for meta in snapshot.page_metas(authors).values())
+                if total_bytes > runtime_resources.SEMANTIC_SMALL_RESERVE_BYTES:
+                    return None
+            for path, (source_hash, edges) in authors.items():
+                try:
+                    with runtime_resources.semantic_preparation(
+                        self.vault_root, self.vault_root / path,
+                        limit_bytes=runtime_resources.SEMANTIC_SMALL_RESERVE_BYTES,
+                        check=self._check, expected_hash=source_hash,
+                    ) as prepared:
+                        state = semantic_index.selected_parent_index_state(
+                            self.vault_root, path, source=prepared.source,
+                        )
+                        wanted = {edge["src_key"] for edge in edges}
+                        validity = {}
+                        for unit in state.document.units:
+                            self._check()
+                            key = _unit_candidate_key(path, unit)
+                            if key in wanted:
+                                validity[key] = not state.document.has_errors_in(unit)
+                except (OSError, ValueError, runtime_resources.PreparationBudgetExceeded):
+                    return None
+                if state.definitions_unavailable or validity.keys() != wanted:
+                    return None
+                replaced.update(edge["dst_key"] for edge in edges if validity[edge["src_key"]])
+        return frozenset(replaced)
+
     def node_row(self, row: tuple[Any, ...]) -> dict[str, Any] | None:
         """Serve one row selected as `NODE_SELECT`."""
         return self.serve(_node_row_to_dict(row))
@@ -16978,12 +17176,23 @@ class GraphView:
             parent = self.parent(str(row.get("source_path") or ""))
             if parent is None:
                 return None
+            if metadata.get("stored_relationship"):
+                target = self.parent(str(metadata["bound_target_path"]))
+                target_ref = metadata["bound_target_parent"]
+                if (target is None or parent.structure.parent_ref != metadata["bound_source_parent"]
+                        or (target_ref is not None and target.structure.parent_ref != target_ref)):
+                    return None
+                fragment = metadata.get("target_fragment")
+                if fragment and target.structure.resolve_fragment(fragment).index is None:
+                    return None
             occurrence = metadata.get("occurrence_key")
             unit = parent.structure.unit(str(occurrence)) if occurrence else None
             if occurrence and unit is None:
                 return None
             raw = str(row.get("raw_relation") or "")
             registry = parent.relations
+            if metadata.get("stored_relationship") and registry.definition(raw) is None:
+                return None
             if unit is None and not (metadata.get("canonical") or metadata.get("has_colon")) and (
                 raw not in registry.keys and raw not in registry.aliases
             ):

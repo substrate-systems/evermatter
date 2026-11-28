@@ -216,6 +216,16 @@ class StoreSnapshot:
         for row in rows:
             yield PageMeta(*row)
 
+    def page_bodies_before(
+        self, prefix: str, *, before: str | None, limit: int,
+    ) -> Iterator[tuple[str, bytes]]:
+        """Read a descending window of exact bodies in a prefix range."""
+        upper = prefix + AFTER
+        yield from self.connection.execute(
+            "SELECT path, body FROM store_pages WHERE path >= ? AND path < ? ORDER BY path DESC LIMIT ?",
+            (prefix, min(upper, before) if before is not None else upper, limit),
+        )
+
     def index_folder_counts(self, directories: tuple[str, ...]) -> Iterator[tuple[str, str, int]]:
         """Each area's direct Markdown count per parent, including parents with only indexes."""
         for directory in directories:
@@ -1147,9 +1157,9 @@ def owned_page(vault_root: Path, rel: str, *, max_bytes: int | None = None) -> S
         return None
     with snapshot(root) as view:
         if max_bytes is not None:
-            row = view.connection.execute(f"SELECT size FROM {_META_FROM} WHERE path = ?", (rel,)).fetchone()
-            if row is not None and row[0] > max_bytes:
-                raise vault._refuse_unbounded_leaf(rel, vault._over_limit_reason(row[0], max_bytes))
+            meta = view.page_meta(rel)
+            if meta is not None and meta.size > max_bytes:
+                raise vault._refuse_unbounded_leaf(rel, vault._over_limit_reason(meta.size, max_bytes))
         page = view.page(rel)
     if page is None:
         raise FileNotFoundError(rel)
