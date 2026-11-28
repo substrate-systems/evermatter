@@ -1637,6 +1637,7 @@ def test_a_records_query_reads_the_last_commit_while_the_store_thread_is_busy(se
     receipt_after_reader = []
     spend_on_receipt = None
     receipt_overran = False
+    handoff_during_authority = False
     recorded_releases = []
     caller = threading.get_ident()
 
@@ -1648,7 +1649,17 @@ def test_a_records_query_reads_the_last_commit_while_the_store_thread_is_busy(se
             remaining.append(check.remaining())
         return lease_status()
 
+    admit = server.runtime._admit
+
+    def admit_then_handoff(token, *, reads=False):
+        admit(token, reads=reads)
+        check = request_budget.store_read_checkpoint()
+        if handoff_during_authority and check is not None and check.wait_for_store_read_slot:
+            with service.manager._lock:
+                service.manager._store_handoff = True
+
     monkeypatch.setattr(service.manager.client, "status", status)
+    monkeypatch.setattr(server.runtime, "_admit", admit_then_handoff)
     emit_receipt = egress.emit_boundary_receipt
     append_target = receipts._receipt_append_target
     append_event = receipts.append_event
@@ -1658,13 +1669,17 @@ def test_a_records_query_reads_the_last_commit_while_the_store_thread_is_busy(se
         return deadline.cpu_ms + 1 if receipt_overran else elapsed_ms(deadline)
 
     def emit(collector):
+        nonlocal receipt_overran
         check = request_budget.current_checkpoint()
         if check is not None and check.bound_disclosure:
             path = connection.store_path(root)
             limits = query_runtime.QueryLimits(profile="records")
             with query_runtime.query_snapshot(path, limits=limits), query_runtime.query_snapshot(path, limits=limits):
                 receipt_after_reader.append(check.remaining())
-        emit_receipt(collector)
+        appended = emit_receipt(collector)
+        if not appended and spend_on_receipt == "empty":
+            receipt_overran = True
+        return appended
 
     def after_preparing_receipt(*args, **kwargs):
         nonlocal receipt_overran
@@ -1709,7 +1724,22 @@ def test_a_records_query_reads_the_last_commit_while_the_store_thread_is_busy(se
                 marked = call(root, "record_memory", **query)
                 assert len(recorded_releases) == 2
                 assert marked["rows"] == result["rows"]
+                spend_on_receipt, receipt_overran = "empty", False
+                with pytest.raises(OpError) as late_receipt_free:
+                    call(root, "record_memory", **{**query, "columns": ["title"]})
+                assert late_receipt_free.value.code == "QUERY_TIMEOUT"
+                assert len(recorded_releases) == 2
                 spend_on_receipt, receipt_overran = None, False
+                handoff_during_authority = True
+                try:
+                    with pytest.raises(OpError) as stale_authority:
+                        call(root, "record_memory", **query)
+                finally:
+                    handoff_during_authority = False
+                    with service.manager._lock:
+                        service.manager._store_handoff = False
+                assert stale_authority.value.code == "COLLECTION_STORE_UNAVAILABLE"
+                assert len(recorded_releases) == 2
                 expired = query_runtime.Deadline.expired
 
                 def record_expiry(deadline):

@@ -23,7 +23,6 @@ from typing import Any
 from .. import access, capabilities, find_corpus, sensitivity_classes, vault
 from .. import structured_collections as collections
 from ..find_types import ParsedPage
-from ..vocabulary import registry
 from ..governance import authorization_session_authority as authority
 from ..governance import (
     authorization_session_lifecycle,
@@ -38,7 +37,8 @@ from ..governance import (
 from ..governance.decisions import Decision, decide
 from ..governance.principal import RequestPrincipal, effective_principal
 from ..planning_values import PlanningValues
-from . import tokens, types
+from ..vocabulary import registry
+from . import connection, tokens, types
 from .summary import SUMMARY
 
 #: Row decisions one summary release may stream when policy varies by row; past it, a typed refusal.
@@ -2159,7 +2159,9 @@ class OperationAuthorization:
             return evidence
         except _StaleQueryHistoryProjection:
             raise
-        except (ValueError, TypeError, KeyError, sqlite3.Error):
+        except (ValueError, TypeError, KeyError, sqlite3.Error) as error:
+            if isinstance(handle, connection.SnapshotHandle) and handle.query_deadline is not None:
+                connection.refuse_locked_release(error)
             self.refuse()
 
     def _validate_metadata_binding(self, payload, handle, evidence):

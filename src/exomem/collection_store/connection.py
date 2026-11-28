@@ -97,6 +97,13 @@ def busy(message: str):
                    details={"status": "retryable", "committed": False})
 
 
+def refuse_locked_release(error: BaseException) -> None:
+    """Give SQLite busy and locked results one retryable release refusal."""
+    primary = getattr(error, "sqlite_errorcode", 0) & 0xff
+    if primary in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+        raise busy("the collection store release read is busy") from None
+
+
 def store_path(vault_root: Path) -> Path:
     """The live store for one vault, under its external state root."""
     from .. import state_paths

@@ -101,9 +101,9 @@ class Deadline:
 
     def limit_release_sql(self, conn: sqlite3.Connection) -> None:
         """Carry the query's CPU and wall limits into its fresh contributor read."""
-        existing = conn.execute("PRAGMA busy_timeout").fetchone()[0]
-        remaining_ms = int(self.release_checkpoint().remaining() * 1000)
-        conn.execute(f"PRAGMA busy_timeout={min(existing, remaining_ms)}")
+        # A WAL snapshot needs no writer wait. A fixed busy timeout could outlast the query
+        # when a second contributor statement starts near the wall deadline.
+        conn.execute("PRAGMA busy_timeout=0")
         conn.set_progress_handler(lambda: int(self.expired() is not None), _PROGRESS_PERIOD)
 
     def expired(self) -> QueryError | None:

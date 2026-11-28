@@ -1826,16 +1826,19 @@ class StoreServer:
             )
             scope.enter_context(preview_store(self.root, snapshot, production=production))
 
-            def verify_query_authority():
-                capability.require_not_disabled(self.root)
+            def current_query_writer():
                 with request_budget.store_read_lock(manager._lock):
                     # Publication leaves the detached snapshot valid. A true handoff does not.
-                    if (manager._fencing_token != token or runtime._handle is not handle
-                            or manager._stop.is_set() or manager._store_closed
-                            or (manager._store_handoff and not manager._store_publishing)):
-                        return False
+                    return (manager._fencing_token == token and runtime._handle is handle
+                            and not manager._stop.is_set() and not manager._store_closed
+                            and (not manager._store_handoff or manager._store_publishing))
+
+            def verify_query_authority():
+                capability.require_not_disabled(self.root)
+                if not current_query_writer():
+                    return False
                 runtime._admit(token, reads=True)
-                return True
+                return current_query_writer()
 
             if initial is not None:
                 scope.enter_context(ownership.read_scope(

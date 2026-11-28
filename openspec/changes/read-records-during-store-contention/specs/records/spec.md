@@ -10,7 +10,8 @@ When the service admits the query to an independent snapshot, it SHALL answer wi
 - **AND** a reader slot is available
 - **AND** an owner with unrestricted access and an empty release policy sends an ordinary filtered query on an admitted non-derived collection
 - **AND** the service verifies current authority within the query budget
-- **THEN** the service returns the page from a committed snapshot within the Records budget
+- **THEN** the service admits release of the committed page within the Records budget
+- **AND** a required disclosure receipt commits before the service returns that page
 
 #### Scenario: A query needs the ordinary store release path
 
@@ -27,3 +28,8 @@ When the service admits the query to an independent snapshot, it SHALL answer wi
 
 - **WHEN** a selected row changes while the query waits for final writer authority
 - **THEN** the service withholds the earlier page after rechecking its contributors
+
+#### Scenario: Writer ownership changes during the authority check
+
+- **WHEN** a handoff retires the query's writer while the service waits for the coordinator
+- **THEN** the service withholds the page even if the coordinator still recognises the lease token

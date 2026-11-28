@@ -9657,6 +9657,7 @@ def invoke_command(
         call_spans.meter(call_spans.MOVE_PREFLIGHT_MS, call_spans.MOVE_PREFLIGHTS)
         if command.name == "manage_memory_file" else nullcontext()
     )
+    from .collection_store import connection as store_connection
     from .collection_store import ownership
 
     if not read_only:
@@ -9756,9 +9757,14 @@ def invoke_command(
                     held_report_evidence(retained_report.held_evidence)
                     if retained_report is not None else nullcontext(),
                 ):
-                    result = postfilter(command.name, result, injected[0], request_kwargs=kwargs,
-                                        checkpoint=record_release_check or checkpoint,
-                                        reprove_aggregate=audit_checkpoint is not None)
+                    try:
+                        result = postfilter(command.name, result, injected[0], request_kwargs=kwargs,
+                                            checkpoint=record_release_check or checkpoint,
+                                            reprove_aggregate=audit_checkpoint is not None)
+                    except sqlite3.OperationalError as error:
+                        if detached is not None:
+                            store_connection.refuse_locked_release(error)
+                        raise
                     if detached is not None and (timeout := detached.expired_query_refusal()) is not None:
                         raise timeout
                     result = store_preview.note_withheld_pages(command.name, result, injected[0])
@@ -9819,7 +9825,9 @@ def invoke_command(
                     if record_release_check is not None:
                         record_release_check()
                     # The receipt append takes the final checkpoint before writing its evidence.
-                    emit_boundary_receipt(collector)
+                    appended = emit_boundary_receipt(collector)
+                    if record_release_check is not None and not appended:
+                        record_release_check()
             except request_budget.ReadBudgetExhausted:
                 if detached is not None:
                     collector.discard_release_outcomes()

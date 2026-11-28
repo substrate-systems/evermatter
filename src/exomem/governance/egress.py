@@ -555,11 +555,11 @@ def _receipt_bytes(vault_root: Path, rel_path: str) -> bytes | None:
         return None
 
 
-def emit_boundary_receipt(collector: DisclosureCollector) -> None:
-    """Synchronously append evidence after the final representation is fixed."""
+def emit_boundary_receipt(collector: DisclosureCollector) -> bool:
+    """Synchronously append evidence. Report whether the disclosure receipt committed."""
     owners = _DISCLOSURE_BOUNDARY_OWNERS.get()
     if collector.sink or not owners or not owners[-1]:
-        return
+        return False
     try:
         if collector.credential_redactions:
             receipts.append_event(
@@ -596,8 +596,10 @@ def emit_boundary_receipt(collector: DisclosureCollector) -> None:
                 event_id=collector.boundary_id,
                 payload={"outcomes": _bounded_outcomes(collector.outcomes)},
             )
+            return True
     except (receipts.ReceiptError, OSError, sqlite3.Error) as exc:
         raise ReceiptUnavailableError() from exc
+    return False
 
 
 def _bounded_outcomes(
