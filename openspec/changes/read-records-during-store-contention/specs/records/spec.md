@@ -22,3 +22,8 @@ When the service admits the query to an independent snapshot, it SHALL answer wi
 - **WHEN** an append commits after the query establishes its source proof
 - **THEN** the query returns the rows and version of the snapshot it already opened
 - **AND** a later query can return the appended row
+
+#### Scenario: A selected row changes during the authority check
+
+- **WHEN** a selected row changes while the query waits for final writer authority
+- **THEN** the service withholds the earlier page after rechecking its contributors

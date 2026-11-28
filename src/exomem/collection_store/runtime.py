@@ -1798,11 +1798,13 @@ class StoreServer:
             scope.enter_context(state_paths.resolution_scope())
             scope.enter_context(policy.request_policy_snapshot())
             query = None
+            query_scope = None
             if records_query:
                 from ..query_engine import runtime as query_runtime
 
                 try:
-                    query = scope.enter_context(query_runtime.query_snapshot(
+                    query_scope = scope.enter_context(ExitStack())
+                    query = query_scope.enter_context(query_runtime.query_snapshot(
                         runtime.path, limits=query_runtime.QueryLimits(profile="records")))
                 except query_runtime.QueryError:
                     # The ordinary route resolves visibility before it asks for a capped query reader.
@@ -1818,7 +1820,10 @@ class StoreServer:
             derived = (not records_query and progress
                        and (entry is None or derived_rows.is_derived(reader, entry["collection_id"])))
             production = runtime._session is not None and runtime._session.production
-            snapshot = connection.SnapshotHandle(runtime.path, reader, handle, derived=derived, query_snapshot=query)
+            snapshot = connection.SnapshotHandle(
+                runtime.path, reader, handle, derived=derived, query_snapshot=query,
+                release_query_reader=query_scope.close if query_scope is not None else None,
+            )
             scope.enter_context(preview_store(self.root, snapshot, production=production))
 
             def verify_query_authority():

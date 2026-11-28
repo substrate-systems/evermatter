@@ -475,7 +475,7 @@ class SnapshotHandle:
     """
 
     def __init__(self, path: Path, conn: sqlite3.Connection, live: WriterConnection, *,
-                 derived: bool = True, query_snapshot=None) -> None:
+                 derived: bool = True, query_snapshot=None, release_query_reader=None) -> None:
         from types import MappingProxyType
 
         from . import derived_rows
@@ -484,6 +484,7 @@ class SnapshotHandle:
         self.connection = conn
         self.query_snapshot = query_snapshot
         self.query_deadline = None
+        self.release_query_reader = release_query_reader
         self._owner_thread = threading.get_ident()
         self._closed = False
         self._release_cache = None

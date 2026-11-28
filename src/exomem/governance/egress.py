@@ -165,6 +165,12 @@ class DisclosureCollector:
     #: A collector that nothing emits (`disclosure_boundary(sink=True)`): a decision made inside it records no outcome.
     sink: bool = False
 
+    def discard_release_outcomes(self) -> None:
+        """Keep withheld outcomes and credential redactions for a rejected whole reply."""
+        released = ("released", "release_authorized")  # Closed decisions from the disclosure receipt protocol.
+        self.outcomes[:] = [outcome for outcome in self.outcomes if outcome.value.get("decision") not in released]
+        self.path_outcomes = {outcome for outcome in self.path_outcomes if outcome[1] not in released}
+
 
 def _published_paths(entries: Any, field_name: str) -> set[str] | None:
     if not isinstance(entries, list):

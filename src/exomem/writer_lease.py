@@ -9721,6 +9721,13 @@ def invoke_command(
         call_spans.record_span_since("command.leaf_pre", "command.leaf_start")
         detached = ownership_scope.records_snapshot
         body_returned = False
+        record_release_check = None
+
+        def records_release_timeout():
+            return detached.expired_query_refusal() or OpError(
+                "QUERY_TIMEOUT", "the Records read passed its completion deadline",
+            )
+
         try:
             try:
                 if vault_store_mode.store_mode_for_reads(injected[0]):
@@ -9731,7 +9738,10 @@ def invoke_command(
                     result = _invoke()
                 body_returned = True
                 if detached:
+                    record_release_check = detached.release_checkpoint()
                     snapshot_scope.close()
+                    # Authority may wait on the coordinator. Recheck contributors after that wait.
+                    ownership_scope.require_release_current()
                     detached.refresh_for_release()
                 retained_report = None
                 if preview_checkpoint is not None:
@@ -9747,12 +9757,15 @@ def invoke_command(
                     if retained_report is not None else nullcontext(),
                 ):
                     result = postfilter(command.name, result, injected[0], request_kwargs=kwargs,
-                                        checkpoint=checkpoint, reprove_aggregate=audit_checkpoint is not None)
+                                        checkpoint=record_release_check or checkpoint,
+                                        reprove_aggregate=audit_checkpoint is not None)
                     result = store_preview.note_withheld_pages(command.name, result, injected[0])
                     if retained_report is not None:
                         retained_report.require_complete_projection(result)
                 finish_ownership(checkpoint)
             except BaseException as error:
+                if detached is not None:
+                    collector.discard_release_outcomes()
                 # This exact internal terminal contains no content to scan or prove again.
                 if type(error) is _AuditBudgetExhausted:
                     raise
@@ -9760,11 +9773,12 @@ def invoke_command(
                     if (timeout := detached.expired_query_refusal()) is not None:
                         # Drop the reader on unwind without fresh authority I/O for a fixed timeout.
                         raise timeout from None
+                    record_release_check = detached.release_checkpoint()
                 try:
                     if isinstance(error, request_budget.ReadBudgetExhausted):
                         raise
                     # Fatal signals keep their existing filtering and ownership finalization.
-                    error_checkpoint = checkpoint if isinstance(error, Exception) else None
+                    error_checkpoint = (record_release_check or checkpoint) if isinstance(error, Exception) else None
                     with request_budget.checking(error_checkpoint):
                         try:
                             if error_checkpoint is not None:
@@ -9781,6 +9795,8 @@ def invoke_command(
                             raise
                         finish_ownership(error_checkpoint)
                 except request_budget.ReadBudgetExhausted:
+                    if detached is not None:
+                        raise records_release_timeout() from None
                     if preview_checkpoint is not None:
                         from .reclassify_source import preview_warming
 
@@ -9790,8 +9806,18 @@ def invoke_command(
                     raise _AuditBudgetExhausted() from None
                 raise
         finally:
-            with call_spans.span("command.disclosure_receipt"):
-                emit_boundary_receipt(collector)
+            if detached is not None:
+                detached.release_query_reader()
+            try:
+                with (
+                    request_budget.checking(record_release_check) if record_release_check is not None else nullcontext(),
+                    call_spans.span("command.disclosure_receipt"),
+                ):
+                    emit_boundary_receipt(collector)
+            except request_budget.ReadBudgetExhausted:
+                if detached is not None:
+                    raise records_release_timeout() from None
+                raise
         from . import call_ledger
         from .governance.egress import released_item_count
 

@@ -100,7 +100,9 @@ class Deadline:
         from .. import request_budget
 
         budget = request_budget.RequestBudget(seconds=self.wall_ms / 1000, entry=self._wall)
-        return request_budget.ReadCheckpoint(budget, bound_store_reads=True, wait_for_store_read_slot=True)
+        return request_budget.ReadCheckpoint(
+            budget, bound_disclosure=True, bound_store_reads=True, wait_for_store_read_slot=True,
+        )
 
     def expired(self) -> QueryError | None:
         """The refusal naming the bound that has passed, or None while both hold."""

@@ -395,6 +395,7 @@ class ReadScope:
         self.records_snapshot = records_snapshot
         self.store_enrolled = False
         self.finished = False
+        self._release_checked = False
 
     def proof(self):
         if self.finished:
@@ -417,8 +418,13 @@ class ReadScope:
         if self.finished:
             return
         self.finished = True
-        if self.initial is None:
+        self.require_release_current()
+
+    def require_release_current(self):
+        """Recheck the binding once, before a detached reader checks its contributors."""
+        if self._release_checked or self.initial is None:
             return
+        self._release_checked = True
         from .preview import bound_writer, production_bound
 
         check = self.records_snapshot.release_checkpoint() if self.records_snapshot is not None else None
@@ -451,12 +457,7 @@ class ReadScope:
 
         collector = egress._collector()
         if collector is not None:
-            # No successful-release outcome may describe the rejected whole payload.
-            # These are the disclosure receipt protocol's two successful release decisions.
-            released = ("released", "release_authorized")
-            collector.outcomes[:] = [outcome for outcome in collector.outcomes
-                                     if outcome.value.get("decision") not in released]
-            collector.path_outcomes = {outcome for outcome in collector.path_outcomes if outcome[1] not in released}
+            collector.discard_release_outcomes()
         raise unavailable()
 
 

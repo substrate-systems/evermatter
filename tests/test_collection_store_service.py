@@ -1613,6 +1613,7 @@ def test_a_records_query_reads_the_last_commit_while_the_store_thread_is_busy(se
     from concurrent.futures import ThreadPoolExecutor
 
     from exomem import request_budget
+    from exomem.governance import egress
     from exomem.query_engine import runtime as query_runtime
 
     root = service.root
@@ -1626,6 +1627,7 @@ def test_a_records_query_reads_the_last_commit_while_the_store_thread_is_busy(se
     remaining = []
     timed_out = False
     late_calls = []
+    receipt_after_reader = []
     caller = threading.get_ident()
 
     def status():
@@ -1637,6 +1639,18 @@ def test_a_records_query_reads_the_last_commit_while_the_store_thread_is_busy(se
         return lease_status()
 
     monkeypatch.setattr(service.manager.client, "status", status)
+    emit_receipt = egress.emit_boundary_receipt
+
+    def emit(collector):
+        check = request_budget.current_checkpoint()
+        if check is not None and check.bound_disclosure:
+            path = connection.store_path(root)
+            limits = query_runtime.QueryLimits(profile="records")
+            with query_runtime.query_snapshot(path, limits=limits), query_runtime.query_snapshot(path, limits=limits):
+                receipt_after_reader.append(check.remaining())
+        return emit_receipt(collector)
+
+    monkeypatch.setattr(egress, "emit_boundary_receipt", emit)
 
     def occupy():
         entered.set()
@@ -1669,6 +1683,7 @@ def test_a_records_query_reads_the_last_commit_while_the_store_thread_is_busy(se
             assert contended_refusal.value.code == idle_refusal.value.code == "INVALID_RECORD_QUERY_FIELD"
             assert stopped.value.code == "QUERY_TIMEOUT" and timed_out and not late_calls
             assert len(remaining) >= 2 and all(0 < seconds < query_runtime.WALL_BACKSTOP_MS / 1000 for seconds in remaining)
+            assert receipt_after_reader and receipt_after_reader[0] > 0
             assert not busy.done()
         finally:
             release.set()
@@ -1781,36 +1796,37 @@ def test_records_reader_capacity_keeps_withheld_and_missing_collections_indistin
     assert replies[0] == replies[1] and replies[0]["code"] == "COLLECTION_NOT_FOUND"
 
 
-def test_records_release_rechecks_a_contributor_rewritten_after_selection(service, monkeypatch):
+def test_records_release_rechecks_a_contributor_rewritten_during_final_authority(service, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
 
+    from exomem import request_budget
     from exomem.collection_store.governance import _StaleQueryHistoryProjection
-    from exomem.governance import egress
 
     root, server = service.root, runtime._server(service.root)
     query = dict(action="query", collection=CID, columns=["title"])
     (before,) = call(root, "record_memory", **query)["rows"]
     container = call(root, "record_memory", action="inspect", collection=CID)["snapshot"]
-    occupied, free_store, selected, release = (threading.Event() for _ in range(4))
-    postfilter = egress.postfilter
+    occupied, free_store, checking_authority, release = (threading.Event() for _ in range(4))
+    status = service.manager.client.status
 
     def occupy():
         occupied.set()
         assert free_store.wait(10)
 
-    def pause_release(command, result, *args, **kwargs):
-        if command == "record_memory" and kwargs.get("request_kwargs", {}).get("action") == "query":
-            selected.set()
+    def pause_final_authority():
+        check = request_budget.store_read_checkpoint()
+        if check is not None and check.wait_for_store_read_slot and not checking_authority.is_set():
+            checking_authority.set()
             assert release.wait(10)
-        return postfilter(command, result, *args, **kwargs)
+        return status()
 
-    monkeypatch.setattr(egress, "postfilter", pause_release)
+    monkeypatch.setattr(service.manager.client, "status", pause_final_authority)
     with ThreadPoolExecutor(max_workers=2) as worker:
         active = worker.submit(server.call, occupy, wake_maintenance=False)
         assert occupied.wait(5)
         reading = worker.submit(call, root, "record_memory", **query)
         try:
-            assert selected.wait(5)
+            assert checking_authority.wait(5)
             free_store.set()
             active.result(timeout=5)
             update = call(root, "record_memory", action="update", collection=CID, item_key=ROW,
