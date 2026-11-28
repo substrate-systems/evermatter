@@ -4484,6 +4484,7 @@ def guard_working_set(
         # A slice is restored only beside the map it was compiled with, so one without a map is never served.
         guarded.pop("turn_slice", None)
         guarded.pop("task_context", None)
+    profile_order_requires_full_source = False
     if "map" in guarded:
         from .. import context_views
 
@@ -4528,7 +4529,9 @@ def guard_working_set(
             if "domain_profiles" in guarded:
                 from .. import domain_profiles
 
-                guarded["domain_profiles"] = domain_profiles.guard_block(vault_root, caller, guarded["domain_profiles"])
+                guarded["domain_profiles"], profile_order_requires_full_source = domain_profiles.guard_block(
+                    vault_root, caller, guarded["domain_profiles"],
+                )
             if "positions" in guarded:
                 from .. import positions
 
@@ -4541,8 +4544,8 @@ def guard_working_set(
         item.get("links") or item.get("links_omitted")
         for item in (guarded.get("task_context") or {}).get("candidates", ())
     )
-    if task_connections or working_set.packet_has_graph_quotes(guarded):
-        # Task links and graph quotes require unrestricted source access. If it narrowed
+    if profile_order_requires_full_source or task_connections or working_set.packet_has_graph_quotes(guarded):
+        # Direct-first profiles, task links and graph quotes require unrestricted source access. If it narrowed
         # during compilation, refuse the stale packet rather than releasing old material.
         with state_paths.outside_resolution_scope(), policy_module.outside_request_policy_snapshot():
             if not unrestricted_source_access(vault_root, purpose=purpose, principal=who):

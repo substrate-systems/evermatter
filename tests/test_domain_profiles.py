@@ -43,7 +43,7 @@ from exomem import (
     working_set_runtime,
 )
 from exomem._hooks import exomem_retrieve_nudge as hook
-from exomem.governance import principal
+from exomem.governance import egress, principal
 from exomem.writer_lease import invoke_command
 
 KB = "Knowledge Base"
@@ -380,6 +380,54 @@ def test_over_budget_keeps_the_strongest_and_lists_the_rest_to_read_on_demand(pr
     assert tight["domain_profiles"]["omitted"] == [
         {"domain": served[2], "label": served[2].title(), "ref": f"{PROFILES}/{served[2]}.md"},
     ]
+
+
+def test_a_shared_ancestor_cannot_displace_a_directly_touched_profile(profiles_vault) -> None:
+    roomy = _activate(profiles_vault, BOTH_TURN)
+    direct = [domain for domain in _served(roomy) if domain != "media"]
+    assert set(direct) == {"games", "music"}
+    _set_budgets(profiles_vault, profiles_max_chars=_cost(roomy, *direct))
+
+    tight = _activate(profiles_vault, BOTH_TURN)
+
+    assert list(_served(tight)) == direct
+    assert tight["domain_profiles"]["omitted"] == [
+        {"domain": "media", "label": "Media", "ref": f"{PROFILES}/media.md"},
+    ]
+
+
+def test_a_restricted_reader_keeps_the_inherited_profile_order(profiles_vault) -> None:
+    hidden = _page(profiles_vault, "hidden", body="- [rule] A withheld instruction. ^hidden\n")
+    _withhold(profiles_vault, hidden, ceiling=0)
+    _refresh(profiles_vault)
+    roomy = _activate(profiles_vault, BOTH_TURN, who=_external())
+    first, ancestor, second = _served(roomy)
+    assert ancestor == "media" and {first, second} == {"games", "music"}
+    _set_budgets(profiles_vault, profiles_max_chars=_cost(roomy, first, second))
+
+    tight = _activate(profiles_vault, BOTH_TURN, who=_external())
+
+    assert list(_served(tight)) == [first, ancestor]
+    assert [entry["domain"] for entry in tight["domain_profiles"]["omitted"]] == [second]
+
+
+def test_profile_fitting_refuses_a_reply_if_full_source_access_narrows(profiles_vault, monkeypatch) -> None:
+    hidden = _page(profiles_vault, "private", body="A private draft.")
+    _refresh(profiles_vault)
+    terminal_guard = egress.guard_working_set
+
+    def narrow_access(root, packet, release, **options):
+        assert set(_served(packet)) == {"games", "music", "media"}
+        _withhold(profiles_vault, hidden, ceiling=0)
+        _reset_caches()
+        return terminal_guard(root, packet, release, **options)
+
+    monkeypatch.setattr(egress, "guard_working_set", narrow_access)
+
+    packet = _activate(profiles_vault, BOTH_TURN)
+
+    assert packet["abstained"] and not packet.get("continuity")
+    assert not packet.get("domain_profiles", {}).get("profiles")
 
 
 def test_a_held_profile_is_unchanged_and_spends_no_budget(profiles_vault) -> None:

@@ -184,7 +184,11 @@ def compile_block(
         block = _empty("unavailable")
         _pin(root, caller, block, [])
         return block
-    order = [domain for domain in reading.domains() if domain in by_domain]
+    domains = reading.domains()
+    direct_first = egress.unrestricted_source_access(root, purpose=caller.purpose)
+    if direct_first:
+        domains = list(dict.fromkeys((*reading.touched, *domains)))
+    order = [domain for domain in domains if domain in by_domain]
     domain_by_path = {page.path: domain for domain in order for page in by_domain[domain]}
     note_basis = note_types.Basis(root)
 
@@ -230,7 +234,7 @@ def compile_block(
         used += cost
     # A turn that touched a profile the budget could not hold is not an empty one: `omitted` names it.
     block["state"] = "ready" if block["profiles"] or block["omitted"] else "empty"
-    _pin(root, caller, block, pinned)
+    _pin(root, caller, block, pinned, requires_full_source=direct_first)
     return block
 
 
@@ -268,24 +272,26 @@ def _profile(
     return entry, served.units
 
 
-def _pin(root: Path, caller: Any, block: dict[str, Any], served: list[dict[str, Any]]) -> None:
+def _pin(
+    root: Path, caller: Any, block: dict[str, Any], served: list[dict[str, Any]], *, requires_full_source: bool = False,
+) -> None:
     held = principal.invocation_served()
     if held is not None:
         held[("domain_profiles", str(root), caller.binding, _digest(block), block["state"])] = (
-            copy.deepcopy(block), copy.deepcopy(served),
+            copy.deepcopy(block), copy.deepcopy(served), requires_full_source,
         )
 
 
-def guard_block(root: Path, caller: Any, block: dict[str, Any]) -> dict[str, Any]:
-    """Restore this invocation's block and decide its complete unit prose at terminal egress."""
+def guard_block(root: Path, caller: Any, block: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+    """Restore the block and tell terminal egress if fitting requires full source access."""
     held = principal.invocation_served()
     pinned = None if held is None else held.get(
         ("domain_profiles", str(root), caller.binding, _digest(block), block.get("state")),
     )
     if pinned is None:
-        return _empty("unavailable")
-    block, served = pinned
+        return _empty("unavailable"), False
+    block, served, requires_full_source = pinned
     # A bare {ref, text} line lacks the page path a release-gated vault needs for an identified page's unit refs.
     if any(verdict != egress.UNIT_KEPT for verdict in egress.classify_units(root, copy.deepcopy(served), purpose=caller.purpose)):
-        return _empty("unavailable")
-    return copy.deepcopy(block)
+        return _empty("unavailable"), requires_full_source
+    return copy.deepcopy(block), requires_full_source
