@@ -4521,15 +4521,50 @@ def _check_relation_debt(
     return sorted(findings, key=lambda finding: finding.path)
 
 
+def _unit_referrer_findings(vault_root: Path, *, owner: bool) -> Iterator[AuditFinding]:
+    from .vault_store import mode, read, referrer_review
+
+    if not mode.store_mode_for_reads(vault_root):
+        return
+    with read.snapshot(vault_root) as snapshot:
+        if not referrer_review.ready(snapshot.connection):
+            return
+        for page in referrer_review.pages(vault_root, snapshot.connection, owner=owner):
+            subject = page.subject
+            partition = f"unit-referrers:{subject.kind}:{subject.fragment}"
+            # The referrer witness schema defines these two repair outcomes.
+            action = {
+                "alias": ("still name the unit through its prior reference", "Update the referring pages to the new unit reference."),
+                "detached": ("name a unit or block name that no longer resolves", "Restore the anchor, attach it to another unit, or retire the references."),
+            }[subject.kind]
+            referrers = page.as_dict()
+            yield AuditFinding(
+                category=RELATIONSHIP_ORPHAN, path=subject.path, severity="warn",
+                detail=f"{page.total} referring pages {action[0]} {subject.fragment}.",
+                proposed_fix=action[1], paths=referrers["paths"],
+                meta={
+                    "review_partition": partition, "signal_version": partition,
+                    "referrer_kind": subject.kind, "unit_fragment": subject.fragment,
+                    "referring_pages": referrers,
+                },
+            )
+
+
 def _check_relationship_orphans(vault_root: Path) -> Iterator[AuditFinding]:
     from . import unit_edges
     from .governance import egress
     from .governance.principal import effective_principal
     from .vault_store import block_names, mode, read, relationships
 
-    if not mode.store_mode_for_reads(vault_root) or not egress.unrestricted_content_access(
-        vault_root, effective_principal(),
-    ):
+    if not mode.store_mode_for_reads(vault_root):
+        return
+    owner = egress.unrestricted_content_access(vault_root, effective_principal())
+    detached = set()
+    for finding in _unit_referrer_findings(vault_root, owner=owner):
+        if finding.meta["referrer_kind"] == "detached":
+            detached.add((finding.path, finding.meta["unit_fragment"].removeprefix("^")))
+        yield finding
+    if not owner:
         return
 
     @lru_cache(maxsize=read.KEYS_PER_QUERY)
@@ -4561,6 +4596,8 @@ def _check_relationship_orphans(vault_root: Path) -> Iterator[AuditFinding]:
                 )
         for unit in relationships.orphaned_units(view.connection):
             request_budget.checkpoint()
+            if (unit.parent_path, unit.anchor) in detached:
+                continue
             external = external_parent(unit.parent_path)
             if (external is not None and (unit.parent_ref is None or external.parent_ref == unit.parent_ref)
                     and unit.anchor in external.anchors):

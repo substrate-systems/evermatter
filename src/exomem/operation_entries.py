@@ -736,8 +736,11 @@ _REMAINING = {
     "observe_memory": ("operation", (
         _row("validate", "prepare_note", None, ("path",), kind="observation"),
         _row("add", "change_observations", None, ("path", "content", "category"), verb="saved"),  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation; only its outcome verb changed.
+        _row("insert", "change_observations", None, ("path", "content", "category"), verb="saved"),  # nosemgrep: ep-word-set -- closed tool-schema field names.
         _row("update", "change_observations", None, ("path",), destructive=True, verb="updated"),  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation; only its outcome verb changed.
-        _row("remove", "change_observations", ("path", "unit", "unit_ref", "expected_fingerprint", "expected_hash", "reason"), ("path",), destructive=True, verb="updated"),  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation; only its outcome verb changed.
+        _row("remove", "change_observations", ("path", "unit", "unit_ref", "expected_fingerprint", "expected_hash", "expected_revision", "reason"), ("path",), destructive=True, verb="updated"),  # nosemgrep: ep-word-set -- closed tool-schema field names.
+        _row("embed", "change_observations", ("path", "unit_ref", "expected_fingerprint", "expected_hash", "expected_revision", "reason"), ("path", "unit_ref"), verb="saved"),  # nosemgrep: ep-word-set -- closed tool-schema field names.
+        _row("move", "change_observations", ("path", "unit_ref", "expected_fingerprint", "expected_hash", "expected_revision", "reason"), ("path", "unit_ref"), destructive=True, verb="moved"),  # nosemgrep: ep-word-set -- closed tool-schema field names.
         # A claim correction previews with validate_only, which reads like `validate`: it lands nothing and never queues.
         _row("supersede", "change_observations", None, ("path",), constraints=(_literal("validate_only", False, True),), verb="saved"),
         _row("supersede", "prepare_note", None, ("path",), kind="validate-supersede", constraints=(_literal("validate_only", True, implied=True),)),
@@ -902,6 +905,7 @@ def _governance_rows():
 
 
 def _maintenance_rows():
+    from . import unit_repair
     from .curation import CURATION_ACTIONS, READ_ONLY_ACTIONS
 
     rows = [_row("audit", "check_memory", ("categories", "detail", "legacy_sample_limit")),
@@ -937,6 +941,10 @@ def _maintenance_rows():
     rows.append(_row(
         held_operation.RESOLVE_MODE, held_operation.REPAIR_TOOL, held_operation.RESOLVE_FIELDS,
         held_operation.RESOLVE_FIELDS, destructive=True, verb="updated",
+    ))
+    rows.append(_row(
+        unit_repair.MODE, held_operation.REPAIR_TOOL, unit_repair.FIELDS,
+        unit_repair.REQUIRED_FIELDS, destructive=True, verb="updated",
     ))
     for action in ("structured-files", "tag-variants", "collections-store-adopt-local", "collections-store-export"):
         fields = ("collection", "apply", "plan_id", "source_snapshot", "why", "exclude_groups", "acknowledge_skipped")

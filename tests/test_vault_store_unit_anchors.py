@@ -386,8 +386,21 @@ def test_page_read_expands_only_the_first_64_embeds_and_never_recurses(served, w
     assert len(expanded["items"]) == 64
     assert all(item["status"] == "found" and "![[Missing#^other]]" in item["markdown"] for item in expanded["items"])
 
+    larger = "# Alpha\n\n- [rule] " + "check the étiquette " * 300 + "^route\n"
+    write.commit(writer, write.StoreChange(
+        write.Origin.OUTSIDE_EDITOR, "Expand the route instructions.", puts=(write.PagePut(ALPHA, larger.encode()),),
+    ))
+    with principal.library_scope():
+        expanded = commands.read_memory_stored(served, BETA, expand_embeds=True)["embeds"]
+    item_sizes = [len(item["markdown"].encode("utf-8")) for item in expanded["items"]]
+    assert expanded["stopped"] == "byte_limit" and len(item_sizes) < 64
+    assert sum(item_sizes) <= 256 * 1024 < sum(item_sizes) + item_sizes[0]
 
-def test_page_edit_requires_explicit_retirement_to_drop_an_embedded_block_name(served, writer):  # noqa: F811
+
+def test_page_edit_requires_explicit_retirement_to_drop_an_embedded_block_name(served, writer, monkeypatch):  # noqa: F811
+    from exomem import attention, audit
+    from exomem.governance import egress
+
     home = "Knowledge Base/Notes/Observations/Buoy.md"
     source = (
         b"---\ntitle: Buoy\ntype: insight\nstatus: active\n"
@@ -397,6 +410,7 @@ def test_page_edit_requires_explicit_retirement_to_drop_an_embedded_block_name(s
     write.commit(writer, write.StoreChange(
         write.Origin.GOVERNED, "Record the buoy and its citation.", puts=(
             write.PagePut(home, source),
+            write.PagePut(ALPHA, b"# Alpha\n\n[[Buoy#^marked]]\n"),
             write.PagePut(BETA, b"# Beta\n\n![[Buoy#^marked]]\n"),
         ),
     ))
@@ -417,12 +431,30 @@ def test_page_edit_requires_explicit_retirement_to_drop_an_embedded_block_name(s
         }
         commands.op_edit_memory(served, home, "Remove the marker.", operation=reviewed, retire_units=[unit.unit_ref])
         expanded = commands.read_memory_stored(served, BETA, expand_embeds=True)["embeds"]
-    assert b" ^marked" not in stored_body(served, home)
+        [finding] = list(audit._unit_referrer_findings(served, owner=True))
+        with monkeypatch.context() as scoped:
+            scoped.setattr(egress, "full_release_among", lambda _root, paths: frozenset(paths) - {BETA})
+            [visible] = list(audit._unit_referrer_findings(served, owner=False))
+            assert visible.meta["referring_pages"] == {"paths": [ALPHA], "total": 1, "continuation": None}
+            scoped.setattr(egress, "full_release_among", lambda _root, paths: frozenset(paths) - {ALPHA, BETA})
+            assert not list(audit._unit_referrer_findings(served, owner=False))
+        assert b" ^marked" not in stored_body(served, home)
+        report = attention.attention(served, categories=[audit.RELATIONSHIP_ORPHAN], record_surfacing=False)
+        [item] = [item for item in report.items if item.path == home]
+        repaired = commands.op_maintain_memory(
+            served, mode="unit-reference-resolve", review_ref=item.ref, item_version=item.fingerprint,
+            choice="restore", target_unit_ref=unit.unit_ref, why="Restore the buoy marker.",
+        )
+        restored = commands.read_memory_stored(served, BETA, expand_embeds=True)["embeds"]
+        assert not list(audit._unit_referrer_findings(served, owner=True))
     assert expanded["items"] == [{"status": "missing"}]
+    assert finding.path == home and finding.meta["unit_fragment"] == "^marked"
+    assert finding.meta["referring_pages"]["paths"] == [ALPHA, BETA]
+    assert repaired["resolved"] and restored["items"][0]["unit_ref"] == unit.unit_ref
 
 
 def test_observe_move_rewrites_visible_referrers_and_preserves_relationship_identity(served, writer, monkeypatch):  # noqa: F811
-    from exomem import unit_moves
+    from exomem import audit, unit_moves
     from exomem.move_file import MoverView
 
     destination = "Knowledge Base/Notes/Workshop.md"
@@ -464,6 +496,7 @@ def test_observe_move_rewrites_visible_referrers_and_preserves_relationship_iden
         unit = commands.read_memory_stored(served, BETA, unit_ref=old)
         embedded = commands.read_memory_stored(served, read_only, expand_embeds=True)["embeds"]
         hidden_embed = commands.read_memory_stored(served, hidden, expand_embeds=True)["embeds"]
+        [finding] = list(audit._unit_referrer_findings(served, owner=True))
     assert result["unchanged_referrers"] == [read_only]
     anchor = result["unit_ref"].split("#", 1)[1]
     assert anchor != "shelf"
@@ -472,6 +505,8 @@ def test_observe_move_rewrites_visible_referrers_and_preserves_relationship_iden
     assert f"Workshop#^{anchor}|the shelf rule".encode() in stored_body(served, ALPHA)
     assert stored_body(served, read_only) == referrer and embedded["items"][0]["unit_ref"] == result["unit_ref"]
     assert stored_body(served, hidden) == referrer and hidden_embed["items"][0]["unit_ref"] == result["unit_ref"]
+    assert finding.path == BETA and finding.meta["referrer_kind"] == "alias"
+    assert finding.meta["referring_pages"]["paths"] == [read_only, hidden]
     assert rows(served, """
         SELECT edge.source_unit_id, unit.parent_path, unit.anchor FROM store_relationships AS edge
         JOIN store_unit_ids AS unit ON edge.source_unit_id = unit.id WHERE edge.retired_revision IS NULL
@@ -503,6 +538,65 @@ def test_insert_after_an_unanchored_unit_keeps_the_placement_reference(served, w
     ]
     assert second.unit_ref == inserted["unit_ref"]
     assert first.unit_ref != before.unit_ref and kept["unit"]["content"] == first.content
+
+
+def test_attach_a_detached_embed_to_another_unit_without_losing_its_reference(served, writer):  # noqa: F811
+    from exomem import attention, audit
+
+    referrer = b"# Alpha\n\n![[Beta#^chart]]\n"
+    before = b"---\ntitle: Beta\n---\n\n# Beta\n\n- [rule] Bring the chart. ^chart\n- [rule] Check the route.\n"
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Record the route.", puts=(
+            write.PagePut(ALPHA, referrer), write.PagePut(BETA, before),
+        ),
+    ))
+    write.commit(writer, write.StoreChange(
+        write.Origin.OUTSIDE_EDITOR, "Remove the first rule in the editor.",
+        puts=(write.PagePut(BETA, before.replace(b"- [rule] Bring the chart. ^chart\n", b"")),),
+    ))
+    with principal.library_scope():
+        report = attention.attention(served, categories=[audit.RELATIONSHIP_ORPHAN], record_surfacing=False)
+        [item] = [item for item in report.items if item.path == BETA]
+        [target] = semantic_index.selected_parent_index_state(served, BETA).document.units
+        commands.op_maintain_memory(
+            served, mode="unit-reference-resolve", review_ref=item.ref, item_version=item.fingerprint,
+            choice="attach", target_unit_ref=target.unit_ref, why="The route rule owns this reference.",
+        )
+        result = commands.read_memory_stored(served, ALPHA, expand_embeds=True)["embeds"]
+        retained = commands.read_memory_stored(served, BETA, unit_ref=target.unit_ref)
+    assert stored_body(served, ALPHA) == referrer
+    assert result["items"][0]["unit_ref"].endswith("#chart")
+    assert result["items"][0]["unit_ref"] == retained["unit"]["unit_ref"]
+
+
+def test_retire_a_detached_reference_keeps_authored_embed_and_records_edge_retirement(served, writer):  # noqa: F811
+    from exomem import attention, audit
+
+    source = relationships.UnitIdentity("road-rule", ALPHA, "road")
+    target = relationships.UnitIdentity("lamp-rule", BETA, "lamp")
+    referring_text = b"# Alpha\n\n- [rule] Check the road. ^road\n\n![[Beta#^lamp]]\n"
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Record the lamp rule.",
+        puts=(write.PagePut(ALPHA, referring_text), write.PagePut(BETA, b"# Beta\n\n- [rule] Light the lamp. ^lamp\n")),
+        relationship_change=relationships.Change(
+            actor="owner", identities=(source, target),
+            added=(relationships.Relationship("link-to-lamp", source.id, "supports", target.id),),
+        ),
+    ))
+    write.commit(writer, write.StoreChange(
+        write.Origin.OUTSIDE_EDITOR, "Remove the lamp rule.", puts=(write.PagePut(BETA, b"# Beta\n\nUse a lantern.\n"),),
+    ))
+    with principal.library_scope():
+        report = attention.attention(served, categories=[audit.RELATIONSHIP_ORPHAN], record_surfacing=False)
+        [item] = [item for item in report.items if item.path == BETA]
+        commands.op_maintain_memory(
+            served, mode="unit-reference-resolve", review_ref=item.ref, item_version=item.fingerprint,
+            choice="retire", why="The lamp rule no longer applies.",
+        )
+        result = commands.read_memory_stored(served, ALPHA, expand_embeds=True)["embeds"]
+    assert stored_body(served, ALPHA) == referring_text and result["items"] == [{"status": "missing"}]
+    assert rows(served, "SELECT reason FROM store_relationship_history WHERE action = 'retire' AND relationship_id = ?",
+                "link-to-lamp") == [("The lamp rule no longer applies.",)]
 
 
 def test_promoting_an_embedded_compact_unit_keeps_the_obsidian_name(served, writer):  # noqa: F811

@@ -2688,6 +2688,7 @@ class UnitLink:
     fragment: str
     dst_key: str | None
     resolution: str
+    alias_source_path: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -2750,6 +2751,7 @@ def _unit_link_rows(
             occurrence, line, embed, raw, spans[0][2] if spans else _file_key(rel),
             resolved_page if details["target_resolution"] != "unresolved" else None,
             fragment, destination if outcome == "unit" else None, outcome,
+            details.get("alias_source_path"),
         ))
     return tuple(rows)
 

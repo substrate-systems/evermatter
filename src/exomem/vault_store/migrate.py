@@ -48,6 +48,7 @@ from . import (
     ownership,
     read,
     rederive,
+    referrer_review,
     relationship_files,
     unit_anchors,
     verify,
@@ -150,6 +151,7 @@ def create_owner_schema(
     dependency_pass.create_schema(conn)
     unit_anchors.create_schema(conn)
     block_names.create_schema(conn)
+    referrer_review.create_schema(conn)
     after = schema_objects(conn)
     return (
         {n: t for n, t in middle.items() if n not in before},

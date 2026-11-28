@@ -44,7 +44,15 @@ from .. import (
 from ..find_types import ParsedPage
 from ..governance import page_admission
 from ..semantic_index import SemanticParentIndexState
-from . import block_names, dependency_pass, read, relationships, resident_catalogue, unit_anchors
+from . import (
+    block_names,
+    dependency_pass,
+    read,
+    referrer_review,
+    relationships,
+    resident_catalogue,
+    unit_anchors,
+)
 
 #: A page's parse and its parent state: what ``page_rows`` and ``page_graph_rows`` both take.
 _Parsed = tuple[ParsedPage | None, SemanticParentIndexState | None]
@@ -359,6 +367,7 @@ class _Derivation:
         self.unit_links = "graph_unit_links" in self.projections
         self.unit_aliases = "store_unit_aliases" in self.projections
         self.unit_names = block_names.TABLE in self.projections
+        self.unit_referrer_review = referrer_review.TABLE in self.projections
         self.stamp_unit_links = self.unit_links and epistemic_graph.unit_links_generation_current(tx)
         # Both columns arrive together in the owner pass's DDL; a store lacking either writes neither.
         self.graph_derived_columns = all(
@@ -649,6 +658,8 @@ class _Derivation:
                 prepared_unit_rows=lexical.unit_rows if lexical else None,
                 prepared_dependencies=page.dependencies, unit_links=self.unit_links,
             )
+        if self.unit_referrer_review:
+            referrer_review.replace_source(self.tx, rel, () if rows is None else rows.unit_links)
         if rows is None:
             if charge and self.reserve_graph is not None:
                 self.reserve_graph(rel, (), True)  # leaves of the deleted rows draw on the reservation

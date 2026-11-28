@@ -7397,8 +7397,11 @@ _SELECTOR_ADAPTERS: dict[tuple[str, str], dict[str, str]] = {
     },
     ("observe_memory", "operation"): {
         "add": "mutation",
+        "insert": "mutation",
         "update": "mutation",
         "remove": "mutation",
+        "embed": "mutation",
+        "move": "mutation",
         "validate": "structure",
         # A claim correction with `validate_only` is its preview, which writes nothing.
         "supersede": "validation",
@@ -7414,6 +7417,7 @@ _SELECTOR_ADAPTERS: dict[tuple[str, str], dict[str, str]] = {
         "maintenance-job": "structure",
         "maintenance-job-cancel": "mutation",
         "held-resolve": "mutation",
+        "unit-reference-resolve": "mutation",
         "structured-files": "apply-conditional",
         "curation": "mutation",
         "tag-variants": "apply-conditional",

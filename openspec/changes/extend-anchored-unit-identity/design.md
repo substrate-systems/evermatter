@@ -155,6 +155,8 @@ Stage 2 retains a removed unit's ID and active relationships. The owner-only rel
 - **Attach**: give a unit on the same page the old anchor, in one page write, so embeds and links resolve again. A unit on another page is a move (A4).
 - **Retire**: retire the stored relationships with a reason. Embeds and links stay as text.
 
+The graph derivation retains a witness when a previously resolved authored link loses its unit or resolves through a move alias. It records the former target and referring page before replacing the graph row. The witness persists until the author changes the link or the original binding resolves again. Attention rechecks both ends in the reader's current view before it counts the referring pages.
+
 The importer looks up the references of a changed file's removed units and anchors with one batched, indexed query per file. It imports a changed file of a page that holds referenced units only after its bytes stay the same for the settle window. An editor saves while a person types, and the window keeps a half-typed state from opening a review item.
 
 ### A8. Cross-page answers apply the existing visibility rules
@@ -169,11 +171,11 @@ For a link that a move could not rewrite, the link resolver follows the alias wh
 
 ### A9. Owner tables, compatibility and rollback
 
-This change stores anchor requests and aliases in two owner tables. The aliases are indexed by the replaced reference and by unit id. The requests are indexed by unit and by next-attempt time. A5's block-name index is a derived owner table rebuilt from the lexical unit structures. All three tables are named in `store_mode_objects` under `vault_store_owner_schema`. The collection schema stays unchanged. The anchors live in page bytes. Stage 2's anchor-to-id table gains rows.
+This change stores anchor requests and aliases in two owner tables. The aliases are indexed by the replaced reference and by unit id. The requests are indexed by unit and by next-attempt time. A5's block-name index is a derived owner table rebuilt from the lexical unit structures. A7 retains referrer witnesses in a separate owner table. `store_mode_objects` lists all owner tables under `vault_store_owner_schema`. The collection schema stays unchanged. The anchors live in page bytes. Stage 2's anchor-to-id table gains rows.
 
 This change's build moves the owner-schema version, so the registry pass creates the owner tables in its first batch. The pass derives every page in bounded batches while the service runs. `lexstore.catalogue_schema_current` requires an exact version. Each switch between this build and an earlier one runs a full derivation pass. During an earlier build's pass, block names derive as text. Returning to this build derives the block-name index again.
 
-An earlier build can serve a store that this change has run on. It ignores the three owner tables. Aliases, anchor requests and indexed block names resume when this build returns.
+An earlier build can serve a store that this change has run on. It ignores the new owner tables. Aliases, anchor requests, indexed block names and referrer witnesses resume when this build returns.
 
 Rollback to file mode drops every owner object, as D8 does. Before it projects, it rewrites every embed and unit-level link that resolves only through an alias to the unit's current reference, as governed writes that commit before the projection drain, so file mode can match the store's page-derived search and graph answers. A page that it cannot rewrite, such as an append-only page whose declared pointer write refuses because the moved unit's page has no `exomem_id`, makes the rollback refuse unless `--export-aliased` exports the list of those links beside the vault, as `--export-held` does for held items. It exports the aliases with D8's exports. A later migration restores the unit IDs, including IDs for units without stored relationships, before it loads the aliases. File mode does not follow aliases, so a soft reference to a unit that the anchor job anchored is stale there, as an edited unit's reference is today.
 

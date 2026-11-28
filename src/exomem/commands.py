@@ -11410,7 +11410,7 @@ def op_review_memory(
             apply-proposal or triage_memory. Modes: references/governance.md.
         categories: Category filter (attention, activation, audit) or upkeep family.
         limit: Result cap; vocabulary defaults to 4, other modes 25.
-        continuation: Pagination token from vocabulary review or a unit-name review item.
+        continuation: Pagination token from vocabulary review or a unit reference review item.
         query: Topic for evolution when `path` is absent; in vocabulary mode, the
             meaning question to record.
         sources: Source paths for compilation.
@@ -11500,7 +11500,7 @@ def op_review_memory(
         raise ValueError("INVALID_REVIEW_ARGUMENTS: family is only supported by vocabulary review")
     if continuation is not None and mode != "item":
         raise ValueError(
-            "INVALID_REVIEW_ARGUMENTS: continuation requires a vocabulary review or a unit-name review item"
+            "INVALID_REVIEW_ARGUMENTS: continuation requires a vocabulary review or a unit reference review item"
         )
     if mode == "upkeep":
         from . import upkeep as upkeep_module
@@ -11531,7 +11531,7 @@ def op_review_memory(
         from . import upkeep as upkeep_module
 
         if continuation is not None:
-            return attention_module.continue_unit_name_links(vault_root, ref, continuation)
+            return attention_module.continue_unit_referrers(vault_root, ref, continuation)
         if promotions_module.is_promotion_ref(ref):
             from . import promotion_revert as promotion_revert_module
 
@@ -13207,6 +13207,7 @@ def op_maintain_memory(
         "collections-store-export",
         "collections-cutover",
         "held-resolve",
+        "unit-reference-resolve",
     ] = "audit",
     categories: list[str] | None = None,
     dry_run: bool | None = None,
@@ -13253,6 +13254,7 @@ def op_maintain_memory(
     path: str | None = None,
     choice: str | None = None,
     item_version: str | None = None,
+    target_unit_ref: str | None = None,
 ) -> dict:
     """Maintain vault health; several modes write.
 
@@ -13314,8 +13316,9 @@ def op_maintain_memory(
         acknowledge_skipped: Adopt-local reconcile apply: acknowledge changes it cannot hold.
         cursor: The next_cursor of the previous page.
         path: held-resolve: the held item's path.
-        choice: held-resolve: keep-mine or keep-store.
-        item_version: held-resolve: the item's item_version from the held list.
+        choice: For held-resolve, choose keep-mine or keep-store. For unit-reference-resolve, choose restore, attach, or retire.
+        item_version: For held-resolve, use the item's version. For unit-reference-resolve, use the review fingerprint.
+        target_unit_ref: For unit-reference-resolve, give the exact unit to restore or attach on the same page.
     """
     _validate_vocabulary_binding(
         vocabulary_ref, vocabulary_fingerprint,
@@ -13323,6 +13326,12 @@ def op_maintain_memory(
     )
     if mode == held_operation_module.RESOLVE_MODE:
         return held_operation_module.resolve(vault_root, path, choice, item_version, why)
+    if mode == "unit-reference-resolve":
+        from . import unit_repair
+
+        return unit_repair.resolve(
+            vault_root, reference=review_ref, item_version=item_version, choice=choice, why=why, target=target_unit_ref,
+        )
     if rebuild_graph and mode != "reconcile":
         raise ValueError("INVALID_MODE: rebuild_graph is valid only for reconcile")
     if exclude_groups is not None and mode != "tag-variants":
@@ -13762,7 +13771,7 @@ def op_maintain_memory(
         "INVALID_MODE: maintain_memory mode must be audit, fix, reconcile, "
         "backfill-ids, capture-metadata, convert-originals, structured-files, curation, tag-variants, path-variants, maintenance-job, "
         "maintenance-job-cancel, collections-store, collections-store-adopt-local, "
-        "collections-store-export, collections-cutover, or held-resolve"
+        "collections-store-export, collections-cutover, held-resolve, or unit-reference-resolve"
     )
 
 

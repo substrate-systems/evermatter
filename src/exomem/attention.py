@@ -587,6 +587,7 @@ def _decided_findings(vault_root: Path, findings: list[AuditFinding]) -> list[Au
     if any(finding.category == audit_module.RELATIONSHIP_ORPHAN for finding in findings):
         if not egress.unrestricted_content_access(vault_root, effective_principal()):
             findings = [finding for finding in findings if finding.category != audit_module.RELATIONSHIP_ORPHAN]
+            findings.extend(audit_module._unit_referrer_findings(vault_root, owner=False))
 
     visible = egress.visible_page_filter(Path(vault_root))
     if visible is None:
@@ -938,11 +939,26 @@ def item_by_ref(
         )
 
 
-def continue_unit_name_links(vault_root: Path, reference: str, continuation: str) -> dict:
-    """Continue the referring links of an already admitted block-name review item."""
-    from .vault_store import block_names, read
+def continue_unit_referrers(vault_root: Path, reference: str, continuation: str) -> dict:
+    """Continue the referring links or pages of an already admitted unit review item."""
+    from .governance import egress
+    from .governance.principal import effective_principal
+    from .vault_store import block_names, read, referrer_review
 
     item = item_by_ref(vault_root, reference)
+    subject = referrer_review.subject_of(item)
+    if subject is not None:
+        after = referrer_review.after_cursor(subject, continuation)
+        owner = egress.unrestricted_content_access(vault_root, effective_principal())
+        with read.snapshot(vault_root) as snapshot:
+            if not referrer_review.ready(snapshot.connection):
+                raise OpError(read.DERIVED_BEHIND, "the unit references are being derived", "Retry this review read.")
+            page = next(referrer_review.pages(
+                vault_root, snapshot.connection, owner=owner, subject=subject, after=after,
+            ), None)
+        if page is None:
+            raise OpError("REVIEW_ITEM_CHANGED", "the unit reference review has resolved")
+        return {"ref": item.ref, "unit_fragment": subject.fragment, "referring_pages": page.as_dict()}
     name = next((
         (reason.get("meta") or {}).get("block_name") for reason in item.reasons
         if (reason.get("meta") or {}).get("block_name") is not None
