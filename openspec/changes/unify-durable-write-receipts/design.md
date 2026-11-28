@@ -14,7 +14,7 @@ Keeping an inline path that registers a receipt after a timeout leaves an interv
 
 Move replay-safe owner saves first. Before applying an operation with borrowed input bytes, prove that the intake can retain the bytes, authorisation, and lifespan that the dispatcher needs across a restart. An operation that cannot establish custody has no accepted outcome. Keep capability issuance, validation calls, and maintenance controls outside the knowledge-write receipt.
 
-Qualify the personal HTTP service first, with the original receipt store and intake under one serving owner. A writer lease transfer alone cannot move a machine-local receipt or its inputs. A later replica rollout needs a recovery proof with separate state directories.
+Qualify the managed personal MCP ingress first. Cover verified owner sessions that use the implicit retry identity. That identity binds the verified client and payload and stays stable through token refresh. Explicit keys have their own namespace. Use the existing supervisor pause, drain, and promotion to qualify one worker for the covered identity. Keep the original receipt store and intake under that worker's ownership. A later replica rollout needs a recovery proof with separate state directories.
 
 Before accepting a new row, look for an existing intake receipt under the original identity. If none exists, consult the original canonical receipt namespace without claiming execution. Return the existing terminal through its normal replay and release path. Keep an unresolved prior claim unresolved. Treat a lookup failure as unknown. Apply acceptance only when admission can prove that the original identity is free.
 
