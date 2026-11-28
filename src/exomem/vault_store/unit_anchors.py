@@ -363,7 +363,7 @@ def _apply(writer: CollectionWriter, unit_ref: str, who: RequestPrincipal, now: 
         vault._safe_guard_target(rel)
     except (memory_refs.ReferenceError, vault.PathGuardError):
         return Outcome.ENDED
-    if ownership.classify(rel) is not ownership.Ownership.PAGE:
+    if ownership.classify(rel) is not ownership.Ownership.PAGE or vault.in_append_only_tree(rel) is not None:
         return Outcome.ENDED
     with read.snapshot(root) as view:
         page = view.page(rel)

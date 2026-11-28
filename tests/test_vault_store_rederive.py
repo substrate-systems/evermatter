@@ -100,12 +100,23 @@ def test_unit_links_report_lag_until_the_older_store_finishes_backfill(
 def test_the_owner_pass_creates_anchor_requests_aliases_and_names_on_a_stage_2_store(
     stored, writer, monkeypatch,  # noqa: F811
 ):
+    from exomem import audit
+
+    write.commit(writer, write.StoreChange(
+        write.Origin.OUTSIDE_EDITOR, "Import the page and its existing block names.", puts=(
+            write.PagePut(ALPHA, b"# Alpha\n\n[[Beta#^lamp]]\n"),
+            write.PagePut(BETA, b"# Beta\n\n- [rule] Light the lamp. ^lamp\n\n"
+                          b"## Claim\n- id: carriage\n- category: rule\n\nClose the carriage. ^lamp\n"),
+        ),
+    ))
     anchor_objects = {
         "store_unit_anchor_requests": "table",
         "store_unit_anchor_requests_due": "index",
         "store_unit_aliases": "table",
         "store_unit_aliases_by_unit": "index",
         "store_unit_block_names": "table",
+        "store_unit_referrer_reviews": "table",
+        "store_unit_referrer_reviews_subject": "index",
     }
     collection_objects = (
         "SELECT name, type, sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' "
@@ -115,6 +126,7 @@ def test_the_owner_pass_creates_anchor_requests_aliases_and_names_on_a_stage_2_s
         tx.execute("DROP TABLE store_unit_anchor_requests")
         tx.execute("DROP TABLE store_unit_aliases")
         tx.execute("DROP TABLE store_unit_block_names")
+        tx.execute("DROP TABLE store_unit_referrer_reviews")
         tx.executemany("DELETE FROM store_mode_objects WHERE name = ?", [(name,) for name in anchor_objects])
         tx.execute("UPDATE store_meta SET value = ? WHERE key = ?",
                    (str(rederive.UNIT_LINKS_OWNER_VERSION), rederive.OWNER_SCHEMA))
@@ -130,6 +142,8 @@ def test_the_owner_pass_creates_anchor_requests_aliases_and_names_on_a_stage_2_s
     assert mode.status(stored)["owner_schema"] == "current"
     assert schema.schema_version(writer.connection) == collection_version
     assert rows(stored, collection_objects) == before
+    [conflict] = [finding for finding in audit._check_relationship_orphans(stored) if finding.path == BETA]
+    assert conflict.meta["block_name"] == "lamp" and conflict.meta["referring_links"]["total"] == 1
 
 
 @contextmanager

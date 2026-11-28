@@ -373,6 +373,53 @@ def test_embedding_a_rich_unit_changes_its_block_name_but_not_its_identity(serve
         assert attention._decided_findings(served, [conflict]) == []
 
 
+def test_public_mcp_embeds_an_unanchored_unit_by_reference(stored, monkeypatch):  # noqa: F811
+    from test_consolidated_tools import _build, _tool
+
+    home = "Knowledge Base/Notes/Observations/Compass.md"
+    source = (
+        b"---\ntitle: Compass\ntype: insight\nstatus: active\n---\n\n# Compass\n\n"
+        b"- [rule] Check the compass.\n"
+    )
+    with connection.open_writer(connection.store_path(stored), lease_check=lambda: True) as handle:
+        writer = CollectionWriter(stored, handle)
+        write.commit(writer, write.StoreChange(
+            write.Origin.GOVERNED, "Record the navigation rule.", puts=(write.PagePut(home, source),),
+        ))
+        assert projector.Projector(stored, run=lambda work: work(writer)).run_pass().projected == 1
+    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(stored))
+    mcp = _build(monkeypatch)
+    with principal.request_scope(principal.owner_principal(surface="mcp")):
+        page = _tool(mcp, "read_page", {"page": home, "part": "units"})
+        assert "units" in page, page
+        [before] = page["units"]
+        result = _tool(mcp, "manage_memory", {
+            "operation": "observations.embed",
+            "arguments": {"path": BETA, "unit_ref": before["unit_ref"], "reason": "Show the navigation rule."},
+        })
+        assert "unit_ref" in result, result
+        [after] = _tool(mcp, "read_page", {"page": home, "part": "units"})["units"]
+        embedded = _tool(mcp, "read_page", {"page": BETA, "options": {"expand_embeds": True}})["embeds"]
+        stale = _tool(mcp, "edit_note", {
+            "action": "edit_observation", "note": home, "observation": before["unit_ref"],
+            "category": before["category"], "text": "Check the compass and map.",
+            "why": "Update the checklist.", "expected_revision": 0,
+        })
+        anchor = after["unit_ref"].partition("#")[2]
+        removal = {
+            "action": "replace_text", "note": home, "old_text": f" ^{anchor}", "new_text": "",
+            "why": "Remove the block name.", "preview": True,
+        }
+        refused = _tool(mcp, "edit_note", removal)
+        allowed = _tool(mcp, "edit_note", {**removal, "retire_units": [after["unit_ref"]]})
+    assert result["unit_ref"] == after["unit_ref"] != before["unit_ref"]
+    assert embedded["items"][0]["unit_ref"] == after["unit_ref"]
+    assert stale["error"]["code"] == "STALE_PAGE_REVISION"
+    assert refused["error"]["code"] == "REFERENCED_UNIT_CHANGED"
+    assert "error" not in allowed, allowed
+    assert unit_anchors.lookup(stored, before["unit_ref"]).anchor == anchor
+
+
 def test_page_read_expands_only_the_first_64_embeds_and_never_recurses(served, writer):  # noqa: F811
     write.commit(writer, write.StoreChange(
         write.Origin.GOVERNED, "Record the route and its citations.", puts=(

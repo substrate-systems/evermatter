@@ -78,6 +78,8 @@ def resolve(
         changed = raw
         landing = None
         if target:
+            if vault.in_append_only_tree(path) is not None:
+                raise OpError("UNIT_PAGE_NOT_WRITABLE", f"the unit's home, {path}, is append-only")
             located = locate(root, target)
             if located.state.path != path or located.guard.expected_content_hash != guard.expected_content_hash:
                 raise OpError("UNIT_REPAIR_INVALID", "choose a current unit on the same page")

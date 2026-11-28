@@ -267,7 +267,7 @@ def observe_memory(
             "remove accepts only the parent, unit reference, and drift guards",
         )
     proposal_mode = _proposal_mode(op, unit_ref=unit_ref, unit=unit)
-    if proposal_mode in {"add", "update"}:
+    if proposal_mode in {"add", "insert", "update"}:
         # These are the closed required argument fields, spelled by the serving surface.
         missing = {}
         if category is None or not str(category).strip():
@@ -1244,6 +1244,7 @@ def page_units(vault_root: Path, page: dict[str, Any]) -> Any:
     return [
         {
             "id": unit_id(unit),
+            "unit_ref": unit.unit_ref,
             "category": unit.category,
             "text": unit.content,
             "as_of": unit.as_of,

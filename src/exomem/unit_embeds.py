@@ -101,9 +101,11 @@ def embed(
         try:
             if home_meta is None:
                 raise ValueError("the store does not hold the unit's home")
+            if vault.in_append_only_tree(home) is not None:
+                raise ValueError("the unit's home is append-only")
             vault._validate_batch_write_access(root, (proposed,))
         except (ValueError, OSError) as error:
-            raise OpError("UNIT_PAGE_NOT_WRITABLE", f"the unit needs a block ID in {home}, which is read-only") from error
+            raise OpError("UNIT_PAGE_NOT_WRITABLE", f"the unit needs a block ID in {home}, which cannot be edited") from error
         if not same:
             writes = (proposed,)
     text = updated if same else destination.raw_text

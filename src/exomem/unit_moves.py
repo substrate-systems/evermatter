@@ -184,6 +184,8 @@ def move(
     with read.request_snapshot(root), read.snapshot(root) as snapshot:
         located = unit_references.locate(root, unit_ref, expected_fingerprint=expected_fingerprint)
         home, unit = located.state.path, located.unit
+        if vault.in_append_only_tree(home) is not None:
+            raise OpError("UNIT_PAGE_NOT_WRITABLE", f"the unit's home, {home}, is append-only")
         try:
             target = edit.load_editable(root, path, expected_hash=expected_hash)
         except edit.EditError as error:
