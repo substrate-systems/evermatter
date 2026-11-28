@@ -7,6 +7,7 @@ from collections import Counter
 from collections.abc import Collection, Iterable
 from dataclasses import dataclass
 from pathlib import Path
+from sqlite3 import Connection
 
 from . import epistemic_graph, memory_refs, semantic_index, semantic_units, vault
 from .cli_ops import OpError
@@ -72,6 +73,22 @@ def locate(root: Path, reference: str, *, expected_fingerprint: str | None = Non
 class RemovedNames:
     unit: semantic_units.SemanticUnit
     fragments: frozenset[str] | None
+
+
+def has_stored_references(tx: Connection, path: str) -> bool:
+    """Whether a stored page currently has unit links or incoming typed relationships."""
+    present = {name for (name,) in tx.execute(
+        "SELECT name FROM sqlite_schema WHERE name IN ('graph_unit_links', 'store_relationships')",
+    )}
+    if "graph_unit_links" in present and tx.execute(
+        "SELECT 1 FROM graph_unit_links WHERE target_path = ? AND resolution = 'unit' LIMIT 1", (path,),
+    ).fetchone() is not None:
+        return True
+    return "store_relationships" in present and tx.execute(
+        "SELECT 1 FROM store_unit_ids AS unit CROSS JOIN store_relationships AS edge "
+        "ON edge.target_unit_id = unit.id AND edge.retired_revision IS NULL "
+        "WHERE unit.parent_path = ? LIMIT 1", (path,),
+    ).fetchone() is not None
 
 
 def removed_names(
