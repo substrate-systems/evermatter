@@ -508,9 +508,7 @@ def register_rest_facade(
                     def release_receipt(delivery: write_intake.ReceiptDelivery, result: Any) -> Any:
                         with capabilities.active_surface(surface_descriptor), principal_module.request_scope(bound_principal):
                             notice = delivery.authorized_notice(bound_principal)
-                            return result if notice is None else write_intake.with_failure_notice(
-                                notice, result, at_delivery=True,
-                            )
+                            return result if notice is None else write_intake.render_failure_notice(notice, result)
 
                     try:
                         if _cmd.name == "manage_memory_file":

@@ -7,7 +7,7 @@ import logging
 import sys
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
-from contextlib import ExitStack, asynccontextmanager, contextmanager
+from contextlib import ExitStack, asynccontextmanager, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass
 from functools import partial
@@ -25,7 +25,7 @@ from fastmcp.tools import ToolResult
 from mcp.shared.message import ServerMessageMetadata, SessionMessage
 from mcp.types import jsonrpc_message_adapter
 
-from .. import auth_sessions, request_budget, write_intake
+from .. import auth_sessions, capabilities, request_budget, write_intake
 from ..command_surface import mcp_preview_warming, mcp_request_correlation
 from ..log_events import log_event
 from . import authorization_sessions, connector_boundary
@@ -753,7 +753,9 @@ class AuthorizationSessionMiddleware(Middleware):
                         raise AuthorizationContextUnavailable
                     request_budget.checkpoint()
                     if delivery.receipt or delivery.notice is not None:
-                        with principal_module.request_scope(bound):
+                        surface = (capabilities.active_surface(self.surface_descriptor)
+                                   if self.surface_descriptor is not None else nullcontext())
+                        with surface, principal_module.request_scope(bound):
                             result = await anyio.to_thread.run_sync(_release_receipt_result, bound, delivery, result)
                 except (AuthorizationContextUnavailable, connector_boundary.BoundaryUnavailable):
                     raise ToolError("request authority changed before result consumption") from None
@@ -818,7 +820,7 @@ def _release_receipt_result(
     return result if notice is None else _notice_on_delivery(notice, result)
 
 
-def _notice_on_delivery(admission: write_intake.Admission, result: ToolResult) -> ToolResult:
+def _notice_on_delivery(notice: write_intake.PendingFailureNotice, result: ToolResult) -> ToolResult:
     """Update both forms of an ordinary save reply after the issuer confirms its login."""
     structured = result.structured_content
     if structured is None or result.is_error or len(result.content) != 1:
@@ -834,7 +836,7 @@ def _notice_on_delivery(admission: write_intake.Admission, result: ToolResult) -
             return result
     except ValueError:
         return result
-    updated = write_intake.with_failure_notice(admission, payload, at_delivery=True)
+    updated = write_intake.render_failure_notice(notice, payload)
     if updated is payload:
         return result
     return ToolResult(

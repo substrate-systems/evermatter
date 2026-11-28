@@ -13,7 +13,6 @@ import contextvars
 import hashlib
 import json
 import os
-import sqlite3
 import threading
 import time
 import tracemalloc
@@ -1752,6 +1751,29 @@ def test_oauth_refresh_keeps_the_original_receipt_and_retry_identity(vault, tmp_
     assert len(_pages_titled(vault, "Queued save 971")) == 1
     assert len(_pages_titled(vault, "Queued save 973")) == 1
 
+    with monkeypatch.context() as request:
+        request.setattr(dependencies, "get_access_token", lambda: first)
+        old_session = principal_module.resolve_mcp_principal().origin_session.session_id
+    asyncio.run(authority.tombstone(old_session, reason="fixture logout"))
+    storage_get = authority._storage.get
+    collection_reads = []
+
+    async def count_read(key, *, collection):
+        collection_reads.append(collection)
+        return await storage_get(key, collection=collection)
+
+    monkeypatch.setattr(authority._storage, "get", count_read)
+    failures = []
+    read_shapes = []
+    for ref in (older_ref, write_intake.ref_for("c" * 32)):
+        collection_reads.clear()
+        with pytest.raises(OpError) as unavailable:
+            send(different, "review_memory", {"mode": "queued-write", "ref": ref})
+        failures.append(unavailable.value.as_public_dict())
+        read_shapes.append(tuple(collection_reads))
+    assert failures[0] == failures[1]
+    assert read_shapes[0] == read_shapes[1] and read_shapes[0].count(authority.sessions_collection) == 2
+
 
 def test_an_unconfirmed_login_cannot_tell_whether_intake_storage_exists(vault, managers, drainer, monkeypatch):
     _, holder = managers
@@ -1846,7 +1868,7 @@ def test_another_login_does_not_consume_a_failure_notice(
     def rebuild(database):
         rebuilt.append(threading.get_ident())
         if len(rebuilt) == 1:
-            raise sqlite3.OperationalError("the legacy build was interrupted")
+            raise RuntimeError("the private SQLite identity changed during the legacy build")
         ensure_index(database)
 
     monkeypatch.setattr(write_intake, "_SCOPE_INDEX_RETRY_SECONDS", 0.05)
@@ -1971,6 +1993,7 @@ def test_http_receipt_delivery_rechecks_authority_before_releasing_or_naming_a_f
     revalidate = authority.revalidate_login
     unreadable = False
     withhold_next = False
+    withhold_notice = False
 
     async def check_login(**kwargs):
         if unreadable:
@@ -1978,6 +2001,16 @@ def test_http_receipt_delivery_rechecks_authority_before_releasing_or_naming_a_f
         return await revalidate(**kwargs)
 
     monkeypatch.setattr(authority, "revalidate_login", check_login)
+    load_notice = write_intake._pending_failure_notice
+
+    def read_notice(admission):
+        nonlocal unreadable
+        notice = load_notice(admission)
+        if notice is not None and withhold_notice:
+            unreadable = True
+        return notice
+
+    monkeypatch.setattr(write_intake, "_pending_failure_notice", read_notice)
 
     class ChangeAuthorityAfterDispatch(Middleware):
         async def on_call_tool(self, context, call_next):
@@ -2001,7 +2034,7 @@ def test_http_receipt_delivery_rechecks_authority_before_releasing_or_naming_a_f
                "why": "A source corrected the cohort steps."} for before, after in changes]
 
     async def run():
-        nonlocal unreadable, withhold_next
+        nonlocal unreadable, withhold_next, withhold_notice
         bearer, _ = await authority.issue(
             client_id="fixture-client", scopes=["exomem:read", "exomem:write"],
             identity=auth_sessions.SessionIdentity(42, "fixture-owner"),
@@ -2040,13 +2073,16 @@ def test_http_receipt_delivery_rechecks_authority_before_releasing_or_naming_a_f
                                        {"code": "MUTATION_OUTCOME_UNKNOWN", "committed": None})
             drainer._refresh_open()
 
-            withhold_next = True
+            withhold_notice = True
             unavailable = await call(writes[1])
             assert not unavailable["isError"] and "queued_writes_failed" not in str(unavailable), unavailable.get("content")
             unreadable = False
+            withhold_notice = False
             noticed = await call(writes[2])
             assert noticed["structuredContent"]["queued_writes_failed"] == 1
             assert "earlier queued save failed" in noticed["content"][0]["text"]
+            lookup, _ = public_call("review_memory", {"mode": "queued-write"})
+            assert f"{lookup}(" in noticed["content"][0]["text"]
 
     asyncio.run(run())
 

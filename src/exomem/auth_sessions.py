@@ -1698,20 +1698,38 @@ def current_receipt_family(who: Any) -> str | None:
     return _receipt_family(getattr(token, "_login_family", None))
 
 
-async def _legacy_receipt_family(who: Any) -> str | None:
+async def _legacy_receipt_family(who: Any, recorded: Any) -> str | None:
     origin, client = who.origin_session, who.client_binding
     try:
         authority = _configured_authority(client, origin, authoritative_only=True)
         if authority is None:
             return None
-        record = await authority.revalidate_login(
+        current = await authority.revalidate_login(
             session_id=origin.session_id, generation=origin.generation, client_id=client.client_id,
+        )
+        prior = recorded.origin_session
+        # The candidate receives one session read even if absent or revoked. The
+        # current sign-in alone establishes that their shared family is active.
+        previous = await authority._bound_record(
+            session_id=prior.session_id, generation=prior.generation, client_id=client.client_id,
         )
     except (SessionStoreUnavailable, OSError, RuntimeError, ValueError):
         return None
-    return _receipt_family(record.family_id) if record is not None else None
+    if current is None or previous is None or current.family_id is None:
+        return None
+    if (
+        previous.status == "active"
+        and previous.family_id == current.family_id
+        and previous.issuer == current.issuer
+        and previous.audience == current.audience
+        and previous.github_user_id == current.github_user_id
+        and previous.schema_version == current.schema_version
+        and previous.generation == current.generation
+    ):
+        return _receipt_family(current.family_id)
+    return None
 
 
-def legacy_receipt_family(who: Any) -> str | None:
+def legacy_receipt_family(who: Any, recorded: Any) -> str | None:
     """Re-prove one older access identifier without using the live request's stale cache."""
-    return _sync_login_check(_legacy_receipt_family(who))
+    return _sync_login_check(_legacy_receipt_family(who, recorded))

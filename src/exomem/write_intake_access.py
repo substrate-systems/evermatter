@@ -84,7 +84,7 @@ def same_legacy_family(current: Mapping[str, Any], stored: Mapping[str, Any], *,
     """Confirm one older access identifier belongs to the currently verified refresh family."""
     family = current.get("receipt_family")
     return bool(family and _legacy_binding_matches(current, stored)
-                and auth_sessions.legacy_receipt_family(restore(stored)) == family)
+                and auth_sessions.legacy_receipt_family(restore(current), restore(stored)) == family)
 
 
 def _legacy_binding_matches(current: Mapping[str, Any], stored: Mapping[str, Any]) -> bool:
@@ -110,7 +110,7 @@ def exact_lookup_matches(
             candidate = None
         if isinstance(candidate, Mapping) and _legacy_binding_matches(current, candidate):
             stored = candidate
-    family = auth_sessions.legacy_receipt_family(restore(stored or current))
+    family = auth_sessions.legacy_receipt_family(restore(current), restore(stored or current))
     return exact or (stored is not None and family == current["receipt_family"])
 
 

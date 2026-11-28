@@ -93,6 +93,7 @@ _DEFAULT_INTAKE_WAIT_SECONDS = 2.0
 _MAX_INTAKE_WAIT_SECONDS = 600.0
 _STORE_TIMEOUT_SECONDS = 5.0
 _FINAL_NOTICE_SECONDS = 0.05
+_SCOPE_RETRY_LOOKUP_SECONDS = 0.05
 _SCOPE_INDEX_LOCK_SECONDS = 0.05
 _SCOPE_INDEX_RETRY_SECONDS = 30.0
 #: How often a drainer looks again at a row that another live process is applying.
@@ -968,7 +969,7 @@ class Drainer:
                 self.vault_root, deadline=now + _SCOPE_INDEX_LOCK_SECONDS, work_deadline=now + _STORE_TIMEOUT_SECONDS,
             ) as conn:
                 write_intake_access.ensure_index(conn)
-        except (OSError, sqlite3.Error, OpError):
+        except Exception:  # noqa: BLE001 - derived index maintenance must not stop the only drainer
             log.debug("receipt scope is not indexed yet", exc_info=True)
             self._scope_retry_at = time.monotonic() + _SCOPE_INDEX_RETRY_SECONDS
             return _SCOPE_INDEX_RETRY_SECONDS
@@ -1488,7 +1489,9 @@ class Admission:
         if not exact and not write_intake_access.row_matches(
             row, scopes, prior_login=lambda stored: _same_legacy_family(self.principal, stored),
         ):
-            with _store(self.drainer.vault_root, mode="read") as conn:
+            deadline = time.monotonic() + _SCOPE_RETRY_LOOKUP_SECONDS
+            with _store(self.drainer.vault_root, mode="read", deadline=deadline) as conn:
+                _limit_sqlite_work(conn, deadline)
                 row = self._latest_scoped_retry(conn, scopes, now)
             if row is None:
                 # The claim remains known even when none of its receipts can be released.
@@ -1781,8 +1784,11 @@ class ReceiptDelivery:
     receipt: bool = False
     notice: Admission | None = None
 
-    def authorized_notice(self, principal: RequestPrincipal) -> Admission | None:
+    def authorized_notice(self, principal: RequestPrincipal) -> PendingFailureNotice | None:
         """Withhold a receipt or leave a notice unnamed when final authority fails."""
+        notice = _pending_failure_notice(self.notice) if self.notice is not None else None
+        if notice is None and not self.receipt:
+            return None
         if not write_intake_access.can_release(principal):
             if self.receipt:
                 from .governance.authorization_request import AuthorizationContextUnavailable
@@ -1792,7 +1798,7 @@ class ReceiptDelivery:
         from . import request_budget
 
         request_budget.checkpoint()
-        return self.notice
+        return notice
 
 
 _RECEIPT_DELIVERY: contextvars.ContextVar[ReceiptDelivery | None] = contextvars.ContextVar(
@@ -1810,56 +1816,59 @@ def receipt_delivery() -> Iterator[ReceiptDelivery]:
         _RECEIPT_DELIVERY.reset(token)
 
 
-def failure_notice(admission: Admission, *, authorized: bool = False) -> int | None:
-    """How many failed queued saves no reply has named yet, marking them named, or ``None``.
+@dataclass(frozen=True)
+class PendingFailureNotice:
+    admission: Admission
+    revision: int
+    rows: tuple[tuple[int, str], ...]
 
-    The drainer flags each failure in memory, so a reply reads the store only after one, and
-    once after a restart. Each failed row is named once: `named_at` is set in the same
-    transaction that counts it. A store that cannot be read leaves the flag set.
-    """
+
+def _pending_failure_notice(admission: Admission) -> PendingFailureNotice | None:
+    """Read candidates before the final authority check. Nothing is consumed here."""
     drainer, scopes = admission.drainer, admission.receipt_scopes
     revision = drainer.unannounced_failure_revision(scopes)
     if revision is None:
         return None
     try:
-        with _store(drainer.vault_root, mode="read") as conn:
+        deadline = time.monotonic() + _FINAL_NOTICE_SECONDS
+        with _store(drainer.vault_root, mode="read", deadline=deadline) as conn:
+            _limit_sqlite_work(conn, deadline)
             if not write_intake_access.indexed(conn):
                 return None
-            waiting = any(conn.execute(
-                "SELECT 1 FROM intake INDEXED BY intake_receipt_notice "
-                "WHERE state = 'failed' AND named_at IS NULL AND receipt_scope = ? LIMIT 1",
-                (scope,),
-            ).fetchone() for scope in scopes)
-            if not waiting:
+            rows = [(row["seq"], row["id"]) for scope in scopes for row in conn.execute(
+                "SELECT seq, id FROM intake INDEXED BY intake_receipt_notice WHERE state = 'failed' "
+                "AND named_at IS NULL AND receipt_scope = ? ORDER BY seq LIMIT ?", (scope, _LIST_LIMIT),
+            )]
+            if not rows:
                 drainer.no_unannounced_failures_in_scope(revision, scopes)
                 if _unnamed_failure(conn) is None:
                     drainer.no_unannounced_failures(revision)
                 return None
-        if not authorized:
-            admission._check_receipt_access()
-        # At delivery, leave an unacquired notice for the next reply instead of
-        # waiting on SQLite with authority that may expire during the wait.
-        deadline = time.monotonic() + _FINAL_NOTICE_SECONDS
-        with _write(drainer.vault_root, deadline=deadline, work_deadline=deadline, wait_for_lock=False) as conn:
-            rows = [row[0] for scope in scopes for row in conn.execute(
-                "SELECT seq FROM intake INDEXED BY intake_receipt_notice WHERE state = 'failed' AND named_at IS NULL "
-                "AND receipt_scope = ? ORDER BY seq LIMIT ?", (scope, _LIST_LIMIT),
-            )]
-            now = time.time()
-            named = conn.executemany("UPDATE intake SET named_at = ? WHERE seq = ?",
-                                     ((now, seq) for seq in sorted(rows)[:_LIST_LIMIT])).rowcount
-            unnamed = _unnamed_failure(conn)
+        return PendingFailureNotice(admission, revision, tuple(sorted(rows)[:_LIST_LIMIT]))
     except FileNotFoundError:
         drainer.no_unannounced_failures(revision)
-        return None
-    except _ReceiptUnavailable:
-        return None
     except Exception:  # noqa: BLE001 - the notice must never fail the save it rides on
-        log.warning("write intake could not read its failed saves for a reply", exc_info=True)
-        drainer.note_failed()
+        log.debug("write intake could not read its failed saves for a reply", exc_info=True)
+    return None
+
+
+def _mark_failure_notice(notice: PendingFailureNotice) -> int | None:
+    """Name exactly the still-unnamed candidates, with no wait on a SQLite writer."""
+    drainer = notice.admission.drainer
+    try:
+        deadline = time.monotonic() + _FINAL_NOTICE_SECONDS
+        with _write(drainer.vault_root, deadline=deadline, work_deadline=deadline, wait_for_lock=False) as conn:
+            now = time.time()
+            named = conn.executemany(
+                "UPDATE intake SET named_at = ? WHERE seq = ? AND id = ? AND state = 'failed' AND named_at IS NULL",
+                ((now, seq, intake_id) for seq, intake_id in notice.rows),
+            ).rowcount
+            unnamed = _unnamed_failure(conn)
+    except Exception:  # noqa: BLE001 - the notice must never fail the save it rides on
+        log.debug("write intake could not mark its failed saves in this reply", exc_info=True)
         return None
     if unnamed is None:
-        drainer.no_unannounced_failures(revision)
+        drainer.no_unannounced_failures(notice.revision)
     return named or None
 
 
@@ -1869,7 +1878,7 @@ def _unnamed_failure(conn: sqlite3.Connection) -> sqlite3.Row | None:
     ).fetchone()
 
 
-def with_failure_notice(admission: Admission, result: Any, *, at_delivery: bool = False) -> Any:
+def with_failure_notice(admission: Admission, result: Any) -> Any:
     """`result` of an owner's eligible save, naming queued saves that failed and no reply has named yet.
 
     Only an admitted save carries the notice: a replay, a read, a delegated caller or an unkeyed
@@ -1881,14 +1890,27 @@ def with_failure_notice(admission: Admission, result: Any, *, at_delivery: bool 
     if not isinstance(summary, str) or not summary:
         return result
     delivery = _RECEIPT_DELIVERY.get()
-    if delivery is not None and not at_delivery:
+    if delivery is not None:
         from .governance.principal import effective_principal
 
         if write_intake_access.needs_authoritative_release(effective_principal()):
             if admission.drainer.unannounced_failure_revision(admission.receipt_scopes) is not None:
                 delivery.notice = admission
             return result
-    count = failure_notice(admission, authorized=at_delivery)
+    notice = _pending_failure_notice(admission)
+    if notice is None:
+        return result
+    try:
+        admission._check_receipt_access()
+    except _ReceiptUnavailable:
+        return result
+    return render_failure_notice(notice, result)
+
+
+def render_failure_notice(notice: PendingFailureNotice, result: Any) -> Any:
+    if not isinstance(result, Mapping) or not isinstance(summary := result.get("user_summary"), str) or not summary:
+        return result
+    count = _mark_failure_notice(notice)
     if not count:
         return result
     from . import capabilities
@@ -1896,7 +1918,7 @@ def with_failure_notice(admission: Admission, result: Any, *, at_delivery: bool 
     route = capabilities.active_call_text("review_memory", {"mode": MODE})
     saves = "save" if count == 1 else "saves"
     sentence = f"{count} earlier queued {saves} failed. Check the recorded outcomes with {route} before resending."
-    coverage = _scope_coverage(admission.receipt_scopes)
+    coverage = _scope_coverage(notice.admission.receipt_scopes)
     if coverage:
         sentence += f" {coverage['older_saves']}"
     return {
