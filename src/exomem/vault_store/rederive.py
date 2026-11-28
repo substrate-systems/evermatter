@@ -43,7 +43,8 @@ PASS = "vault_store_registry_pass"
 #: that this build derives; its pass creates the objects and derives every page, and only then
 #: records this version. Version 1 adds inbound links; version 2 adds page admission;
 #: version 3 adds payload hashes for legacy Evidence pages; version 4 adds lineage prior paths;
-#: version 5 adds authored unit row keys and title contact, and version 6 adds unit links.
+#: version 5 adds authored unit row keys and title contact, version 6 adds unit links,
+#: and version 7 adds deferred unit anchors and aliases.
 OWNER_SCHEMA = "vault_store_owner_schema"
 # These generations are the closed introduction versions of the owners' derived projections.
 INBOUND_LINKS_OWNER_VERSION = 1
@@ -56,7 +57,8 @@ PAYLOAD_HASHES_OWNER_VERSION = 3
 UNIT_ROW_KEYS_OWNER_VERSION = 5
 TITLE_CONTACT_OWNER_VERSION = UNIT_ROW_KEYS_OWNER_VERSION
 UNIT_LINKS_OWNER_VERSION = 6
-OWNER_SCHEMA_VERSION = UNIT_LINKS_OWNER_VERSION
+UNIT_ANCHORS_OWNER_VERSION = 7
+OWNER_SCHEMA_VERSION = UNIT_ANCHORS_OWNER_VERSION
 # A parser input change needs new rows, but no owner DDL or collection-schema barrier.
 PARSER_VERSION = "vault_store_parser_version"
 KEYS = (OVERLAY_REVISION, REGISTRY_REVISION, PASS, OWNER_SCHEMA, PARSER_VERSION)

@@ -72,7 +72,7 @@ The store itself writes an anchor into a unit that carries none in three cases o
 2. The unit gains its first embed, in the governed write that adds the embed.
 3. A saved soft reference names the unit. This write is deferred, and A3 runs it.
 
-Cases 1 and 2 write into another page and need write admission on it, under stage 2's rule. This change splits stage 2's requirement "Semantic units are first-class store rows" into three requirements, each under 500 characters. They keep its distinction between the governed transaction and the derived unit rows. This change expands the set of writes that can add an anchor.
+Cases 1 and 2 write into another page and need write admission on it, under stage 2's rule. In the released store, a hidden relationship target answers absent. A visible target that needs an anchor and fails write admission returns `RELATIONSHIP_END_NOT_WRITABLE`. The unit ID binds the page path, page reference when available, and anchor. Keep the page reference in that binding when the page has one. This change splits stage 2's requirement "Semantic units are first-class store rows" into three requirements, each under 500 characters. They keep its distinction between the governed transaction and the derived unit rows. This change expands the set of writes that can add an anchor.
 
 ### A3. A saved soft reference anchors its unit, off the reader's path
 
@@ -105,6 +105,8 @@ An operation that names an unanchored unit writes its anchor in the same commit,
 
 A caller's page revision is optional, as supersede's `expected_hash` is. The operation binds the revision that it read itself, so a race refuses and retries. A write follows an alias as a read does. A fingerprint-bound reference that matches nothing and has no alias refuses with `STALE_UNIT_REFERENCE`, supersession's code, and changes nothing. An operation that needs an anchor in a visible page that the caller may not write, such as an embed's home page, refuses with `UNIT_PAGE_NOT_WRITABLE` and names that page.
 
+The released short unit ID carries a reference head and a fingerprint version. It returns `UNIT_NOT_FOUND` when the head identifies no unit and `STALE_UNIT_REFERENCE` when that head's version changed. Keep these responses for short IDs. The stale refusal above applies to the full fingerprint-bound reference.
+
 `observe_memory` add, update and remove use these operations, and so do the stage-2 claim operations. The duplicate fold trashes a copy whose bytes equal a canonical page's. It moves the copy's stored relationships to the canonical page's unit with the same anchor and records an alias for each copy reference.
 
 *Design source.* The primary-source roster row "The model keeps misusing a tool/MCP surface" points to "Writing effective tools for agents": return stable identifiers, and offer one obvious operation. A reference that survives edits, and one operation per intent, follow it.
@@ -120,7 +122,7 @@ A unit lives in one page, its home. Another page shows it with an embed, which O
 The first embed of a rich unit names a block id it already has, or writes one:
 
 - When the body holds a block id that is unique on the page, the embed names the first such id in body order and the store writes none, so a person's `[[Page#^xyz]]` links keep working and now reach the unit.
-- Otherwise the same commit writes one at the end of the last line of the body's first paragraph. This is the only place where the store writes a block name. It writes the unit's `id` when that is a valid block id (letters, digits and hyphens), else a new one generated as `observe_memory` generates anchors. The name must differ from every block id and unit anchor on the page; on a match the store falls back to a generated one. `observe_memory` in turn treats block names as taken when it generates an anchor.
+- Otherwise the same commit writes one at the end of the last line of the body's first paragraph. This is the only place where the store writes a block name. It writes the unit's `id` when that is a valid block id (letters, digits and hyphens), else a new one generated as `observe_memory` generates anchors. The unit's own anchor may name its first block. If the proposed name already names another unit or a block on the page, the store generates a different name. `observe_memory` in turn treats block names as taken when it generates an anchor.
 - A body with no paragraph, such as one that holds only a table or a code fence, refuses the first embed with `UNIT_EMBED_NO_PARAGRAPH`, which names a unit-level link as the way forward. The store does not write the standalone form, because Obsidian's placement rules for it differ by block kind. Reading accepts the standalone form only after a table or code block; a standalone line after a blockquote, a callout or a list is out of scope and reads as text, so such a block is not embeddable by that name.
 
 Writing the block id keeps the unit's identity, content and fingerprint; its span end and `source_hash` move. A promotion puts the compact line's block id at the end of the rich block's first paragraph, so an embed that rendered before a promotion still renders after it. Obsidian shows the block that carries the block id; an expanded page read returns the whole unit. A6 and A7 treat a block name that an embed or a unit-level link uses as they treat the anchor, so deleting the block that carries it is caught.
@@ -143,7 +145,7 @@ This control prevents a detachment that a review item would surface only later, 
 
 ### A7. A removed referenced unit keeps its references
 
-Stage 2 keeps the stored relationships of a unit that an edit removes, and opens a review item. This change applies the same rule to embeds and unit-level links, and to an edit that keeps the unit but removes its anchor, such as text typed after it. The review item names the unit, what references it, and the pages that embed it, 50 at a time with their total count. It resolves through the repair tool with one of three choices:
+Stage 2 retains a removed unit's ID and active relationships. The owner-only relationship audit reports an orphan once current parser rows show that the anchor is absent. It uses the retained unit ID to identify the finding and waits while the parent has pending derivation. This change applies the same rule to embeds and unit-level links, and to an edit that keeps the unit but removes its anchor, such as text typed after it. The review item names the unit, what references it, and the pages that embed it, 50 at a time with their total count. It resolves through the repair tool with one of three choices:
 
 - **Restore the anchor**: write the old anchor, or the block name that a reference used, back into the unit.
 - **Attach**: give a unit on the same page the old anchor, in one page write, so embeds and links resolve again. A unit on another page is a move (A4).

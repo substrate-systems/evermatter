@@ -97,6 +97,39 @@ def test_unit_links_report_lag_until_the_older_store_finishes_backfill(
     assert mode.status(stored)["registry"] == rederive.CURRENT
 
 
+def test_the_owner_pass_creates_anchor_requests_and_aliases_on_a_stage_2_store(
+    stored, writer, monkeypatch,  # noqa: F811
+):
+    anchor_objects = {
+        "store_unit_anchor_requests": "table",
+        "store_unit_anchor_requests_due": "index",
+        "store_unit_aliases": "table",
+        "store_unit_aliases_by_unit": "index",
+    }
+    collection_objects = (
+        "SELECT name, type, sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' "
+        "AND name NOT IN (SELECT name FROM store_mode_objects) ORDER BY name"
+    )
+    with writer.handle.transaction() as tx:
+        tx.execute("DROP TABLE store_unit_anchor_requests")
+        tx.execute("DROP TABLE store_unit_aliases")
+        tx.executemany("DELETE FROM store_mode_objects WHERE name = ?", [(name,) for name in anchor_objects])
+        tx.execute("UPDATE store_meta SET value = ? WHERE key = ?",
+                   (str(rederive.UNIT_LINKS_OWNER_VERSION), rederive.OWNER_SCHEMA))
+    before = rows(stored, collection_objects)
+    collection_version = schema.schema_version(writer.connection)
+
+    monkeypatch.setattr(rederive, "BATCH_PAGES", 1)
+    assert rederive.settle(stored, writer) == rederive.ADVANCED
+    registered = dict(rows(stored, "SELECT name, type FROM store_mode_objects"))
+    assert {name: registered.get(name) for name in anchor_objects} == anchor_objects
+
+    settle_to_the_end(stored, writer)
+    assert mode.status(stored)["owner_schema"] == "current"
+    assert schema.schema_version(writer.connection) == collection_version
+    assert rows(stored, collection_objects) == before
+
+
 @contextmanager
 def store_writer(root):
     """A second store writer, once a fixture's is closed, as a restarted service opens one."""

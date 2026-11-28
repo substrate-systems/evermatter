@@ -38,8 +38,18 @@ from ..cli_ops import OpError
 from ..collection_store import admission, authority, capability, connection
 from ..governance import page_admission
 from . import (
-    availability, dependency_pass, derive, graph_state, marker, mode, ownership, read, rederive,
-    relationship_files, verify,
+    availability,
+    dependency_pass,
+    derive,
+    graph_state,
+    marker,
+    mode,
+    ownership,
+    read,
+    rederive,
+    relationship_files,
+    unit_anchors,
+    verify,
 )
 from .write import Origin, frontmatter_json
 
@@ -137,6 +147,7 @@ def create_owner_schema(
     vault.create_inbound_schema(conn)
     page_admission.create_schema(conn)
     dependency_pass.create_schema(conn)
+    unit_anchors.create_schema(conn)
     after = schema_objects(conn)
     return (
         {n: t for n, t in middle.items() if n not in before},
