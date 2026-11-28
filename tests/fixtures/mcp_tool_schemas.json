@@ -1802,7 +1802,11 @@
         "size_bytes": {
           "minimum": 0,
           "type": "integer",
-          "description": "Source size in bytes."
+          "description": "Exact file bytes."
+        },
+        "filename": {
+          "type": "string",
+          "description": "File name. Give it with Evidence size."
         },
         "import_identity": {
           "type": "string",
