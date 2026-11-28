@@ -49,7 +49,7 @@ from .vault_store import read as store_read
 from .vault_store import relationships as stored_relationships
 from .vault_store import unit_anchors
 
-ObserveOperation = Literal["add", "update", "remove", "validate", "supersede", "assess", "embed", "move"]
+ObserveOperation = Literal["add", "insert", "update", "remove", "validate", "supersede", "assess", "embed", "move"]
 _OPERATIONS: tuple[str, ...] = get_args(ObserveOperation)
 _HEADING_RE = re.compile(r"^(#{1,6})[ \t]+(.*?)[ \t]*#*[ \t]*$")
 _FENCE_RE = re.compile(r"^ {0,3}(?P<fence>`{3,}|~{3,})(?P<info>.*)$")
@@ -182,6 +182,8 @@ def observe_memory(
         )
     previewing = op == "validate" or bool(validate_only)
     store_edges = store_mode.store_mode_for_reads(vault_root)
+    if op == "insert" and not store_edges:
+        raise ObserveMemoryError("UNIT_STORE_MODE_REQUIRED", "this operation requires a store-mode vault")
     if unit is not None and unit_ref:
         raise ObserveMemoryError(
             "INVALID_OBSERVE_INPUT",
@@ -385,6 +387,11 @@ def observe_memory(
                 f"unit reference is {status}; re-read the parent and retry",
             )
         current_unit = resolution.unit
+
+    position_unit = current_unit if op == "insert" else None
+    position_anchor = None
+    if position_unit is not None:
+        current_unit = None
 
     frontmatter, body, _ = vault.parse_frontmatter(editable.original_text)
     if current_unit is not None and proposal_mode in {"update", "remove"}:
@@ -807,7 +814,14 @@ def observe_memory(
             )
 
         compact = selected_kind in semantic_kinds.compact_kinds()
-        if dated_default_kind is not None:
+        if position_unit is not None:
+            after_body = _insert_after_unit(body, position_unit, render(position_unit.level or 2), compact=compact)
+            if position_unit.anchor is None:
+                position = _resolved_claim(body, position_unit, existing_anchors | {target_anchor})
+                position_anchor = position.anchor
+                for start, stop, value in reversed(position.edits):
+                    after_body = after_body[:start] + value + after_body[stop:]
+        elif dated_default_kind is not None:
             insertion_body = body if current_unit is None else _remove_unit(
                 body, current_unit.span.start_offset, current_unit.span.end_offset,
             )
@@ -1076,6 +1090,10 @@ def observe_memory(
                     alias_anchor = _resolved_claim(body, source_unit, taken).anchor
                 landings.append(unit_anchors.AnchorLanding.proposed(
                     source_unit.unit_ref, editable.rel_path, alias_anchor, current.parent_ref, require_projected=False,
+                ))
+            if position_anchor is not None and position_unit is not None and position_unit.unit_ref:
+                landings.append(unit_anchors.AnchorLanding.proposed(
+                    position_unit.unit_ref, editable.rel_path, position_anchor, current.parent_ref, require_projected=False,
                 ))
             metas = {editable.rel_path: stored_page}
             other_paths = {landing.identity.parent_path for landing in landings} - metas.keys()
@@ -2029,6 +2047,8 @@ def _core_kinds_remediation() -> str:
 
 def _proposal_mode(op: str, *, unit_ref: str | None, unit: str | None) -> str:
     """The operation as the write handles it: a preview that names a unit previews an update."""
+    if op == "insert":
+        return "add"
     return "update" if op == "validate" and (unit_ref or unit) else op
 
 
@@ -2483,6 +2503,21 @@ def _insert_observation(body: str, point: int, rendered: str) -> str:
     separator = "" if before.endswith("\n\n") else "\n" if before.endswith("\n") else "\n\n"
     tail = "\n" if not after else "\n\n"
     return before + separator + rendered + tail + after
+
+
+def _insert_after_unit(
+    body: str, position: semantic_units.SemanticUnit, rendered: str, *, compact: bool,
+) -> str:
+    """Insert at the named unit without changing the meaning of the surrounding Markdown."""
+    end = position.span.end_offset
+    outline = markdown_regions.block_headings(body)
+    next_heading = next((start for start, _, _ in outline if start >= end), len(body))
+    if (compact and position.form == "rich") or (not compact and body[end:next_heading].strip()):
+        raise ObserveMemoryError(
+            "UNIT_INSERT_POSITION_INVALID", "that position would change the surrounding Markdown units",
+            "Choose a unit with the same form or omit the reference to insert at the end of its section.",
+        )
+    return _insert_observation(body, end, rendered)
 
 
 def _end_placement_notice(preview: bool) -> str:

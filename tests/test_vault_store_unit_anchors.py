@@ -452,6 +452,33 @@ def test_observe_move_rewrites_visible_referrers_and_preserves_relationship_iden
     """) == [(stable.id, destination, anchor)]
 
 
+def test_insert_after_an_unanchored_unit_keeps_the_placement_reference(served, writer):  # noqa: F811
+    home = "Knowledge Base/Notes/Observations/Route.md"
+    source = (
+        b"---\ntitle: Route\ntype: insight\nstatus: active\n---\n\n# Route\n\n"
+        b"- [rule] Check the gate.\n- [rule] Open the route.\n"
+        b"\n## Claim\n- category: rule\n- id: west-path\n\nTake the west path.\n"
+        b"\n## Claim\n- category: rule\n- id: east-path\n- relations: supersedes: [[#^west-path]]\n"
+        b"\nTake the east path.\n"
+    )
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Record the route.", puts=(write.PagePut(home, source),),
+    ))
+    with principal.library_scope():
+        before, *_ = semantic_index.selected_parent_index_state(served, home).document.units
+        inserted = commands.op_observe_memory(
+            served, home, operation="insert", unit_ref=before.unit_ref, category="rule",
+            content="Check the hinges.", reason="Keep the steps in order.",
+        )
+        kept = commands.read_memory_stored(served, home, unit_ref=before.unit_ref)
+        first, second, third, *_ = semantic_index.selected_parent_index_state(served, home).document.units
+    assert [first.content, second.content, third.content] == [
+        "Check the gate.", "Check the hinges.", "Open the route.",
+    ]
+    assert second.unit_ref == inserted["unit_ref"]
+    assert first.unit_ref != before.unit_ref and kept["unit"]["content"] == first.content
+
+
 def test_promoting_an_embedded_compact_unit_keeps_the_obsidian_name(served, writer):  # noqa: F811
     home = "Knowledge Base/Notes/Observations/Signal.md"
     original = (
