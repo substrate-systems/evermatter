@@ -20,6 +20,7 @@ from threading import Lock
 from typing import TYPE_CHECKING
 
 from .. import context_refs, metrics, semantic_units
+from ..cli_ops import OpError
 from ..governance import background_principal, principal
 from ..governance.principal import RequestPrincipal
 from . import mode, relationships
@@ -402,6 +403,10 @@ def _prepare(
 
 def land(tx: Connection, landings: tuple[AnchorLanding, ...]) -> None:
     """Install or move the identity and settle old references in the page transaction."""
+    from .read import DERIVED_BEHIND
+
+    if not tx.execute("SELECT 1 FROM sqlite_schema WHERE name = 'store_unit_aliases'").fetchone():
+        raise OpError(DERIVED_BEHIND, "the store is preparing unit aliases", "Retry after the owner upgrade finishes.")
     for landing in landings:
         if landing.previous is not None:
             relationships.move_unit(tx, landing.previous, landing.identity)

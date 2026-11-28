@@ -962,6 +962,7 @@ def observe_memory(
                     stamp=temporal.stamp(authored_day),
                     timings=timings,
                     relationship_plan=relationship_plan,
+                    retire_units=(removed_unit.unit_ref,) if removed_unit is not None and removed_unit.unit_ref else (),
                 )
         except semantic_writes.SemanticWriteError as error:
             raise ObserveMemoryError(error.code, error.reason) from error

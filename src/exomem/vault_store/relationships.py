@@ -174,12 +174,18 @@ def units_on(tx: Connection, path: str) -> Iterator[UnitIdentity]:
 
 def anchor_names(tx: Connection, paths: Iterable[str]) -> dict[str, set[str]]:
     """Anchor names that still have a stable identity, including retained orphans."""
+    try:
+        names = tx.execute(
+            "SELECT unit.parent_path, unit.anchor FROM json_each(?) AS wanted"
+            " CROSS JOIN store_unit_ids AS unit ON unit.parent_path = wanted.value",
+            (json.dumps(tuple(dict.fromkeys(paths))),),
+        )
+    except OperationalError:
+        if tx.execute("SELECT 1 FROM sqlite_schema WHERE name = 'store_unit_ids'").fetchone():
+            raise
+        return {}  # A detached read can reach a store before the writer upgrades it.
     result: dict[str, set[str]] = {}
-    for path, anchor in tx.execute(
-        "SELECT unit.parent_path, unit.anchor FROM json_each(?) AS wanted"
-        " CROSS JOIN store_unit_ids AS unit ON unit.parent_path = wanted.value",
-        (json.dumps(tuple(dict.fromkeys(paths))),),
-    ):
+    for path, anchor in names:
         result.setdefault(path, set()).add(anchor)
     return result
 

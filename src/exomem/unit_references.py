@@ -1,0 +1,105 @@
+"""Reference checks for a governed edit of a unit's home."""
+
+from __future__ import annotations
+
+import json
+from collections import Counter
+from collections.abc import Collection, Iterable
+from dataclasses import dataclass
+from pathlib import Path
+
+from . import epistemic_graph, semantic_units
+from .cli_ops import OpError
+from .governance import egress
+from .vault_store import mode, read, relationships
+
+
+@dataclass(frozen=True, slots=True)
+class RemovedNames:
+    unit: semantic_units.SemanticUnit
+    fragments: frozenset[str] | None
+
+
+def removed_names(
+    before: semantic_units.SemanticUnitDocument, after: semantic_units.SemanticUnitDocument,
+    *, kept: Collection[str] = (),
+) -> Iterable[RemovedNames]:
+    """Find removed units and names by the anchor that keeps a unit's identity."""
+    prior_counts = Counter(unit.anchor for unit in before.units if unit.anchor)
+    after_by_anchor = {unit.anchor: unit for unit in after.units if unit.anchor}
+    after_counts = Counter(unit.anchor for unit in after.units if unit.anchor)
+    for unit in before.units:
+        anchor = unit.anchor
+        if not anchor or prior_counts[anchor] != 1 or not unit.unit_ref or unit.unit_ref in kept:
+            continue
+        replacement = after_by_anchor.get(anchor)
+        if replacement is None or after_counts[anchor] != 1 or before.parent_ref != after.parent_ref:
+            yield RemovedNames(unit, None)
+        else:
+            names = {anchor} if replacement.form == "compact" else set(replacement.block_names)
+            if lost := set(unit.block_names).difference(names):
+                yield RemovedNames(unit, frozenset("^" + name for name in lost))
+
+
+def _stored_referrer(
+    root: Path, path: str, parent: str | None, removed: Iterable[RemovedNames],
+) -> str | None:
+    anchors = {item.unit.anchor: item.unit.unit_ref for item in removed if item.fragments is None and item.unit.anchor}
+    if not anchors:
+        return None
+    with read.snapshot(root) as snapshot:
+        tx = snapshot.connection
+        if not tx.execute("SELECT 1 FROM sqlite_schema WHERE name = 'store_relationships'").fetchone():
+            return None  # A store older than the relationship tables holds no canonical relationship.
+        located = relationships.identities_at(tx, {(path, anchor, parent) for anchor in anchors})
+        by_id = {unit.id: anchors[unit.anchor] for unit in located.values()}
+        if not by_id:
+            return None
+        referrers = tx.execute(
+            "SELECT DISTINCT source.parent_path, edge.target_unit_id "
+            "FROM json_each(?) AS wanted CROSS JOIN store_relationships AS edge "
+            "ON edge.target_unit_id = wanted.value AND edge.retired_revision IS NULL "
+            "JOIN store_unit_ids AS source ON source.id = edge.source_unit_id "
+            "ORDER BY source.parent_path, edge.target_unit_id",
+            (json.dumps(list(by_id)),),
+        )
+        while batch := referrers.fetchmany(read.KEYS_PER_QUERY):
+            visible = egress.full_release_among(root, [path for path, _ in batch])
+            if reference := next((by_id[key] for referrer, key in batch if referrer in visible), None):
+                return reference
+    return None
+
+
+def require_kept(
+    root: Path, path: str, before: semantic_units.SemanticUnitDocument,
+    after: semantic_units.SemanticUnitDocument, *, kept: Collection[str] = (),
+) -> None:
+    """Refuse only drops of currently visible hard references."""
+    if not mode.store_mode_for_reads(root):
+        return
+    removed = tuple(removed_names(before, after, kept=kept))
+    if not removed:
+        return
+    by_key = {
+        epistemic_graph._unit_candidate_key(path, item.unit): item for item in removed
+    }
+    graph = epistemic_graph.EpistemicGraphIndex(root)
+    with read.request_snapshot(root):
+        links = graph.unit_links(
+            path, incoming=True, limit=1, keep=egress.restricted_release_filter(root),
+            bindings={key: item.fragments for key, item in by_key.items()},
+        )
+        if links.total is None:
+            raise OpError(
+                read.DERIVED_BEHIND, "the current unit references are still being derived",
+                "Retry this page edit after derivation finishes.",
+            )
+        reference = (
+            by_key[links.links[0][1].dst_key].unit.unit_ref if links.links
+            else _stored_referrer(root, path, before.parent_ref, removed)
+        )
+    if reference:
+        raise OpError(
+            "REFERENCED_UNIT_CHANGED", f"This edit would drop a reference to {reference}.",
+            "Update it with observe_memory to keep the reference, or name it in retire_units.",
+        )

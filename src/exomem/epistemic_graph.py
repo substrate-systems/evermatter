@@ -10342,6 +10342,7 @@ class EpistemicGraphIndex:
         self, path: str, *, incoming: bool = False, limit: int = 50,
         after: tuple[str, int] | None = None, keep: Callable[[str], bool] | None = None,
         resolver: vault_module.WikilinkResolver | None = None,
+        bindings: Mapping[str, Collection[str] | None] | None = None,
     ) -> UnitLinkPage:
         """Read unit links in one store snapshot. Public graph readers do not call this door."""
         from .vault_store import derivation, mode, rederive
@@ -10376,7 +10377,7 @@ class EpistemicGraphIndex:
                         self.vault_root, conn, keep=keep, resolver=resolver, check=check,
                     )
                     return view.unit_links(
-                        _page_rel(path), incoming=incoming, limit=limit, after=after,
+                        _page_rel(path), incoming=incoming, limit=limit, after=after, bindings=bindings,
                     )
                 except GraphSnapshotUnavailable:
                     return UnitLinkPage()
@@ -17182,6 +17183,7 @@ class GraphView:
 
     def unit_links(
         self, path: str, *, incoming: bool, limit: int, after: tuple[str, int] | None,
+        bindings: Mapping[str, Collection[str] | None] | None = None,
     ) -> UnitLinkPage:
         """Resolve candidates under this view before counting or choosing a continuation."""
         self.parents.admit([path])
@@ -17247,6 +17249,12 @@ class GraphView:
                 if resolved is None or (incoming and resolved[0] != path):
                     continue
                 target, destination = resolved
+                if bindings is not None:
+                    if destination not in bindings:
+                        continue
+                    fragments = bindings[destination]
+                    if fragments is not None and link.fragment not in fragments:
+                        continue
                 total += 1
                 if (after is None or (source, link.occurrence) > after) and len(window) <= limit:
                     window.append((source, replace(

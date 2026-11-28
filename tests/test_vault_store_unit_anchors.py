@@ -361,6 +361,40 @@ def test_page_read_expands_only_the_first_64_embeds_and_never_recurses(served, w
     assert all(item["status"] == "found" and "![[Missing#^other]]" in item["markdown"] for item in expanded["items"])
 
 
+def test_page_edit_requires_explicit_retirement_to_drop_an_embedded_block_name(served, writer):  # noqa: F811
+    home = "Knowledge Base/Notes/Observations/Buoy.md"
+    source = (
+        b"---\ntitle: Buoy\ntype: insight\nstatus: active\n"
+        b"exomem_id: b2a9b94e-902d-4720-877b-d5dd0f7862fa\n---\n\n# Buoy\n\n"
+        b"## Claim\n- id: tide-marker\n- category: rule\n\nKeep the buoy clear. ^marked\n"
+    )
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Record the buoy and its citation.", puts=(
+            write.PagePut(home, source),
+            write.PagePut(BETA, b"# Beta\n\n![[Buoy#^marked]]\n"),
+        ),
+    ))
+    with principal.library_scope():
+        [unit] = semantic_index.selected_parent_index_state(served, home).document.units
+        edit = {"kind": "replace_string", "old_string": " ^marked", "new_string": ""}
+        with pytest.raises(OpError, match="REFERENCED_UNIT_CHANGED") as refused:
+            commands.op_edit_memory(served, home, "Remove the marker.", operation=edit)
+        assert unit.unit_ref in str(refused.value)
+        assert stored_body(served, home) == source
+        preview = commands.op_edit_memory(
+            served, home, "Remove the marker.", operation=edit, retire_units=[unit.unit_ref], validate_only=True,
+        )["semantic"]
+        reviewed = {
+            **edit, "transition_token": preview["transition_token"],
+            "relation_disposition": "reviewed_none", "relation_review_hash": preview["relation_review_hash"],
+            "relation_review_reason": "The marker has no independent semantic relation.",
+        }
+        commands.op_edit_memory(served, home, "Remove the marker.", operation=reviewed, retire_units=[unit.unit_ref])
+        expanded = commands.read_memory_stored(served, BETA, expand_embeds=True)["embeds"]
+    assert b" ^marked" not in stored_body(served, home)
+    assert expanded["items"] == [{"status": "missing"}]
+
+
 def test_promoting_an_embedded_compact_unit_keeps_the_obsidian_name(served, writer):  # noqa: F811
     home = "Knowledge Base/Notes/Observations/Signal.md"
     original = (

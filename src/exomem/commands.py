@@ -4965,6 +4965,7 @@ def op_edit(
     relation_review_hash: str | None = None,
     relation_review_reason: str | None = None,
     identity_decision: dict | None = None,
+    retire_units: list[str] | None = None,
 ) -> dict:
     """Lightweight in-place edit of a page (body, tags, a surgical snippet,
     a batch, an opinion row, or one frontmatter field).
@@ -5068,6 +5069,7 @@ def op_edit(
         relation_review_hash: Exact `relation_review_hash` returned by the
             validate-only semantic preflight.
         relation_review_reason: Audit reason for reviewed-none.
+        retire_units: Exact unit references this body edit may remove.
 
     Returns:
         Shape varies by mode (take-row -> {path, row, warnings};
@@ -5106,6 +5108,13 @@ def op_edit(
     ]
     if len(active) > 1:
         raise ValueError(f"INVALID_EDIT: one edit mode at a time; got {', '.join(active)}")
+    if retire_units is not None and (not isinstance(retire_units, list) or any(
+        not isinstance(reference, str) or not reference for reference in retire_units
+    )):
+        raise ValueError("INVALID_EDIT: retire_units must list exact unit references")
+    if retire_units and (row_key is not None or field is not None):
+        raise ValueError("INVALID_EDIT: retire_units applies to body edits")
+    retired = tuple(retire_units or ())
     try:
         if edits is not None:
             result = multi_edit_module.multi_edit(
@@ -5119,6 +5128,7 @@ def op_edit(
                 relation_disposition=relation_disposition,
                 relation_review_hash=relation_review_hash,
                 relation_review_reason=relation_review_reason,
+                retire_units=retired,
             )
         elif row_key is not None:
             if take is None:
@@ -5192,6 +5202,7 @@ def op_edit(
                 relation_disposition=relation_disposition,
                 relation_review_hash=relation_review_hash,
                 relation_review_reason=relation_review_reason,
+                retire_units=retired,
             )
     except (
         edit_module.EditError,
@@ -9311,6 +9322,7 @@ def op_edit_memory(
     operation: edit_operations_module.EditOperation = None,  # type: ignore[assignment]
     validate_only: bool = False,
     identity_decision: _IdentityDecisionArgument = None,
+    retire_units: list[str] | None = None,
     **legacy: Any,
 ) -> dict:
     """Edit an existing memory page with an auditable reason.
@@ -9332,6 +9344,7 @@ def op_edit_memory(
         identity_decision: `{outcome: "distinct", candidate_fingerprint}` for an
             shared aliases/learned_aliases patch; fingerprint from refusal.
             Not needed for names only withheld pages answer to.
+        retire_units: Exact unit references this body edit may remove.
     """
     # Flat keyword arguments (`**legacy`) remain accepted from direct
     # Python/runtime callers for one compatibility release; they are
@@ -9341,6 +9354,8 @@ def op_edit_memory(
         arguments["operation"] = operation
     if identity_decision is not None:
         arguments["identity_decision"] = identity_decision
+    if retire_units is not None:
+        arguments["retire_units"] = retire_units
     if validate_only:
         arguments["validate_only"] = True
     normalized = edit_operations_module.normalize_edit_arguments(arguments)

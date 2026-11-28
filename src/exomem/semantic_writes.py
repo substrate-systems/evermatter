@@ -1164,6 +1164,7 @@ class ExistingPreflight:
     relationship_plan: unit_edges.StoredPlan | None = None
     store_expectations: Mapping[str, StoreExpectation] | None = None
     anchor_landings: tuple[AnchorLanding, ...] = ()
+    retire_units: tuple[str, ...] = ()
 
     @property
     def before_hash(self) -> str:
@@ -2083,6 +2084,7 @@ def preflight_existing(
     timings: MutationTimings | None = None,
     status_basis: lifecycle_statuses.Basis | None = None,
     relationship_plan: unit_edges.StoredPlan | None = None,
+    retire_units: tuple[str, ...] = (),
 ) -> ExistingPreflight:
     """Evaluate an existing-page transition without mutating any shared state.
 
@@ -2110,6 +2112,7 @@ def preflight_existing(
             timings=timings,
             status_basis=status_basis,
             relationship_plan=relationship_plan,
+            retire_units=retire_units,
         )
 
 
@@ -2141,6 +2144,7 @@ def _preflight_existing(
     timings: MutationTimings | None = None,
     status_basis: lifecycle_statuses.Basis | None = None,
     relationship_plan: unit_edges.StoredPlan | None = None,
+    retire_units: tuple[str, ...] = (),
 ) -> ExistingPreflight:
     status_basis = status_basis or lifecycle_statuses.Basis(vault_root)
     relation_disposition = relation_review.normalize_relation_disposition(relation_disposition)
@@ -2287,6 +2291,12 @@ def _preflight_existing(
             root, path, before_corpus, after_corpus, relationship_plan,
         )
         _check_unit_names(after.document, before.document)
+        from . import unit_references
+
+        moved = tuple(
+            landing.old_ref for landing in relationship_plan.anchor_landings if landing.previous is not None
+        ) if relationship_plan is not None else ()
+        unit_references.require_kept(root, path, before.document, after.document, kept=(*retire_units, *moved))
     if not validate_only:
         require_profile_preview(root, before.page_type, after.page_type, previewed=transition_token is not None)
     before_contracts = memory_schema.resolve_contracts(
@@ -2528,6 +2538,7 @@ def _preflight_existing(
         profile=_is_profile(root, before.page_type, after.page_type),
         ignored_review_fields=ignored_review_fields,
         relationship_plan=relationship_plan,
+        retire_units=retire_units,
     )
 
 
@@ -2914,6 +2925,7 @@ def _revalidate_existing_preflight(
                 status_basis=status_basis,
                 timings=nested,
                 relationship_plan=preflight.relationship_plan,
+                retire_units=preflight.retire_units,
             )
         finally:
             if timings is not None and nested is not None:
@@ -2922,6 +2934,8 @@ def _revalidate_existing_preflight(
             refreshed, read_dependency_guards=preflight.read_dependency_guards,
             provenance_server_at=preflight.provenance_server_at,
             ignored_review_fields=preflight.ignored_review_fields,
+            store_expectations=preflight.store_expectations,
+            anchor_landings=preflight.anchor_landings,
         )
 
 
