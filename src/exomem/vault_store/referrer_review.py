@@ -80,7 +80,7 @@ def replace_source(tx: Connection, path: str, links: Iterable[UnitLink]) -> None
     aliases = {}
     unresolved = set()
     for link in links:
-        if link.alias_source_path is not None and link.alias_source_path != link.target_path:
+        if link.alias_source_path is not None:
             aliases[link.raw_target] = Subject("alias", link.alias_source_path, link.fragment)
         elif link.resolution == "missing":
             unresolved.add(link.raw_target)

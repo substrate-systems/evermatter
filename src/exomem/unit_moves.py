@@ -122,21 +122,29 @@ def _rewrite(
     text: str, names: dict[str, str], destination: str, *,
     targets: Collection[str] = (), local_home: str | None = None,
 ) -> str:
+    def replacement(raw: str) -> tuple[str, str] | None:
+        address, fragment = epistemic_graph._split_target_fragment(raw)
+        if raw not in targets and (local_home is None or address or not fragment):
+            return None
+        name = fragment.removeprefix("^")
+        if name in names or raw in targets:
+            return destination, "^" + names.get(name, next(iter(names.values()), name))
+        return None if local_home is None else (local_home, fragment)
+
+    return rewrite_selected_links(text, replacement)
+
+
+def rewrite_selected_links(text: str, target: Callable[[str], tuple[str, str] | None]) -> str:
+    """Replace the selected authored addresses while preserving embed syntax and labels."""
     edits = []
     for start, end in vault.rewritable_link_ranges(text):
         raw = text[start + 2:end - 2]
-        address, fragment = epistemic_graph._split_target_fragment(raw)
-        if raw.strip() not in targets and (local_home is None or address or not fragment):
+        resolved = target(raw.strip())
+        if resolved is None:
             continue
+        path, fragment = resolved
         _, separator, label = raw.partition("|")
-        name = fragment.removeprefix("^")
-        if name in names or raw.strip() in targets:
-            path = destination
-            fragment = "^" + names.get(name, next(iter(names.values()), name))
-        else:
-            path = local_home
-        if path is not None:
-            edits.append((start, end, f"[[{vault._wikilink_path_key(path)}#{fragment}{separator}{label}]]"))
+        edits.append((start, end, f"[[{vault._wikilink_path_key(path)}#{fragment}{separator}{label}]]"))
     for start, end, replacement in reversed(edits):
         text = text[:start] + replacement + text[end:]
     return text
@@ -218,6 +226,9 @@ def move(
         }
         left = []
         for referrer, targets in referrers.items():
+            if vault.in_append_only_tree(referrer) is not None:
+                left.append(referrer)
+                continue
             try:
                 raw, guard = vault.read_guarded_text(root, root / referrer)
                 original_body = vault.parse_frontmatter(raw)[1]

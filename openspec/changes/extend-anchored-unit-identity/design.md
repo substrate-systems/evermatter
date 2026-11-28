@@ -177,7 +177,9 @@ This change's build moves the owner-schema version, so the registry pass creates
 
 An earlier build can serve a store that this change has run on. It ignores the new owner tables. Aliases, anchor requests, indexed block names and referrer witnesses resume when this build returns.
 
-Rollback to file mode drops every owner object, as D8 does. Before it projects, it rewrites every embed and unit-level link that resolves only through an alias to the unit's current reference, as governed writes that commit before the projection drain, so file mode can match the store's page-derived search and graph answers. A page that it cannot rewrite, such as an append-only page whose declared pointer write refuses because the moved unit's page has no `exomem_id`, makes the rollback refuse unless `--export-aliased` exports the list of those links beside the vault, as `--export-held` does for held items. It exports the aliases with D8's exports. A later migration restores the unit IDs, including IDs for units without stored relationships, before it loads the aliases. File mode does not follow aliases, so a soft reference to a unit that the anchor job anchored is stale there, as an edited unit's reference is today.
+Rollback to file mode drops every owner object, as D8 does. Before the projection drain, governed writes update embeds and unit links that resolve only through an alias. An alias can change both the page and the fragment, outside the pointer rule for changing the spelling of a link to the same page. Rollback refuses if a link cannot be rewritten, including links on append-only pages and links inside origin carriers. With `--export-aliased`, rollback lists these links in `unit-alias-referrers.jsonl` and rewrites the links it can.
+
+Rollback exports `unit-aliases.jsonl` with the D8 exports. A later migration takes that file with `--aliases-from`. It restores unit IDs, including IDs for units without stored relationships, before it loads the aliases. It rederives the affected referring pages before it installs the staged store. File mode makes no use of aliases, so a soft reference from before the anchor write is stale there.
 
 ### A10. Scale
 
