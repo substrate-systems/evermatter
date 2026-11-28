@@ -38,14 +38,13 @@ def _shipped_files() -> list[Path]:
 
 
 def _spans(path: Path) -> Iterator[tuple[int, str]]:
-    """Every code span and every line of a code block, with its line number, as CommonMark parses the file.
+    """Every inline code span and code block, with its starting line.
 
     An inline span that wraps onto the next line arrives as one span, its line break read as a space.
     """
     for token in MarkdownIt("commonmark").parse(path.read_text(encoding="utf-8")):
         if token.type in ("fence", "code_block") and token.map:
-            for offset, line in enumerate(token.content.splitlines()):
-                yield token.map[0] + 1 + (offset + 1 if token.type == "fence" else offset), line.strip()
+            yield token.map[0] + (2 if token.type == "fence" else 1), token.content
         elif token.type == "inline" and token.map:
             for child in token.children or ():
                 if child.type == "code_inline":
@@ -86,14 +85,14 @@ def _internal_names() -> tuple[frozenset[str], frozenset[str]]:
 
 
 # Skill text writes a value the agent fills as `<placeholder>` or `...`; both stand for one expression.
-_PLACEHOLDER = re.compile(r"<[^<>`]*>")
+_PLACEHOLDER = re.compile(r"<[^<>`\n]*>")
 _TRAILING_ELLIPSIS = re.compile(r",\s*\.\.\.\s*\)")
 
 
 def _calls(text: str) -> list[ast.Call]:
-    text = _TRAILING_ELLIPSIS.sub(")", _PLACEHOLDER.sub("_", text))
+    text = _TRAILING_ELLIPSIS.sub(lambda match: "\n" * match[0].count("\n") + ")", _PLACEHOLDER.sub("_", text))
     try:
-        tree = ast.parse(text, mode="eval")
+        tree = ast.parse(text)
     except SyntaxError:
         return []
     return [node for node in ast.walk(tree) if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)]
@@ -130,17 +129,24 @@ def _call_problems(call: ast.Call) -> list[str]:
     return problems
 
 
-def _span_problems(span: str) -> list[str]:
-    problems = [problem for call in _calls(span) for problem in _call_problems(call)]
+def _span_problems(span: str) -> list[tuple[int, str]]:
+    calls = _calls(span)
+    problems = [(call.lineno - 1, problem) for call in calls for problem in _call_problems(call)]
     commands_hidden, kinds_hidden = _internal_names()
     all_operations = set().union(*_door_operations().values())
     areas = {name.split(".", 1)[0] for name in all_operations}
-    if _OPERATION_SHAPE.match(span) and span.split(".", 1)[0] in areas and span not in all_operations:
-        problems.append(f"`{span}` is not a door operation")
-    if span in commands_hidden:
-        problems.append(f"`{span}` is an internal command name; name the tool or the door operation")
-    if span in kinds_hidden:
-        problems.append(f"`{span}` is an internal kind; spell the door operation `<area>.<action>`")
+    lines = span.splitlines()
+    for offset, line in enumerate(lines):
+        name = line.strip()
+        if not calls and len(lines) > 1:
+            # Mixed-format blocks can include standalone calls among other examples.
+            problems.extend((offset, problem) for call in _calls(name) for problem in _call_problems(call))
+        if _OPERATION_SHAPE.match(name) and name.split(".", 1)[0] in areas and name not in all_operations:
+            problems.append((offset, f"`{name}` is not a door operation"))
+        if name in commands_hidden:
+            problems.append((offset, f"`{name}` is an internal command name; name the tool or the door operation"))
+        if name in kinds_hidden:
+            problems.append((offset, f"`{name}` is an internal kind; spell the door operation `<area>.<action>`"))
     return problems
 
 
@@ -148,7 +154,8 @@ def _findings() -> list[str]:
     findings = []
     for path in _shipped_files():
         for number, span in _spans(path):
-            findings += [f"{path.relative_to(SCHEMA)}:{number}: {problem}" for problem in _span_problems(span)]
+            findings += [f"{path.relative_to(SCHEMA)}:{number + offset}: {problem}"
+                         for offset, problem in _span_problems(span)]
     return findings
 
 
@@ -161,6 +168,18 @@ def test_the_check_reads_calls_written_with_placeholders() -> None:
     assert _span_problems('recall_context(turn=<the message>, rerank=<x>, ...)')
 
 
+def test_the_check_reports_an_invalid_argument_in_a_multiline_call(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(f"{__name__}.SCHEMA", tmp_path)
+    (tmp_path / "SKILL.md").write_text(
+        'Example:\n\n```python\nmanage_memory(\n'
+        '    operation="records.retract",\n'
+        '    arguments={"nope": 1},\n)\n```\n',
+        encoding="utf-8",
+    )
+
+    assert _findings() == ["SKILL.md:4: `records.retract` takes no argument `nope`"]
+
+
 @pytest.mark.parametrize(("span", "problem"), [
     ('search_memory(query="x", rerank=False)', "takes no field `rerank`"),
     ('inspect_memory(operation="curation.work-item")', "serves no operation"),
@@ -169,4 +188,4 @@ def test_the_check_reads_calls_written_with_placeholders() -> None:
     ("resolve-relation", "internal kind"),
 ])
 def test_the_check_names_each_kind_of_drift(span: str, problem: str) -> None:
-    assert any(problem in found for found in _span_problems(span))
+    assert any(problem in found for _, found in _span_problems(span))
