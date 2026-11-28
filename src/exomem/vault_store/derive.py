@@ -473,6 +473,11 @@ class _Derivation:
             stamps=epistemic_graph.graph_registry_stamps(self.root),
             type_basis=self.type_basis,
         )
+        if self.unit_referrer_review and self.removed:
+            self.tx.execute(
+                "DELETE FROM store_unit_referrer_reviews WHERE source_path IN (SELECT value FROM json_each(?))",
+                (json.dumps(self.removed),),
+            )
         for rel in self.removed:
             epistemic_graph.drop_page_graph_rows(self.tx, rel, unit_links=self.unit_links)
         self._write_graph_batch(list(derived), graph, charge=self.metered)

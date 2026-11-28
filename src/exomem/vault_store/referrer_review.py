@@ -117,7 +117,7 @@ def replace_source(tx: Connection, path: str, links: Iterable[UnitLink]) -> None
 def ready(tx: Connection) -> bool:
     from . import rederive
 
-    return not rederive.owner_schema_behind(tx, required_version=rederive.REFERRER_REVIEW_OWNER_VERSION) and not tx.execute(
+    return rederive.read(tx, include_link_proof=True).state == rederive.CURRENT and not tx.execute(
         "SELECT 1 FROM store_derivation_queue LIMIT 1",
     ).fetchone()
 

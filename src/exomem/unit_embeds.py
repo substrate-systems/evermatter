@@ -7,7 +7,7 @@ import json
 from collections import Counter
 from collections.abc import Iterator
 from dataclasses import replace
-from itertools import islice
+from itertools import chain, islice
 from pathlib import Path
 from sqlite3 import Connection
 
@@ -15,6 +15,7 @@ from . import (
     edit,
     epistemic_graph,
     markdown_regions,
+    request_budget,
     semantic_blocks,
     semantic_units,
     semantic_writes,
@@ -140,7 +141,7 @@ def embed(
 
 
 def _authored_embeds(body: str, path: str) -> Iterator[tuple[str, str]]:
-    for match in vault.iter_body_wikilinks(body):
+    for match in vault.iter_body_wikilinks(body, check=request_budget.checkpoint):
         start = match.start()
         if start and body[start - 1] == "!":
             address, fragment = epistemic_graph._split_target_fragment(match.group(0))
@@ -173,16 +174,15 @@ def _allowed_span(parent, unit: semantic_units.UnitStructure) -> bool:
     return not any(start < unit.end_offset and unit.start_offset < end for start, end in ranges)
 
 
-def _expand(root: Path, tx: Connection, addresses: list[tuple[str, str]], stopped: str | None) -> dict:
-    view = epistemic_graph.GraphView(root, tx, keep=egress.restricted_release_filter(root))
+def _released_ranges(root: Path, view: epistemic_graph.GraphView, addresses: list[tuple[str, str]], strip_for):
+    """Land one bounded window against the reader's selected graph."""
     destinations: dict[str, str | None] = {}
     landed: dict[tuple[str, str], tuple[str, str] | None] = {}
     if not view._land_unit_addresses(set(addresses), destinations, landed):
-        return {"state": "lag", "items": []}
+        raise epistemic_graph.GraphSnapshotUnavailable("an embed target is not current")
     endpoints = [landed.get((destinations[address], fragment)) for address, fragment in addresses]
     candidates = {key for key in endpoints if key is not None}
     allowed = egress.full_release_among(root, {key[0] for key in candidates})
-    strip_for = egress.release_strip_resolver(root)
     ranges = {}
     selected = {}
     for path in allowed:
@@ -191,7 +191,7 @@ def _expand(root: Path, tx: Connection, addresses: list[tuple[str, str]], stoppe
             continue
         start = parent.metadata.get("source_body_start")
         if type(start) is not int or start < 0:
-            return {"state": "lag", "items": []}
+            raise epistemic_graph.GraphSnapshotUnavailable("an embed target needs current source offsets")
         for unit in parent.structure.units:
             key = path, epistemic_graph._candidate_key(path, unit.occurrence_key, unit.form)
             if key not in candidates or not _allowed_span(parent, unit):
@@ -201,12 +201,46 @@ def _expand(root: Path, tx: Connection, addresses: list[tuple[str, str]], stoppe
                 parent.metadata["parent_source_hash"],
             )
             selected[key] = unit
+    return endpoints, ranges, selected
+
+
+def _expand(root: Path, tx: Connection, addresses: Iterator[tuple[str, str]]) -> dict:
+    view = epistemic_graph.GraphView(root, tx, keep=egress.restricted_release_filter(root),
+                                    check=request_budget.checkpoint)
+    strip_for = egress.release_strip_resolver(root)
+    ordered = []
+    ranges = {}
+    selected = {}
+    found = missing = 0
+    stopped = None
+    while not stopped and (batch := list(islice(addresses, EXPANSION_LIMIT + 1))):
+        endpoints, available, units = _released_ranges(root, view, batch, strip_for)
+        for endpoint in endpoints:
+            if endpoint not in available:
+                missing += 1
+                if missing <= EXPANSION_LIMIT:
+                    ordered.append(None)
+                continue
+            if found == EXPANSION_LIMIT:
+                stopped = "embed_limit"
+                break
+            ordered.append(endpoint)
+            ranges[endpoint] = available[endpoint]
+            selected[endpoint] = units[endpoint]
+            found += 1
+    # A missing unit never uses an expansion slot. The unfilled slots carry
+    # bounded placeholders for hidden and genuinely absent targets alike.
+    placeholders = EXPANSION_LIMIT - found
+    if missing > placeholders:
+        stopped = "embed_limit"
     bodies = _slice_rows(tx, ranges)
     items = []
     remaining = EXPANSION_BYTES
-    for endpoint in endpoints:
-        if endpoint not in ranges:
-            items.append({"status": "missing"})
+    for endpoint in ordered:
+        if endpoint is None:
+            if placeholders:
+                items.append({"status": "missing"})
+                placeholders -= 1
             continue
         body = bodies.get(endpoint)
         unit = selected[endpoint]
@@ -226,14 +260,16 @@ def expand(root: Path, path: str, body: str) -> dict:
     """Expand only the released page's first-level unit embeds."""
     if not mode.store_mode_for_reads(root):
         raise OpError("UNIT_STORE_MODE_REQUIRED", "unit embed expansion requires a store-mode vault")
-    addresses = list(islice(_authored_embeds(body, path), EXPANSION_LIMIT + 1))
-    if not addresses:
+    addresses = _authored_embeds(body, path)
+    first = next(addresses, None)
+    if first is None:
         return {"state": "ready", "items": [], "stopped": None}
-    stopped = "embed_limit" if len(addresses) > EXPANSION_LIMIT else None
     with read.snapshot(root) as snapshot:
         try:
             read.require_current_parser(snapshot.connection)
-            return _expand(root, snapshot.connection, addresses[:EXPANSION_LIMIT], stopped)
+            return _expand(root, snapshot.connection, chain((first,), addresses))
+        except epistemic_graph.GraphSnapshotUnavailable:
+            return {"state": "lag", "items": []}
         except OpError as error:
             if error.code != read.DERIVED_BEHIND:
                 raise

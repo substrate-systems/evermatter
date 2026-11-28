@@ -420,7 +420,7 @@ def test_public_mcp_embeds_an_unanchored_unit_by_reference(stored, monkeypatch):
     assert unit_anchors.lookup(stored, before["unit_ref"]).anchor == anchor
 
 
-def test_page_read_expands_only_the_first_64_embeds_and_never_recurses(served, writer):  # noqa: F811
+def test_page_read_expands_only_the_first_64_embeds_and_never_recurses(served, writer, monkeypatch):  # noqa: F811
     write.commit(writer, write.StoreChange(
         write.Origin.GOVERNED, "Record the route and its citations.", puts=(
             write.PagePut(ALPHA, b"# Alpha\n\n- [rule] Use the north gate ![[Missing#^other]]. ^route\n"),
@@ -442,6 +442,22 @@ def test_page_read_expands_only_the_first_64_embeds_and_never_recurses(served, w
     item_sizes = [len(item["markdown"].encode("utf-8")) for item in expanded["items"]]
     assert expanded["stopped"] == "byte_limit" and len(item_sizes) < 64
     assert sum(item_sizes) <= 256 * 1024 < sum(item_sizes) + item_sizes[0]
+
+    from exomem.governance import egress
+
+    arrival = "Knowledge Base/Notes/Arrival.md"
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Add a visible instruction after the other citations.", puts=(
+            write.PagePut(arrival, b"# Arrival\n\n- [rule] Enter the side gate. ^gate\n"),
+            write.PagePut(BETA, b"# Beta\n\n" + b"![[Alpha#^route]]\n" * 64 + b"![[Arrival#^gate]]\n"),
+        ),
+    ))
+    with monkeypatch.context() as scoped, principal.library_scope():
+        scoped.setattr(egress, "restricted_release_filter", lambda _root, **_kwargs: lambda path: path != ALPHA)
+        restricted = commands.read_memory_stored(served, BETA, expand_embeds=True)["embeds"]
+        assert len(restricted["items"]) == 64
+        assert restricted["items"][:-1] == [{"status": "missing"}] * 63
+        assert "Enter the side gate." in restricted["items"][-1]["markdown"]
 
 
 def test_page_edit_requires_explicit_retirement_to_drop_an_embedded_block_name(served, writer, monkeypatch):  # noqa: F811
@@ -486,6 +502,11 @@ def test_page_edit_requires_explicit_retirement_to_drop_an_embedded_block_name(s
             scoped.setattr(egress, "full_release_among", lambda _root, paths: frozenset(paths) - {ALPHA, BETA})
             assert not list(audit._unit_referrer_findings(served, owner=False))
         assert b" ^marked" not in stored_body(served, home)
+        write.commit(writer, write.StoreChange(
+            write.Origin.GOVERNED, "Remove a referring page.", deletes=(write.PageDelete(ALPHA),),
+        ))
+        [remaining] = audit._unit_referrer_findings(served, owner=True)
+        assert remaining.paths == [BETA]
         report = attention.attention(served, categories=[audit.RELATIONSHIP_ORPHAN], record_surfacing=False)
         [item] = [item for item in report.items if item.path == home]
         repaired = commands.op_maintain_memory(
@@ -498,6 +519,50 @@ def test_page_edit_requires_explicit_retirement_to_drop_an_embedded_block_name(s
     assert finding.path == home and finding.meta["unit_fragment"] == "^marked"
     assert finding.meta["referring_pages"]["paths"] == [ALPHA, BETA]
     assert repaired["resolved"] and restored["items"][0]["unit_ref"] == unit.unit_ref
+
+
+def test_same_page_supersession_is_a_hard_reference_but_a_saved_locator_is_soft(served, writer):  # noqa: F811
+    home = "Knowledge Base/Notes/Observations/Lamp.md"
+    original = (
+        b"---\ntitle: Lamp\ntype: insight\nstatus: active\n"
+        b"exomem_id: 71a986c7-7569-471d-a01f-cb1505ca3b4e\n---\n\n# Lamp\n\n"
+        b"- [rule] Use the old lamp. ^lamp-old\n- [rule] Check the lens.\n"
+        b"\n## Claim\n- id: lamp-current\n- category: rule\n- relations: supersedes: [[#^lamp-old]]\n"
+        b"\nUse the new lamp.\n"
+    )
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Record the lamp rules.", puts=(write.PagePut(home, original),),
+    ))
+    with principal.library_scope():
+        old, soft, _ = semantic_index.selected_parent_index_state(served, home).document.units
+        write.commit(writer, write.StoreChange(
+            write.Origin.GOVERNED, "Save a separate reference.", puts=(
+                write.PagePut(ALPHA, f"# Alpha\n\nSaved locator: {soft.unit_ref}\n".encode()),
+            ),
+        ))
+        edit = {"kind": "replace_string", "old_string": "- [rule] Use the old lamp. ^lamp-old\n", "new_string": ""}
+        with pytest.raises(OpError, match="REFERENCED_UNIT_CHANGED"):
+            commands.op_edit_memory(served, home, "Remove the old rule.", operation=edit)
+        assert stored_body(served, home) == original
+
+        # The exact retirement allows the referenced removal. The soft locator needs no retirement.
+        for text, retirement in ((edit["old_string"], [old.unit_ref]), ("- [rule] Check the lens.\n", None)):
+            change = {**edit, "old_string": text}
+            preview = commands.op_edit_memory(
+                served, home, "Remove an old observation.", operation=change, retire_units=retirement,
+                validate_only=True,
+            )["semantic"]
+            reviewed = {
+                **change, "transition_token": preview["transition_token"],
+                "relation_disposition": "reviewed_none", "relation_review_hash": preview["relation_review_hash"],
+                "relation_review_reason": "Removing an old observation adds no relation.",
+            }
+            commands.op_edit_memory(served, home, "Remove an old observation.", operation=reviewed,
+                                    retire_units=retirement)
+        assert b"[[#^lamp-old]]" in stored_body(served, home)
+        assert b"Use the old lamp." not in stored_body(served, home)
+        assert b"Check the lens." not in stored_body(served, home)
+        assert soft.unit_ref.encode() in stored_body(served, ALPHA)
 
 
 def test_observe_move_rewrites_visible_referrers_and_preserves_relationship_identity(served, writer, monkeypatch):  # noqa: F811
