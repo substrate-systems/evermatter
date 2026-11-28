@@ -9816,13 +9816,15 @@ def invoke_command(
                     request_budget.checking(record_release_check) if record_release_check is not None else nullcontext(),
                     call_spans.span("command.disclosure_receipt"),
                 ):
+                    if record_release_check is not None:
+                        record_release_check()
+                    # The receipt append takes the final checkpoint before writing its evidence.
                     emit_boundary_receipt(collector)
             except request_budget.ReadBudgetExhausted:
                 if detached is not None:
+                    collector.discard_release_outcomes()
                     raise records_release_timeout() from None
                 raise
-        if detached is not None and (timeout := detached.expired_query_refusal()) is not None:
-            raise timeout
         from . import call_ledger
         from .governance.egress import released_item_count
 

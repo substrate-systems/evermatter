@@ -1609,15 +1609,22 @@ def test_import_status_answers_from_a_snapshot_while_a_batch_keeps_the_store_thr
 
 
 @pytest.mark.query_deadline
+@pytest.mark.parametrize("service", [sqlite_text(manifest_text().replace(
+    "    count: {type: integer}\n", "    target_path: {type: string}\n",
+))], indirect=True)
 def test_a_records_query_reads_the_last_commit_while_the_store_thread_is_busy(service, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
 
     from exomem import request_budget
-    from exomem.governance import egress
+    from exomem.governance import egress, receipts
     from exomem.query_engine import runtime as query_runtime
 
     root = service.root
-    query = dict(action="query", collection=CID, limit=10, columns=["title"])
+    page = call(root, "remember", title="Receipt target", slug="receipt-target", suggestions=False,
+                content="# Receipt target\n\n- [operating constraint] Check the receipt.\n")["path"]
+    assert call(root, "record_memory", action="append", collection=CID,
+                item={"title": "With a path", "target_path": page}, why="release receipt fixture")["outcome"] == "committed"
+    query = dict(action="query", collection=CID, limit=10, columns=["title", "target_path"])
     expected = call(root, "record_memory", **query)
     with pytest.raises(OpError) as idle_refusal:
         call(root, "record_memory", **{**query, "columns": ["fixture_unlisted"]})
@@ -1628,8 +1635,9 @@ def test_a_records_query_reads_the_last_commit_while_the_store_thread_is_busy(se
     timed_out = False
     late_calls = []
     receipt_after_reader = []
-    spend_on_receipt = False
+    spend_on_receipt = None
     receipt_overran = False
+    recorded_releases = []
     caller = threading.get_ident()
 
     def status():
@@ -1642,13 +1650,14 @@ def test_a_records_query_reads_the_last_commit_while_the_store_thread_is_busy(se
 
     monkeypatch.setattr(service.manager.client, "status", status)
     emit_receipt = egress.emit_boundary_receipt
+    append_target = receipts._receipt_append_target
+    append_event = receipts.append_event
     elapsed_ms = query_runtime.Deadline.elapsed_ms
 
     def cpu_elapsed(deadline):
         return deadline.cpu_ms + 1 if receipt_overran else elapsed_ms(deadline)
 
     def emit(collector):
-        nonlocal receipt_overran
         check = request_budget.current_checkpoint()
         if check is not None and check.bound_disclosure:
             path = connection.store_path(root)
@@ -1656,9 +1665,26 @@ def test_a_records_query_reads_the_last_commit_while_the_store_thread_is_busy(se
             with query_runtime.query_snapshot(path, limits=limits), query_runtime.query_snapshot(path, limits=limits):
                 receipt_after_reader.append(check.remaining())
         emit_receipt(collector)
-        receipt_overran = spend_on_receipt
+
+    def after_preparing_receipt(*args, **kwargs):
+        nonlocal receipt_overran
+        path = append_target(*args, **kwargs)
+        receipt_overran = spend_on_receipt == "before"
+        return path
+
+    def record_release(*args, **kwargs):
+        nonlocal receipt_overran
+        result = append_event(*args, **kwargs)
+        if kwargs["event_type"] == "disclosure" and any(
+            outcome.get("decision") == "released" for outcome in kwargs["payload"]["outcomes"]
+        ):
+            recorded_releases.append(result["event_id"])
+            receipt_overran = spend_on_receipt == "after"
+        return result
 
     monkeypatch.setattr(egress, "emit_boundary_receipt", emit)
+    monkeypatch.setattr(receipts, "_receipt_append_target", after_preparing_receipt)
+    monkeypatch.setattr(receipts, "append_event", record_release)
 
     def occupy():
         entered.set()
@@ -1674,10 +1700,16 @@ def test_a_records_query_reads_the_last_commit_while_the_store_thread_is_busy(se
                 with pytest.raises(OpError) as contended_refusal:
                     call(root, "record_memory", **{**query, "columns": ["fixture_unlisted"]})
                 short.setattr(query_runtime.Deadline, "elapsed_ms", cpu_elapsed)
-                spend_on_receipt = True
+                assert len(recorded_releases) == 1
+                spend_on_receipt = "before"
                 with pytest.raises(OpError) as late_reply:
                     call(root, "record_memory", **query)
-                spend_on_receipt = receipt_overran = False
+                assert len(recorded_releases) == 1
+                spend_on_receipt, receipt_overran = "after", False
+                marked = call(root, "record_memory", **query)
+                assert len(recorded_releases) == 2
+                assert marked["rows"] == result["rows"]
+                spend_on_receipt, receipt_overran = None, False
                 expired = query_runtime.Deadline.expired
 
                 def record_expiry(deadline):

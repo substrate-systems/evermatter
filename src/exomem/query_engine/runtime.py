@@ -12,7 +12,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 
-from .. import record_formats
+from .. import record_formats, request_budget
 from .. import structured_collections as collections
 from ..collection_store import connection, derived_rows, governance, typed_storage
 from ..governance import membership
@@ -96,13 +96,8 @@ class Deadline:
         return (time.thread_time() - self._cpu) * 1000
 
     def release_checkpoint(self):
-        """Bound authority I/O by the wall time left in the query that produced the result."""
-        from .. import request_budget
-
-        budget = request_budget.RequestBudget(seconds=self.wall_ms / 1000, entry=self._wall)
-        return request_budget.ReadCheckpoint(
-            budget, bound_disclosure=True, bound_store_reads=True, wait_for_store_read_slot=True,
-        )
+        """Keep release checks within the same deadline as the query that produced the result."""
+        return _QueryReleaseCheckpoint(self)
 
     def limit_release_sql(self, conn: sqlite3.Connection) -> None:
         """Carry the query's CPU and wall limits into its fresh contributor read."""
@@ -118,6 +113,19 @@ class Deadline:
         if (time.monotonic() - self._wall) * 1000 >= self.wall_ms:
             return QueryError("QUERY_TIMEOUT", f"the query passed its {self.wall_ms} ms wall-clock bound")
         return None
+
+
+class _QueryReleaseCheckpoint(request_budget.ReadCheckpoint):
+    def __init__(self, query: Deadline) -> None:
+        budget = request_budget.RequestBudget(seconds=query.wall_ms / 1000, entry=query._wall)
+        super().__init__(budget, bound_disclosure=True, bound_store_reads=True, wait_for_store_read_slot=True)
+        self._query = query
+
+    def __call__(self) -> None:
+        super().__call__()
+        query = self._query
+        if threading.get_ident() == query._thread and query.elapsed_ms() >= query.cpu_ms:
+            raise request_budget.ReadBudgetExhausted()
 
 
 def records_refusal(error: QueryError, deadline: Deadline) -> collections.CollectionError:
