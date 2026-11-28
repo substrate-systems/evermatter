@@ -1,0 +1,278 @@
+"""Write and expand unit embeds through the shared page and graph readers."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from collections import Counter
+from collections.abc import Iterator
+from dataclasses import replace
+from itertools import islice
+from pathlib import Path
+from sqlite3 import Connection
+
+from . import (
+    edit,
+    epistemic_graph,
+    markdown_regions,
+    memory_refs,
+    semantic_blocks,
+    semantic_index,
+    semantic_units,
+    semantic_writes,
+    vault,
+)
+from .cli_ops import OpError
+from .governance import egress
+from .unit_edges import StoredPlan
+from .vault_store import mode, read, relationships, unit_anchors
+from .vault_store.write import Expect
+
+# The page expansion contract fixes both bounds, including repeated embeds.
+EXPANSION_LIMIT = 64
+EXPANSION_BYTES = 256 * 1024
+
+
+def _missing(reference: str) -> OpError:
+    error = unit_anchors.hidden(reference).status
+    return OpError(
+        "STALE_UNIT_REFERENCE" if error == "stale" else "UNIT_NOT_FOUND",
+        "the unit is unavailable; read the page again for its current unit references",
+    )
+
+
+def _choose_block(
+    page, unit: semantic_units.SemanticUnit, anchor: str, physical: Counter[str], other_names: set[str],
+) -> str:
+    if unit.form == "compact":
+        return anchor
+    body_offset = semantic_blocks.body_offset(unit.span.text)
+    blocks = markdown_regions.obsidian_blocks(unit.span.text[body_offset:])
+    for block in blocks.names:
+        if physical[block.name] == 1 and block.name not in other_names:
+            return block.name
+    if blocks.first_paragraph_end is None:
+        raise OpError(
+            "UNIT_EMBED_NO_PARAGRAPH", "the rich unit has no paragraph to embed",
+            "Write a unit-level link to the unit instead.",
+        )
+    used = physical.keys() | other_names
+    name = anchor
+    if not markdown_regions.is_block_name(name) or name in used:
+        base = "block-" + hashlib.sha256(str(unit.unit_ref).encode()).hexdigest()[:12]
+        name = base
+        suffix = 2
+        while name in used:
+            name = f"{base}-{suffix}"
+            suffix += 1
+    offset = unit.span.start_offset + body_offset + blocks.first_paragraph_end
+    page.edits.append((offset, offset, f" ^{name}"))
+    return name
+
+
+def embed(
+    root: Path, *, path: str, unit_ref: str, expected_hash: str | None,
+    expected_revision: int | None, expected_fingerprint: str | None, reason: str | None,
+) -> dict:
+    """Add one embed and the home block ID it needs, atomically."""
+    from .observe_memory import _RelationshipPage, _splice_relationship_anchors
+
+    if not mode.store_mode_for_reads(root):
+        raise OpError("UNIT_STORE_MODE_REQUIRED", "this operation requires a store-mode vault")
+    alias = unit_anchors.lookup(root, unit_ref)
+    if alias is not None:
+        home = alias.parent_path
+    else:
+        parent, separator, _fragment = unit_ref.rpartition("#")
+        if not parent or not separator:
+            raise _missing(unit_ref)
+        try:
+            home = memory_refs.resolve_identifier_read_only(root, parent)
+        except memory_refs.ReferenceError as error:
+            raise _missing(unit_ref) from error
+    try:
+        vault._safe_guard_target(home)
+    except vault.PathGuardError as error:
+        raise _missing(unit_ref) from error
+    if home not in egress.full_release_among(root, (home,)):
+        raise _missing(unit_ref)
+    try:
+        raw, guard = vault.read_guarded_text(root, root / home)
+        state = semantic_index.selected_parent_index_state(root, home, source=raw)
+    except (OSError, ValueError) as error:
+        raise _missing(unit_ref) from error
+    resolved = (
+        state.document.resolve_unit(unit_ref, expected_fingerprint=expected_fingerprint)
+        if alias is None else unit_anchors.resolve(
+            state.document, unit_ref, alias, expected_fingerprint=expected_fingerprint,
+        )
+    )
+    unit = resolved.unit
+    if unit is None:
+        if resolved.status in {"stale", "ambiguous"}:
+            code = "STALE_UNIT_REFERENCE" if resolved.status == "stale" else "AMBIGUOUS_UNIT_REFERENCE"
+            raise OpError(code, "the unit reference needs to be read again")
+        raise _missing(unit_ref)
+    physical = Counter(marker.name for marker in markdown_regions.obsidian_blocks(state.body).names)
+    others = {item.anchor for item in state.document.units if item is not unit and item.anchor}
+    with read.snapshot(root) as snapshot:
+        history = relationships.anchor_names(snapshot.connection, (home,)).get(home, set())
+        home_meta = snapshot.page_meta(home)
+    page = _RelationshipPage(raw, state, guard, used=physical.keys() | others | history)
+    anchor = page.anchor(unit)
+    block = _choose_block(page, unit, anchor, physical, others)
+    updated = _splice_relationship_anchors(page) if page.edits else raw
+
+    try:
+        destination = edit.load_editable(root, path, expected_hash=expected_hash)
+    except edit.EditError as error:
+        raise OpError(error.code, error.reason) from error
+    destination_meta = read.owned_meta(root, destination.rel_path)
+    if destination_meta is None or (expected_revision is not None and (
+        type(expected_revision) is not int or expected_revision != destination_meta.revision
+    )):
+        raise OpError("STALE_PAGE_REVISION", "the destination does not have the expected revision; read it again")
+    if destination_meta.sha256 != destination.raw_hash:
+        raise OpError("STALE_PAGE_REVISION", "the destination changed while it was read")
+    same = home == destination.rel_path
+    writes = ()
+    if page.edits:
+        proposed = vault.PlannedWrite(root / home, updated, guard=guard)
+        try:
+            if home_meta is None:
+                raise ValueError("the store does not hold the unit's home")
+            vault._validate_batch_write_access(root, (proposed,))
+        except (ValueError, OSError) as error:
+            raise OpError("UNIT_PAGE_NOT_WRITABLE", f"the unit needs a block ID in {home}, which is read-only") from error
+        if not same:
+            writes = (proposed,)
+    text = updated if same else destination.raw_text
+    newline = vault.document_newline(text)
+    target = vault._wikilink_path_key(home)
+    embed_text = f"![[{target}#^{block}]]"
+    after = text.rstrip("\r\n") + newline * 2 + embed_text + newline
+    plan = StoredPlan(
+        hashlib.sha256(f"{unit_ref}\0{home}\0{guard.expected_content_hash}\0{block}".encode()).hexdigest(),
+        writes=writes, guards=(guard,), target_paths=(home,),
+    )
+    preflight = semantic_writes.preflight_existing(
+        root, path=destination.rel_path, after_source=after, operation="edit",
+        expected_before_hash=destination.raw_hash, relationship_plan=plan,
+    )
+    expectations = {destination.rel_path: Expect(revision=destination_meta.revision, sha256=destination_meta.sha256)}
+    if home_meta is not None:
+        expectations[home] = Expect(revision=home_meta.revision, sha256=guard.expected_content_hash)
+    landings = ()
+    if unit.anchor is None:
+        landings = (unit_anchors.AnchorLanding.proposed(
+            unit_ref, home, anchor, state.parent_ref, require_projected=False,
+        ),)
+    preflight = replace(preflight, store_expectations=expectations, anchor_landings=landings)
+    committed = semantic_writes.commit_existing(root, preflight=preflight, history_reason=reason)
+    return {
+        "operation": "embed", "path": destination.rel_path, "mutated": committed.mutated,
+        "unit_ref": semantic_units._anchored_unit_ref(state.document.parent_ref, anchor), "embed": embed_text,
+        "before_hash": destination.raw_hash, "after_hash": vault.content_hash(preflight.after_source),
+        "semantic": committed.as_dict(),
+    }
+
+
+def _authored_embeds(body: str, path: str) -> Iterator[tuple[str, str]]:
+    for match in vault.iter_body_wikilinks(body):
+        start = match.start()
+        if start and body[start - 1] == "!":
+            address, fragment = epistemic_graph._split_target_fragment(match.group(0))
+            if fragment.startswith("^") and semantic_units.is_unit_anchor_shaped(fragment):
+                yield address or path, fragment
+
+
+def _slice_rows(
+    tx: Connection, ranges: dict[tuple[str, str], tuple[str, int, int, str]],
+) -> dict[tuple[str, str], bytes]:
+    """Read the exact logical unit spans in one indexed join to committed pages."""
+    if not ranges:
+        return {}
+    keys = list(ranges)
+    rows = tx.execute(
+        "SELECT wanted.key, substr(CAST(substr("
+        "replace(replace(CAST(p.body AS TEXT), char(13)||char(10), char(10)), char(13), char(10)),"
+        "json_extract(wanted.value, '$[1]') + 1, json_extract(wanted.value, '$[2]')) AS BLOB), 1, ?) "
+        "FROM json_each(?) AS wanted CROSS JOIN store_pages AS p "
+        "ON p.path = json_extract(wanted.value, '$[0]') "
+        "AND p.sha256 = json_extract(wanted.value, '$[3]')",
+        (EXPANSION_BYTES + 1, json.dumps(list(ranges.values()))),
+    )
+    return {keys[index]: body for index, body in rows}
+
+
+def _allowed_span(parent, unit: semantic_units.UnitStructure) -> bool:
+    carriers = parent.metadata.get("prose_carriers") or {}
+    ranges = (*carriers.get("owned", ()), *carriers.get("withheld", ()))
+    return not any(start < unit.end_offset and unit.start_offset < end for start, end in ranges)
+
+
+def _expand(root: Path, tx: Connection, addresses: list[tuple[str, str]], stopped: str | None) -> dict:
+    view = epistemic_graph.GraphView(root, tx, keep=egress.restricted_release_filter(root))
+    destinations: dict[str, str | None] = {}
+    landed: dict[tuple[str, str], tuple[str, str] | None] = {}
+    if not view._land_unit_addresses(set(addresses), destinations, landed):
+        return {"state": "lag", "items": []}
+    endpoints = [landed.get((destinations[address], fragment)) for address, fragment in addresses]
+    candidates = {key for key in endpoints if key is not None}
+    allowed = egress.full_release_among(root, {key[0] for key in candidates})
+    strip_for = egress.release_strip_resolver(root)
+    ranges = {}
+    selected = {}
+    for path in allowed:
+        parent = view.parent(path)
+        if parent is None or strip_for(path):
+            continue
+        start = parent.metadata.get("source_body_start")
+        if type(start) is not int or start < 0:
+            return {"state": "lag", "items": []}
+        for unit in parent.structure.units:
+            key = path, epistemic_graph._candidate_key(path, unit.occurrence_key, unit.form)
+            if key not in candidates or not _allowed_span(parent, unit):
+                continue
+            ranges[key] = (
+                path, start + unit.start_offset, unit.end_offset - unit.start_offset,
+                parent.metadata["parent_source_hash"],
+            )
+            selected[key] = unit
+    bodies = _slice_rows(tx, ranges)
+    items = []
+    remaining = EXPANSION_BYTES
+    for endpoint in endpoints:
+        if endpoint not in ranges:
+            items.append({"status": "missing"})
+            continue
+        body = bodies.get(endpoint)
+        unit = selected[endpoint]
+        if body is None:
+            return {"state": "lag", "items": []}
+        if len(body) > remaining:
+            stopped = "byte_limit"
+            break
+        if hashlib.sha256(body).hexdigest() != unit.source_hash:
+            return {"state": "lag", "items": []}
+        items.append({"status": "found", "unit_ref": unit.unit_ref, "markdown": body.decode("utf-8")})
+        remaining -= len(body)
+    return {"state": "ready", "items": items, "stopped": stopped}
+
+
+def expand(root: Path, path: str, body: str) -> dict:
+    """Expand only the released page's first-level unit embeds."""
+    if not mode.store_mode_for_reads(root):
+        raise OpError("UNIT_STORE_MODE_REQUIRED", "unit embed expansion requires a store-mode vault")
+    addresses = list(islice(_authored_embeds(body, path), EXPANSION_LIMIT + 1))
+    if not addresses:
+        return {"state": "ready", "items": [], "stopped": None}
+    stopped = "embed_limit" if len(addresses) > EXPANSION_LIMIT else None
+    with read.snapshot(root) as snapshot:
+        try:
+            read.require_current_parser(snapshot.connection)
+            return _expand(root, snapshot.connection, addresses[:EXPANSION_LIMIT], stopped)
+        except OpError as error:
+            if error.code != read.DERIVED_BEHIND:
+                raise
+            return {"state": "lag", "items": []}

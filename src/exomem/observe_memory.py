@@ -49,7 +49,7 @@ from .vault_store import read as store_read
 from .vault_store import relationships as stored_relationships
 from .vault_store import unit_anchors
 
-ObserveOperation = Literal["add", "update", "remove", "validate", "supersede", "assess"]
+ObserveOperation = Literal["add", "update", "remove", "validate", "supersede", "assess", "embed"]
 _OPERATIONS: tuple[str, ...] = get_args(ObserveOperation)
 _HEADING_RE = re.compile(r"^(#{1,6})[ \t]+(.*?)[ \t]*#*[ \t]*$")
 _FENCE_RE = re.compile(r"^ {0,3}(?P<fence>`{3,}|~{3,})(?P<info>.*)$")
@@ -157,6 +157,20 @@ def observe_memory(
         raise ObserveMemoryError(
             "INVALID_OBSERVE_OPERATION",
             f"operation must be one of: {', '.join(_OPERATIONS)}",
+        )
+    if op == "embed":
+        from . import unit_embeds
+
+        if not unit_ref or unit or span or validate_only or any(value is not None for value in (
+            category, content, kind, tags, context, relations, verdict, check_by, as_of, until, id,
+            relation_disposition, relation_review_hash, relation_review_reason, transition_token, target_fingerprints,
+        )):
+            raise ObserveMemoryError(
+                "INVALID_OBSERVE_INPUT", "embed requires the destination path and exact home unit reference",
+            )
+        return unit_embeds.embed(
+            vault_root, path=path, unit_ref=unit_ref, expected_hash=expected_hash,
+            expected_revision=expected_revision, expected_fingerprint=expected_fingerprint, reason=reason,
         )
     # Only these operations have a preview entry; elsewhere the surface would queue
     # and report a preview as a write.
@@ -380,6 +394,8 @@ def observe_memory(
             reserved_anchors = stored_relationships.anchor_names(
                 snapshot.connection, (editable.rel_path,),
             ).get(editable.rel_path, set())
+    if "^" in body and (current_unit is None or current_unit.anchor is None or op == "supersede" or id is not None):
+        reserved_anchors.update(marker.name for marker in markdown_regions.obsidian_blocks(body).names)
     stored_arguments: tuple[unit_edges.Edge, ...] = ()
     target_anchor: str | None = None
     removed_unit = None
@@ -587,7 +603,7 @@ def observe_memory(
                 rendered = _render_unit(
                     kind=selected_kind,
                     category=normalized_category,
-                    content=normalized_content,
+                    content=_promoted_content(normalized_content, resolved.unit),
                     tags=normalized_tags,
                     context=normalized_context,
                     relations=normalized_relations,
@@ -780,8 +796,9 @@ def observe_memory(
         )
 
         def render(heading_level: int) -> str:
+            content = normalized_content if compact else _promoted_content(normalized_content, current_unit)
             return _render_unit(
-                kind=selected_kind, category=normalized_category, content=normalized_content,
+                kind=selected_kind, category=normalized_category, content=content,
                 tags=normalized_tags, context=normalized_context, relations=normalized_relations,
                 anchor=target_anchor, verdict=normalized_verdict, check_by=normalized_check_by,
                 as_of=normalized_as_of, until=normalized_until, preserved=preserved_metadata,
@@ -1486,13 +1503,20 @@ class _RelationshipPage:
     edits: list[tuple[int, int, str]] = _field(default_factory=list)
     used: set[str | None] | None = None
 
+    def reserve_names(self, extra: set[str]) -> None:
+        if self.used is None:
+            self.used = {unit.anchor for unit in self.state.document.units}
+            if "^" in self.state.body:
+                self.used.update(marker.name for marker in markdown_regions.obsidian_blocks(self.state.body).names)
+        self.used.update(extra)
+
     def anchor(self, unit: semantic_units.SemanticUnit) -> str:
         if unit.anchor is not None:
             return unit.anchor
         assert unit.unit_ref is not None
         if unit.unit_ref not in self.anchored:
-            if self.used is None:
-                self.used = {item.anchor for item in self.state.document.units if item.anchor}
+            self.reserve_names(set())
+            assert self.used is not None
             resolved = _resolved_claim(self.state.body, unit, self.used)
             self.edits.extend(resolved.edits)
             self.anchored[unit.unit_ref] = resolved.anchor
@@ -1553,7 +1577,7 @@ def _plan_stored_relationships(
             request_budget.checkpoint()
             if path not in pages:
                 page = pages[path] = _read_relationship_page(root, path)
-                page.used = {unit.anchor for unit in page.state.document.units} | anchor_names.get(path, set())
+                page.reserve_names(anchor_names.get(path, set()))
             page = pages[path]
             unit = None if fragment is None else page.state.document.resolve_fragment(fragment).unit
             if fragment is not None and unit is None:
@@ -2345,6 +2369,22 @@ def _generated_anchor(
         candidate = f"{base}-{occurrence}"
         occurrence += 1
     return candidate
+
+
+def _promoted_content(content: str, prior: semantic_units.SemanticUnit | None) -> str:
+    """Transfer a compact unit's Obsidian name to the promoted unit's first paragraph."""
+    if prior is None or prior.form != "compact" or not prior.anchor:
+        return content
+    blocks = markdown_regions.obsidian_blocks(content)
+    if any(block.name == prior.anchor for block in blocks.names):
+        return content
+    offset = blocks.first_paragraph_end
+    if offset is None:
+        raise ObserveMemoryError(
+            "UNIT_EMBED_NO_PARAGRAPH", "the promoted unit needs a paragraph for its existing block ID",
+            "Include a paragraph in the promoted unit's content.",
+        )
+    return content[:offset] + f" ^{prior.anchor}" + content[offset:]
 
 
 def _render_unit(

@@ -39,6 +39,7 @@ from ..collection_store import admission, authority, capability, connection
 from ..governance import page_admission
 from . import (
     availability,
+    block_names,
     dependency_pass,
     derive,
     graph_state,
@@ -148,6 +149,7 @@ def create_owner_schema(
     page_admission.create_schema(conn)
     dependency_pass.create_schema(conn)
     unit_anchors.create_schema(conn)
+    block_names.create_schema(conn)
     after = schema_objects(conn)
     return (
         {n: t for n, t in middle.items() if n not in before},
@@ -199,6 +201,7 @@ def _derive_links(vault_root: Path, conn: sqlite3.Connection) -> None:
     try:
         vault.derive_inbound_rows(vault_root, conn)
         page_admission.derive_files(vault_root, conn)
+        block_names.derive_catalogue(conn)
         conn.execute("COMMIT")
     except BaseException:
         conn.execute("ROLLBACK")

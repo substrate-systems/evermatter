@@ -30,7 +30,7 @@ from .vocabulary import instances
 # v8 parses the belief kind, reserves the belief, attribution, modality, event-time, quantity
 # and inference rows, and projects their values.
 # v9 rejects metadata-only rich bodies after the reserved-row migration release.
-PARSER_VERSION = 9
+PARSER_VERSION = 10
 _GENERATION_SCHEMA = "exomem.semantic-unit.parent-generation.v5"
 _ACTIVE_PARENT_STATES: ContextVar[Mapping[str, SemanticParentIndexState] | None] = ContextVar(
     "exomem_semantic_parent_states", default=None
@@ -57,6 +57,7 @@ class SemanticParentIndexState:
     # None means unknown coverage for states built by older callers.
     prose_carriers: Mapping[str, Any] | None = field(default=None, repr=False)
     audit_occurrence_keys: frozenset[str] | None = field(default=None, repr=False)
+    source_body_start: int | None = None
 
     @property
     def occurrences(self) -> tuple[semantic_units.StructuralOccurrence, ...]:
@@ -382,6 +383,7 @@ def build_parent_index_state(
         parser_version=PARSER_VERSION,
         document=document, body=body, frontmatter=frontmatter, candidates=candidates,
         prose_carriers=neutral.prose_carriers,
+        source_body_start=len(source.replace("\r\n", "\n")) - len(body),
     )
 
 
@@ -511,6 +513,7 @@ def structural_metadata(state: SemanticParentIndexState) -> dict[str, Any]:
         "parent_source_hash": state.parent_source_hash,
         "parser_version": state.parser_version,
         "structural_complete": True,
+        "source_body_start": state.source_body_start,
         **({"prose_carriers": state.prose_carriers} if state.prose_carriers is not None else {}),
     }
 

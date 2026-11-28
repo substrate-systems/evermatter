@@ -42,6 +42,7 @@ from . import (
     semantic_contract,
     semantic_index,
     semantic_language_registry,
+    semantic_units,
     source_closure,
     source_custody,
     temporal,
@@ -2112,6 +2113,18 @@ def preflight_existing(
         )
 
 
+def _check_unit_names(
+    after: semantic_units.SemanticUnitDocument, before: semantic_units.SemanticUnitDocument | None = None,
+) -> None:
+    prior = {} if before is None else before.name_counts()
+    for name, owners in sorted(after.name_counts().items()):
+        if owners > 1 and owners > prior.get(name, 0):
+            raise SemanticWriteError(
+                "DUPLICATE_SEMANTIC_ANCHOR",
+                f"more than one unit uses the name {name!r} on this page",
+            )
+
+
 def _preflight_existing(
     vault_root: Path,
     *,
@@ -2273,6 +2286,7 @@ def _preflight_existing(
         before_corpus, after_corpus = unit_edges.with_stored_facts(
             root, path, before_corpus, after_corpus, relationship_plan,
         )
+        _check_unit_names(after.document, before.document)
     if not validate_only:
         require_profile_preview(root, before.page_type, after.page_type, previewed=transition_token is not None)
     before_contracts = memory_schema.resolve_contracts(
@@ -5529,6 +5543,7 @@ def _preflight_creation(
         )
     finally:
         measured["structural_ms"] = round((time.perf_counter() - started) * 1000.0)
+    _check_unit_names(state.document)
     origin_inputs = _prepare_origin_inputs(root, path, source)
     if semantic_contract.requires_semantic_unit(state):
         if draft_id is None:

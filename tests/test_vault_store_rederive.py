@@ -97,7 +97,7 @@ def test_unit_links_report_lag_until_the_older_store_finishes_backfill(
     assert mode.status(stored)["registry"] == rederive.CURRENT
 
 
-def test_the_owner_pass_creates_anchor_requests_and_aliases_on_a_stage_2_store(
+def test_the_owner_pass_creates_anchor_requests_aliases_and_names_on_a_stage_2_store(
     stored, writer, monkeypatch,  # noqa: F811
 ):
     anchor_objects = {
@@ -105,6 +105,7 @@ def test_the_owner_pass_creates_anchor_requests_and_aliases_on_a_stage_2_store(
         "store_unit_anchor_requests_due": "index",
         "store_unit_aliases": "table",
         "store_unit_aliases_by_unit": "index",
+        "store_unit_block_names": "table",
     }
     collection_objects = (
         "SELECT name, type, sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' "
@@ -113,6 +114,7 @@ def test_the_owner_pass_creates_anchor_requests_and_aliases_on_a_stage_2_store(
     with writer.handle.transaction() as tx:
         tx.execute("DROP TABLE store_unit_anchor_requests")
         tx.execute("DROP TABLE store_unit_aliases")
+        tx.execute("DROP TABLE store_unit_block_names")
         tx.executemany("DELETE FROM store_mode_objects WHERE name = ?", [(name,) for name in anchor_objects])
         tx.execute("UPDATE store_meta SET value = ? WHERE key = ?",
                    (str(rederive.UNIT_LINKS_OWNER_VERSION), rederive.OWNER_SCHEMA))

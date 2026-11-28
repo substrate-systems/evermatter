@@ -184,6 +184,7 @@ class AnchorLanding:
     old_ref: str
     identity: relationships.UnitIdentity
     require_projected: bool = True
+    previous: relationships.UnitIdentity | None = None
 
     @classmethod
     def proposed(
@@ -393,15 +394,17 @@ def _prepare(
         return None
     page = observe_memory._RelationshipPage(text, state)
     # Existing orphan identities still own their anchor names.
-    page.used = {candidate.anchor for candidate in state.document.units}
-    page.used.update(identity.anchor for identity in relationships.units_on(tx, rel))
+    page.reserve_names(relationships.anchor_names(tx, (rel,)).get(rel, set()))
     anchor = page.anchor(unit)
     landing = AnchorLanding.proposed(unit_ref, rel, anchor, state.parent_ref, require_projected=True)
     return observe_memory._splice_relationship_anchors(page), landing
 
 
 def land(tx: Connection, landings: tuple[AnchorLanding, ...]) -> None:
-    """Record the new identity and consume all requests in the page transaction."""
+    """Install or move the identity and settle old references in the page transaction."""
+    for landing in landings:
+        if landing.previous is not None:
+            relationships.move_unit(tx, landing.previous, landing.identity)
     located = relationships.identities_at(tx, {landing.identity.locator for landing in landings})
     added = []
     for landing in landings:

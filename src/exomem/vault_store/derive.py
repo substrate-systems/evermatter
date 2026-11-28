@@ -44,7 +44,7 @@ from .. import (
 from ..find_types import ParsedPage
 from ..governance import page_admission
 from ..semantic_index import SemanticParentIndexState
-from . import dependency_pass, read, relationships, resident_catalogue, unit_anchors
+from . import block_names, dependency_pass, read, relationships, resident_catalogue, unit_anchors
 
 #: A page's parse and its parent state: what ``page_rows`` and ``page_graph_rows`` both take.
 _Parsed = tuple[ParsedPage | None, SemanticParentIndexState | None]
@@ -112,11 +112,14 @@ class _GraphPage:
 class _FragmentLanding:
     """One drain's proof of current target summaries and their neutral landings."""
 
-    def __init__(self, tx: Connection, root: Path, page_bytes: Callable[[str], bytes]) -> None:
+    def __init__(
+        self, tx: Connection, root: Path, page_bytes: Callable[[str], bytes], *, indexed_names: bool,
+    ) -> None:
         self.tx = tx
         self.root = root
         self.page_bytes = page_bytes
         self.byte_landing = epistemic_graph.landing_from_bytes(root, page_bytes)
+        self.indexed_names = indexed_names
         self.structures: dict[str, semantic_units.SelectedStructure | None] = {}
         self.landed: dict[tuple[str, str], tuple[str, str, dict[str, str]]] = {}
 
@@ -178,10 +181,12 @@ class _FragmentLanding:
     def with_aliases(
         self, targets: set[tuple[str, str]],
     ) -> Callable[[str, str], tuple[str, str, dict[str, str]]]:
-        """Resolve a source page's missing fragments with one indexed alias lookup."""
+        """Batch the block-name lookups and then the aliases of missing fragments."""
+        named = self._named_landings(targets)
         wanted: dict[str, list[tuple[str, str]]] = {}
         for canonical, fragment in targets:
-            if self(canonical, fragment)[2].get("fragment_resolution") != "missing":
+            landing = named.get((canonical, fragment)) or self(canonical, fragment)
+            if landing[2].get("fragment_resolution") != "missing":
                 continue
             rel = epistemic_graph._page_rel(canonical)
             if parent := self.parent_reference(rel):
@@ -205,9 +210,25 @@ class _FragmentLanding:
                 }
 
         def land(canonical: str, fragment: str) -> tuple[str, str, dict[str, str]]:
-            return landed.get((canonical, fragment)) or self(canonical, fragment)
+            target = canonical, fragment
+            return landed.get(target) or named.get(target) or self(canonical, fragment)
 
-        return land if landed else self
+        return land if landed or named else self
+
+    def _named_landings(
+        self, targets: set[tuple[str, str]],
+    ) -> dict[tuple[str, str], tuple[str, str, dict[str, str]]]:
+        if not self.indexed_names:
+            return {}
+        wanted = {
+            (epistemic_graph._page_rel(canonical), fragment[1:]): (canonical, fragment)
+            for canonical, fragment in targets if fragment.startswith("^")
+            and self.structures.get(epistemic_graph._page_rel(canonical)) is not None
+        }
+        return {
+            wanted[path, name]: epistemic_graph.named_unit_landing(path, "^" + name, matches)
+            for (path, name), matches in block_names.lookup(self.tx, wanted).items()
+        }
 
 
 @dataclass(frozen=True, slots=True)
@@ -337,6 +358,7 @@ class _Derivation:
         self.links = "inbound_links" in self.projections
         self.unit_links = "graph_unit_links" in self.projections
         self.unit_aliases = "store_unit_aliases" in self.projections
+        self.unit_names = block_names.TABLE in self.projections
         self.stamp_unit_links = self.unit_links and epistemic_graph.unit_links_generation_current(tx)
         # Both columns arrive together in the owner pass's DDL; a store lacking either writes neither.
         self.graph_derived_columns = all(
@@ -358,7 +380,7 @@ class _Derivation:
         # The prior paths that a metered page claims or gives up: links that name one re-resolve to it.
         # One basis for the commit, so that the registry loads once and not once per page parse.
         self.type_basis = epistemic_graph.producer_type_basis(root)
-        self.fragment_landing = _FragmentLanding(tx, root, self.page_bytes)
+        self.fragment_landing = _FragmentLanding(tx, root, self.page_bytes, indexed_names=self.unit_names)
 
     def relayout(self) -> object:
         """The relayout record as this transaction sees it, read once per commit."""
@@ -499,6 +521,8 @@ class _Derivation:
         """
         for rel in self.removed:
             lexstore.delete_page_rows(self.tx, rel, projections=self.projections)
+            if self.unit_names:
+                block_names.replace_page(self.tx, rel, None)
             memory_refs.replace_identity_row(self.tx, rel, None)
             self._replace_priors(rel, None)
             if self.admission:
@@ -508,6 +532,8 @@ class _Derivation:
             found = self.source(rel)
             lexstore.delete_page_rows(self.tx, rel, projections=self.projections)
             if found is None:
+                if self.unit_names:
+                    block_names.replace_page(self.tx, rel, None)
                 memory_refs.replace_identity_row(self.tx, rel, None)
                 self._replace_priors(rel, None)
                 if self.admission:
@@ -525,6 +551,8 @@ class _Derivation:
             page, rows = prepared.page, prepared.rows
             if rows is not None:
                 lexstore.write_page_rows(self.tx, rows, projections=self.projections)
+            if self.unit_names:
+                block_names.replace_page(self.tx, rel, rows.structure_json if rows is not None else None)
             if self.admission:
                 if page is None and not (in_kb or in_vault) and rel.lower().endswith(".md"):
                     page = find_corpus.parse_page(
@@ -649,7 +677,7 @@ class _Derivation:
         if not bound:
             return
         sources = {unit.id: unit for unit in relationships.identities_at(self.tx, set(bound)).values()}
-        landing = _FragmentLanding(self.tx, self.root, self.page_bytes)
+        landing = _FragmentLanding(self.tx, self.root, self.page_bytes, indexed_names=False)
         source_ids = sorted(sources)
         for start in range(0, len(source_ids), read.KEYS_PER_QUERY):
             source_batch = {key: sources[key] for key in source_ids[start:start + read.KEYS_PER_QUERY]}

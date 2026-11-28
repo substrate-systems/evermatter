@@ -14,8 +14,16 @@ from test_vault_store_read_write import rows, stored, stored_body, writer  # noq
 from test_vault_store_served import call, store_thread
 from test_vault_store_write_path import served  # noqa: F401
 
-from exomem import commands, context_refs, epistemic_graph, semantic_index, served_context
+from exomem import (
+    commands,
+    context_refs,
+    epistemic_graph,
+    semantic_index,
+    semantic_writes,
+    served_context,
+)
 from exomem import vault as vault_files
+from exomem.cli_ops import OpError
 from exomem.collection_store import connection, runtime
 from exomem.collection_store.writer import CollectionWriter
 from exomem.governance import principal
@@ -179,26 +187,34 @@ def test_governed_markdown_hands_off_durable_references_outside_literal_examples
 
 def test_a_link_follows_a_replaced_anchor_only_when_the_destination_is_visible(stored, writer):  # noqa: F811
     destination = "Knowledge Base/Notes/Dispatch.md"
+    original = relationships.UnitIdentity("tide", BETA, "old")
     write.commit(writer, write.StoreChange(
         write.Origin.GOVERNED, "Record the signal and its citation.", puts=(
             write.PagePut(ALPHA, b"# Alpha\n\nSee [[Beta#^old]].\n"),
             write.PagePut(BETA, b"# Beta\n\n- [rule] Check the tide. ^old\n"),
             write.PagePut(destination, b"# Dispatch\n\nThe duty log.\n"),
         ),
+        relationship_change=relationships.Change(
+            actor="owner", identities=(original,),
+            added=(relationships.Relationship("signal-report", original.id, "supports", target_page_path=ALPHA),),
+        ),
     ))
     projector.Projector(stored, run=lambda work: work(writer)).run_pass()
     graph = epistemic_graph.EpistemicGraphIndex(stored)
     assert graph.unit_links(ALPHA).total == 1
-    [(revision,)] = rows(stored, "SELECT revision FROM store_pages WHERE path = ?", destination)
+    revisions = dict(rows(
+        stored, "SELECT path, revision FROM store_pages WHERE path IN (?, ?)", BETA, destination,
+    ))
     write.commit(writer, write.StoreChange(
         write.Origin.GOVERNED, "Move the signal to the duty log.", puts=(
             write.PagePut(BETA, b"# Beta\n\nThe tide table.\n"),
             write.PagePut(destination, b"# Dispatch\n\n- [rule] Check the tide. ^current\n"),
         ),
-        expect={destination: write.Expect(revision=revision, projected=True)},
+        expect={path: write.Expect(revision=revisions[path], projected=True) for path in (BETA, destination)},
         anchor_landings=(unit_anchors.AnchorLanding(
             context_refs.vault_ref(BETA) + "#old",
             relationships.UnitIdentity("tide", destination, "current"),
+            previous=original,
         ),),
     ))
 
@@ -206,6 +222,10 @@ def test_a_link_follows_a_replaced_anchor_only_when_the_destination_is_visible(s
         (destination, "^old", "unit"),
     ]
     assert graph.unit_links(destination, incoming=True).total == 1
+    assert rows(stored, """
+        SELECT edge.source_unit_id, unit.parent_path, unit.anchor FROM store_relationships AS edge
+        JOIN store_unit_ids AS unit ON edge.source_unit_id = unit.id WHERE edge.retired_revision IS NULL
+    """) == [("tide", destination, "current")]
     assert graph.unit_links(ALPHA, keep=lambda path: path != destination).total == 0
     old_ref = context_refs.vault_ref(BETA) + "#old"
     assert epistemic_graph.indexed_unit_parent_paths(stored, old_ref) == [destination]
@@ -266,3 +286,107 @@ def test_update_pins_an_unanchored_reference_in_the_page_commit(served, writer):
     assert rows(served, """
         SELECT action, reason FROM store_relationship_history WHERE relationship_id = ? ORDER BY revision
     """, "tide-table") == [("add", "Link the tide report."), ("retire", "Retire the tide rule.")]
+
+
+def test_embedding_a_rich_unit_changes_its_block_name_but_not_its_identity(served, writer, monkeypatch):  # noqa: F811
+    home = "Knowledge Base/Notes/Observations/Bridge.md"
+    initial = (
+        b"---\ntitle: Bridge\ntype: insight\nstatus: active\n---\n\n# Bridge\n\n"
+        b"## Claim\n- id: bridge_note\n- category: rule\n\nCheck the bridge.\n\nUse the north gate.\n"
+    )
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Record the bridge rule.", puts=(write.PagePut(home, initial),),
+    ))
+    before = stored_body(served, BETA)
+    with principal.library_scope():
+        [unit] = semantic_index.selected_parent_index_state(served, home).document.units
+        arguments = {"path": BETA, "operation": "embed", "unit_ref": unit.unit_ref, "reason": "Cite the bridge."}
+        access = served / "Knowledge Base/_access.yaml"
+        access.write_text("readonly:\n  - Notes/Observations/Bridge.md\n")
+        with pytest.raises(OpError, match="UNIT_PAGE_NOT_WRITABLE"):
+            commands.op_observe_memory(served, **arguments)
+        assert stored_body(served, home) == initial and stored_body(served, BETA) == before
+        access.unlink()
+        response = commands.op_observe_memory(served, **arguments)
+    assert response["unit_ref"] == unit.unit_ref
+    name = response["embed"].partition("#^")[2].removesuffix("]]")
+    assert name and name != unit.anchor
+    assert stored_body(served, BETA).endswith((response["embed"] + "\n").encode())
+    assert stored_body(served, home) == initial.replace(b"Check the bridge.", f"Check the bridge. ^{name}".encode())
+    with principal.library_scope():
+        [updated] = semantic_index.selected_parent_index_state(served, home).document.units
+        expanded = commands.read_memory_stored(served, BETA, expand_embeds=True)["embeds"]
+    assert updated.fingerprint == unit.fingerprint and updated.content == unit.content
+    assert expanded == {"state": "ready", "stopped": None, "items": [
+        {"status": "found", "unit_ref": unit.unit_ref, "markdown": updated.span.text},
+    ]}
+    from exomem.governance import egress
+
+    with monkeypatch.context() as scoped, principal.library_scope():
+        scoped.setattr(egress, "restricted_release_filter", lambda _root, **_kwargs: lambda path: path != home)
+        expanded = commands.read_memory_stored(served, BETA, expand_embeds=True)["embeds"]
+    assert expanded == {"state": "ready", "stopped": None, "items": [{"status": "missing"}]}
+    graph = epistemic_graph.EpistemicGraphIndex(served)
+    [(_, link)] = graph.unit_links(home, incoming=True).links
+    assert link.fragment == "^" + name and link.resolution == "unit"
+    assert writer.connection.execute(
+        "SELECT name FROM store_unit_block_names WHERE path = ? ORDER BY name", (home,),
+    ).fetchall() == [(key,) for key in sorted((name, unit.anchor))]
+    with principal.library_scope():
+        conflicting = stored_body(served, home).decode().replace(
+            "## Claim", f"- [rule] A different unit. ^{name}\n\n## Claim", 1,
+        )
+        with pytest.raises(semantic_writes.SemanticWriteError, match="DUPLICATE_SEMANTIC_ANCHOR"):
+            semantic_writes.preflight_existing(served, path=home, after_source=conflicting, operation="edit")
+    write.commit(writer, write.StoreChange(
+        write.Origin.OUTSIDE_EDITOR, "Import editor changes.", puts=(write.PagePut(home, conflicting.encode()),),
+    ))
+    assert writer.connection.execute(
+        "SELECT resolution FROM graph_unit_links WHERE source_path = ? AND fragment = ?", (BETA, "^" + name),
+    ).fetchone() == ("ambiguous",)
+    assert graph.unit_links(BETA).total == 0
+
+
+def test_page_read_expands_only_the_first_64_embeds_and_never_recurses(served, writer):  # noqa: F811
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Record the route and its citations.", puts=(
+            write.PagePut(ALPHA, b"# Alpha\n\n- [rule] Use the north gate ![[Missing#^other]]. ^route\n"),
+            write.PagePut(BETA, b"# Beta\n\n" + b"![[Alpha#^route]]\n" * 100),
+        ),
+    ))
+    with principal.library_scope():
+        expanded = commands.read_memory_stored(served, BETA, expand_embeds=True)["embeds"]
+    assert expanded["state"] == "ready" and expanded["stopped"] == "embed_limit"
+    assert len(expanded["items"]) == 64
+    assert all(item["status"] == "found" and "![[Missing#^other]]" in item["markdown"] for item in expanded["items"])
+
+
+def test_promoting_an_embedded_compact_unit_keeps_the_obsidian_name(served, writer):  # noqa: F811
+    home = "Knowledge Base/Notes/Observations/Signal.md"
+    original = (
+        b"---\ntitle: Signal\ntype: insight\nstatus: active\n---\n\n# Signal\n\n"
+        b"- [rule] Check the tide. ^signal\n"
+        b"\n## Claim\n- category: rule\n- id: dock-old\n\nUse the west dock.\n"
+        b"\n## Claim\n- category: rule\n- id: dock-current\n- relations: supersedes: [[#^dock-old]]\n"
+        b"\nUse the east dock.\n"
+    )
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Record the signal.", puts=(write.PagePut(home, original),),
+    ))
+    with principal.library_scope():
+        old = semantic_index.selected_parent_index_state(served, home).document.units[0]
+        commands.op_observe_memory(served, path=BETA, operation="embed", unit_ref=old.unit_ref)
+        referrer = stored_body(served, BETA)
+        result = commands.op_observe_memory(
+            served, path=home, operation="update", unit_ref=old.unit_ref, category="rule",
+            kind="claim", content="Check the spring tide.", reason="Make the tide rule explicit.",
+        )
+        updated = commands.read_memory_stored(served, path=home, unit_ref=old.unit_ref)
+    assert result["unit_ref"] == old.unit_ref
+    assert updated["unit"]["block_names"] == ["signal"]
+    assert b"Check the spring tide. ^signal\n" in stored_body(served, home)
+    assert stored_body(served, BETA) == referrer
+    links = epistemic_graph.EpistemicGraphIndex(served).unit_links(home, incoming=True).links
+    assert [(link.fragment, link.resolution) for path, link in links if path == BETA and link.embed] == [
+        ("^signal", "unit"),
+    ]

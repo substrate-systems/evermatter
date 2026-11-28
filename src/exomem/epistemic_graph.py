@@ -15625,11 +15625,23 @@ def neutral_summary_landing(
     page_key = _file_key(path)
     if match.index is not None:
         unit = selected.units[match.index]
-        destination = _candidate_key(path, unit.occurrence_key, unit.form)
-        return destination, page_key, {"target_fragment": fragment, "fragment_resolution": "unit"}
+        return named_unit_landing(path, fragment, [(unit.occurrence_key, unit.form)])
     if match.status == "ambiguous":
         return page_key, page_key, {"target_fragment": fragment, "fragment_resolution": "ambiguous"}
     return None
+
+
+def named_unit_landing(
+    path: str, fragment: str, matches: Sequence[tuple[str, str]],
+) -> tuple[str, str, dict[str, str]]:
+    """Land one or more neutral occurrences of a name on the current page."""
+    page_key = _file_key(path)
+    if len(matches) == 1:
+        key, form = matches[0]
+        return _candidate_key(path, key, form), page_key, {
+            "target_fragment": fragment, "fragment_resolution": "unit",
+        }
+    return page_key, page_key, {"target_fragment": fragment, "fragment_resolution": "ambiguous"}
 
 
 def _relation_destination(
@@ -17225,47 +17237,10 @@ class GraphView:
                 (source, link, _page_target(link.raw_target) or source)
                 for source, link in visible_rows
             ]
-            names = {address for _, _, address in addresses}.difference(destinations)
-            self.parents.admit({
-                candidate for address in names
-                for candidate in _link_candidates(shared, address)
-            })
-            for address in names:
-                destinations[address] = None
-                try:
-                    canonical, warning = vault_module.normalize_wikilink(
-                        address, self.vault_root, resolver=shared,
-                        strict=False, visible=self.allowed,
-                    )
-                except ValueError:
-                    continue
-                if canonical and not warning:
-                    destinations[address] = _page_rel(canonical)
-            self.parents.prefetch(
-                target for address in names if (target := destinations[address]) is not None
-            )
-            misses: dict[str, list[tuple[str, str]]] = {}
-            for _source, link, address in addresses:
-                target = destinations[address]
-                if target is None or not self.allowed(target):
-                    continue
-                key = target, link.fragment
-                if key in landed:
-                    continue
-                parent = self.parent(target)
-                if parent is None or not parent.structure.complete:
-                    return UnitLinkPage()
-                match = parent.structure.resolve_fragment(link.fragment)
-                landed[key] = None
-                if match.index is not None:
-                    unit = parent.structure.units[match.index]
-                    landed[key] = target, _candidate_key(target, unit.occurrence_key, unit.form)
-                elif match.status in {"missing", "stale"} and parent.structure.parent_ref:
-                    reference = semantic_units._anchored_unit_ref(
-                        parent.structure.parent_ref, link.fragment.removeprefix("^"),
-                    )
-                    misses.setdefault(reference, []).append(key)
-            self._land_unit_link_aliases(misses, landed)
+            if not self._land_unit_addresses(
+                {(address, link.fragment) for _, link, address in addresses}, destinations, landed,
+            ):
+                return UnitLinkPage()
             for source, link, address in addresses:
                 target = destinations[address]
                 resolved = landed.get((target, link.fragment)) if target is not None else None
@@ -17282,6 +17257,49 @@ class GraphView:
         links = tuple(window[:limit])
         next_after = (links[-1][0], links[-1][1].occurrence) if more else None
         return UnitLinkPage(links, total, next_after)
+
+    def _land_unit_addresses(
+        self, addresses: set[tuple[str, str]], destinations: dict[str, str | None],
+        landed: dict[tuple[str, str], tuple[str, str] | None],
+    ) -> bool:
+        """Land the batch against the selected view. False means incomplete coverage."""
+        shared = self._shared_resolver()
+        names = {address for address, _ in addresses}.difference(destinations)
+        self.parents.admit({
+            candidate for address in names for candidate in _link_candidates(shared, address)
+        })
+        for address in names:
+            destinations[address] = None
+            try:
+                canonical, warning = vault_module.normalize_wikilink(
+                    address, self.vault_root, resolver=shared, strict=False, visible=self.allowed,
+                )
+            except ValueError:
+                continue
+            if canonical and not warning:
+                destinations[address] = _page_rel(canonical)
+        self.parents.prefetch(target for address in names if (target := destinations[address]) is not None)
+        misses: dict[str, list[tuple[str, str]]] = {}
+        for address, fragment in addresses:
+            target = destinations[address]
+            if target is None or not self.allowed(target):
+                continue
+            key = target, fragment
+            if key in landed:
+                continue
+            parent = self.parent(target)
+            if parent is None or not parent.structure.complete:
+                return False
+            match = parent.structure.resolve_fragment(fragment)
+            landed[key] = None
+            if match.index is not None:
+                unit = parent.structure.units[match.index]
+                landed[key] = target, _candidate_key(target, unit.occurrence_key, unit.form)
+            elif match.status in {"missing", "stale"} and parent.structure.parent_ref:
+                reference = semantic_units._anchored_unit_ref(parent.structure.parent_ref, fragment.removeprefix("^"))
+                misses.setdefault(reference, []).append(key)
+        self._land_unit_link_aliases(misses, landed)
+        return True
 
     def _land_unit_link_aliases(
         self, misses: dict[str, list[tuple[str, str]]], landed: dict[tuple[str, str], tuple[str, str] | None],

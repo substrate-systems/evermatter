@@ -250,6 +250,75 @@ class LocalLink:
 # customised to locate code at exact offsets and is not reused, so these parses never
 # pay for that bookkeeping.
 _LINK_PARSER = MarkdownIt("commonmark")
+_BLOCK_PARSER = MarkdownIt("commonmark").enable("table")
+
+
+@dataclass(frozen=True, slots=True)
+class BlockName:
+    name: str
+    start: int
+    end: int
+
+
+@dataclass(frozen=True, slots=True)
+class ObsidianBlocks:
+    names: tuple[BlockName, ...]
+    first_paragraph_end: int | None
+
+    def without_names(self, text: str) -> str:
+        pieces = []
+        start = 0
+        for marker in self.names:
+            pieces.append(text[start:marker.start])
+            start = marker.end
+        pieces.append(text[start:])
+        return "".join(pieces).strip()
+
+
+def is_block_name(value: str) -> bool:
+    """Obsidian block IDs use only ASCII letters, digits and hyphens."""
+    return bool(value) and value.isascii() and all(character.isalnum() or character == "-" for character in value)
+
+
+def obsidian_blocks(text: str) -> ObsidianBlocks:
+    """Read block IDs at CommonMark block boundaries, with exact marker offsets."""
+    starts, ends = line_bounds(text)
+    code = code_spans(text)
+    names = []
+    first_paragraph = None
+    preceding: dict[int, tuple[str, int]] = {}
+    for token in _BLOCK_PARSER.parse(text):
+        if token.map is None or not token.block or token.type == "inline":
+            continue
+        begin, stop = token.map
+        prior = preceding.get(token.level)
+        preceding[token.level] = token.type, stop
+        if token.type == "paragraph_open" and stop == begin + 1 and prior is not None:
+            kind, end = prior
+            line = text[starts[begin]:ends[begin]].strip()
+            name = line.removeprefix("^")
+            if (
+                kind in {"table_open", "fence", "code_block"}  # nosemgrep: ep-word-set -- CommonMark mapped tokens.
+                and line.startswith("^") and is_block_name(name) and begin > end
+                and not text[starts[end]:starts[begin]].strip()
+            ):
+                # The ID sits between blank lines. Removing its line and one separator
+                # restores the original paragraph break.
+                marker_end = starts[stop] if stop < len(starts) else len(text)
+                names.append(BlockName(name, starts[begin - 1], marker_end))
+                continue
+        if token.type not in {"paragraph_open", "heading_open"}:  # nosemgrep: ep-word-set -- CommonMark inline containers.
+            continue  # These inline containers can carry a trailing marker on their own last line.
+        line = text[starts[stop - 1]:ends[stop - 1]].rstrip()
+        last = starts[stop - 1] + len(line)
+        prefix, separator, name = line.rpartition(" ^")
+        marker = starts[stop - 1] + len(prefix)
+        if separator and is_block_name(name) and outside(text, marker + 1, code):
+            names.append(BlockName(name, marker, last))
+            last = marker
+        if token.type == "paragraph_open" and first_paragraph is None:
+            first_paragraph = last
+    return ObsidianBlocks(tuple(names), first_paragraph)
 
 
 def block_headings(text: str) -> tuple[tuple[int, int, str], ...]:

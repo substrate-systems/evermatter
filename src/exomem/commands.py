@@ -8797,6 +8797,7 @@ def read_memory_stored(
     brief: bool = False,
     relationship_limit: int | None = None,
     relationship_after: tuple[str, str] | None = None,
+    expand_embeds: bool = False,
 ) -> dict:
     """Read a page, exact unit, exomem://map view, or topic brief.
 
@@ -8821,10 +8822,14 @@ def read_memory_stored(
         brief: Read `path` as a topic (a page or free text) and serve its brief: conclusions, sources, open questions, and changes since this principal's last read.
         relationship_limit: With an exact unit reference, list up to 50 stored relationships.
         relationship_after: The next_after value from the previous unit relationship page.
+        expand_embeds: Include the contents of up to 64 units embedded by this page.
     """
     relationships_requested = relationship_limit is not None or relationship_after is not None
     if relationships_requested and unit_ref is None:
         raise ValueError("UNIT_REFERENCE_REQUIRED: relationship pagination requires an exact unit reference")
+    if expand_embeds and (unit_ref is not None or frontmatter_only or include_raw or brief
+                         or continuation is not None or offset is not None or context_views_module.in_view_namespace(path)):
+        raise ValueError("INVALID_EMBED_READ_OPTIONS: expand_embeds requires a page body read")
     if brief:
         # A brief is a derived view over one subject, never a page: it takes none of a page's read options.
         if unit_ref is not None or frontmatter_only or include_history or links or include_raw or units or offset is not None:
@@ -8868,6 +8873,7 @@ def read_memory_stored(
                 offset=offset,
                 relationship_limit=relationship_limit,
                 relationship_after=relationship_after,
+                expand_embeds=expand_embeds,
             )
     if continuation is not None:
         return _cited_by_continuation(
@@ -8939,15 +8945,22 @@ def read_memory_stored(
             )
         return out
     path = page_names_module.resolve_page(vault_root, path, serve_stale=True)
-    result = op_get(
-        vault_root,
-        path=_source_of_part(vault_root, path),
-        frontmatter_only=frontmatter_only,
-        include_history=include_history,
-        links=links,
-        include_raw=include_raw,
-        follow_corrections=follow_corrections,
-    )
+    from .vault_store import read as store_read
+
+    with store_read.request_snapshot(vault_root) if expand_embeds else nullcontext():
+        result = op_get(
+            vault_root,
+            path=_source_of_part(vault_root, path),
+            frontmatter_only=frontmatter_only,
+            include_history=include_history,
+            links=links,
+            include_raw=include_raw,
+            follow_corrections=follow_corrections,
+        )
+        if expand_embeds and isinstance(result.get("body"), str):
+            from . import unit_embeds
+
+            result["embeds"] = unit_embeds.expand(vault_root, result["path"], result["body"])
     if not (frontmatter_only or include_raw):
         result = _window_extracted_text(vault_root, result, offset)
     elif offset is not None:
@@ -9406,8 +9419,8 @@ def op_observe_memory(
     Validate when semantic review is required.
 
     Args:
-        path: Parent path or memory ref.
-        operation: add/update/remove/validate/supersede/assess.
+        path: Parent path or memory ref. For embed, this is the destination page.
+        operation: add/update/remove/validate/supersede/assess/embed.
         kind: Governed rich kind; omitted means compact observation.
         tags: Replaces on update.
         context: Replaces on update.
@@ -9417,7 +9430,7 @@ def op_observe_memory(
         as_of: Rich ISO start date; with no kind, saves in a dated block; '' clears.
         until: Rich ISO last valid date; with no kind, saves in a dated block; '' clears.
         id: Parent-unique anchor; derived on add if omitted.
-        unit_ref: Unit ref for update/remove or existing-unit preview; otherwise validate previews an add.
+        unit_ref: Exact home unit ref for embed. Also used for update/remove or existing-unit preview.
         unit: Unit id from a read or a write reply, for update/remove. It stands for unit_ref and both guards.
         span: Exact claim text for supersede/assess when the unit id is unknown; names the one list item it lies in.
         expected_fingerprint: Current fingerprint for update/remove and existing-unit preview.

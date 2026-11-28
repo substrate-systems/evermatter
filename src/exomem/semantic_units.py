@@ -174,6 +174,7 @@ class SemanticUnit:
     quantity_unit: str | None = None
     quantity_error: str | None = None
     inference_mode: str | None = None
+    block_names: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "tags", tuple(self.tags))
@@ -222,6 +223,7 @@ class SemanticUnit:
             "unit_ref": self.unit_ref,
             "fingerprint": self.fingerprint,
             "occurrence": self.occurrence,
+            **({"block_names": list(self.block_names)} if self.block_names else {}),
             # Emitted as null when absent, unlike `structured_filters.unit_view`
             # and the hit serializers, which omit them. The difference is
             # deliberate and follows what each shape is for: this is the
@@ -328,6 +330,7 @@ class SemanticUnitDocument:
                     body=block.body,
                     metadata=MappingProxyType(dict(block.metadata)),
                     relations=tuple(block.relations),
+                    block_names=block.block_names,
                 )
                 for block in self.rich_blocks
             ),
@@ -375,9 +378,26 @@ class SemanticUnitDocument:
         """
         if not self.parent_ref:
             return SemanticUnitResolution(status="missing", unit_ref="")
-        return self.resolve_unit(_anchored_unit_ref(
-            self.parent_ref, fragment.removeprefix("#").removeprefix("^")
-        ))
+        bare = fragment.removeprefix("#")
+        reference = _anchored_unit_ref(self.parent_ref, bare.removeprefix("^"))
+        if bare.startswith("^"):
+            block = _block_match(self.units, bare[1:])
+            if block is not None:
+                return SemanticUnitResolution(
+                    status=block.status, unit_ref=reference,
+                    unit=self.units[block.index] if block.index is not None else None,
+                    actual_fingerprint=block.actual_fingerprint,
+                )
+        return self.resolve_unit(reference)
+
+    def name_counts(self) -> dict[str, int]:
+        """Count owners of each name once, including a block that reuses its unit's anchor."""
+        counts: dict[str, int] = {}
+        for unit in self.units:
+            for name in set((unit.anchor, *unit.block_names)):
+                if name is not None:
+                    counts[name] = counts.get(name, 0) + 1
+        return counts
 
     def resolve_unit(
         self,
@@ -537,6 +557,22 @@ class UnitStructure:
     quantity_unit: str | None = None
     quantity_error: str | None = None
     inference_mode: str | None = None
+    block_names: tuple[str, ...] = ()
+    end_offset: int = 0
+
+
+def _block_match(
+    units: tuple[SemanticUnit, ...] | tuple[UnitStructure, ...], name: str,
+) -> _ExactUnitMatch | None:
+    matches = [
+        index for index, unit in enumerate(units) if unit.anchor == name or name in unit.block_names
+    ]
+    if len(matches) > 1:
+        return _ExactUnitMatch("ambiguous")
+    if not matches:
+        return None
+    index = matches[0]
+    return _ExactUnitMatch("found", index=index, actual_fingerprint=units[index].fingerprint)
 
 
 @dataclass(frozen=True, slots=True)
@@ -560,9 +596,10 @@ class SelectedStructure:
     def resolve_fragment(self, fragment: str) -> _ExactUnitMatch:
         if not self.parent_ref:
             return _ExactUnitMatch("missing" if self.complete else "unavailable")
-        return self.resolve_unit(_anchored_unit_ref(
-            self.parent_ref, fragment.removeprefix("#").removeprefix("^")
-        ))
+        bare = fragment.removeprefix("#")
+        if bare.startswith("^") and (match := _block_match(self.units, bare[1:])) is not None:
+            return match
+        return self.resolve_unit(_anchored_unit_ref(self.parent_ref, bare.removeprefix("^")))
 
     def resolve_unit(
         self, unit_ref: str, *, expected_fingerprint: str | None = None,
@@ -591,7 +628,7 @@ def _candidate_rich_unit(item: RichUnitCandidate) -> SemanticUnit:
     block = semantic_blocks.SemanticBlock(
         type="", title=item.heading.title, level=item.heading.level, line=item.heading.line,
         end_line=item.heading.end_line, body=item.heading.body,
-        metadata=dict(item.heading.metadata), relations=relations,
+        metadata=dict(item.heading.metadata), relations=relations, block_names=item.heading.block_names,
     )
     unit, _ = _rich_unit(block, span=item.span, path="", line_by_number={})
     return unit
@@ -621,7 +658,7 @@ def materialize_structural_unit(
         block = semantic_blocks.SemanticBlock(
             type=selected.kind, title=occurrence["title"], level=occurrence["level"],
             line=selected.line, end_line=selected.end_line, body=content,
-            metadata=dict(occurrence["metadata"]), relations=list(selected.relations),
+            metadata=dict(occurrence["metadata"]), relations=list(selected.relations), block_names=selected.block_names,
         )
         unit, _ = _rich_unit(
             block, span=span, path=path, line_by_number={}, language=language_registry
@@ -713,6 +750,7 @@ def structural_summary(candidates: SemanticUnitCandidates) -> dict[str, Any]:
                 "source_hash": item.source_hash,
                 "start_offset": item.span.start_offset, "end_offset": item.span.end_offset,
                 "identity": identity.get(key),
+                **({"block_names": list(item.heading.block_names)} if item.heading.block_names else {}),
             }
             for item in candidates.rich
         ],
@@ -751,6 +789,7 @@ def interpret_structural_summary(
         ancestor_line=item["ancestor_line"], metadata=item["metadata"], body="",
         substantive_body=item["substantive_body"],
         relations=tuple(semantic_blocks.SemanticRelationCandidate(**row) for row in item["relations"]),
+        block_names=tuple(item.get("block_names", ())),
     ) for item in summary["rich"])
     rich = semantic_blocks.interpret_semantic_blocks(
         headings, validate=False, registry=relation_registry,
@@ -802,6 +841,8 @@ def interpret_structural_summary(
                 semantic_labels.VERDICTS, row.get("metadata", {}).get("verdict", "")
             ),
             check_by=calendar_date(row.get("metadata", {}).get("check_by")),
+            block_names=tuple(row.get("block_names", ())),
+            end_offset=row["end_offset"],
             **(
                 governed_row_values(row["metadata"], kind=kind, language=language_registry)
                 if form == "rich" else {}
@@ -1394,6 +1435,7 @@ def _rich_unit(
         title=block.title,
         level=block.level,
         body=block.body,
+        block_names=block.block_names,
         verdict=rich_verdict,
         check_by=rich_check_by,
         as_of=rich_as_of,

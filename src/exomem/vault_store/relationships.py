@@ -561,6 +561,18 @@ def move_page(tx: Connection, old: str, new: str, *, parent_ref: str | None) -> 
     )
 
 
+def move_unit(tx: Connection, before: UnitIdentity, after: UnitIdentity) -> None:
+    """Move one locator while every relationship and existing alias keeps its unit id."""
+    if before.id != after.id:
+        raise ValueError("a moved unit keeps its identity")
+    moved = tx.execute("""
+        UPDATE store_unit_ids SET parent_path = ?, anchor = ?, parent_ref = ?
+        WHERE id = ? AND parent_path = ? AND anchor = ? AND parent_ref IS ?
+    """, (*after.locator, before.id, *before.locator))
+    if moved.rowcount != 1:
+        raise OpError("UNIT_LOCATION_CHANGED", "the unit moved before the write; read it again")
+
+
 def reproject_moved(tx: Connection, paths: tuple[str, ...], *, revision: int, at: str) -> None:
     """Refresh the portable files of sources that name a moved endpoint."""
     sources = (
