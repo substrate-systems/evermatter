@@ -9759,6 +9759,8 @@ def invoke_command(
                     result = postfilter(command.name, result, injected[0], request_kwargs=kwargs,
                                         checkpoint=record_release_check or checkpoint,
                                         reprove_aggregate=audit_checkpoint is not None)
+                    if detached is not None and (timeout := detached.expired_query_refusal()) is not None:
+                        raise timeout
                     result = store_preview.note_withheld_pages(command.name, result, injected[0])
                     if retained_report is not None:
                         retained_report.require_complete_projection(result)
@@ -9769,11 +9771,12 @@ def invoke_command(
                 # This exact internal terminal contains no content to scan or prove again.
                 if type(error) is _AuditBudgetExhausted:
                     raise
-                if detached is not None and not body_returned and isinstance(error, Exception):
+                if detached is not None and isinstance(error, Exception):
                     if (timeout := detached.expired_query_refusal()) is not None:
                         # Drop the reader on unwind without fresh authority I/O for a fixed timeout.
                         raise timeout from None
-                    record_release_check = detached.release_checkpoint()
+                    if not body_returned:
+                        record_release_check = detached.release_checkpoint()
                 try:
                     if isinstance(error, request_budget.ReadBudgetExhausted):
                         raise
@@ -9818,6 +9821,8 @@ def invoke_command(
                 if detached is not None:
                     raise records_release_timeout() from None
                 raise
+        if detached is not None and (timeout := detached.expired_query_refusal()) is not None:
+            raise timeout
         from . import call_ledger
         from .governance.egress import released_item_count
 

@@ -1628,6 +1628,8 @@ def test_a_records_query_reads_the_last_commit_while_the_store_thread_is_busy(se
     timed_out = False
     late_calls = []
     receipt_after_reader = []
+    spend_on_receipt = False
+    receipt_overran = False
     caller = threading.get_ident()
 
     def status():
@@ -1640,15 +1642,21 @@ def test_a_records_query_reads_the_last_commit_while_the_store_thread_is_busy(se
 
     monkeypatch.setattr(service.manager.client, "status", status)
     emit_receipt = egress.emit_boundary_receipt
+    elapsed_ms = query_runtime.Deadline.elapsed_ms
+
+    def cpu_elapsed(deadline):
+        return deadline.cpu_ms + 1 if receipt_overran else elapsed_ms(deadline)
 
     def emit(collector):
+        nonlocal receipt_overran
         check = request_budget.current_checkpoint()
         if check is not None and check.bound_disclosure:
             path = connection.store_path(root)
             limits = query_runtime.QueryLimits(profile="records")
             with query_runtime.query_snapshot(path, limits=limits), query_runtime.query_snapshot(path, limits=limits):
                 receipt_after_reader.append(check.remaining())
-        return emit_receipt(collector)
+        emit_receipt(collector)
+        receipt_overran = spend_on_receipt
 
     monkeypatch.setattr(egress, "emit_boundary_receipt", emit)
 
@@ -1665,6 +1673,11 @@ def test_a_records_query_reads_the_last_commit_while_the_store_thread_is_busy(se
                 result = call(root, "record_memory", **query)
                 with pytest.raises(OpError) as contended_refusal:
                     call(root, "record_memory", **{**query, "columns": ["fixture_unlisted"]})
+                short.setattr(query_runtime.Deadline, "elapsed_ms", cpu_elapsed)
+                spend_on_receipt = True
+                with pytest.raises(OpError) as late_reply:
+                    call(root, "record_memory", **query)
+                spend_on_receipt = receipt_overran = False
                 expired = query_runtime.Deadline.expired
 
                 def record_expiry(deadline):
@@ -1681,6 +1694,7 @@ def test_a_records_query_reads_the_last_commit_while_the_store_thread_is_busy(se
             assert result["rows"] == expected["rows"]
             assert result["snapshot"] == expected["snapshot"]
             assert contended_refusal.value.code == idle_refusal.value.code == "INVALID_RECORD_QUERY_FIELD"
+            assert late_reply.value.code == "QUERY_TIMEOUT"
             assert stopped.value.code == "QUERY_TIMEOUT" and timed_out and not late_calls
             assert len(remaining) >= 2 and all(0 < seconds < query_runtime.WALL_BACKSTOP_MS / 1000 for seconds in remaining)
             assert receipt_after_reader and receipt_after_reader[0] > 0

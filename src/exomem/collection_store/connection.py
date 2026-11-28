@@ -522,6 +522,7 @@ class SnapshotHandle:
             raise unavailable()
         self.connection.rollback()
         self._release_cache = None
+        self.query_deadline.limit_release_sql(self.connection)
 
     def release_checkpoint(self):
         return self.query_deadline.release_checkpoint() if self.query_deadline is not None else None

@@ -104,6 +104,13 @@ class Deadline:
             budget, bound_disclosure=True, bound_store_reads=True, wait_for_store_read_slot=True,
         )
 
+    def limit_release_sql(self, conn: sqlite3.Connection) -> None:
+        """Carry the query's CPU and wall limits into its fresh contributor read."""
+        existing = conn.execute("PRAGMA busy_timeout").fetchone()[0]
+        remaining_ms = int(self.release_checkpoint().remaining() * 1000)
+        conn.execute(f"PRAGMA busy_timeout={min(existing, remaining_ms)}")
+        conn.set_progress_handler(lambda: int(self.expired() is not None), _PROGRESS_PERIOD)
+
     def expired(self) -> QueryError | None:
         """The refusal naming the bound that has passed, or None while both hold."""
         if self.elapsed_ms() >= self.cpu_ms:
