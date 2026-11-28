@@ -3082,15 +3082,19 @@ def _hold_and_queue(holder, vault: Path, *sends, monkeypatch=None, then=None) ->
 def test_a_typed_mcp_edit_during_a_hold_is_queued_and_applied_after_it(
     vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
+    from exomem import derived_drain, pending_recall
+
     _writer, holder = managers
     monkeypatch.setattr(server_module, "load_dotenv", lambda *args, **kwargs: None)
     monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EXOMEM_FAST_DURABLE_ACK", "1")
+    monkeypatch.setattr(derived_drain, "start", lambda _root: None)
     monkeypatch.setenv("EXOMEM_CALL_LEDGER_DIR", str(tmp_path / "ledger"))
     monkeypatch.delenv("EXOMEM_MCP_TOOL_SHAPE", raising=False)
     call_ledger.reset_chain_cache()
     page = "Knowledge Base/Notes/Insights/percentage-based-feature-flag-rollout.md"
     edit = {"note": page, "action": "replace_text", "old_text": "1%, 5%, 25%, 100%",
-            "new_text": "1%, 10%, 50%, 100%", "why": "A source corrected the cohort steps."}
+            "new_text": "1%, 10%, 50%, 100% rolloutcheckpoint", "why": "A source corrected the cohort steps."}
 
     # End the hold within the client session so its teardown can stop the drainer.
     server = server_module.build_server(require_auth=False)
@@ -3120,9 +3124,31 @@ def test_a_typed_mcp_edit_during_a_hold_is_queued_and_applied_after_it(
             # Wait inside the session: the server's shutdown stops the vault's drainer, and a replay
             # that met the hold retries only after its back-off.
             _wait_for_state(vault, ref, "applied")
+            assert pending_recall.overlay(vault).covers(page)
             committed = await client.call_tool("read_page", {"page": page, "options": with_refs})
             assert edit["new_text"] in _reply_text(committed)
             assert committed.structured_content["pending_write_refs"] == []
+            indexed_later = await client.call_tool("search_memory", {
+                "query": "rolloutcheckpoint", "options": {**with_refs, "mode": "keyword"},
+            })
+            assert edit["new_text"] in _reply_text(indexed_later)
+            assert indexed_later.structured_content["result"]["pending_write_refs"] == []
+
+            second = {**edit, "old_text": edit["new_text"], "new_text": "a proposed edit never applied"}
+            with _Hold(holder, vault), monkeypatch.context() as replay:
+                claim_head = write_intake._claim_head
+                replay.setattr(write_intake, "_claim_head", lambda _root: 0.05)
+                proposal = await client.call_tool(*public_call("edit_note", second))
+                failed_ref = proposal.structured_content["queued_write"]["ref"]
+                claim = claim_head(vault)
+                write_intake._finish_failed(vault, claim, "STALE_ANCHOR", {
+                    "code": "STALE_ANCHOR", "committed": False,
+                })
+            failed_read = await client.call_tool("read_page", {
+                "page": page, "options": {"pending_write_refs": [failed_ref]},
+            })
+            assert edit["new_text"] in _reply_text(failed_read) and second["new_text"] not in _reply_text(failed_read)
+            assert failed_read.structured_content["pending_write_refs"] == []
             return receipt
 
     with hold:

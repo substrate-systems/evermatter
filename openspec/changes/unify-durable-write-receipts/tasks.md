@@ -17,7 +17,7 @@ Use the shipped `retain-failed-write-receipts` and `scope-queued-write-receipts`
 ## 3. Caller visibility
 
 - [x] 3.1 Add bounded disclosure to recall, direct reads, and search. Verify two conversations under one login, a guessed reference from another account, a pending creation, and an unreadable intake.
-- [ ] 3.2 Verify the handover to the existing committed overlay and the removal of failed writes. Exercise both outcomes over MCP with the durable projection delayed.
+- [x] 3.2 Verify the handover to the existing committed overlay and the removal of failed writes. Exercise both outcomes over MCP with the durable projection delayed.
 - [ ] 3.3 Teach the public tool contract to check the same reference until it settles. Prove with a real model that accepted, failed, and unknown results do not lead to duplicate writes or canonical claims. Obtain spend authority before any metered run.
 
 ## 4. Integration
