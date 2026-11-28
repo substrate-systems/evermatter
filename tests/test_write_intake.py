@@ -16,6 +16,7 @@ import os
 import threading
 import time
 import tracemalloc
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
 
@@ -1715,11 +1716,21 @@ def test_oauth_refresh_keeps_the_original_receipt_and_retry_identity(vault, tmp_
             return _send(_command(tool), vault, arguments, principal=caller, scope=retry)
 
     older, now = _remember_kwargs(vault, 971), _remember_kwargs(vault, 973)
+    real_claim = write_intake._claim_head
+    allow_apply = threading.Event()
+    monkeypatch.setattr(write_intake, "_claim_head", lambda root: real_claim(root) if allow_apply.is_set() else 0.05)
+
+    def alias_resolved() -> bool:
+        with write_intake._store(vault, mode="read") as database:
+            return database.execute("SELECT 1 FROM intake_legacy_aliases WHERE family IS NOT NULL").fetchone() is not None
+
     with _Hold(holder, vault):
         with monkeypatch.context() as previous:
             previous.setattr(auth_sessions, "current_receipt_family", lambda _who: None)
             older_ref = send(first, "remember", older)["queued_write"]["ref"]
         current_ref = send(first, "remember", now)["queued_write"]["ref"]
+        with drainer._condition:
+            assert drainer._condition.wait_for(alias_resolved, timeout=5)
         for args, ref in ((older, older_ref), (now, current_ref)):
             poll = {"mode": "queued-write", "ref": ref}
             assert send(refreshed, "review_memory", poll)["queued_write"]["ref"] == ref
@@ -1730,6 +1741,7 @@ def test_oauth_refresh_keeps_the_original_receipt_and_retry_identity(vault, tmp_
         listing = send(refreshed, "review_memory", {"mode": "queued-write"})
         assert listing["coverage"] == "partial"
         assert [item["ref"] for item in listing["items"]] == [current_ref]
+    allow_apply.set()
     for ref in (older_ref, current_ref):
         _wait_for_state(vault, ref, "applied")
 
@@ -1793,7 +1805,7 @@ def test_oauth_refresh_keeps_the_original_receipt_and_retry_identity(vault, tmp_
             with pytest.raises(OpError) as unavailable:
                 send(different, "review_memory", {"mode": "queued-write", "ref": ref})
             failures.append(unavailable.value.as_public_dict())
-        assert checked_old_login.is_set()
+        assert not checked_old_login.is_set()
     finally:
         let_issuer_finish.set()
     assert failures[0] == failures[1]
@@ -1829,17 +1841,18 @@ def test_a_busy_save_does_not_build_the_legacy_scope_index(vault, managers, drai
         older_ref = _send(remember, vault, _remember_kwargs(vault, 976))["queued_write"]["ref"]
     write_intake.stop(vault)
     write_intake.start(vault)
+    caller = threading.get_ident()
     attempts = []
 
     def spent(_conn):
-        attempts.append(True)
+        attempts.append(threading.get_ident())
         raise TimeoutError("legacy scope work budget ended")
 
     monkeypatch.setattr(write_intake.write_intake_access, "ensure_index", spent)
     with _Hold(holder, vault):
         accepted = _send(remember, vault, _remember_kwargs(vault, 977))["queued_write"]
     assert accepted["ref"] != older_ref and accepted["position"] is None
-    assert not attempts
+    assert caller not in attempts
 
 
 def test_a_save_recovers_scope_after_the_first_acceptance_rolls_back(vault, managers, drainer, monkeypatch):
@@ -1893,7 +1906,7 @@ def test_another_login_does_not_consume_a_failure_notice(
         rebuilt.append(threading.get_ident())
         if len(rebuilt) == 1:
             raise RuntimeError("the private SQLite identity changed during the legacy build")
-        ensure_index(database)
+        return ensure_index(database)
 
     monkeypatch.setattr(write_intake, "_SCOPE_INDEX_RETRY_SECONDS", 0.05)
     monkeypatch.setattr(write_intake.write_intake_access, "ensure_index", rebuild)
@@ -1902,7 +1915,7 @@ def test_another_login_does_not_consume_a_failure_notice(
     assert "queued_writes_failed" not in other_result
     with restored._condition:
         assert restored._condition.wait_for(lambda: not restored._scope_index_needed, timeout=5)
-    assert len(rebuilt) == 2 and all(worker != save_thread for worker in rebuilt)
+    assert len(rebuilt) == 3 and all(worker != save_thread for worker in rebuilt)
     with write_intake._store(vault, mode="read") as database:
         assert write_intake.write_intake_access.indexed(database)
     notices = []
@@ -1912,6 +1925,84 @@ def test_another_login_does_not_consume_a_failure_notice(
             notices.append(result["queued_writes_failed"])
     assert notices == [1]
     assert write_intake.read(vault, ref=first["queued_write"]["ref"])["queued_write"]["state"] == "failed"
+
+
+def test_scope_backfill_resumes_with_a_queued_head_and_unavailable_alias_issuer(vault, managers, drainer, monkeypatch):
+    _, holder = managers
+    sender = replace(local_owner_principal(surface="mcp"),
+                     client_binding=ClientBinding("https://issuer.invalid", "client-one"),
+                     origin_session=OriginSessionBinding("earlier-access", "1", "mcp"))
+    refreshed = replace(sender, origin_session=OriginSessionBinding("refreshed-access", "1", "mcp"))
+    other = replace(sender, origin_session=OriginSessionBinding("other-access", "1", "mcp"))
+    families = {refreshed: "family-a", other: "family-b"}
+    monkeypatch.setattr(auth_sessions, "origin_login_state_sync",
+                        lambda _who, **_kwargs: auth_sessions.OriginLogin.VALID)
+    monkeypatch.setattr(auth_sessions, "current_receipt_family", families.get)
+
+    claim_head = write_intake._claim_head
+    monkeypatch.setattr(write_intake, "_claim_head", lambda _root: 0.05)
+    remember, review = _command("remember"), _command("review_memory")
+    with monkeypatch.context() as old_release:
+        old_release.setattr(write_intake.write_intake_access, "ensure_index", lambda _conn: False)
+        with _Hold(holder, vault):
+            first, removed, queued = [
+                _send(remember, vault, _remember_kwargs(vault, marker), principal=sender)["queued_write"]["ref"]
+                for marker in range(991, 994)
+            ]
+            other_ref = _send(remember, vault, _remember_kwargs(vault, 994), principal=other)["queued_write"]["ref"]
+        write_intake.stop(vault)
+
+    monkeypatch.setattr(write_intake.write_intake_access, "_BACKFILL_ROWS", 1)
+    with write_intake._write(vault) as database:
+        assert write_intake.write_intake_access.ensure_index(database) is False
+    for _ in (first, removed):
+        write_intake._finish_failed(vault, claim_head(vault), "FIXTURE_REFUSAL", {"committed": False})
+    assert write_intake.dismiss(vault, removed) == {"dismissed": removed}
+
+    issuer_checked, issuer_available = threading.Event(), threading.Event()
+
+    def resolve_alias(_who):
+        issuer_checked.set()
+        if issuer_available.wait(5):
+            return auth_sessions.OriginLogin.VALID, "family-a"
+        return auth_sessions.OriginLogin.UNREADABLE, None
+
+    monkeypatch.setattr(auth_sessions, "legacy_receipt_family", resolve_alias)
+    monkeypatch.setattr(write_intake, "_SCOPE_INDEX_RETRY_SECONDS", 0.05)
+    resumed = write_intake.start(vault)
+    assert issuer_checked.wait(5)
+    with resumed._condition:
+        assert resumed._condition.wait_for(lambda: not resumed._scope_index_needed, timeout=5)
+    activity = _send(review, vault, {"mode": "queued-write"}, principal=sender, scope=None)
+    assert activity["counts"] == {"applied": 0, "applying": 0, "failed": 1, "queued": 1}
+    assert {item["ref"] for item in activity["items"]} == {first, queued}
+
+    def poll(ref, principal):
+        return _send(review, vault, {"mode": "queued-write", "ref": ref}, principal=principal, scope=None)
+
+    try:
+        with ThreadPoolExecutor(max_workers=3) as callers:
+            withheld = callers.submit(poll, queued, refreshed)
+            missing = callers.submit(poll, write_intake.ref_for("f" * 32), refreshed)
+            owned = callers.submit(poll, other_ref, other)
+            with pytest.raises(OpError) as denied:
+                withheld.result(timeout=2)
+            with pytest.raises(OpError) as absent:
+                missing.result(timeout=2)
+            assert denied.value.as_public_dict() == absent.value.as_public_dict()
+            assert denied.value.code == "QUEUED_WRITE_NOT_FOUND"
+            assert owned.result(timeout=2)["queued_write"]["ref"] == other_ref
+    finally:
+        issuer_available.set()
+
+    def mapping_is_ready():
+        with write_intake._store(vault, mode="read") as database:
+            return database.execute("SELECT 1 FROM intake_legacy_aliases WHERE done = 1").fetchone() is not None
+
+    with resumed._condition:
+        assert resumed._condition.wait_for(mapping_is_ready, timeout=5)
+    assert poll(queued, refreshed)["queued_write"]["state"] == "queued"
+    assert _pages_titled(vault, "Queued save 993") == []
 
 
 def test_a_replay_that_stopped_before_its_commit_gate_lands_once_under_a_fresh_identity(

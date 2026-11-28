@@ -4,12 +4,10 @@ from __future__ import annotations
 
 import json
 import sqlite3
-import threading
-import time
 from collections.abc import Mapping
 from typing import Any
 
-from . import auth_sessions, cloud_cell, request_budget
+from . import auth_sessions, cloud_cell
 from .governance.principal import RequestPrincipal
 
 # These paths belong to the intake's stored principal record, not user vocabulary.
@@ -21,9 +19,7 @@ _LEGACY_SCOPE = ""
 _INVALID_SCOPE = "invalid"
 _FAMILY_PREFIX = "family:"
 Scopes = tuple[str, ...] | None
-# One bounded issuer read for an earlier alias, with the same completion floor on misses.
-_LEGACY_LOOKUP_MS = 250
-_LEGACY_LOOKUP_SLOTS = threading.BoundedSemaphore(2)
+_BACKFILL_ROWS = 256
 
 
 def _path_value(record: Mapping[str, Any], path: str) -> Any:
@@ -85,83 +81,134 @@ def row_matches(row: sqlite3.Row, allowed: Scopes, *, prior_login=None) -> bool:
         return False
 
 
-def same_legacy_family(current: Mapping[str, Any], stored: Mapping[str, Any], *, restore, started_at: float) -> bool:
-    """Confirm one older access identifier belongs to the currently verified refresh family."""
-    deadline = started_at + _LEGACY_LOOKUP_MS / 1000.0
-    try:
-        return request_budget.bounded_blocking_call(
-            lambda: auth_sessions.legacy_receipt_family(restore(current), restore(stored)) == current["receipt_family"],
-            remaining=lambda: deadline - time.perf_counter(), slots=_LEGACY_LOOKUP_SLOTS, wait_for_slot=False,
-        )
-    except TimeoutError:
-        # Local administration can still recover the saved input. A late result never releases this reply.
+def same_legacy_family(
+    conn: sqlite3.Connection, current: Mapping[str, Any], stored: Mapping[str, Any],
+) -> bool:
+    """Compare an issuer-derived alias with the currently verified family."""
+    family = current.get("receipt_family")
+    if (not isinstance(family, str) or stored.get("receipt_family") is not None
+            or not isinstance(_path_value(stored, "origin_session.session_id"), str)
+            or not all(_path_value(current, field) == _path_value(stored, field) for field in _BINDING_FIELDS)
+            or not _scope_schema_exists(conn)):
         return False
-
-
-def legacy_alias_candidate(current: Mapping[str, Any], stored: Mapping[str, Any]) -> bool:
-    return (
-        isinstance(current.get("receipt_family"), str)
-        and stored.get("receipt_family") is None
-        and isinstance(_path_value(stored, "origin_session.session_id"), str)
-        and all(_path_value(current, field) == _path_value(stored, field) for field in _BINDING_FIELDS)
-    )
+    proof = conn.execute("SELECT family FROM intake_legacy_aliases WHERE access_scope = ? AND done = 1",
+                         (recorded_scope(stored),)).fetchone()
+    return proof is not None and proof[0] == family
 
 
 def exact_lookup_matches(
-    row: sqlite3.Row | None, current: Mapping[str, Any] | None, allowed: Scopes, *, restore, started_at: float,
+    conn: sqlite3.Connection | None, row: sqlite3.Row | None, current: Mapping[str, Any] | None,
+    allowed: Scopes,
 ) -> bool:
-    """Release an exact match or finish an ambiguous denial at the legacy lookup floor."""
-    exact = row is not None and row_matches(row, allowed)
-    if exact or allowed is None or current is None or current.get("receipt_family") is None:
-        return exact
-    from .governance import projection_timing
-
-    if row is not None:
-        try:
-            candidate = json.loads(row["principal"])
-        except (TypeError, ValueError):
-            candidate = None
-        if (isinstance(candidate, Mapping) and legacy_alias_candidate(current, candidate)
-                and same_legacy_family(current, candidate, restore=restore, started_at=started_at)):
-            return True
-    projection_timing.pad_to_refusal_floor(started_at, floor_ms=_LEGACY_LOOKUP_MS)
-    return False
+    """Match the current binding or a previously verified issuer alias."""
+    if conn is None or row is None:
+        return False
+    prior_login = None if current is None else lambda stored: same_legacy_family(conn, current, stored)
+    return row_matches(row, allowed, prior_login=prior_login)
 
 
 def indexed(conn: sqlite3.Connection) -> bool:
-    return conn.execute("SELECT 1 FROM sqlite_schema WHERE name = 'intake_receipt_counts'").fetchone() is not None
+    return _scope_schema_exists(conn) and bool(conn.execute("SELECT ready FROM intake_scope_progress").fetchone()[0])
 
 
-def ensure_index(conn: sqlite3.Connection) -> None:
-    """Install derived scope indexes inside a governed intake write transaction."""
-    if indexed(conn):
-        return
+def _scope_schema_exists(conn: sqlite3.Connection) -> bool:
+    return conn.execute("SELECT 1 FROM sqlite_schema WHERE name = 'intake_scope_progress'").fetchone() is not None
+
+
+def _project(row: str) -> str:
+    principal = f"{row}.principal"
+    fields = ", ".join(f"json_extract({principal}, '$.{field}')" for field in _BINDING_FIELDS)
+    scope = f"""CASE WHEN NOT json_valid({principal}) THEN '{_INVALID_SCOPE}'
+        WHEN json_extract({principal}, '$.client_binding') IS NULL
+         AND json_extract({principal}, '$.origin_session') IS NULL THEN '{_LEGACY_SCOPE}'
+        ELSE json_array({fields}, COALESCE('{_FAMILY_PREFIX}' || json_extract({principal}, '$.receipt_family'),
+                                         json_extract({principal}, '$.origin_session.session_id'))) END"""
+    return f"{row}.seq, {scope}, {row}.origin, {row}.state, {row}.named_at, {row}.finished_at + {row}.origin_ttl"
+
+
+def _alias_eligible(principal: str) -> str:
+    return (f"CASE WHEN json_valid({principal}) THEN "
+            f"json_type({principal}, '$.origin_session.session_id') = 'text' "
+            f"AND json_type({principal}, '$.client_binding.issuer') = 'text' "
+            f"AND json_extract({principal}, '$.receipt_family') IS NULL ELSE 0 END")
+
+
+def _install_scope_schema(conn: sqlite3.Connection) -> None:
     if "named_at" not in {row[1] for row in conn.execute("PRAGMA table_info(intake)")}:
         conn.execute("ALTER TABLE intake ADD COLUMN named_at REAL")
-    fields = ", ".join(f"json_extract(principal, '$.{field}')" for field in _BINDING_FIELDS)
-    conn.execute(f"""
-        ALTER TABLE intake ADD COLUMN receipt_scope TEXT GENERATED ALWAYS AS (
-            CASE WHEN NOT json_valid(principal) THEN '{_INVALID_SCOPE}'
-                 WHEN json_extract(principal, '$.client_binding') IS NULL
-                  AND json_extract(principal, '$.origin_session') IS NULL THEN '{_LEGACY_SCOPE}'
-                 ELSE json_array({fields}, COALESCE('{_FAMILY_PREFIX}' || json_extract(principal, '$.receipt_family'),
-                                                   json_extract(principal, '$.origin_session.session_id'))) END
-        ) VIRTUAL
-    """)
-    conn.execute("CREATE INDEX intake_receipt_scope ON intake(receipt_scope, state, seq)")
+    conn.execute("CREATE TABLE intake_scope_progress (cursor INTEGER NOT NULL, ready INTEGER NOT NULL)")
+    conn.execute("INSERT INTO intake_scope_progress VALUES (0, 0)")
+    conn.execute("CREATE TABLE intake_scoped_receipts (seq INTEGER PRIMARY KEY, receipt_scope TEXT, "
+                 "origin TEXT, state TEXT NOT NULL, named_at REAL, expires_at REAL)")
+    conn.execute("CREATE INDEX intake_receipt_scope ON intake_scoped_receipts(receipt_scope, state, seq)")
     conn.execute("CREATE INDEX intake_receipt_retry_scope "
-                 "ON intake(origin, receipt_scope, finished_at + origin_ttl DESC, seq DESC)")
-    conn.execute("CREATE INDEX intake_receipt_retry_sequence ON intake(origin, receipt_scope, seq DESC)")
-    conn.execute("CREATE INDEX intake_receipt_notice ON intake(receipt_scope) "
+                 "ON intake_scoped_receipts(origin, receipt_scope, expires_at DESC, seq DESC)")
+    conn.execute("CREATE INDEX intake_receipt_retry_sequence ON intake_scoped_receipts(origin, receipt_scope, seq DESC)")
+    conn.execute("CREATE INDEX intake_receipt_notice ON intake_scoped_receipts(receipt_scope) "
                  "WHERE state = 'failed' AND named_at IS NULL")
+    conn.execute("CREATE TABLE intake_legacy_aliases (access_scope TEXT PRIMARY KEY, principal TEXT NOT NULL, "
+                 "family TEXT, done INTEGER NOT NULL DEFAULT 0, retry_at REAL NOT NULL DEFAULT 0)")
+    conn.execute("CREATE INDEX intake_legacy_alias_retry ON intake_legacy_aliases(retry_at) WHERE done = 0")
     conn.execute("CREATE TABLE intake_receipt_counts (scope TEXT, state TEXT, n INTEGER, PRIMARY KEY(scope, state))")
-    conn.execute("INSERT INTO intake_receipt_counts SELECT receipt_scope, state, COUNT(*) FROM intake "
-                 "GROUP BY receipt_scope, state")
     add = ("INSERT INTO intake_receipt_counts VALUES (NEW.receipt_scope, NEW.state, 1) "
            "ON CONFLICT(scope, state) DO UPDATE SET n = n + 1;")
     remove = ("UPDATE intake_receipt_counts SET n = n - 1 WHERE scope = OLD.receipt_scope AND state = OLD.state; "
               "DELETE FROM intake_receipt_counts WHERE scope = OLD.receipt_scope AND state = OLD.state AND n = 0;")
-    conn.execute(f"CREATE TRIGGER intake_receipt_insert AFTER INSERT ON intake BEGIN {add} END")
-    conn.execute(f"CREATE TRIGGER intake_receipt_delete AFTER DELETE ON intake BEGIN {remove} END")
-    conn.execute(f"CREATE TRIGGER intake_receipt_transition AFTER UPDATE OF state ON intake "
-                 f"WHEN NEW.state != OLD.state BEGIN {remove} {add} END")
+    conn.execute(f"CREATE TRIGGER intake_receipt_count_add AFTER INSERT ON intake_scoped_receipts BEGIN {add} END")
+    conn.execute(f"CREATE TRIGGER intake_receipt_count_remove AFTER DELETE ON intake_scoped_receipts BEGIN {remove} END")
+    conn.execute(f"CREATE TRIGGER intake_receipt_count_change AFTER UPDATE ON intake_scoped_receipts "
+                 f"WHEN NEW.state != OLD.state OR NEW.receipt_scope != OLD.receipt_scope BEGIN {remove} {add} END")
+    projection = f"INSERT INTO intake_scoped_receipts VALUES ({_project('NEW')})"
+    alias = ("INSERT OR IGNORE INTO intake_legacy_aliases (access_scope, principal) "
+             "SELECT receipt_scope, NEW.principal FROM intake_scoped_receipts WHERE seq = NEW.seq "
+             f"AND receipt_scope != '{_INVALID_SCOPE}' AND {_alias_eligible('NEW.principal')}")
+    conn.execute(f"CREATE TRIGGER intake_project_insert AFTER INSERT ON intake BEGIN {projection}; {alias}; END")
+    conn.execute("CREATE TRIGGER intake_project_delete AFTER DELETE ON intake BEGIN "
+                 "DELETE FROM intake_legacy_aliases WHERE access_scope = "
+                 "(SELECT receipt_scope FROM intake_scoped_receipts WHERE seq = OLD.seq) AND NOT EXISTS "
+                 "(SELECT 1 FROM intake_scoped_receipts WHERE receipt_scope = intake_legacy_aliases.access_scope "
+                 "AND seq != OLD.seq); DELETE FROM intake_scoped_receipts WHERE seq = OLD.seq; END")
+    conn.execute(f"CREATE TRIGGER intake_project_update AFTER UPDATE OF state, named_at, principal, origin, "
+                 f"finished_at, origin_ttl ON intake BEGIN {projection} ON CONFLICT(seq) DO UPDATE SET "
+                 "receipt_scope=excluded.receipt_scope, origin=excluded.origin, state=excluded.state, "
+                 "named_at=excluded.named_at, expires_at=excluded.expires_at; END")
+
+
+def ensure_index(conn: sqlite3.Connection) -> bool:
+    """Publish one batch of current scope data with its progress cursor."""
+    if not _scope_schema_exists(conn):
+        _install_scope_schema(conn)
+    cursor, ready = conn.execute("SELECT cursor, ready FROM intake_scope_progress").fetchone()
+    if ready:
+        return True
+    keys = conn.execute("SELECT seq FROM intake WHERE seq > ? ORDER BY seq LIMIT ?", (cursor, _BACKFILL_ROWS)).fetchall()
+    if keys:
+        end = keys[-1][0]
+        conn.execute(f"INSERT OR IGNORE INTO intake_scoped_receipts SELECT {_project('intake')} "
+                     "FROM intake WHERE seq > ? AND seq <= ? ORDER BY seq", (cursor, end))
+        conn.execute("INSERT OR IGNORE INTO intake_legacy_aliases (access_scope, principal) "
+                     "SELECT receipt_scope, intake.principal FROM intake JOIN intake_scoped_receipts USING (seq) "
+                     f"WHERE intake.seq > ? AND intake.seq <= ? AND receipt_scope != '{_INVALID_SCOPE}' "
+                     f"AND {_alias_eligible('intake.principal')}", (cursor, end))
+        conn.execute("UPDATE intake_scope_progress SET cursor = ?", (end,))
+        return False
+    conn.execute("UPDATE intake_scope_progress SET ready = 1")
+    return True
+
+
+def next_legacy_alias(conn: sqlite3.Connection) -> sqlite3.Row | None:
+    if not _scope_schema_exists(conn):
+        return None
+    return conn.execute("SELECT access_scope, principal, retry_at FROM intake_legacy_aliases "
+                        "WHERE done = 0 ORDER BY retry_at LIMIT 1").fetchone()
+
+
+def settle_legacy_alias(
+    conn: sqlite3.Connection, scope: str, family: str | None, *, retry_at: float | None,
+) -> None:
+    if retry_at is None:
+        conn.execute("UPDATE intake_legacy_aliases SET family = ?, done = 1 WHERE access_scope = ? AND done = 0",
+                     (family, scope))
+    else:
+        conn.execute("UPDATE intake_legacy_aliases SET retry_at = ? WHERE access_scope = ? AND done = 0",
+                     (retry_at, scope))

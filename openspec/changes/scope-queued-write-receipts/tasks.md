@@ -3,6 +3,7 @@
 - [x] 1.1 Match exact lookup and matching retries to the originating login. Exercise another client, another login, access-token refresh, a legacy access identifier, revoked login during issuer outage, and an unreadable known receipt.
 - [x] 1.2 Apply the same scope before computing lists, counts, queue positions, and notices. Verify no other login consumes a notice and check a large failure history for one login and several logins.
 - [x] 1.3 Preserve local administrative recovery and the original owner ingress for legacy receipts. Verify a new connector cannot use either route to obtain another receipt.
+- [x] 1.4 Prove that concurrent missing and withheld lookups do not affect another login's receipt release. Finish a restarted backfill while a save stays pending and the issuer is unavailable. Settle and delete old entries during backfill, then verify counts, notices and exact recovery after the issuer returns.
 
 ## 2. Verify the released package
 

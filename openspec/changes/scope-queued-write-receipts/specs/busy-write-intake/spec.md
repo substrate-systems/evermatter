@@ -39,7 +39,8 @@ A signed personal receipt SHALL be available only to its originating owner accou
 
 - **WHEN** a verified login's indexed results may omit older access identifiers
 - **THEN** lists, counts, and notices mark their coverage partial and withhold queue position
-- **AND** an exact receipt lookup can recheck an older access identifier with the issuer
+- **AND** the drainer can restore exact lookup after it verifies an older access identifier with the issuer
+- **AND** matching a reference starts no issuer lookup for that reference
 
 #### Scenario: Two older receipts precede a token refresh
 
@@ -56,12 +57,12 @@ A signed personal receipt SHALL be available only to its originating owner accou
 
 ### Requirement: Legacy scope index maintenance stays off the save path
 
-The idle drainer SHALL bound the lock wait and work time of each legacy scope index build. It SHALL delay retries. Saves SHALL NOT start a legacy scope index build.
+The drainer SHALL build the legacy scope projection in bounded transactions and reserve turns while saves are pending. It SHALL preserve completed progress across restarts and delay retries when work is blocked. Saves SHALL NOT start a legacy scope index build.
 
 #### Scenario: A legacy scope index build cannot finish
 
-- **WHEN** the idle drainer cannot finish preparing the scope index within its allowance
-- **THEN** it waits until its next allowed attempt
+- **WHEN** a legacy scope backfill is interrupted or exceeds one batch's allowance
+- **THEN** the drainer resumes after the last completed batch on its next allowed attempt
 - **AND** saves do not start another scope index build
 
 ## MODIFIED Requirements

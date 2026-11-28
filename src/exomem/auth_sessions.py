@@ -1698,18 +1698,19 @@ def current_receipt_family(who: Any) -> str | None:
     return _receipt_family(getattr(token, "_login_family", None))
 
 
-async def _legacy_receipt_family(who: Any, recorded: Any) -> str | None:
-    origin, client = who.origin_session, who.client_binding
+async def _legacy_receipt_family(recorded: Any) -> tuple[OriginLogin, str | None]:
+    origin, client = recorded.origin_session, recorded.client_binding
+    if origin is None or client is None:
+        return OriginLogin.NOT_VALID, None
     try:
         authority = _configured_authority(client, origin, authoritative_only=True)
         if authority is None:
-            return None
-        prior = recorded.origin_session
+            return OriginLogin.UNREADABLE, None
         previous = await authority._bound_record(
-            session_id=prior.session_id, generation=origin.generation, client_id=client.client_id,
+            session_id=origin.session_id, generation=origin.generation, client_id=client.client_id,
         )
     except (SessionStoreUnavailable, OSError, RuntimeError, ValueError):
-        return None
+        return OriginLogin.UNREADABLE, None
     if (
         previous is not None
         and previous.status == "active"
@@ -1718,10 +1719,10 @@ async def _legacy_receipt_family(who: Any, recorded: Any) -> str | None:
         and authority._identity_allowed(previous.github_user_id)
         and previous.schema_version == _ACCESS_SCHEMA_VERSION
     ):
-        return _receipt_family(previous.family_id)
-    return None
+        return OriginLogin.VALID, _receipt_family(previous.family_id)
+    return OriginLogin.NOT_VALID, None
 
 
-def legacy_receipt_family(who: Any, recorded: Any) -> str | None:
-    """Read an earlier alias after the caller has authoritatively verified its current login."""
-    return _sync_login_check(_legacy_receipt_family(who, recorded))
+def legacy_receipt_family(recorded: Any) -> tuple[OriginLogin, str | None]:
+    """Resolve one historical access identity from the configured issuer."""
+    return _sync_login_check(_legacy_receipt_family(recorded))

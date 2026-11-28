@@ -45,7 +45,7 @@ from typing import Any, Literal
 
 from pydantic_core import to_jsonable_python
 
-from . import reserved_paths, state_paths, write_intake_access
+from . import auth_sessions, request_budget, reserved_paths, state_paths, write_intake_access
 from .cli_ops import OpError
 from .governance.principal import RequestPrincipal
 
@@ -94,6 +94,9 @@ _MAX_INTAKE_WAIT_SECONDS = 600.0
 _STORE_TIMEOUT_SECONDS = 5.0
 _FINAL_NOTICE_SECONDS = 0.05
 _SCOPED_RETRY_SQL_SECONDS = 0.05
+_SCOPE_BATCH_SECONDS = 0.1
+_SCOPE_BATCH_INTERVAL = 0.02
+_SCOPE_ALIAS_SECONDS = 0.25
 _SCOPE_INDEX_LOCK_SECONDS = 0.05
 _SCOPE_INDEX_RETRY_SECONDS = 30.0
 #: How often a drainer looks again at a row that another live process is applying.
@@ -659,6 +662,8 @@ class Drainer:
         self._retry_indexes_needed = False
         self._scope_index_needed = False
         self._scope_retry_at = 0.0
+        self._scope_alias_check_at = 0.0
+        self._scope_alias_worker = threading.BoundedSemaphore(1)
         self._retry_index_upgrade = threading.Lock()
         self._open_origins: dict[str, str] = {}
         self._finished_origins: dict[str, _FinishedOrigin] = {}
@@ -843,13 +848,15 @@ class Drainer:
                 self._accepting.pop(origin, None)
             self._condition.notify_all()
 
-    def note_accepted(self, origin: str | None, intake_id: str) -> None:
+    def note_accepted(self, origin: str | None, intake_id: str, *, legacy_alias: bool = False) -> None:
         with self._condition:
             self._origin_revision += 1
             if self._open is not None:
                 self._open += 1
             if origin is not None:
                 self._open_origins[origin] = intake_id
+            if legacy_alias:
+                self._scope_alias_check_at = 0.0
             self._condition.notify_all()
 
     def note_finished(self, origin: str | None, intake_id: str, expires_at: float | None, *, state: str) -> None:
@@ -935,6 +942,8 @@ class Drainer:
     def _loop(self) -> None:
         backoff_failures = 0
         while not self._stop.is_set():
+            scope_retry = self._prepare_scope_index()
+            alias_retry = self._prepare_scope_alias()
             try:
                 due_in = self._drain_one()
                 backoff_failures = 0
@@ -944,19 +953,18 @@ class Drainer:
                 due_in = min(MAX_BACKOFF_SECONDS, FIRST_BACKOFF_SECONDS * 2**backoff_failures)
             if due_in is None:
                 continue
-            scope_retry = self._prepare_scope_index() if due_in == math.inf else math.inf
             with self._condition:
                 if self._stop.is_set():
                     return
                 if due_in != math.inf:
-                    self._condition.wait(due_in)
+                    self._condition.wait(min(due_in, scope_retry, alias_retry))
                 elif self._open == 0:
                     # Nothing open: an acceptance notifies this wait. Checked under the condition,
                     # so an acceptance that came first is not missed.
-                    self._condition.wait(min(scope_retry, _IDLE_RECHECK_SECONDS))
+                    self._condition.wait(min(scope_retry, alias_retry, _IDLE_RECHECK_SECONDS))
 
     def _prepare_scope_index(self) -> float:
-        """Upgrade scope views while idle, with a bounded attempt and a retry delay."""
+        """Give the scope projection a bounded turn, including while a save waits."""
         with self._condition:
             if not self._scope_index_needed or self._stop.is_set():
                 return math.inf
@@ -965,18 +973,68 @@ class Drainer:
             if remaining > 0:
                 return remaining
         try:
+            work_deadline = now + _SCOPE_INDEX_LOCK_SECONDS + _SCOPE_BATCH_SECONDS
             with _write(
-                self.vault_root, deadline=now + _SCOPE_INDEX_LOCK_SECONDS, work_deadline=now + _STORE_TIMEOUT_SECONDS,
+                self.vault_root, deadline=now + _SCOPE_INDEX_LOCK_SECONDS, work_deadline=work_deadline,
             ) as conn:
-                write_intake_access.ensure_index(conn)
+                ready = write_intake_access.ensure_index(conn)
+                if time.monotonic() >= work_deadline:
+                    raise TimeoutError("receipt scope batch deadline ended")
         except Exception:  # noqa: BLE001 - derived index maintenance must not stop the only drainer
             log.debug("receipt scope is not indexed yet", exc_info=True)
             self._scope_retry_at = time.monotonic() + _SCOPE_INDEX_RETRY_SECONDS
             return _SCOPE_INDEX_RETRY_SECONDS
+        self._scope_alias_check_at = 0.0
+        if not ready:
+            self._scope_retry_at = time.monotonic() + _SCOPE_BATCH_INTERVAL
+            return _SCOPE_BATCH_INTERVAL
         with self._condition:
             self._scope_index_needed = False
             self._condition.notify_all()
         return math.inf
+
+    def _prepare_scope_alias(self) -> float:
+        """Resolve one persisted alias without holding the intake write transaction."""
+        with self._condition:
+            remaining = self._scope_alias_check_at - time.monotonic()
+            if remaining > 0:
+                return remaining
+            if self._stop.is_set():
+                return math.inf
+            seen = self._origin_revision
+        pause = _SCOPE_BATCH_INTERVAL
+        try:
+            with _store(self.vault_root, mode="read", deadline=time.monotonic() + _SCOPE_INDEX_LOCK_SECONDS) as conn:
+                pending = write_intake_access.next_legacy_alias(conn)
+            if pending is None:
+                pause = _IDLE_RECHECK_SECONDS
+            elif pending["retry_at"] > time.time():
+                pause = min(pending["retry_at"] - time.time(), _SCOPE_INDEX_RETRY_SECONDS)
+            else:
+                try:
+                    deadline = time.monotonic() + _SCOPE_ALIAS_SECONDS
+                    status, family = request_budget.bounded_blocking_call(
+                        lambda: auth_sessions.legacy_receipt_family(restore_principal(json.loads(pending["principal"]))),
+                        remaining=lambda: deadline - time.monotonic(), slots=self._scope_alias_worker, wait_for_slot=False,
+                    )
+                except TimeoutError:
+                    status, family = auth_sessions.OriginLogin.UNREADABLE, None
+                retry = time.time() + _SCOPE_INDEX_RETRY_SECONDS if status is auth_sessions.OriginLogin.UNREADABLE else None
+                now = time.monotonic()
+                with _write(self.vault_root, deadline=now + _SCOPE_INDEX_LOCK_SECONDS,
+                            work_deadline=now + _SCOPE_INDEX_LOCK_SECONDS + _SCOPE_BATCH_SECONDS) as conn:
+                    write_intake_access.settle_legacy_alias(conn, pending["access_scope"], family, retry_at=retry)
+        except FileNotFoundError:
+            pause = _IDLE_RECHECK_SECONDS
+        except Exception:  # noqa: BLE001 - unreadable alias work must not stop the save drainer
+            log.debug("write intake could not derive a historic receipt alias", exc_info=True)
+            pause = _SCOPE_INDEX_RETRY_SECONDS
+        with self._condition:
+            if seen != self._origin_revision:
+                pause = _SCOPE_BATCH_INTERVAL
+            self._scope_alias_check_at = time.monotonic() + max(pause, _SCOPE_BATCH_INTERVAL)
+            self._condition.notify_all()
+        return max(pause, _SCOPE_BATCH_INTERVAL)
 
     def _drain_one(self) -> float | None:
         """Apply the oldest open save if it is due.
@@ -1320,16 +1378,6 @@ class Admission:
 
         _check_release(effective_principal())
 
-    def _verify_legacy_alias(self, stored: Mapping[str, Any]) -> bool:
-        from .governance.principal import effective_principal
-
-        if not write_intake_access.legacy_alias_candidate(self.principal, stored):
-            return False
-        _check_release(effective_principal(), record_delivery=False)
-        return write_intake_access.same_legacy_family(
-            self.principal, stored, restore=restore_principal, started_at=time.perf_counter(),
-        )
-
     def run(self, call: Callable[[], Any]) -> Any:
         """Run the save, or queue it when the boundary stays busy.
 
@@ -1499,8 +1547,11 @@ class Admission:
                 return None
             scopes = self.receipt_scopes
             exact = write_intake_access.row_matches(row, scopes)
+            owned = exact or write_intake_access.row_matches(
+                row, scopes, prior_login=lambda stored: write_intake_access.same_legacy_family(conn, self.principal, stored),
+            )
             position = _position(conn, row["seq"], scopes) if exact and row["state"] in _OPEN_STATES else None
-        if not exact and not write_intake_access.row_matches(row, scopes, prior_login=self._verify_legacy_alias):
+        if not owned:
             deadline = time.monotonic() + _SCOPED_RETRY_SQL_SECONDS
             try:
                 with _store(self.drainer.vault_root, mode="read", deadline=deadline) as conn:
@@ -1542,15 +1593,17 @@ class Admission:
                 # The expiry index proves absence and gives a lower sequence bound. The second
                 # index preserves arrival order when wall-clock changes put expiries out of order.
                 pivot = conn.execute(
-                    "SELECT seq FROM intake INDEXED BY intake_receipt_retry_scope "
-                    "WHERE origin = ? AND receipt_scope = ? AND finished_at + origin_ttl > ? "
-                    "ORDER BY finished_at + origin_ttl DESC, seq DESC LIMIT 1", (self.origin, scope, now),
+                    "SELECT seq FROM intake_scoped_receipts INDEXED BY intake_receipt_retry_scope "
+                    "WHERE origin = ? AND receipt_scope = ? AND expires_at > ? "
+                    "ORDER BY expires_at DESC, seq DESC LIMIT 1", (self.origin, scope, now),
                 ).fetchone()
                 if pivot is not None:
                     row = conn.execute(
-                        "SELECT * FROM intake INDEXED BY intake_receipt_retry_sequence "
-                        "WHERE origin = ? AND receipt_scope = ? AND seq >= ? AND finished_at + origin_ttl > ? "
-                        "ORDER BY seq DESC LIMIT 1", (self.origin, scope, pivot["seq"], now),
+                        "SELECT intake.* FROM intake_scoped_receipts AS scope_row "
+                        "INDEXED BY intake_receipt_retry_sequence JOIN intake USING (seq) "
+                        "WHERE scope_row.origin = ? AND scope_row.receipt_scope = ? AND scope_row.seq >= ? "
+                        "AND scope_row.expires_at > ? ORDER BY scope_row.seq DESC LIMIT 1",
+                        (self.origin, scope, pivot["seq"], now),
                     ).fetchone()
                     if row is not None:
                         rows.append(row)
@@ -1579,7 +1632,10 @@ class Admission:
                 # The first acceptance on this vault creates the store.
                 receipt, inserted = self._insert(reason, create=True)
             if inserted is not None:
-                self.drainer.note_accepted(self.origin, inserted)
+                legacy_alias = (self.principal.get("receipt_family") is None
+                                and self.principal.get("client_binding") is not None
+                                and self.principal.get("origin_session") is not None)
+                self.drainer.note_accepted(self.origin, inserted, legacy_alias=legacy_alias)
         finally:
             self.drainer.end_insert()
         if inserted is not None:
@@ -1691,7 +1747,7 @@ def _position(conn: sqlite3.Connection, seq: int, scopes: write_intake_access.Sc
     if len(scopes) > 1 or not write_intake_access.indexed(conn):
         return None
     observed = sum(conn.execute(
-        "SELECT COUNT(*) FROM (SELECT 1 FROM intake WHERE receipt_scope = ? AND state IN (?, ?) "
+        "SELECT COUNT(*) FROM (SELECT 1 FROM intake_scoped_receipts WHERE receipt_scope = ? AND state IN (?, ?) "
         "AND seq <= ? LIMIT ?)", (scope, *_OPEN_STATES, seq, _LIST_LIMIT + 1),
     ).fetchone()[0] for scope in scopes)
     return observed if observed <= _LIST_LIMIT else None
@@ -1874,8 +1930,10 @@ def _pending_failure_notice(admission: Admission) -> PendingFailureNotice | None
             if not write_intake_access.indexed(conn):
                 return None
             rows = [(row["seq"], row["id"]) for scope in scopes for row in conn.execute(
-                "SELECT seq, id FROM intake INDEXED BY intake_receipt_notice WHERE state = 'failed' "
-                "AND named_at IS NULL AND receipt_scope = ? ORDER BY seq LIMIT ?", (scope, _LIST_LIMIT),
+                "SELECT scope_row.seq, intake.id FROM intake_scoped_receipts AS scope_row "
+                "INDEXED BY intake_receipt_notice JOIN intake USING (seq) WHERE scope_row.state = 'failed' "
+                "AND scope_row.named_at IS NULL AND scope_row.receipt_scope = ? ORDER BY scope_row.seq LIMIT ?",
+                (scope, _LIST_LIMIT),
             )]
             if not rows:
                 drainer.no_unannounced_failures_in_scope(revision, scopes)
@@ -1915,7 +1973,8 @@ def _mark_failure_notice(notice: PendingFailureNotice) -> int | None:
 
 def _unnamed_failure(conn: sqlite3.Connection) -> sqlite3.Row | None:
     return conn.execute(
-        "SELECT 1 FROM intake INDEXED BY intake_receipt_notice WHERE state = 'failed' AND named_at IS NULL LIMIT 1"
+        "SELECT 1 FROM intake_scoped_receipts INDEXED BY intake_receipt_notice "
+        "WHERE state = 'failed' AND named_at IS NULL LIMIT 1"
     ).fetchone()
 
 
@@ -2129,13 +2188,15 @@ def _counts(conn: sqlite3.Connection, scopes: write_intake_access.Scopes) -> dic
 
 
 def _list_receipts(conn: sqlite3.Connection, scopes: write_intake_access.Scopes, cap: int) -> list[sqlite3.Row]:
-    selection = "SELECT id, command, state, attempts, accepted_at, error, error_code, finished_at, seq FROM intake"
+    selection = ("SELECT intake.id, intake.command, intake.state, intake.attempts, intake.accepted_at, intake.error, "
+                 "intake.error_code, intake.finished_at, intake.seq FROM intake")
     if scopes is None:
         return conn.execute(f"{selection} WHERE state IN (?, ?, ?) ORDER BY seq LIMIT ?",
                             (*_OPEN_STATES, FAILED, cap)).fetchall()
     # Each state uses a separate bounded seek, then the first results merge in arrival order.
     rows = [row for scope in scopes for state in (*_OPEN_STATES, FAILED) for row in conn.execute(
-        f"{selection} WHERE receipt_scope = ? AND state = ? ORDER BY seq LIMIT ?", (scope, state, cap),
+        f"{selection} JOIN intake_scoped_receipts AS scope_row USING (seq) "
+        "WHERE scope_row.receipt_scope = ? AND scope_row.state = ? ORDER BY scope_row.seq LIMIT ?", (scope, state, cap),
     )]
     return sorted(rows, key=lambda row: row["seq"])[:cap]
 
@@ -2156,26 +2217,24 @@ def read(
         # Check this login independently of whether the named reference exists.
         _check_release(principal, record_delivery=False)
         started_at = time.perf_counter()
-        try:
-            with _store(vault_root, mode="read") as conn:
-                binding = conn.execute("SELECT principal FROM intake WHERE id = ?", (intake_id,)).fetchone()
-        except FileNotFoundError:
-            binding = None
         current = principal_record(principal) if principal is not None else None
-        if not write_intake_access.exact_lookup_matches(
-            binding, current, scopes, restore=restore_principal, started_at=started_at,
-        ):
-            raise _receipt_unavailable()
+        row, position = None, None
         try:
             with _store(vault_root, mode="read") as conn:
-                row = conn.execute("SELECT * FROM intake WHERE id = ?", (intake_id,)).fetchone()
-                if row is None:
-                    raise _receipt_unavailable()
-                position = None
-                if row["state"] in _OPEN_STATES and write_intake_access.row_matches(row, scopes):
-                    position = _position(conn, row["seq"], scopes)
+                conn.execute("BEGIN")
+                binding = conn.execute("SELECT principal FROM intake WHERE id = ?", (intake_id,)).fetchone()
+                if write_intake_access.exact_lookup_matches(conn, binding, current, scopes):
+                    row = conn.execute("SELECT * FROM intake WHERE id = ?", (intake_id,)).fetchone()
+                    if row is not None and row["state"] in _OPEN_STATES and write_intake_access.row_matches(row, scopes):
+                        position = _position(conn, row["seq"], scopes)
         except FileNotFoundError:
-            raise _receipt_unavailable() from None
+            pass
+        if row is None:
+            if current is not None and current.get("receipt_family") is not None:
+                from .governance import projection_timing
+
+                projection_timing.pad_to_refusal_floor(started_at)
+            raise _receipt_unavailable()
         _check_release(principal)
         view = _view(row, full=True, position=position)
         summaries = {  # nosemgrep: ep-word-dict -- keyed by this store's own closed row states.
@@ -2241,7 +2300,8 @@ def status(vault_root: Path, *, principal: RequestPrincipal | None = None) -> di
                     ).fetchone()[0]
                 else:
                     rows = [row for scope in scopes for state in _OPEN_STATES for row in conn.execute(
-                        "SELECT accepted_at FROM intake WHERE receipt_scope = ? AND state = ? ORDER BY seq LIMIT 1",
+                        "SELECT intake.accepted_at FROM intake_scoped_receipts AS scope_row JOIN intake USING (seq) "
+                        "WHERE scope_row.receipt_scope = ? AND scope_row.state = ? ORDER BY scope_row.seq LIMIT 1",
                         (scope, state),
                     )]
                     oldest = min((row[0] for row in rows), default=None)
