@@ -982,8 +982,14 @@ def observe_memory(
         except semantic_writes.SemanticWriteError as error:
             raise ObserveMemoryError(error.code, error.reason) from error
 
+        source_unit = resolved.unit if op in {"supersede", "assess"} else current_unit
+        anchor_target = source_unit or position_unit
         access_tier = access.access_tier(vault_root, editable.rel_path)
         if access_tier != access.TIER_READ_WRITE:
+            if stored_page is not None and anchor_target is not None and anchor_target.anchor is None and op != "remove":
+                raise ObserveMemoryError(
+                    "UNIT_PAGE_NOT_WRITABLE", f"The unit needs an anchor in {editable.rel_path}, which cannot be edited.",
+                )
             # Same refusal code as an untyped page (compatibility), but a caller
             # cannot act on this one the way it can act on schema history: the
             # tier itself forbids the write, whatever the page's compiled type,
@@ -1081,7 +1087,6 @@ def observe_memory(
         if stored_page is not None:
             from .vault_store.write import Expect
 
-            source_unit = resolved.unit if op in {"supersede", "assess"} else current_unit
             alias_anchor = resolved.anchor if op == "supersede" else target_anchor
             landings = list(relationship_plan.anchor_landings) if relationship_plan is not None else []
             if source_unit is not None and source_unit.anchor is None and source_unit.unit_ref:

@@ -259,6 +259,12 @@ def test_update_pins_an_unanchored_reference_in_the_page_commit(served, writer):
         with pytest.raises(ValueError, match="STALE_PAGE_REVISION"):
             commands.op_observe_memory(served, **arguments, expected_revision=revision - 1)
         assert stored_body(served, path) == original
+        access = served / "Knowledge Base/_access.yaml"
+        access.write_text("readonly:\n  - Notes/Observations/Ferry.md\n")
+        with pytest.raises(ValueError, match="UNIT_PAGE_NOT_WRITABLE.*Ferry"):
+            commands.op_observe_memory(served, **arguments, expected_revision=revision)
+        assert stored_body(served, path) == original
+        access.unlink()
         result = commands.op_observe_memory(served, **arguments, expected_revision=revision)
         found = commands.read_memory_stored(served, path=path, unit_ref=old.unit_ref)
 

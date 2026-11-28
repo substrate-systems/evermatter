@@ -264,7 +264,7 @@ def expand(root: Path, path: str, body: str) -> dict:
     first = next(addresses, None)
     if first is None:
         return {"state": "ready", "items": [], "stopped": None}
-    with read.snapshot(root) as snapshot:
+    with read.snapshot(root) as snapshot, egress.release_decision_context(root):
         try:
             read.require_current_parser(snapshot.connection)
             return _expand(root, snapshot.connection, chain((first,), addresses))
