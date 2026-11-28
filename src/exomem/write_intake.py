@@ -1830,7 +1830,7 @@ class Admission:
             return None
         if row["state"] == APPLIED:
             # The original identity never committed; the queued replay did.
-            outcome = json.loads(payload["outcome"]) if payload["outcome"] else {}
+            outcome = _applied_result(payload) or {}
             return self._applied_answer(row["id"], outcome)
         if row["state"] == FAILED:
             if row["error_code"] == write_intake_access.CONFIRMED_CLEANUP:
@@ -2422,6 +2422,16 @@ def _receipt_columns(*, full: bool, details: bool) -> str:
     return columns
 
 
+def _applied_result(row: sqlite3.Row) -> dict[str, Any] | None:
+    if row["outcome"] is None:
+        return None
+    outcome = json.loads(row["outcome"])
+    if outcome.get("capture_outcome") == "reused":
+        # The capture protocol's reused terminal confirms existing custody without a new write.
+        outcome["mutated"] = False
+    return outcome
+
+
 def _view(
     row: sqlite3.Row, *, full: bool, position: int | None, details: bool = True, local_recovery: bool = False,
 ) -> dict[str, Any]:
@@ -2462,7 +2472,7 @@ def _view(
     if row["state"] == APPLIED:
         view["finished_at"] = _iso(row["finished_at"])
         if full and details:
-            view["outcome"] = json.loads(row["outcome"]) if row["outcome"] else None
+            view["outcome"] = _applied_result(row)
     if full and details and row["arguments"] is not None:
         view["arguments"] = json.loads(row["arguments"])
     return view
@@ -2851,6 +2861,11 @@ def read(
         summary = summaries[view["state"]]
         if view["state"] == QUEUED and row["commit_reached"]:
             summary = "Accepted. The commit is unconfirmed."
+        outcome = view.get("outcome")
+        if view["state"] == APPLIED and isinstance(outcome, dict) and outcome.get("mutated") is False:
+            summary = "The queued save completed without making a new change. Check its result below."
+            if outcome.get("capture_outcome") == "reused":
+                summary = "This source was already saved. The queued save made no new change."
         if view["state"] == FAILED and view.get("error", {}).get("code") == "MUTATION_OUTCOME_UNKNOWN":
             summary = "The commit is unconfirmed. The save may have landed."
             summary += (" Check the page before sending it again; its arguments are below." if details

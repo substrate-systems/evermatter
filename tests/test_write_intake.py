@@ -2062,6 +2062,28 @@ def test_a_file_capture_past_its_call_time_commits_with_the_file_it_fetched(
     assert [path.read_bytes() for path in vault.rglob("*.bin")] == [b"quarterly figures"]
 
 
+def test_a_reused_source_receipt_reports_that_it_made_no_new_change(vault, managers, drainer):
+    _, holder = managers
+    source = _command("capture_source")
+    record = {"title": "Quarterly figures", "source_type": "research-report",
+              "content": "The sample covers one quarter.",
+              "response_detail": "full",
+              "source_identity": {"system": "fixture", "record_id": "report", "revision": "1"}}
+    schema = (schema_module.load_source_schema(vault),)
+    initial = _send(source, vault, record, scope="principal:source-first", injected=schema)
+    assert initial["capture_outcome"] == "created"
+    with _Hold(holder, vault):
+        _send(_command("remember"), vault, _remember_kwargs(vault, 900))
+        receipt = _send(source, vault, record, scope="principal:source-next", injected=schema)
+        assert receipt["queued_write"]["status"] == "accepted"
+    ref = receipt["queued_write"]["ref"]
+    _wait_for_state(vault, ref, "applied")
+    result = write_intake.read(vault, ref=ref)
+    assert result["queued_write"]["status"] == "committed"
+    assert result["queued_write"]["outcome"]["mutated"] is False
+    assert "already saved" in result["user_summary"]
+
+
 def test_a_file_capture_that_meets_a_busy_vault_goes_back_to_its_caller(
     vault: Path, managers, drainer, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
