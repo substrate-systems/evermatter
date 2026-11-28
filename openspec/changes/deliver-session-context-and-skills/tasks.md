@@ -13,9 +13,11 @@
 - [x] 2.4 Project admitted skill pages as `kind: "skill"` method items with the full description; verify against a real turn that names no skill.
 - [x] 2.5 Keep a skill's other files one `read_page` away by the paths its body names, with no directory listing: a listing that is both bounded and blind to hidden pages needs an indexed folder read the catalogue does not have.
 - [x] 2.6 Render the catalogue and skill methods in the start-of-turn hook and pass the client's native skill names; verify the hook output for a Claude Code and a Codex home.
-- [ ] 2.7 Prove recall latency before and after on the recall latency instrument.
+- [x] 2.7 Prove recall latency before and after on the recall latency instrument.
   - Interim, from the installed service's activation log on release 0.201.0 (2026-11-24 11:44 to 2026-11-25 11:05 UTC, served and abstained, boundary `activation-leaf-v1`): the skills and catalogue stages cost a median 15 ms and 32 ms of a 222 ms hook activation (n=351, a median 28% of the call), and 50 ms and 38 ms of a 7859 ms MCP activation (n=279, about 1%).
-  - Still open: a paired before and after on the recall latency instrument. Whole-call percentiles from live logs do not answer this task, because the traffic mix between hook and MCP calls changes from day to day.
+  - Paired reference run on 28 November (c4129ca2f against 8693c8049). The recall instrument's managed workers timed `activate_context` on 6,500 reference pages and 22 synthetic skills. The same 40 keyword cases ran three times per arm and phase. The inputs and index counts matched, and all 480 calls served.
+  - First-turn p95 rose from 223 to 236 ms. The paired median rose 34 ms (95% CI, 31 to 38 ms). Continuation p95 rose from 168 to 213 ms. The paired median rose 22 ms (95% CI, 18 to 25 ms).
+  - The comparison used Python 3.12.3, SQLite 3.45.1 and the same two CPUs for both arms. It measures warm keyword activation at a host load of 2.64 to 3.11. The absolute latency gate uses a host load at or below 2.0.
 
 ## 3. Deliver context on every turn
 
