@@ -1041,10 +1041,11 @@ class Drainer:
             elif pending["retry_at"] > time.time():
                 pause = min(pending["retry_at"] - time.time(), _SCOPE_INDEX_RETRY_SECONDS)
             else:
+                recorded = json.loads(pending["principal"])
                 try:
                     deadline = time.monotonic() + _SCOPE_ALIAS_SECONDS
                     status, family = request_budget.bounded_blocking_call(
-                        lambda: auth_sessions.legacy_receipt_family(restore_principal(json.loads(pending["principal"]))),
+                        lambda: auth_sessions.legacy_receipt_family(restore_principal(recorded)),
                         remaining=lambda: deadline - time.monotonic(), slots=self._scope_alias_worker, wait_for_slot=False,
                     )
                 except TimeoutError:
@@ -1053,7 +1054,7 @@ class Drainer:
                 now = time.monotonic()
                 with _write(self.vault_root, deadline=now + _SCOPE_INDEX_LOCK_SECONDS,
                             work_deadline=now + _SCOPE_INDEX_LOCK_SECONDS + _SCOPE_BATCH_SECONDS) as conn:
-                    write_intake_access.settle_legacy_alias(conn, pending["access_scope"], family, retry_at=retry)
+                    write_intake_access.settle_legacy_alias(conn, recorded, family, retry_at=retry)
         except FileNotFoundError:
             pause = _IDLE_RECHECK_SECONDS
         except Exception:  # noqa: BLE001 - unreadable alias work must not stop the save drainer
@@ -1581,7 +1582,7 @@ class Admission:
             )
             position = _position(conn, row["seq"], scopes) if exact and row["state"] in _OPEN_STATES else None
             if not owned:
-                row = self._latest_scoped_retry(conn, scopes, now)
+                row = write_intake_access.latest_scoped_retry(conn, self.principal, self.origin, now)
         if row is None:
             # The claim remains known even when none of its receipts can be released.
             raise _receipt_unavailable()
@@ -1618,31 +1619,6 @@ class Admission:
             "AND scope_row.expires_at > ? ORDER BY scope_row.seq DESC LIMIT 1",
             (self.origin, pivot["seq"], now),
         ).fetchone()
-
-    def _latest_scoped_retry(
-        self, conn: sqlite3.Connection, scopes: tuple[str, ...], now: float,
-    ) -> sqlite3.Row | None:
-        if not write_intake_access.indexed(conn):
-            return None
-        rows = []
-        for scope in scopes:
-            # Use expiry to prove eligibility, then arrival order to select the receipt.
-            pivot = conn.execute(
-                "SELECT seq FROM intake_scoped_receipts INDEXED BY intake_receipt_retry_scope "
-                "WHERE origin = ? AND receipt_scope = ? AND expires_at > ? "
-                "ORDER BY expires_at DESC, seq DESC LIMIT 1", (self.origin, scope, now),
-            ).fetchone()
-            if pivot is not None:
-                row = conn.execute(
-                    "SELECT intake.* FROM intake_scoped_receipts AS scope_row "
-                    "INDEXED BY intake_receipt_retry_sequence JOIN intake USING (seq) "
-                    "WHERE scope_row.origin = ? AND scope_row.receipt_scope = ? AND scope_row.seq >= ? "
-                    "AND scope_row.expires_at > ? ORDER BY scope_row.seq DESC LIMIT 1",
-                    (self.origin, scope, pivot["seq"], now),
-                ).fetchone()
-                if row is not None:
-                    rows.append(row)
-        return max(rows, key=lambda row: row["seq"], default=None)
 
     def _accept(self, *, reason: str, started: float) -> dict[str, Any]:
         self._check_receipt_access()
@@ -1906,13 +1882,24 @@ class ReceiptDelivery:
 
     receipt: bool = False
     notice: Admission | None = None
+    reference_started: float | None = None
+
+    @property
+    def needs_release(self) -> bool:
+        return self.receipt or self.notice is not None or self.reference_started is not None
+
+    def unavailable_reference(self) -> _ReceiptUnavailable:
+        _pad_reference_refusal(self.reference_started)
+        return _receipt_unavailable()
 
     def authorized_notice(self, principal: RequestPrincipal) -> PendingFailureNotice | None:
         """Withhold a receipt or leave a notice unnamed when final authority fails."""
         notice = _pending_failure_notice(self.notice) if self.notice is not None else None
-        if notice is None and not self.receipt:
+        if notice is None and not self.receipt and self.reference_started is None:
             return None
         if not write_intake_access.can_release(principal):
+            if self.reference_started is not None:
+                raise self.unavailable_reference()
             if self.receipt:
                 from .governance.authorization_request import AuthorizationContextUnavailable
 
@@ -2168,6 +2155,15 @@ def _receipt_unavailable() -> _ReceiptUnavailable:
     )
 
 
+def _pad_reference_refusal(started_at: float | None) -> None:
+    if started_at is None:
+        return
+    from .governance import projection_timing
+
+    if not projection_timing.defer_refusal_floor(started_at):
+        projection_timing.pad_to_refusal_floor(started_at)
+
+
 class _ScopedRetryUnavailable(OpError):
     """Retained retry evidence could not be proved within the scoped read allowance."""
 
@@ -2243,9 +2239,14 @@ def read(
                 "Pass the queued_write.ref from the receipt, or omit ref to list saves.",
             )
         intake_id = ref[len(REF_PREFIX):]
-        # Check this login independently of whether the named reference exists.
-        _check_release(principal, record_delivery=False)
         started_at = time.perf_counter()
+        delivery = _RECEIPT_DELIVERY.get()
+        signed = principal is not None and write_intake_access.needs_authoritative_release(principal)
+        if delivery is not None and signed:
+            # Missing and matching references pass through the same transport release check.
+            delivery.reference_started = started_at
+        else:
+            _check_release(principal, record_delivery=False)
         current = principal_record(principal) if principal is not None else None
         row, position = None, None
         try:
@@ -2258,13 +2259,12 @@ def read(
                         position = _position(conn, row["seq"], scopes)
         except FileNotFoundError:
             pass
+        if delivery is None or not signed:
+            _check_release(principal)
         if row is None:
-            if current is not None and current.get("receipt_family") is not None:
-                from .governance import projection_timing
-
-                projection_timing.pad_to_refusal_floor(started_at)
+            if signed:
+                _pad_reference_refusal(started_at)
             raise _receipt_unavailable()
-        _check_release(principal)
         view = _view(row, full=True, position=position)
         summaries = {  # nosemgrep: ep-word-dict -- keyed by this store's own closed row states.
             QUEUED: "Queued, not saved yet.",
@@ -2282,6 +2282,7 @@ def read(
     cap = max(1, min(int(limit or _LIST_LIMIT), _LIST_LIMIT))
     try:
         with _store(vault_root, mode="read") as conn:
+            conn.execute("BEGIN")
             counts = _counts(conn, scopes)
             rows = _list_receipts(conn, scopes, cap)
     except FileNotFoundError:
@@ -2322,6 +2323,7 @@ def status(vault_root: Path, *, principal: RequestPrincipal | None = None) -> di
         scopes = _read_scope(principal)
         try:
             with _store(vault_root, mode="read") as conn:
+                conn.execute("BEGIN")
                 counts = _counts(conn, scopes)
                 if scopes is None:
                     oldest = conn.execute(

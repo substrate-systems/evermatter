@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
+import time
 from collections.abc import Mapping
 from typing import Any
 
-from . import auth_sessions, cloud_cell
+from . import auth_sessions, cloud_cell, request_budget
 from .governance.principal import RequestPrincipal
 
 # These paths belong to the intake's stored principal record, not user vocabulary.
@@ -20,6 +22,31 @@ _INVALID_SCOPE = "invalid"
 _FAMILY_PREFIX = "family:"
 Scopes = tuple[str, ...] | None
 _BACKFILL_ROWS = 256
+# Use a small pool for authoritative checks, separate from the service's request workers.
+_ISSUER_RELEASE_SECONDS = 0.25
+_ISSUER_RELEASE_CAPACITY = 4
+_ISSUER_RELEASE_LOCK = threading.Lock()
+_ACTIVE_RELEASE_LOGINS: set[tuple[str, ...]] = set()
+
+
+class _IssuerReleaseSlot:
+    """One in-flight issuer check per login, retained until that check actually ends."""
+
+    def __init__(self, login: tuple[str, ...]) -> None:
+        self.login = login
+
+    def acquire(self, *, timeout: float) -> bool:
+        if timeout != 0:
+            raise ValueError("an issuer release slot never waits")
+        with _ISSUER_RELEASE_LOCK:
+            if self.login in _ACTIVE_RELEASE_LOGINS or len(_ACTIVE_RELEASE_LOGINS) >= _ISSUER_RELEASE_CAPACITY:
+                return False
+            _ACTIVE_RELEASE_LOGINS.add(self.login)
+            return True
+
+    def release(self) -> None:
+        with _ISSUER_RELEASE_LOCK:
+            _ACTIVE_RELEASE_LOGINS.remove(self.login)
 
 
 def _path_value(record: Mapping[str, Any], path: str) -> Any:
@@ -62,7 +89,21 @@ def can_release(principal: RequestPrincipal) -> bool:
         return True
     if principal.client_binding is None or principal.origin_session is None:
         return False
-    return auth_sessions.origin_login_state_sync(principal, require_owner=True) is auth_sessions.OriginLogin.VALID
+    client, origin = principal.client_binding, principal.origin_session
+    family = auth_sessions.current_receipt_family(principal)
+    login = (("family", family) if family is not None else ("access", origin.session_id, origin.generation))
+    slot = _IssuerReleaseSlot((client.issuer, client.client_id, *login))
+    budget = request_budget.current()
+    seconds = _ISSUER_RELEASE_SECONDS if budget is None else min(_ISSUER_RELEASE_SECONDS, budget.remaining())
+    deadline = time.monotonic() + seconds
+    try:
+        state = request_budget.bounded_blocking_call(
+            lambda: auth_sessions.origin_login_state_sync(principal, require_owner=True),
+            remaining=lambda: deadline - time.monotonic(), slots=slot, wait_for_slot=False,
+        )
+    except TimeoutError:
+        return False
+    return state is auth_sessions.OriginLogin.VALID
 
 
 def needs_authoritative_release(principal: RequestPrincipal) -> bool:
@@ -91,9 +132,40 @@ def same_legacy_family(
             or not all(_path_value(current, field) == _path_value(stored, field) for field in _BINDING_FIELDS)
             or not _scope_schema_exists(conn)):
         return False
-    proof = conn.execute("SELECT family FROM intake_legacy_aliases WHERE access_scope = ? AND done = 1",
+    proof = conn.execute("SELECT family_scope FROM intake_legacy_aliases WHERE access_scope = ? AND done = 1",
                          (recorded_scope(stored),)).fetchone()
-    return proof is not None and proof[0] == family
+    return proof is not None and proof[0] == recorded_scope(current)
+
+
+def latest_scoped_retry(
+    conn: sqlite3.Connection, current: Mapping[str, Any], origin: str, now: float,
+) -> sqlite3.Row | None:
+    """Seek a live receipt under the current login or one of its verified older aliases."""
+    if not indexed(conn):
+        return None
+    allowed = scopes(current)
+    # For each scope the expiry seek supplies a live floor, then the arrival seek selects the latest live row.
+    return conn.execute("""
+        WITH login_scopes(scope) AS (
+            SELECT :current UNION SELECT :access
+            UNION SELECT access_scope FROM intake_legacy_aliases WHERE family_scope = :family
+        )
+        SELECT * FROM intake WHERE seq = (
+            SELECT MAX((
+                SELECT recent.seq FROM intake_scoped_receipts AS recent INDEXED BY intake_receipt_retry_sequence
+                WHERE recent.origin = :origin AND recent.receipt_scope = login_scopes.scope
+                  AND recent.expires_at > :now AND recent.seq >= (
+                    SELECT live.seq FROM intake_scoped_receipts AS live INDEXED BY intake_receipt_retry_scope
+                    WHERE live.origin = :origin AND live.receipt_scope = login_scopes.scope AND live.expires_at > :now
+                    ORDER BY live.expires_at DESC, live.seq DESC LIMIT 1
+                  )
+                ORDER BY recent.seq DESC LIMIT 1
+            )) FROM login_scopes
+        )
+    """, {
+        "current": allowed[0], "access": allowed[-1], "family": allowed[0] if len(allowed) == 2 else None,
+        "origin": origin, "now": now,
+    }).fetchone()
 
 
 def exact_lookup_matches(
@@ -148,8 +220,10 @@ def _install_scope_schema(conn: sqlite3.Connection) -> None:
     conn.execute("CREATE INDEX intake_receipt_notice ON intake_scoped_receipts(receipt_scope) "
                  "WHERE state = 'failed' AND named_at IS NULL")
     conn.execute("CREATE TABLE intake_legacy_aliases (access_scope TEXT PRIMARY KEY, principal TEXT NOT NULL, "
-                 "family TEXT, done INTEGER NOT NULL DEFAULT 0, retry_at REAL NOT NULL DEFAULT 0)")
+                 "family_scope TEXT, done INTEGER NOT NULL DEFAULT 0, retry_at REAL NOT NULL DEFAULT 0)")
     conn.execute("CREATE INDEX intake_legacy_alias_retry ON intake_legacy_aliases(retry_at) WHERE done = 0")
+    conn.execute("CREATE INDEX intake_legacy_alias_family ON intake_legacy_aliases(family_scope, access_scope) "
+                 "WHERE family_scope IS NOT NULL")
     conn.execute("CREATE TABLE intake_receipt_counts (scope TEXT, state TEXT, n INTEGER, PRIMARY KEY(scope, state))")
     add = ("INSERT INTO intake_receipt_counts VALUES (NEW.receipt_scope, NEW.state, 1) "
            "ON CONFLICT(scope, state) DO UPDATE SET n = n + 1;")
@@ -205,11 +279,13 @@ def next_legacy_alias(conn: sqlite3.Connection) -> sqlite3.Row | None:
 
 
 def settle_legacy_alias(
-    conn: sqlite3.Connection, scope: str, family: str | None, *, retry_at: float | None,
+    conn: sqlite3.Connection, record: Mapping[str, Any], family: str | None, *, retry_at: float | None,
 ) -> None:
+    scope = recorded_scope(record)
     if retry_at is None:
-        conn.execute("UPDATE intake_legacy_aliases SET family = ?, done = 1 WHERE access_scope = ? AND done = 0",
-                     (family, scope))
+        family_scope = _scope_key(record, _FAMILY_PREFIX + family) if family is not None else None
+        conn.execute("UPDATE intake_legacy_aliases SET family_scope = ?, done = 1 WHERE access_scope = ? AND done = 0",
+                     (family_scope, scope))
     else:
         conn.execute("UPDATE intake_legacy_aliases SET retry_at = ? WHERE access_scope = ? AND done = 0",
                      (retry_at, scope))

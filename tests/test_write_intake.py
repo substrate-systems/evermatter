@@ -1722,7 +1722,7 @@ def test_oauth_refresh_keeps_the_original_receipt_and_retry_identity(vault, tmp_
 
     def alias_resolved() -> bool:
         with write_intake._store(vault, mode="read") as database:
-            return database.execute("SELECT 1 FROM intake_legacy_aliases WHERE family IS NOT NULL").fetchone() is not None
+            return database.execute("SELECT 1 FROM intake_legacy_aliases WHERE family_scope IS NOT NULL").fetchone() is not None
 
     with _Hold(holder, vault):
         with monkeypatch.context() as previous:
@@ -1773,9 +1773,7 @@ def test_oauth_refresh_keeps_the_original_receipt_and_retry_identity(vault, tmp_
         ).fetchone()
     write_intake.stop(vault)
     write_intake.start(vault)
-    with pytest.raises(OpError) as hidden_retry:
-        send(refreshed, "remember", older)
-    assert hidden_retry.value.code == "QUEUED_WRITE_NOT_FOUND"
+    assert send(refreshed, "remember", older)["queued_write"]["ref"] == older_ref
     assert send(refreshed, "remember", now)["queued_write"]["ref"] == write_intake.ref_for("d" * 32)
 
     identity_held, release_identity = threading.Event(), threading.Event()
@@ -2104,6 +2102,39 @@ def test_a_typed_mcp_edit_during_a_hold_is_queued_and_applied_after_it(
     assert "1%, 10%, 50%, 100%" in (vault / page).read_text(encoding="utf-8")
 
 
+def test_a_stalled_issuer_check_does_not_take_other_logins_receipt_capacity(monkeypatch):
+    from exomem import write_intake_access
+
+    caller = replace(local_owner_principal(surface="mcp"),
+                     client_binding=ClientBinding("https://issuer.invalid", "client-one"),
+                     origin_session=OriginSessionBinding("login-a", "1", "mcp"))
+    other = replace(caller, origin_session=OriginSessionBinding("login-b", "1", "mcp"))
+    started, finish, finished = threading.Event(), threading.Event(), threading.Event()
+    stalled_calls = []
+
+    def check(who, *, require_owner):
+        assert require_owner
+        if who == caller:
+            stalled_calls.append(who)
+            started.set()
+            assert finish.wait(5)
+            finished.set()
+        return auth_sessions.OriginLogin.VALID
+
+    monkeypatch.setattr(auth_sessions, "origin_login_state_sync", check)
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        held = worker.submit(write_intake_access.can_release, caller)
+        try:
+            assert started.wait(2)
+            assert held.result(timeout=1) is False
+            assert all(not write_intake_access.can_release(caller) for _ in range(8))
+            assert write_intake_access.can_release(other)
+            assert stalled_calls == [caller]
+        finally:
+            finish.set()
+            assert finished.wait(2)
+
+
 def test_http_receipt_delivery_rechecks_authority_before_releasing_or_naming_a_failure(
     vault, managers, drainer, monkeypatch, tmp_path,
 ):
@@ -2181,10 +2212,10 @@ def test_http_receipt_delivery_rechecks_authority_before_releasing_or_naming_a_f
         async with app.router.lifespan_context(app), httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url=issuer,
         ) as http:
-            async def call(arguments):
+            async def call(arguments, *, tool="edit_note"):
                 nonlocal request_id
                 request_id += 1
-                name, wire = public_call("edit_note", arguments)
+                name, wire = public_call(tool, arguments)
                 response = await http.post("/mcp", headers={
                     "authorization": f"Bearer {bearer}", "accept": "application/json",
                     "mcp-protocol-version": version, "mcp-method": "tools/call", "mcp-name": name,
@@ -2206,6 +2237,14 @@ def test_http_receipt_delivery_rechecks_authority_before_releasing_or_naming_a_f
                 assert not retry["isError"], retry.get("structuredContent")
                 ref = retry["structuredContent"]["queued_write"]["ref"]
                 assert [item["ref"] for item in write_intake.read(vault)["items"]] == [ref]
+            errors = []
+            for selected in (ref, write_intake.ref_for("f" * 32)):
+                withhold_next = True
+                refused = await call({"mode": "queued-write", "ref": selected}, tool="review_memory")
+                unreadable = False
+                assert write_intake.REF_PREFIX not in str(refused)
+                errors.append(refused["structuredContent"]["error"])
+            assert errors[0] == errors[1] and errors[0]["code"] == "QUEUED_WRITE_NOT_FOUND"
             claim = claim_head(vault)
             write_intake._finish_failed(vault, claim, "MUTATION_OUTCOME_UNKNOWN",
                                        {"code": "MUTATION_OUTCOME_UNKNOWN", "committed": None})

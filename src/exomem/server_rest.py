@@ -422,6 +422,7 @@ def register_rest_facade(
             )
             t0 = time.perf_counter()
             outcome = "error"
+            delivery = None
             try:
                 try:
                     from .governance import principal as principal_module
@@ -540,14 +541,22 @@ def register_rest_facade(
                         boundary_revision, unrestricted = (
                             await run_in_threadpool(boundary_view) if check is not None else boundary_view()
                         )
+                        receipt_refusal = None
                         with write_intake.receipt_delivery() as delivery:
-                            result = await run_in_threadpool(invoke_bound)
+                            try:
+                                result = await run_in_threadpool(invoke_bound)
+                            except write_intake._ReceiptUnavailable as error:
+                                if delivery.reference_started is None:
+                                    raise
+                                receipt_refusal, result = error, None
                         final_revision, final_unrestricted = (
                             await run_in_threadpool(boundary_view) if check is not None else boundary_view()
                         )
                         changed = final_revision != boundary_revision
                         limited = not unrestricted or not final_unrestricted
                         if not await auth_sessions.origin_session_active(bound_principal) or changed and limited:
+                            if delivery.reference_started is not None:
+                                raise delivery.unavailable_reference()
                             raise authorization_request.AuthorizationContextUnavailable
                         preview_response = None
                         if check is not None:
@@ -561,8 +570,10 @@ def register_rest_facade(
                             check()
                             preview_response = RestJSONResponse(cli_ops.envelope(True, data=result))
                             check()
-                        if delivery.receipt or delivery.notice is not None:
+                        if delivery.needs_release:
                             result = await run_in_threadpool(release_receipt, delivery, result)
+                        if receipt_refusal is not None:
+                            raise receipt_refusal
                     except request_budget.ReadBudgetExhausted:
                         if check is None:
                             raise
@@ -592,6 +603,9 @@ def register_rest_facade(
                     TypeError,
                 ) as exc:
                     outcome = "refused"
+                    if (isinstance(exc, authorization_request.AuthorizationContextUnavailable)
+                            and delivery is not None and delivery.reference_started is not None):
+                        exc = delivery.unavailable_reference()
                     err = cli_ops.error_dict(exc)
                     _log_rest_failure(
                         tool=_cmd.name,

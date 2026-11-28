@@ -710,10 +710,13 @@ async def test_rest_on_local_ingress_does_not_need_the_rest_key_configured(
 async def test_signed_rest_checks_receipt_authority_at_delivery(
     real_worker: _RealWorker, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    import json
+
     from exomem import auth_sessions, write_intake, writer_lease
 
-    ref = write_intake.ref_for("fixture-receipt")
-    unreadable = False
+    identifier = "c" * 32
+    ref = write_intake.ref_for(identifier)
+    unreadable = fail_on_release = seeded = False
     revalidate = auth_sessions.origin_login_state_sync
 
     def authority(who, *, require_owner=False):
@@ -722,20 +725,39 @@ async def test_signed_rest_checks_receipt_authority_at_delivery(
             else revalidate(who, require_owner=require_owner)
         )
 
-    def completed_read(_command, *_args, **_kwargs):
-        nonlocal unreadable
-        write_intake._check_release(principal_module.effective_principal())
-        unreadable = True
-        return {"queued_write": {"ref": ref}}
+    def completed_read(_command, vault, *, ref, **_kwargs):
+        nonlocal unreadable, seeded
+        caller = principal_module.effective_principal()
+        if not seeded:
+            with write_intake._write(vault, create=True) as database:
+                database.execute(
+                    "INSERT INTO intake (id, command, principal, state, accepted_at, updated_at, next_attempt_at) "
+                    "VALUES (?, 'remember', ?, 'queued', 1, 1, 1)",
+                    (identifier, json.dumps(write_intake.principal_record(caller))),
+                )
+            seeded = True
+        try:
+            return write_intake.read(vault, ref=ref, principal=caller)
+        finally:
+            unreadable = fail_on_release
 
     monkeypatch.setattr(auth_sessions, "origin_login_state_sync", authority)
     monkeypatch.setattr(writer_lease, "invoke_command", completed_read)
     async with _real_doors(real_worker) as doors:
-        response = await doors.local.post("/api/review_memory", headers={
-            "authorization": f"Bearer {real_worker.local_token}",
-        }, json={"mode": "queued-write", "ref": ref})
-    assert response.json()["error"]["code"] == "AUTHORIZATION_SESSION_UNAVAILABLE"
-    assert ref not in response.text
+        async def poll(selected):
+            return await doors.local.post("/api/review_memory", headers={
+                "authorization": f"Bearer {real_worker.local_token}",
+            }, json={"mode": "queued-write", "ref": selected})
+
+        assert (await poll(ref)).json()["data"]["queued_write"]["ref"] == ref
+        fail_on_release = True
+        present = await poll(ref)
+        unreadable = False
+        missing = await poll(write_intake.ref_for("d" * 32))
+    assert present.status_code == missing.status_code
+    assert present.json() == missing.json()
+    assert present.json()["error"]["code"] == "QUEUED_WRITE_NOT_FOUND"
+    assert ref not in present.text
 
 
 @pytest.mark.anyio

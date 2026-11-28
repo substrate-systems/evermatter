@@ -1610,10 +1610,15 @@ def mcp_request_context(
 
 async def mcp_preview_warming(context, arguments, surface_descriptor=None):
     """Render the same content-free preview retry at either MCP boundary."""
-    from . import cli_ops
     from .reclassify_source import preview_warming
 
-    error = preview_warming()
+    return await mcp_read_refusal(context, arguments, preview_warming(), surface_descriptor)
+
+
+async def mcp_read_refusal(context, arguments, error, surface_descriptor=None):
+    """Apply the normal MCP format when release refuses a read."""
+    from . import cli_ops
+
     name = context.message.name
     tool = await context.fastmcp_context.fastmcp.get_tool(name)
     surface = capabilities.active_surface(surface_descriptor) if surface_descriptor is not None else nullcontext()

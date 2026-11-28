@@ -30,7 +30,7 @@ from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from queue import Empty, Queue
-from typing import TypeVar
+from typing import Protocol, TypeVar
 
 _log = logging.getLogger(__name__)
 
@@ -444,9 +444,14 @@ class ReadCheckpoint:
 _Result = TypeVar("_Result")
 
 
+class _BlockingSlots(Protocol):
+    def acquire(self, *, timeout: float) -> bool: ...
+
+    def release(self) -> None: ...
+
+
 def bounded_blocking_call(
-    operation: Callable[[], _Result], *, remaining: Callable[[], float],
-    slots: threading.Semaphore, wait_for_slot: bool = True,
+    operation: Callable[[], _Result], *, remaining: Callable[[], float], slots: _BlockingSlots, wait_for_slot: bool = True,
 ) -> _Result:
     """Limit the caller's wait and keep a slot until blocking I/O actually ends."""
     seconds = remaining()

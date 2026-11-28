@@ -26,7 +26,7 @@ from mcp.shared.message import ServerMessageMetadata, SessionMessage
 from mcp.types import jsonrpc_message_adapter
 
 from .. import auth_sessions, capabilities, request_budget, write_intake
-from ..command_surface import mcp_preview_warming, mcp_request_correlation
+from ..command_surface import mcp_preview_warming, mcp_read_refusal, mcp_request_correlation
 from ..log_events import log_event
 from . import authorization_sessions, connector_boundary
 from . import principal as principal_module
@@ -752,12 +752,16 @@ class AuthorizationSessionMiddleware(Middleware):
                     ):
                         raise AuthorizationContextUnavailable
                     request_budget.checkpoint()
-                    if delivery.receipt or delivery.notice is not None:
+                    if delivery.needs_release:
                         surface = (capabilities.active_surface(self.surface_descriptor)
                                    if self.surface_descriptor is not None else nullcontext())
                         with surface, principal_module.request_scope(bound):
                             result = await anyio.to_thread.run_sync(_release_receipt_result, bound, delivery, result)
-                except (AuthorizationContextUnavailable, connector_boundary.BoundaryUnavailable):
+                except (AuthorizationContextUnavailable, connector_boundary.BoundaryUnavailable, write_intake._ReceiptUnavailable):
+                    if delivery.reference_started is not None:
+                        return await mcp_read_refusal(
+                            context, arguments, delivery.unavailable_reference(), self.surface_descriptor,
+                        )
                     raise ToolError("request authority changed before result consumption") from None
                 phase = "complete"
                 return result
