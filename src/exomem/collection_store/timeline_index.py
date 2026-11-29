@@ -263,21 +263,35 @@ def values(conn, field_key: int, *, lo: int | None, hi: int | None, changes: boo
 
 
 def page(conn, field_key: int, *, lo: int | None, hi: int | None, changes: bool, rows: list[int] | None,
-         value: tuple[str, list] | None, descending: bool, offset: int,
-         limit: int) -> tuple[int, list[tuple[int, int, int, int | None, int, str]]]:
+         value: tuple[str, list] | None = None, held: list[tuple[int, str]] | None = None, descending: bool,
+         offset: int, limit: int) -> tuple[int, list[tuple[int, int, int, int | None, int, str]]]:
     """How many entries answer, and the (start_at, start_seq, row_id, end_at, tag, key) of one page of them.
 
-    `value` is an SQL condition on (value_tag, value_key) and its parameters. The count and the page are
-    one statement each, so a read touches the entries in the window and returns only the page.
+    `value` is an SQL condition on (value_tag, value_key) and its parameters. `held` instead lists the exact
+    (tag, key) pairs that answer, and the read seeks each in the primary key, so it touches only the entries
+    that held one of them before the window ends (design D7). The count and the page are one statement each,
+    so a read touches the entries in the window and returns only the page.
     """
     where, parameters = _window(field_key, lo=lo, hi=hi, changes=changes, rows=rows)
+    entries = "field_spans"
     if value is not None:
         where.append(value[0])
         parameters += value[1]
+    if held is not None and len(held) == 1:
+        # Equality on both columns reads the primary key in start order, so a page stops at its limit.
+        where += ["value_tag=?", "value_key=?"]
+        parameters += list(held[0])
+    elif held is not None:
+        # SQLite answers a row-value IN list from the by-start index, which reads every span in the window;
+        # a join driven by the list seeks the primary key once per value instead.
+        entries = ("(SELECT json_extract(value,'$[0]') AS tag,json_extract(value,'$[1]') AS key FROM json_each(?)) "
+                   "AS held CROSS JOIN field_spans")
+        where += ["value_tag=held.tag", "value_key=held.key"]
+        parameters = [json.dumps(held), *parameters]
     condition = " AND ".join(where)
-    total = conn.execute(f"SELECT count(*) FROM field_spans WHERE {condition}", parameters).fetchone()[0]  # noqa: S608
+    total = conn.execute(f"SELECT count(*) FROM {entries} WHERE {condition}", parameters).fetchone()[0]  # noqa: S608
     order = "start_at DESC,start_seq DESC,row_id DESC" if descending else "start_at,start_seq,row_id"
     found = conn.execute(
-        "SELECT start_at,start_seq,row_id,end_at,value_tag,value_key FROM field_spans "  # noqa: S608 - fixed text
+        f"SELECT start_at,start_seq,row_id,end_at,value_tag,value_key FROM {entries} "  # noqa: S608 - fixed text
         f"WHERE {condition} ORDER BY {order} LIMIT ? OFFSET ?", [*parameters, limit, offset]).fetchall()
     return total, found

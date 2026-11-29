@@ -238,17 +238,17 @@ def _matches(tag: int, key: str, op: str | None, prepared: Any) -> bool:
 
 
 def _value_condition(op: str, prepared: Any) -> tuple[str, list]:
-    """`_matches` as an SQL condition on an index entry's (value_tag, value_key), for every operator but a text one."""
+    """`_matches` as an SQL condition on an index entry's (value_tag, value_key), for every operator but a text
+    one and an equal one, whose values the index read seeks instead."""
     absent = [scalars.MISSING_TAG, scalars.NULL_TAG]
     if op in ir.PRESENCE_OPS:
         exists = "(value_tag NOT IN (?,?) AND NOT (value_tag IN (?,?) AND value_key=''))"
         return (exists if op == "exists" else f"NOT {exists}"), [*absent, *_PRESENT_TEXT]
-    if op in _EQUAL | _UNEQUAL:
+    if op in _UNEQUAL:
         pairs = sorted(prepared)
         listed = "(value_tag,value_key) IN (VALUES " + ",".join("(?,?)" for _ in pairs) + ")" if pairs else "0"
-        flat = [part for pair in pairs for part in pair]
         # An unequal operator keeps every present value outside the list, an unkeyed one included.
-        return (listed, flat) if op in _EQUAL else (f"(value_tag NOT IN (?,?) AND NOT {listed})", [*absent, *flat])
+        return f"(value_tag NOT IN (?,?) AND NOT {listed})", [*absent, *(part for pair in pairs for part in pair)]
     tag, key = prepared
     return f"value_tag=? AND value_key{_ORDERED[op][0]}?", [tag, key]
 
@@ -456,18 +456,18 @@ def read(writer, readable, request: Request, *, filters=None, columns=None, desc
         source = "index"
         window = {"lo": request.lo, "hi": request.hi, "changes": request.changes,
                   "rows": None if every else [row for row, _ in rows]}
-        condition = None
+        condition, held = None, None
         if request.op is not None and (request.op in ir.TEXT_OPS or shown.links is not None):
             # A text operator decodes the value and a link reads as the caller may follow it, which only Python
             # decides: it decides each distinct value in the window once, never each span or the whole field.
             held = [pair for pair in timeline_index.values(conn, field_key, **window)
                     if _matches(*shown.key(*pair), request.op, prepared)]
-            condition = ("(value_tag,value_key) IN (SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]') "
-                         "FROM json_each(?))", [json.dumps(held)])
+        elif request.op in _EQUAL:
+            held = sorted(prepared)
         elif request.op is not None:
             condition = _value_condition(request.op, prepared)
-        total, page = timeline_index.page(conn, field_key, **window, value=condition, descending=bool(descending),
-                                          offset=offset, limit=limit)
+        total, page = timeline_index.page(conn, field_key, **window, value=condition, held=held,
+                                          descending=bool(descending), offset=offset, limit=limit)
     page_rows = sorted({entry[2] for entry in page})
     if source == "index":
         for row_id, span, _, _ in timeline_index.folded(conn, request.field, kind, page_rows):

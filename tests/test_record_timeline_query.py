@@ -524,6 +524,28 @@ def test_an_index_page_reads_the_store_as_often_at_any_size(lamps, monkeypatch):
     assert counts[0] == counts[1]
 
 
+@pytest.mark.parametrize("value", [{"op": "eq", "value": "Shelf A"}, {"op": "in", "value": ["Shelf A", "Shelf D"]}],
+                         ids=["one value", "several values"])
+def test_an_index_read_of_equal_values_seeks_those_values(typed_lamps, monkeypatch, value):
+    """A read of equal values through the by-start index visits every span that started before the window ends,
+    so one shelf costs as much as every shelf (design D7). SQLite names the index each read searches."""
+    pytest.raises(OpError, from_index, monkeypatch, typed_lamps, timeline={"field": "location"})
+    build(typed_lamps)
+    statements = []
+    typed_lamps.handle.connection.set_trace_callback(statements.append)
+    try:
+        reply = from_index(monkeypatch, typed_lamps, timeline={"field": "location", "value": value, "at": "2026-03-02"})
+    finally:
+        typed_lamps.handle.connection.set_trace_callback(None)
+
+    reads = [statement for statement in statements if "field_spans WHERE" in statement]
+    searched = {detail for statement in reads
+                for *_, detail in typed_lamps.connection.execute(f"EXPLAIN QUERY PLAN {statement}")
+                if "field_spans" in detail}
+    assert reply["timeline"]["source"] == "index" and len(reads) == 2  # the count and the page
+    assert searched and all("USING PRIMARY KEY" in detail for detail in searched), searched
+
+
 def test_a_large_selection_before_the_build_is_refused_never_answered_short(lamps, monkeypatch):
     """A warming index answered as it stands would return a partial list that reads as the whole timeline."""
     from_index_refusal = pytest.raises(OpError, from_index, monkeypatch, lamps, **QUERIES["every span"]).value
