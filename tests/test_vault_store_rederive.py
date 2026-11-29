@@ -39,7 +39,18 @@ from exomem.cli_ops import OpError
 from exomem.collection_store import connection, preview, runtime, schema
 from exomem.collection_store.writer import CollectionWriter
 from exomem.governance import connector_boundary
-from exomem.vault_store import derive, migrate, mode, projection, read, rederive, verify, write
+from exomem.vault_store import (
+    derive,
+    migrate,
+    mode,
+    ownership,
+    page_lifetimes,
+    projection,
+    read,
+    rederive,
+    verify,
+    write,
+)
 from exomem.vocabulary import instances
 
 POLICY = "Knowledge Base/_access.yaml"
@@ -63,6 +74,45 @@ def tier(root, rel):
 
 def revision(root):
     return rows(root, "SELECT revision FROM store_mode")[0][0]
+
+
+def test_the_page_lifetime_owner_upgrade_resumes_without_rewriting_or_reseeding_pages(
+    stored, monkeypatch,  # noqa: F811
+):
+    originals = rows(stored, "SELECT path, body, revision FROM store_pages ORDER BY path")
+    target = revision(stored)
+    batch_size = rederive.BATCH_PAGES
+    with store_writer(stored) as upgrading:
+        with upgrading.handle.transaction() as tx:
+            tx.execute("DROP TABLE store_page_lifetimes")
+            tx.execute("UPDATE store_meta SET value = ? WHERE key = ?",
+                       (str(rederive.BLOCK_CONFLICTS_OWNER_VERSION), rederive.OWNER_SCHEMA))
+            tx.execute(
+                "INSERT INTO store_meta(key, value) VALUES (?, ?)",
+                (rederive.PASS, json.dumps({"target": target, "after": BETA,
+                                           "owner_schema": rederive.BLOCK_CONFLICTS_OWNER_VERSION})),
+            )
+            prefix = tx.execute(
+                "SELECT count(*) FROM (SELECT path FROM store_pages WHERE path <= ?1 "
+                "UNION SELECT path FROM pages WHERE path <= ?1 UNION SELECT path FROM identities WHERE path <= ?1)",
+                (ALPHA,),
+            ).fetchone()[0]
+        monkeypatch.setattr(rederive, "BATCH_PAGES", prefix)
+        assert rederive.settle(stored, upgrading) == rederive.ADVANCED
+        assert page_lifetimes.installed(upgrading.connection)
+        assert rederive.owner_schema_behind(upgrading.connection, required_version=rederive.PAGE_LIFETIME_OWNER_VERSION)
+        [before] = rows(stored, "SELECT identity FROM store_page_lifetimes WHERE path = ?", ALPHA)
+        assert rows(stored, "SELECT identity FROM store_page_lifetimes WHERE path = ?", BETA) == []
+
+    with store_writer(stored) as restarted:
+        monkeypatch.setattr(rederive, "BATCH_PAGES", batch_size)
+        settle_to_the_end(stored, restarted)
+        assert not rederive.owner_schema_behind(restarted.connection, required_version=rederive.PAGE_LIFETIME_OWNER_VERSION)
+    assert rows(stored, "SELECT identity FROM store_page_lifetimes WHERE path = ?", ALPHA) == [before]
+    assert rows(stored, "SELECT path, body, revision FROM store_pages ORDER BY path") == originals
+    assert {path for (path,) in rows(stored, "SELECT path FROM store_page_lifetimes")} == {
+        path for path, *_ in originals if ownership.is_markdown(path)
+    }
 
 
 def test_unit_links_report_lag_until_the_older_store_finishes_backfill(

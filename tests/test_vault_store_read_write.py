@@ -34,7 +34,6 @@ from exomem.cli_ops import OpError
 from exomem.collection_store import connection
 from exomem.collection_store.writer import CollectionWriter
 from exomem.vault_store import (
-    derivation,
     lineage_bindings,
     lineage_pending,
     ownership,
@@ -521,27 +520,10 @@ def test_a_new_page_at_a_moved_pages_old_path_is_never_renamed_away(stored, writ
     assert queue(stored) == [(BETA, "write", None), (MOVED, "write", None)]
 
 
-def test_canonical_binding_keeps_its_legacy_page_identity_through_move_reuse_and_retirement(
-    stored, writer, monkeypatch,
-):
-    original = stored_body(stored, BETA)
-    assert b"exomem_id:" not in original
+def test_canonical_binding_keeps_its_legacy_page_identity_through_move_reuse_and_retirement(stored, writer):
+    assert b"exomem_id:" not in stored_body(stored, BETA)
     with writer.handle.transaction() as tx:
-        page_lifetimes.create_schema(tx)
         lineage_pending.create_schema(tx)
-    cursor = ""
-    with monkeypatch.context() as patch:
-        patch.setattr(derivation, "BATCH_PAGES", 1)
-        while True:
-            with writer.handle.transaction() as tx:
-                following = page_lifetimes.bootstrap(tx, cursor)
-            if following is None:
-                break
-            assert following > cursor
-            cursor = following
-    assert stored_body(stored, BETA) == original
-
-    with writer.handle.transaction() as tx:
         source = page_lifetimes.by_path(tx, [BETA])[BETA]
         citer = page_lifetimes.by_path(tx, [ALPHA])[ALPHA]
         binding = lineage_bindings.Binding(citer.identity, "source", source.identity)

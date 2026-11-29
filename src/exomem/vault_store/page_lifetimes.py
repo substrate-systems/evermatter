@@ -10,6 +10,8 @@ from typing import NamedTuple
 
 from . import derivation, ownership
 
+TABLE = "store_page_lifetimes"
+
 
 class Stamp(NamedTuple):
     """A canonical page version. A null path names the recorded retirement revision."""
@@ -47,7 +49,7 @@ def create_schema(tx: Connection) -> None:
 def installed(conn: Connection) -> bool:
     """Older owner schemas may still be serving while the owner pass is pending."""
     return conn.execute(
-        "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'store_page_lifetimes'",
+        "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?", (TABLE,),
     ).fetchone() is not None
 
 
@@ -69,8 +71,13 @@ def bootstrap(tx: Connection, after: str) -> str | None:
         "SELECT path FROM store_pages INDEXED BY store_pages_meta WHERE path > ? ORDER BY path LIMIT ?",
         (after, derivation.BATCH_PAGES),
     )]
-    _ensure(tx, [path for path in paths if ownership.is_markdown(path)])
+    register_existing(tx, paths)
     return paths[-1] if len(paths) == derivation.BATCH_PAGES else None
+
+
+def register_existing(tx: Connection, paths: Sequence[str]) -> None:
+    """Register the canonical Markdown in an existing owner-pass batch."""
+    _ensure(tx, [path for path in paths if ownership.is_markdown(path)])
 
 
 def apply(

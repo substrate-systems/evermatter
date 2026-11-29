@@ -28,7 +28,7 @@ from sqlite3 import Connection
 
 from .. import access, epistemic_graph, lexstore, registry_history, semantic_index, vault
 from ..kbdir import managed_join
-from . import block_names, derive, mode, referrer_review
+from . import block_names, derive, mode, page_lifetimes, referrer_review
 
 _log = logging.getLogger(__name__)
 
@@ -62,7 +62,8 @@ UNIT_ANCHORS_OWNER_VERSION = 7
 BLOCK_NAMES_OWNER_VERSION = 8
 REFERRER_REVIEW_OWNER_VERSION = 9
 BLOCK_CONFLICTS_OWNER_VERSION = 10
-OWNER_SCHEMA_VERSION = BLOCK_CONFLICTS_OWNER_VERSION
+PAGE_LIFETIME_OWNER_VERSION = 11
+OWNER_SCHEMA_VERSION = PAGE_LIFETIME_OWNER_VERSION
 # A parser input change needs new rows, but no owner DDL or collection-schema barrier.
 PARSER_VERSION = "vault_store_parser_version"
 KEYS = (OVERLAY_REVISION, REGISTRY_REVISION, PASS, OWNER_SCHEMA, PARSER_VERSION)
@@ -305,6 +306,8 @@ def settle(root: Path, writer) -> str:
             )
         ]
         if paths:
+            if registry.owner_schema_behind:
+                page_lifetimes.register_existing(tx, paths)
             derive.rederive_pages(tx, root, paths)
         # A batch changes derived rows, and the last one the registry state, with no page commit.
         # Moving the store revision makes every cache keyed on it see that change (task 3.3).
@@ -344,7 +347,7 @@ def _create_owner_objects(tx: Connection, root: Path) -> None:
     # These are schema tables an earlier pass may not have created.
     if created.keys() & {
         "page_admission", "prior_paths", "graph_unit_links",
-        block_names.TABLE, block_names.CONFLICTS, referrer_review.TABLE,
+        block_names.TABLE, block_names.CONFLICTS, referrer_review.TABLE, page_lifetimes.TABLE,
     }:
         # Earlier batches wrote no rows for a new table, so the cursor cannot skip those pages.
         tx.execute("DELETE FROM store_meta WHERE key = ?", (PASS,))

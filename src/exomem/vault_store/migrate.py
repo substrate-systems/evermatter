@@ -47,6 +47,7 @@ from . import (
     marker,
     mode,
     ownership,
+    page_lifetimes,
     read,
     rederive,
     referrer_review,
@@ -153,6 +154,7 @@ def create_owner_schema(
     unit_anchors.create_schema(conn)
     block_names.create_schema(conn)
     referrer_review.create_schema(conn)
+    page_lifetimes.create_schema(conn)
     after = schema_objects(conn)
     return (
         {n: t for n, t in middle.items() if n not in before},
@@ -282,6 +284,9 @@ def _load_files(vault_root: Path, conn: sqlite3.Connection, staged: Staged, revi
                      if ownership.is_markdown(path) and page_witnesses.get(path) != digest],
                     staged.projected_pages, page_witnesses,
                 )
+        cursor = ""
+        while (following := page_lifetimes.bootstrap(conn, cursor)) is not None:
+            cursor = following
         conn.execute("COMMIT")
     except BaseException:
         conn.execute("ROLLBACK")
