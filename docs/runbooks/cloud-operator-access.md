@@ -61,11 +61,14 @@ run it over the admin login, with the template on standard input and the output
 piped to the store:
 
 ```bash
-ssh exomem-admin@<server> "sudo bash -c $(printf %q "$(cat issue-reader.sh)")" < infra/helm/platform/templates/routine-reader.yaml | tr -d '\n' | <write one line to the secret store>
+line=$(ssh exomem-admin@<server> "sudo bash -c $(printf %q "$(cat issue-reader.sh)")" < infra/helm/platform/templates/routine-reader.yaml) && test -n "$line" && printf '%s' "$line" | <write one line to the secret store>; unset line
 ```
 
-The block refuses any input other than the reader's ServiceAccount and its
-ClusterRoleBinding, because it applies its input as cluster-admin.
+The `test -n` stops a failed issue from storing an empty line over the old
+credential. The block applies its input as cluster-admin, so it refuses input
+whose objects are not, by kind and name, the reader's ServiceAccount and its
+ClusterRoleBinding. It does not check their contents: feed it only the
+template from the release checkout.
 
 <!-- rehearsed: issue-reader -->
 ```bash
