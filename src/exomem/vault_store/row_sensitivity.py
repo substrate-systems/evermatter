@@ -63,9 +63,11 @@ def capture(
     candidates: dict[_Owner, _Resolved | None] = {}
     for ordinal, item in enumerate(inputs):
         for source in item.resolved_current:
-            stamp, sha256 = source.lifetime, source.guard.expected_content_hash
+            # Only a store page carries a class proof; a preserved original's bound guard names no page.
+            stamp = source.lifetime
+            sha256 = getattr(source.guard, "expected_content_hash", None)
             if (source.canonical_ref is None or stamp is None or stamp.path != source.path
-                    or source.guard.leaf_policy != "store" or sha256 is None):
+                    or getattr(source.guard, "leaf_policy", None) != "store" or sha256 is None):
                 continue
             owner = ordinal, source.canonical_ref
             if owner in wanted:

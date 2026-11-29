@@ -136,6 +136,7 @@ def is_conflict_copy(name: str) -> bool:
 # fail-closed floor, not "no governance in effect". See `_blocked`.
 BLOCKED_FINGERPRINT = "blocked"
 
+# nosemgrep: ep-word-set -- the selector keys the governance scope schema fixes, not a vocabulary
 _SCOPE_METADATA_SELECTORS = ("paths", "projects", "tags", "types", "classes", "refs")
 _SCOPE_SELECTOR_FIELDS = (*_SCOPE_METADATA_SELECTORS, sensitivity_classes.FIELD)
 _SCOPE_ALLOWED_FIELDS = frozenset(
