@@ -50,6 +50,7 @@ from ..semantic_index import SemanticParentIndexState
 from . import (
     block_names,
     dependency_pass,
+    name_mention_pass,
     read,
     referrer_review,
     relationships,
@@ -335,6 +336,13 @@ def resume_dependencies(
     ).resume_dependencies(cursor)
 
 
+def resume_name_mentions(tx: Connection, root: Path, before: tuple, keys: list[str]) -> None:
+    """Re-derive one bounded step of the pages that the Entity name walks of ``keys`` move."""
+    _Derivation(
+        tx, root, written=[], removed=[], refreshed=[], existing=frozenset(), before=before,
+    ).resume_name_mentions(keys)
+
+
 class _Derivation:
     def __init__(
         self,
@@ -447,7 +455,14 @@ class _Derivation:
         return read.link_target_exists(self.tx, self.root, rel)
 
     def _entity_names(self) -> name_mentions.NameIndex:
-        """The Entity registry at the exact canonical revision this drain reads."""
+        """The Entity registry at the exact canonical revision this drain reads.
+
+        Built once per Entity name generation, which every commit that may change a name renews.
+        """
+        generation = name_mention_pass.entity_generation(self.tx)
+        cached = name_mention_pass.cached_names(self.root, generation)
+        if cached is not None:
+            return cached
         revision = self.before_triple[1] if self.before_triple is not None else None
         resident = semantic_contract.borrow_published_corpus(self.root) if revision is not None else None
         prefix = entity_recurrence.entities_prefix()
@@ -462,7 +477,9 @@ class _Derivation:
                     (prefix, prefix + read.AFTER),
                 )
             )
-        return name_mentions.index_frontmatter(self.root, facts)
+        names = name_mentions.index_frontmatter(self.root, facts)
+        name_mention_pass.remember_names(self.root, generation, names)
+        return names
 
     # ------------------------------------------------------------------ run
 
@@ -511,14 +528,16 @@ class _Derivation:
             epistemic_graph.drop_page_graph_rows(self.tx, rel, unit_links=self.unit_links)
         self._write_graph_batch(list(derived), graph, charge=self.metered)
         dependents, linking = self._dependents(before, after_entries, before_resolver, resolver)
+        named, charged = self._name_mention_dependents(graph.entity_names, set(dependents))
+        if named:
+            dependents, linking = sorted({*dependents, *named}), linking | charged
         self._write_graph_batch(dependents, graph, charge=linking, require_live=True)
         if self.stamp_unit_links:
             epistemic_graph.stamp_unit_links_generation(self.tx)
         return replace(delta, pending_dependencies=frozenset(self.pending_dependencies),
                        name_lookup_work=self.name_lookup_work)
 
-    def resume_dependencies(self, cursor: dependency_pass.DependencyPass) -> bool:
-        """Re-derive one bounded batch of linkers and advance the cursor in this transaction."""
+    def _continuation_inputs(self) -> _GraphInputs:
         held = resident_catalogue.held(self.root, self.before_triple)
         # The continuation only binds claims and never edits the shared name maps.
         resolver = (
@@ -529,12 +548,15 @@ class _Derivation:
             from .. import prior_claims
 
             resolver.bound_claims = prior_claims.from_connection(self.root, self.tx)
-        inputs = _GraphInputs(
+        return _GraphInputs(
             resolver, epistemic_graph.graph_registry_stamps(self.root), self.type_basis, self._entity_names(),
         )
+
+    def resume_dependencies(self, cursor: dependency_pass.DependencyPass) -> bool:
+        """Re-derive one bounded batch of linkers and advance the cursor in this transaction."""
+        inputs = self._continuation_inputs()
         paths, following = cursor.batch(
-            self.tx, min(self.dependency_limit, dependency_pass.NAME_MENTION_BATCH)
-            if cursor.name_keys else self.dependency_limit, include_relationships=self.stored_relationships,
+            self.tx, self.dependency_limit, include_relationships=self.stored_relationships,
         )
         live_paths = set(paths) - {cursor.path}
         self._write_graph_batch(
@@ -547,6 +569,40 @@ class _Derivation:
             dependency_pass.save(self.tx, following)
             return False
         return True
+
+    def resume_name_mentions(self, keys: list[str]) -> None:
+        """Re-derive one bounded step of the name walks of ``keys`` and record where each stands."""
+        walks = name_mention_pass.for_keys(self.tx, keys)
+        if not walks or name_mention_pass.yield_to_owner_pass(self.tx):
+            return
+        inputs = self._continuation_inputs()
+        found, remaining, ended = name_mention_pass.advance(
+            self.tx, walks, names=inputs.entity_names, covered=frozenset(),
+            candidates=name_mention_pass.StoreCandidates(self.tx, self.root),
+        )
+        self._write_graph_batch(sorted(found), inputs, require_live=True)
+        if self.stamp_unit_links:
+            epistemic_graph.stamp_unit_links_generation(self.tx)
+        name_mention_pass.store(self.tx, remaining, ended)
+
+    def _name_mention_dependents(
+        self, names: name_mentions.NameIndex, scheduled: set[str],
+    ) -> tuple[set[str], set[str]]:
+        """The first step of the name walks that this batch's Entities started, and the pages of it
+        that draw on a metered Entity's room. The rest of each walk runs after every due intent."""
+        entities = [rel for rel in (*self.written, *self.removed) if rel in self.dependency_revisions]
+        walks = name_mention_pass.for_paths(self.tx, entities) if entities else []
+        if not walks or name_mention_pass.yield_to_owner_pass(self.tx):
+            return set(), set()
+        self.name_lookup_work = True
+        found, remaining, ended = name_mention_pass.advance(
+            self.tx, walks, names=names,
+            covered={*self.written, *self.refreshed, *self.removed, *scheduled},
+            candidates=name_mention_pass.StoreCandidates(self.tx, self.root),
+        )
+        name_mention_pass.store(self.tx, remaining, ended)
+        named = set(found)
+        return named, named if {walk.path for walk in walks} & self.metered else set()
 
     def _resolver_entries(self) -> dict[str, str | None]:
         """The ``(path, title)`` of every page that the catalogue holds in the vault scope.
@@ -802,27 +858,23 @@ class _Derivation:
         edited -= moved
         resolvers = (before_resolver, after_resolver)
         receipted = (edited | moved) & self.dependency_revisions.keys()
-        previous = dependency_pass.for_paths(self.tx, sorted(receipted))
-        name_targets = {path for path, cursor in previous.items() if cursor.name_keys}
-        self.name_lookup_work = bool(name_targets)
-        chunked = (receipted - self.metered) | name_targets
+        chunked = receipted - self.metered
         if "graph_dependency_pass" not in self.projections:
             chunked.clear()
         # Authored dependents of originals draw on the original batch's capacity floor.
         # Stored dependents use the same receipt across bounded, separately reserved batches.
-        stored_only = (receipted & self.metered) - chunked if self.stored_relationships else set()
+        stored_only = receipted & self.metered if self.stored_relationships else set()
         found = epistemic_graph.dependent_paths(
             self.tx, self._paths_and_priors(moved - chunked), resolvers,
         )
         found |= epistemic_graph.dependent_paths(
             self.tx, self._paths_and_priors(edited - chunked), resolvers, fragments_only=True,
         )
+        previous = dependency_pass.for_paths(self.tx, sorted(chunked | stored_only))
         covered = set(self.written) | set(self.refreshed) | set(self.removed)
         scheduled = covered | found
         assigned: set[tuple[str, bool]] = set()
-        assigned_names: set[str] = set()
-        name_lookups = dependency_pass.NameLookups()
-        remaining = min(self.dependency_limit, dependency_pass.NAME_MENTION_BATCH) if name_targets else self.dependency_limit
+        remaining = self.dependency_limit
         metered_dependents: set[str] = set()
         for target in sorted(chunked | stored_only, key=lambda path: (self.dependency_revisions[path], path)):
             keys = (
@@ -830,30 +882,26 @@ class _Derivation:
                 if target not in stored_only else set()
             )
             fragments_only = target not in moved
-            name_keys: tuple[str, ...] = ()
             if older := previous.get(target):
                 # A newer edit keeps the dropped names the earlier receipt still has to re-land.
                 keys.update(older.keys)
                 fragments_only = fragments_only and older.fragments_only
-                name_keys = tuple(name for name in older.name_keys if name not in assigned_names)
-                assigned_names.update(name_keys)
             # One receipt owns each shared lookup key for the transaction. The oldest receipt
             # keeps reads of this revision waiting even when later pages share its unfinished key.
             unassigned = tuple(key for key in sorted(keys) if (key, fragments_only) not in assigned)
             assigned.update((key, fragments_only) for key in unassigned)
             cursor = dependency_pass.DependencyPass(
-                target, self.dependency_revisions[target], unassigned, fragments_only, name_keys=name_keys,
+                target, self.dependency_revisions[target], unassigned, fragments_only,
             )
             # A folder restore already derived its own links against all restored pages.
             # Spend the continuation budget only on sources that still need to run.
             paths, following = cursor.batch(
                 self.tx, remaining, covered=scheduled, include_relationships=self.stored_relationships,
-                name_lookups=name_lookups,
             )
             remaining -= len(paths)
             found.update(paths)
             scheduled.update(paths)
-            if target in self.metered:
+            if target in stored_only:
                 metered_dependents.update(paths)
             if following is not None:
                 dependency_pass.save(self.tx, following)

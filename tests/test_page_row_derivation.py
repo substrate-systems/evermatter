@@ -28,7 +28,7 @@ from exomem import (
     vault,
 )
 from exomem.vault import WikilinkResolver
-from exomem.vault_store import dependency_pass
+from exomem.vault_store import name_mention_pass
 
 ALPHA = "Knowledge Base/Notes/alpha.md"
 BETA = "Knowledge Base/Notes/beta.md"
@@ -197,20 +197,62 @@ def test_lexical_candidates_hold_terms_the_search_tokenizer_discards(tmp_path: P
     assert not lexstore.name_mention_candidates(catalogue, "tm services", after=0, limit=1, indexed=True)
 
 
-def test_large_alias_edit_yields_even_when_names_match_no_pages() -> None:
+def test_large_alias_edit_yields_even_when_names_match_no_pages(tmp_path: Path) -> None:
     conn = sqlite3.connect(":memory:")
     epistemic_graph.create_row_schema(conn, publication=False)
     lexstore.create_catalogue_schema(conn)
-    cursor = dependency_pass.DependencyPass(
-        HARBOUR, 1, (), False, name_keys=tuple(f"generated alias {i}" for i in range(500)),
-    )
+    walks = [name_mention_pass.Walk(f"generated alias {i}", HARBOUR) for i in range(500)]
     lookups = []
     conn.set_trace_callback(lookups.append)
 
-    paths, following = cursor.batch(conn, 20)
+    found, remaining, ended = name_mention_pass.advance(
+        conn, walks, names=name_mentions.index_spellings([]), covered=(),
+        candidates=name_mention_pass.StoreCandidates(conn, tmp_path),
+    )
 
-    assert not paths and following is not None
-    assert 0 < len(lookups) <= dependency_pass.NAME_MENTION_BATCH
+    assert not found and not ended and len(remaining) == 500
+    assert 0 < len(lookups) <= name_mention_pass.NAME_MENTION_BATCH
+
+
+class _Pages:
+    """A catalogue without a name index: the walks must scan it."""
+
+    def __init__(self, texts: dict[str, str]) -> None:
+        self.texts, self.scans, self.reads = texts, 0, []
+
+    def seek(self, key: str, after: str, size: int) -> None:
+        return None
+
+    def scan(self, after: str, size: int) -> list[tuple[str, str]]:
+        self.scans += 1
+        held = after.removeprefix(name_mention_pass.SCAN)
+        return [(path, f"{name_mention_pass.SCAN}{path}") for path in sorted(self.texts) if path > held][:size]
+
+    def sources(self, paths) -> dict[str, str]:
+        self.reads.extend(paths)
+        return {path: self.texts[path] for path in paths}
+
+
+def test_name_walks_without_an_index_share_one_scan() -> None:
+    conn = sqlite3.connect(":memory:")
+    epistemic_graph.create_row_schema(conn, publication=False)
+    index = name_mentions.build_index([
+        SimpleNamespace(path="E/Reed.md", names=("Reed Harbour", "Reed")),
+        SimpleNamespace(path="E/Willow.md", names=("Willow",)),
+    ])
+    texts = {f"Notes/{number:02}.md": "The reed bed and the willow tree." for number in range(30)}
+    texts.update({"Notes/07.md": "Reed Harbour opened.", "Notes/19.md": "Willow replied."})
+    pages = _Pages(texts)
+    walks = [name_mention_pass.Walk(key, "E/Reed.md", phase=name_mention_pass.CANDIDATES)
+             for key in ("reed", "reed harbour", "willow")]
+
+    found, remaining, ended = name_mention_pass.advance(
+        conn, walks, names=index, covered=(), candidates=pages,
+    )
+
+    assert sorted(found) == ["Notes/07.md", "Notes/19.md"]
+    assert (pages.scans, sorted(pages.reads)) == (1, sorted(texts))
+    assert not remaining and len(ended) == 3
 
 
 def test_unlinked_entity_names_derive_page_and_unit_edges(tmp_path: Path) -> None:

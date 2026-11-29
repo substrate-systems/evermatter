@@ -1637,6 +1637,26 @@ def enrich_page_state(
     )
 
 
+def authored_body(body: str, rel_path: str) -> tuple[str, dict[str, Any]]:
+    """The page body that the semantic parse reads, and the positions of the prose it carries.
+
+    Reserved attribution is not authored semantic content: it is blanked, keeping positions and line
+    numbers for the surrounding prose. The name-mention walk reads a page's prose through this too.
+    """
+    from . import provenance
+
+    owned = provenance.parse_owned_origin(body, owner_path=rel_path).spans
+    # This separately versioned namespace holds parser positions, never caller decisions.
+    prose_carriers = {
+        "format": 1, "body_length": len(body), "owned": owned,
+        "withheld": provenance.withheld_spans(body, owner_path=rel_path),
+    }
+    for start, end in reversed(owned):
+        request_budget.checkpoint()
+        body = body[:start] + re.sub(r"[^\n]", " ", body[start:end]) + body[end:]
+    return body, prose_carriers
+
+
 def _parse_page_state(
     vault_root: Path,
     path: Path | str,
@@ -1668,19 +1688,7 @@ def _parse_page_state(
     normalized_id = normalize_id(frontmatter.get(ID_FIELD))
     registry = relation_registry or globals()["relation_registry"].core_registry()
     language = language_registry or semantic_language_registry.core_registry()
-    from . import provenance
-
-    # Reserved attribution is not authored semantic content. Blank it before
-    # parsing, retaining positions and line numbers for the surrounding prose.
-    owned = provenance.parse_owned_origin(body, owner_path=rel_path).spans
-    # This separately versioned namespace holds parser positions, never caller decisions.
-    prose_carriers = {
-        "format": 1, "body_length": len(body), "owned": owned,
-        "withheld": provenance.withheld_spans(body, owner_path=rel_path),
-    }
-    for start, end in reversed(owned):
-        request_budget.checkpoint()
-        body = body[:start] + re.sub(r"[^\n]", " ", body[start:end]) + body[end:]
+    body, prose_carriers = authored_body(body, rel_path)
     candidates = semantic_units.scan_semantic_units(body, path=rel_path)
     document = semantic_units.parse_semantic_units(
         body,

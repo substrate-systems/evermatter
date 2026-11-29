@@ -1200,7 +1200,7 @@ def _write_without_graph_repair(
     return int(checkpoint.generation)
 
 
-def test_entity_name_repair_stays_pending_and_survives_a_superseding_edit(
+def test_entity_name_repair_serves_reads_while_pending_and_survives_a_superseding_edit(
     vault: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     entity = "Knowledge Base/Entities/Libraries/Amber Registry.md"
@@ -1221,7 +1221,7 @@ def test_entity_name_repair_stays_pending_and_survives_a_superseding_edit(
     _write_without_graph_repair(vault, monkeypatch, {entity: active})
     index_sync.drain_graph_work(vault)
     assert 0 < len(mentions()) <= 20
-    assert not graph.available()
+    assert graph.available()
     assert deferred_index.list_graph_paths(vault) == [entity]
 
     _write_without_graph_repair(vault, monkeypatch, {entity: active.replace("active", "retired")})
@@ -1233,6 +1233,35 @@ def test_entity_name_repair_stays_pending_and_survives_a_superseding_edit(
     assert not deferred_index.list_graph_paths(vault)
     assert graph.available()
     assert not mentions()
+
+
+def test_a_new_name_rederives_no_page_that_only_holds_it_in_another_case(
+    vault: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    entity = "Knowledge Base/Entities/Libraries/Mercury.md"
+    (vault / entity).parent.mkdir(parents=True)
+    notes = {f"Knowledge Base/Notes/Insights/reading-{i:02}.md" for i in range(45)}
+    for rel in notes:
+        (vault / rel).write_text(_page("Reading", "The mercury reading rose."), encoding="utf-8")
+    _seed_live_freshness(vault)
+    graph = EpistemicGraphIndex(vault)
+    graph.rebuild_all()
+    _write_without_graph_repair(vault, monkeypatch, {
+        entity: "---\ntitle: Mercury\ntype: entity\nentity_type: library\nstatus: active\n---\n",
+    })
+    derived = []
+    real = EpistemicGraphIndex._drain_source
+
+    def counted(self, rel):  # noqa: ANN001, ANN202 - the drain's own source read
+        derived.append(rel)
+        return real(self, rel)
+
+    monkeypatch.setattr(EpistemicGraphIndex, "_drain_source", counted)
+    index_sync.drain_graph_work(vault)
+
+    assert not deferred_index.list_graph_paths(vault)
+    assert graph.available()
+    assert not set(derived) & notes
 
 
 def test_standalone_entity_creation_leaves_only_scoped_graph_repair(

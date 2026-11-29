@@ -20,7 +20,13 @@ import pytest
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_migration import ALPHA, vault  # noqa: F401
 from test_vault_store_read_write import stored, writer  # noqa: F401
-from test_vault_store_write_path import bm25_paths, planned, served, store_rows  # noqa: F401
+from test_vault_store_write_path import (  # noqa: F401
+    bm25_paths,
+    planned,
+    revision,
+    served,
+    store_rows,
+)
 
 from exomem import (
     delete_directory,
@@ -34,7 +40,7 @@ from exomem import (
 from exomem import vault as vault_module
 from exomem.cli_ops import OpError
 from exomem.collection_store import connection, runtime
-from exomem.vault_store import derivation, derive, projection, read, verify, write
+from exomem.vault_store import derivation, derive, projection, read, rederive, verify, write
 
 SMALL = "Knowledge Base/Notes/Small.md"
 LARGE = "Knowledge Base/Notes/Large.md"
@@ -174,42 +180,99 @@ class Killed(BaseException):
     """The process stopping mid-transaction: no handler of ordinary errors catches it."""
 
 
-def test_name_mention_dependency_receipt_survives_an_interrupted_batch(stored, writer, monkeypatch):  # noqa: F811
-    entity = "Knowledge Base/Entities/Libraries/Amber Registry.md"
-    active = b"---\ntitle: Amber Registry\ntype: entity\nentity_type: library\nstatus: active\n---\n"
+AMBER = "Knowledge Base/Entities/Libraries/Amber Registry.md"
+AMBER_TEXT = b"---\ntitle: Amber Registry\ntype: entity\nentity_type: library\nstatus: active\n---\n"
+MENTIONS = "SELECT COUNT(*) FROM graph_edges WHERE origin = 'name_mention'"
+WALKS = "SELECT name_key, phase, after FROM graph_name_mention_pass"
+
+
+def name_amber_in_notes(store_writer, count):
     source = b"---\ntype: insight\n---\n\nAmber Registry replied.\n"
-    write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "test", puts=tuple(
-        write.PagePut(f"Knowledge Base/Notes/Name repair {number}.md", source) for number in range(21)
+    write.commit(store_writer, write.StoreChange(write.Origin.GOVERNED, "test", puts=tuple(
+        write.PagePut(f"Knowledge Base/Notes/Name repair {number:02}.md", source) for number in range(count)
     )))
 
-    def queue_entity(raw):
-        with monkeypatch.context() as patch:
-            patch.setattr(derivation, "drain", lambda *_args, **_kwargs: None)
-            write.commit(writer, write.StoreChange(
-                write.Origin.GOVERNED, "test", puts=(write.PagePut(entity, raw),),
-            ))
 
-    queue_entity(active)
-    real = derive.resume_dependencies
+def queue_amber(store_writer, monkeypatch, raw=AMBER_TEXT):
+    """Commit the Entity and leave its derivation queued."""
+    with monkeypatch.context() as patch:
+        patch.setattr(derivation, "drain", lambda *_args, **_kwargs: None)
+        write.commit(store_writer, write.StoreChange(write.Origin.GOVERNED, "test", puts=(write.PagePut(AMBER, raw),)))
+
+
+def test_an_entity_receipt_completes_before_its_name_walk(stored, writer, monkeypatch):  # noqa: F811
+    name_amber_in_notes(writer, 21)
+    queue_amber(writer, monkeypatch)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(derivation, "_walk_name_mentions", lambda *_args: False)
+        derivation.drain(stored, writer)
+    head = revision(stored)
+    with closing(connection.open_reader(connection.store_path(stored))) as reader:
+        assert not derivation.holds_back(reader, head)
+        figures = derivation.figures(reader)
+    assert (figures["derived_pending"], figures["name_mentions_pending"]) == (0, 1)
+    assert store_rows(stored, MENTIONS) == [(20,)]
+
+    derivation.drain(stored, writer)
+    with closing(connection.open_reader(connection.store_path(stored))) as reader:
+        assert derivation.figures(reader)["name_mentions_pending"] == 0
+    assert store_rows(stored, MENTIONS) == [(21,)]
+
+
+def test_name_walk_survives_an_interrupted_step(stored, writer, monkeypatch):  # noqa: F811
+    name_amber_in_notes(writer, 21)
+    queue_amber(writer, monkeypatch)
+    real = derive.resume_name_mentions
 
     def interrupted(*args, **kwargs):
         real(*args, **kwargs)
         raise Killed
 
     with monkeypatch.context() as patch:
-        patch.setattr(derive, "resume_dependencies", interrupted)
+        patch.setattr(derive, "resume_name_mentions", interrupted)
         with pytest.raises(Killed):
             derivation.drain(stored, writer)
-    count = "SELECT COUNT(*) FROM graph_edges WHERE origin = 'name_mention'"
-    assert store_rows(stored, count) == [(20,)]
-    assert store_rows(stored, "SELECT path FROM store_derivation_queue") == [(entity,)]
+    assert store_rows(stored, MENTIONS) == [(20,)]
+    assert store_rows(stored, "SELECT path FROM store_derivation_queue") == []
+    assert [key for key, _phase, _after in store_rows(stored, WALKS)] == ["amber registry"]
 
-    queue_entity(active.replace(b"active", b"retired"))
+    queue_amber(writer, monkeypatch, AMBER_TEXT.replace(b"active", b"retired"))
     derivation.started(stored, writer)
     derivation.drain(stored, writer)
-    assert store_rows(stored, count) == [(0,)]
-    assert store_rows(stored, "SELECT path FROM graph_dependency_pass") == []
+    assert store_rows(stored, MENTIONS) == [(0,)]
+    assert store_rows(stored, WALKS) == []
     assert store_rows(stored, "SELECT path FROM store_derivation_queue") == []
+
+
+def test_an_entity_edit_that_keeps_its_names_keeps_its_walk(stored, writer, monkeypatch):  # noqa: F811
+    name_amber_in_notes(writer, 45)
+    queue_amber(writer, monkeypatch)
+    with monkeypatch.context() as patch:
+        patch.setattr(derivation, "_walk_name_mentions", lambda *_args: False)
+        derivation.drain(stored, writer)
+        walked = store_rows(stored, WALKS)
+        assert walked and walked[0][2]
+
+        queue_amber(writer, monkeypatch, AMBER_TEXT + b"\nA body-only edit.\n")
+        assert store_rows(stored, WALKS) == walked
+        derivation.drain(stored, writer)
+    assert store_rows(stored, MENTIONS) == [(40,)]
+
+    derivation.drain(stored, writer)
+    assert store_rows(stored, MENTIONS) == [(45,)]
+    assert store_rows(stored, WALKS) == []
+
+
+def test_a_name_change_during_the_owner_pass_leaves_the_pages_to_it(stored, writer, monkeypatch):  # noqa: F811
+    name_amber_in_notes(writer, 3)
+    with writer.handle.transaction() as tx:
+        rederive.record_overlay_change(tx, revision(stored) + 1)
+        tx.execute("INSERT OR REPLACE INTO store_meta(key, value) VALUES (?, '1')", (rederive.PASS,))
+
+    queue_amber(writer, monkeypatch)
+    assert store_rows(stored, WALKS) == []
+    assert store_rows(stored, "SELECT value FROM store_meta WHERE key = ?", rederive.PASS) == []
 
 
 @pytest.mark.parametrize("rename_title", [False, True])

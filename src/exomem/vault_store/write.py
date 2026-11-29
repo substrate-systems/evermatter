@@ -26,10 +26,10 @@ from .. import epistemic_graph, lexstore, vault
 from ..cli_ops import OpError
 from ..collection_store import connection
 from . import (
-    dependency_pass,
     derivation,
     derive,
     mode,
+    name_mention_pass,
     ownership,
     read,
     rederive,
@@ -1025,7 +1025,7 @@ def commit(
         _degrade_moves(tx, change.paths)
         now = timestamp()
         audit = _Trail(tx, revision, change, now)
-        prior_names = dependency_pass.canonical_name_spellings(tx, writer.root, change.page_paths)
+        prior_names = name_mention_pass.canonical_name_spellings(tx, writer.root, change.page_paths)
         for put in change.puts:
             expected = change.expect.get(put.rel) if change.relationship_change is not None else None
             _put_page(
@@ -1085,9 +1085,8 @@ def commit(
                 *(landing.identity.parent_path for landing in change.anchor_landings if landing.previous is not None),
             )),
         )
-        dependency_pass.retain_name_changes(
-            tx, prior_names, dependency_pass.canonical_name_spellings(tx, writer.root, change.page_paths),
-            revision,
+        name_mention_pass.retain(
+            tx, prior_names, name_mention_pass.canonical_name_spellings(tx, writer.root, change.page_paths),
         )
         for held in change.resolves_held:
             _drop_held(tx, held)

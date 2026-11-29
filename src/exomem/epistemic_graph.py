@@ -27,7 +27,6 @@ from contextlib import ExitStack, closing, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
-from functools import partial
 from pathlib import Path
 from typing import Any, Literal, NamedTuple, TypeVar
 
@@ -2860,8 +2859,9 @@ def _indexed_entity_name_spellings(conn: sqlite3.Connection) -> dict[str, frozen
 
 def _refresh_entity_name_spellings(
     root: Path, conn: sqlite3.Connection, paths: Collection[str], resolver: vault_module.WikilinkResolver,
-) -> tuple[name_mentions.NameIndex, dict[str, set[str]], dict[str, str]]:
-    """Use the graph's committed Entity generation plus the pages selected for this batch."""
+) -> tuple[name_mentions.NameIndex, dict[str, dict[str, frozenset[str]]], dict[str, str]]:
+    """Use the graph's committed Entity generation plus the pages selected for this batch: the name
+    index, each touched Entity's changed keys with their spellings, and the witnesses read."""
     before = _indexed_entity_name_spellings(conn)
     touched = {path for path in paths if path.startswith(entity_recurrence.entities_prefix())}
     if not touched:
@@ -2875,35 +2875,47 @@ def _refresh_entity_name_spellings(
         facts.append((rel, vault_module.parse_frontmatter(raw)[0]))
         witnesses[rel] = vault_module.content_hash(raw)
     current = name_mentions.index_frontmatter(root, facts).names_by_path
-    changed = {
-        path: keys for path in touched if (keys := name_mentions.changed_keys(
-            {path: before.get(path, frozenset())}, {path: current.get(path, frozenset())},
-        ))
-    }
+    changed = name_mentions.changed_spellings(
+        {path: before.get(path, frozenset()) for path in touched},
+        {path: current.get(path, frozenset()) for path in touched},
+    )
     names = {path: spellings for path, spellings in before.items() if path not in touched}
     names.update(current)
     return name_mentions.index_spellings(names.items()), changed, witnesses
 
 
-def _file_name_mention_candidates(
-    root: Path, conn: sqlite3.Connection, key: str, after: str, limit: int,
-) -> list[tuple[str, str]]:
-    from . import lexstore
+class _FileNameCandidates:
+    """A file-mode walk's name candidates: the file catalogue's index, or the graph's page membership."""
 
-    mode, _, position = after.partition(":")
-    resolved = lexstore.get_store(root).file_name_mention_candidates(
-        key, after=after, limit=limit,
-    )
-    if resolved is not None:
-        return resolved
-    # The open graph probe holds the complete previous page membership. A new
-    # page is independently queued and derives with the latest Entity names.
-    prefix = f"file:{managed_join('')}"
-    seek = f"file:{position}" if mode == "scan" else prefix
-    return [(path, f"scan:{path}") for (path,) in conn.execute(
-        "SELECT path FROM graph_nodes WHERE node_key > ? AND node_key < ? ORDER BY node_key LIMIT ?",
-        (seek, prefix[:-1] + "0", limit),
-    )]
+    def __init__(self, root: Path, conn: sqlite3.Connection) -> None:
+        self.root, self.conn = root, conn
+
+    def seek(self, key: str, after: str, size: int) -> list[tuple[str, str]] | None:
+        from . import lexstore
+
+        return lexstore.get_store(self.root).file_name_mention_candidates(key, after=after, limit=size)
+
+    def scan(self, after: str, size: int) -> list[tuple[str, str]]:
+        from .vault_store import name_mention_pass
+
+        # The open graph probe holds the complete previous page membership. A new
+        # page is independently queued and derives with the latest Entity names.
+        # A path position orders as its node key does, so walks can share this scan.
+        prefix = f"file:{managed_join('')}"
+        position = after.removeprefix(name_mention_pass.SCAN) if after.startswith(name_mention_pass.SCAN) else ""
+        return [(path, f"{name_mention_pass.SCAN}{path}") for (path,) in self.conn.execute(
+            "SELECT path FROM graph_nodes WHERE node_key > ? AND node_key < ? ORDER BY node_key LIMIT ?",
+            (f"file:{position}" if position else prefix, prefix[:-1] + "0", size),
+        )]
+
+    def sources(self, paths: Sequence[str]) -> dict[str, str]:
+        texts = {}
+        for rel in paths:
+            try:
+                texts[rel] = vault_module.read_guarded_text(self.root, self.root / rel)[0]
+            except (OSError, UnicodeDecodeError, vault_module.PathGuardError):
+                continue  # A page that cannot be read now is queued on its own.
+        return texts
 
 
 def page_graph_rows(
@@ -3620,9 +3632,9 @@ class EpistemicGraphIndex:
             if "dependency_proof" in name and name not in current:
                 conn.execute(f'DROP TRIGGER "{name}"')
         if publication:
-            from .vault_store import dependency_pass
+            from .vault_store import name_mention_pass
 
-            dependency_pass.create_schema(conn)
+            name_mention_pass.create_schema(conn)
             graph_publication.install(conn)
 
     def _connect_existing(
@@ -9943,7 +9955,7 @@ class EpistemicGraphIndex:
     def drain_paths(self, paths: list[Path]) -> dict[str, Any]:
         """Repair one scoped batch and commit exact checkpoint coverage with its rows."""
         from . import graph_drain, index_sync
-        from .vault_store import dependency_pass
+        from .vault_store import name_mention_pass
         from .writer_lease import read_commit_generation
 
         report: dict[str, Any] = {"indexed_files": 0, "published": False, "indexed": ()}
@@ -10028,7 +10040,7 @@ class EpistemicGraphIndex:
         widened = set(input_paths)
         entity_names = None
         name_witnesses: dict[str, str] = {}
-        name_progress: dict[str, dependency_pass.DependencyPass | None] = {}
+        name_walks: tuple[list[name_mention_pass.Walk], list[name_mention_pass.Walk]] = ([], [])
         name_dependents: set[str] = set()
         with closing(self._connect_existing(readonly=True)) as probe:
             probe.execute("BEGIN")
@@ -10080,27 +10092,17 @@ class EpistemicGraphIndex:
                         entity_names, changed_names, name_witnesses = _refresh_entity_name_spellings(
                             self.vault_root, probe, widened, resolver,
                         )
-                        previous = dependency_pass.for_paths(probe, sorted(widened))
-                        covered = widened | affected | later
-                        remaining = dependency_pass.NAME_MENTION_BATCH
-                        name_lookups = dependency_pass.NameLookups()
-                        for path in sorted(previous.keys() | changed_names.keys()):
-                            cursor = previous.get(path) or dependency_pass.DependencyPass(
-                                path, checkpoint.generation, (), False,
+                        walks = name_mention_pass.restarted(
+                            name_mention_pass.for_paths(probe, sorted(widened)), changed_names,
+                        )
+                        if walks:
+                            named, remaining, ended = name_mention_pass.advance(
+                                probe, walks, names=entity_names, covered=widened | affected | later,
+                                candidates=_FileNameCandidates(self.vault_root, probe),
                             )
-                            if keys := changed_names.get(path):
-                                cursor = replace(cursor, key_offset=0, after="", name_keys=tuple(
-                                    sorted(keys | set(cursor.name_keys)),
-                                ))
-                            named, name_progress[path] = cursor.batch(
-                                probe, remaining, covered=covered,
-                                name_candidates=partial(_file_name_mention_candidates, self.vault_root),
-                                name_lookups=name_lookups,
-                            )
+                            name_walks = (remaining, ended)
                             affected.update(named)
                             name_dependents.update(named)
-                            covered.update(named)
-                            remaining -= len(named)
         if affected is None:
             # The topology or schema cannot explain the rows. Check the
             # settled negative under the boundary before scheduling recovery.
@@ -10205,7 +10207,8 @@ class EpistemicGraphIndex:
             withheld: str | None = None
             coverage: _DrainCoverage | None = None
             moved_coverage: set[str] = set()
-            pending_names = {path for path, following in name_progress.items() if following is not None}
+            # The Entities whose name walks continue keep their receipts queued; reads serve meanwhile.
+            pending_names = {walk.path for walk in name_walks[0]}
 
             def retirable() -> dict[str, int]:
                 return {
@@ -10254,8 +10257,6 @@ class EpistemicGraphIndex:
                     self.vault_root, paths=input_paths, deadline=time.monotonic() + 0.05,
                 ) != selected_receipts:
                     withheld = "receipt_revision"
-                elif pending_names:
-                    withheld = "name_mention_dependencies"
                 elif deferred_index.graph_repair_owed_outside(
                     self.vault_root, repaired, deadline=time.monotonic() + 0.05,
                 ):
@@ -10266,13 +10267,9 @@ class EpistemicGraphIndex:
                     withheld = "checkpoint_paths"
                 if target_topology != stored_topology:
                     self._write_resolver_topology(conn, target_topology)
-                for path, following in name_progress.items():
-                    if path not in repaired:
-                        raise _DrainPublicationMoved("entity_name_source_uncovered")
-                    if following is None:
-                        dependency_pass.discard(conn, [path])
-                    else:
-                        dependency_pass.save(conn, following)
+                if any(walk.path not in repaired for walk in (*name_walks[0], *name_walks[1])):
+                    raise _DrainPublicationMoved("entity_name_source_uncovered")
+                name_mention_pass.store(conn, *name_walks)
                 if withheld is not None:
                     if (
                         committed is not None and committed.scope == "paths"
@@ -10286,7 +10283,7 @@ class EpistemicGraphIndex:
                         )
                     else:
                         conn.execute("DELETE FROM graph_meta WHERE key = ?", (_DRAIN_COVERAGE_KEY,))
-                    if pending_names or ack_before != committed or freshness.external_pending(self.vault_root):
+                    if ack_before != committed or freshness.external_pending(self.vault_root):
                         conn.execute(
                             "INSERT OR REPLACE INTO graph_meta(key, value) VALUES (?, ?)",
                             (_READ_BARRIER_KEY, "unavailable"),
@@ -10337,7 +10334,7 @@ class EpistemicGraphIndex:
             if published:
                 self._note_graph_published()
                 self._record_complete_read_publication(resolver)
-            elif pending_names:
+            if pending_names:
                 graph_drain.note_graph_debt()
             if coverage is not None:
                 _log_drain_outcome(len(paths), withheld, coverage)

@@ -80,6 +80,8 @@ class Mention:
     end: int
     written: str
     words: int
+    #: The normalised name that matched, as the index holds it.
+    key: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -147,15 +149,32 @@ def index_spellings(
     return NameIndex(owners, root, {key: frozenset(held) for key, held in forms.items()}, names_by_path)
 
 
-def changed_keys(
+def changed_spellings(
     before: Mapping[str, frozenset[str]], after: Mapping[str, frozenset[str]],
-) -> set[str]:
-    """Identity keys whose Entity ownership or exact single-word spelling changed."""
-    return {
-        entity_recurrence.identity_key(name)
-        for path in before.keys() | after.keys()
-        for name in before.get(path, frozenset()) ^ after.get(path, frozenset())
-    }
+) -> dict[str, dict[str, frozenset[str]]]:
+    """Per Entity, the identity keys whose ownership or exact single-word spelling changed, each with
+    the spellings of it that the Entity had before and has now."""
+    changed: dict[str, dict[str, frozenset[str]]] = {}
+    for path in before.keys() | after.keys():
+        old, new = before.get(path, frozenset()), after.get(path, frozenset())
+        if keys := {entity_recurrence.identity_key(name) for name in old ^ new}:
+            changed[path] = {
+                key: frozenset(name for name in old | new if entity_recurrence.identity_key(name) == key)
+                for key in keys
+            }
+    return changed
+
+
+def walk_index(names: NameIndex, spellings: Mapping[str, Iterable[str]]) -> NameIndex:
+    """An index of just these keys, each with its spellings now and the given ones it had before.
+
+    It finds every page whose rows a change of these names can move: one where a key takes words
+    under the old or the new names, whether or not one Entity answers to it.
+    """
+    return index_spellings(
+        (key, {*held, *(names.forms.get(key, ()) if " " not in key else (key,) if key in names.owners else ())})
+        for key, held in spellings.items()
+    )
 
 
 def candidate_query(identity: str) -> str:
@@ -278,11 +297,7 @@ def find_mentions(text: str, index: NameIndex, mask: Sequence[Span]) -> list[Men
     """
     if not index.owners:
         return []
-    words = _visible_words(text, mask)
-    candidates = _find_spans(text, index, words)
-    separated = _dash_words(text, words)
-    if separated != words:
-        candidates.extend(_find_spans(text, index, separated))
+    candidates = _candidate_spans(text, index, mask)
     # Prefer the full registered spelling over a shorter match at the same
     # position. An ambiguous longer spelling still occupies its words.
     through = 0
@@ -294,8 +309,35 @@ def find_mentions(text: str, index: NameIndex, mask: Sequence[Span]) -> list[Men
         paths = index.owners[key]
         if len(paths) == 1:
             (path,) = paths
-            mentions.append(Mention(path, start, end, text[start:end], len(key.split())))
+            mentions.append(Mention(path, start, end, text[start:end], len(key.split()), key))
     return mentions
+
+
+def _candidate_spans(text: str, index: NameIndex, mask: Sequence[Span]) -> list[tuple[str, int, int]]:
+    words = _visible_words(text, mask)
+    candidates = _find_spans(text, index, words)
+    separated = _dash_words(text, words)
+    if separated != words:
+        candidates.extend(_find_spans(text, index, separated))
+    return candidates
+
+
+def keys_in_prose(rel_path: str, source: str, index: NameIndex) -> frozenset[str]:
+    """The names of ``index`` whose words a page's prose holds, read from its source as its graph
+    rows read it. A name-change walk re-derives a candidate page only when this holds a walk's key.
+    """
+    from . import semantic_contract, vault
+
+    if not index.owners:
+        return frozenset()
+    logical = source.replace("\r\n", "\n").replace("\r", "\n")
+    _frontmatter, body, _ = vault.parse_frontmatter(logical)
+    body, carriers = semantic_contract.authored_body(body, rel_path)
+    try:
+        regions = page_prose_regions(body, carriers)
+    except markdown_regions.MarkdownPositionError:
+        return frozenset()  # The graph offers no mention for such a page either.
+    return frozenset(key for key, _start, _end in _candidate_spans(body, index, regions.mask))
 
 
 def _visible_words(text: str, mask: Sequence[Span]) -> list[Span]:

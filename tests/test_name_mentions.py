@@ -63,7 +63,10 @@ def test_name_changes_distinguish_spelling_and_ownership() -> None:
         _entry("E/Reed.md", "AMBER TANNERY", "REED"),
         _entry("E/Willow.md", "Willow"),
     ])
-    assert name_mentions.changed_keys(before.names_by_path, after.names_by_path) == {"reed", "willow"}
+    assert name_mentions.changed_spellings(before.names_by_path, after.names_by_path) == {
+        "E/Reed.md": {"reed": {"Reed", "REED"}, "willow": {"Willow"}},
+        "E/Willow.md": {"willow": {"Willow"}},
+    }
 
 
 def test_candidate_terms_cover_the_exact_matchers_normalisation() -> None:

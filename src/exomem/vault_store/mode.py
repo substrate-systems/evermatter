@@ -230,6 +230,8 @@ STORE_FIGURES = (
     "derived_failed",
     "derived_failed_by_code",
     "oldest_derivation_age_seconds",
+    "name_mentions_pending",
+    "name_mentions_failed",
     "unit_anchors",
 )
 
