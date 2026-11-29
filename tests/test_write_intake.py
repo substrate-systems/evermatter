@@ -2484,6 +2484,20 @@ def test_personal_receipt_release_uses_the_original_verified_login(
         assert resent.value.code == "QUEUED_WRITE_STATUS_UNAVAILABLE"
         assert resent.value.details == {"status": "retryable", "committed": None}
         unreadable.clear()
+
+        @contextmanager
+        def login_lapses_during_read(root):
+            with snapshot(root) as connection:
+                unreadable.add(sender.origin_session.session_id)
+                yield connection
+
+        # A list names no single save, so a login unconfirmed after its read stays retryable too.
+        with monkeypatch.context() as lapse:
+            lapse.setattr(write_intake, "_bounded_receipt_snapshot", login_lapses_during_read)
+            with pytest.raises(OpError) as listed:
+                _send(review, vault, {"mode": "queued-write"}, principal=sender, scope=None)
+        assert listed.value.code == "QUEUED_WRITE_STATUS_UNAVAILABLE"
+        unreadable.clear()
         revoked.add(sender.origin_session.session_id)
         with pytest.raises(OpError) as stale:
             _send(review, vault, {"mode": "queued-write", "ref": ref}, principal=sender, scope=None)
