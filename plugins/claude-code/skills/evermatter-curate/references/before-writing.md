@@ -26,7 +26,9 @@ exist. A passing name needs no link. When the note is about an identity that has
 create the Entity in the same turn, within your confirmation rules. When a write returns `entity_candidate`,
 resolve before you create, and hydrate an existing Entity before you make a second one. When it returns
 `undeclared_referents`, create the Entity from the returned route only for a durable referent
-([mutation-results](mutation-results.md)).
+([mutation-results](mutation-results.md)). When a write returns `unlinked_mentions`, remove any
+edits you do not want before sending the page's `call`. Dismiss a mention by its review ref if
+the name should stay plain.
 
 Write a name as its source spells it. Keep the diacritics, the case and the punctuation, and never
 transliterate or "correct" a name to an ASCII form. The page title keeps that spelling. When you infer or

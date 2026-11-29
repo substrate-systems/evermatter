@@ -44,16 +44,21 @@ carrier narrow capture rather than widen it -- the opposite of the point.
 from __future__ import annotations
 
 import logging
+import posixpath
 import threading
 import time
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from .kbdir import managed_relative, managed_root
+
+if TYPE_CHECKING:
+    from .name_mentions import Mention
+    from .vault import TitleLinkView, WikilinkResolver
 
 log = logging.getLogger(__name__)
 
@@ -91,6 +96,14 @@ MAX_DEPENDENCY_ROWS = 16
 #: (`write-time-identity-candidates` spec, "A write names its undeclared referents").
 REFERENTS_FAMILY = "undeclared_referents"
 MAX_UNDECLARED_REFERENTS = 3
+
+#: The family of the write-time `unlinked_mentions` block (`write-time-identity-candidates` spec, "A
+#: write offers links for the existing Entities it names"), the most Entities one block lists, and the
+#: longest name and anchor (`old_text`) it carries. A dismissal names one Entity on one page.
+UNLINKED_FAMILY = "unlinked_mentions"
+MAX_UNLINKED_MENTIONS = 5
+MAX_UNLINKED_NAME_CHARS = 120
+MAX_UNLINKED_ANCHOR_CHARS = 400
 
 #: The one fixed sentence of guidance the `entity_candidate` block itself
 #: carries (`write-time-identity-candidates` spec, task 2.4; design D2's
@@ -506,21 +519,23 @@ def _unpaged_links(
         yield identity, link
 
 
-def referent_review(identity: str) -> tuple[str, str]:
-    """`(review id, fingerprint)` of one name, for the write-advisory dismissal door.
+def write_advisory_review(family: str, subject: str) -> tuple[str, str]:
+    """`(review id, fingerprint)` of one subject of a write-advisory family, for the dismissal door.
 
-    Both depend on the name alone. A dismissal therefore follows the name to every page
-    that links it, and no later edit or inbound link reopens it.
+    Both depend on the family and the subject alone, so no later edit reopens a dismissal.
     """
     from . import review_state
 
-    target = f"{REFERENTS_FAMILY}:{identity}"
+    target = f"{family}:{subject}"
     return (
         review_state.item_id(target),
-        review_state.fingerprint(
-            target_ref=target, categories=[REFERENTS_FAMILY], reasons=[], related_refs=[]
-        ),
+        review_state.fingerprint(target_ref=target, categories=[family], reasons=[], related_refs=[]),
     )
+
+
+def referent_review(identity: str) -> tuple[str, str]:
+    """The review identity of one undeclared name: it follows the name to every page that links it."""
+    return write_advisory_review(REFERENTS_FAMILY, identity)
 
 
 def _dismissed_referents(root: Path, identities: list[str]) -> set[str]:
@@ -600,8 +615,8 @@ def undeclared_referents(
             from . import due_state
 
             for identity, entry in entries:
-                due_state.note_batch_referent(
-                    root, identity, entry, limit=MAX_UNDECLARED_REFERENTS
+                due_state.note_batch_hold(
+                    root, REFERENTS_FAMILY, identity, entry, limit=MAX_UNDECLARED_REFERENTS
                 )
             return None
         return _referent_block(root, [entry for _identity, entry in entries])
@@ -615,65 +630,335 @@ def batch_referents(vault_root: Path) -> dict[str, Any] | None:
     try:
         from . import due_state
 
-        return _referent_block(Path(vault_root), due_state.take_batch_referents(vault_root))
+        return _referent_block(Path(vault_root), due_state.take_batch_holds(vault_root, REFERENTS_FAMILY))
     except Exception:  # noqa: BLE001 -- an advisory never breaks a committed batch
         log.debug("undeclared-referents batch block failed (non-fatal)", exc_info=True)
         return None
 
 
+def unlinked_mentions(
+    vault_root: Path | None,
+    *,
+    page_state: Any = None,
+    corpus: Any = None,
+    previous_page_state: Any = None,
+    source: str | None = None,
+) -> dict[str, Any] | None:
+    """The write-time `unlinked_mentions` block this write may carry, or None.
+
+    (`write-time-identity-candidates` spec, "A write offers links for the existing Entities it
+    names".) Up to `MAX_UNLINKED_MENTIONS` active Entities, in the writer's own view, that the page's
+    prose names by exact title or alias without linking, where this write raised the page's count of
+    mentions. Each is listed with the name as written and its link target, and the page's group
+    carries the `replace_text` edits that link them; the server links nothing. The name index is built
+    from the preflight corpus's registry entries, so there is no vault walk and no model call.
+
+    `source` is the page as written. It supplies the edit's version and unique anchor. Gates, dismissal and the
+    batch hold are those of `undeclared_referents`. Inside a batch scope the page's group replaces
+    what the batch held for that page, and `batch_unlinked_mentions` carries it.
+
+    Never raises: a fault here costs the caller an offer, never the write.
+    """
+    if vault_root is None or page_state is None:
+        return None
+    root = Path(vault_root)
+    page = str(getattr(page_state, "path", "") or "")
+    try:
+        from . import envelope, page_ids
+
+        # Any committed rewrite supersedes this page's earlier batch offer, including when its
+        # advisory fails. Keep the receipt for the write independent from advisory computation.
+        _deliver_unlinked(root, page, None)
+        if corpus is None or source is None:
+            return None
+        active = envelope.active()
+        if active.get("structural_suggestions") == "off" or active.get("proactive_capture") == "off":
+            return None
+        body = str(getattr(page_state, "body", "") or "")
+        previous = getattr(previous_page_state, "body", None)
+        if not body.strip() or previous == body:
+            return None
+        group = _unlinked_group(root, page, body, previous, corpus, source)
+        if group is not None:
+            owner = page_state.identity if page_state.identity_kind == "exomem_id" else None
+            group["page_id"] = page_ids.page_id(owner, page, group["expected_hash"])
+            return _deliver_unlinked(root, page, group)
+        return None
+    except Exception:  # noqa: BLE001 -- an offer never breaks a commit or a block
+        log.debug("unlinked-mentions advisory failed (non-fatal)", exc_info=True)
+        return None
+
+
+def _unlinked_group(
+    root: Path, page: str, body: str, previous: str | None, corpus: Any, source: str,
+) -> dict[str, Any] | None:
+    """One page's version-bound offer, or None when nothing is raised and still open."""
+    from collections import Counter, defaultdict
+
+    from . import markdown_regions, name_mentions, vault
+    from .governance import egress
+
+    body = body.replace("\r\n", "\n")
+    previous = previous.replace("\r\n", "\n") if previous is not None else None
+    visible = vault.writer_link_visibility(root)
+    registry = _registry_index(corpus, visible)
+    if registry is None or not registry.entries:
+        return None
+    index = name_mentions.build_index(registry.entries, max_chars=MAX_UNLINKED_NAME_CHARS)
+    mask = name_mentions.prose_mask(body)
+    mentions = name_mentions.find_mentions(body, index, mask)
+    if not mentions:
+        return None
+    first: dict[str, Any] = {}
+    for mention in mentions:
+        first.setdefault(mention.path, mention)
+    after = Counter(mention.path for mention in mentions)
+    before = Counter(
+        mention.path
+        for mention in (
+            name_mentions.find_mentions(previous, index, name_mentions.prose_mask(previous)) if previous else ()
+        )
+    )
+    # The page's own Entity is never offered to itself.
+    raised = {path for path in first if path != page and after[path] > before[path]}
+    candidates = []
+    for path in raised:
+        written = first[path].written
+        link = _link_text(root, path, written) if len(written) <= MAX_UNLINKED_NAME_CHARS else None
+        if link is not None:
+            candidates.append((first[path], link))
+    if not candidates:
+        return None
+    resolver = corpus.link_resolver()
+    targets = {match.group(1).strip() for match in vault.find_body_wikilinks(body)}
+    if visible is not None:
+        # The resolver can use a title or previous path. Admit possible owners of the
+        # existing and offered links together, and reuse that view across simulated edits.
+        paths = vault.title_link_candidate_paths(root, resolver, targets | {link[0] for _, link in candidates})
+        visible = egress.admitted(visible, paths).__contains__
+    linked = _linked_paths(root, resolver, visible, targets, raised)
+    markdown_paths = {
+        posixpath.normpath(posixpath.join(posixpath.dirname(page), link.target))
+        for link in markdown_regions.local_links(body) if not link.image
+    }
+    linked.update(markdown_paths & raised)
+    if markdown_paths and vault.vault_casefolds(root):
+        spellings: dict[str, list[str]] = defaultdict(list)
+        for target in markdown_paths:
+            spellings[target.casefold()].append(target)
+        linked.update(
+            path for path in raised - linked
+            if any(vault.is_casing_only_rewrite(path, target) for target in spellings.get(path.casefold(), ()))
+        )
+    candidates = [(mention, link) for mention, link in candidates if mention.path not in linked]
+    # Longer names first: they are the least likely to be a common word.
+    candidates.sort(key=lambda item: (-item[0].words, -len(item[0].written), item[0].start))
+    offered = _offered(
+        root,
+        UNLINKED_FAMILY,
+        [
+            (*write_advisory_review(UNLINKED_FAMILY, f"{page}|{mention.path}"), mention.path,
+             {"name": mention.written, "link": link[0]})
+            for mention, link in candidates
+        ],
+        MAX_UNLINKED_MENTIONS,
+    )
+    if not offered:
+        return None
+    by_path = {mention.path: (mention, link) for mention, link in candidates}
+    offered = [
+        (path, entry) for path, entry in offered
+        if _link_owner(root, resolver, visible, by_path[path][1][0]) == path
+        and _link_fits(body, by_path[path][0], by_path[path][1][1])
+    ]
+    if not offered:
+        return None
+    chosen = [by_path[path] for path, _entry in offered]
+    edits = name_mentions.edits_for(
+        body,
+        source,
+        [mention for mention, _link in chosen],
+        [link[1] for _mention, link in chosen],
+        mask,
+        max_chars=MAX_UNLINKED_ANCHOR_CHARS,
+        shown=_title_view(root, resolver, visible),
+    )
+    # An Entity whose name has no unique anchor within bounds is not listed: the page's call must link
+    # exactly the Entities its block lists.
+    anchored = {at for at, _edit in edits}
+    listed = [entry for at, (_path, entry) in enumerate(offered) if at in anchored]
+    if not listed:
+        return None
+    return {
+        "note": page,
+        "expected_hash": vault.content_hash(source),
+        "mentions": listed,
+        "edits": [{"old": edit.old, "new": edit.new} for _at, edit in edits],
+    }
+
+
+def _title_view(
+    root: Path, resolver: WikilinkResolver, visible: Callable[[str], bool] | None,
+) -> Callable[[str], TitleLinkView]:
+    """A page as a surface that shows links by title reads it, in the writer's view.
+
+    The ready call works on either surface only if each `old_text` occurs once in the stored bytes and
+    once here, because `edit_note` counts it in this form on a title-showing surface.
+    """
+    from . import vault
+
+    def shown(text: str) -> TitleLinkView:
+        if "[[" not in text:
+            return vault.TitleLinkView(text)
+        return vault.render_title_links(text, root, resolver=resolver, visible=visible)
+
+    return shown
+
+
+def _linked_paths(
+    root: Path, resolver: WikilinkResolver, visible: Callable[[str], bool] | None,
+    targets: set[str], wanted: set[str],
+) -> set[str]:
+    """Which wanted pages the existing links reach under the writer's current resolver."""
+    linked: set[str] = set()
+    for target in targets:
+        path = _link_owner(root, resolver, visible, target)
+        if path is not None and path in wanted:
+            linked.add(path)
+        if linked >= wanted:
+            break
+    return linked
+
+
+def _link_owner(
+    root: Path, resolver: WikilinkResolver, visible: Callable[[str], bool] | None, target: str,
+) -> str | None:
+    from . import semantic_contract, vault
+
+    state, resolved, _, _ = semantic_contract._resolve_target(root, target, resolver, visible)
+    return vault.split_wikilink_target(resolved)[0] if state == "resolved" and resolved is not None else None
+
+
+def _link_fits(body: str, mention: Mention, replacement: str) -> bool:
+    """Check that the inserted wikilink is one whole link in its original line."""
+    from . import vault
+
+    start = body.rfind("\n", 0, mention.start) + 1
+    end = body.find("\n", mention.end)
+    line = body[start:mention.start] + replacement + body[mention.end:None if end < 0 else end]
+    at = mention.start - start
+    return any(link.span() == (at, at + len(replacement)) for link in vault.find_body_wikilinks(line))
+
+
+def _link_text(root: Path, path: str, written: str) -> tuple[str, str] | None:
+    """`(link target, wikilink text)` that shows `written` and opens this Entity, or None when it cannot be written."""
+    from . import vault
+
+    stem = path.removesuffix(".md")
+    if not vault.LINK_FILENAME_REFUSED.isdisjoint(stem.rsplit("/", 1)[-1]):
+        return None
+    target = vault.render_wikilink_target(stem, root)
+    return target, f"[[{target}|{written}]]"
+
+
+def _deliver_unlinked(root: Path, page: str, group: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Return this page's block, or inside a batch hold the page's group for the carrier and return None."""
+    if _batch_active(root):
+        from . import due_state
+
+        due_state.note_batch_hold(root, UNLINKED_FAMILY, page, group, replace=True)
+        return None
+    return _unlinked_block(root, [group]) if group else None
+
+
+def batch_unlinked_mentions(vault_root: Path) -> dict[str, Any] | None:
+    """The `unlinked_mentions` block a finished batch carries, once, or None."""
+    try:
+        from . import due_state
+
+        return _unlinked_block(Path(vault_root), due_state.take_batch_holds(vault_root, UNLINKED_FAMILY))
+    except Exception:  # noqa: BLE001 -- an advisory never breaks a committed batch
+        log.debug("unlinked-mentions batch block failed (non-fatal)", exc_info=True)
+        return None
+
+
+def _unlinked_block(root: Path, groups: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """The block for these page groups, whole pages in order up to `MAX_UNLINKED_MENTIONS` Entities.
+
+    The response keeps each page's offered names with its matching edit list.
+    """
+    pages: list[dict[str, Any]] = []
+    total = 0
+    for group in groups:
+        if pages and total + len(group["mentions"]) > MAX_UNLINKED_MENTIONS:
+            break
+        pages.append(group)
+        total += len(group["mentions"])
+    if not pages:
+        return None
+    _stamp_surfaced(root, UNLINKED_FAMILY, (entry for group in pages for entry in group["mentions"]))
+    return {"pages": pages}
+
+
 def _referent_entries(
     root: Path, found: list[tuple[str, Any]], origin: str
 ) -> list[tuple[str, dict[str, Any]]]:
-    """`(identity, entry)` for each name still offered: not dismissed, not snoozed, family not quieted.
+    """`(identity, entry)` for each name still offered: not dismissed, not snoozed, family not quieted."""
+    return _offered(
+        root,
+        REFERENTS_FAMILY,
+        [(*referent_review(identity), identity, {"name": link.name, "origin": origin}) for identity, link in found],
+        MAX_UNDECLARED_REFERENTS,
+    )
 
-    Unlike `_dismissed_referents` this fails closed on an unreadable store (the caller's
-    outer guard returns no block): the block asks the agent to act, and a store that
-    cannot be read cannot say the agent did not already decline.
+
+def _offered(
+    root: Path, family: str, candidates: Iterable[tuple[str, str, str, dict[str, Any]]], limit: int
+) -> list[tuple[str, dict[str, Any]]]:
+    """`(subject, entry)` for the first `limit` `(review id, fingerprint, subject, entry)` candidates still open.
+
+    The entry gains the write-advisory handle and fingerprint that dismiss it. Unlike
+    `_dismissed_referents` this fails closed on an unreadable store (the caller's outer guard
+    returns no block): a block asks the agent to act, and a store that cannot be read cannot say
+    the agent did not already decline. A quieted family offers nothing.
     """
     from . import corpus_aware, review_state
 
     store = review_state.ReviewStateStore(root)
     payload = store.load()
-    if review_state.disposition_for(REFERENTS_FAMILY, payload=payload) != "normal":
+    if review_state.disposition_for(family, payload=payload) != "normal":
         return []
-    entries: list[tuple[str, dict[str, Any]]] = []
-    for identity, link in found:
-        review_id, fingerprint = referent_review(identity)
-        # Only an open name is raised; a dismissed or snoozed one stays quiet.
+    offered: list[tuple[str, dict[str, Any]]] = []
+    for review_id, fingerprint, subject, entry in candidates:
+        # Only an open subject is raised; a dismissed or snoozed one stays quiet.
         if store.effective_state(review_id, fingerprint, payload=payload)[0] != "open":
             continue
-        entries.append(
-            (
-                identity,
-                {
-                    "name": link.name,
-                    "origin": origin,
-                    "review": corpus_aware.write_advisory_ref(review_id),
-                    "fingerprint": fingerprint,
-                },
-            )
+        offered.append(
+            (subject, {**entry, "review": corpus_aware.write_advisory_ref(review_id), "fingerprint": fingerprint})
         )
-        if len(entries) == MAX_UNDECLARED_REFERENTS:
+        if len(offered) == limit:
             break
-    return entries
+    return offered
 
 
-def _referent_block(root: Path, entries: list[dict[str, Any]]) -> dict[str, Any] | None:
-    """The block for these entries, after stamping their first surfacing.
-
-    The stamp is what lets a dismissal through the write-advisory door name the family.
-    """
-    if not entries:
-        return None
+def _stamp_surfaced(root: Path, family: str, entries: Iterable[dict[str, Any]]) -> None:
+    """Stamp the first surfacing of each entry, which lets a dismissal through the write-advisory door name its family."""
     from . import corpus_aware, review_state
 
     stamps = [
-        (corpus_aware.parse_write_advisory_ref(entry["review"]), entry["fingerprint"], REFERENTS_FAMILY)
+        (corpus_aware.parse_write_advisory_ref(entry["review"]), entry["fingerprint"], family)
         for entry in entries
     ]
     review_state.record_surfaced(
         root, stamps, surface="write", known=review_state.ReviewStateStore(root).load()
     )
+
+
+def _referent_block(root: Path, entries: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """The block for these entries, after stamping their first surfacing."""
+    if not entries:
+        return None
+    _stamp_surfaced(root, REFERENTS_FAMILY, entries)
     return {"names": entries[:MAX_UNDECLARED_REFERENTS]}
 
 

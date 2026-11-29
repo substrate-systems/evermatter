@@ -11013,6 +11013,51 @@ def _bare_name_matches(
     ), "prior stem"
 
 
+def _resolver_stage_candidates(
+    resolver: WikilinkResolver, axis: str, key: str, visible: Callable[[str], bool] | None = None,
+) -> list[WikilinkCandidate]:
+    if axis == "path":
+        keys = (key,) if key in resolver.full_paths else ()
+    elif axis == "stem":
+        keys = resolver.stems.get(key, ())
+    else:
+        keys = resolver.titles.get(key, ())
+    return wikilink_candidates(
+        resolver.candidates_by_key, keys, title_key=key if axis == "title" else None, visible=visible,
+    )
+
+
+def title_link_candidate_paths(
+    vault_root: Path, resolver: WikilinkResolver, targets: Iterable[str],
+) -> set[str]:
+    """Find the pages that link resolution or a title round-trip can inspect before admission."""
+    claims = _current_claims(resolver, vault_root)
+
+    def candidates(values: Iterable[str]) -> dict[str, WikilinkCandidate]:
+        found: dict[str, WikilinkCandidate] = {}
+        for target in values:
+            stages = wikilink_lookup_stages(target)
+            if not stages:
+                continue
+            for axis, key in stages:
+                for candidate in _resolver_stage_candidates(resolver, axis, key):
+                    found[candidate.path] = candidate
+            cleaned = stages[0][1]
+            if "/" in cleaned:
+                previous = {*claims.claimants(cleaned), *claims.claimants(managed_join(cleaned))}
+            else:
+                previous = claims.stem_claimants(cleaned)
+            for candidate in _live_claimants(
+                previous, resolver, resolver.full_paths.__contains__, targeted=False, visible=None,
+            ):
+                found[candidate.path] = candidate
+        return found
+
+    direct = candidates(targets)
+    titles = {candidate.display_title for candidate in direct.values() if candidate.display_title}
+    return set(direct) | candidates(titles).keys()
+
+
 def _normalize_wikilink(
     target: str,
     vault_root: Path,
@@ -11088,16 +11133,7 @@ def _normalize_wikilink(
 
     if not targeted:
         def prepared(axis: str, key: str) -> WikilinkMatches:
-            if axis == "path":
-                keys = (key,) if contains(key) else ()
-            elif axis == "stem":
-                keys = resolver.stems.get(key, ())
-            else:
-                keys = resolver.titles.get(key, ())
-            return WikilinkMatches(tuple(wikilink_candidates(
-                resolver.candidates_by_key, keys,
-                title_key=key if axis == "title" else None, visible=visible,
-            )), True)
+            return WikilinkMatches(tuple(_resolver_stage_candidates(resolver, axis, key, visible)), True)
 
         selected = select_wikilink(target, prepared)
         if selected.status == "resolved":
