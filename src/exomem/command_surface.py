@@ -19,6 +19,8 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from anyio import CapacityLimiter, to_thread
+from anyio.lowlevel import RunVar
 from pydantic import Field, TypeAdapter, ValidationError, WithJsonSchema
 
 from . import (
@@ -151,39 +153,91 @@ def _retry_scope_hash(retry_scope: str | None) -> str | None:
     return hashlib.sha256(retry_scope.encode("utf-8")).hexdigest()[:16]
 
 
+_RECEIPT_WORKERS = RunVar[CapacityLimiter]("exomem_receipt_workers")
+
+
+async def run_exact_receipt_work(operation: Callable[..., typing.Any], /, *args, **kwargs) -> typing.Any:
+    """Keep signed receipt proofs and leaf execution out of the normal request pool."""
+    from .write_intake_access import _ISSUER_RELEASE_CAPACITY
+
+    limiter = _RECEIPT_WORKERS.get(None)
+    if limiter is None:
+        limiter = CapacityLimiter(_ISSUER_RELEASE_CAPACITY)
+        _RECEIPT_WORKERS.set(limiter)
+    return await to_thread.run_sync(functools.partial(operation, *args, **kwargs), limiter=limiter)
+
+
+def exact_receipt_worker_tool(bound: Callable[..., typing.Any]) -> Callable[..., typing.Any]:
+    """Keep the registered tool's schema and bound body while selecting its worker."""
+    @functools.wraps(bound)
+    async def run(**arguments):
+        from .write_intake import preparing_reference
+
+        if preparing_reference():
+            return await run_exact_receipt_work(bound, **arguments)
+        return await to_thread.run_sync(functools.partial(bound, **arguments))
+
+    # Python 3.14 wraps copies __annotate__, while bind_vault publishes resolved
+    # annotations explicitly for FastMCP's schema adapter.
+    run.__annotations__ = dict(bound.__annotations__)
+    return run
+
+
+def _emit_tool_diagnostics(record: Callable, /, *args, **kwargs) -> None:
+    from .write_intake import preparing_reference, receipt_diagnostics_deferred
+
+    if preparing_reference() or receipt_diagnostics_deferred():
+        from .governance.authorization_transport import submit_exact_observation
+
+        submit_exact_observation(functools.partial(record, *args, **kwargs))
+    else:
+        record(*args, **kwargs)
+
+
 def _log_tool_failure(
     *,
     tool: str,
     request_id: str,
     code: str,
-    duration_ms: float,
+    duration_ms: float | None,
     message: str,
     retry_scope: str | None = None,
+    record_breadcrumb: bool = True,
 ) -> None:
-    try:
-        from . import metrics
-        from .log_events import log_event
+    from .write_intake import preparing_reference
 
-        log_event(
-            _log,
-            logging.WARNING,
-            "tool_failure",
-            fields={
-                "tool": tool,
-                "request_id": request_id,
-                "code": code,
-                "duration_ms": duration_ms,
-                "scope": _scope_kind(retry_scope),
-                "retry_scope_hash": _retry_scope_hash(retry_scope),
-            },
-            content={"message": str(message)[:300]},
-        )
-        metrics.inc_counter("exomem_tool_calls_total", {"tool": tool, "outcome": "failure"})
-        metrics.inc_counter("exomem_tool_failures_total", {"tool": tool, "code": code})
-        metrics.observe_duration_ms("exomem_tool_duration_ms", duration_ms, {"tool": tool})
-    except Exception:  # noqa: BLE001 - observability must never break a tool call
-        pass
-    _record_tool_failure(_MCP_CALL_TOKEN.get() or request_id, code)
+    if preparing_reference():
+        return
+
+    def record() -> None:
+        try:
+            from . import metrics
+            from .log_events import log_event
+
+            log_event(
+                _log,
+                logging.WARNING,
+                "tool_failure",
+                fields={
+                    "tool": tool,
+                    "request_id": request_id,
+                    "code": code,
+                    "duration_ms": duration_ms,
+                    "scope": _scope_kind(retry_scope),
+                    "retry_scope_hash": _retry_scope_hash(retry_scope),
+                },
+                content={"message": str(message)[:300]},
+            )
+            metrics.inc_counter("exomem_tool_calls_total", {"tool": tool, "outcome": "failure"})
+            metrics.inc_counter("exomem_tool_failures_total", {"tool": tool, "code": code})
+            if duration_ms is not None:
+                metrics.observe_duration_ms("exomem_tool_duration_ms", duration_ms, {"tool": tool})
+        except Exception:  # noqa: BLE001 - observability must never break a tool call
+            pass
+
+    _emit_tool_diagnostics(record)
+    if record_breadcrumb:
+        _record_tool_failure(_MCP_CALL_TOKEN.get() or request_id, code)
 
 
 def _log_tool_success(
@@ -192,24 +246,32 @@ def _log_tool_success(
     """Count a successful MCP tool call. Exactly one of `_log_tool_success`
     or `_log_tool_failure` runs per call, both from this same wrapper, so a
     call is counted exactly once."""
-    try:
-        from . import metrics
-        from .log_events import log_event
+    from .write_intake import preparing_reference
 
-        log_event(
-            _log,
-            logging.DEBUG,
-            "tool_success",
-            fields={
-                "tool": tool,
-                "duration_ms": duration_ms,
-                "retry_scope_hash": _retry_scope_hash(retry_scope),
-            },
-        )
-        metrics.inc_counter("exomem_tool_calls_total", {"tool": tool, "outcome": "success"})
-        metrics.observe_duration_ms("exomem_tool_duration_ms", duration_ms, {"tool": tool})
-    except Exception:  # noqa: BLE001 - observability must never break a tool call
-        pass
+    if preparing_reference():
+        return
+
+    def record() -> None:
+        try:
+            from . import metrics
+            from .log_events import log_event
+
+            log_event(
+                _log,
+                logging.DEBUG,
+                "tool_success",
+                fields={
+                    "tool": tool,
+                    "duration_ms": duration_ms,
+                    "retry_scope_hash": _retry_scope_hash(retry_scope),
+                },
+            )
+            metrics.inc_counter("exomem_tool_calls_total", {"tool": tool, "outcome": "success"})
+            metrics.observe_duration_ms("exomem_tool_duration_ms", duration_ms, {"tool": tool})
+        except Exception:  # noqa: BLE001 - observability must never break a tool call
+            pass
+
+    _emit_tool_diagnostics(record)
 
 # Text-write ops -> the argument field(s) whose value must not be a base64 binary
 # blob. The model pays for those characters as output tokens before the request
@@ -1136,6 +1198,10 @@ def bind_vault(
                     duration_ms=round((time.perf_counter() - t0) * 1000, 2),
                     retry_scope=retry_scope,
                 )
+                if tool_name == "review_memory":
+                    from . import write_intake
+
+                    return write_intake.prepare_reference_result(result)
                 return result
             except Exception as error:
                 from . import cli_ops
@@ -1627,10 +1693,15 @@ def mcp_request_context(
 
 async def mcp_preview_warming(context, arguments, surface_descriptor=None):
     """Render the same content-free preview retry at either MCP boundary."""
-    from . import cli_ops
     from .reclassify_source import preview_warming
 
-    error = preview_warming()
+    return await mcp_read_refusal(context, arguments, preview_warming(), surface_descriptor)
+
+
+async def mcp_read_refusal(context, arguments, error, surface_descriptor=None):
+    """Apply the normal MCP format when release refuses a read."""
+    from . import cli_ops
+
     name = context.message.name
     tool = await context.fastmcp_context.fastmcp.get_tool(name)
     surface = capabilities.active_surface(surface_descriptor) if surface_descriptor is not None else nullcontext()
