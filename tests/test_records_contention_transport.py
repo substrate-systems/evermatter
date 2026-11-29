@@ -27,7 +27,8 @@ from test_local_ingress_worker import (
 
 from exomem import access, auth_sessions, local_ingress, server, server_auth
 from exomem.collection_store import governance, runtime
-from exomem.governance import connector_boundary, receipts
+from exomem.governance import connector_boundary, lifecycle, receipts
+from exomem.query_engine.runtime import current_deadline
 
 
 @pytest.mark.anyio
@@ -39,7 +40,7 @@ from exomem.governance import connector_boundary, receipts
     "before-admission", "during-writer-check", "after-commit", "queued-access-change", "queued-oversized-access",
     "revoked-during-proof", "receipt-storage-unavailable", "compatible-appends", "connector-restricted",
     "new-hold", "access-after-store-read", "access-comment-at-cutoff", "access-comment-after-cutoff",
-    "contributor-before-cutoff", "contributor-after-cutoff", "credential-reread",
+    "contributor-before-cutoff", "contributor-after-cutoff", "credential-reread", "deadline-in-final-marker-check",
 ])
 async def test_records_wire_disclosure_matches_the_sidecar_commit(
     managed, service, monkeypatch, tmp_path, surface, cut,  # noqa: F811 - shared pytest fixtures
@@ -102,7 +103,7 @@ async def test_records_wire_disclosure_matches_the_sidecar_commit(
         still_live = (cut.startswith("queued-") or cut in {"receipt-storage-unavailable", "compatible-appends",
                       "connector-restricted", "new-hold", "access-after-store-read", "contributor-before-cutoff",
                       "contributor-after-cutoff", "credential-reread", "access-comment-at-cutoff",
-                      "access-comment-after-cutoff"} or not retired.is_set())
+                      "access-comment-after-cutoff", "deadline-in-final-marker-check"} or not retired.is_set())
         return still_live and await real_origin_check(who)
 
     real_append = receipts.append_event
@@ -216,6 +217,18 @@ async def test_records_wire_disclosure_matches_the_sidecar_commit(
         return stamp
 
     monkeypatch.setattr(governance, "recheck_records_query_release", check_source)
+    if cut == "deadline-in-final-marker-check":
+        marker_ancestry = lifecycle._receipt_marker_ancestry
+
+        def expire_during_scan(root):
+            if source_fixed.is_set() and not retired.is_set():
+                deadline = current_deadline()
+                assert deadline is not None
+                deadline.cpu_ms = 0
+                retired.set()
+            return marker_ancestry(root)
+
+        monkeypatch.setattr(lifecycle, "_receipt_marker_ancestry", expire_during_scan)
     if cut == "connector-restricted":
         release_view = connector_boundary.release_view
 
@@ -307,6 +320,11 @@ async def test_records_wire_disclosure_matches_the_sidecar_commit(
                 assert source_proof_attempts == 1
                 assert "Witnessed row" not in response.text
                 assert "COLLECTION_STORE_BUSY" in response.text
+                assert not committed_disclosures
+            elif cut == "deadline-in-final-marker-check":
+                assert source_proof_attempts == 1
+                assert "Witnessed row" not in response.text
+                assert "QUERY_TIMEOUT" in response.text
                 assert not committed_disclosures
             elif cut == "new-hold":
                 assert "Witnessed row" not in response.text

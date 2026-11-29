@@ -9765,6 +9765,7 @@ def invoke_command(
                     if (current_access is None or current_access.fingerprint != access_stamp
                             or not lifecycle.receipt_markers_absent(root, request_budget.checkpoint)):
                         if detached is not None:
+                            request_budget.checkpoint()
                             # A retry after the source cutoff could select a later snapshot.
                             raise store_connection.busy("Records authority changed before the query could be released")
                         raise AuthorizationContextUnavailable()
