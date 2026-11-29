@@ -7,12 +7,12 @@ from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import Enum, auto
 
-from . import derivation, lineage_bindings, page_sensitivity
+from . import derivation, lineage_bindings, page_lifetimes, page_sensitivity
 
 
 @dataclass(frozen=True, slots=True)
 class Page:
-    version: page_sensitivity.Version
+    version: page_lifetimes.Stamp
     own: frozenset[str] = frozenset()
     floor: frozenset[str] = frozenset()
     mask: frozenset[str] = frozenset()
@@ -36,14 +36,13 @@ class Flow:
     """Work owned by the derivation thread for one coherent, frozen lineage snapshot.
 
     The caller supplies canonical pages in the affected set, their stable bindings and
-    proven classes for sources outside the set. A boundary value of ``None`` proves an
-    unresolved source. A confirmed retired source supplies the empty set. Omit a boundary
-    source whose proof still waits. Restart can recalculate from the committed intent.
+    class proofs for sources outside the set. Omit a boundary source whose proof still
+    waits. Restart can recalculate from the committed intent.
     """
 
     def __init__(
         self, pages: Mapping[str, Page], bindings: Iterable[lineage_bindings.Binding],
-        boundary: Mapping[str, frozenset[str] | None],
+        boundary: Mapping[str, page_sensitivity.SourceProof],
     ) -> None:
         self._pages = pages
         self._classes: dict[str, _Classes] = {}
@@ -70,19 +69,21 @@ class Flow:
     def _result(self, identity: str) -> page_sensitivity.Result:
         page = self._pages[identity]
         got = self._classes[identity]
-        classes = None if page.version[1] is None or got.missing_proof else page_sensitivity.Classes(
+        classes = None if page.version.path is None or got.missing_proof else page_sensitivity.Classes(
             frozenset(got.effective), frozenset(got.inherited),
         )
-        return page_sensitivity.Result(identity, page.version, classes)
+        return page_sensitivity.Result(page.version, classes)
 
     def _calculate(
-        self, bindings: Iterable[lineage_bindings.Binding], boundary: Mapping[str, frozenset[str] | None],
+        self, bindings: Iterable[lineage_bindings.Binding], boundary: Mapping[str, page_sensitivity.SourceProof],
     ) -> Iterator[bool]:
         reverse: dict[str, set[str]] = defaultdict(set)
         facts: deque[tuple[str, str | _Proof]] = deque()
         for identity, page in self._pages.items():
+            if page.version.identity != identity:
+                raise ValueError("A sensitivity input must name its canonical page identity.")
             state = self._classes[identity] = _Classes()
-            if page.version[1] is not None:
+            if page.version.path is not None:
                 for key in page.own:
                     state.effective.add(key)
                     facts.append((identity, key))
@@ -94,7 +95,7 @@ class Flow:
                     yield True
             yield True
         for binding in bindings:
-            if self._pages[binding.dependent].version[1] is not None:
+            if self._pages[binding.dependent].version.path is not None:
                 if binding.target is not None:
                     reverse[binding.target].add(binding.dependent)
                 elif _Proof.UNRESOLVED not in self._classes[binding.dependent].missing_proof:
@@ -103,13 +104,15 @@ class Flow:
             yield True
         for source in reverse:
             if source not in self._pages:
-                classes = boundary.get(source)
-                if source not in boundary:
+                proof = boundary.get(source)
+                if proof is None:
                     facts.append((source, _Proof.PENDING))
-                elif classes is None:
+                elif proof.version.identity != source:
+                    raise ValueError("A sensitivity source proof must name its canonical page identity.")
+                elif proof.effective is None:
                     facts.append((source, _Proof.UNRESOLVED))
                 else:
-                    for key in classes:
+                    for key in proof.effective:
                         facts.append((source, key))
                         yield True
             yield True

@@ -11,17 +11,28 @@ from exomem.vault_store import (
     lineage_bindings,
     lineage_pending,
     lineage_receipts,
+    page_lifetimes,
     page_sensitivity,
     sensitivity_flow,
 )
 
 
 def _schema(conn: sqlite3.Connection) -> None:
-    conn.execute("CREATE TABLE store_pages (path TEXT PRIMARY KEY, revision INTEGER NOT NULL)")
-    conn.execute("CREATE INDEX store_pages_meta ON store_pages(path, revision)")
+    conn.execute("CREATE TABLE store_pages (path TEXT PRIMARY KEY, revision INTEGER NOT NULL, frontmatter_json TEXT)")
+    conn.execute("CREATE INDEX store_pages_meta ON store_pages(path, revision, frontmatter_json)")
+    page_lifetimes.create_schema(conn)
     lineage_pending.create_schema(conn)
     lineage_receipts.create_schema(conn)
     page_sensitivity.create_schema(conn)
+
+
+def _pages(conn: sqlite3.Connection, *versions: page_lifetimes.Stamp) -> None:
+    conn.executemany("INSERT INTO store_pages(path, revision) VALUES (?, ?)", [
+        (page.path, page.revision) for page in versions if page.path is not None
+    ])
+    conn.executemany("INSERT INTO store_page_lifetimes VALUES (?, ?, ?)", [
+        (page.identity, page.path, page.revision if page.path is None else None) for page in versions
+    ])
 
 
 def _intent(
@@ -37,25 +48,26 @@ def _intent(
 
 def test_pinned_read_transitions_from_pending_to_proven_after_the_graph_receipt(tmp_path):
     database = tmp_path / "store.sqlite3"
-    source = ("source.md", 4)
+    source = page_lifetimes.Stamp("source", "source.md", 4)
+    receipt = ("source.md", 4)
     subject = ("citer.md", "citer")
     classified = frozenset({"health"})
     classes = page_sensitivity.Classes(classified, classified)
-    result = page_sensitivity.Result("citer", ("citer.md", 7), classes)
+    result = page_sensitivity.Result(page_lifetimes.Stamp("citer", "citer.md", 7), classes)
     with closing(sqlite3.connect(database)) as writer, closing(sqlite3.connect(database)) as reader:
         writer.execute("PRAGMA journal_mode = WAL")
         with writer:
             _schema(writer)
-            writer.executemany("INSERT INTO store_pages VALUES (?, ?)", [source, result.version])
-            intent = _intent(writer, 0, "citer", work=(source,))
+            _pages(writer, source, result.version)
+            intent = _intent(writer, 0, "citer", work=(receipt,))
             assert not lineage_pending.prove_work(writer, intent)
             assert not page_sensitivity.publish(writer, intent=intent, snapshot=intent, results=[result], inputs=[source])
         reader.execute("BEGIN")
         assert page_sensitivity.current(reader, [subject]) == {}
 
         with writer:
-            lineage_receipts.track(writer, [source])
-            lineage_receipts.finish_local(writer, [source])
+            lineage_receipts.track(writer, [receipt])
+            lineage_receipts.finish_local(writer, [receipt])
             assert lineage_receipts.settle(writer)
             assert lineage_pending.prove_work(writer, intent)
             assert page_sensitivity.publish(writer, intent=intent, snapshot=intent, results=[result], inputs=[source])
@@ -68,18 +80,25 @@ def test_pinned_read_transitions_from_pending_to_proven_after_the_graph_receipt(
 def test_changed_output_or_input_version_keeps_the_intent_pending():
     with closing(sqlite3.connect(":memory:")) as conn, conn:
         _schema(conn)
-        conn.executemany("INSERT INTO store_pages VALUES (?, ?)", [("source.md", 6), ("citer.md", 8)])
+        source = page_lifetimes.Stamp("source", "source.md", 6)
+        citer = page_lifetimes.Stamp("citer", "citer.md", 8)
+        _pages(conn, source, citer)
         intent = _intent(conn, 0, "citer")
         unclassified = page_sensitivity.Classes(frozenset(), frozenset())
-        current = page_sensitivity.Result("citer", ("citer.md", 8), unclassified)
-        old = page_sensitivity.Result("citer", ("citer.md", 7), unclassified)
+        current = page_sensitivity.Result(citer, unclassified)
+        old = page_sensitivity.Result(page_lifetimes.Stamp("citer", "citer.md", 7), unclassified)
 
-        assert not page_sensitivity.publish(conn, intent=intent, snapshot=0, results=[current], inputs=[("source.md", 6)])
-        assert not page_sensitivity.publish(conn, intent=intent, snapshot=intent, results=[old], inputs=[("source.md", 6)])
-        assert not page_sensitivity.publish(conn, intent=intent, snapshot=intent, results=[current], inputs=[("source.md", 5)])
+        assert not page_sensitivity.publish(conn, intent=intent, snapshot=0, results=[current], inputs=[source])
+        assert not page_sensitivity.publish(conn, intent=intent, snapshot=intent, results=[old], inputs=[source])
+        assert not page_sensitivity.publish(
+            conn, intent=intent, snapshot=intent, results=[current], inputs=[page_lifetimes.Stamp("source", "source.md", 5)],
+        )
+        assert not page_sensitivity.publish(
+            conn, intent=intent, snapshot=intent, results=[current], inputs=[page_lifetimes.Stamp("other", "source.md", 6)],
+        )
         assert lineage_pending.pending_members(conn, ["citer"]) == {"citer"}
 
-        assert page_sensitivity.publish(conn, intent=intent, snapshot=intent, results=[current], inputs=[("source.md", 6)])
+        assert page_sensitivity.publish(conn, intent=intent, snapshot=intent, results=[current], inputs=[source])
         assert page_sensitivity.current(conn, [("citer.md", "citer")]) == {
             ("citer.md", "citer"): page_sensitivity.Current(unclassified, intent),
         }
@@ -88,45 +107,87 @@ def test_changed_output_or_input_version_keeps_the_intent_pending():
 def test_completed_later_members_are_current_while_the_oldest_intent_stalls():
     with closing(sqlite3.connect(":memory:")) as conn, conn:
         _schema(conn)
-        conn.executemany("INSERT INTO store_pages VALUES (?, ?)", [("old.md", 1), ("middle.md", 3), ("latest.md", 5)])
+        versions = [page_lifetimes.Stamp(identity, f"{identity}.md", revision)
+                    for identity, revision in [("old", 1), ("middle", 3), ("latest", 5)]]
+        _pages(conn, *versions)
         oldest = _intent(conn, 0, "old")
         middle = _intent(conn, oldest, "middle")
         latest = _intent(conn, middle, "latest")
         classes = page_sensitivity.Classes(frozenset({"financial"}), frozenset())
         subjects = [("old.md", "old"), ("middle.md", "middle"), ("latest.md", "latest")]
-        for generation, version, identity in [(middle, ("middle.md", 3), "middle"), (latest, ("latest.md", 5), "latest")]:
-            result = page_sensitivity.Result(identity, version, classes)
+        for generation, version in zip((middle, latest), versions[1:], strict=True):
+            result = page_sensitivity.Result(version, classes)
             assert page_sensitivity.publish(conn, intent=generation, snapshot=latest, results=[result], inputs=[])
         assert conn.execute("SELECT watermark FROM lineage_head").fetchone() == (0,)
         assert set(page_sensitivity.current(conn, subjects)) == set(subjects[1:])
 
-        result = page_sensitivity.Result("old", ("old.md", 1), classes)
+        result = page_sensitivity.Result(versions[0], classes)
         assert page_sensitivity.publish(conn, intent=oldest, snapshot=latest, results=[result], inputs=[])
         assert conn.execute("SELECT watermark FROM lineage_head").fetchone() == (latest,)
         assert set(page_sensitivity.current(conn, subjects)) == set(subjects)
 
 
-def test_restoring_a_retired_page_gives_it_a_fresh_class_generation():
-    subject = ("report.md", "report")
+def test_retiring_the_old_identity_at_a_reused_path_preserves_the_replacement():
     classes = page_sensitivity.Classes(frozenset({"health"}), frozenset())
     with closing(sqlite3.connect(":memory:")) as conn, conn:
         _schema(conn)
-        conn.execute("INSERT INTO store_pages VALUES ('report.md', 4)")
+        previous = page_lifetimes.Stamp("report", "report.md", 4)
+        _pages(conn, previous)
         original = _intent(conn, 0, "report")
-        result = page_sensitivity.Result("report", ("report.md", 4), classes)
+        result = page_sensitivity.Result(previous, classes)
         assert page_sensitivity.publish(conn, intent=original, snapshot=original, results=[result], inputs=[])
 
         conn.execute("DELETE FROM store_pages WHERE path = 'report.md'")
+        conn.execute("UPDATE store_page_lifetimes SET path = NULL, retired_revision = 8 WHERE identity = 'report'")
         retired = _intent(conn, original, "report")
-        tombstone = page_sensitivity.Result("report", ("report.md", None), None)
-        assert page_sensitivity.publish(conn, intent=retired, snapshot=retired, results=[tombstone], inputs=[])
-        assert page_sensitivity.current(conn, [subject]) == {}
+        replacement = page_lifetimes.Stamp("replacement", "report.md", 9)
+        _pages(conn, replacement)
+        fresh = _intent(conn, retired, "replacement")
+        result = page_sensitivity.Result(replacement, classes)
+        assert page_sensitivity.publish(conn, intent=fresh, snapshot=fresh, results=[result], inputs=[])
 
-        conn.execute("INSERT INTO store_pages VALUES ('report.md', 9)")
-        restored = _intent(conn, retired, "report")
-        result = page_sensitivity.Result("report", ("report.md", 9), classes)
-        assert page_sensitivity.publish(conn, intent=restored, snapshot=restored, results=[result], inputs=[])
-        assert page_sensitivity.current(conn, [subject]) == {subject: page_sensitivity.Current(classes, restored)}
+        tombstone = page_sensitivity.Result(page_lifetimes.Stamp("report", None, 8), None)
+        assert page_sensitivity.publish(conn, intent=retired, snapshot=fresh, results=[tombstone], inputs=[])
+        assert page_sensitivity.current(conn, [("report.md", "report"), ("report.md", "replacement")]) == {
+            ("report.md", "replacement"): page_sensitivity.Current(classes, fresh),
+        }
+
+
+def test_a_source_class_change_invalidates_a_publication_without_a_page_version_change():
+    with closing(sqlite3.connect(":memory:")) as conn, conn:
+        _schema(conn)
+        source = page_lifetimes.Stamp("source", "source.md", 4)
+        citer = page_lifetimes.Stamp("citer", "citer.md", 7)
+        _pages(conn, source, citer)
+        original = _intent(conn, 0, "source")
+        health = frozenset({"health"})
+        classified = page_sensitivity.Classes(health, health)
+        assert page_sensitivity.publish(
+            conn, intent=original, snapshot=original, results=[page_sensitivity.Result(source, classified)], inputs=[],
+        )
+        old_proof = page_sensitivity.source_proofs(conn, ["source"])["source"]
+
+        lower = _intent(conn, original, "source")
+        dependent = _intent(conn, lower, "citer")
+        stale = page_sensitivity.Result(citer, classified)
+        assert not page_sensitivity.publish(
+            conn, intent=dependent, snapshot=dependent, results=[stale], inputs=[], sources=[old_proof],
+        )
+
+        clear = page_sensitivity.Classes(frozenset(), frozenset())
+        assert page_sensitivity.publish(
+            conn, intent=lower, snapshot=dependent, results=[page_sensitivity.Result(source, clear)], inputs=[],
+        )
+        assert not page_sensitivity.publish(
+            conn, intent=dependent, snapshot=dependent, results=[stale], inputs=[], sources=[old_proof],
+        )
+        new_proof = page_sensitivity.source_proofs(conn, ["source"])["source"]
+        assert new_proof.version == old_proof.version
+        assert new_proof.generation != old_proof.generation
+        assert page_sensitivity.publish(
+            conn, intent=dependent, snapshot=dependent, results=[page_sensitivity.Result(citer, clear)], inputs=[],
+            sources=[new_proof],
+        )
 
 
 def _calculated(flow: sensitivity_flow.Flow, members: list[str]) -> tuple[page_sensitivity.Result, ...]:
@@ -140,10 +201,10 @@ def test_removal_recomputes_a_cycle_and_preserves_the_floor_and_mask():
     health = frozenset({"health"})
     financial = frozenset({"financial"})
     pages = {
-        "source": sensitivity_flow.Page(("source.md", 1), own=health, mask=health),
-        "first": sensitivity_flow.Page(("first.md", 2), floor=financial),
-        "second": sensitivity_flow.Page(("second.md", 3)),
-        "mask": sensitivity_flow.Page(("mask.md", 4), mask=health),
+        "source": sensitivity_flow.Page(page_lifetimes.Stamp("source", "source.md", 1), own=health, mask=health),
+        "first": sensitivity_flow.Page(page_lifetimes.Stamp("first", "first.md", 2), floor=financial),
+        "second": sensitivity_flow.Page(page_lifetimes.Stamp("second", "second.md", 3)),
+        "mask": sensitivity_flow.Page(page_lifetimes.Stamp("mask", "mask.md", 4), mask=health),
     }
     bindings = [
         lineage_bindings.Binding("first", "source", "source"),
@@ -152,13 +213,15 @@ def test_removal_recomputes_a_cycle_and_preserves_the_floor_and_mask():
         lineage_bindings.Binding("mask", "cites", "second"),
     ]
     members = list(pages)
-    before = {result.identity: result.classes for result in _calculated(sensitivity_flow.Flow(pages, bindings, {}), members)}
+    before = {result.version.identity: result.classes
+              for result in _calculated(sensitivity_flow.Flow(pages, bindings, {}), members)}
     assert before["source"] == page_sensitivity.Classes(health, frozenset())
     assert before["second"] == page_sensitivity.Classes(health | financial, health | financial)
     assert before["mask"] == page_sensitivity.Classes(financial, health | financial)
 
-    pages["source"] = sensitivity_flow.Page(("source.md", 5), mask=health)
-    after = {result.identity: result.classes for result in _calculated(sensitivity_flow.Flow(pages, bindings, {}), members)}
+    pages["source"] = sensitivity_flow.Page(page_lifetimes.Stamp("source", "source.md", 5), mask=health)
+    after = {result.version.identity: result.classes
+             for result in _calculated(sensitivity_flow.Flow(pages, bindings, {}), members)}
     assert after["first"] == after["second"] == after["mask"] == page_sensitivity.Classes(financial, financial)
 
 
@@ -166,9 +229,17 @@ def test_unresolved_inputs_publish_an_unknown_proof_without_hiding_a_proven_empt
     with closing(sqlite3.connect(":memory:")) as conn, conn:
         _schema(conn)
         members = ("unverified", "citer", "safe", "waiting", "wait-citer", "known")
-        pages = {identity: sensitivity_flow.Page((f"{identity}.md", 1)) for identity in members}
-        conn.executemany("INSERT INTO store_pages VALUES (?, ?)", [page.version for page in pages.values()])
-        conn.execute("INSERT INTO store_pages VALUES ('known-input.md', 1)")
+        pages = {identity: sensitivity_flow.Page(page_lifetimes.Stamp(identity, f"{identity}.md", 1))
+                 for identity in members}
+        known_input = page_lifetimes.Stamp("known-input", "known-input.md", 1)
+        retired = page_lifetimes.Stamp("retired", None, 8)
+        _pages(conn, known_input, retired, *(page.version for page in pages.values()))
+        source_intent = _intent(conn, 0, "known-input")
+        classes = frozenset({"financial"})
+        assert page_sensitivity.publish(
+            conn, intent=source_intent, snapshot=source_intent, inputs=[],
+            results=[page_sensitivity.Result(known_input, page_sensitivity.Classes(classes, frozenset()))],
+        )
         bindings = [
             lineage_bindings.Binding("unverified", "unverified", None),
             lineage_bindings.Binding("citer", "cites", "unverified"),
@@ -177,25 +248,26 @@ def test_unresolved_inputs_publish_an_unknown_proof_without_hiding_a_proven_empt
             lineage_bindings.Binding("wait-citer", "cites", "waiting"),
             lineage_bindings.Binding("known", "cites", "known-input"),
         ]
-        prep = lineage_pending.Preparation(0, "verify-citations")
+        prep = lineage_pending.Preparation(source_intent, "verify-citations")
         lineage_pending.begin_preparation(conn, prep)
         lineage_pending.stage_bindings(conn, prep, [lineage_bindings.Change(binding) for binding in bindings])
         for _ in members:
             if lineage_pending.advance_preparation(conn, prep):
                 break
         intent = lineage_pending.activate(conn, prep)
-        classes = frozenset({"financial"})
+        boundary = page_sensitivity.source_proofs(conn, ["retired", "known-input", "pending-input"])
         flow = sensitivity_flow.Flow(
-            pages, lineage_bindings.current(conn, members), {"retired": frozenset(), "known-input": classes},
+            pages, lineage_bindings.current(conn, members), boundary,
         )
         with pytest.raises(ValueError, match="still pending"):
             flow.results(list(pages))
         results = _calculated(flow, list(pages))
         assert page_sensitivity.publish(
-            conn, intent=intent, snapshot=intent, results=results, inputs=[("retired.md", None), ("known-input.md", 1)],
+            conn, intent=intent, snapshot=intent, results=results, inputs=[page.version for page in pages.values()],
+            sources=list(boundary.values()),
         )
         assert lineage_pending.pending_members(conn, list(pages)) == {"waiting", "wait-citer"}
-        known = page_sensitivity.current(conn, [(page.version[0], identity) for identity, page in pages.items()])
+        known = page_sensitivity.current(conn, [(f"{identity}.md", identity) for identity in members])
         assert known == {
             ("safe.md", "safe"): page_sensitivity.Current(page_sensitivity.Classes(frozenset(), frozenset()), intent),
             ("known.md", "known"): page_sensitivity.Current(page_sensitivity.Classes(classes, classes), intent),

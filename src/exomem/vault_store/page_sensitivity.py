@@ -7,10 +7,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from sqlite3 import Connection
 
-from . import derivation, lineage_pending
+from . import derivation, lineage_pending, page_lifetimes
 
-# A null revision asserts that the path has no canonical page in the computation's snapshot.
-Version = tuple[str, int | None]
 Subject = tuple[str, str]  # canonical path and stable identity
 
 
@@ -22,8 +20,7 @@ class Classes:
 
 @dataclass(frozen=True, slots=True)
 class Result:
-    identity: str
-    version: Version
+    version: page_lifetimes.Stamp
     classes: Classes | None  # no class proof for an unresolved or retired page
 
 
@@ -31,6 +28,15 @@ class Result:
 class Current:
     classes: Classes
     generation: int
+
+
+@dataclass(frozen=True, slots=True)
+class SourceProof:
+    """The class input from a page outside the calculation, or its recorded retirement."""
+
+    version: page_lifetimes.Stamp
+    effective: frozenset[str] | None
+    generation: int | None
 
 
 def create_schema(tx: Connection) -> None:
@@ -44,17 +50,9 @@ def create_schema(tx: Connection) -> None:
     ) STRICT, WITHOUT ROWID""")
 
 
-def _versions_match(tx: Connection, versions: Sequence[Version]) -> bool:
-    return tx.execute(
-        "SELECT NOT EXISTS (SELECT 1 FROM json_each(?) AS wanted "
-        "LEFT JOIN store_pages AS actual INDEXED BY store_pages_meta ON actual.path = wanted.value->>0 "
-        "WHERE actual.revision IS NOT (wanted.value->>1))",
-        (json.dumps(versions),),
-    ).fetchone()[0] == 1
-
-
 def publish(
-    tx: Connection, *, intent: int, snapshot: int, results: Sequence[Result], inputs: Sequence[Version],
+    tx: Connection, *, intent: int, snapshot: int, results: Sequence[Result],
+    inputs: Sequence[page_lifetimes.Stamp], sources: Sequence[SourceProof] = (),
 ) -> bool:
     """Publish a derivation batch and its proof, or leave every member pending on a mismatch.
 
@@ -63,15 +61,19 @@ def publish(
     """
     if not tx.in_transaction:
         raise ValueError("Sensitivity publication requires the derivation writer's transaction.")
-    identities = [result.identity for result in results]
-    paths = [result.version[0] for result in results]
-    if len(results) > derivation.BATCH_PAGES or len(set(identities)) != len(results) or len(set(paths)) != len(results):
+    identities = [result.version.identity for result in results]
+    paths = [result.version.path for result in results if result.version.path is not None]
+    if len(results) > derivation.BATCH_PAGES or len(set(identities)) != len(results) or len(set(paths)) != len(paths):
         raise ValueError("A sensitivity batch needs distinct outputs within the store's page limit.")
-    if any(result.classes is not None and result.version[1] is None for result in results):
+    if any(result.classes is not None and result.version.path is None for result in results):
         raise ValueError("A retired page cannot carry classes.")
     if not lineage_pending.ready_to_publish(tx, intent, snapshot, identities):
         return False
-    if not _versions_match(tx, [*inputs, *(result.version for result in results)]):
+    source_versions = [source.version for source in sources]
+    if not page_lifetimes.matches(tx, [*inputs, *(result.version for result in results), *source_versions]):
+        return False
+    source_rows = _proved_sources(tx, source_versions) if sources else {}
+    if any(source_rows.get(source.version.identity) != source for source in sources):
         return False
     _replace(tx, snapshot, results)
     lineage_pending.retire_published(tx, intent, identities)
@@ -82,25 +84,25 @@ def _replace(tx: Connection, snapshot: int, results: Sequence[Result]) -> None:
     previous = {identity: (effective, generation) for identity, effective, generation in tx.execute(
         "SELECT held.identity, held.effective, held.generation FROM json_each(?) AS wanted "
         "CROSS JOIN page_sensitivity AS held ON held.identity = wanted.value",
-        (json.dumps([result.identity for result in results]),),
+        (json.dumps([result.version.identity for result in results]),),
     )}
     written = []
     for result in results:
-        if result.version[1] is None:
+        if result.version.path is None:
             continue
         effective = json.dumps(sorted(result.classes.effective)) if result.classes is not None else None
         inherited = json.dumps(sorted(result.classes.inherited)) if result.classes is not None else None
-        old = previous.get(result.identity)
+        old = previous.get(result.version.identity)
         generation = old[1] if old is not None and old[0] == effective else snapshot
-        written.append((result.version[0], result.identity, effective, inherited, generation))
+        written.append((result.version.path, result.version.identity, effective, inherited, generation))
     # Clear replaced names first so a batch can swap two paths while keeping each identity's generation.
     tx.execute(
         "DELETE FROM page_sensitivity WHERE path IN (SELECT value FROM json_each(?))",
         (json.dumps([path for path, *_ in written]),),
     )
     tx.execute(
-        "DELETE FROM page_sensitivity WHERE (path, identity) IN (SELECT value->>0, value->>1 FROM json_each(?))",
-        (json.dumps([(result.version[0], result.identity) for result in results if result.version[1] is None]),),
+        "DELETE FROM page_sensitivity WHERE identity IN (SELECT value FROM json_each(?))",
+        (json.dumps([result.version.identity for result in results if result.version.path is None]),),
     )
     tx.execute(
         "INSERT INTO page_sensitivity(path, identity, effective, inherited, generation) "
@@ -113,14 +115,41 @@ def _replace(tx: Connection, snapshot: int, results: Sequence[Result]) -> None:
 
 def current(conn: Connection, subjects: Sequence[Subject]) -> dict[Subject, Current]:
     """Return proven subjects. A missing result means unresolved, even for an unclassified page."""
+    return {subject: Current(classes, generation) for subject, (classes, generation) in _rows(conn, subjects).items()
+            if classes is not None}
+
+
+def source_proofs(conn: Connection, identities: Sequence[str]) -> dict[str, SourceProof]:
+    """Load proven boundary classes, unresolved claims and retirements in the same snapshot."""
+    versions = [page.stamp for page in page_lifetimes.by_identity(conn, identities).values()]
+    return _proved_sources(conn, versions)
+
+
+def _proved_sources(conn: Connection, versions: Sequence[page_lifetimes.Stamp]) -> dict[str, SourceProof]:
+    rows = _rows(conn, [(page.path, page.identity) for page in versions if page.path is not None])
+    proofs = {}
+    for page in versions:
+        if page.path is None:
+            proofs[page.identity] = SourceProof(page, frozenset(), None)
+        elif (seen := rows.get((page.path, page.identity))) is not None:
+            classes, generation = seen
+            proofs[page.identity] = SourceProof(page, classes.effective if classes is not None else None, generation)
+    return proofs
+
+
+def _rows(conn: Connection, subjects: Sequence[Subject]) -> dict[Subject, tuple[Classes | None, int]]:
     if not conn.in_transaction:
         raise ValueError("Sensitivity reads require a pinned store snapshot.")
     pending = lineage_pending.pending_members(conn, [identity for _, identity in subjects])
     rows = conn.execute(
         "SELECT held.path, held.identity, held.effective, held.inherited, held.generation FROM json_each(?) AS wanted "
         "CROSS JOIN page_sensitivity AS held ON held.path = wanted.value->>0 AND held.identity = wanted.value->>1 "
-        "WHERE held.effective IS NOT NULL AND EXISTS (SELECT 1 FROM lineage_head WHERE singleton = 1)",
+        "CROSS JOIN store_page_lifetimes AS live ON live.identity = held.identity AND live.path = held.path "
+        "CROSS JOIN store_pages AS page INDEXED BY store_pages_meta ON page.path = live.path "
+        "WHERE EXISTS (SELECT 1 FROM lineage_head WHERE singleton = 1)",
         (json.dumps([(path, identity) for path, identity in subjects if identity not in pending]),),
     )
-    return {(path, identity): Current(Classes(frozenset(json.loads(effective)), frozenset(json.loads(inherited))), gen)
-            for path, identity, effective, inherited, gen in rows}
+    return {(path, identity): (
+        Classes(frozenset(json.loads(effective)), frozenset(json.loads(inherited))) if effective is not None else None,
+        gen,
+    ) for path, identity, effective, inherited, gen in rows}

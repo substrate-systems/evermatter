@@ -6,8 +6,17 @@ import json
 from collections.abc import Sequence
 from dataclasses import dataclass
 from sqlite3 import Connection
+from typing import NamedTuple
 
 from . import derivation, ownership
+
+
+class Stamp(NamedTuple):
+    """A canonical page version. A null path names the recorded retirement revision."""
+
+    identity: str
+    path: str | None
+    revision: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -17,6 +26,13 @@ class Lifetime:
     revision: int | None
     frontmatter_json: str | None
     retired_revision: int | None
+
+    @property
+    def stamp(self) -> Stamp:
+        revision = self.revision if self.path is not None else self.retired_revision
+        if revision is None:
+            raise ValueError("The page lifetime has no canonical version.")
+        return Stamp(self.identity, self.path, revision)
 
 
 def create_schema(tx: Connection) -> None:
@@ -87,6 +103,18 @@ def by_identity(conn: Connection, identities: Sequence[str]) -> dict[str, Lifeti
 def by_path(conn: Connection, paths: Sequence[str]) -> dict[str, Lifetime]:
     """Bind authorized paths to their current canonical identities in the same snapshot."""
     return {page.path: page for page in _load(conn, paths, "path") if page.path is not None}
+
+
+def matches(conn: Connection, stamps: Sequence[Stamp]) -> bool:
+    """Check exact versions and retirements in one batch without reading frontmatter."""
+    return conn.execute(
+        "SELECT NOT EXISTS (SELECT 1 FROM json_each(?) AS wanted "
+        "LEFT JOIN store_page_lifetimes AS held ON held.identity = wanted.value->>0 "
+        "LEFT JOIN store_pages AS page INDEXED BY store_pages_meta ON page.path = held.path "
+        "WHERE held.identity IS NULL OR held.path IS NOT (wanted.value->>1) "
+        "OR coalesce(page.revision, held.retired_revision) IS NOT (wanted.value->>2))",
+        (json.dumps(stamps),),
+    ).fetchone()[0] == 1
 
 
 def _load(conn: Connection, keys: Sequence[str], column: str) -> list[Lifetime]:
