@@ -16,7 +16,7 @@ from .. import query_compat as compat
 from .. import query_data
 from . import packed
 from .legacy import LegacyQuery
-from .runtime import _MAX_DECODE_BYTES, AdmittedCollection, QueryError
+from .runtime import _MAX_DECODE_BYTES, AdmittedCollection, QueryError, RecordVisitLimit
 
 #: Rows a scan reads in its first statement; each next statement reads twice as many, up to
 #: `_MAX_CHUNK`, until one packed result passes the session's length limit.
@@ -214,13 +214,19 @@ def _scan_cells(admitted: AdmittedCollection, fields: tuple[str, ...]):
               "ORDER BY i.row_id LIMIT ?")
     width, size, after, grow = len(head) + len(columns), _FIRST_CHUNK, None, True
     charge_scan = admitted.visible_count is None
+
+    def before_replay(count: int) -> None:
+        session.charge_visits(count)
+        if count > session._visits_remaining():
+            raise RecordVisitLimit
+
     while True:
         session.check()
         batch_limit = min(size, session._visits_remaining() + 1) if charge_scan else size
         try:
             found = packed.rows(conn, select.format(">=" if after is None else ">"),
                                 (admitted.collection_id, -1 << 63 if after is None else after, batch_limit), width,
-                                plain_prefix=plain_prefix)
+                                plain_prefix=plain_prefix, before_replay=before_replay if charge_scan else None)
         except sqlite3.Error as error:
             if not packed.too_big(error):
                 raise

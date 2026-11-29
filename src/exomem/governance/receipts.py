@@ -50,6 +50,8 @@ MAX_RECORD_BYTES = 64 * 1024
 _TAIL_READ_BYTES = MAX_RECORD_BYTES
 # Keep a foreground lifecycle recheck to the active part, at most sixteen maximum-size records in bytes.
 _RECEIPT_PART_BYTES = 16 * MAX_RECORD_BYTES
+# Detached Records can check a bounded namespace. An ordinary receipt can still verify longer history.
+_DETACHED_EVIDENCE_ENTRY_LIMIT = 4096
 MAX_OUTCOMES = 128
 _MAX_IDENTIFIER_LENGTH = 256
 _MAX_COUNT = 2**31 - 1
@@ -1352,12 +1354,34 @@ def _conflicted_evidence(instance_dir: Path, *, checkpoint: Callable[[], None] |
     invisible to the compile-time conflict refusal — this is the only guard on
     the append path, and it uses the same filename test as that refusal.
     """
-    for path in instance_dir.parent.rglob("*"):
-        if checkpoint is not None:
-            checkpoint()
-        if is_conflict_copy(path.name):
-            return True
+    if checkpoint is None:
+        return any(is_conflict_copy(path.name) for path in instance_dir.parent.rglob("*"))
+    pending = [instance_dir.parent]
+    while pending:
+        try:
+            with os.scandir(pending.pop()) as entries:
+                for entry in entries:
+                    checkpoint()
+                    if is_conflict_copy(entry.name):
+                        return True
+                    if entry.is_dir(follow_symlinks=False):
+                        pending.append(Path(entry.path))
+        except FileNotFoundError:
+            continue
     return False
+
+
+def _bounded_evidence_check(check: Callable[[], None]) -> Callable[[], None]:
+    remaining = _DETACHED_EVIDENCE_ENTRY_LIMIT
+
+    def charge() -> None:
+        nonlocal remaining
+        check()
+        if remaining <= 0:
+            raise ReceiptError("receipt evidence exceeds the detached read allowance")
+        remaining -= 1
+
+    return charge
 
 
 def _crash_point(_point: str) -> None:
@@ -1557,6 +1581,7 @@ def append_event(
         if not critical and event_type in ("disclosure", "credential_block")
         else None
     )
+    prepare_check = _bounded_evidence_check(check) if admit is not None and check is not None else check
     with _receipt_lock(vault_root):
         with _receipt_connection(vault_root, durable=critical, check=check) as conn:
             if check is not None:
@@ -1567,7 +1592,7 @@ def append_event(
             instance_dir = _instance_dir(vault_root, instance_id)
             _ensure_receipt_instance_directory(instance_dir)
             instance_dir = _instance_dir(vault_root, instance_id)
-            if _conflicted_evidence(instance_dir, checkpoint=check):
+            if _conflicted_evidence(instance_dir, checkpoint=prepare_check):
                 raise ReceiptError("conflicted receipt evidence must be resolved")
             (
                 durable_seq,
@@ -1582,7 +1607,7 @@ def append_event(
                 # append crashes. Reacquire if bootstrap released the lock.
                 _admit_disclosure_write(conn, check)
             eid = event_id or uuid.uuid4().hex
-            tail = _read_tail_record(instance_dir, checkpoint=check)
+            tail = _read_tail_record(instance_dir, checkpoint=prepare_check)
             actual_seq, actual_hash = (0, GENESIS_HASH) if tail is None else (tail["seq"], tail["hash"])
             if durable_seq > actual_seq or not _durable_locator_matches(
                 vault_root,

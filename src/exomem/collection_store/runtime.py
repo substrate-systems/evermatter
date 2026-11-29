@@ -1775,10 +1775,25 @@ class StoreServer:
         on_path = call_spans.MCP_CALL_TOKEN.get() is not None
         name = (f"store.read_beside@{_call_site(sys._getframe(1))}"[:call_spans.NAME_MAX_CHARS] if on_path
                 else "store.read_beside")
-        with call_spans.span(name, fields):
+        with call_spans.span(name, fields), ExitStack() as bounds:
+            if records_query:
+                from ..query_engine import runtime as query_runtime
+
+                deadline = query_runtime.Deadline(query_runtime.PROFILES["records"]["timeout_ms"])
+                bounds.enter_context(query_runtime.deadline_scope(deadline))
+                bounds.enter_context(request_budget.checking(deadline.admission_checkpoint()))
             try:
                 return self._read_beside(work, initial=initial, collection=collection, progress=progress, queue=queue,
                                          records_query=records_query)
+            except request_budget.ReadBudgetExhausted:
+                fields["refused"] = 1
+                if records_query:
+                    from ..cli_ops import OpError
+
+                    error = deadline.expired() or query_runtime.QueryError("QUERY_TIMEOUT")
+                    refusal = query_runtime.records_refusal(error, deadline)
+                    raise OpError(refusal.code, refusal.reason, details=refusal.details) from None
+                raise
             except BaseException:
                 fields["refused"] = 1
                 raise
@@ -2126,7 +2141,8 @@ class StoreServer:
             wal = self.runtime.path.with_name(self.runtime.path.name + "-wal")
             if not wal.exists() or wal.stat().st_size <= CHECKPOINT_WAL_PAGES * 4096:
                 return
-            with preview_store(self.root, self.runtime) as writer, derivation.scope(self.root):
+            with (self._competing_maintenance(), preview_store(self.root, self.runtime) as writer,
+                  derivation.scope(self.root)):
                 writer.handle.checkpoint(passive=True)
             self._checkpointed_changes = changes
         except Exception:  # noqa: BLE001 - the WAL keeps every commit; the next turn copies it

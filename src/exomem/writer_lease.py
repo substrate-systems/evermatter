@@ -9383,10 +9383,7 @@ def _collection_store_thread(func):
                 records_query = (command.name == "record_memory" and kwargs.get("action") == "query"
                                  and all(kwargs.get(key) is None for key in ("view", "query", "item_key", "aggregate"))
                                  and not kwargs.get("include_agent_history"))
-                if server is not None and records_query and server.has_competing_work():
-                    records_query = server.permits_records_snapshot()
-                else:
-                    records_query = False
+                records_query = records_query and server is not None and server.has_competing_work()
                 if server is not None and read_only and (import_status or records_query):
                     # These reads can answer from the last commit while a batch occupies the store thread.
                     return server.read_beside(lambda: func(command, *injected, **kwargs), initial=routing.proof,

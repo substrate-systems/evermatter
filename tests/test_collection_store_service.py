@@ -816,9 +816,16 @@ def test_the_service_builds_a_revised_rollup_and_publishes_the_summary_page(serv
                         query={**daily, "mode": "explain"})["plan"]["strategy"] == "rollup")
     rolled = call(root, "record_memory", action="query", collection=activity, query=daily)
     assert rolled["plan"]["strategy"] == "rollup" and rolled["groups"] == base["groups"]
+
+    def published(target, marker):
+        try:
+            return marker in target.read_text()
+        except FileNotFoundError:
+            return False
+
     page = root / path.replace("_collection.md", "Items/_summary.md")
-    _until(lambda: page.exists() and "3 committed rows" in page.read_text())
-    _until(lambda: "rollups:" in (root / path).read_text())
+    _until(lambda: published(page, "3 committed rows"))
+    _until(lambda: published(root / path, "rollups:"))
 
 
 def test_the_release_lever_stops_the_service_building_derived_state(service, monkeypatch):
@@ -1636,6 +1643,7 @@ def test_a_records_query_reads_the_last_commit_while_the_store_thread_is_busy(se
     late_calls = []
     receipt_after_reader = []
     spend_on_receipt = None
+    cap_receipt_evidence = False
     receipt_overran = False
     handoff_during_authority = False
     recorded_releases = []
@@ -1676,7 +1684,10 @@ def test_a_records_query_reads_the_last_commit_while_the_store_thread_is_busy(se
             limits = query_runtime.QueryLimits(profile="records")
             with query_runtime.query_snapshot(path, limits=limits), query_runtime.query_snapshot(path, limits=limits):
                 receipt_after_reader.append(check.remaining())
-        appended = emit_receipt(collector, **kwargs)
+        with monkeypatch.context() as bounded:
+            if cap_receipt_evidence:
+                bounded.setattr(receipts, "_DETACHED_EVIDENCE_ENTRY_LIMIT", 1)
+            appended = emit_receipt(collector, **kwargs)
         if not appended and spend_on_receipt == "empty":
             receipt_overran = True
         return appended
@@ -1724,6 +1735,11 @@ def test_a_records_query_reads_the_last_commit_while_the_store_thread_is_busy(se
                 marked = call(root, "record_memory", **query)
                 assert len(recorded_releases) == 2
                 assert marked["rows"] == result["rows"]
+                spend_on_receipt, receipt_overran, cap_receipt_evidence = None, False, True
+                with pytest.raises(egress.ReceiptUnavailableError, match="retry the request"):
+                    call(root, "record_memory", **query)
+                assert len(recorded_releases) == 2
+                cap_receipt_evidence = False
                 spend_on_receipt, receipt_overran = "empty", False
                 with pytest.raises(OpError) as late_receipt_free:
                     call(root, "record_memory", **{**query, "columns": ["title"]})
@@ -2017,6 +2033,32 @@ def test_a_records_query_returns_during_an_active_derivation_slice(service, monk
         assert result["snapshot"] == expected["snapshot"]
         assert statements and all("FROM IMPORT_JOBS" not in statement.upper() for statement in statements)
         assert any("SELECT MODE, REVISION FROM STORE_MODE" in statement.upper() for statement in statements)
+    finally:
+        release.set()
+
+
+def test_a_records_query_returns_during_a_wal_checkpoint(service, monkeypatch):
+    root, server = service.root, runtime._server(service.root)
+    query = dict(action="query", collection=CID, columns=["title"])
+    expected = call(root, "record_memory", **query)
+    entered, release = threading.Event(), threading.Event()
+    handle = server.runtime._handle
+    checkpoint = handle.checkpoint
+
+    def hold_checkpoint(*, passive=False):
+        if passive and not entered.is_set():
+            entered.set()
+            assert release.wait(5)
+        return checkpoint(passive=passive)
+
+    monkeypatch.setattr(handle, "checkpoint", hold_checkpoint)
+    monkeypatch.setattr(server, "_checkpointed_changes", -1)
+    monkeypatch.setattr(runtime, "CHECKPOINT_WAL_PAGES", 0)
+    try:
+        server.call(lambda: None, wake_maintenance=False)
+        assert entered.wait(2)
+        result = call(root, "record_memory", **query)
+        assert result["rows"] == expected["rows"] and result["snapshot"] == expected["snapshot"]
     finally:
         release.set()
 
