@@ -20,7 +20,12 @@ A row's effective classes SHALL be the union of its own classes, its collection 
 
 ### Requirement: An authored write carries the classes of what it drew on
 
-Every authored write SHALL call one pre-plan step that adds to `inherited_sensitivity` the effective classes of every derivation ref the planned page holds after the write, a row's source refs, an episode's `about` refs and the page it edits. The plan function SHALL refuse an authored write whose floor lacks a class that the step computes.
+Every authored write SHALL call one pre-plan step that adds to `inherited_sensitivity` the effective classes of every derivation ref the planned page holds after the write, a row's source refs, an episode's `about` refs, the page it edits, and every page the same write deletes or moves out of the graph. The plan function SHALL refuse an authored write whose floor lacks a class that the step computes.
+
+#### Scenario: A write absorbs and deletes a classified page
+
+- **WHEN** a write moves a `health` page's text into another page and deletes the first page
+- **THEN** the surviving page's floor includes `health`
 
 #### Scenario: An observation links a classified page
 
@@ -57,7 +62,12 @@ The carry-over step SHALL resolve each ref under the writer's visibility and SHA
 
 ### Requirement: Only authorized derivation bindings carry sensitivity classes
 
-The store SHALL inherit classes only from a target resolved under writer authority. The writer SHALL bind its stable identity to the written page or row version and recheck it before publication. A move or rename SHALL preserve the binding. The graph resolver SHALL NOT create or retarget it.
+The store SHALL inherit classes only from a target resolved under writer authority. The writer SHALL bind its stable identity to the written page or row version and recheck it before publication. A move or rename SHALL preserve the binding. The graph resolver SHALL NOT create or retarget it. An authored claim without an authorized target SHALL contribute no class and SHALL NOT make the page unresolved.
+
+#### Scenario: A source does not exist yet
+
+- **WHEN** a note's `sources` name a page that does not exist
+- **THEN** the note's classes are proven from its other inputs, and a later authored write that resolves the ref binds it
 
 #### Scenario: A legacy claim has no binding evidence
 
@@ -84,7 +94,7 @@ A legacy derivation claim without binding evidence SHALL remain unresolved for c
 
 ### Requirement: Mechanical rewrites and classify keep the floor
 
-Classify and mechanical rewrites, such as link repair after a rename, folder merges and relocations, SHALL NOT run the carry-over step and SHALL keep the floor they find. No edit SHALL remove a class from `inherited_sensitivity`; only classify SHALL clear it, with a reason record that allows a revert.
+Classify and mechanical rewrites, such as link repair after a rename, folder merges and relocations, SHALL NOT run the carry-over step and SHALL keep the floor they find. No edit SHALL remove a class from `inherited_sensitivity`; only classify SHALL clear it, with a reason record that allows a revert. A write is mechanical only when its diff changes nothing beyond pointer fields other than the class and claim fields, and link targets that name the same store identity.
 
 #### Scenario: A rename rewrites links
 
@@ -153,7 +163,7 @@ Under a policy with a `sensitivity` scope, projected retrieval SHALL check the s
 
 ### Requirement: Removals flow down only to pages written before the class
 
-Clearing a class on a page SHALL remove it from dependents that hold it only by inheritance. A dependent whose floor holds the class SHALL keep it.
+Clearing a class on a page SHALL remove it from dependents that hold it only by inheritance. A dependent whose floor holds the class SHALL keep it. A deletion is not a removal.
 
 #### Scenario: A class is cleared on a Source
 
@@ -185,7 +195,7 @@ Restricted class-policy reads SHALL release a page only with proof of current ef
 
 ### Requirement: A commit marks affected lineage pending
 
-The store SHALL prepare the exact affected set outside the mutation hold. Preparation SHALL use the canonical stable-binding index with the proposed batch's binding delta. The canonical commit SHALL publish the binding delta, its generation and at most one prepared set together, with no dependency walk. An incomplete or stale set SHALL leave the write uncommitted. Graph resolution or a name collision alone SHALL NOT seed pending work.
+The store SHALL prepare the exact affected set outside the commit transaction, within the request's hold budget. Preparation SHALL use the canonical stable-binding index with the proposed batch's binding delta. The canonical commit SHALL publish the binding delta, its generation and at most one prepared set together, with no dependency walk. An incomplete or stale set SHALL leave the write uncommitted. Graph resolution or a name collision alone SHALL NOT seed pending work.
 
 #### Scenario: A bound target changes before derivation
 
@@ -211,6 +221,42 @@ The store SHALL prepare the exact affected set outside the mutation hold. Prepar
 
 - **WHEN** preparation stops at its work limit before it can prove the exact affected set
 - **THEN** the write stays pending or returns the existing retry outcome, and readers see the previous committed state
+
+### Requirement: Every commit decides whether it needs a preparation
+
+Every canonical commit, from any writer, SHALL decide from its bytes whether it needs a preparation, and SHALL refuse a change that needs one and carries none.
+
+#### Scenario: An outside edit classifies a cited Source
+
+- **WHEN** an outside edit adds a class to a Source that notes cite
+- **THEN** the store does not commit it without a preparation, and no note reads without the class
+
+### Requirement: A commit rechecks every carry-over input
+
+The commit SHALL recheck each input's identity, path, revision and class generation, the lineage head, the policy revision and the claim-rule digest. It SHALL refuse with the stale outcome on any change.
+
+#### Scenario: A cited source changes between plan and commit
+
+- **WHEN** a cited source's inherited classes change between plan and commit
+- **THEN** the write refuses and nothing commits
+
+### Requirement: Deleting a page keeps its classes on its dependents
+
+Deleting a page or moving it out of the graph SHALL leave its last effective classes on the pages bound to it.
+
+#### Scenario: A non-owner trashes a cited Source
+
+- **WHEN** a non-owner trashes or deletes a cited `health` Source
+- **THEN** the citing note keeps `health`
+
+### Requirement: The claim rule is versioned
+
+Under a class policy, only the owner SHALL change which relations or fields carry `inherits_sensitivity`. A proof computed under another rule SHALL read as unresolved until it is derived again.
+
+#### Scenario: A relation gains the behaviour
+
+- **WHEN** the owner gives a relation `inherits_sensitivity`
+- **THEN** pages that hold that relation read as unresolved under a class policy until the store derives them again
 
 ### Requirement: Lineage completion advances a canonical intent watermark
 
