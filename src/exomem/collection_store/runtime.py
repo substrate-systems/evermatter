@@ -1940,6 +1940,9 @@ class StoreServer:
         from ..governance.principal import effective_principal
 
         principal = effective_principal()
+        if principal.verified_authorization_session is not None or principal.authorization_session_id is not None:
+            # Expired delegated authority can require import history during field resolution.
+            return False
         return unrestricted_source_access(self.root, purpose=principal.purpose, principal=principal)
 
     def _busy_refusal(self, message):

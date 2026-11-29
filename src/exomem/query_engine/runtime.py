@@ -17,7 +17,7 @@ from .. import structured_collections as collections
 from ..collection_store import connection, derived_rows, governance, typed_storage
 from ..governance import membership
 from ..governance.principal import effective_principal
-from .errors import QueryError
+from .errors import QueryError, RecordVisitLimit
 
 _READERS_GUARD = threading.Lock()
 _READERS: dict[Path, int] = {}
@@ -109,7 +109,7 @@ class Deadline:
 
     def charge_record_visits(self, count: int, limit: int) -> None:
         if count > self.remaining_record_visits(limit):
-            raise QueryError("QUERY_COST_LIMIT")
+            raise RecordVisitLimit
         self.records_visits += count
 
     def limit_release_sql(self, conn: sqlite3.Connection) -> None:

@@ -8,7 +8,9 @@ Open the snapshot when dispatch sees competing store work, the query covers an a
 
 Open and pin the dedicated connection without a SQLite lock wait, even before the query deadline starts. Release the writer checkout once the snapshot is ready. A sourced append can then take the writer exclusively while the query reads. Treat a request as active as soon as the store thread takes it.
 
-Use the uniform release proof to name a complete summary snapshot without counting all its rows. Apply the query session's capped row count before selecting a page.
+Use ordinary dispatch when the owner carries a delegated authorization session. Field resolution after that session expires may need import history.
+
+Use the uniform release proof to name a complete summary snapshot. Apply the query session's capped row count before selecting a page. Charge every subsequent scan, including selection after implicit date inference, to the same allowance. A packing limit may fall back to a whole read when the shared allowance covers that read.
 
 Resolve the owner field plan directly from the manifest. Import history determines grants for restricted callers and the classification proof shown by inspection.
 

@@ -1800,6 +1800,92 @@ def test_contended_records_queries_without_a_qualified_reader_keep_the_store_ref
             busy.result(timeout=5)
 
 
+def test_optional_delegated_authority_keeps_records_on_ordinary_dispatch(service, monkeypatch):
+    from dataclasses import replace
+
+    from exomem.governance.authorization_session_lifecycle import AuthorizationSessionContext
+
+    server = runtime._server(service.root)
+    session = AuthorizationSessionContext("session", "owner", "issuer", "cell", "vault", "keyring", 1, 2**31)
+    # An unrestricted owner policy alone would qualify. The delegated basis can expire later.
+    monkeypatch.setattr(egress, "unrestricted_source_access", lambda *_args, **_kwargs: True)
+    with request_scope(OWNER):
+        assert server.permits_records_snapshot()
+    with request_scope(replace(OWNER, verified_authorization_session=session)):
+        assert not server.permits_records_snapshot()
+
+
+@pytest.mark.parametrize("service", [sqlite_text(manifest_text().replace(
+    "    count: {type: integer}\n", "    date: {type: date}\n",
+))], indirect=True)
+def test_contended_records_charge_both_date_inference_and_selection(service, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from exomem.query_engine import runtime as query_runtime
+
+    root, server = service.root, runtime._server(service.root)
+    occupied, release = threading.Event(), threading.Event()
+
+    def occupy():
+        occupied.set()
+        assert release.wait(5)
+
+    query = dict(action="query", collection=CID, columns=["title"], date_from="2026-01-01")
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        holder = worker.submit(server.call, occupy, wake_maintenance=False)
+        try:
+            assert occupied.wait(5)
+            monkeypatch.setitem(query_runtime.PROFILES["records"], "max_row_visits", 2)
+            inferred = call(root, "record_memory", **query)
+            monkeypatch.setitem(query_runtime.PROFILES["records"], "max_row_visits", 1)
+            with pytest.raises(OpError) as limited:
+                call(root, "record_memory", **query)
+            assert limited.value.code == "QUERY_COST_LIMIT"
+            explicit = call(root, "record_memory", date_column="date", **query)
+            assert inferred["snapshot"] == explicit["snapshot"]
+            assert not holder.done()
+        finally:
+            release.set()
+            holder.result(timeout=5)
+
+
+def test_contended_records_can_fall_back_after_a_packed_width_refusal(service, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from exomem.query_engine import packed
+
+    root, server = service.root, runtime._server(service.root)
+    query = dict(action="query", collection=CID, columns=["title"])
+    expected = call(root, "record_memory", **query)
+    occupied, release = threading.Event(), threading.Event()
+    packed_rows = packed.rows
+    refused = False
+
+    def occupy():
+        occupied.set()
+        assert release.wait(5)
+
+    def one_overwide_packet(database, *args, **kwargs):
+        nonlocal refused
+        if not refused:
+            refused = True
+            # SQLite can reject the packed result even though the unpacked row fits.
+            database.execute("SELECT hex(zeroblob(524289))").fetchone()
+        return packed_rows(database, *args, **kwargs)
+
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        holder = worker.submit(server.call, occupy, wake_maintenance=False)
+        try:
+            assert occupied.wait(5)
+            monkeypatch.setattr(packed, "rows", one_overwide_packet)
+            actual = call(root, "record_memory", **query)
+            assert refused and actual["rows"] == expected["rows"] and actual["snapshot"] == expected["snapshot"]
+            assert not holder.done()
+        finally:
+            release.set()
+            holder.result(timeout=5)
+
+
 def test_a_contended_records_query_leaves_held_candidates_on_the_store_route(service, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
 

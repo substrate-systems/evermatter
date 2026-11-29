@@ -120,6 +120,7 @@ class StoreAdapter:
         typed v1 rows have no parity proof on the selecting scan.
         """
         from ..query_engine import runtime
+        from ..query_engine.errors import RecordVisitLimit
 
         with self._deadline_scope(), self.writer.read_collection(self.manifest) as manifest:
             operation = self.writer._operation
@@ -140,9 +141,8 @@ class StoreAdapter:
                         yield None
                         return
                     yield _Selecting(self, manifest, snapshot, admitted)
-            except runtime.QueryError as error:
-                if query_snapshot is not None and error.code == "QUERY_COST_LIMIT":
-                    # A detached request has already spent its shared scan allowance.
+            except RecordVisitLimit as error:
+                if query_snapshot is not None:
                     raise runtime.records_refusal(error, self.deadline) from error
                 raise
 
@@ -161,11 +161,15 @@ class _Selecting:
     def __init__(self, adapter: StoreAdapter, manifest, snapshot: str, admitted) -> None:
         self.adapter, self.manifest, self.snapshot, self.admitted = adapter, manifest, snapshot, admitted
         self.fields = admitted.fields  # every top-level name a record's values can hold
+        self._scanned = False
 
     def select(self, query, *, lead: int = 0):
         """The `query_engine.sqlite.LegacySelection` answering ``query`` over the released rows."""
         from ..query_engine import sqlite
 
+        if self._scanned:
+            self.admitted.session.charge_visits(self.admitted.visible_count)
+        self._scanned = True  # Admission charged the first pass.
         return sqlite.execute_legacy(self.admitted, query, path=self.manifest.storage.source,
                                      format=self.manifest.storage.strategy, lead=lead)
 
