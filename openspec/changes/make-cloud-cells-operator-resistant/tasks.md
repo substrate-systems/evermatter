@@ -46,14 +46,14 @@ These tasks stay open until their named live evidence exists.
     - a contract test that every rule admitting 6443 names an interface or a source;
     - the UFW rule on `wt0` in the K3s role;
     - the NetBird group and policy for TCP 6443 in the substrate-infra administration root;
-    - the workstation registry row and its loopback proxy, in the dotfiles' reader tooling.
+    - the workstation registry row and its loopback proxy, in the workstation reader tooling, maintained outside this repository.
 
     Evidence: on the pinned K3s, the rehearsed issue block yields a token that reads pods and logs through `tls-server-name: kubernetes`, and is denied Secrets, exec and writes; after its Secret is deleted, new requests fail within 15 seconds. Live, from each administrator workstation: the installed reader lists pods in every namespace, and is denied Secrets and a server-side dry-run delete. A TCP probe of the node's public address on 6443 does not connect, and the applied NetBird policy names only the administrator group as its source.
 - [ ] 4.4 Make node SSH accept only presence-checked `-sk` keys, or certificates that certify one. Issue break-glass only inside such a session. Evidence: a login without the authenticator is refused, and a break-glass issue from a non-admin session fails.
 - [ ] 4.5 Inventory every admin-tier credential with its permissions and its side of the D6 boundary:
   - operator and recovery credentials (SSH keys, the operator's provider API token, Terraform state and backend credentials, snapshot restore credentials, escrowed server token and CA material, the escrow identity);
   - the release publisher's run-scoped token;
-  - service credentials inside the runtime (the CSI controller's provider token, the server's K3s token, cellctl's wrapping keys).
+  - service credentials inside the runtime (the CSI controller's provider token, the server's and the agents' K3s tokens, cellctl's wrapping keys).
 
   Check that SOPS accepts a FIDO2 age plugin identity. Move the operator and recovery credentials into presence-gated custody, and remove every admin credential's plaintext from routine-agent environments and from secret stores that the routine or deploy identities can read. Evidence: the inventory, recorded in design D6; automation with routine credentials finds no plaintext copy; decrypting an operator credential fails without a touch; a release still publishes and the CSI driver still provisions.
 - [ ] 4.6 Protect the release ref:

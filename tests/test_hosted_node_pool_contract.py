@@ -15,6 +15,7 @@ import os
 import re
 import shutil
 import subprocess
+import tarfile
 from pathlib import Path
 
 import pytest
@@ -1263,6 +1264,16 @@ def test_every_rule_that_admits_the_api_names_an_interface_or_a_source() -> None
     assert len(api_rules) >= 2, api_rules  # the inter-node rule and the NetBird rule
     for rule in api_rules:
         assert rule.get("interface") or rule.get("src"), rule
+
+
+def test_the_api_rule_uses_the_netbird_interface_that_the_base_role_admits_ssh_on() -> None:
+    # The bootstrap play runs the K3s role without the base role, so the K3s
+    # role keeps its own default; it must stay the vendored base role's value.
+    (collection,) = (ANSIBLE / "collections/artifacts").glob("substrate-infrastructure-*.tar.gz")
+    with tarfile.open(collection) as archive:
+        member = next(name for name in archive.getnames() if name.endswith("roles/base/defaults/main.yml"))
+        base = yaml.safe_load(archive.extractfile(member).read())
+    assert _yaml(K3S_ROLE / "defaults/main.yml")["k3s_api_netbird_interface"] == base["base_netbird_interface"]
 
 
 # --- Ansible: removal --------------------------------------------------------

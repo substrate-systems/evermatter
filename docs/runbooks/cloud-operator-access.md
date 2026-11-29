@@ -17,7 +17,7 @@ Source delivery does not establish hardware presence, off-node retention or a pr
 
 Use the least identity that does the job.
 
-- **Routine reader (`exomem-routine-reader`).** The default for every procedure.
+- **Everyday identity: the routine reader (`exomem-routine-reader`).** The default for every procedure.
   It reads workload status, current node/pod CPU and memory usage, events, endpoint and isolation-policy metadata,
   and the content-free logs cells and controllers emit. It cannot read any Secret, and it cannot exec, attach,
   port-forward, proxy, add an ephemeral container or write. The platform chart's
@@ -56,11 +56,12 @@ the Helm release's ownership metadata, so the next platform upgrade adopts
 them. It prints the credential once, as one line of JSON (`{"token": ...}`),
 and its progress goes to standard error. Send that line straight into the
 secret store; do not let it reach a terminal or a file. Do not paste the block
-into a root shell. Run it from the operator's machine over the admin login,
-with the template on standard input and the output piped to the store:
+into a root shell. Save it as `issue-reader.sh` on the operator's machine, then
+run it over the admin login, with the template on standard input and the output
+piped to the store:
 
 ```bash
-ssh exomem-admin@<server> "sudo bash -c $(printf %q "$ISSUE_READER_BLOCK")" < infra/helm/platform/templates/routine-reader.yaml | <write one line to the secret store>
+ssh exomem-admin@<server> "sudo bash -c $(printf %q "$(cat issue-reader.sh)")" < infra/helm/platform/templates/routine-reader.yaml | tr -d '\n' | <write one line to the secret store>
 ```
 
 The block refuses any input other than the reader's ServiceAccount and its
