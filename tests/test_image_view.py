@@ -515,3 +515,50 @@ def test_images_past_the_calls_byte_limit_are_listed_not_dropped(served, monkeyp
     assert [item["path"] for item in meta["images"]] == paths[:1]
     assert meta["not_shown"] == paths[1:]
     assert "2 more did not fit" in meta["outcome"]
+
+
+def test_an_agent_follows_a_picture_search_hit_to_the_picture(served):
+    """The 2026-11-29 incident: an agent found the photos by search but never learned how to show one."""
+    from exomem.governance.principal import owner_principal, request_scope
+
+    mcp, client = served
+    path = _upload(client, "harbour-sunset.jpg", _photo(800, 600), "image/jpeg")
+
+    async def follow():
+        found = await mcp.call_tool(
+            "search_memory", {"query": "harbour sunset", "file_types": ["image"]}, run_middleware=True,
+        )
+        move = found.structured_content["result"]["next_action"]
+        return move, await mcp.call_tool(move["tool"], move["args"], run_middleware=True)
+
+    with request_scope(owner_principal(surface="mcp")):
+        move, shown = asyncio.run(follow())
+
+    assert move["state"] == "media_view"
+    assert "download_files" in move["say"]
+    assert shown.structured_content["images"][0]["path"] == path
+    assert shown.content[-1].type == "image"
+
+
+def test_a_surface_that_withholds_image_view_gets_no_picture_move():
+    """A Cloud cell withholds the image kind: a move that names it would invite a call that fails."""
+    from dataclasses import replace
+
+    from exomem import capabilities, read_next_action
+    from exomem.public_surface import public_surface
+
+    withheld = tuple(
+        replace(command, renderings=tuple(
+            replace(rendering, variants=tuple(v for v in rendering.variants if v.action != "image"))
+            for rendering in command.renderings
+        )) if command.name == "read_media" else command
+        for command in commands.product_commands_for("mcp")
+    )
+    cell = capabilities.ActiveSurfaceDescriptor(
+        surface="mcp", profile="cloud", tier2_enabled=True, tool_shape="public",
+        product_commands=public_surface().listed_names(withheld), contributing_commands=withheld,
+    )
+    hit = {"path": "Photos/a.jpg.md", "media_type": "image", "media_file": "Photos/a.jpg"}
+
+    with capabilities.active_surface(cell):
+        assert read_next_action.move({"hits": [hit]}, search=True) is None
