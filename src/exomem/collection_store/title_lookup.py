@@ -8,20 +8,30 @@ import sqlite3
 from contextlib import closing
 from dataclasses import dataclass, replace
 
-from .. import collection_refs, memory_refs, structured_collections as collections, vault
+from .. import collection_refs, memory_refs, vault
+from .. import structured_collections as collections
 from ..cli_ops import OpError
 from ..governance import policy
 from ..query_engine import cursors, ir, runtime, typed_sql
 from ..query_engine.errors import QueryError
 from ..query_engine.typed_rows import decode_item_key
-from . import (field_admission, governance, index_migrations, native_identity, native_rows, ownership,
-               query_freshness, typed_storage)
+from . import (
+    field_admission,
+    governance,
+    index_migrations,
+    native_identity,
+    native_rows,
+    ownership,
+    query_freshness,
+    typed_storage,
+)
 from .native_layout import NativeLayout
 from .native_projections import NativeProjectionPlan
 
 _LIMITS = runtime.QueryLimits(profile="records")
 _MAX_PAGE = 100  # The Records filtered-page load target.
 _PAGE_RESERVE = 6 * 1024  # Coverage, summary and the opaque continuation share the wire budget.
+_PAGE_WIRE_BYTES = runtime.MAX_RESULT_BYTES - _PAGE_RESERVE
 
 
 def deadline():
@@ -217,26 +227,43 @@ def _seek_arm(scope, rank, request, limit, after):
 def _hydrate(session, scopes, page):
     if not page:
         return
+    # Physical bytes are only part of the live state. Leave room for SQLite sorting,
+    # decoded strings, row objects, reconstruction metadata and the accumulated reply.
+    physical_budget = session.limits.max_state_bytes // 8
+    row_budget = min(_PAGE_WIRE_BYTES, physical_budget)
+    if row_budget < 2:
+        raise QueryError("QUERY_COST_LIMIT")
+    batch_size = physical_budget // row_budget
+    for start in range(0, len(page), batch_size):
+        yield from _hydrate_batch(session, scopes, page[start:start + batch_size], row_budget)
+
+
+def _hydrate_batch(session, scopes, page, row_budget):
     grouped = {}
     for rank, row_id, _ in page:
         grouped.setdefault(rank, []).append(row_id)
     metadata = native_rows.ScalarPageMetadata(
-        session.connection, check=session.check, max_state_bytes=session.limits.max_state_bytes,
+        session.connection, check=session.check, max_state_bytes=session.limits.max_state_bytes // 4,
     )
     projections = {}
     for rank in grouped:
         scope = scopes[rank]
-        selected = dict.fromkeys((scope.manifest.title_lookup.field, *scope.details), True)
-        prepared = native_rows.prepare_dense_selection(session.connection, scope.layout, selected,
-            max_bytes=runtime._MAX_DECODE_BYTES, check=session.check, bound_selected=True, page_metadata=metadata)
+        selected = (scope.manifest.title_lookup.field, *scope.details)
+        dense = dict.fromkeys((name for name in selected if name in scope.layout.fields), True)
+        residual = dict.fromkeys((name for name in selected if name not in scope.layout.fields), True)
+        prepared = native_rows.prepare_dense_selection(session.connection, scope.layout, dense,
+            max_bytes=row_budget, check=session.check, bound_selected=True, page_metadata=metadata)
         if prepared is None:
             raise QueryError("QUERY_UNAVAILABLE")
-        projections[rank] = prepared
-    width = max(len(columns) for columns, _, _ in projections.values())
+        columns, decode, collect = prepared
+        projections[rank] = columns, decode, collect, residual
+    width = max(len(columns) + bool(residual) for columns, _, _, residual in projections.values())
     arms = []
     for rank, ids in grouped.items():
         scope = scopes[rank]
-        columns = projections[rank][0]
+        columns, _, _, residual = projections[rank]
+        if residual:
+            columns = (*columns, "typeof(t.r)")
         selected = ",".join((*columns, *("NULL",) * (width - len(columns))))
         # The page drives primary-key joins. Padding allows different layouts in one statement.
         arms.append((f"SELECT ?,page.key,i.item_key,{selected} FROM json_each(?) page "
@@ -245,14 +272,27 @@ def _hydrate(session, scopes, page):
                      (rank, json.dumps(ids), scope.manifest.collection_id)))
     physical_rows = _execute_arms(session, arms, order_by="1,2")
     for rank, _, _, *physical in physical_rows:
-        columns, _, collect = projections[rank]
+        columns, _, collect, _ = projections[rank]
         collect(physical[:len(columns)])
     metadata.load()
     for rank, _, key, *physical in physical_rows:
         session.check()
         scope = scopes[rank]
-        columns, decode, _ = projections[rank]
+        columns, decode, _, residual = projections[rank]
         values = decode(physical[:len(columns)])
+        if values is not None and residual and physical[len(columns)] != "null":
+            remaining = row_budget - runtime.wire_bytes(values)
+            try:
+                if remaining < 2:
+                    raise QueryError("QUERY_RESULT_TOO_LARGE")
+                values.update(native_rows.selected_residual_values(
+                    session.connection, scope.layout, physical[0], residual,
+                    kind=physical[len(columns)], extent=physical[3], max_bytes=remaining, check=session.check,
+                ))
+            except QueryError as error:
+                if error.code != "QUERY_RESULT_TOO_LARGE":
+                    raise
+                values = None
         if values is None:
             yield physical[0], None
             continue
@@ -296,7 +336,7 @@ def _page(session, scopes, request, token, codec):
                 if row["title"] != request.title:
                     raise QueryError("QUERY_UNAVAILABLE")  # An indexed value cannot outlive its canonical row.
                 size += runtime.wire_bytes(row) + 2 * bool(matches)
-            if row is None or size > runtime.MAX_RESULT_BYTES - _PAGE_RESERVE:
+            if row is None or size > _PAGE_WIRE_BYTES:
                 if last is None:
                     raise QueryError("QUERY_RESULT_TOO_LARGE")
                 more = True
@@ -310,7 +350,7 @@ def _page(session, scopes, request, token, codec):
 def lookup(writer, values, *, private):
     title, selector = values["title"], values.get("collection")
     limit = ir.Page().limit if values.get("limit") is None else values["limit"]
-    if not isinstance(title, str) or not title or len(title.encode()) > runtime.MAX_RESULT_BYTES - _PAGE_RESERVE:
+    if not isinstance(title, str) or not title or len(title.encode()) > _PAGE_WIRE_BYTES:
         raise QueryError("QUERY_VALUE_INVALID", "Use a non-empty exact title that fits the Records reply.")
     if type(limit) is not int or not 1 <= limit <= _MAX_PAGE:
         raise QueryError("QUERY_VALUE_INVALID", f"Set limit between 1 and {_MAX_PAGE}.")

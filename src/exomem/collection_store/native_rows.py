@@ -414,6 +414,20 @@ def _stream_selected_json(connection, layout, row_id, column, selection, *, exte
                                                           comparison=comparison, byte_length=size))
 
 
+def selected_residual_values(connection, layout, row_id, selection, *, kind, extent, max_bytes, check,
+                             database="main"):
+    """Read admitted fields added after the native layout was created."""
+    if kind == "null":
+        return {}
+    if kind != "text":
+        raise TypedStorageError("native residual must be JSON text")
+    extra = _stream_selected_json(connection, layout, row_id, "r", selection,
+                                  extent=extent, max_bytes=max_bytes, check=check, database=database)
+    if type(extra) is not dict or set(extra) & set(layout.fields):
+        raise TypedStorageError("native residual duplicates declared fields")
+    return extra
+
+
 def selected_current_values(connection, layout: NativeLayout, row_id: int, selection, *, max_bytes: int, check,
                             database: str = "main") -> dict:
     """Fetch admitted scalars only; stream containers before nested projection."""
@@ -494,13 +508,9 @@ def selected_current_values(connection, layout: NativeLayout, row_id: int, selec
         else:
             value = selected_cell(codec, cell, metadata, selection[name], max_bytes=scalar_budget, check=check)
         remaining = _add_value(result, name, value, remaining)
-    if residual and row[-1] != "null":
-        if row[-1] != "text":
-            raise TypedStorageError("native residual must be JSON text")
-        extra = _stream_selected_json(connection, layout, row_id, "r", residual,
-                                      extent=extent, max_bytes=scalar_budget, check=check, database=database)
-        if type(extra) is not dict or set(extra) & set(layout.fields):
-            raise TypedStorageError("native residual duplicates declared fields")
+    if residual:
+        extra = selected_residual_values(connection, layout, row_id, residual, kind=row[-1],
+                                         extent=extent, max_bytes=scalar_budget, check=check, database=database)
         for name, value in extra.items():
             remaining = _add_value(result, name, value, remaining)
     return result

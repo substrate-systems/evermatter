@@ -13,8 +13,9 @@ from test_record_memory_query_route import tool
 
 from exomem import server, writer_lease
 from exomem import structured_collections as collections
-from exomem.collection_store import ownership, title_lookup
+from exomem.collection_store import ownership, title_lookup, tokens
 from exomem.governance.principal import owner_principal, request_scope
+from exomem.query_engine.runtime import QueryLimits
 
 TWIN = "6f1c2d01-5c0f-4f8e-9a51-4a438d0b6b4a"
 TITLE = "The Glass Harbor"
@@ -166,6 +167,59 @@ def test_oversized_match_preserves_the_valid_prefix_and_cursor(store):
     remainder = lookup(store, limit=2, continuation=wide["next_cursor"])
     assert remainder["coverage"] == "unavailable" and remainder["matches"] == []
     assert remainder["diagnostics"]["code"] == "QUERY_RESULT_TOO_LARGE"
+
+
+def test_title_lookup_reads_a_detail_added_after_the_native_layout(store):
+    original = manifest(CID, "Archive")
+    create(store, CID, "Archive")
+    before = add(store, CID, "Original")
+    revised = original.replace("details: [edition]", "details: [edition, language]")
+    revised = revised.removesuffix("---\n") + "    language: {type: string}\n---\n"
+    store.revise_collection(
+        CID, manifest_text=revised, expected_manifest_hash=tokens.manifest_hash(original),
+        expected_container_hash=before["after_container_hash"], why="Add edition language",
+    )
+    store.append_record(CID, item={"work_name": TITLE, "edition": "Translation", "language": "Swedish"},
+                        why="Catalogue a translation")
+    create(store, TWIN, "Editions")
+    add(store, TWIN, "Reprint")
+
+    result = lookup(store)
+    assert result["coverage"] == "complete", result
+    assert {row["details"]["edition"]: row["details"].get("language") for row in result["matches"]} == {
+        "Original": None, "Translation": "Swedish", "Reprint": None,
+    }
+
+
+def test_title_hydration_bounds_physical_payload_before_materializing_matches(store, monkeypatch):
+    fields = {f"annotation_{index}": "x" * 30_000 for index in range(4)}
+    declared = manifest(CID, "Archive").replace("details: [edition]",
+                                               f"details: [edition, {', '.join(fields)}]")
+    declared = declared.removesuffix("---\n") + "".join(f"    {name}: {{type: string}}\n" for name in fields) + "---\n"
+    store.create_collection("Knowledge Base/Records/Archive/_collection.md", declared,
+                            why="Start the catalogue", scaffold=False)
+    store.append_record(CID, item_key=KEY, item={"work_name": TITLE, "edition": "00"}, why="Catalogue a work")
+    for index in range(1, 13):
+        store.append_record(CID, item_key=f"22222222-2222-4222-8222-{index:012d}",
+                            item={**fields, "work_name": TITLE, "edition": f"{index:02}"},
+                            why="Catalogue an annotated edition")
+
+    budget = 1024 * 1024
+    monkeypatch.setattr(title_lookup, "_LIMITS", QueryLimits(profile="records", max_state_bytes=budget))
+    materialize = title_lookup._execute_arms
+
+    def observe(*args, **kwargs):
+        rows = materialize(*args, **kwargs)
+        # SQLite text and blob columns dominate this page's held state.
+        payload_bytes = sum(len(value) for row in rows for value in row if isinstance(value, (str, bytes)))
+        assert payload_bytes <= budget
+        return rows
+
+    monkeypatch.setattr(title_lookup, "_execute_arms", observe)
+    result = lookup(store, limit=100)
+    assert result["coverage"] == "complete", result
+    assert [row["details"]["edition"] for row in result["matches"]] == ["00"]
+    assert result["next_cursor"]
 
 
 def test_zero_hit_collection_change_withholds_first_page_and_continuation(store, monkeypatch):
