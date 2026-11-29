@@ -28,7 +28,9 @@ from __future__ import annotations
 
 import hashlib
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -55,6 +57,8 @@ _APPEND_ONLY = ("Sources", "Evidence")
 # signature, which is a cached fail-open on a privacy boundary.
 _PolicySignature = tuple[int, int, int, int, int]
 _CACHE: dict[str, tuple[_PolicySignature, str, dict[str, list[str]]]] = {}
+_PolicyState = tuple[str, dict[str, list[str]], bool]
+_BOUND_ACCESS_POLICY: ContextVar[tuple[Path, _PolicyState] | None] = ContextVar("exomem_bounded_access_policy", default=None)
 PUBLICATION_POLICY_MAX_BYTES = 64 * 1024
 
 # Identity reported while the policy file exists but has never been read
@@ -117,15 +121,31 @@ def publication_policy_snapshot(vault_root: Path) -> PublicationPolicySnapshot |
 
 def publication_policy_exclusions(vault_root: Path) -> tuple[str, bool] | None:
     """Decide exclusions from the same bounded bytes that supply the fingerprint."""
+    state = bounded_policy_state(vault_root)
+    return None if state is None else (state[0], bool(state[1]["excluded"]))
+
+
+def bounded_policy_state(vault_root: Path) -> _PolicyState | None:
+    """Return verified access policy at the publication byte allowance."""
     evidence = _publication_policy_evidence(vault_root)
     if evidence is None:
         return None
     snapshot, raw = evidence
     try:
-        excluded = raw is not None and bool(parse_config(raw)["excluded"])
+        config = _empty_policy() if raw is None else parse_config(raw)
     except (UnicodeError, yaml.YAMLError, TypeError):
         return None
-    return snapshot.fingerprint, excluded
+    return snapshot.fingerprint, config, False
+
+
+@contextmanager
+def bind_bounded_policy(vault_root: Path, state: _PolicyState) -> Iterator[None]:
+    """Reuse verified bounded access bytes during one Records snapshot."""
+    token = _BOUND_ACCESS_POLICY.set((vault_root, state))
+    try:
+        yield
+    finally:
+        _BOUND_ACCESS_POLICY.reset(token)
 
 
 def _publication_policy_evidence(vault_root: Path) -> tuple[PublicationPolicySnapshot, bytes | None] | None:
@@ -204,6 +224,9 @@ def _policy_state(vault_root: Path) -> tuple[str, dict[str, list[str]], bool]:
     a transient failure, and is resolved by :func:`_degraded_state` rather than
     by installing (or caching) an empty policy.
     """
+    bound = _BOUND_ACCESS_POLICY.get()
+    if bound is not None and Path(vault_root) == bound[0]:
+        return bound[1]
     path = access_config_path(vault_root)
     key = str(path)
     try:

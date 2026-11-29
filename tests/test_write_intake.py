@@ -13,9 +13,12 @@ import contextvars
 import hashlib
 import json
 import os
+import sqlite3
 import threading
 import time
 import tracemalloc
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 from dataclasses import replace
 from pathlib import Path
 
@@ -37,10 +40,12 @@ from exomem import (
     call_ledger,
     client_artifacts,
     cloud_cell,
+    cloud_origin,
     commands,
     mutation_journal,
     request_budget,
     write_intake,
+    write_intake_access,
     writer_lease,
 )
 from exomem import schema as schema_module
@@ -52,6 +57,7 @@ from exomem.edit_operations import ReplaceStringOperation
 from exomem.governance import egress
 from exomem.governance import principal as principal_module
 from exomem.governance.principal import (
+    ClientBinding,
     OriginSessionBinding,
     RequestPrincipal,
     local_owner_principal,
@@ -307,31 +313,538 @@ def test_a_resend_while_queued_returns_the_same_receipt_and_commits_once(
     assert len(_pages_titled(vault, "Queued save 2")) == 1
 
 
+def test_disabling_intake_stops_new_acceptance_and_keeps_existing_retries(
+    vault, managers, drainer, monkeypatch,
+):
+    _, holder = managers
+    remember = _command("remember")
+    arguments = _remember_kwargs(vault, 2)
+    with _Hold(holder, vault):
+        original = _send(remember, vault, arguments)["queued_write"]["ref"]
+        monkeypatch.setenv("EXOMEM_BUSY_INTAKE", "0")
+        monkeypatch.setenv("EXOMEM_CAPTURE_WAIT_SECONDS", "0")
+        assert _send(remember, vault, arguments)["queued_write"]["ref"] == original
+        with pytest.raises(OpError) as busy:
+            _send(remember, vault, _remember_kwargs(vault, 3))
+        assert busy.value.code == "MUTATION_BUSY"
+    _wait_for_state(vault, original, "applied")
+    assert len(_pages_titled(vault, "Queued save 2")) == 1
+
+
+@pytest.mark.parametrize("activation", ["before-thread", "failed-load"])
+def test_a_restart_with_unreadable_intake_cannot_repeat_an_unresolved_effect(
+    vault, managers, drainer, monkeypatch, activation,
+):
+    from exomem.server_runtime import LocalRuntimeActivation
+
+    _, holder = managers
+    remember = _command("remember")
+    arguments = _remember_kwargs(vault, 22)
+    with _Hold(holder, vault):
+        ref = _send(remember, vault, arguments)["queued_write"]["ref"]
+    _wait_for_state(vault, ref, "applied")
+    write_intake.stop(vault)
+    key = ref.removeprefix(write_intake.REF_PREFIX)
+    with write_intake._write(vault) as database:
+        database.execute(
+            "UPDATE intake SET state='failed', commit_reached=1, error_code='MUTATION_OUTCOME_UNKNOWN', "
+            "outcome=NULL, finished_at=accepted_at-origin_ttl-1 WHERE id=?",
+            (key,),
+        )
+
+    def unreadable(*_args, **_kwargs):
+        raise RuntimeError("fixture could not retain the private SQLite path")
+
+    owner = LocalRuntimeActivation(vault, deferred=True)
+    owner.enable_http()
+    if activation == "failed-load":
+        monkeypatch.setenv("EXOMEM_BUSY_INTAKE", "0")
+        monkeypatch.setattr(write_intake.Drainer, "_loop", lambda self: self._stop.wait())
+        with monkeypatch.context() as outage:
+            outage.setattr(write_intake.Drainer, "_load", unreadable)
+            owner._start_write_intake(vault)
+        assert owner.write_intake.running
+    else:
+        assert not owner.write_intake.running
+    with monkeypatch.context() as outage:
+        outage.setattr(write_intake, "_bounded_receipt_snapshot", unreadable)
+        with pytest.raises(OpError) as withheld:
+            _send(remember, vault, arguments)
+        assert withheld.value.code == "QUEUED_WRITE_STATUS_UNAVAILABLE"
+        assert withheld.value.details["committed"] is None
+    assert _send(remember, vault, arguments)["queued_write"]["ref"] == ref
+    assert len(_pages_titled(vault, "Queued save 22")) == 1
+
+
+def test_a_v1_intake_reopens_uncertain_history_without_rebuilding_its_indexes(
+    vault, managers, drainer, monkeypatch,
+):
+    _, holder = managers
+    remember = _command("remember")
+    old_args = _remember_kwargs(vault, 23)
+    with _Hold(holder, vault):
+        ref = _send(remember, vault, old_args)["queued_write"]["ref"]
+    _wait_for_state(vault, ref, "applied")
+    write_intake.stop(vault)
+    key = ref.removeprefix(write_intake.REF_PREFIX)
+    with write_intake._write(vault) as database:
+        database.execute(
+            "UPDATE intake SET state='failed', commit_reached=1, error_code='MUTATION_OUTCOME_UNKNOWN', "
+            "outcome=NULL, finished_at=accepted_at-origin_ttl-1 WHERE id=?",
+            (key,),
+        )
+        # A newer, confirmed refusal keeps the unknown effect outside the one-row startup sample.
+        database.execute(
+            "INSERT INTO intake (id, origin, origin_ttl, command, principal, state, accepted_at, updated_at, "
+            "next_attempt_at, finished_at, error_code) "
+            "SELECT ?, 'newer-origin', origin_ttl, command, principal, 'failed', accepted_at, updated_at, "
+            "next_attempt_at, finished_at, 'SCHEMA_ENUM' FROM intake WHERE id=?",
+            ("4" * 32, key),
+        )
+
+    def no_rebuild(_database):
+        pytest.fail("the published retry indexes already cover this intake")
+
+    # Strip derived scope state on this isolated fixture to reopen the released raw v1 schema.
+    with write_intake._write(vault) as database:
+        for action in ("insert", "update", "delete"):
+            database.execute(f"DROP TRIGGER intake_project_{action}")
+        for table in ("intake_scoped_receipts", "intake_receipt_counts", "intake_legacy_aliases",
+                      "intake_scope_progress"):
+            database.execute(f"DROP TABLE {table}")
+        assert not write_intake_access.indexed(database)
+    monkeypatch.setattr(write_intake, "_UNRESOLVED_CACHE_LIMIT", 1)
+    monkeypatch.setattr(write_intake, "_add_retry_indexes", no_rebuild)
+    monkeypatch.setattr(write_intake.Drainer, "_loop", lambda self: self._stop.wait())
+    write_intake.start(vault)
+    assert _send(remember, vault, _remember_kwargs(vault, 24))["path"]
+    resent = _send(remember, vault, old_args)
+    assert resent["queued_write"]["ref"] == ref and resent["committed"] is None
+    assert len(_pages_titled(vault, "Queued save 23")) == 1
+
+
+@pytest.mark.parametrize("settled", [False, True])
+def test_a_verified_authorization_session_cannot_repeat_or_read_an_existing_claim(
+    vault, managers, drainer, settled,
+):
+    from exomem.governance.authorization_session_lifecycle import AuthorizationSessionContext
+
+    _, holder = managers
+    owner = local_owner_principal(surface="mcp")
+    context = AuthorizationSessionContext(
+        session_id="authorization-session:0123456789abcdef0123456789abcdef",
+        principal_id=owner.audience_id, issuer_family=owner.issuer_family,
+        cell_id="fixture-cell", logical_vault_id="fixture-vault", keyring_id="fixture-keyring",
+        credential_generation=1, expires_at=int(time.time()) + 600,
+    )
+    delegated = owner.with_verified_authorization_session(context, issuer_family=context.issuer_family)
+    remember = _command("remember")
+    arguments = _remember_kwargs(vault, 26)
+
+    def resend():
+        with pytest.raises(OpError) as withheld:
+            _send(remember, vault, arguments, principal=delegated)
+        assert withheld.value.code == "QUEUED_WRITE_NOT_FOUND"
+        assert withheld.value.details["committed"] is None
+        assert original not in json.dumps(withheld.value.as_public_dict())
+
+    with _Hold(holder, vault):
+        original = _send(remember, vault, arguments, principal=owner)["queued_write"]["ref"]
+        if not settled:
+            resend()
+    _wait_for_state(vault, original, "applied")
+    if settled:
+        resend()
+    assert len(_pages_titled(vault, "Queued save 26")) == 1
+
+
+def test_a_warm_intake_keeps_confirmed_failure_history_off_a_fresh_save(vault, managers, drainer, monkeypatch):
+    write_intake.stop(vault)
+    with write_intake._write(vault, create=True) as database:
+        write_intake._add_retry_indexes(database)
+        assert write_intake_access.ensure_index(database)
+        database.executemany(
+            "INSERT INTO intake (id, origin, origin_ttl, command, principal, state, accepted_at, updated_at, "
+            "next_attempt_at, finished_at, error_code) VALUES (?, ?, 600, 'remember', ?, 'failed', 1, 1, 1, ?, 'SCHEMA_ENUM')",
+            [(f"{seq:032x}", f"fixture-{seq}", json.dumps(write_intake.principal_record(
+                local_owner_principal(surface="mcp"),
+            )), time.time()) for seq in range(2)],
+        )
+
+    def refuse_unnecessary_lookup(*_args):
+        pytest.fail("a fresh identity opened the intake to inspect confirmed failures")
+
+    monkeypatch.setattr(write_intake, "_UNRESOLVED_CACHE_LIMIT", 1)
+    monkeypatch.setattr(write_intake.Admission, "_durable_claim", refuse_unnecessary_lookup)
+    write_intake.start(vault)
+    assert _send(_command("remember"), vault, _remember_kwargs(vault, 25))["path"]
+
+
+@pytest.mark.parametrize("case", ["open", "settled", "signed-list", "issuer-start"])
+def test_acceptance_keeps_a_claim_created_after_the_scout(vault, managers, drainer, monkeypatch, case):
+    _, holder = managers
+    original_insert = write_intake.Admission._insert
+    existing = "5" * 32
+    settled = case != "open"
+    sender = None
+    claim_written = False
+    if case in {"signed-list", "issuer-start"}:
+        sender = replace(local_owner_principal(surface="mcp"),
+                         client_binding=ClientBinding("https://issuer.invalid", "client-one"),
+                         origin_session=OriginSessionBinding("login-a", "1", "mcp"))
+        monkeypatch.setattr(auth_sessions, "origin_login_state_sync",
+                            lambda _who, **_kwargs: auth_sessions.OriginLogin.VALID)
+
+    if case == "issuer-start":
+        bounded_call = request_budget.bounded_blocking_call
+
+        def fail_issuer_start(*args, **kwargs):
+            if claim_written and isinstance(kwargs.get("slots"), write_intake_access._IssuerReleaseSlot):
+                raise RuntimeError("fixture issuer worker could not start")
+            return bounded_call(*args, **kwargs)
+
+        monkeypatch.setattr(request_budget, "bounded_blocking_call", fail_issuer_start)
+        monkeypatch.setattr(drainer, "has_backlog", lambda: True)
+
+    def claim_before_insert(admission, reason, *, create):
+        nonlocal claim_written
+        now = time.time()
+        with write_intake._write(vault, create=True) as database:
+            database.execute(
+                "INSERT INTO intake (id, origin, origin_ttl, command, principal, state, accepted_at, "
+                "updated_at, next_attempt_at, finished_at, error_code, commit_reached) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'MUTATION_OUTCOME_UNKNOWN', 1)",
+                (existing, admission.origin, admission.origin_ttl, admission.command.name,
+                 json.dumps(admission.principal), "failed" if settled else "queued", now, now,
+                 now + 600, now if settled else None),
+            )
+        claim_written = True
+        return original_insert(admission, reason, create=create)
+
+    monkeypatch.setattr(write_intake.Admission, "_insert", claim_before_insert)
+    ref = write_intake.ref_for(existing)
+    with ExitStack() as active:
+        if case != "issuer-start":
+            active.enter_context(_Hold(holder, vault))
+        command = _command("remember")
+        arguments = _remember_kwargs(vault, 25)
+        if case == "issuer-start":
+            with pytest.raises(OpError) as retry:
+                _send(command, vault, arguments, principal=sender)
+            assert retry.value.code == "QUEUED_WRITE_STATUS_UNAVAILABLE"
+            assert retry.value.details == {"status": "retryable", "committed": None}
+        else:
+            if case == "signed-list":
+                list_slot = write_intake_access.reserve_receipt_reader(sender)
+                assert list_slot is not None
+                active.callback(list_slot.close)
+            with write_intake.receipt_delivery() as delivery:
+                retry = _send(command, vault, arguments, principal=sender)
+                if sender is not None:
+                    assert delivery.uses_bounded_issuer
+                    assert delivery.check_release(sender, has_notice=False)
+            assert retry["queued_write"]["ref"] == ref and retry["committed"] is None
+            assert retry["state"] == ("failed" if settled else "queued")
+    assert [row["ref"] for row in write_intake.read(vault)["items"]] == [ref]
+    assert not _pages_titled(vault, "Queued save 25")
+
+
+@pytest.mark.parametrize("legacy_marked", [False, True])
+def test_a_cleanup_refusal_keeps_its_original_local_diagnostics(vault, managers, drainer, monkeypatch, legacy_marked):
+    _, holder = managers
+    claim_head = write_intake._claim_head
+    monkeypatch.setattr(write_intake, "_claim_head", lambda _root: 0.05)
+    command = _command("remember")
+    arguments = _remember_kwargs(vault, 31)
+    with _Hold(holder, vault):
+        ref = _send(command, vault, arguments)["queued_write"]["ref"]
+
+    code = "BATCH_CLEANUP_INCOMPLETE"
+    failure = vault_module.BatchWriteError(
+        code, vault_module.BatchTargetSummary(1, ("Notes/queued-save-31.md",), 0), False,
+    ).as_public_dict()
+    write_intake._finish_failed(vault, claim_head(vault), code, failure)
+    if legacy_marked:
+        with write_intake._write(vault) as db:
+            db.execute("UPDATE intake SET commit_reached = 1 WHERE id = ?", (ref.removeprefix(write_intake.REF_PREFIX),))
+
+    local = write_intake.read(vault, ref=ref)["queued_write"]
+    if legacy_marked:
+        assert local["error"]["code"] == "MUTATION_OUTCOME_UNKNOWN"
+        assert local["diagnostics"]["recorded_refusal"] == failure
+        remote = write_intake.read(vault, ref=ref, principal=local_owner_principal(surface="mcp"))["queued_write"]
+        assert remote["error"]["code"] == "MUTATION_OUTCOME_UNKNOWN" and "diagnostics" not in remote
+    else:
+        assert local["error"] == failure
+    assert local["arguments"]["title"] == "Queued save 31"
+    retried = _send(command, vault, arguments)
+    assert retried["queued_write"]["ref"] == ref and retried["committed"] is (None if legacy_marked else False)
+    assert not _pages_titled(vault, "Queued save 31")
+
+
+@pytest.mark.parametrize("restart_with_legacy_terminal", [False, True])
+def test_activation_bookkeeping_cleanup_does_not_confirm_a_page(
+    vault, managers, drainer, monkeypatch, restart_with_legacy_terminal,
+):
+    from exomem import activation_manifest, relation_review
+
+    _, holder = managers
+    claim_head = write_intake._claim_head
+    monkeypatch.setattr(write_intake, "_claim_head", lambda _root: 0.05)
+    command = _command("remember")
+    arguments = _remember_kwargs(vault, 30)
+    with _Hold(holder, vault):
+        ref = _send(command, vault, arguments)["queued_write"]["ref"]
+
+    manifest = activation_manifest.manifest_path(vault)
+    assert not manifest.exists()
+    cleanup = vault_module._cleanup_batch_workspaces
+    faulted = []
+
+    def fail_manifest_cleanup(workspaces, **kwargs):
+        retained = cleanup(workspaces, **kwargs)
+        if manifest.exists() and not faulted:
+            faulted.append(True)
+            return True
+        return retained
+
+    monkeypatch.setattr(vault_module, "_cleanup_batch_workspaces", fail_manifest_cleanup)
+    claim = claim_head(vault)
+    if restart_with_legacy_terminal:
+        translate = relation_review._translate
+
+        def retain_raw_batch_failure(error):
+            return error if isinstance(error, vault_module.BatchWriteError) else translate(error)
+
+        def interrupt_settlement(*_args, **_kwargs):
+            raise SystemExit("worker stopped with a legacy writer terminal")
+
+        with monkeypatch.context() as legacy:
+            legacy.setattr(relation_review, "_translate", retain_raw_batch_failure)
+            legacy.setattr(write_intake, "_finish_failed", interrupt_settlement)
+            with pytest.raises(SystemExit):
+                write_intake._apply(vault, claim)
+        write_intake.stop(vault)
+        write_intake.start(vault)
+        recovered = claim_head(vault)
+        assert recovered.generation == claim.generation and recovered.commit_reached
+        write_intake._apply(vault, recovered)
+    else:
+        write_intake._apply(vault, claim)
+    assert manifest.exists() and faulted == [True]
+    failed = _wait_for_state(vault, ref, "failed")
+    assert failed["error"].get("outcome", {}).get("committed") is not True
+    assert not _pages_titled(vault, "Queued save 30")
+    if restart_with_legacy_terminal:
+        assert failed["error"]["code"] == "MUTATION_OUTCOME_UNKNOWN"
+        assert failed["diagnostics"]["recorded_refusal"]["code"] == "BATCH_CLEANUP_INCOMPLETE"
+        remote = write_intake.read(vault, ref=ref, principal=local_owner_principal(surface="mcp"))["queued_write"]
+        assert "diagnostics" not in remote and "diagnostics" not in remote["error"]
+        retried = _send(command, vault, arguments)
+        assert retried["queued_write"]["ref"] == ref and retried["committed"] is None
+
+
+def test_collection_setup_cleanup_does_not_confirm_an_append(vault, managers, drainer, monkeypatch):
+    from exomem import automatic_collection
+
+    _, holder = managers
+    claim_head = write_intake._claim_head
+    monkeypatch.setattr(write_intake, "_claim_head", lambda _root: 0.05)
+    command = _command("record_memory")
+    item = {"title": "First record"}
+    arguments = {"action": "append", "collection": "Fixture ledger", "item": item,
+                 "why": "preserve the first record", "new_collection": {"natural_key": ["title"]}}
+    draft = automatic_collection.minimal_manifest(vault, arguments["collection"], item, ["title"])
+    path = vault / draft.manifest_path
+    with _Hold(holder, vault):
+        ref = _send(command, vault, arguments)["queued_write"]["ref"]
+
+    cleanup = vault_module._cleanup_batch_workspaces
+    faulted = []
+
+    def fail_setup_cleanup(workspaces, **kwargs):
+        retained = cleanup(workspaces, **kwargs)
+        if path.exists() and not faulted:
+            faulted.append(True)
+            return True
+        return retained
+
+    def interrupt_settlement(*_args, **_kwargs):
+        raise SystemExit("worker stopped before settling the append")
+
+    monkeypatch.setattr(vault_module, "_cleanup_batch_workspaces", fail_setup_cleanup)
+    claim = claim_head(vault)
+    with monkeypatch.context() as crash:
+        crash.setattr(write_intake, "_finish_failed", interrupt_settlement)
+        with pytest.raises(SystemExit):
+            write_intake._apply(vault, claim)
+    write_intake.stop(vault)
+    write_intake.start(vault)
+    recovered = claim_head(vault)
+    assert recovered.generation == claim.generation and recovered.commit_reached
+    write_intake._apply(vault, recovered)
+
+    assert path.exists() and faulted == [True]
+    assert not any((path.parent / "Items").iterdir())
+    assert _wait_for_state(vault, ref, "failed")["error"]["code"] == "MUTATION_OUTCOME_UNKNOWN"
+    retried = _send(command, vault, arguments)
+    assert retried["queued_write"]["ref"] == ref and retried["committed"] is None
+
+
+@pytest.mark.parametrize("recovery", ["live", "writer-terminal", "signed-receipt"])
+def test_cleanup_failure_preserves_the_confirmed_commit(vault, managers, drainer, monkeypatch, recovery):
+    from exomem import access
+    from exomem import vault as vault_module
+
+    writer, holder = managers
+    sender = replace(
+        local_owner_principal(surface="mcp"), client_binding=ClientBinding("https://issuer.invalid", "fixture-client"),
+        origin_session=OriginSessionBinding("fixture-login", "1", "mcp"),
+    )
+    monkeypatch.setattr(auth_sessions, "origin_login_state_sync",
+                        lambda _who, **_kwargs: auth_sessions.OriginLogin.VALID)
+    claim_head = write_intake._claim_head
+    monkeypatch.setattr(write_intake, "_claim_head", lambda _root: 0.05)
+    command = _command("remember")
+    arguments = _remember_kwargs(vault, 28)
+    with _Hold(holder, vault):
+        ref = _send(command, vault, arguments, principal=sender)["queued_write"]["ref"]
+
+    cleanup = vault_module._cleanup_batch_workspaces
+    faulted = []
+
+    def report_cleanup_failure(workspaces, **kwargs):
+        retained = cleanup(workspaces, **kwargs)
+        if write_intake._REPLAY.get() is not None and _pages_titled(vault, "Queued save 28") and not faulted:
+            faulted.append(True)
+            return True
+        return retained
+
+    def interrupt_settlement(*_args, **_kwargs):
+        raise SystemExit("worker stopped before recording the cleanup outcome")
+
+    monkeypatch.setattr(vault_module, "_cleanup_batch_workspaces", report_cleanup_failure)
+    claim = claim_head(vault)
+    if recovery != "live":
+        with monkeypatch.context() as crash:
+            if recovery == "signed-receipt":
+                def fail_local_terminal(*_args, **_kwargs):
+                    raise sqlite3.OperationalError("worker lost the local terminal after signing")
+                crash.setattr(writer.idempotency, "_persist_canonically_committed", fail_local_terminal)
+                write_intake._apply(vault, claim)
+                assert _wait_for_state(vault, ref, "queued")["last_wait_reason"] == (
+                    "MUTATION_COMMITTED_ACKNOWLEDGEMENT_UNCERTAIN"
+                )
+                retry = _send(command, vault, arguments, principal=sender)
+                assert retry["queued_write"]["ref"] == ref and retry["committed"] is None
+                pending = write_intake.read(vault, ref=ref, principal=sender)
+                assert "unconfirmed" in pending["user_summary"].lower()
+                with write_intake._write(vault) as connection:
+                    connection.execute("UPDATE intake SET next_attempt_at = 0 WHERE id = ?", (claim.id,))
+            else:
+                crash.setattr(write_intake, "_finish_failed", interrupt_settlement)
+                with pytest.raises(SystemExit):
+                    write_intake._apply(vault, claim)
+        write_intake.stop(vault)
+        write_intake.start(vault)
+        recovered = claim_head(vault)
+        assert recovered.generation == claim.generation and recovered.commit_reached
+        if recovery == "signed-receipt":
+            from exomem.epistemic_graph import EpistemicGraphIndex
+
+            def fail_if_rebuilding(_index):
+                pytest.fail("intake settlement waited for a graph rebuild")
+
+            monkeypatch.setattr(EpistemicGraphIndex, "rebuild_all", fail_if_rebuilding)
+        write_intake._apply(vault, recovered)
+    else:
+        write_intake._apply(vault, claim)
+    received = _wait_for_state(vault, ref, "failed")
+    assert received["error"]["code"] == "BATCH_CLEANUP_INCOMPLETE"
+    assert received["error"]["outcome"]["committed"] is True
+    same = _send(command, vault, arguments, principal=sender)
+    assert same["queued_write"]["ref"] == ref and same["committed"] is True
+    assert same["user_summary"].startswith("Saved earlier")
+    access.access_config_path(vault).write_text("excluded: ['Notes/**']\n", encoding="utf-8")
+    opaque = write_intake.read(vault, ref=ref, principal=sender)
+    assert opaque["user_summary"].startswith("Saved:")
+    assert "arguments" not in opaque["queued_write"]
+    assert opaque["queued_write"]["error"] == {
+        "code": "BATCH_CLEANUP_INCOMPLETE", "outcome": {"committed": True},
+    }
+    assert len(_pages_titled(vault, "Queued save 28")) == 1
+    assert faulted == [True]
+
+
+@pytest.mark.parametrize("terminal", ["private", "legacy", "expired", "blocked-before-dispatch", "unreadable-terminal"])
 def test_a_replay_after_a_stop_that_followed_the_commit_writes_nothing_new(
-    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch, terminal,
 ) -> None:
-    _writer, holder = managers
+    writer, holder = managers
     real_claim, real_finish = write_intake._claim_head, write_intake._finish_applied
     paused = threading.Event()
     paused.set()
     # Hold the drainer, so the test can stop a replay between its commit and its record.
     monkeypatch.setattr(write_intake, "_claim_head", lambda root: 0.05 if paused.is_set() else real_claim(root))
+    command = _command("remember")
+    arguments = _remember_kwargs(vault, 3)
     with _Hold(holder, vault):
-        ref = _send(_command("remember"), vault, _remember_kwargs(vault, 3))["queued_write"]["ref"]
+        ref = _send(command, vault, arguments)["queued_write"]["ref"]
 
     def stop_after_commit(*_args, **_kwargs):
         raise SystemExit("service stopped after the commit, before the intake row was marked")
 
     monkeypatch.setattr(write_intake, "_finish_applied", stop_after_commit)
-    with pytest.raises(SystemExit):
-        write_intake._apply(vault, real_claim(vault))
+    claim = real_claim(vault)
+    with monkeypatch.context() as old_release:
+        if terminal == "legacy":
+            derive = writer_lease._namespaced_idempotency_key
+            old_release.setattr(writer_lease, "_namespaced_idempotency_key", lambda kind, *parts:
+                                derive("explicit" if kind == "intake" else kind, *parts))
+        with pytest.raises(SystemExit):
+            write_intake._apply(vault, claim)
     assert write_intake.read(vault, ref=ref)["queued_write"]["state"] == "applying"
     assert len(_pages_titled(vault, "Queued save 3")) == 1
 
+    with pytest.raises(OpError) as reserved:
+        _send(command, vault, {
+            **arguments, "idempotency_key": write_intake._replay_identity(claim),
+            "idempotency_principal_scope": local_owner_principal(surface="mcp").audience_id,
+        }, scope=None)
+    assert reserved.value.code == "INVALID_IDEMPOTENCY_KEY"
+    if terminal == "expired":
+        now = time.time()
+        monkeypatch.setattr(writer.idempotency, "clock", lambda: now + writer_lease._EXPLICIT_RETRY_TTL_SECONDS + 1)
+    if terminal == "blocked-before-dispatch":
+        def blocked(*_args, **_kwargs):
+            raise OpError("CLOUD_CELL_READ_ONLY", "the cell cannot write", details={"committed": False})
+
+        monkeypatch.setattr(writer_lease, "invoke_command", blocked)
+    if terminal == "unreadable-terminal":
+        def unreadable(*_args, **_kwargs):
+            raise sqlite3.OperationalError("writer receipt database unavailable")
+
+        monkeypatch.setattr(writer.idempotency, "has_identity", unreadable)
+
     monkeypatch.setattr(write_intake, "_finish_applied", real_finish)
     paused.clear()
-    applied = _wait_for_state(vault, ref, "applied")
-    assert applied["attempts"] == 2
+    unknown = terminal in {"expired", "blocked-before-dispatch", "unreadable-terminal"}
+    result = _wait_for_state(vault, ref, "failed" if unknown else "applied")
+    assert result["attempts"] == 2
+    if unknown:
+        assert result["error"]["code"] == "MUTATION_OUTCOME_UNKNOWN"
+        assert result["error"]["committed"] is None
+        assert result["arguments"]["content"] == arguments["content"]
+        with pytest.raises(OpError) as retained:
+            write_intake.dismiss(vault, ref)
+        assert retained.value.code == "QUEUED_WRITE_EFFECT_RETAINED"
+    if terminal == "blocked-before-dispatch":
+        # A previous release could store the later refusal beside the earlier commit marker.
+        with write_intake._write(vault) as database:
+            database.execute("UPDATE intake SET error_code='CLOUD_CELL_READ_ONLY' WHERE id=?", (claim.id,))
+        with pytest.raises(OpError) as marked:
+            write_intake.dismiss(vault, ref)
+        assert marked.value.code == "QUEUED_WRITE_EFFECT_RETAINED"
     assert len(_pages_titled(vault, "Queued save 3")) == 1
 
 
@@ -362,7 +875,36 @@ def test_a_queued_edit_whose_page_changed_fails_visibly_with_its_arguments(
     assert write_intake.read(vault)["items"] == []
 
 
-def test_the_next_save_after_a_queued_save_failed_says_so_once(vault: Path, managers, drainer) -> None:
+def test_an_incomplete_first_rollback_preserves_the_execution_claim(vault, managers, drainer, monkeypatch):
+    from exomem.vault import BatchTargetSummary, BatchWriteError
+
+    _, holder = managers
+    remember = _command("remember")
+    args = _remember_kwargs(vault, 24)
+    target = "Knowledge Base/Notes/partial-commit.md"
+
+    def interrupted_batch(root, **_kwargs):
+        writer_lease.validate_active_write_fence()
+        (root / target).write_text("part of the batch remained", encoding="utf-8")
+        raise BatchWriteError("BATCH_ROLLBACK_INCOMPLETE", BatchTargetSummary(1, (target,), 0), False)
+
+    (receipt,) = _hold_and_queue(
+        holder, vault, lambda: _send(remember, vault, args), monkeypatch=monkeypatch,
+        then=lambda: monkeypatch.setattr(write_intake, "command_named",
+                                         lambda _name: replace(remember, leaf=interrupted_batch)),
+    )
+    ref = receipt["queued_write"]["ref"]
+    failed = _wait_for_state(vault, ref, "failed")
+    assert failed["error"]["code"] == "MUTATION_OUTCOME_UNKNOWN"
+    assert failed["error"]["committed"] is None
+    assert (vault / target).read_text(encoding="utf-8") == "part of the batch remained"
+    with pytest.raises(OpError) as retained:
+        write_intake.dismiss(vault, ref)
+    assert retained.value.code == "QUEUED_WRITE_EFFECT_RETAINED"
+    assert _send(remember, vault, args)["queued_write"]["ref"] == ref
+
+
+def test_the_next_save_after_a_queued_save_failed_says_so_once(vault: Path, managers, drainer, monkeypatch) -> None:
     # Without the notice, a queued save that fails later is seen only by a caller who asks. The
     # replay queued behind it, a read and a restart must not use the notice up or repeat it.
     _writer, holder = managers
@@ -373,10 +915,11 @@ def test_the_next_save_after_a_queued_save_failed_says_so_once(vault: Path, mana
         "operation": {"kind": "replace_string", "old_string": "1%, 5%, 25%, 100%", "new_string": "1%, 10%, 50%, 100%"},
     }
     remember = _command("remember")
+    queued_arguments = _remember_kwargs(vault, 43)
     assert "queued_writes_failed" not in _send(remember, vault, _remember_kwargs(vault, 40))
     with _Hold(holder, vault):
         ref = _send(_command("edit_memory"), vault, kwargs)["queued_write"]["ref"]
-        behind = _send(remember, vault, _remember_kwargs(vault, 43), scope="principal:session-c")
+        behind = _send(remember, vault, queued_arguments, scope="principal:session-c")
         target = vault / page
         target.write_text(target.read_text(encoding="utf-8").replace("1%, 5%, 25%, 100%", "2%, 20%, 100%"),
                           encoding="utf-8")
@@ -384,7 +927,19 @@ def test_the_next_save_after_a_queued_save_failed_says_so_once(vault: Path, mana
     _wait_for_state(vault, behind["queued_write"]["ref"], "applied")
     read = _send(_command("record_memory"), vault, {"action": "describe"})
     assert "queued_writes_failed" not in read
+    retried = _send(remember, vault, queued_arguments, scope="principal:session-c")
+    assert retried["queued_write"]["ref"] == behind["queued_write"]["ref"]
+    assert "queued_writes_failed" not in retried
+    with _Hold(holder, vault):
+        accepted = _send(remember, vault, _remember_kwargs(vault, 45))
+        assert "queued_writes_failed" not in accepted
+    _wait_for_state(vault, accepted["queued_write"]["ref"], "applied")
 
+    # Notice consumption deliberately does not wait for an intake lock. Keep
+    # a live, quiescent drainer after the queue has proved it can settle.
+    write_intake.stop(vault)
+    monkeypatch.setattr(write_intake.Drainer, "_loop", lambda self: self._stop.wait())
+    write_intake.start(vault)
     noticed = _send(remember, vault, _remember_kwargs(vault, 41), scope="principal:session-b")
     assert noticed["user_summary"].startswith("Saved")
     assert "1 earlier queued save failed" in noticed["user_summary"]
@@ -1100,8 +1655,9 @@ def test_a_busy_save_reads_no_more_of_the_queue_behind_a_longer_backlog(
     assert queue_reads_of_a_refused_append() == refused_behind_two
 
 
+@pytest.mark.parametrize("hold_rollback_incomplete", [False, True])
 def test_a_refusal_whose_queue_answers_after_the_budget_queues_the_save(
-    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch, hold_rollback_incomplete: bool,
 ) -> None:
     """Defect: the budget bounded only the query, not the wait to open the queue, so a slow open still gave a definite
     answer after the budget had run out, and the save was refused late."""
@@ -1126,9 +1682,24 @@ def test_a_refusal_whose_queue_answers_after_the_budget_queues_the_save(
     receipt = _send(record, vault, _status_call(collection, "append", "resolved"), scope="principal:session-b")
     slow.clear()
     assert receipt["state"] == "queued"
+    if hold_rollback_incomplete:
+        from exomem import records
+        from exomem.vault import BatchTargetSummary, BatchWriteError
+
+        def preserve_partial_hold(*_args, **_kwargs):
+            writer_lease.validate_active_write_fence()
+            raise BatchWriteError("BATCH_ROLLBACK_INCOMPLETE",
+                                  BatchTargetSummary(1, ("Records/pending.md",), 0), False)
+
+        monkeypatch.setattr(records, "hold_candidate", preserve_partial_hold)
     paused.set()
     failed = _wait_for_state(vault, receipt["queued_write"]["ref"], "failed")
-    assert failed["error"]["code"] == "SCHEMA_ENUM"
+    if hold_rollback_incomplete:
+        assert failed["error"]["code"] == "MUTATION_OUTCOME_UNKNOWN"
+        assert failed["error"]["committed"] is None
+    else:
+        assert failed["error"]["code"] == "SCHEMA_ENUM"
+        write_intake.dismiss(vault, receipt["queued_write"]["ref"])
 
 
 def test_a_refusal_whose_queue_open_spends_most_of_the_budget_queues_the_save_within_it(
@@ -1615,11 +2186,15 @@ def test_only_the_owner_can_read_queued_saves(vault: Path, managers, drainer) ->
     _writer, holder = managers
     with _Hold(holder, vault):
         ref = _send(_command("remember"), vault, _remember_kwargs(vault, 9))["queued_write"]["ref"]
-    other = RequestPrincipal(audience_id="oauth:someone-else", surface="mcp", resolved=True,
-                             issuer_family="mcp-oauth:test")
+    signed = replace(local_owner_principal(surface="mcp"), client_binding=ClientBinding("https://issuer.invalid", "reader"),
+                     origin_session=OriginSessionBinding("reader-login", "1", "mcp"))
+    other = replace(signed, audience_id="oauth:someone-else")
     # A delegated session of the owner is refused too: its saves never queue, so it reads none.
-    delegated = replace(local_owner_principal(surface="mcp"), authorization_session_id="delegated-session")
+    delegated = replace(signed, authorization_session_id="delegated-session")
+    exact = {"mode": "queued-write", "ref": ref}
+    assert write_intake.authoritative_reference_request("review_memory", exact, signed)
     for caller in (other, delegated):
+        assert not write_intake.authoritative_reference_request("review_memory", exact, caller)
         with request_scope(caller):
             for arguments in ({"mode": "queued-write"}, {"mode": "queued-write", "ref": ref}):
                 with pytest.raises(OpError) as refused:
@@ -1628,6 +2203,790 @@ def test_only_the_owner_can_read_queued_saves(vault: Path, managers, drainer) ->
             assert "write_intake" not in commands.op_coordination_status(vault)
     with request_scope(local_owner_principal(surface="mcp")):
         assert commands.op_review_memory(vault, mode="queued-write", ref=ref)["queued_write"]["ref"] == ref
+
+
+def test_unreadable_ownership_is_not_a_legacy_receipt(vault: Path) -> None:
+    owner = local_owner_principal(surface="mcp")
+    records = (write_intake.principal_record(owner), {}, "invalid", {"audience_id": "owner", "surface": "mcp"})
+    keys = [f"{seq:032x}" for seq in range(len(records))]
+    with write_intake._write(vault, create=True) as database:
+        database.executemany(
+            "INSERT INTO intake (id, command, principal, arguments, state, accepted_at, updated_at, next_attempt_at) "
+            "VALUES (?, 'remember', ?, '{}', 'failed', 1, 1, 1)",
+            ((key, json.dumps(record)) for key, record in zip(keys, records, strict=True)),
+        )
+        while not write_intake_access.ensure_index(database):
+            pass
+    visible, *unreadable = map(write_intake.ref_for, keys)
+    listing = write_intake.read(vault, principal=owner)
+    assert listing["counts"]["failed"] == 1
+    assert [item["ref"] for item in listing["items"]] == [visible]
+    for ref in unreadable:
+        with pytest.raises(OpError) as refused:
+            write_intake.read(vault, ref=ref, principal=owner)
+        assert refused.value.code == "QUEUED_WRITE_NOT_FOUND"
+        assert write_intake.read(vault, ref=ref)["queued_write"]["arguments"] == {}
+
+
+def test_incomplete_signed_binding_cannot_borrow_a_valid_receipt_family(vault, monkeypatch):
+    sender = replace(local_owner_principal(surface="mcp"),
+                     client_binding=ClientBinding("https://issuer.invalid", "client-one"),
+                     origin_session=OriginSessionBinding("login-a", "1", "mcp"))
+    monkeypatch.setattr(auth_sessions, "current_receipt_family", lambda _who: "family-a")
+    monkeypatch.setattr(auth_sessions, "origin_login_state_sync",
+                        lambda _who, **_kwargs: auth_sessions.OriginLogin.VALID)
+    bound = write_intake.principal_record(sender)
+    incomplete = {**bound, "origin_session": {"generation": "1", "audience": "mcp"}}
+    valid, broken = "a" * 32, "b" * 32
+    with write_intake._write(vault, create=True) as database:
+        assert write_intake_access.ensure_index(database)
+        database.executemany(
+            "INSERT INTO intake (id, command, principal, arguments, state, accepted_at, updated_at, next_attempt_at) "
+            "VALUES (?, 'remember', ?, '{}', 'failed', 1, 1, 1)",
+            ((key, json.dumps(record)) for key, record in ((valid, bound), (broken, incomplete))),
+        )
+    listing = write_intake.read(vault, principal=sender)
+    assert listing["counts"]["failed"] == 1
+    assert [item["ref"] for item in listing["items"]] == [write_intake.ref_for(valid)]
+    ref = write_intake.ref_for(broken)
+    with pytest.raises(OpError) as withheld:
+        write_intake.read(vault, ref=ref, principal=sender)
+    assert withheld.value.code == "QUEUED_WRITE_NOT_FOUND"
+    assert write_intake.read(vault, ref=ref)["queued_write"]["arguments"] == {}
+
+
+@pytest.mark.parametrize("store_exists", [True, False])
+def test_signed_receipt_counts_keep_their_slot_until_final_authority(vault, monkeypatch, store_exists):
+    sender = replace(local_owner_principal(surface="mcp"),
+                     client_binding=ClientBinding("https://issuer.invalid", "client-one"),
+                     origin_session=OriginSessionBinding("login-a", "1", "mcp"))
+    if store_exists:
+        with write_intake._write(vault, create=True) as database:
+            assert write_intake_access.ensure_index(database)
+    state = auth_sessions.OriginLogin.VALID
+    monkeypatch.setattr(auth_sessions, "origin_login_state_sync", lambda _who, **_kwargs: state)
+    with write_intake.receipt_delivery() as delivery:
+        assert write_intake.status(vault, principal=sender)["queued"] == 0
+        assert not write_intake_access.can_release(sender)
+        assert delivery.check_release(sender, has_notice=False)
+        state = auth_sessions.OriginLogin.UNREADABLE
+        with pytest.raises(write_intake._ReceiptCountsUnavailable):
+            delivery.check_release(sender, has_notice=False)
+    state = auth_sessions.OriginLogin.VALID
+    assert write_intake_access.can_release(sender)
+
+
+def test_signed_status_uses_the_oldest_acceptance_time_after_a_clock_step(vault, monkeypatch):
+    from types import SimpleNamespace
+
+    sender = replace(local_owner_principal(surface="mcp"),
+                     client_binding=ClientBinding("https://issuer.invalid", "client-one"),
+                     origin_session=OriginSessionBinding("login-a", "1", "mcp"))
+    monkeypatch.setattr(auth_sessions, "origin_login_state_sync",
+                        lambda _who, **_kwargs: auth_sessions.OriginLogin.VALID)
+    now = time.time()
+    with write_intake._write(vault, create=True) as database:
+        assert write_intake_access.ensure_index(database)
+        for receipt, seconds in (("a" * 32, 10), ("b" * 32, 60)):
+            accepted_at = now - seconds
+            database.execute(
+                "INSERT INTO intake (id, command, arguments, principal, state, accepted_at, updated_at, next_attempt_at) "
+                "VALUES (?, 'remember', '{}', ?, 'queued', ?, ?, ?)",
+                (receipt, json.dumps(write_intake.principal_record(sender)), accepted_at, accepted_at, accepted_at),
+            )
+    monkeypatch.setattr(write_intake, "time", SimpleNamespace(**{**vars(time), "time": lambda: now}))
+    status = write_intake.status(vault, principal=sender)
+    assert status["queued"] == 2 and status["oldest_open_age_seconds"] == 60.0
+
+
+@pytest.mark.parametrize("clock_rollback", [False, True])
+def test_exact_polling_leaves_capacity_to_accept_and_release_a_new_save(
+    vault, managers, drainer, monkeypatch, clock_rollback,
+):
+    _, holder = managers
+    sender = replace(local_owner_principal(surface="mcp"),
+                     client_binding=ClientBinding("https://issuer.invalid", "client-one"),
+                     origin_session=OriginSessionBinding("login-a", "1", "mcp"))
+    monkeypatch.setattr(auth_sessions, "origin_login_state_sync",
+                        lambda _who, **_kwargs: auth_sessions.OriginLogin.VALID)
+    # Check the capacity split itself: a held slot refuses at once instead of waiting for its release.
+    monkeypatch.setattr(write_intake_access, "_ISSUER_SLOT_WAIT_SECONDS", 0)
+    # The held poll must outlast a whole busy save on a loaded runner; releasing it ends the poll at once.
+    monkeypatch.setattr(write_intake_access, "_REFERENCE_RESPONSE_SECONDS", 30)
+    if clock_rollback:
+        with write_intake._write(vault, create=True) as database:
+            write_intake._add_retry_indexes(database)
+            assert write_intake_access.ensure_index(database)
+        monkeypatch.setattr(drainer, "retry_index_may_miss", lambda _checked_at: True)
+
+    def send_during_poll():
+        with write_intake.receipt_delivery() as delivery:
+            result = _send(_command("remember"), vault, _remember_kwargs(vault, 964), principal=sender)
+            assert delivery.receipt
+            assert delivery.check_release(sender, has_notice=False)
+        return result
+
+    async def send():
+        entered = asyncio.Event()
+        release = asyncio.Event()
+
+        async def prepare():
+            entered.set()
+            await release.wait()
+            return True
+
+        polling = asyncio.create_task(write_intake_access.bounded_reference_response(sender, prepare))
+        try:
+            await asyncio.wait_for(entered.wait(), timeout=1)
+            assert not await asyncio.to_thread(write_intake_access.can_release, sender, exact=True)
+            ordinary = write_intake_access.reserve_receipt_reader(sender)
+            assert ordinary is not None
+            try:
+                with monkeypatch.context() as guard:
+                    def must_not_open(_root):
+                        pytest.fail("a signed read without issuer capacity opened the intake")
+
+                    guard.setattr(write_intake, "_bounded_receipt_snapshot", must_not_open)
+                    with pytest.raises(OpError) as retry:
+                        write_intake.read(vault, principal=sender)
+                    assert retry.value.code == "QUEUED_WRITE_STATUS_UNAVAILABLE"
+                    assert write_intake.status(vault, principal=sender) == {"state": "unknown"}
+            finally:
+                ordinary.close()
+            receipt = await asyncio.to_thread(send_during_poll)
+            assert not polling.done()
+        finally:
+            release.set()
+            await polling
+        return receipt
+
+    with _Hold(holder, vault):
+        receipt = asyncio.run(send())
+        saved = write_intake.read(vault, ref=receipt["queued_write"]["ref"])["queued_write"]
+        assert saved["state"] in ("queued", "applying")
+
+
+def test_two_busy_saves_from_one_login_can_both_be_admitted(vault, managers, drainer, monkeypatch):
+    _, holder = managers
+    sender = replace(local_owner_principal(surface="mcp"),
+                     client_binding=ClientBinding("https://issuer.invalid", "client-one"),
+                     origin_session=OriginSessionBinding("login-a", "1", "mcp"))
+
+    def responsive_issuer(_who, *, require_owner=False):
+        if require_owner:
+            time.sleep(0.02)
+        return auth_sessions.OriginLogin.VALID
+
+    monkeypatch.setattr(auth_sessions, "origin_login_state_sync", responsive_issuer)
+    arguments = [_remember_kwargs(vault, number) for number in (959, 960)]
+    with _Hold(holder, vault), ThreadPoolExecutor(max_workers=2) as worker:
+        futures = [worker.submit(_send, _command("remember"), vault, argument, principal=sender)
+                   for argument in arguments]
+        refs = [future.result(timeout=3)["queued_write"]["ref"] for future in futures]
+        assert refs[0] != refs[1]
+        assert all(write_intake.read(vault, ref=ref)["queued_write"]["state"] in ("queued", "applying") for ref in refs)
+
+
+def test_admission_reports_temporary_issuer_failure_before_and_after_custody(vault, managers, drainer, monkeypatch):
+    _, holder = managers
+    sender = replace(local_owner_principal(surface="mcp"),
+                     client_binding=ClientBinding("https://issuer.invalid", "client-one"),
+                     origin_session=OriginSessionBinding("login-a", "1", "mcp"))
+    authority = auth_sessions.OriginLogin.UNREADABLE
+    monkeypatch.setattr(auth_sessions, "origin_login_state_sync", lambda _who, **_options: authority)
+    remember = _command("remember")
+    arguments = _remember_kwargs(vault, 963)
+    with _Hold(holder, vault):
+        with pytest.raises(OpError) as before:
+            _send(remember, vault, arguments, principal=sender)
+        assert before.value.details == {"status": "retryable", "committed": False}
+        assert write_intake.read(vault)["items"] == []
+
+        authority = auth_sessions.OriginLogin.VALID
+        with write_intake.receipt_delivery() as delivery:
+            receipt = _send(remember, vault, arguments, principal=sender)
+        authority = auth_sessions.OriginLogin.UNREADABLE
+        with pytest.raises(OpError) as after:
+            delivery.check_release(sender, has_notice=False)
+        assert after.value.code == before.value.code == "QUEUED_WRITE_STATUS_UNAVAILABLE"
+        assert after.value.details == {"status": "retryable", "committed": None}
+        assert [row["ref"] for row in write_intake.read(vault)["items"]] == [receipt["queued_write"]["ref"]]
+
+
+def test_personal_receipt_release_uses_the_original_verified_login(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import sqlite3
+    from contextlib import contextmanager
+
+    _, holder = managers
+    legacy = local_owner_principal(surface="mcp")
+    sender = replace(legacy, client_binding=ClientBinding("https://issuer.invalid", "client-one"),
+                     origin_session=OriginSessionBinding("login-a", "1", "mcp"))
+    other_client = replace(sender, client_binding=ClientBinding("https://issuer.invalid", "client-two"),
+                           origin_session=OriginSessionBinding("login-b", "1", "mcp"))
+    fresh_login = replace(sender, origin_session=OriginSessionBinding("login-c", "1", "mcp"))
+    revoked, unreadable = set(), set()
+
+    def login_state(who, *, require_owner=False):
+        if require_owner and who.origin_session.session_id in revoked:
+            return auth_sessions.OriginLogin.NOT_VALID
+        if require_owner and who.origin_session.session_id in unreadable:
+            return auth_sessions.OriginLogin.UNREADABLE
+        return auth_sessions.OriginLogin.VALID
+
+    monkeypatch.setattr(auth_sessions, "origin_login_state_sync", login_state)
+    remember, review = _command("remember"), _command("review_memory")
+    arguments = _remember_kwargs(vault, 965)
+    with _Hold(holder, vault):
+        ref = _send(remember, vault, arguments, principal=sender)["queued_write"]["ref"]
+        scoped = _send(review, vault, {"mode": "queued-write", "ref": ref}, principal=replace(sender), scope=None)
+        assert scoped["queued_write"]["arguments"]["content"] == arguments["content"]
+        for caller in (legacy, other_client, fresh_login):
+            failures = []
+            for named in (ref, write_intake.ref_for("unrecorded")):
+                with pytest.raises(OpError) as refused:
+                    _send(review, vault, {"mode": "queued-write", "ref": named}, principal=caller, scope=None)
+                failures.append(refused.value.as_public_dict())
+            assert failures[0] == failures[1] and failures[0]["code"] == "QUEUED_WRITE_NOT_FOUND"
+            listing = _send(review, vault, {"mode": "queued-write"}, principal=caller, scope=None)
+            assert listing["items"] == [] and sum(listing["counts"].values()) == 0
+        snapshot = write_intake._bounded_receipt_snapshot
+        payload_reads = []
+
+        def watch_reads(action, table, column, *_context):
+            if action == sqlite3.SQLITE_READ and table == "intake" and column in ("arguments", "outcome", "error"):
+                payload_reads.append(column)
+            return sqlite3.SQLITE_OK
+
+        @contextmanager
+        def observed_snapshot(root):
+            with snapshot(root) as connection:
+                connection.set_authorizer(watch_reads)
+                yield connection
+
+        with monkeypatch.context() as capture:
+            capture.setattr(write_intake, "_bounded_receipt_snapshot", observed_snapshot)
+            with pytest.raises(OpError) as same_key:
+                _send(remember, vault, arguments, principal=fresh_login)
+        assert payload_reads == []
+        assert same_key.value.code in ("QUEUED_WRITE_NOT_FOUND", "QUEUED_WRITE_STATUS_UNAVAILABLE")
+        assert same_key.value.details["committed"] is None
+        assert ref not in str(same_key.value.as_public_dict())
+        # An issuer that cannot answer leaves the sender's own save unconfirmed, never missing.
+        unreadable.add(sender.origin_session.session_id)
+        unconfirmed = []
+        for named in (ref, write_intake.ref_for("unrecorded")):
+            with pytest.raises(OpError) as refused:
+                _send(review, vault, {"mode": "queued-write", "ref": named}, principal=sender, scope=None)
+            unconfirmed.append(refused.value.as_public_dict())
+        assert unconfirmed[0] == unconfirmed[1] and unconfirmed[0]["code"] == "QUEUED_WRITE_STATUS_UNAVAILABLE"
+        with pytest.raises(OpError) as resent:
+            _send(remember, vault, arguments, principal=sender)
+        assert resent.value.code == "QUEUED_WRITE_STATUS_UNAVAILABLE"
+        assert resent.value.details == {"status": "retryable", "committed": None}
+        unreadable.clear()
+
+        @contextmanager
+        def login_lapses_during_read(root):
+            with snapshot(root) as connection:
+                unreadable.add(sender.origin_session.session_id)
+                yield connection
+
+        # A list names no single save, so a login unconfirmed after its read stays retryable too.
+        with monkeypatch.context() as lapse:
+            lapse.setattr(write_intake, "_bounded_receipt_snapshot", login_lapses_during_read)
+            with pytest.raises(OpError) as listed:
+                _send(review, vault, {"mode": "queued-write"}, principal=sender, scope=None)
+        assert listed.value.code == "QUEUED_WRITE_STATUS_UNAVAILABLE"
+        unreadable.clear()
+        revoked.add(sender.origin_session.session_id)
+        with pytest.raises(OpError) as stale:
+            _send(review, vault, {"mode": "queued-write", "ref": ref}, principal=sender, scope=None)
+        assert stale.value.code == "QUEUED_WRITE_NOT_FOUND"
+        assert write_intake.read(vault, ref=ref)["queued_write"]["ref"] == ref
+
+
+def test_parallel_resends_from_one_login_never_report_their_own_save_missing(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, holder = managers
+    sender = replace(local_owner_principal(surface="mcp"),
+                     client_binding=ClientBinding("https://issuer.invalid", "client-one"),
+                     origin_session=OriginSessionBinding("login-a", "1", "mcp"))
+
+    def slow_issuer(_who, *, require_owner=False):
+        if require_owner:
+            time.sleep(0.1)
+        return auth_sessions.OriginLogin.VALID
+
+    monkeypatch.setattr(auth_sessions, "origin_login_state_sync", slow_issuer)
+    remember = _command("remember")
+    arguments = [_remember_kwargs(vault, number) for number in (957, 958, 959, 960)]
+
+    def resend(argument):
+        try:
+            return _send(remember, vault, argument, principal=sender)["queued_write"]["ref"]
+        except OpError as error:
+            # More resends than issuer slots may wait out the login check, which the sender can retry.
+            assert error.code == "QUEUED_WRITE_STATUS_UNAVAILABLE", error.code
+            return None
+
+    with _Hold(holder, vault):
+        refs = [_send(remember, vault, argument, principal=sender)["queued_write"]["ref"] for argument in arguments]
+        with ThreadPoolExecutor(max_workers=len(arguments)) as worker:
+            answers = list(worker.map(resend, arguments, timeout=10))
+        assert [answer or resend(argument) for answer, argument in zip(answers, arguments, strict=True)] == refs
+
+
+def test_legacy_alias_backfill_skips_logins_without_rotating_access_ids(vault: Path) -> None:
+    from exomem.governance.principal import LOCAL_INGRESS_ISSUER_FAMILY
+
+    access = write_intake.write_intake_access
+    origin = cloud_origin.Origin("tenant", "cell", "app", "login", "family", "https://cell.invalid")
+    owner = local_owner_principal(surface="mcp")
+    gateway = replace(owner, issuer_family=cloud_cell.issuer_family(origin.cell_id),
+                      client_binding=origin.client_binding(), origin_session=origin.session())
+    local = replace(owner, issuer_family=LOCAL_INGRESS_ISSUER_FAMILY,
+                    client_binding=ClientBinding("http://127.0.0.1", "local-app"),
+                    origin_session=OriginSessionBinding("access", "1", "local-mcp"))
+    personal = replace(local, issuer_family="mcp-oauth:fixture",
+                       client_binding=ClientBinding("https://issuer.invalid", "personal-app"))
+    bindings = tuple(write_intake.principal_record(caller) for caller in (gateway, local, personal))
+
+    def add(database, number, binding):
+        database.execute(
+            "INSERT INTO intake (id, command, principal, state, accepted_at, updated_at, next_attempt_at) "
+            "VALUES (?, 'remember', ?, 'queued', 1, 1, 1)", (str(number), json.dumps(binding)),
+        )
+
+    with write_intake._write(vault, create=True) as database:
+        for number, binding in enumerate(bindings):
+            add(database, number, binding)
+        assert not access.ensure_index(database)
+        assert access.ensure_index(database)
+        for number, binding in enumerate(bindings, start=len(bindings)):
+            add(database, number, binding)
+        aliases = database.execute("SELECT access_scope FROM intake_legacy_aliases").fetchall()
+    assert [row[0] for row in aliases] == [access.recorded_scope(bindings[-1])]
+    assert [access.may_need_alias(binding) for binding in bindings] == [False, False, True]
+
+
+def test_a_queued_ref_has_no_position_when_failures_fill_its_first_page(vault: Path) -> None:
+    access = write_intake.write_intake_access
+    owner = replace(local_owner_principal(surface="mcp"), administrative_ingress=False)
+    record = write_intake.principal_record(owner)
+    with write_intake._write(vault, create=True) as database:
+        assert access.ensure_index(database)
+        database.executemany(
+            "INSERT INTO intake (id, command, principal, state, accepted_at, updated_at, next_attempt_at) "
+            "VALUES (?, 'remember', ?, 'failed', 1, 1, 1)",
+            ((f"{seq:032x}", json.dumps(record)) for seq in range(write_intake._LIST_LIMIT)),
+        )
+        queued = database.execute(
+            "INSERT INTO intake (id, command, principal, state, accepted_at, updated_at, next_attempt_at) "
+            "VALUES ('queued', 'remember', ?, 'queued', 1, 1, 1)", (json.dumps(record),),
+        ).lastrowid
+        assert write_intake._position(database, queued, access.scopes(record)) is None
+        database.execute("DELETE FROM intake WHERE seq = 1")
+        assert write_intake._position(database, queued, access.scopes(record)) == 1
+
+
+def test_applied_expiry_removes_one_batch_and_keeps_failed_saves(vault: Path) -> None:
+    access = write_intake.write_intake_access
+    old = time.time() - write_intake.APPLIED_RETENTION_SECONDS - 10
+    with write_intake._write(vault, create=True) as database:
+        assert access.ensure_index(database)
+        database.executemany(
+            "INSERT INTO intake (id, command, principal, state, accepted_at, updated_at, next_attempt_at, finished_at) "
+            "VALUES (?, 'remember', '{}', ?, 1, 1, 1, ?)",
+            [(str(seq), "applied", old) for seq in range(write_intake._APPLIED_PRUNE_ROWS + 2)]
+            + [("recent", "applied", time.time()), ("failed", "failed", old)],
+        )
+    write_intake._prune_applied(vault)
+    with write_intake._store(vault, mode="read") as database:
+        ids = {row[0] for row in database.execute("SELECT id FROM intake")}
+        counts = {row[0]: row[1] for row in database.execute("SELECT state, n FROM intake_receipt_counts")}
+    assert ids == {str(write_intake._APPLIED_PRUNE_ROWS), str(write_intake._APPLIED_PRUNE_ROWS + 1), "recent", "failed"}
+    assert counts == {"applied": 3, "failed": 1}
+
+
+def test_oauth_refresh_keeps_the_original_receipt_and_retry_identity(vault, tmp_path, managers, drainer, monkeypatch):
+    from types import SimpleNamespace
+
+    from fastmcp.server import dependencies
+    from test_session_oauth import _proxy
+
+    from exomem import command_surface, server_auth
+
+    _, holder = managers
+    issuer = "https://memory.example"
+    monkeypatch.setenv("EXOMEM_BASE_URL", issuer)
+    monkeypatch.setenv("EXOMEM_GITHUB_USER_ID", "42")
+    monkeypatch.setenv("EXOMEM_OWNER_OAUTH_SUBJECT", "github:42")
+    authority = auth_sessions.SessionAuthority.local(
+        directory=tmp_path / "receipt-issuer", signing_root="disposable-issuer-key",
+        issuer=issuer, audience=f"{issuer}/mcp", allowed_github_user_id=42,
+    )
+    monkeypatch.setattr(server_auth, "build_session_authority", lambda **_kwargs: authority)
+    proxy = _proxy(authority=authority)
+    scopes = ("offline_access", "exomem:read", "exomem:write")
+
+    async def tokens():
+        identity = auth_sessions.SessionIdentity(42, "fixture-owner")
+        access, original, refresh = await authority.issue_offline(client_id="reader", scopes=scopes, identity=identity)
+        rotated_access, rotated, _ = await authority.rotate_refresh(refresh, client_id="reader", scopes=scopes)
+        other_access, _, _ = await authority.issue_offline(client_id="reader", scopes=scopes, identity=identity)
+        assert original.session_id != rotated.session_id and original.family_id == rotated.family_id
+        return [await proxy.load_access_token(bearer) for bearer in (access, rotated_access, other_access)]
+
+    first, refreshed, different = asyncio.run(tokens())
+
+    def send(token, tool, arguments):
+        with monkeypatch.context() as request:
+            request.setattr(dependencies, "get_access_token", lambda: token)
+            caller = principal_module.resolve_mcp_principal()
+            retry = command_surface.mcp_retry_scope()
+            assert caller.remote_owner and retry is not None
+            return _send(_command(tool), vault, arguments, principal=caller, scope=retry)
+
+    older, now = _remember_kwargs(vault, 971), _remember_kwargs(vault, 973)
+    real_claim = write_intake._claim_head
+    allow_apply = threading.Event()
+    monkeypatch.setattr(write_intake, "_claim_head", lambda root: real_claim(root) if allow_apply.is_set() else 0.05)
+
+    def alias_resolved() -> bool:
+        with write_intake._store(vault, mode="read") as database:
+            return database.execute("SELECT 1 FROM intake_legacy_aliases "
+                                    "WHERE family_scope IS NOT NULL AND done = 1").fetchone() is not None
+
+    with _Hold(holder, vault):
+        with monkeypatch.context() as previous:
+            previous.setattr(auth_sessions, "current_receipt_family", lambda _who: None)
+            older_ref = send(first, "remember", older)["queued_write"]["ref"]
+        current_ref = send(first, "remember", now)["queued_write"]["ref"]
+        with drainer._condition:
+            assert drainer._condition.wait_for(alias_resolved, timeout=5)
+        for args, ref in ((older, older_ref), (now, current_ref)):
+            poll = {"mode": "queued-write", "ref": ref}
+            assert send(refreshed, "review_memory", poll)["queued_write"]["ref"] == ref
+            assert send(refreshed, "remember", args)["queued_write"]["ref"] == ref
+            with pytest.raises(OpError) as refused:
+                send(different, "review_memory", poll)
+            assert refused.value.code == "QUEUED_WRITE_NOT_FOUND"
+        listing = send(refreshed, "review_memory", {"mode": "queued-write"})
+        assert listing["coverage"] == "partial"
+        assert [item["ref"] for item in listing["items"]] == [current_ref]
+    allow_apply.set()
+    for ref in (older_ref, current_ref):
+        _wait_for_state(vault, ref, "applied")
+
+    with monkeypatch.context() as request:
+        request.setattr(dependencies, "get_access_token", lambda: different)
+        foreign_binding = write_intake.principal_record(principal_module.resolve_mcp_principal())
+    with write_intake._write(vault) as database:
+        database.execute(
+            "INSERT INTO intake (id, origin, origin_ttl, command, principal, state, accepted_at, updated_at, "
+            "next_attempt_at, finished_at) SELECT ?, origin, origin_ttl, command, ?, 'failed', accepted_at, "
+            "updated_at, next_attempt_at, finished_at FROM intake WHERE id = ?",
+            ("b" * 32, json.dumps(foreign_binding), older_ref.removeprefix(write_intake.REF_PREFIX)),
+        )
+        # A backward wall-clock adjustment put the later save's expiry before the first save's expiry.
+        database.execute(
+            "INSERT INTO intake (id, origin, origin_ttl, command, principal, state, accepted_at, updated_at, "
+            "next_attempt_at, finished_at, outcome) SELECT ?, origin, origin_ttl, command, principal, state, "
+            "accepted_at, updated_at, next_attempt_at, finished_at - 60, outcome FROM intake WHERE id = ?",
+            ("d" * 32, current_ref.removeprefix(write_intake.REF_PREFIX)),
+        )
+        database.execute(
+            "INSERT INTO intake (id, origin, origin_ttl, command, principal, state, accepted_at, updated_at, "
+            "next_attempt_at, finished_at) SELECT ?, origin, origin_ttl, command, ?, 'failed', accepted_at, "
+            "updated_at, next_attempt_at, finished_at - 80 FROM intake WHERE id = ?",
+            ("e" * 32, json.dumps(foreign_binding), current_ref.removeprefix(write_intake.REF_PREFIX)),
+        )
+        (original_expiry,) = database.execute(
+            "SELECT finished_at + origin_ttl FROM intake WHERE id = ?", (current_ref.removeprefix(write_intake.REF_PREFIX),),
+        ).fetchone()
+        # Many already-expired successors must not hide a live receipt from either login.
+        database.executemany(
+            "INSERT INTO intake (id, origin, origin_ttl, command, principal, state, accepted_at, updated_at, "
+            "next_attempt_at, finished_at) SELECT ?, origin, origin_ttl, command, principal, 'failed', accepted_at, "
+            "updated_at, next_attempt_at, finished_at - 86400 FROM intake WHERE id = ?",
+            ((f"{succ:032x}", ref.removeprefix(write_intake.REF_PREFIX))
+             for succ, ref in enumerate((older_ref, current_ref) * 24, start=1)),
+        )
+    write_intake.stop(vault)
+    write_intake.start(vault)
+    assert send(refreshed, "remember", older)["queued_write"]["ref"] == older_ref
+    assert send(refreshed, "remember", now)["queued_write"]["ref"] == write_intake.ref_for("d" * 32)
+
+    identity_held, release_identity = threading.Event(), threading.Event()
+
+    def hold_intake_identity():
+        with holder.reserved_identity_guard(
+            vault, domains=(write_intake.STORE_ID,), exclusive=False, advance_generation=False,
+        ):
+            identity_held.set()
+            assert release_identity.wait(5)
+
+    with monkeypatch.context() as clock:
+        clock.setattr(write_intake, "time", SimpleNamespace(**{**vars(time), "time": lambda: original_expiry - 30}))
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            held = pool.submit(hold_intake_identity)
+            try:
+                assert identity_held.wait(5)
+                with pytest.raises(OpError) as unavailable:
+                    send(refreshed, "remember", now)
+            finally:
+                release_identity.set()
+            held.result(timeout=5)
+            assert unavailable.value.code == "QUEUED_WRITE_STATUS_UNAVAILABLE"
+        assert send(refreshed, "remember", now)["queued_write"]["ref"] == current_ref
+    own = send(refreshed, "review_memory", {"mode": "queued-write", "ref": older_ref})
+    assert own["queued_write"]["ref"] == older_ref
+    assert len(_pages_titled(vault, "Queued save 971")) == 1
+    assert len(_pages_titled(vault, "Queued save 973")) == 1
+
+    with monkeypatch.context() as request:
+        request.setattr(dependencies, "get_access_token", lambda: first)
+        old_session = principal_module.resolve_mcp_principal().origin_session.session_id
+    asyncio.run(authority.tombstone(old_session, reason="fixture logout"))
+    storage_get = authority._storage.get
+    checked_old_login, let_issuer_finish = threading.Event(), threading.Event()
+
+    async def hold_old_login(key, *, collection):
+        if key == old_session and collection == authority.sessions_collection:
+            checked_old_login.set()
+            assert await asyncio.to_thread(let_issuer_finish.wait, 5)
+        return await storage_get(key, collection=collection)
+
+    monkeypatch.setattr(authority._storage, "get", hold_old_login)
+    failures = []
+    try:
+        for ref in (older_ref, write_intake.ref_for("c" * 32)):
+            with pytest.raises(OpError) as unavailable:
+                send(different, "review_memory", {"mode": "queued-write", "ref": ref})
+            failures.append(unavailable.value.as_public_dict())
+        assert not checked_old_login.is_set()
+    finally:
+        let_issuer_finish.set()
+    assert failures[0] == failures[1]
+
+
+def test_an_unconfirmed_login_cannot_tell_whether_intake_storage_exists(vault, managers, drainer, monkeypatch):
+    _, holder = managers
+    stale = replace(local_owner_principal(surface="mcp"),
+                    client_binding=ClientBinding("https://issuer.invalid", "client-one"),
+                    origin_session=OriginSessionBinding("login-a", "1", "mcp"))
+    monkeypatch.setattr(auth_sessions, "origin_login_state_sync",
+                        lambda _who, **_kwargs: auth_sessions.OriginLogin.UNREADABLE)
+    status, review = _command("coordination_status"), _command("review_memory")
+    assert _send(status, vault, {}, principal=stale, scope=None)["write_intake"] == {"state": "unknown"}
+    with pytest.raises(OpError) as missing:
+        _send(review, vault, {"mode": "queued-write"}, principal=stale, scope=None)
+
+    monkeypatch.setattr(write_intake.write_intake_access, "ensure_index", lambda _conn: None)
+    with _Hold(holder, vault):
+        _send(_command("remember"), vault, _remember_kwargs(vault, 975))
+        assert _send(status, vault, {}, principal=stale, scope=None)["write_intake"] == {"state": "unknown"}
+        with pytest.raises(OpError) as legacy_store:
+            _send(review, vault, {"mode": "queued-write"}, principal=stale, scope=None)
+        assert legacy_store.value.as_public_dict() == missing.value.as_public_dict()
+
+
+def test_a_busy_save_does_not_build_the_legacy_scope_index(vault, managers, drainer, monkeypatch):
+    _, holder = managers
+    remember = _command("remember")
+    monkeypatch.setattr(write_intake, "_claim_head", lambda _root: 0.05)
+    with _Hold(holder, vault), monkeypatch.context() as previous:
+        previous.setattr(write_intake.write_intake_access, "ensure_index", lambda _conn: None)
+        older_ref = _send(remember, vault, _remember_kwargs(vault, 976))["queued_write"]["ref"]
+    write_intake.stop(vault)
+    write_intake.start(vault)
+    caller = threading.get_ident()
+    attempts = []
+
+    def spent(_conn):
+        attempts.append(threading.get_ident())
+        raise TimeoutError("legacy scope work budget ended")
+
+    monkeypatch.setattr(write_intake.write_intake_access, "ensure_index", spent)
+    with _Hold(holder, vault):
+        accepted = _send(remember, vault, _remember_kwargs(vault, 977))["queued_write"]
+    assert accepted["ref"] != older_ref and accepted["position"] is None
+    assert caller not in attempts
+
+
+def test_a_save_recovers_scope_after_the_first_acceptance_rolls_back(vault, managers, drainer, monkeypatch):
+    _, holder = managers
+    command, arguments = _command("remember"), _remember_kwargs(vault, 978)
+
+    def interrupted(_conn):
+        raise TimeoutError("scope setup interrupted during first acceptance")
+
+    with _Hold(holder, vault):
+        with monkeypatch.context() as first:
+            first.setattr(write_intake.write_intake_access, "ensure_index", interrupted)
+            with pytest.raises(OpError) as refused:
+                _send(command, vault, arguments)
+            assert refused.value.code == "MUTATION_BUSY"
+        accepted = _send(command, vault, arguments)["queued_write"]
+        assert accepted["position"] == 1
+    _wait_for_state(vault, accepted["ref"], "applied")
+    assert len(_pages_titled(vault, "Queued save 978")) == 1
+
+
+def test_a_refreshable_login_without_older_access_identifiers_gets_complete_coverage_and_position(
+    vault, managers, drainer, monkeypatch,
+):
+    _, holder = managers
+    sender = replace(local_owner_principal(surface="mcp"), issuer_family="mcp-oauth:fixture",
+                     client_binding=ClientBinding("https://issuer.invalid", "client-one"),
+                     origin_session=OriginSessionBinding("current-access", "1", "mcp"))
+    monkeypatch.setattr(auth_sessions, "origin_login_state_sync",
+                        lambda _who, **_kwargs: auth_sessions.OriginLogin.VALID)
+    monkeypatch.setattr(auth_sessions, "current_receipt_family", lambda _who: "family-a")
+    remember, review = _command("remember"), _command("review_memory")
+    with _Hold(holder, vault):
+        refs = [_send(remember, vault, _remember_kwargs(vault, marker), principal=sender)["queued_write"]["ref"]
+                for marker in (955, 956)]
+        listing = _send(review, vault, {"mode": "queued-write"}, principal=sender, scope=None)
+        assert "coverage" not in listing
+        assert {item["ref"] for item in listing["items"]} == set(refs)
+        latest = _send(review, vault, {"mode": "queued-write", "ref": refs[1]}, principal=sender, scope=None)
+        assert latest["queued_write"]["position"] == 2
+
+
+def test_another_login_does_not_consume_a_failure_notice(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, holder = managers
+    sender = replace(local_owner_principal(surface="mcp"),
+                     client_binding=ClientBinding("https://issuer.invalid", "client-one"),
+                     origin_session=OriginSessionBinding("login-a", "1", "mcp"))
+    fresh_login = replace(sender, origin_session=OriginSessionBinding("login-b", "1", "mcp"))
+    monkeypatch.setattr(auth_sessions, "origin_login_state_sync",
+                        lambda _who, **_kwargs: auth_sessions.OriginLogin.VALID)
+    real_claim = write_intake._claim_head
+    monkeypatch.setattr(write_intake, "_claim_head", lambda _root: 0.05)
+    remember = _command("remember")
+    with _Hold(holder, vault), monkeypatch.context() as previous_release:
+        previous_release.setattr(write_intake.write_intake_access, "ensure_index", lambda _conn: None)
+        first = _send(remember, vault, _remember_kwargs(vault, 966), principal=sender)
+        claim = real_claim(vault)
+        write_intake._finish_failed(vault, claim, "MUTATION_OUTCOME_UNKNOWN",
+                                   {"code": "MUTATION_OUTCOME_UNKNOWN", "committed": None})
+    write_intake.stop(vault)
+    monkeypatch.setattr(write_intake, "_claim_head", real_claim)
+    with write_intake._store(vault, mode="read") as database:
+        assert not write_intake.write_intake_access.indexed(database)
+
+    save_thread = threading.get_ident()
+    rebuilt = []
+    ensure_index = write_intake.write_intake_access.ensure_index
+
+    def rebuild(database):
+        rebuilt.append(threading.get_ident())
+        if len(rebuilt) == 1:
+            raise RuntimeError("the private SQLite identity changed during the legacy build")
+        return ensure_index(database)
+
+    monkeypatch.setattr(write_intake, "_SCOPE_INDEX_RETRY_SECONDS", 0.05)
+    monkeypatch.setattr(write_intake.write_intake_access, "ensure_index", rebuild)
+    restored = write_intake.start(vault)
+    other_result = _send(remember, vault, _remember_kwargs(vault, 967), principal=fresh_login)
+    assert "queued_writes_failed" not in other_result
+    with restored._condition:
+        assert restored._condition.wait_for(lambda: not restored._scope_index_needed, timeout=5)
+    assert len(rebuilt) == 3 and all(worker != save_thread for worker in rebuilt)
+    with write_intake._store(vault, mode="read") as database:
+        assert write_intake.write_intake_access.indexed(database)
+    notices = []
+    for marker in range(968, 972):
+        result = _send(remember, vault, _remember_kwargs(vault, marker), principal=sender)
+        if "queued_writes_failed" in result:
+            notices.append(result["queued_writes_failed"])
+    assert notices == [1]
+    assert write_intake.read(vault, ref=first["queued_write"]["ref"])["queued_write"]["state"] == "failed"
+
+
+def test_scope_backfill_resumes_with_a_queued_head_and_unavailable_alias_issuer(vault, managers, drainer, monkeypatch):
+    _, holder = managers
+    sender = replace(local_owner_principal(surface="mcp"),
+                     issuer_family="mcp-oauth:fixture",
+                     client_binding=ClientBinding("https://issuer.invalid", "client-one"),
+                     origin_session=OriginSessionBinding("earlier-access", "1", "mcp"))
+    refreshed = replace(sender, origin_session=OriginSessionBinding("refreshed-access", "1", "mcp"))
+    other = replace(sender, origin_session=OriginSessionBinding("other-access", "1", "mcp"))
+    families = {refreshed: "family-a", other: "family-b"}
+    monkeypatch.setattr(auth_sessions, "origin_login_state_sync",
+                        lambda _who, **_kwargs: auth_sessions.OriginLogin.VALID)
+    monkeypatch.setattr(auth_sessions, "current_receipt_family", families.get)
+
+    claim_head = write_intake._claim_head
+    monkeypatch.setattr(write_intake, "_claim_head", lambda _root: 0.05)
+    remember, review = _command("remember"), _command("review_memory")
+    with monkeypatch.context() as old_release:
+        old_release.setattr(write_intake.write_intake_access, "ensure_index", lambda _conn: False)
+        with _Hold(holder, vault):
+            first, removed, queued = [
+                _send(remember, vault, _remember_kwargs(vault, marker), principal=sender)["queued_write"]["ref"]
+                for marker in range(991, 994)
+            ]
+            other_ref = _send(remember, vault, _remember_kwargs(vault, 994), principal=other)["queued_write"]["ref"]
+        write_intake.stop(vault)
+
+    monkeypatch.setattr(write_intake.write_intake_access, "_BACKFILL_ROWS", 1)
+    with write_intake._write(vault) as database:
+        assert write_intake.write_intake_access.ensure_index(database) is False
+    for _ in (first, removed):
+        write_intake._finish_failed(vault, claim_head(vault), "FIXTURE_REFUSAL", {"committed": False})
+    assert write_intake.dismiss(vault, removed) == {"dismissed": removed}
+
+    issuer_checked, issuer_available = threading.Event(), threading.Event()
+
+    def resolve_alias(_who):
+        issuer_checked.set()
+        if issuer_available.wait(5):
+            return auth_sessions.OriginLogin.VALID, "family-a"
+        return auth_sessions.OriginLogin.UNREADABLE, None
+
+    monkeypatch.setattr(auth_sessions, "legacy_receipt_family", resolve_alias)
+    monkeypatch.setattr(write_intake, "_SCOPE_INDEX_RETRY_SECONDS", 0.05)
+    resumed = write_intake.start(vault)
+    assert issuer_checked.wait(5)
+    with resumed._condition:
+        assert resumed._condition.wait_for(lambda: not resumed._scope_index_needed, timeout=5)
+    activity = _send(review, vault, {"mode": "queued-write"}, principal=sender, scope=None)
+    assert activity["counts"] == {"applied": 0, "applying": 0, "failed": 1, "queued": 1}
+    assert {item["ref"] for item in activity["items"]} == {first, queued}
+
+    def poll(ref, principal):
+        return _send(review, vault, {"mode": "queued-write", "ref": ref}, principal=principal, scope=None)
+
+    try:
+        with ThreadPoolExecutor(max_workers=3) as callers:
+            withheld = callers.submit(poll, queued, refreshed)
+            missing = callers.submit(poll, write_intake.ref_for("f" * 32), refreshed)
+            owned = callers.submit(poll, other_ref, other)
+            with pytest.raises(OpError) as denied:
+                withheld.result(timeout=2)
+            with pytest.raises(OpError) as absent:
+                missing.result(timeout=2)
+            assert denied.value.as_public_dict() == absent.value.as_public_dict()
+            assert denied.value.code == "QUEUED_WRITE_NOT_FOUND"
+            assert owned.result(timeout=2)["queued_write"]["ref"] == other_ref
+    finally:
+        issuer_available.set()
+
+    def mapping_is_ready():
+        with write_intake._store(vault, mode="read") as database:
+            return database.execute("SELECT 1 FROM intake_legacy_aliases WHERE done = 1").fetchone() is not None
+
+    with resumed._condition:
+        assert resumed._condition.wait_for(mapping_is_ready, timeout=5)
+    assert poll(queued, refreshed)["queued_write"]["state"] == "queued"
+    assert _pages_titled(vault, "Queued save 993") == []
 
 
 def test_a_replay_that_stopped_before_its_commit_gate_lands_once_under_a_fresh_identity(
@@ -1709,6 +3068,415 @@ def test_a_typed_mcp_edit_during_a_hold_is_queued_and_applied_after_it(
     assert "1%, 10%, 50%, 100%" in (vault / page).read_text(encoding="utf-8")
 
 
+def test_stalled_exact_issuer_checks_do_not_take_other_logins_or_clients_receipt_capacity(monkeypatch):
+    from exomem import write_intake_access
+
+    caller = replace(local_owner_principal(surface="mcp"),
+                     client_binding=ClientBinding("https://issuer.invalid", "client-one"),
+                     origin_session=OriginSessionBinding("login-a", "1", "mcp"))
+    same_client = replace(caller, origin_session=OriginSessionBinding("login-b", "1", "mcp"))
+    third_login = replace(caller, origin_session=OriginSessionBinding("login-c", "1", "mcp"))
+    other = replace(third_login, client_binding=ClientBinding("https://issuer.invalid", "client-two"))
+    entered = {principal.origin_session.session_id: threading.Event() for principal in (caller, same_client)}
+    exited = {session: threading.Event() for session in entered}
+    finish = threading.Event()
+    stalled_calls = []
+
+    def check(who, *, require_owner):
+        assert require_owner
+        if who in (caller, same_client):
+            stalled_calls.append(who)
+            session = who.origin_session.session_id
+            entered[session].set()
+            assert finish.wait(5)
+            exited[session].set()
+        return auth_sessions.OriginLogin.VALID
+
+    monkeypatch.setattr(auth_sessions, "origin_login_state_sync", check)
+    monkeypatch.setattr(write_intake_access, "_ISSUER_SLOT_WAIT_SECONDS", 0.02)
+
+    def exact_check(principal):
+        return write_intake_access.can_release(principal, exact=True)
+
+    with ThreadPoolExecutor(max_workers=2) as worker:
+        held = worker.submit(exact_check, caller)
+        try:
+            assert entered[caller.origin_session.session_id].wait(2)
+            assert all(not exact_check(caller) for _ in range(8))
+            assert exact_check(third_login)
+            second = worker.submit(exact_check, same_client)
+            assert entered[same_client.origin_session.session_id].wait(2)
+            assert held.result(timeout=1) is False
+            assert second.result(timeout=1) is False
+            assert not exact_check(third_login)
+            assert exact_check(other)
+            assert stalled_calls == [caller, same_client]
+        finally:
+            finish.set()
+        assert all(event.wait(2) for event in exited.values())
+
+
+def test_a_stalled_retry_cannot_take_its_logins_exact_receipt_slot(monkeypatch):
+    first = replace(local_owner_principal(surface="mcp"),
+                    client_binding=ClientBinding("https://issuer.invalid", "client-one"),
+                    origin_session=OriginSessionBinding("login-a", "1", "mcp"))
+    second = replace(first, origin_session=OriginSessionBinding("login-b", "1", "mcp"))
+    entered, finish = threading.Event(), threading.Event()
+    calls = 0
+
+    def issuer(who, *, require_owner):
+        nonlocal calls
+        assert require_owner
+        if who == first:
+            calls += 1
+            if calls == 1:
+                entered.set()
+                assert finish.wait(5)
+        return auth_sessions.OriginLogin.VALID
+
+    monkeypatch.setattr(auth_sessions, "origin_login_state_sync", issuer)
+    monkeypatch.setattr(write_intake_access, "_ISSUER_SLOT_WAIT_SECONDS", 0.02)
+    with ThreadPoolExecutor(max_workers=1) as workers:
+        held = workers.submit(write_intake_access.can_release, first)
+        try:
+            assert entered.wait(2)
+            assert not write_intake_access.can_release(second)
+            assert write_intake_access.can_release(first, exact=True)
+        finally:
+            finish.set()
+        held.result(timeout=2)
+
+
+@pytest.mark.anyio
+async def test_a_timed_out_receipt_reader_keeps_its_slot_until_its_worker_exits(monkeypatch):
+    import anyio
+
+    caller = replace(local_owner_principal(surface="mcp"),
+                     client_binding=ClientBinding("https://issuer.invalid", "client-one"),
+                     origin_session=OriginSessionBinding("first", "2", "mcp"))
+    other = replace(caller, client_binding=ClientBinding("https://issuer.invalid", "client-two"))
+    entered, release, finished = (threading.Event() for _ in range(3))
+    monkeypatch.setattr(write_intake_access, "_REFERENCE_RESPONSE_SECONDS", 0.08)
+
+    def wait_in_worker():
+        entered.set()
+        try:
+            assert release.wait(5)
+            return "expired payload"
+        finally:
+            finished.set()
+
+    async def blocked():
+        return await anyio.to_thread.run_sync(wait_in_worker)
+
+    async def healthy():
+        return "current payload"
+
+    started = time.monotonic()
+    try:
+        # Neither lookup could read a row, so both refuse retryably instead of as missing.
+        with pytest.raises(write_intake_access.StatusUnavailable):
+            await write_intake_access.bounded_reference_response(caller, blocked)
+        assert entered.is_set() and not finished.is_set()
+        assert time.monotonic() - started < 0.5
+        with pytest.raises(write_intake_access.StatusUnavailable):
+            await write_intake_access.bounded_reference_response(caller, healthy)
+        assert await write_intake_access.bounded_reference_response(other, healthy) == "current payload"
+    finally:
+        release.set()
+        assert await anyio.to_thread.run_sync(finished.wait, 2)
+        await asyncio.gather(*tuple(write_intake_access._REFERENCE_TASKS), return_exceptions=True)
+
+
+@pytest.mark.anyio
+async def test_a_refused_receipt_uses_the_same_capacity_until_its_response_deadline(monkeypatch):
+    from exomem.governance import projection_timing
+
+    caller = replace(local_owner_principal(surface="mcp"),
+                     client_binding=ClientBinding("https://issuer.invalid", "client-one"),
+                     origin_session=OriginSessionBinding("first", "2", "mcp"))
+    lookup_finished = asyncio.Event()
+    release_shared_floor = asyncio.Event()
+    monkeypatch.setattr(write_intake_access, "_REFERENCE_RESPONSE_SECONDS", 0.3)
+    monkeypatch.setattr(write_intake_access, "_ISSUER_SLOT_WAIT_SECONDS", 0)
+    monkeypatch.setattr(auth_sessions, "origin_login_state_sync",
+                        lambda _who, **_kwargs: auth_sessions.OriginLogin.VALID)
+
+    async def missing():
+        lookup_finished.set()
+        assert projection_timing.defer_refusal_floor(time.perf_counter())
+        return None
+
+    async def matching():
+        return "current payload"
+
+    async def stalled_shared_floor(_deadline):
+        await release_shared_floor.wait()
+
+    monkeypatch.setattr(projection_timing, "_wait_until", stalled_shared_floor)
+    try:
+        async with projection_timing.surface_refusal_floor():
+            loop = asyncio.get_running_loop()
+            started = loop.time()
+            pending = asyncio.create_task(write_intake_access.bounded_reference_response(caller, missing))
+            await asyncio.wait_for(lookup_finished.wait(), timeout=1)
+            assert not await asyncio.to_thread(write_intake_access.can_release, caller, exact=True)
+            await asyncio.sleep(0.1)
+            # The next lookup from this login waits for the refusal's deadline, not for the shared floor.
+            assert await write_intake_access.bounded_reference_response(caller, matching) == "current payload"
+            assert loop.time() - started >= 0.3
+            assert await pending is None
+            assert write_intake_access.can_release(caller, exact=True)
+    finally:
+        release_shared_floor.set()
+        await asyncio.gather(*tuple(write_intake_access._REFERENCE_TASKS), return_exceptions=True)
+
+
+def test_http_receipt_delivery_rechecks_authority_before_releasing_or_naming_a_failure(
+    vault, managers, drainer, monkeypatch, tmp_path,
+):
+    import httpx
+    from cryptography.fernet import Fernet
+    from fastmcp.server.middleware.middleware import Middleware
+    from test_session_oauth import _proxy
+
+    from exomem import server_auth
+    from exomem.governance import connector_boundary
+    from exomem.session_validation_cache import SessionValidationCache
+
+    _, holder = managers
+    issuer = "https://memory.example"
+    authority = auth_sessions.SessionAuthority.local(
+        directory=tmp_path / "issuer", signing_root="disposable-issuer-key",
+        issuer=issuer, audience=f"{issuer}/mcp", allowed_github_user_id=42,
+    )
+    cache = SessionValidationCache(tmp_path / "stale-validations.sqlite", encryption_key=Fernet.generate_key())
+    monkeypatch.setattr(authority, "_validation_cache", cache)
+    monkeypatch.setenv("EXOMEM_BASE_URL", issuer)
+    monkeypatch.setenv("EXOMEM_GITHUB_USER_ID", "42")
+    monkeypatch.setenv("EXOMEM_OWNER_OAUTH_SUBJECT", "github:42")
+    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EXOMEM_CALL_LEDGER_DIR", str(tmp_path / "ledger"))
+    monkeypatch.setattr(server_module, "load_dotenv", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(server_module, "build_oauth", lambda **_kwargs: _proxy(authority=authority))
+    monkeypatch.setattr(server_auth, "build_session_authority", lambda **_kwargs: authority)
+    revalidate = authority.revalidate_login
+    validate = authority._validate_authoritatively
+    unreadable = False
+    withhold_next = False
+    withhold_notice = False
+    change_notice_boundary = False
+    change_on_issuer_check = False
+    withhold_lookup = False
+    host_revision = 0
+    dispatched_lookups = []
+    rendered_receipts = []
+    boundary_view = connector_boundary.release_view
+
+    def host_identity(*args, **kwargs):
+        revision, unrestricted = boundary_view(*args, **kwargs)
+        return (*revision, host_revision), unrestricted
+
+    async def check_login(**kwargs):
+        nonlocal change_on_issuer_check, host_revision
+        if unreadable:
+            raise auth_sessions.SessionStoreUnavailable("the issuer cannot read the login")
+        result = await revalidate(**kwargs)
+        if change_on_issuer_check:
+            change_on_issuer_check = False
+            host_revision += 1
+        return result
+
+    async def validate_without_grace(bearer):
+        if unreadable:
+            raise auth_sessions.SessionStoreUnavailable("the issuer cannot read the session")
+        return await validate(bearer)
+
+    monkeypatch.setattr(authority, "revalidate_login", check_login)
+    monkeypatch.setattr(connector_boundary, "release_view", host_identity)
+    lookup_sequence = write_intake._exact_reference_sequence
+    render_receipt = write_intake._view
+
+    def locate_receipt(*args):
+        nonlocal unreadable
+        sequence = lookup_sequence(*args)
+        if withhold_lookup:
+            unreadable = True
+        return sequence
+
+    def view_receipt(row, **kwargs):
+        rendered_receipts.append(row["id"])
+        return render_receipt(row, **kwargs)
+
+    monkeypatch.setattr(write_intake, "_exact_reference_sequence", locate_receipt)
+    monkeypatch.setattr(write_intake, "_view", view_receipt)
+    load_notice = write_intake._pending_failure_notice
+
+    def read_notice(admission):
+        nonlocal unreadable, change_on_issuer_check
+        notice = load_notice(admission)
+        if notice is not None and withhold_notice:
+            unreadable = True
+        if notice is not None and change_notice_boundary:
+            change_on_issuer_check = True
+        return notice
+
+    monkeypatch.setattr(write_intake, "_pending_failure_notice", read_notice)
+
+    class ChangeAuthorityAfterDispatch(Middleware):
+        async def on_call_tool(self, context, call_next):
+            nonlocal unreadable, withhold_next
+            if context.message.name == "review_memory":
+                dispatched_lookups.append(context.message.arguments.get("ref"))
+            result = await call_next(context)
+            if withhold_next:
+                withhold_next = False
+                unreadable = True
+            return result
+
+    server = server_module.build_server(require_auth=True)
+    server.add_middleware(ChangeAuthorityAfterDispatch())
+    app = server.http_app(stateless_http=True, json_response=True)
+    claim_head = write_intake._claim_head
+    monkeypatch.setattr(write_intake, "_claim_head", lambda _root: 0.05)
+    page = "Knowledge Base/Notes/Insights/percentage-based-feature-flag-rollout.md"
+    original = "1%, 5%, 25%, 100%"
+    changes = [(original, "1%, 10%, 50%, 100%"), (original, "1%, 10%, 25%, 100%"),
+               ("1%, 10%, 25%, 100%", "1%, 10%, 75%, 100%"),
+               ("1%, 10%, 75%, 100%", "1%, 25%, 75%, 100%")]
+    writes = [{"note": page, "action": "replace_text", "old_text": before, "new_text": after,
+               "why": "A source corrected the cohort steps."} for before, after in changes]
+
+    async def run():
+        nonlocal unreadable, withhold_next, withhold_notice, change_notice_boundary, withhold_lookup
+        bearer, _ = await authority.issue(
+            client_id="fixture-client", scopes=["exomem:read", "exomem:write"],
+            identity=auth_sessions.SessionIdentity(42, "fixture-owner"),
+        )
+        version = "2026-07-28"
+        request_id = 0
+        async with app.router.lifespan_context(app), httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url=issuer,
+        ) as http:
+            async def call(arguments, *, tool="edit_note"):
+                nonlocal request_id
+                request_id += 1
+                name, wire = public_call(tool, arguments)
+                response = await http.post("/mcp", headers={
+                    "authorization": f"Bearer {bearer}", "accept": "application/json",
+                    "mcp-protocol-version": version, "mcp-method": "tools/call", "mcp-name": name,
+                }, json={"jsonrpc": "2.0", "id": request_id, "method": "tools/call",
+                         "params": {"name": name, "arguments": wire, "_meta": {
+                             "io.modelcontextprotocol/protocolVersion": version,
+                             "io.modelcontextprotocol/clientCapabilities": {},
+                             "io.modelcontextprotocol/clientInfo": {"name": "fixture-client", "version": "1"},
+                         }}})
+                assert response.status_code == 200, response.text
+                return response.json()["result"]
+
+            with _Hold(holder, vault):
+                withhold_next = True
+                with monkeypatch.context() as issuer_outage:
+                    issuer_outage.setattr(authority, "_validate_authoritatively", validate_without_grace)
+                    withheld = await call(writes[0])
+                refusal = withheld["structuredContent"]
+                assert refusal["error"]["code"] == "QUEUED_WRITE_STATUS_UNAVAILABLE"
+                assert refusal["error"]["retry"] == {"tool": "edit_note"}
+                assert "Whether it was saved is not known." in refusal["error"]["message"]
+                assert write_intake.REF_PREFIX not in str(withheld)
+                unreadable = False
+                retry = await call(writes[0])
+                assert not retry["isError"], retry.get("structuredContent")
+                ref = retry["structuredContent"]["queued_write"]["ref"]
+                assert [item["ref"] for item in write_intake.read(vault)["items"]] == [ref]
+            entered_cache, release_cache = threading.Event(), threading.Event()
+            await auth_sessions._validation_cache_io(cache.get, bearer)
+            publish = cache.upsert_digest
+
+            def held_publication(*args, **kwargs):
+                entered_cache.set()
+                assert release_cache.wait(5)
+                return publish(*args, **kwargs)
+
+            with monkeypatch.context() as slow_cache:
+                slow_cache.setattr(cache, "upsert_digest", held_publication)
+                try:
+                    readable = await asyncio.wait_for(
+                        call({"mode": "queued-write", "ref": ref}, tool="review_memory"), 2,
+                    )
+                    assert entered_cache.is_set()
+                    assert readable["structuredContent"]["queued_write"]["ref"] == ref
+                finally:
+                    release_cache.set()
+                    await auth_sessions._validation_cache_io(cache.get, bearer)
+            healthy_status = await call({}, tool="coordination_status")
+            assert healthy_status["structuredContent"]["write_intake"]["state"] == "ready"
+            withhold_next = True
+            withheld_status = await call({}, tool="coordination_status")
+            assert withheld_status["structuredContent"]["write_intake"] == {"state": "unknown"}
+            assert withheld_status["structuredContent"].keys() == healthy_status["structuredContent"].keys()
+            unconfirmed = []
+            unreadable = True
+            for selected in (ref, write_intake.ref_for("f" * 32)):
+                refused = await call({"mode": "queued-write", "ref": selected}, tool="review_memory")
+                assert write_intake.REF_PREFIX not in str(refused)
+                unconfirmed.append(refused["structuredContent"]["error"])
+            assert unconfirmed[0] == unconfirmed[1] and unconfirmed[0]["code"] == "QUEUED_WRITE_STATUS_UNAVAILABLE"
+            assert dispatched_lookups == [ref]
+            rendered_receipts.clear()
+            withhold_lookup = True
+            late_errors = []
+            for selected in (ref, write_intake.ref_for("f" * 32)):
+                unreadable = False
+                refused = await call({"mode": "queued-write", "ref": selected}, tool="review_memory")
+                assert write_intake.REF_PREFIX not in str(refused)
+                late_errors.append(refused["structuredContent"]["error"])
+            # The issuer failed after the lookup read its row, so the refusal matches a missing receipt.
+            assert late_errors[0] == late_errors[1] and late_errors[0]["code"] == "QUEUED_WRITE_NOT_FOUND"
+            assert dispatched_lookups[1:] == [ref, write_intake.ref_for("f" * 32)]
+            assert rendered_receipts == []
+            withhold_lookup = False
+            late_delivery = []
+            for selected in (ref, write_intake.ref_for("f" * 32)):
+                unreadable = False
+                withhold_next = True
+                started = time.perf_counter()
+                refused = await call({"mode": "queued-write", "ref": selected}, tool="review_memory")
+                assert refused["structuredContent"]["error"] == late_errors[0]
+                assert write_intake.REF_PREFIX not in str(refused)
+                late_delivery.append(time.perf_counter() - started)
+            assert rendered_receipts == [ref.removeprefix(write_intake.REF_PREFIX)]
+            assert min(late_delivery) >= write_intake_access._REFERENCE_RESPONSE_SECONDS
+            assert abs(late_delivery[0] - late_delivery[1]) < 0.15
+            unreadable = False
+            with monkeypatch.context() as slow_store:
+                # A store that cannot open within its allowance leaves the lookup unchecked, not missing.
+                slow_store.setattr(write_intake, "_RECEIPT_SNAPSHOT_SECONDS", 0)
+                slow = await call({"mode": "queued-write", "ref": ref}, tool="review_memory")
+            assert slow["structuredContent"]["error"] == unconfirmed[0]
+            claim = claim_head(vault)
+            write_intake._finish_failed(vault, claim, "MUTATION_OUTCOME_UNKNOWN",
+                                       {"code": "MUTATION_OUTCOME_UNKNOWN", "committed": None})
+            drainer._refresh_open()
+
+            withhold_notice = True
+            unavailable = await call(writes[1])
+            assert not unavailable["isError"] and "queued_writes_failed" not in str(unavailable), unavailable.get("content")
+            unreadable = False
+            withhold_notice = False
+            change_notice_boundary = True
+            changed = await call(writes[2])
+            assert changed["isError"] and "queued_writes_failed" not in str(changed)
+            change_notice_boundary = False
+            noticed = await call(writes[3])
+            assert noticed["structuredContent"]["queued_writes_failed"] == 1
+            assert "earlier queued save failed" in noticed["content"][0]["text"]
+            lookup, _ = public_call("review_memory", {"mode": "queued-write"})
+            assert f"{lookup}(" in noticed["content"][0]["text"]
+
+    asyncio.run(run())
+
+
 def test_a_typed_edit_operation_is_stored_as_json_and_replayed(vault: Path, managers, drainer) -> None:
     _writer, holder = managers
     page = "Knowledge Base/Notes/Insights/percentage-based-feature-flag-rollout.md"
@@ -1758,8 +3526,9 @@ def test_a_commit_marker_that_cannot_be_written_commits_nothing_and_the_save_lan
     assert len(_pages_titled(vault, "Queued save 13")) == 1
 
 
+@pytest.mark.parametrize("legacy_mark", [False, True])
 def test_an_unknown_outcome_keeps_its_receipt_after_restart_and_the_queue_moves_on(
-    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch, legacy_mark: bool,
 ) -> None:
     _writer, holder = managers
     remember = _command("remember")
@@ -1785,14 +3554,27 @@ def test_an_unknown_outcome_keeps_its_receipt_after_restart_and_the_queue_moves_
     assert failed["arguments"]["slug"] == "queued-save-14"
     read = write_intake.read(vault, ref=receipts[0]["queued_write"]["ref"])
     assert "may have landed" in read["user_summary"]
+    with pytest.raises(OpError) as unsafe_dismissal:
+        write_intake.dismiss(vault, failed["ref"])
+    assert unsafe_dismissal.value.code == "QUEUED_WRITE_EFFECT_RETAINED"
     _wait_for_state(vault, receipts[1]["queued_write"]["ref"], "applied")
     assert len(_pages_titled(vault, "Queued save 15")) == 1
 
     monkeypatch.setattr(writer_lease, "invoke_command", real_invoke)
     write_intake.stop(vault)
+    key = failed["ref"].removeprefix(write_intake.REF_PREFIX)
     with write_intake._write(vault) as database:
-        database.execute("DROP INDEX intake_retry_deadline")
-        database.execute("DROP INDEX intake_retry_origin")
+        database.execute("UPDATE intake SET finished_at = accepted_at - origin_ttl - 1 WHERE id = ?", (key,))
+        if legacy_mark:
+            database.execute(
+                "UPDATE intake SET commit_reached=1, error_code='CLOUD_CELL_READ_ONLY', error=? WHERE id=?",
+                (json.dumps({"code": "CLOUD_CELL_READ_ONLY", "committed": False}), key),
+            )
+        database.execute(f"DROP INDEX {write_intake_access.RETRY_DEADLINE_INDEX}")
+        database.execute(f"DROP INDEX {write_intake_access.RETRY_ORIGIN_INDEX}")
+    # The prior queue already settled. Do not race the lock-free notice check
+    # against idle bookkeeping or the deliberate store outage below.
+    monkeypatch.setattr(write_intake.Drainer, "_loop", lambda self: self._stop.wait())
     write_intake.start(vault)
     with write_intake._store(vault, mode="read") as database:
         assert not write_intake._has_retry_index(database)
@@ -1800,6 +3582,9 @@ def test_an_unknown_outcome_keeps_its_receipt_after_restart_and_the_queue_moves_
     assert resend["queued_write"]["ref"] == receipts[0]["queued_write"]["ref"]
     assert resend["queued_write"]["state"] == "failed"
     assert resend["committed"] is None
+    checked = write_intake.read(vault, ref=failed["ref"])["queued_write"]
+    assert checked["error"]["code"] == "MUTATION_OUTCOME_UNKNOWN"
+    assert checked["error"]["committed"] is None
     assert not _pages_titled(vault, "Queued save 14")
     with write_intake._store(vault, mode="read") as database:
         assert write_intake._has_retry_index(database)
@@ -1809,7 +3594,8 @@ def test_an_unknown_outcome_keeps_its_receipt_after_restart_and_the_queue_moves_
 
     with monkeypatch.context() as unavailable:
         unavailable.setattr(write_intake, "_store", missing_store)
-        resend = _send(remember, vault, arguments)
+        administrator = principal_module.owner_principal(surface="mcp")
+        resend = _send(remember, vault, arguments, principal=administrator)
         assert resend["queued_write"]["ref"] == receipts[0]["queued_write"]["ref"]
         assert resend["committed"] is None
         assert not _pages_titled(vault, "Queued save 14")
@@ -1820,37 +3606,406 @@ def test_an_unknown_outcome_keeps_its_receipt_after_restart_and_the_queue_moves_
     assert "was not saved" not in noticed["user_summary"]
 
 
-def test_a_dismissed_legacy_duplicate_leaves_the_older_receipt_addressable(vault, managers, drainer, monkeypatch):
+@pytest.mark.parametrize(("different_login", "clock_rollback"), [
+    (False, None), (True, None), (False, "cache"), (False, "read"),
+])
+def test_a_dismissed_legacy_duplicate_leaves_the_older_receipt_addressable(
+    vault, managers, drainer, monkeypatch, different_login, clock_rollback,
+):
     """Legacy repeats could produce several terminal rows for one origin."""
+    from types import SimpleNamespace
+
     _writer, holder = managers
     monkeypatch.setattr(write_intake, "_claim_head", lambda _root: 0.05)
+    monkeypatch.setattr(auth_sessions, "origin_login_state_sync",
+                        lambda _who, **_kwargs: auth_sessions.OriginLogin.VALID)
+    sender = replace(local_owner_principal(surface="mcp"),
+                     client_binding=ClientBinding("https://issuer.invalid", "client-one"),
+                     origin_session=OriginSessionBinding("login-a", "1", "mcp"))
+    later = replace(sender, origin_session=OriginSessionBinding("login-b", "1", "mcp")) if different_login else sender
     remember = _command("remember")
     arguments = _remember_kwargs(vault, 17)
-    (receipt,) = _hold_and_queue(holder, vault, lambda: _send(remember, vault, arguments))
+    (receipt,) = _hold_and_queue(holder, vault, lambda: _send(remember, vault, arguments, principal=sender))
     first_ref = receipt["queued_write"]["ref"]
     first_id = first_ref.removeprefix(write_intake.REF_PREFIX)
     later_id = "a" * 32
     now = time.time()
+    write_intake.stop(vault)
     with write_intake._write(vault) as database:
-        database.execute("UPDATE intake SET state = 'failed', finished_at = ? WHERE id = ?", (now, first_id))
+        database.execute("UPDATE intake SET state = 'applied', finished_at = ? WHERE id = ?", (now, first_id))
         database.execute(
             "INSERT INTO intake (id, origin, origin_ttl, command, arguments, principal, surface, state, "
             "accepted_at, updated_at, next_attempt_at, finished_at) "
-            "SELECT ?, origin, origin_ttl, command, arguments, principal, surface, state, ?, ?, ?, ? "
+            "SELECT ?, origin, origin_ttl, command, arguments, ?, surface, 'failed', ?, ?, ?, ? "
             "FROM intake WHERE id = ?",
-            (later_id, now, now, now, now, first_id),
+            (later_id, json.dumps(write_intake.principal_record(later)), now, now, now, now, first_id),
         )
+        if clock_rollback:
+            database.execute("UPDATE intake SET finished_at = ?, origin_ttl = 30 WHERE id = ?", (now - 60, later_id))
+        else:
+            database.execute(f"DROP INDEX {write_intake_access.RETRY_DEADLINE_INDEX}")
+            database.execute(f"DROP INDEX {write_intake_access.RETRY_ORIGIN_INDEX}")
 
-    write_intake.stop(vault)
     write_intake.start(vault)
+    if clock_rollback:
+        with write_intake._store(vault, mode="read") as database:
+            origin, expiry = database.execute(
+                "SELECT origin, finished_at + origin_ttl FROM intake WHERE id = ?", (first_id,),
+            ).fetchone()
+        future = SimpleNamespace(**{**vars(time), "time": lambda: expiry + 1})
+        if clock_rollback == "cache":
+            with monkeypatch.context() as forward:
+                forward.setattr(write_intake, "time", future)
+                assert write_intake.drainer_for(vault).retained_origin(origin) is None
+        else:
+            read_answer = write_intake.Admission._stored_answer
+
+            def briefly_expired(admission, checked_at, observed_open):
+                monkeypatch.setattr(write_intake.Admission, "_stored_answer", read_answer)
+                with monkeypatch.context() as forward:
+                    forward.setattr(write_intake, "time", future)
+                    return read_answer(admission, checked_at, observed_open)
+
+            monkeypatch.setattr(write_intake.Admission, "_stored_answer", briefly_expired)
+        monkeypatch.setattr(write_intake, "time", SimpleNamespace(**{**vars(time), "time": lambda: now - 45}))
     later_ref = write_intake.ref_for(later_id)
-    assert _send(remember, vault, arguments)["queued_write"]["ref"] == later_ref
+    assert _send(remember, vault, arguments, principal=later)["queued_write"]["ref"] == later_ref
+    expected = first_ref if different_login else later_ref
+    assert _send(remember, vault, arguments, principal=sender)["queued_write"]["ref"] == expected
     write_intake.dismiss(vault, later_ref)
-    assert _send(remember, vault, arguments)["queued_write"]["ref"] == first_ref
+    assert _send(remember, vault, arguments, principal=sender)["queued_write"]["ref"] == first_ref
     write_intake.stop(vault)
     write_intake.start(vault)
-    assert _send(remember, vault, arguments)["queued_write"]["ref"] == first_ref
+    assert _send(remember, vault, arguments, principal=sender)["queued_write"]["ref"] == first_ref
     assert not _pages_titled(vault, "Queued save 17")
+
+
+@pytest.mark.parametrize("cut", ["cache-refresh", "cached-proof", "durable-proof"])
+def test_a_retry_keeps_the_save_that_settles_during_a_clock_rollback(
+    vault, managers, drainer, monkeypatch, cut,
+):
+    from types import SimpleNamespace
+
+    _, holder = managers
+    claim_head = write_intake._claim_head
+    monkeypatch.setattr(write_intake, "_claim_head", lambda _root: 0.05)
+    monkeypatch.setattr(auth_sessions, "origin_login_state_sync",
+                        lambda _who, **_kwargs: auth_sessions.OriginLogin.VALID)
+    sender = replace(local_owner_principal(surface="mcp"),
+                     client_binding=ClientBinding("https://issuer.invalid", "client-one"),
+                     origin_session=OriginSessionBinding("login-a", "1", "mcp"))
+    command = _command("remember")
+    arguments = _remember_kwargs(vault, 36)
+    (receipt,) = _hold_and_queue(holder, vault, lambda: _send(command, vault, arguments, principal=sender))
+    ref = receipt["queued_write"]["ref"]
+    claim = claim_head(vault)
+    if cut == "durable-proof":
+        with drainer._condition:
+            drainer._open_origins.clear()
+        monkeypatch.setattr(drainer, "retry_index_may_miss", lambda _checked_at: True)
+    actual = write_intake.Admission._check_receipt_access
+    prepare = drainer.prepare_retained_origins
+    transitioned = False
+
+    def settle():
+        nonlocal transitioned
+        if not transitioned:
+            transitioned = True
+            rollback = time.time() - 1800
+            monkeypatch.setattr(write_intake, "time", SimpleNamespace(**{**vars(time), "time": lambda: rollback}))
+            write_intake._apply(vault, claim)
+
+    def settle_during_authority(admission, *, before_read=False):
+        if before_read:
+            settle()
+        return actual(admission, before_read=before_read)
+
+    def settle_during_refresh(*args, **kwargs):
+        settle()
+        return prepare(*args, **kwargs)
+
+    if cut == "cache-refresh":
+        monkeypatch.setattr(drainer, "prepare_retained_origins", settle_during_refresh)
+    else:
+        monkeypatch.setattr(write_intake.Admission, "_check_receipt_access", settle_during_authority)
+    resend = _send(command, vault, arguments, principal=sender)
+    assert transitioned
+    assert resend["queued_write"] == {"ref": ref, "state": "applied"}
+    assert len(_pages_titled(vault, "Queued save 36")) == 1
+
+
+def test_dismissing_the_only_failed_receipt_allows_a_corrected_resend(vault, managers, drainer, monkeypatch):
+    _, holder = managers
+    claim_head = write_intake._claim_head
+    monkeypatch.setattr(write_intake, "_claim_head", lambda _root: 0.05)
+    command = _command("remember")
+    arguments = _remember_kwargs(vault, 37)
+    (receipt,) = _hold_and_queue(holder, vault, lambda: _send(command, vault, arguments))
+    ref = receipt["queued_write"]["ref"]
+    claim = claim_head(vault)
+    write_intake._finish_failed(vault, claim, "STALE_ANCHOR", {"code": "STALE_ANCHOR", "committed": False})
+    assert _wait_for_state(vault, ref, "failed")["error"]["code"] == "STALE_ANCHOR"
+    write_intake.dismiss(vault, ref)
+    monkeypatch.setattr(write_intake, "_claim_head", claim_head)
+    saved = _send(command, vault, arguments)
+    if replacement := saved.get("queued_write"):
+        assert replacement["ref"] != ref
+        _wait_for_state(vault, replacement["ref"], "applied")
+    assert len(_pages_titled(vault, "Queued save 37")) == 1
+
+
+def test_an_owner_checked_unknown_effect_is_dismissed_and_the_same_save_runs_once_as_new(
+    vault, managers, drainer, monkeypatch,
+):
+    _, holder = managers
+    remember = _command("remember")
+    arguments = _remember_kwargs(vault, 38)
+    real_invoke = writer_lease.invoke_command
+
+    def unknown_outcome(command, *injected, **kwargs):
+        if kwargs.get("slug") == "queued-save-38":
+            raise OpError("MUTATION_OUTCOME_UNKNOWN", "the earlier attempt's outcome is unknown",
+                          details={"status": "unknown", "committed": None})
+        return real_invoke(command, *injected, **kwargs)
+
+    (receipt,) = _hold_and_queue(
+        holder, vault, lambda: _send(remember, vault, arguments), monkeypatch=monkeypatch,
+        then=lambda: monkeypatch.setattr(writer_lease, "invoke_command", unknown_outcome),
+    )
+    ref = receipt["queued_write"]["ref"]
+    assert _wait_for_state(vault, ref, "failed")["error"]["code"] == "MUTATION_OUTCOME_UNKNOWN"
+    monkeypatch.setattr(writer_lease, "invoke_command", real_invoke)
+    assert _send(remember, vault, arguments)["queued_write"]["ref"] == ref
+    assert write_intake.dismiss(vault, ref, effect_checked=True) == {"dismissed": ref}
+    assert write_intake.read(vault)["items"] == []
+    saved = _send(remember, vault, arguments)
+    if replacement := saved.get("queued_write"):
+        assert replacement["ref"] != ref
+        _wait_for_state(vault, replacement["ref"], "applied")
+    assert len(_pages_titled(vault, "Queued save 38")) == 1
+
+
+@pytest.mark.parametrize("settles_before_reply", [False, True])
+def test_two_resends_after_dismissal_take_one_new_admission(vault, managers, drainer, monkeypatch, settles_before_reply):
+    from types import SimpleNamespace
+
+    _, holder = managers
+    claim_head = write_intake._claim_head
+    monkeypatch.setattr(write_intake, "_claim_head", lambda _root: 0.05)
+    command = _command("remember")
+    arguments = _remember_kwargs(vault, 38)
+    def send():
+        return _send(command, vault, arguments)
+
+    (receipt,) = _hold_and_queue(holder, vault, send)
+    dismissed = receipt["queued_write"]["ref"]
+    claim = claim_head(vault)
+    write_intake._finish_failed(vault, claim, "STALE_ANCHOR", {"code": "STALE_ANCHOR", "committed": False})
+    write_intake.dismiss(vault, dismissed)
+    answer = write_intake.Admission._stored_answer
+    run = write_intake.Admission._run_in_flight
+    note_accepted = drainer.note_accepted
+    both_absent = threading.Barrier(2, timeout=5)
+    each_caller = threading.local()
+    admissions = []
+
+    def read_deleted(*args, **kwargs):
+        result = answer(*args, **kwargs)
+        if not getattr(each_caller, "observed_deletion", False):
+            assert result is None
+            each_caller.observed_deletion = True
+            both_absent.wait()
+        return result
+
+    def count_admission(*args, **kwargs):
+        admissions.append(True)
+        return run(*args, **kwargs)
+
+    monkeypatch.setattr(write_intake.Admission, "_stored_answer", read_deleted)
+    monkeypatch.setattr(write_intake.Admission, "_run_in_flight", count_admission)
+    with _Hold(holder, vault) as boundary, ThreadPoolExecutor(max_workers=2) as workers:
+        if settles_before_reply:
+            waiting = threading.Event()
+            real_wait = drainer._condition.wait
+
+            def observe_same_origin_wait(timeout=None):
+                if getattr(each_caller, "observed_deletion", False):
+                    waiting.set()
+                return real_wait(timeout)
+
+            def settle_before_acceptance_is_announced(origin, intake_id, **kwargs):
+                assert waiting.wait(2)
+                boundary.release.set()
+                boundary.thread.join(timeout=5)
+                assert not boundary.thread.is_alive()
+                replacement = claim_head(vault)
+                rollback = time.time() - 1800
+                with monkeypatch.context() as clock:
+                    clock.setattr(write_intake, "time", SimpleNamespace(**{**vars(time), "time": lambda: rollback}))
+                    write_intake._apply(vault, replacement)
+                note_accepted(origin, intake_id, **kwargs)
+
+            monkeypatch.setattr(drainer._condition, "wait", observe_same_origin_wait)
+            monkeypatch.setattr(drainer, "note_accepted", settle_before_acceptance_is_announced)
+        pending = [workers.submit(send) for _ in range(2)]
+        refs = [result.result(timeout=8)["queued_write"]["ref"] for result in pending]
+    assert refs[0] == refs[1] and refs[0] != dismissed
+    assert admissions == [True]
+    monkeypatch.setattr(write_intake, "_claim_head", claim_head)
+    _wait_for_state(vault, refs[0], "applied")
+    if settles_before_reply:
+        with write_intake._store(vault, mode="read") as database:
+            origin = database.execute("SELECT origin FROM intake WHERE id = ?", (refs[0][len(write_intake.REF_PREFIX):],),
+                                      ).fetchone()["origin"]
+        with drainer._condition:
+            assert origin not in drainer._open_origins
+    assert len(_pages_titled(vault, "Queued save 38")) == 1
+
+
+def test_a_retry_takes_the_replacement_that_settles_before_readmission(vault, managers, drainer, monkeypatch):
+    from types import SimpleNamespace
+
+    _, holder = managers
+    claim_head = write_intake._claim_head
+    monkeypatch.setattr(write_intake, "_claim_head", lambda _root: 0.05)
+    command = _command("remember")
+    arguments = _remember_kwargs(vault, 39)
+    (receipt,) = _hold_and_queue(holder, vault, lambda: _send(command, vault, arguments))
+    dismissed = receipt["queued_write"]["ref"]
+    claim = claim_head(vault)
+    write_intake._finish_failed(vault, claim, "STALE_ANCHOR", {"code": "STALE_ANCHOR", "committed": False})
+    write_intake.dismiss(vault, dismissed)
+    answer = write_intake.Admission._stored_answer
+    execute = write_intake.Admission._run_in_flight
+    callers = threading.local()
+    observed_dismissal = threading.Event()
+    resume = threading.Event()
+
+    def retry_first():
+        callers.is_first = True
+        return _send(command, vault, arguments)
+
+    def pause_after_dismissal(*args, **kwargs):
+        result = answer(*args, **kwargs)
+        if getattr(callers, "is_first", False) and not observed_dismissal.is_set():
+            assert result is None
+            observed_dismissal.set()
+            assert resume.wait(10)
+        return result
+
+    def record_execution(*args, **kwargs):
+        assert not getattr(callers, "is_first", False), "the retained replacement must answer the first retry"
+        return execute(*args, **kwargs)
+
+    monkeypatch.setattr(write_intake.Admission, "_stored_answer", pause_after_dismissal)
+    monkeypatch.setattr(write_intake.Admission, "_run_in_flight", record_execution)
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        first = worker.submit(retry_first)
+        try:
+            assert observed_dismissal.wait(5)
+            (replacement,) = _hold_and_queue(holder, vault, lambda: _send(command, vault, arguments))
+            expected = replacement["queued_write"]["ref"]
+            assert expected != dismissed
+            replacement_claim = claim_head(vault)
+            preceding_time = time.time()
+            rollback = preceding_time - replacement_claim.origin_ttl - 1
+            with monkeypatch.context() as clock:
+                clock.setattr(write_intake, "time", SimpleNamespace(**{**vars(time), "time": lambda: rollback}))
+                write_intake._apply(vault, replacement_claim)
+                resume.set()
+                assert first.result(timeout=5)["queued_write"] == {"ref": expected, "state": "applied"}
+        finally:
+            resume.set()
+    assert len(_pages_titled(vault, "Queued save 39")) == 1
+
+
+def test_a_retained_retry_uses_current_content_policy(vault, managers, drainer, monkeypatch):
+    from test_governance_egress import write_rule, write_scope
+
+    _, holder = managers
+    sender = replace(local_owner_principal(surface="mcp"),
+                     client_binding=ClientBinding("https://issuer.invalid", "client-one"),
+                     origin_session=OriginSessionBinding("fixture-login", "1", "mcp"))
+    monkeypatch.setattr(auth_sessions, "origin_login_state_sync",
+                        lambda _who, **_kwargs: auth_sessions.OriginLogin.VALID)
+    remember, arguments = _command("remember"), _remember_kwargs(vault, 975)
+    (receipt,) = _hold_and_queue(holder, vault, lambda: _send(remember, vault, arguments, principal=sender))
+    ref = receipt["queued_write"]["ref"]
+    _wait_for_state(vault, ref, "applied")
+    outcome = _send(remember, vault, arguments, principal=sender)
+    path = outcome["path"]
+    assert path in json.dumps(write_intake.read(vault, ref=ref, principal=sender))
+    failed_ref = write_intake.ref_for("a" * 32)
+    with write_intake._write(vault) as database:
+        database.execute(
+            "INSERT INTO intake (id, command, principal, state, accepted_at, updated_at, next_attempt_at, error, error_code) "
+            "VALUES (?, 'remember', ?, 'failed', 1, 1, 1, ?, 'MUTATION_OUTCOME_UNKNOWN')",
+            ("a" * 32, json.dumps(write_intake.principal_record(sender)),
+             json.dumps({"code": "MUTATION_OUTCOME_UNKNOWN", "message": path})),
+        )
+    current = write_intake.read(vault, ref=failed_ref, principal=sender)["queued_write"]
+    assert current["committed"] is None and path not in json.dumps(current)
+    write_scope(vault, paths=path)
+    write_rule(vault, ceiling=0, audience=sender.audience_id)
+
+    withheld = _send(remember, vault, arguments, principal=sender)
+    assert withheld["queued_write"]["ref"] == ref
+    assert withheld["committed"] is True
+    assert path not in json.dumps(withheld)
+    assert "outcome" not in write_intake.read(vault, ref=ref, principal=sender)["queued_write"]
+    failure = write_intake.read(vault, ref=failed_ref, principal=sender)
+    assert "may have landed" in failure["user_summary"]
+    assert failure["queued_write"]["error"] == {"code": "MUTATION_OUTCOME_UNKNOWN"}
+    assert failure["queued_write"]["committed"] is None
+    assert path not in json.dumps(write_intake.read(vault, principal=sender))
+    local = write_intake.read(vault, ref=failed_ref)
+    assert path not in json.dumps(local["queued_write"]["error"])
+    assert local["queued_write"]["diagnostics"]["recorded_refusal"]["message"] == path
+    assert len(_pages_titled(vault, "Queued save 975")) == 1
+
+
+def test_retry_waits_for_a_newer_unresolved_login_before_returning_the_latest_receipt(
+    vault, managers, drainer, monkeypatch,
+):
+    sender = replace(local_owner_principal(surface="mcp"), issuer_family="mcp-oauth:fixture",
+                     client_binding=ClientBinding("https://issuer.invalid", "client-one"),
+                     origin_session=OriginSessionBinding("current-access", "1", "mcp"))
+    legacy = replace(sender, origin_session=OriginSessionBinding("old-access", "1", "mcp"))
+    foreign = replace(sender, origin_session=OriginSessionBinding("other-access", "1", "mcp"))
+    monkeypatch.setattr(auth_sessions, "current_receipt_family", {sender: "family-a", foreign: "family-b"}.get)
+    monkeypatch.setattr(auth_sessions, "origin_login_state_sync",
+                        lambda _who, **_kwargs: auth_sessions.OriginLogin.VALID)
+    monkeypatch.setattr(write_intake, "_claim_head", lambda _root: 0.05)
+    monkeypatch.setattr(write_intake.Drainer, "_prepare_scope_alias", lambda _self: 60.0)
+    _, holder = managers
+    remember, arguments = _command("remember"), _remember_kwargs(vault, 18)
+    (receipt,) = _hold_and_queue(holder, vault, lambda: _send(remember, vault, arguments, principal=sender))
+    first = receipt["queued_write"]["ref"].removeprefix(write_intake.REF_PREFIX)
+    pending = write_intake.principal_record(legacy)
+    now = time.time()
+    with write_intake._write(vault) as database:
+        database.execute("UPDATE intake SET state = 'applied', finished_at = ? WHERE id = ?", (now, first))
+        database.executemany(
+            "INSERT INTO intake (id, origin, origin_ttl, command, principal, state, accepted_at, updated_at, "
+            "next_attempt_at, finished_at) SELECT ?, origin, origin_ttl, command, ?, 'failed', accepted_at, "
+            "updated_at, next_attempt_at, finished_at FROM intake WHERE id = ?",
+            [("a" * 32, json.dumps(pending), first),
+             ("b" * 32, json.dumps(write_intake.principal_record(foreign)), first)],
+        )
+    write_intake.stop(vault)
+    write_intake.start(vault)
+    with pytest.raises(OpError) as unavailable:
+        _send(remember, vault, arguments, principal=sender)
+    assert unavailable.value.code == "QUEUED_WRITE_STATUS_UNAVAILABLE"
+    assert unavailable.value.details["committed"] is None
+
+    access = write_intake.write_intake_access
+    with write_intake._write(vault) as database:
+        access.settle_legacy_alias(database, pending, "family-a", retry_at=None)
+        access.advance_legacy_alias(database, access.recorded_scope(pending))
+    retry = _send(remember, vault, arguments, principal=sender)
+    assert retry["queued_write"] == {"ref": write_intake.ref_for("a" * 32), "state": "failed"}
+    assert not _pages_titled(vault, "Queued save 18")
 
 
 def test_a_replay_that_faults_before_the_dispatcher_fails_and_the_save_behind_it_lands(
@@ -1919,14 +4074,17 @@ def test_a_queued_save_whose_login_has_ended_fails_with_its_arguments(
     _writer, holder = managers
     signed_in = replace(
         local_owner_principal(surface="mcp"),
+        client_binding=ClientBinding("https://issuer.invalid", "client-one"),
         origin_session=OriginSessionBinding(session_id="login-1", generation="1", audience="mcp"),
     )
+    monkeypatch.setattr(auth_sessions, "origin_login_state_sync",
+                        lambda _who, **_kwargs: auth_sessions.OriginLogin.VALID)
     (receipt,) = _hold_and_queue(
         holder, vault,
         lambda: _send(_command("remember"), vault, _remember_kwargs(vault, 19), principal=signed_in),
         monkeypatch=monkeypatch,
         then=lambda: monkeypatch.setattr(
-            auth_sessions, "origin_login_state_sync", lambda _who: auth_sessions.OriginLogin.NOT_VALID
+            auth_sessions, "origin_login_state_sync", lambda _who, **_kwargs: auth_sessions.OriginLogin.NOT_VALID
         ),
     )
     failed = _wait_for_state(vault, receipt["queued_write"]["ref"], "failed")
@@ -1942,10 +4100,11 @@ def test_a_cloud_owners_queued_save_is_applied_without_a_live_request(
     # the cell binding is rechecked before the replay.
     _writer, holder = managers
     monkeypatch.setattr(principal_module, "cloud_owner_binding_matches", lambda _cell: True)
+    origin = cloud_origin.Origin("tenant", "cell-123", "app", "login-2", "family", "https://cell.invalid")
     cloud_owner = replace(
-        local_owner_principal(surface="mcp"),
-        issuer_family=cloud_cell.issuer_family("cell-123"),
-        origin_session=OriginSessionBinding(session_id="login-2", generation="1", audience="mcp"),
+        principal_module.cloud_owner_principal(origin.cell_id, surface="mcp"),
+        client_binding=origin.client_binding(),
+        origin_session=origin.session(),
     )
     (receipt,) = _hold_and_queue(
         holder, vault, lambda: _send(_command("remember"), vault, _remember_kwargs(vault, 24), principal=cloud_owner)
@@ -1960,7 +4119,8 @@ def test_a_resend_of_a_known_save_is_answered_from_the_index_when_its_row_cannot
     _writer, holder = managers
     remember = _command("remember")
     kwargs = _remember_kwargs(vault, 25)
-    (receipt,) = _hold_and_queue(holder, vault, lambda: _send(remember, vault, kwargs))
+    administrator = principal_module.owner_principal(surface="mcp")
+    (receipt,) = _hold_and_queue(holder, vault, lambda: _send(remember, vault, kwargs, principal=administrator))
     ref = receipt["queued_write"]["ref"]
     _wait_for_state(vault, ref, "applied")
 
@@ -1968,7 +4128,7 @@ def test_a_resend_of_a_known_save_is_answered_from_the_index_when_its_row_cannot
         raise OSError("intake store unreadable")
 
     monkeypatch.setattr(write_intake.Admission, "_stored_answer", unreadable)
-    resend = _send(remember, vault, kwargs)
+    resend = _send(remember, vault, kwargs, principal=administrator)
     assert resend["queued_write"] == {"ref": ref, "state": "applied"}
     assert len(_pages_titled(vault, "Queued save 25")) == 1
 
@@ -2106,10 +4266,16 @@ def test_the_commit_marker_is_written_from_the_store_thread(
             with write_intake._store(vault, mode="read") as reader:
                 marked = reader.execute("SELECT commit_reached FROM intake WHERE id = ?", (intake_id,)).fetchone()[0]
             assert marked == 1
-            # Work that outlives its replay may still commit; its requeue already marked the identity.
-            replay.commit_reached = False
+            # A worker that outlives its replay can pass the gate with a durable marker.
             replay.closed = True
             write_intake.mark_replay_reached_commit()
+            with write_intake._write(vault) as database:
+                database.execute("UPDATE intake SET commit_reached = 0 WHERE id = ?", (intake_id,))
+            replay.commit_reached = False
+            with pytest.raises(OpError) as refused:
+                write_intake.mark_replay_reached_commit()
+            assert refused.value.code == "MUTATION_BUSY"
+            assert refused.value.details["committed"] is False
         finally:
             write_intake._REPLAY.reset(token)
 
@@ -2134,7 +4300,7 @@ def test_a_requeue_whose_work_may_still_commit_keeps_its_identity_marked(vault: 
     assert (state, marked) == ("queued", 1)
 
 
-def test_an_uncertain_replay_marks_its_identity_before_it_ends(
+def test_an_uncertain_replay_marks_its_identity_and_waits_for_proof_before_another_execution(
     vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # The store may still commit the replay's work after the replay ends; the mark must already be
@@ -2164,6 +4330,9 @@ def test_an_uncertain_replay_marks_its_identity_before_it_ends(
         holder, vault, lambda: _send(_command("remember"), vault, _remember_kwargs(vault, 32)),
         monkeypatch=monkeypatch, then=install,
     )
-    _wait_for_state(vault, receipt["queued_write"]["ref"], "applied")
+    failed = _wait_for_state(vault, receipt["queued_write"]["ref"], "failed")
     assert marked_at_requeue[0] == 1
-    assert len(_pages_titled(vault, "Queued save 32")) == 1
+    assert failed["error"]["code"] == "MUTATION_OUTCOME_UNKNOWN"
+    assert failed["error"]["committed"] is None
+    assert failed["arguments"]["title"] == "Queued save 32"
+    assert not _pages_titled(vault, "Queued save 32")

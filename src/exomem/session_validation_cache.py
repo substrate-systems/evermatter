@@ -40,10 +40,8 @@ class SessionValidationCache:
     def token_digest(token: str) -> str:
         return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
-    def _connect(self) -> sqlite3.Connection:
-        connection = sqlite3.connect(self.path, timeout=5.0)
-        connection.execute("PRAGMA busy_timeout = 5000")
-        return connection
+    def _connect(self, *, wait: bool = True) -> sqlite3.Connection:
+        return sqlite3.connect(self.path, timeout=5.0 if wait else 0.0)
 
     def _initialize(self) -> None:
         with self._lock, self._connect() as connection:
@@ -56,13 +54,15 @@ class SessionValidationCache:
                 """
             )
 
-    def upsert(
+    def upsert_digest(
         self,
-        token: str,
+        digest: str,
         claims: Mapping[str, Any],
         *,
         validated_at: float,
+        wait: bool = True,
     ) -> None:
+        """Publish a validated record without retaining its bearer in a worker."""
         timestamp = float(validated_at)
         if not math.isfinite(timestamp) or timestamp <= 0:
             raise ValueError("validated_at must be a positive finite timestamp")
@@ -72,18 +72,26 @@ class SessionValidationCache:
             sort_keys=True,
         ).encode("utf-8")
         encrypted = self._fernet.encrypt(plaintext)
-        digest = self.token_digest(token)
-        with self._lock, self._connect() as connection:
-            connection.execute(
-                """
-                INSERT INTO session_validations(token_digest, encrypted_value)
-                VALUES (?, ?)
-                ON CONFLICT(token_digest) DO UPDATE SET
-                    encrypted_value = excluded.encrypted_value
-                """,
-                (digest, encrypted),
-            )
+        if not self._lock.acquire(blocking=wait):
+            return
+        try:
+            with self._connect(wait=wait) as connection:
+                connection.execute(
+                    """
+                    INSERT INTO session_validations(token_digest, encrypted_value)
+                    VALUES (?, ?)
+                    ON CONFLICT(token_digest) DO UPDATE SET
+                        encrypted_value = excluded.encrypted_value
+                    """,
+                    (digest, encrypted),
+                )
             self._blocked_digests.discard(digest)
+        except sqlite3.OperationalError as error:
+            code = getattr(error, "sqlite_errorcode", 0) & 0xFF
+            if wait or code not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                raise
+        finally:
+            self._lock.release()
 
     def get(self, token: str) -> CachedSessionValidation | None:
         digest = self.token_digest(token)

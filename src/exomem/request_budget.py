@@ -30,7 +30,7 @@ from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from queue import Empty, Queue
-from typing import TypeVar
+from typing import Protocol, TypeVar
 
 _log = logging.getLogger(__name__)
 
@@ -422,11 +422,16 @@ _READ_CHECKPOINT: ContextVar[ReadCheckpoint | None] = ContextVar(
 class ReadCheckpoint:
     """The same allowance on the caller and its accepted read batches."""
 
+    #: Whether the allowance starts only when the store thread takes the read (``take``).
+    starts_on_take = False
+
     def __init__(self, budget: RequestBudget, *, bound_disclosure: bool = False,
-                 bound_store_reads: bool = False, store_sql_steps: int | None = None) -> None:
+                 bound_store_reads: bool = False, store_sql_steps: int | None = None,
+                 wait_for_store_read_slot: bool = False) -> None:
         self.budget = budget
         self.bound_disclosure = bound_disclosure
         self.bound_store_reads = bound_store_reads
+        self.wait_for_store_read_slot = wait_for_store_read_slot
         self._store_sql_steps = store_sql_steps
 
     def remaining(self) -> float:
@@ -440,17 +445,42 @@ class ReadCheckpoint:
         if self._store_sql_steps is not None:
             self._store_sql_steps -= steps
 
+    def result_ready(self) -> None:
+        """Check the allowance before returning the completed read."""
+        self()
+
+    def begin_receipt_append(self, *, releases_result: bool) -> None:
+        """Check the allowance before appending a receipt at the release boundary."""
+        self()
+
+    def completion_requires_wait(self) -> bool:
+        """Whether a caller must wait for accepted work to unwind at its deadline."""
+        return True
+
+    def take(self) -> None:
+        """Start an allowance that ``starts_on_take``; the store thread calls this as it takes the read."""
+
 
 _Result = TypeVar("_Result")
 
 
+class _BlockingSlots(Protocol):
+    def acquire(self, *, timeout: float) -> bool: ...
+
+    def release(self) -> None: ...
+
+
 def bounded_blocking_call(
-    operation: Callable[[], _Result], *, remaining: Callable[[], float],
-    slots: threading.Semaphore, wait_for_slot: bool = True,
+    operation: Callable[[], _Result], *, remaining: Callable[[], float], slots: _BlockingSlots, wait_for_slot: bool = True,
+    slot_seconds: float | None = None,
 ) -> _Result:
-    """Limit the caller's wait and keep a slot until blocking I/O actually ends."""
+    """Limit the caller's wait and keep a slot until blocking I/O actually ends.
+
+    `slot_seconds` bounds the wait for a slot when it is shorter than the remaining time.
+    """
     seconds = remaining()
-    if seconds <= 0 or not slots.acquire(timeout=seconds if wait_for_slot else 0):
+    wait = (seconds if slot_seconds is None else min(seconds, slot_seconds)) if wait_for_slot else 0
+    if seconds <= 0 or not slots.acquire(timeout=wait):
         raise TimeoutError()
     result: Queue[_Result | BaseException] = Queue(maxsize=1)
 

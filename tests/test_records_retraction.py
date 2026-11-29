@@ -350,6 +350,9 @@ def test_a_restricted_caller_gets_the_collection_refusal_and_nothing_is_written(
 
 def test_a_hold_on_a_retracted_row_stays_withheld_with_that_row(store):
     """A hold is released no further than the row it would change; a hold that loses its row at a retraction shows a withheld row's values."""
+    from exomem import request_budget
+    from exomem.query_engine import runtime
+
     text = summary_text(manifest_text().replace("    count:", "    classes: {type: array, items: {type: string}}\n    count:"))
     store.create_collection(manifest_path(), text, why="create", scaffold=False)
     key = store.append_record(CID, item={"title": WRONG, "classes": ["Private"]}, why="observe")["item_key"]
@@ -369,6 +372,8 @@ def test_a_hold_on_a_retracted_row_stays_withheld_with_that_row(store):
     assert (held(owner_principal()), held(_external())) == (1, 0)
     retract(store, key)
     assert (held(owner_principal()), held(_external())) == (1, 0)
+    with request_budget.checking(runtime.Deadline(1000).queued_checkpoint()):
+        assert (held(owner_principal()), held(_external())) == (1, 0)
     # A revise has no current row to judge the hold against; the hold keeps the retracted row's bound.
     guards = store.inspect_collection(CID)["lifecycle_guards"]
     store.revise_collection(CID, manifest_text=text.replace("title: Work", "title: Work\nprojects: [Alpha]"),

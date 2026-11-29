@@ -181,6 +181,13 @@ class LocalRuntimeActivation:
             self._bind_graph_rebuild_lifetime()
             self._commit_recall_reembed()
 
+    def enable_http(self) -> None:
+        """Protect existing write claims before asynchronous HTTP activation starts."""
+        from . import write_intake
+
+        self.serves_upload_sessions = True
+        self.write_intake = write_intake.prepare(self.vault_root)
+
     def _fence_cold_graph_origin(self) -> None:
         if self._needs_cold_graph_proof:
             from . import epistemic_graph
