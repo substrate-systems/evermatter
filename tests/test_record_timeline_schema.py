@@ -1,4 +1,4 @@
-"""Store schema 21 keeps timeline facts inside verified history (OpenSpec record-value-timeline 3.1, 3.2).
+"""Store schema 22 keeps timeline facts inside verified history (OpenSpec record-value-timeline 3.1, 3.2).
 
 Each case names the failure only it catches. Stores are written by the maintained writer; the collections,
 keys and values are invented.
@@ -68,12 +68,12 @@ def table_rows(raw, columns_of):
 
 
 @pytest.fixture
-def schema_20_store(tmp_path, monkeypatch):
-    """A JSON collection and a typed one, each with an edited row, written by the maintained writer at schema 20."""
+def previous_schema_store(tmp_path, monkeypatch):
+    """A JSON collection and a typed one, each with an edited row, written by the maintained writer one schema before the timeline."""
     root, path = tmp_path / "vault", tmp_path / "collections.sqlite"
     (root / "Knowledge Base").mkdir(parents=True)
     with monkeypatch.context() as earlier:
-        earlier.setattr(schema, "SCHEMA_VERSION", 20)
+        earlier.setattr(schema, "SCHEMA_VERSION", schema.TIMELINE_SCHEMA_VERSION - 1)
         before_timeline_facts(earlier)
         with connection.open_writer(path, lease_check=lambda: True) as handle, library_scope():
             writer = CollectionWriter(root, handle)
@@ -87,11 +87,11 @@ def schema_20_store(tmp_path, monkeypatch):
     return root, path
 
 
-def test_migration_keeps_every_row_version_and_proof(schema_20_store):
+def test_migration_keeps_every_row_version_and_proof(previous_schema_store):
     """A migration that rewrites `txns` or loses a typed table's row breaks every later proof of history."""
-    root, path = schema_20_store
+    root, path = previous_schema_store
     with closing(sqlite3.connect(path)) as raw:
-        assert schema.schema_version(raw) == 20
+        assert schema.schema_version(raw) == schema.TIMELINE_SCHEMA_VERSION - 1
         assert typed_storage.collection_encoding(raw, SPARES) != typed_storage.JSON_V1
         columns_of = {
             name: [column[1] for column in raw.execute(f"PRAGMA table_info({name})")]  # noqa: S608
@@ -118,7 +118,7 @@ def test_migration_keeps_every_row_version_and_proof(schema_20_store):
 
 @pytest.fixture
 def timeline_store(tmp_path):
-    """Lamp L-17 at schema 21: a stated append, a late move, a missed move, a correction of the late move and an
+    """Lamp L-17 at schema 22: a stated append, a late move, a missed move, a correction of the late move and an
     edit that states no time, so it records no fact and carries no marker.
 
     Returns the store path and each write's transition id, by name.

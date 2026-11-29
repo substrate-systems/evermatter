@@ -83,7 +83,7 @@ Options weighed:
 
 **Each timeline write is an ordinary update transaction with a new row version**, also when only past points change; the version's payload is then unchanged. This keeps the row's guards honest for concurrent writers, lets history find the write through its existing audit effect, and adds no audit effect kind. `row_history` today skips an update with an unchanged payload; it now keeps one that records a timeline fact.
 
-### D4. Timeline facts live in store schema 21 and inside the hash chain
+### D4. Timeline facts live in store schema 22 and inside the hash chain
 
 A stated effective time, a past point and a correction are authored history. They need durable storage in the write's own transaction and protection by the hash chain.
 
@@ -91,7 +91,7 @@ Options weighed:
 
 - **Keys in `txns.receipt_json`** (no schema change; record receipts accept extra keys, and the `automatic` flag set the precedent). Rejected: receipts carry no row values, and a past point is a value. A receipt is also outside the event hash, so a stated time could change undetected.
 - **A table that the writer creates at runtime**, as query projections do (no schema change). Rejected: an earlier release would open the store, ignore the facts and verify a chain whose hash covers them, and fail. If the hash does not cover them, authored history sits outside the chain.
-- **Store schema 21** (chosen).
+- **Store schema 22** (chosen).
 
 Migration 21 adds:
 
@@ -104,9 +104,9 @@ Both authored tables are `STRICT` and append-only under the same triggers as `it
 
 When `timeline_version` is 1, the transaction's event material gains a `timeline` member: its stated facts, sorted by item key and field, with corrections named by transition id. `history.verify` rebuilds the member from the two tables. A changed, added or removed fact, or a changed marker, changes the hash. Widening the `event_version` check to a version 3 would need a rebuild of `txns`, the chain's main table, for no extra protection, so the marker column is preferred.
 
-**Numbering.** "Schema 21" here means the next store schema after `main` at merge time. Another open change that reshapes collections also adds a migration, and whichever merges second takes the following number. Shipping both in one release breaks rollback once instead of twice.
+**Numbering.** "Schema 22" here means the next store schema after `main` at merge time. Another open change that reshapes collections also adds a migration, and whichever merges second takes the following number. Shipping both in one release breaks rollback once instead of twice.
 
-**Rollback cost.** Every earlier release refuses a schema-21 store. Recovery is to roll forward, or to restore the backup taken before the upgrade, which loses later writes.
+**Rollback cost.** Every earlier release refuses a schema-22 store. Recovery is to roll forward, or to restore the backup taken before the upgrade, which loses later writes.
 
 ### D5. One `timeline` argument on `query_records`
 
@@ -178,7 +178,7 @@ Storage for one indexed field at the load target is estimated at 70 to 110 MB (u
 ### D10. Delivery order
 
 1. History by natural key and by `item_id` (D6). It needs no schema change, so it can ship on its own.
-2. Schema 21, effective time, placements, corrections, timeline queries and the span index, in one batch.
+2. Schema 22, effective time, placements, corrections, timeline queries and the span index, in one batch.
 
 The benchmark cases come first, so the baseline runs on `main` before either delivery.
 
@@ -219,7 +219,7 @@ The benchmark cases come first, so the baseline runs on `main` before either del
 
 ## Risks / Trade-offs
 
-- **Every earlier release refuses a schema-21 store.** Back up the store with the current release before the upgrade. To go back, restore that backup, which loses later writes, or roll forward.
+- **Every earlier release refuses a schema-22 store.** Back up the store with the current release before the upgrade. To go back, restore that backup, which loses later writes, or roll forward.
 - **The row path may miss 1 s at 100,000 rows.** A query with no key-order predicate costs one seek per selected row. The benchmark measures it alone. If it misses, the delivery stops and the operator chooses between a narrower contract and more index.
 - **Each indexed field costs storage and write work.** The estimate is 70 to 110 MB per field at the load target. Only queried fields pay. `inspect` lists them, and the benchmark records the size and the extra cost on edits and imports.
 - **The first large query on a field warms.** The agent retries after the hint. Small selections answer at once.
@@ -233,7 +233,7 @@ The benchmark cases come first, so the baseline runs on `main` before either del
 
 1. Run the benchmark baseline on `main`.
 2. Deliver history by natural key.
-3. Rehearse migration 21 on a byte copy of a production store. Before and after, record the integrity check, `foreign_key_check`, chain verification from the first transaction, `txns` identical in its existing columns, row-identical `item_versions` and `audit_effects`, and per-collection current counts.
+3. Rehearse migration 22 on a byte copy of a production store. Before and after, record the integrity check, `foreign_key_check`, chain verification from the first transaction, `txns` identical in its existing columns, row-identical `item_versions` and `audit_effects`, and per-collection current counts.
 4. Back up the store with the running release, then install.
 5. On the live service, record a late move with a date on one row, correct it, and read the field's timeline by natural key. Verify the stored facts and the chain.
 

@@ -23,6 +23,7 @@ from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
 
 from .held_uploads import HOLD_MAX_COUNT
 from .query_compat import public_filter_annotation
+from .speech_tracks import MAX_TRACKS
 
 
 class Wire(BaseModel):
@@ -202,12 +203,23 @@ class FileHandle(Wire):
     diarize: Annotated[bool, Field(strict=True)] | None = Field(
         default=None, description="Request or skip speaker labels for this audio or video file."
     )
+    # The shape lives once, on media.process (`speech_attach_schema.Tracks`); the server reads both with `speech_tracks.declaration`.
+    tracks: Annotated[list[dict[str, Any]], Field(max_length=MAX_TRACKS)] | None = Field(
+        default=None, description="Separate microphones, as media.process takes `tracks`: [{name, stream, channel}]."
+    )
 
 
-_UNLINKED = Field(default=None, description="Why your review found no useful link; never added to note text.")
+_UNLINKED = Field(
+    default=None,
+    description="Why your review found no useful link; never added to note text. Only active pages of a compiled type take a link review.",
+)
 _PREVIEW = Field(default=None)
 _DETAIL = Field(default=None)
 _REVIEW = Field(default=None, description="This call's preview `review_token`; a profile page's write needs it.")
+_SENSITIVITY = Field(
+    default=None,
+    description="Sensitivity classes you judge this holds, such as identity or health.",
+)
 _DRAFT_FIELDS = ("draft_id", "draft_hash", "draft_token")
 
 
@@ -250,6 +262,10 @@ class SearchMemory(Wire):
         default=None,
         description='Kinds to keep, e.g. ["image", "video"] for a photo, screenshot or video. If unsure a picture is meant, also search without it.',
     )
+    people: list[str] | None = Field(
+        default=None,
+        description='Show only pictures and videos where each named person\'s face appears, e.g. ["Fixture Person"].',
+    )
     filters: dict[str, Any] | None = Field(
         default=None, description='Metadata filter, such as {"page.status": "active"}.'
     )
@@ -280,17 +296,21 @@ def _search(wire: dict[str, Any], ctx: Context) -> Translated:
         "query": wire.get("query"), "types": wire.get("types"), "tags": wire.get("tags"),
         "filters": wire.get("filters"), "deep": wire.get("deep"), "limit": wire.get("limit"),
         "continuation": wire.get("more"), "detail": wire.get("detail"), "projects": wire.get("projects"),
-        "file_types": wire.get("file_types"),
+        "file_types": wire.get("file_types"), "people": wire.get("people"),
     }
     return "ask_memory", _leaf_call(wire, "options", ctx, "ask_memory", "search_memory", leaf)
 
 
 class ReadPage(Wire):
     page: Page
-    part: Literal["text", "history", "units", "brief"] | None = Field(default=None, description="text (default), history, units: observations with ids, or brief: a topic's brief.")
+    part: Literal["text", "history", "units", "brief"] | None = Field(
+        default=None, description="Text by default. Get unit IDs or a topic brief.",
+    )
     more: str | None = Field(default=None, description="Continuation token.")
     options: dict[str, Any] | None = Field(
-        default=None, description="Rare knobs: links, frontmatter_only, include_raw, unit_ref, offset."
+        default=None,
+        description="links, frontmatter_only, include_raw, unit_ref, offset, expand_embeds, "
+        "relationship_limit, relationship_after.",
     )
 
 
@@ -365,6 +385,7 @@ class CreateNote(Wire):
     unlinked_reason: str | None = _UNLINKED
     vocabulary_decision: VocabularyDecision | None = None
     suggest_links: bool | None = Field(default=None, description="Also return pages to link.")
+    sensitivity: list[str] | None = _SENSITIVITY
     review: str | None = _REVIEW
     preview: bool | None = _PREVIEW
     detail: Detail | None = _DETAIL
@@ -380,6 +401,7 @@ def _create_note(wire: dict[str, Any], ctx: Context) -> Translated:
         "title": wire["title"], "content": wire["content"], "note_type": wire.get("type"),
         "project": wire.get("project"), "projects": wire.get("projects"), "sources": wire.get("sources"),
         "tags": wire.get("tags"), "suggestions": wire.get("suggest_links"), "validate_only": wire.get("preview"),
+        "sensitivity": wire.get("sensitivity"),
         "response_detail": wire.get("detail"), **_unlinked(wire), **_vocabulary(wire), **_NO_SLUG,
         **_creation_review(wire),
     }
@@ -399,8 +421,8 @@ class AddObservation(Wire):
     kind: str | None = Field(default=None, description="A rich kind, such as hypothesis; omit for a compact observation.")
     verdict: str | None = Field(default=None, description="Verdict in words, never a number; needs a rich `kind`. See inspect_memory schema.infer.")
     anchor: str | None = Field(default=None, description="Unique within the note; derived when omitted.")
-    as_of: str | None = Field(default=None, description="ISO date this starts to hold; needs a rich `kind`.")
-    until: str | None = Field(default=None, description="ISO date this stops holding; needs a rich `kind`.")
+    as_of: str | None = Field(default=None, description="ISO date this starts to hold; with no `kind`, saves in a dated block.")
+    until: str | None = Field(default=None, description="ISO date this stops holding; with no `kind`, saves in a dated block.")
     check_by: str | None = Field(default=None, description="ISO date to revisit; needs a rich `kind`.")
     unlinked_reason: str | None = _UNLINKED
     review: str | None = _REVIEW
@@ -444,14 +466,14 @@ EncodedTextEdit = Annotated[TextEdit, BeforeValidator(_decoded_object, json_sche
 
 #: What each action takes beyond the shared fields, and which of those it requires, so a field for another action is refused.
 _EDIT_ACTION_FIELDS: dict[str, tuple[frozenset[str], tuple[str, ...]]] = {  # nosemgrep: ep-word-dict -- the closed wire fields of edit_note's own actions.
-    "replace_text": (frozenset({"old_text", "new_text", "replace_all", "edits"}), ()),
-    "replace_section": (frozenset({"heading", "new_text", "position", "create_missing"}), ("heading", "new_text")),
-    "replace_body": (frozenset({"body", "tags"}), ("body",)),
+    "replace_text": (frozenset({"old_text", "new_text", "replace_all", "edits", "retire_units"}), ()),
+    "replace_section": (frozenset({"heading", "new_text", "position", "create_missing", "retire_units"}), ("heading", "new_text")),
+    "replace_body": (frozenset({"body", "tags", "retire_units"}), ("body",)),
     "set_tags": (frozenset({"tags"}), ("tags",)),
     "set_fields": (frozenset({"fields"}), ("fields",)),
     "fill_row": (frozenset({"row", "take", "overwrite"}), ("row", "take")),
-    "edit_observation": (frozenset({"observation", "category", "text", "tags", "context", "links", "kind", "as_of", "verdict"}), ("observation",)),
-    "remove_observation": (frozenset({"observation"}), ("observation",)),
+    "edit_observation": (frozenset({"observation", "expected_revision", "category", "text", "tags", "context", "links", "kind", "as_of", "verdict"}), ("observation",)),
+    "remove_observation": (frozenset({"observation", "expected_revision"}), ("observation",)),
     "supersede_observation": (frozenset({"unit", "span", "text", "category", "kind", "as_of", "tags", "context", "links"}), ("text",)),
     "assess_observation": (frozenset({"unit", "span", "verdict", "check_by", "links", "kind"}), ()),
     "link_observation": (frozenset({"unit", "span", "links", "kind"}), ("links",)),
@@ -476,13 +498,15 @@ class EditNote(Wire):
     row: str | None = Field(default=None, description="fill_row: the row's leading text.")
     take: str | None = Field(default=None, description="fill_row.")
     overwrite: bool | None = Field(default=None, description="fill_row: replace a filled take.")
-    observation: str | None = Field(default=None, description="edit_observation, remove_observation: the unit id.")
-    unit: str | None = Field(default=None, description="supersede_observation, assess_observation, link_observation: the claim's unit id or anchor.")
-    span: str | None = Field(default=None, description="supersede_observation, assess_observation, link_observation: the claim's exact text when its unit id is unknown.")
-    verdict: str | None = Field(default=None, description="assess_observation, edit_observation: a governed verdict such as confirmed, qualified, or refuted.")
+    observation: str | None = Field(default=None, description="Unit reference or versioned id for edit or remove.")
+    expected_revision: int | None = Field(default=None, description="Store revision for a unit edit.")
+    retire_units: list[str] | None = Field(default=None, description="Unit references a body edit may remove.")
+    unit: str | None = Field(default=None, description="The claim's unit id or anchor.")
+    span: str | None = Field(default=None, description="The claim's exact text when its id is unknown.")
+    verdict: str | None = Field(default=None, description="Verdict in words, such as refuted.")
     check_by: str | None = Field(default=None, description="assess_observation: an ISO date to revisit the claim.")
-    kind: str | None = Field(default=None, description="supersede_observation, assess_observation, link_observation, edit_observation: a governed rich kind; required to promote a compact observation.")
-    as_of: str | None = Field(default=None, description="supersede_observation, edit_observation: the ISO date the claim started holding.")
+    kind: str | None = Field(default=None, description="Rich kind. Required to promote a compact observation.")
+    as_of: str | None = Field(default=None, description="supersede_observation, edit_observation: the ISO date the claim started holding. Dating a compact unit moves it to a dated block.")
     category: str | None = Field(default=None, description="edit_observation, supersede_observation.")
     text: str | None = Field(default=None, description="edit_observation, supersede_observation.")
     context: str | None = Field(default=None, description="edit_observation, supersede_observation.")
@@ -511,13 +535,17 @@ def _edit_note(wire: dict[str, Any], ctx: Context) -> Translated:
             raise Refusal("INVALID_ARGUMENT", "remove_observation has no preview.")
         # The leaf previews an edit of one unit as `validate` with that unit.
         operation = "remove" if action == "remove_observation" else "validate" if wire.get("preview") else "update"
+        observation = wire["observation"]
+        # Unit references use the exomem URI scheme. Other inputs keep the versioned-id guard.
+        locator = "unit_ref" if observation.startswith("exomem://") else "unit"
         leaf = {
             "operation": operation,
-            "path": wire["note"], "unit": wire["observation"], "reason": wire["why"],
+            "path": wire["note"], locator: observation, "reason": wire["why"],
             **_given({
                 "category": wire.get("category"), "content": wire.get("text"), "tags": wire.get("tags"),
                 "context": wire.get("context"), "relations": _links(wire.get("links")),
                 "kind": wire.get("kind"), "as_of": wire.get("as_of"), "verdict": wire.get("verdict"),
+                "expected_revision": wire.get("expected_revision"),
             }),
             **_given(_unlinked(wire)), **_edit_review(wire), **guard, **detail,
         }
@@ -588,7 +616,8 @@ def _edit_note(wire: dict[str, Any], ctx: Context) -> Translated:
     operation.update(_edit_review(wire))
     if wire.get("preview"):
         operation["validate_only"] = True
-    return "edit_memory", {"path": wire["note"], "why": wire["why"], "operation": operation, **detail}
+    retirement = _given({"retire_units": wire.get("retire_units")})
+    return "edit_memory", {"path": wire["note"], "why": wire["why"], "operation": operation, **detail, **retirement}
 
 
 #: edit_memory's own operation kinds mapped to the edit_note action that sends each one.
@@ -607,7 +636,7 @@ def _spell_edit(arguments: Mapping[str, Any]) -> dict[str, Any] | None:
     kind = operation["kind"]
     wire: dict[str, Any] = _given({
         "note": arguments.get("path"), "why": arguments.get("why"), "action": _EDIT_ACTIONS[kind],
-        "detail": arguments.get("response_detail"),
+        "detail": arguments.get("response_detail"), "retire_units": arguments.get("retire_units"),
     })
     if operation.get("validate_only"):
         wire["preview"] = True
@@ -723,6 +752,7 @@ class SaveSource(Wire):
     tags: list[str] | None = None
     why: str | None = None
     document_form: str | None = Field(default=None, description="The form of this record of the work, as an open slug such as abstract.")
+    sensitivity: list[str] | None = _SENSITIVITY
     options: dict[str, Any] | None = Field(default=None, description="Rare knobs: raw_protection, source_identity, expected_sha256, correction, custody_only, import_identity.")
     detail: Detail | None = _DETAIL
 
@@ -733,6 +763,7 @@ def _save_source(wire: dict[str, Any], ctx: Context) -> Translated:
         "tags": wire.get("tags"), "why_captured": wire.get("why"), "source_kind": wire.get("source_kind"),
         "domain": wire.get("domain"), "files": wire.get("files"), "response_detail": wire.get("detail"),
         "projects": wire.get("projects"), "document_form": wire.get("document_form"),
+        "sensitivity": wire.get("sensitivity"),
     }
     return "capture_source", _leaf_call(wire, "options", ctx, "capture_source", "save_source", leaf)
 
@@ -744,6 +775,7 @@ class SaveEvidence(Wire):
     text: str | None = Field(default=None, description="Exact UTF-8 text to keep.")
     files: list[FileHandle] | None = Field(default=None, description="Attached files, up to eight.")
     description: str | None = None
+    sensitivity: list[str] | None = _SENSITIVITY
     options: dict[str, Any] | None = Field(default=None, description="Rare knobs: raw_protection, transcriptions, archive.")
     detail: Detail | None = _DETAIL
 
@@ -754,10 +786,12 @@ def _save_evidence(wire: dict[str, Any], ctx: Context) -> Translated:
         raise Refusal("INVALID_ARGUMENT", "save_evidence takes `text` with `name`, or `files`, and not both.")
     if files:
         leaf = {"scope": wire["scope"], "category": wire["category"], "files": wire["files"],
-                "description": wire.get("description"), "response_detail": wire.get("detail")}
+                "description": wire.get("description"), "sensitivity": wire.get("sensitivity"),
+                "response_detail": wire.get("detail")}
         return "preserve_artifacts", _leaf_call(wire, "options", ctx, "preserve_artifacts", "save_evidence", leaf)
     leaf = {"scope": wire["scope"], "category": wire["category"], "filename": wire["name"],
-            "content": wire["text"], "description": wire.get("description"), "response_detail": wire.get("detail")}
+            "content": wire["text"], "description": wire.get("description"), "sensitivity": wire.get("sensitivity"),
+            "response_detail": wire.get("detail")}
     return "preserve_evidence", _leaf_call(wire, "options", ctx, "preserve_evidence", "save_evidence", leaf)
 
 
@@ -771,6 +805,7 @@ class SaveEpisode(Wire):
     said: list[str] | None = Field(default=None, description="Up to three verbatim user statements.")
     about: list[str] | None = Field(default=None, description="Pages this concerns, by title.")
     client: str | None = None
+    sensitivity: list[str] | None = _SENSITIVITY
     detail: Detail | None = _DETAIL
 
 
@@ -860,7 +895,7 @@ class QueryRecords(Wire):
     more: str | None = Field(default=None, description="Continuation token.")
     timeline: dict[str, Any] | None = Field(
         default=None, description="One field's values over effective time: {field, value?, at? or from?/to?, changes?}.")
-    options: dict[str, Any] | None = Field(default=None, description="Rare knobs: aggregate, date_from, date_to, view, output_format.")
+    options: dict[str, Any] | None = Field(default=None, description="Rare knobs: aggregate, date_from, date_to, view, output_format, query (a typed version-1 query).")
 
 
 def _query_collection(command: str, tool: str, key: str | None):
@@ -904,13 +939,26 @@ class AddRecord(Wire):
     hold: bool | None = None
     held: str | None = None
     effective_at: str | None = Field(default=None, description=_EFFECTIVE_AT)
+    sensitivity: list[str] | None = Field(
+        default=None,
+        description="Classes this row adds to its collection's; the item schema needs a `sensitivity` array field.",
+    )
     options: dict[str, Any] | None = Field(default=None, description="Rare knobs: delivery, item_key.")
     detail: Detail | None = _DETAIL
 
 
+def _row_item(wire: dict[str, Any]) -> dict[str, Any]:
+    """The row's fields. A `sensitivity` argument joins the item's own classes in its `sensitivity` field."""
+    item = wire["item"]
+    if wire.get("sensitivity") is None:
+        return item
+    held = item.get("sensitivity")
+    return {**item, "sensitivity": [*(held if isinstance(held, list) else []), *wire["sensitivity"]]}
+
+
 def _add_record(wire: dict[str, Any], ctx: Context) -> Translated:
     leaf = {
-        "action": "append", "collection": wire["collection"], "item": wire["item"], "why": wire["why"],
+        "action": "append", "collection": wire["collection"], "item": _row_item(wire), "why": wire["why"],
         "body": wire.get("body"), "hold": wire.get("hold"), "held": wire.get("held"),
         "new_collection": wire.get("new_collection"), "effective_at": wire.get("effective_at"),
         "response_detail": wire.get("detail"),
@@ -930,7 +978,7 @@ class EditRecord(Wire):
     )
     effective_at: str | None = Field(default=None, description=_EFFECTIVE_AT)
     options: dict[str, Any] | None = Field(
-        default=None, description="Rare knobs: new_fields; corrects, the transition_id of a write to correct.")
+        default=None, description="Rare knobs: new_fields; corrects, the audit_correlation of a write to correct.")
     detail: Detail | None = _DETAIL
 
 
@@ -1096,7 +1144,7 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
           SearchMemory, "read", _search,
           [Route("ask_memory", inverse={"continuation": "more"}, bag="options")], idempotent=True),
     _tool("read_page", "Read page",
-          "Read a page. Unit ids change after edits; keep authored '- id:' anchors.",
+          "Read a page, its units or history.",
           ReadPage, "read", _read_page,
           [Route("read_memory", reverse=_spell_read)], idempotent=True,
           claims=(("read_memory", "page"),)),

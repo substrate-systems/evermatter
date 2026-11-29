@@ -936,3 +936,39 @@ that page exists. A connection pointer's reason is `requires_read`.
 #### Scenario: A plainly linked note reaches the unit lanes
 - **WHEN** a resolved anchor links a note only through `links_to`
 - **THEN** that note is inside the anchor neighbourhood the unit lanes read
+
+### Requirement: A directly named note leads incidental task matches
+
+With full source access, the default task projection SHALL prefer a current compiled note when the turn reaches its released title by the existing title evidence rule. Routed collections SHALL retain precedence. Prior order SHALL hold within each group. The released-corpus lane SHALL retain its order. An enabled context-fit interpreter MAY reorder the result.
+
+#### Scenario: A named note and a peripheral share a request
+
+- **WHEN** a compound turn names a current admitted compiled note and another subject
+- **AND** an incidental candidate would rank above the note by discovery score
+- **THEN** the default task block puts the named note ahead of the incidental match
+
+#### Scenario: Only incidental text matches
+
+- **WHEN** the turn names no current admitted compiled note by title
+- **THEN** task discovery retains its existing order
+
+### Requirement: Readable Cross-Page Unit Replacements Retire Current Context
+
+For callers with unrestricted source access, stance, domain profiles and recorded positions SHALL omit a unit that a valid successor on a live or historical governed authoring page names through an exact cross-page relation with replacing behaviour. The original unit SHALL remain readable through its existing reference. If the lookup for admitted claims is incomplete, the affected projection SHALL be unavailable. Shared projections SHALL remain independent of these cross-page edges.
+
+#### Scenario: The replacement comes from outside the current-context set
+
+- **WHEN** a later inspection replaces one unit in the standing equipment summary through an exact typed link
+- **THEN** activation omits that unit from the current lines
+- **AND** another unit beside the predecessor remains current
+- **AND** the original unit remains readable at its reference
+
+#### Scenario: A newer unlinked claim is available
+
+- **WHEN** a newer inspection supplies similar text without an exact replacement relation
+- **THEN** the newer inspection alone does not retire the older unit
+
+#### Scenario: The successor is withheld
+
+- **WHEN** a caller can read the predecessor but cannot read the cross-page successor
+- **THEN** the predecessor's current-context state, counts and public metadata agree with the state in which the successor is absent

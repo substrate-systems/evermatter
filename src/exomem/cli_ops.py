@@ -214,6 +214,11 @@ _SERVICE_UNAVAILABLE_CODES = frozenset(
         # A name-linked retained input the lookup could not yet check; the refusal
         # schedules the build that settles it, so the same write succeeds on retry.
         "ORIGIN_INPUT_LOOKUP_STALE",
+        # A Records or Planning query that selects on a link field while the link index it
+        # needs is being published; the same query succeeds on retry.
+        "LINK_INDEX_WARMING",
+        # A review decision whose lookup the request's deadline stopped before it saw every queue.
+        "REVIEW_QUEUES_WARMING",
     }
 )
 _NOT_FOUND_CODES = frozenset({"NOT_FOUND", "OLD_NOT_FOUND", "SOURCES_NOT_FOUND", "NOT_IN_TRASH"})
@@ -252,6 +257,7 @@ _CONFLICT_CODES = frozenset(
         "MAINTENANCE_JOB_ACTIVE",
         "STALE_MAINTENANCE_PLAN",
         "RECLASSIFICATION_PREVIEW_STALE",
+        "RECLASSIFICATION_PREVIEW_INTERRUPTED",
         # Adoption Studio drift codes (add-adoption-studio): a stale plan/apply or a
         # proposal whose bound content changed since review is a conflict, not a
         # plain bad-request — the client's honest recourse is to re-scan/re-read,

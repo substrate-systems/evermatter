@@ -5,6 +5,7 @@ from __future__ import annotations
 import sqlite3
 from collections import OrderedDict
 from collections.abc import Callable, Iterator
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from itertools import islice
@@ -155,11 +156,24 @@ class AllowanceDecision:
     code: str | None
 
 
+def configured(allowance_bytes: object) -> int | None:
+    """The allowance that a store policy sets, or None when it sets none or no byte count."""
+    return allowance_bytes if type(allowance_bytes) is int and allowance_bytes >= 0 else None
+
+
+def unset_decision() -> AllowanceDecision:
+    """The decision under a policy that sets no allowance.
+
+    It is unknown whatever the owner census counts, so a caller with no census in hand reads none.
+    """
+    return decide(None, None, None, datetime.now(UTC).isoformat())
+
+
 def decide(
     used_bytes: int | None, projected: int | None, allowance_bytes: object, observed_at: str,
 ) -> AllowanceDecision:
     """Judge a projected total against the allowance; an unknown total or allowance is unknown, never 0."""
-    allowance = allowance_bytes if type(allowance_bytes) is int and allowance_bytes >= 0 else None
+    allowance = configured(allowance_bytes)
     code = None
     if allowance is None or projected is None:
         code = MEDIA_ALLOWANCE_UNKNOWN
@@ -185,8 +199,8 @@ def bound_references(
 ) -> Iterator[tuple[str, originals.BinaryBinding, originals.StoredObject, bool]]:
     """Every reference to `store` under the Knowledge Base: the companion's path, what it binds, and if displaced.
 
-    The caller holds the consistency guard around the whole iteration, and takes any read failure as an
-    unknown census: a failed read never ends the walk early and reads as complete. A caller that passes
+    A caller that needs current custody holds the consistency guard around the whole iteration.
+    Any read failure makes the census unknown. A caller that passes
     `unreadable` is told of each note that fails on its own: a header that the tree cannot read, decode or
     prepare within the note's own budget, or one that does not parse or bind. The walk then goes on to the next note, and that caller must treat
     the census as unknown once told. Without it, the first such note raises.
@@ -272,6 +286,15 @@ UNREADABLE = (
 
 def reference_usage(vault_root: Path) -> ReferenceUsage:
     """Read complete current custody; a failed read never becomes an empty total."""
+    return _reference_usage(vault_root, hold_boundary=True)
+
+
+def advisory_reference_usage(vault_root: Path) -> ReferenceUsage:
+    """Read an estimate for queueing candidates. Publication requires a separate guarded census."""
+    return _reference_usage(vault_root, hold_boundary=False)
+
+
+def _reference_usage(vault_root: Path, *, hold_boundary: bool) -> ReferenceUsage:
     from .writer_lease import get_manager
 
     vault = Path(vault_root).resolve()
@@ -288,7 +311,9 @@ def reference_usage(vault_root: Path) -> ReferenceUsage:
         store = originals.binding_for(vault)
         if store is None:
             raise ValueError("no selected media store")
-        with get_manager().consistency_guard(vault, operation="media_reference_usage", holder_kind="background"):
+        boundary = (get_manager().consistency_guard(vault, operation="media_reference_usage", holder_kind="background")
+                    if hold_boundary else nullcontext())
+        with boundary:
             for path, binary, reference, displaced in bound_references(vault, store, unreadable=blocked_by):
                 key = _key(reference)
                 if key in versions:

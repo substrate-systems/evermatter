@@ -1819,7 +1819,7 @@ class FileWatcher:
                 len(report.media_derived), report.media_attempted, len(report.media_failed),
             )
         for rel in report.deferred:
-            self._pend_import(rel)  # the media store is moving it; the next batch looks again
+            self._pend_import(rel)
 
     def _reconcile_access_policy(self, pending_epoch: int) -> None:
         """Reproject one observed `_access.yaml` edit before clearing its barrier."""
@@ -2646,7 +2646,7 @@ class FileWatcher:
                 log.warning(
                     "file watcher: live import/sync burst has %d admitted semantic file(s), above "
                     "EXOMEM_WATCHER_MAX_EMBED_FILES=%d; lexical indexes updated but "
-                    "semantic indexing deferred. Run `exomem index --scope vault` "
+                    "semantic indexing deferred. Run `evermatter index --scope vault` "
                     "after the import.",
                     len(semantic_kb_ups),
                     max_files,

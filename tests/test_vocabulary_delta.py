@@ -79,6 +79,31 @@ def test_another_session_is_told_once_at_the_activation_door_and_a_new_promotion
     assert "vocabulary_delta" not in call("recall_context", {"turn": "which relations exist in this vault?"})
 
 
+def test_a_late_vocabulary_notice_cannot_rewind_the_delivery_cursor(tmp_path, monkeypatch) -> None:
+    vault, call = _served(tmp_path, monkeypatch)
+    _as(monkeypatch, "session-a")
+    _promote(call, "vault.hosts")
+    _as(monkeypatch, "session-b")
+    older = {"budget": {"limit_chars": 2000, "used_chars": 0}}
+    releases = []
+    with library_scope():
+        vocabulary_delta.for_packet(vault, older, after_release=releases)
+    assert _keys(older["vocabulary_delta"]) == ["vault.hosts"]
+
+    _as(monkeypatch, "session-a")
+    _promote(call, "vault.runs")
+    _as(monkeypatch, "session-b")
+    first = call("recall_context", {"turn": "which relations exist in this vault?"})
+    assert set(_keys(first["vocabulary_delta"])) == {"vault.hosts", "vault.runs"}
+    with library_scope():
+        (release_older,) = releases
+        release_older(older)
+
+    assert "vocabulary_delta" not in older
+    assert older["budget"]["used_chars"] == 0
+    assert "vocabulary_delta" not in call("recall_context", {"turn": "which relations exist in this vault?"})
+
+
 def test_a_write_reply_neither_carries_nor_spends_the_delta(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:

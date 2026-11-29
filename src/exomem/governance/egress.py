@@ -41,7 +41,7 @@ import time
 import uuid
 from collections import OrderedDict
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from contextlib import contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
@@ -53,7 +53,9 @@ from .. import (
     activation_result,
     call_spans,
     capture_metadata,
+    context_refs,
     find_corpus,
+    held_fs,
     memory_refs,
     originals,
     request_budget,
@@ -75,6 +77,7 @@ from ..published_admission import (
     AdmittedPredicate,
     admission_of,
     announce,
+    deciding,
     request_decisions,
 )
 from . import (
@@ -102,10 +105,40 @@ from .principal import (
     RequestPrincipal,
     current_principal,
     effective_principal,
+    invocation_served,
     request_scope,
 )
 
 log = logging.getLogger(__name__)
+_PROFILE_FIT_SOURCE = object()
+
+
+@dataclass
+class _ProfileFitRelease:
+    purpose: str | None
+    deliveries: list[Callable[[dict[str, Any]], None]] = field(default_factory=list)
+    observe: Callable[[Any, BaseException | None], None] | None = None
+
+
+def _profile_fit_release(vault_root: Path) -> _ProfileFitRelease | None:
+    invocation = invocation_served()
+    return invocation.get((_PROFILE_FIT_SOURCE, vault_root)) if invocation is not None else None
+
+
+def profile_fit_deliveries(vault_root: Path) -> list[Callable[[dict[str, Any]], None]] | None:
+    """Once-only notices wait when dispatch still has to authorize the fitted reply."""
+    release = _profile_fit_release(vault_root)
+    return release.deliveries if release is not None else None
+
+
+def defer_activation_observation(
+    vault_root: Path, observe: Callable[[Any, BaseException | None], None],
+) -> bool:
+    release = _profile_fit_release(vault_root)
+    if release is None:
+        return False
+    release.observe = observe
+    return True
 
 
 class SelectorCoverageError(RuntimeError):
@@ -315,23 +348,20 @@ def _collector() -> DisclosureCollector | None:
 
 
 @contextmanager
-def decide_without_receipt() -> Iterator[None]:
+def decide_without_receipt(vault_root: Path) -> Iterator[None]:
     """Decide as the request would, but record no outcome and claim no path outcome.
 
     For a lookup that releases nothing, such as resolving a title to a page. A receipt row claims its
     path once, so a lookup's row would be the one kept and would hide the page's own, later release row
-    with its hash, size and ref.
+    with its hash, size and ref. A nested canonical read joins the same sink.
     """
-    token = _DISCLOSURE_COLLECTOR.set(None)
-    try:
+    with disclosure_boundary(vault_root, "decision_only", sink=True):
         yield
-    finally:
-        _DISCLOSURE_COLLECTOR.reset(token)
 
 
 def _record_outcome(value: Mapping[str, Any]) -> None:
     collector = _collector()
-    if collector is None:
+    if collector is None or collector.sink:
         return
     collector.outcomes.append(DisclosureOutcome(dict(value)))
 
@@ -339,6 +369,8 @@ def _record_outcome(value: Mapping[str, Any]) -> None:
 def _claim_path_outcome(
     collector: DisclosureCollector, identity: str, outcome: str, level: int | None,
 ) -> bool:
+    if collector.sink:
+        return False
     key = (identity, outcome, level)
     if key in collector.path_outcomes:
         return False
@@ -488,7 +520,7 @@ def _outcome_for_decision(
             and not raw_protection.marked(rel_path)):
         return
     # Nothing emits a sink's outcomes, so claiming a path in it would only hash the page for nobody.
-    if collector is None or collector.sink or not _claim_path_outcome(
+    if collector is None or not _claim_path_outcome(
         collector, rel_path, outcome, decision.level if decision is not None else None,
     ):
         return
@@ -551,7 +583,7 @@ def _receipt_bytes(vault_root: Path, rel_path: str) -> bytes | None:
 def emit_boundary_receipt(collector: DisclosureCollector) -> None:
     """Synchronously append evidence after the final representation is fixed."""
     owners = _DISCLOSURE_BOUNDARY_OWNERS.get()
-    if not owners or not owners[-1]:
+    if collector.sink or not owners or not owners[-1]:
         return
     try:
         if collector.credential_redactions:
@@ -1109,6 +1141,7 @@ def direct_text_references_verdict(
     principal: RequestPrincipal | None = None,
     purpose: str | None = None,
     resolved_here: Callable[[str], tuple[str, ...]] | None = None,
+    local_page: str | None = None,
 ) -> str:
     """Prove every wikilink in returned direct-read text remains releasable.
 
@@ -1123,14 +1156,21 @@ def direct_text_references_verdict(
     `resolved_here` answers, for a name as the text wrote it that the index does not
     resolve, the paths the caller proved it names (a page the index no longer lists).
     Such a path is still decided like any other, so it must name a page that exists.
+    `local_page` binds fragment-only links in an admitted page image to their parent.
     """
     root = Path(vault_root)
     policy = policy_module.load(root)
     who = principal if principal is not None else effective_principal()
+    targets = []
     for reference in _WIKILINK_ANYWHERE.findall(text):
         target, _ = _unwrap_reference(reference, is_wikilink_target=True)
+        if not target and local_page is not None:
+            page, fragment = vault.split_wikilink_target(reference)
+            if not page and len(fragment) > 1:
+                target = local_page
         if not content_permits(root, target, who):
             return TEXT_REFUSED
+        targets.append(target)
     if _file_policy_empty(root, policy):
         return TEXT_RELEASED
     if policy.blocked or not who.resolved:
@@ -1139,11 +1179,7 @@ def direct_text_references_verdict(
 
     paths: set[str] = set()
     names: set[str] = set()
-    for raw in _WIKILINK_ANYWHERE.findall(text):
-        # `raw` is already bracket-stripped by the regex capture, so the
-        # alias/heading split needs `is_wikilink_target=True` -- see
-        # `_unwrap_reference`'s docstring.
-        target, _explicit = _unwrap_reference(raw, is_wikilink_target=True)
+    for target in targets:
         if not target:
             return TEXT_REFUSED
         if target.endswith(".md"):
@@ -2115,6 +2151,13 @@ def unrestricted_source_access(
     return policy_empty_without_writer(vault_root, policy) and unrestricted_content_access(vault_root, who)
 
 
+def _current_unrestricted_source_access(
+    vault_root: Path, *, purpose: str | None, principal: RequestPrincipal | None = None,
+) -> bool:
+    with state_paths.outside_resolution_scope(), policy_module.outside_request_policy_snapshot():
+        return unrestricted_source_access(vault_root, purpose=purpose, principal=principal)
+
+
 def _independent_content_permits(vault_root: Path, path: str, who: RequestPrincipal, *,
                                  snapshot: bytes | None = None, derived: bool = False, artifact_copy: reserved_paths.GenericFileCopy | None = None) -> bool:
     """Independent content floors cannot be widened by owner status or grants."""
@@ -2149,9 +2192,14 @@ def content_permits(vault_root: Path, path: str, who: RequestPrincipal, *,
     if snapshot is None and artifact_copy is None and not derived:
         held = _held_fast_evidence(vault_root, path)
         if held is not None:
-            # A held proof means these exact bytes have no container binding; its scopes replay
-            # against the live ceiling so a connector change still narrows the row.
-            return (connector_boundary.permits_scope_sets(vault_root, path, who, tuple(held.scopes))
+            from .. import document_containers
+
+            # Held scopes replay against the live ceiling so a connector change still narrows the row,
+            # and a container member's current parents meet every content floor first.
+            parents = document_containers.parent_paths(held.parent) or ()
+            return (all(content_permits(vault_root, parent, who, on_unavailable=on_unavailable)
+                        for parent in parents)
+                    and connector_boundary.permits_scope_sets(vault_root, path, who, tuple(held.scopes))
                     and raw_protection.permits(vault_root, path, who))
     return (_container_parents_permit(vault_root, path, who, snapshot=snapshot, artifact_copy=artifact_copy,
                                       on_unavailable=on_unavailable)
@@ -2296,13 +2344,18 @@ _DECIDE_PATH_BATCH = Batch(
 def container_parent_allows(
     vault_root: Path, rel_path: str, *, policy: Policy, principal: RequestPrincipal,
     purpose: str | None, content: bytes | None = None,
-    artifact_copy: reserved_paths.GenericFileCopy | None = None,
+    artifact_copy: reserved_paths.GenericFileCopy | None = None, binding: originals.BinaryBinding | None = None,
 ) -> bool:
-    """Meet current parent authority before any cached child disclosure or model scoring."""
+    """Meet current parent authority before any cached child disclosure or model scoring.
+
+    ``binding`` is a container member's parent that release already validated from held evidence,
+    so the member's own bytes need no second read; it is still rechecked below.
+    """
     from .. import document_containers
 
     try:
-        parent = document_containers.parent_binding_for_path(vault_root, rel_path, content=content, artifact_copy=artifact_copy)
+        parent = binding if binding is not None else document_containers.parent_binding_for_path(
+            vault_root, rel_path, content=content, artifact_copy=artifact_copy)
         if parent is None:
             return True
         # Recheck the validated binding before using its fingerprint without a local inode.
@@ -2395,6 +2448,7 @@ def _stored_admission_many(
     identity: Callable[[], object], scalar: Callable[[str, bool], tuple[bool, bool]],
     purpose: str | None = None, tombstones: frozenset[str] = frozenset(), content_only: bool = False,
     record_outcomes: bool = False, within_request: Callable[[], object] | None = None,
+    minimum_level: int = RELEASE_FLOOR,
 ) -> dict[str, tuple[bool, bool]]:
     """Decide each ordinary scope class once; unknown facts and caller views remain scalar.
 
@@ -2413,7 +2467,7 @@ def _stored_admission_many(
     collector = _collector()
     recording = record_outcomes and collector is not None and not collector.sink
     scope_sets = {} if named is None else page_admission.scopes_many(root, paths, policy)
-    classes = memo.setdefault(("scope-admission", named, content_only), {})
+    classes = memo.setdefault(("scope-admission", named, content_only, minimum_level), {})
     denied = connector_boundary.admission_identity(root, who, policy)[0] if scope_sets else frozenset()
     check_tombstones = bool(tombstones) and not content_only
     answers = {}
@@ -2430,8 +2484,8 @@ def _stored_admission_many(
                     scopes, policy=policy, audience=who.audience_id, purpose=purpose,
                     active_grants=policy.grants,
                 )
-                # A simple page has no bridge; resolving L4 can only lower it below the release floor.
-                permitted = decision.level >= RELEASE_FLOOR
+                # A simple page has no bridge that could change this decision.
+                permitted = decision.level >= minimum_level
             classes[scopes] = (permitted, decision)
         permitted, decision = classes[scopes]
         tombstoned = check_tombstones and lifecycle.is_tombstoned_in(tombstones, path)
@@ -2527,9 +2581,10 @@ def _decide_path(
         note_checked_hash(rel_path, live_content_hash)
         if expected_content_hash is not None and expected_content_hash != live_content_hash:
             return None
-    if held is None and not container_parent_allows(
+    if (held is None or held.parent is not None) and not container_parent_allows(
             vault_root, rel_path, policy=policy, principal=who,
-            purpose=purpose, content=raw, artifact_copy=artifact_copy):
+            purpose=purpose, content=raw, artifact_copy=artifact_copy,
+            binding=held.parent if held is not None else None):
         return Decision(DISCLOSURE_MIN)
     canonical = projection_decision(
         vault_root, rel_path, policy=policy, audience=audience, purpose=purpose,
@@ -2963,16 +3018,239 @@ def visible_memory_ref_paths(
         )
     if found is None:
         return None
-    out: dict[str, str] = {}
-    for value, memory_id in wanted.items():
-        visible = _visible_candidates(
-            Path(vault_root),
-            found.get(memory_id, ()),
-            principal=principal,
-            purpose=purpose,
-        )
-        if len(visible) == 1:
-            out[value] = visible[0]
+    from ..vault_store import mode as store_mode
+    from ..vault_store import read as store_read
+
+    paths = tuple(dict.fromkeys(path for memory_id in wanted.values() for path in found.get(memory_id, ())))
+    with store_read.request_snapshot(vault_root), ExitStack() as reads, deciding(paths):
+        if store_mode.store_mode_for_reads(vault_root):
+            snapshot = reads.enter_context(store_read.snapshot(vault_root))
+            # Identity owners share one metadata/body batch before their individual visibility checks.
+            reads.enter_context(snapshot.prefetch(paths))
+        out: dict[str, str] = {}
+        for value, memory_id in wanted.items():
+            visible = _visible_candidates(
+                Path(vault_root),
+                found.get(memory_id, ()),
+                principal=principal,
+                purpose=purpose,
+            )
+            if len(visible) == 1:
+                out[value] = visible[0]
+        return out
+
+
+# nosemgrep: ep-word-set -- The governed unit metadata schema fixes these two holder prose fields.
+HOLDER_PROVENANCE_FIELDS = ("asserted_by", "credence_holder")
+
+
+def project_holder(holder: str | None, *, restricted: bool) -> str | None:
+    """Keep holder prose without links for a restricted caller, independent of their targets."""
+    if not restricted or holder is None:
+        return holder
+    value = without_wikilinks(holder)
+    return value if value.strip() else None
+
+
+def project_holder_provenance(provenance: Mapping[str, Any], *, restricted: bool) -> dict[str, Any]:
+    """Project only the schema's holder prose, leaving every other metadata value intact."""
+    out = dict(provenance)
+    for key in HOLDER_PROVENANCE_FIELDS:
+        value = out.get(key)
+        if isinstance(value, str):
+            value = project_holder(value, restricted=restricted)
+            if value is None:
+                out.pop(key, None)
+            else:
+                out[key] = value
+    return out
+
+
+def project_display_metadata(
+    display: Mapping[str, Any] | None, *, restricted: bool,
+    reference: Callable[[str], str | None] | None = None,
+) -> dict[str, Any] | None:
+    """Project only the dimension display wire schema, without changing its unit."""
+    if not display:
+        return None
+    out = copy.deepcopy(dict(display))
+    if not restricted:
+        return out
+    # These fields and their different roles are fixed by the dimension display wire schema.
+    origin = out.get("origin")
+    if isinstance(origin, Mapping):
+        origin = dict(origin)
+        holder = origin.get("by")
+        if isinstance(holder, str):
+            holder = project_holder(holder, restricted=True)
+            if holder is not None:
+                origin["by"] = holder
+            else:
+                origin.pop("by", None)
+        elif "by" in origin:
+            origin.pop("by")
+        sources = origin.get("from")
+        if isinstance(sources, (list, tuple)):
+            kept = [value if reference is None else reference(value)
+                    for value in sources if isinstance(value, str)]
+            kept = [value for value in kept if value is not None]
+            if kept:
+                origin["from"] = kept
+            else:
+                origin.pop("from", None)
+        elif "from" in origin:
+            origin.pop("from")
+        # A displayed prefix cannot prove how much of the unseen tail is still admitted.
+        origin.pop("more", None)
+        if origin:
+            out["origin"] = origin
+        else:
+            out.pop("origin", None)
+    replaced = out.get("replaced")
+    if isinstance(replaced, Mapping) and reference is not None:
+        successor = replaced.get("by")
+        allowed = reference(successor) if isinstance(successor, str) else None
+        if allowed is None:
+            out.pop("replaced", None)
+        else:
+            out["replaced"] = {**replaced, "by": allowed}
+    return out or None
+
+
+def release_display_metadata(
+    vault_root: Path, displays: Sequence[Mapping[str, Any] | None], *,
+    purpose: str | None = None, references_admitted: bool = False,
+) -> list[dict[str, Any] | None]:
+    """Release a batch of optional display annotations; units and ordinary prose stay intact."""
+    root = Path(vault_root)
+    who = effective_principal()
+    restricted = caller_restricted(root, principal=who)
+    references: set[str] = set()
+
+    def collect(value: str) -> str:
+        references.add(value)
+        return value
+
+    prepared = [project_display_metadata(value, restricted=restricted, reference=collect)
+                for value in displays]
+    # Producers pass the caller-admitted graph's evidence; terminal consumers recheck one batch.
+    if not restricted or references_admitted or not references:
+        return prepared
+    from ..vault_store import mode as store_mode
+    from ..vault_store import read as store_read
+
+    with store_read.request_snapshot(root), ExitStack() as reads:
+        parents = {value: value.split("#", 1)[0] for value in references
+                   if memory_refs.parse_memory_ref(value.split("#", 1)[0]) is not None}
+        visible = (visible_memory_ref_paths(root, parents.values(), principal=who, purpose=purpose, _optional=True) or {}
+                   if parents else {})
+        readings = {value: _interpretations_for(value) for value in references if value not in parents}
+        paths = {path for values in readings.values() for path in values} | set(visible.values())
+        if store_mode.store_mode_for_reads(root):
+            snapshot = reads.enter_context(store_read.snapshot(root))
+            held = snapshot.held_pages(paths)
+            # The admission loop reads each target's metadata and bytes through this snapshot.
+            reads.enter_context(snapshot.prefetch(paths))
+            existing = {path for path in paths if path in held or
+                        not store_read.serves(root, path) and (root / path).is_file()}
+        else:
+            existing = {path for path in paths if (root / path).is_file()}
+        policy, gate = gate_state(root)
+        # Announced targets share the existing container and release-decision batches.
+        with deciding(paths):
+            ctx = _packet_release(
+                root, {"pointers": [{"ref": path} for path in paths]}, AnnotatedHits(hits=[]),
+                policy=policy, release_gate_active=gate, who=who, purpose=purpose, record="all",
+            )
+
+        def admitted(value: str) -> str | None:
+            candidates = {visible[parents[value]]} if value in parents and parents[value] in visible else (
+                set() if value in parents else set(readings[value]) & existing
+            )
+            if not candidates or ctx is not None and any(
+                path in ctx.withheld or path in ctx.invalid_refs for path in candidates
+            ):
+                return None
+            return value
+
+        return [project_display_metadata(value, restricted=True, reference=admitted) for value in prepared]
+
+
+def project_grouped_displays(
+    vault_root: Path, hits: Sequence[Any], groups: Sequence[dict[str, Any]], *, purpose: str | None = None,
+) -> None:
+    """Project full and duplicate group marks before a pack or serializer consumes them."""
+    slots = [(hit, None) for hit in hits if getattr(hit, "display", None)]
+    slots.extend((entry, "display") for group in groups for entry in group.get("units", ())
+                 if isinstance(entry, dict) and entry.get("display"))
+    projected = release_display_metadata(
+        vault_root, [slot.display if key is None else slot[key] for slot, key in slots],
+        purpose=purpose, references_admitted=True,
+    )
+    for (slot, key), display in zip(slots, projected, strict=True):
+        if key is None:
+            slot.display = display
+        elif display:
+            slot[key] = display
+        else:
+            slot.pop(key, None)
+
+
+def _display_result_items(result: Mapping[str, Any]) -> Iterator[dict[str, Any]]:
+    """The display-bearing items in the fixed response envelopes, never arbitrary nested data."""
+    for section in ("units", "hits"):
+        yield from (item for item in result.get(section, ()) if isinstance(item, dict))
+    yield from (item for item in result.get("items", ())
+                if isinstance(item, dict) and item.get("kind") == "units")
+    for group in result.get("dimension_groups") or ():
+        yield from (item for item in group.get("units", ()) if isinstance(item, dict))
+    pack = result.get("pack")
+    if isinstance(pack, Mapping):
+        for page in pack.get("semantic_units", {}).values():
+            yield from (item for item in page.get("units", ()) if isinstance(item, dict))
+
+
+def _project_result_displays(vault_root: Path, result: Mapping[str, Any], purpose: str | None) -> dict[str, Any]:
+    """Release display slots of the fixed activation, search, profile and pack envelopes."""
+    if not caller_restricted(vault_root):
+        return result
+    if not any(item.get("display") or isinstance(item.get("provenance"), Mapping) and any(
+        key in item["provenance"] for key in HOLDER_PROVENANCE_FIELDS
+    ) for item in _display_result_items(result)):
+        return result
+    from .. import dimension_display, lifecycle_statuses, working_set, working_set_conversation
+
+    out = copy.deepcopy(result)
+    items = list(_display_result_items(out))
+    slots = [item for item in items if item.get("display")]
+    groups = out.get("dimension_groups") or ()
+    before = sum(working_set.served_chars("units", item) for item in out.get("units", ()))
+    displays = release_display_metadata(vault_root, [item["display"] for item in slots], purpose=purpose)
+    for item, display in zip(slots, displays, strict=True):
+        if display:
+            item["display"] = display
+        else:
+            item.pop("display", None)
+    for item in items:
+        provenance = item.get("provenance")
+        if isinstance(provenance, Mapping):
+            item["provenance"] = project_holder_provenance(provenance, restricted=True)
+    if isinstance(out.get("budget"), Mapping):
+        if isinstance(out, working_set_conversation.InferredPacket):
+            out["budget"]["used_chars"] = sum(_recent_entry_chars(item) for item in out.get("recent_context", ())) + (
+                working_set_conversation.subject_chars(out, status_basis=lifecycle_statuses.Basis(vault_root))
+            )
+        elif isinstance(out["budget"].get("used_chars"), int):
+            after = sum(working_set.served_chars("units", item) for item in out.get("units", ()))
+            out["budget"]["used_chars"] -= before - after
+    hits = {hit["unit_ref"]: hit for hit in out.get("hits", ()) if isinstance(hit, Mapping) and hit.get("unit_ref")}
+    for group in groups:
+        for key in dimension_display.COUNTED_MARKS.values():
+            if key in group:
+                group[key] = sum(key in (
+                    entry.get("display", {}) if "shown_in" in entry
+                    else hits.get(entry.get("unit_ref"), {}).get("display") or {}
+                ) for entry in group.get("units", ()))
     return out
 
 
@@ -4027,8 +4305,11 @@ def _packet_release(
     if ctx.policy_decides:
         ctx.grants_hash = _grants_hash(policy)
         ctx.declared_purpose = _declared_purpose(vault_root, who, purpose)
-        for rel_path in sorted(path for path in named_paths if path):
-            ctx.decide(rel_path)
+        named = sorted(path for path in named_paths if path)
+        # Announced, the store decides every named page on one request instead of one per page.
+        with deciding(named):
+            for rel_path in named:
+                ctx.decide(rel_path)
 
     # A candidate the guard could not resolve to a single real page has
     # a SET of interpretations instead (R3): a plain string containing `#`
@@ -4097,6 +4378,11 @@ def _unit_verdict(
     A removed unit is `UNIT_WITHHELD_NOTICED` when a path it names was withheld
     at a notice level, so its removal may be reported; otherwise silently.
     """
+    provenance = unit.get("provenance")
+    if isinstance(provenance, Mapping):
+        unit = {**unit, "provenance": project_holder_provenance(
+            provenance, restricted=caller_restricted(ctx.vault_root, principal=ctx.who),
+        )}
     kept = _guarded_unit(unit, ctx.frozen, ctx.decisions, ctx.invalid_refs)
     if kept is not None:
         return kept, UNIT_KEPT
@@ -4181,8 +4467,9 @@ def page_text_bounds(
         tombstoned=set(), withheld=set(), prose_resolved={},
         declared_purpose=_declared_purpose(root, who, purpose), grants_hash=_grants_hash(policy),
     )
-    for rel_path in wanted:
-        ctx.decide(rel_path)
+    with deciding(wanted):
+        for rel_path in wanted:
+            ctx.decide(rel_path)
     return {
         rel_path: page_text_bound(None if ctx.decisions[rel_path] is None else ctx.decisions[rel_path].level)
         for rel_path in wanted
@@ -4236,6 +4523,7 @@ def guard_working_set(
         # A slice is restored only beside the map it was compiled with, so one without a map is never served.
         guarded.pop("turn_slice", None)
         guarded.pop("task_context", None)
+    profile_order_requires_full_source = False
     if "map" in guarded:
         from .. import context_views
 
@@ -4280,7 +4568,9 @@ def guard_working_set(
             if "domain_profiles" in guarded:
                 from .. import domain_profiles
 
-                guarded["domain_profiles"] = domain_profiles.guard_block(vault_root, caller, guarded["domain_profiles"])
+                guarded["domain_profiles"], profile_order_requires_full_source = domain_profiles.guard_block(
+                    vault_root, caller, guarded["domain_profiles"],
+                )
             if "positions" in guarded:
                 from .. import positions
 
@@ -4293,12 +4583,13 @@ def guard_working_set(
         item.get("links") or item.get("links_omitted")
         for item in (guarded.get("task_context") or {}).get("candidates", ())
     )
-    if task_connections or working_set.packet_has_graph_quotes(guarded):
-        # Task links and graph quotes require unrestricted source access. If it narrowed
+    if profile_order_requires_full_source or task_connections or working_set.packet_has_graph_quotes(guarded):
+        # Direct-first profiles, task links and graph quotes require unrestricted source access. If it narrowed
         # during compilation, refuse the stale packet rather than releasing old material.
-        with state_paths.outside_resolution_scope(), policy_module.outside_request_policy_snapshot():
-            if not unrestricted_source_access(vault_root, purpose=purpose, principal=who):
-                return None
+        if not _current_unrestricted_source_access(vault_root, purpose=purpose, principal=who):
+            return None
+    if profile_order_requires_full_source and (invocation := invocation_served()) is not None:
+        invocation[_PROFILE_FIT_SOURCE, vault_root] = _ProfileFitRelease(purpose)
 
     ctx = _packet_release(
         vault_root,
@@ -4421,14 +4712,15 @@ def guard_working_set(
         # A relisted row may be one this packet never named, so nothing above
         # decided it. It is decided here for this caller, like every named path,
         # rather than trusted to the compiler's own view of the reader.
-        for entry in relisted:
-            rel_path = str(entry.get("path") or "")
-            if not rel_path or rel_path in decisions or rel_path in withheld:
-                continue
-            if _floor_withholds(vault_root, rel_path, who):
-                withheld.add(rel_path)
-            elif ctx.policy_decides:
-                ctx.decide(rel_path)
+        relisted_paths = [str(entry.get("path") or "") for entry in relisted]
+        with deciding(path for path in relisted_paths if path and path not in decisions and path not in withheld):
+            for rel_path in relisted_paths:
+                if not rel_path or rel_path in decisions or rel_path in withheld:
+                    continue
+                if _floor_withholds(vault_root, rel_path, who):
+                    withheld.add(rel_path)
+                elif ctx.policy_decides:
+                    ctx.decide(rel_path)
         guarded["anchors"] = [
             anchor
             for anchor in guarded["anchors"]
@@ -5508,8 +5800,11 @@ def _guarded_unit(
         out["provenance"] = {
             key: value
             for key, value in provenance.items()
-            if not _names_withheld(value, withheld, reference_field=True)
-            and not _value_names_an_invalid_reference(value, invalid_refs)
+            # Sanitized holder prose is not a typed reference, even when it equals a filename.
+            if key in HOLDER_PROVENANCE_FIELDS or (
+                not _names_withheld(value, withheld, reference_field=True)
+                and not _value_names_an_invalid_reference(value, invalid_refs)
+            )
         }
     decision = decisions.get(path)
     if decision is not None and decision.release_strip:
@@ -6260,12 +6555,15 @@ def exact_report_paths(paths: frozenset[str]) -> Iterator[None]:
 class _HeldEvidenceScope:
     """One request's held release proofs plus its lazily computed release identity."""
 
-    __slots__ = ("evidence", "identity", "identity_ready")
+    __slots__ = ("evidence", "identity", "identity_ready", "parents", "proven")
 
     def __init__(self, evidence: Mapping[str, Any]) -> None:
         self.evidence = evidence
         self.identity: str | None = None
         self.identity_ready = False
+        self.parents = membership_module.ParentSubjects()
+        # Reuse container binding checks. Part and frame proofs share parent subjects instead.
+        self.proven: dict[str, Any] = {}
 
 
 _HELD_REPORT_EVIDENCE: ContextVar[_HeldEvidenceScope | None] = ContextVar(
@@ -6289,8 +6587,9 @@ def _held_fast_evidence(vault_root: Path, rel_path: str) -> Any | None:
     Held evidence is accepted only for an exact report row whose file is byte-identical to the one
     the job proved: not on native Windows, not tombstoned now, the same stat witness as the job
     read, and a release-admission identity recomputed under the current policy, principal, purpose
-    and tombstones that equals the one held. Anything else — and any error — means None, which
-    sends the row down the ordinary full-proof path.
+    and tombstones that equals the one held. A row that inherits scopes gets them again from its
+    parent, never from its own bytes, and a container member's parent binding is validated again.
+    Anything else — and any error — means None, which sends the row down the ordinary full-proof path.
     """
     try:
         scope = _HELD_REPORT_EVIDENCE.get()
@@ -6301,8 +6600,7 @@ def _held_fast_evidence(vault_root: Path, rel_path: str) -> Any | None:
             return None
         if lifecycle.is_tombstoned(vault_root, rel_path):
             return None
-        info = os.stat(Path(vault_root) / rel_path)
-        if (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns) != tuple(held.witness):
+        if held_fs.stat_witness(os.stat(Path(vault_root) / rel_path)) != tuple(held.witness):
             return None
         if not scope.identity_ready:
             scope.identity_ready = True
@@ -6315,7 +6613,19 @@ def _held_fast_evidence(vault_root: Path, rel_path: str) -> Any | None:
             ))
         if scope.identity is None or scope.identity != held.identity:
             return None
-        return held
+        if held.inherits is None:
+            return held
+        if rel_path in scope.proven:
+            membership_module.require_current_held_payload(Path(vault_root), held.inherits)
+            return scope.proven[rel_path]
+        inherited, parent = membership_module.live_inherited_scopes(
+            Path(vault_root), rel_path, held.inherits, policy_module.load(Path(vault_root)),
+            parents=scope.parents,
+        )
+        proof = replace(held, scopes=(held.scopes[0] | inherited,), parent=parent)
+        if parent is not None:
+            scope.proven[rel_path] = proof
+        return proof
     except Exception:  # noqa: BLE001 - any unprovable dependency takes the full path
         return None
 
@@ -6486,14 +6796,51 @@ def _name_committed_file_item(
 
 def _name_receipt_title(result: dict[str, Any], path: str, title: str | None) -> dict[str, Any]:
     """Replace the one subject of the summary and preserve the receipt fields."""
+    if path and isinstance(title, str) and title.strip():
+        return _rename_receipt_subject(result, [path], f" -> {title}")
+    return result
+
+
+def _rename_receipt_subject(result: dict[str, Any], paths: Sequence[str], subject: str) -> dict[str, Any]:
+    """Put `subject` where the summary names `paths`, keeping the verb before it and the store name after it."""
     from ..mutation_terminal import _lead
 
     summary = result.get("user_summary")
-    if isinstance(summary, str) and path and isinstance(title, str) and title.strip():
-        head, separator, tail = summary.partition(_lead("", [path]))
+    if isinstance(summary, str) and paths:
+        head, separator, tail = summary.partition(_lead("", paths))
         if separator:
-            return {**result, "user_summary": f"{head} -> {title}{tail}"}
+            return {**result, "user_summary": f"{head}{subject}{tail}"}
     return result
+
+
+def _name_committed_store_row(writer: Any, payload: Mapping[str, Any], result: dict[str, Any]) -> dict[str, Any]:
+    """Name a store-backed Records write by its row and its collection, the way a person recognises them.
+
+    The summary was built from the pages the write touched, which for a summary collection are the
+    collection page and its rendered views. The receipt keeps those in `paths`. The row's label and the
+    collection's title come from the caller's own governed read; where either cannot be read or proved,
+    the sentence says "a row" and leaves out the collection rather than state what was not released.
+    A collection the store does not hold keeps its summary, so a file collection is named by its file.
+    """
+    from ..collection_store import receipt_names
+
+    paths, collection, key = payload.get("paths"), result.get("collection_id"), result.get("item_key")
+    if (not isinstance(result.get("user_summary"), str) or not isinstance(paths, list) or not paths
+            or not all(isinstance(path, str) for path in paths)
+            or not isinstance(collection, str) or not isinstance(key, str)):
+        return result
+    version = result.get("after_item_hash")
+    owned, title, label = False, None, None
+    try:
+        owned = receipt_names.owns(writer, collection)
+        if owned:
+            title, label = receipt_names.receipt_names(
+                writer, collection, key, version if isinstance(version, str) else None)
+    except Exception as error:  # noqa: BLE001 - optional prose cannot refuse a commit
+        log.warning("receipt names unreadable for collection %s: %s", collection, type(error).__name__)
+    if not owned:
+        return result
+    return _rename_receipt_subject(result, paths, f" {label or 'a row'}" + (f" in {title}" if title else ""))
 
 
 @_at_release_boundary
@@ -6521,6 +6868,52 @@ def postfilter(
             if refusal is not None:
                 return refusal
         return value
+
+
+def _record_served_activation(
+    vault_root: Path, packet: dict[str, Any], request_kwargs: Mapping[str, Any] | None,
+) -> None:
+    from .. import context_views, served_context
+
+    with call_spans.span("working_set.served_context"):
+        served_context.finalize(
+            vault_root, packet, session=(request_kwargs or {}).get("session"),
+            purpose=(request_kwargs or {}).get("purpose"),
+        )
+    if "map" in packet and isinstance(packet.get("budget"), dict):
+        packet["budget"]["serialized_chars"] = context_views.serialized_chars(packet)
+
+
+def finish_profile_activation(
+    vault_root: Path, packet: Any, *,
+    request_kwargs: Mapping[str, Any] | None = None, failure: BaseException | None = None,
+) -> Any:
+    """Finish a fitted activation after the dispatcher re-proves ownership."""
+    vault_root = Path(vault_root)
+    invocation = invocation_served()
+    release = invocation.pop((_PROFILE_FIT_SOURCE, vault_root), None) if invocation is not None else None
+    if release is None:
+        return packet
+    try:
+        if failure is not None or not isinstance(packet, dict) or packet.get("abstained"):
+            return packet
+        if not _current_unrestricted_source_access(vault_root, purpose=release.purpose):
+            from .. import activation_result, working_set
+
+            packet = working_set.abstained_packet(
+                reason=activation_result.WITHHELD, max_chars=packet["budget"]["limit_chars"], generation={},
+            )
+            return packet
+        for deliver in release.deliveries:
+            deliver(packet)
+        _record_served_activation(vault_root, packet, request_kwargs)
+        return packet
+    except BaseException as error:
+        failure = error
+        raise
+    finally:
+        if release.observe is not None:
+            release.observe(packet if failure is None else None, failure)
 
 
 def _postfilter(
@@ -6604,6 +6997,9 @@ def _postfilter(
         if isinstance(result.get("ref"), str) and context_views.parse_view_ref(result["ref"]) is not None:
             view_purpose = (request_kwargs or {}).get("purpose")
             result = guard_view_response(vault_root, result, purpose=view_purpose)
+    # nosemgrep: ep-word-set -- These dispatcher operations have fixed display-bearing response envelopes.
+    if command_name in {"activate_context", "find", "ask_memory", "read_memory"} and isinstance(result, Mapping):
+        result = _project_result_displays(vault_root, result, (request_kwargs or {}).get("purpose"))
     from ..capabilities import current_active_surface
 
     surface = current_active_surface()
@@ -6659,21 +7055,14 @@ def _postfilter(
     ):
         cleaned.pop("evidence_version", None)
     if command_name == "activate_context" and isinstance(cleaned, dict):
-        from .. import context_views, served_context
-
-        with call_spans.span("working_set.served_context"):
-            served_context.finalize(
-                vault_root, cleaned, session=(request_kwargs or {}).get("session"),
-                purpose=(request_kwargs or {}).get("purpose"),
-            )
         if "positions" in cleaned:
             # The block leads the response. Real-model replays of two incident conversations, on a leading yes/no
             # question that presupposes a default cause: mid-packet, the block was passed over, and last it opened
             # the first answer in 1 of 8 replays. First, every first answer opened with the person's position
             # (4 of 4), with no "Yes" before it. Do not move it back to the end or the middle.
             cleaned = {"positions": cleaned.pop("positions"), **cleaned}
-        if "map" in cleaned and isinstance(cleaned.get("budget"), dict):
-            cleaned["budget"]["serialized_chars"] = context_views.serialized_chars(cleaned)
+        if _profile_fit_release(vault_root) is None:
+            _record_served_activation(vault_root, cleaned, request_kwargs)
     if material_projection is not None and isinstance(cleaned, dict):
         from ..episode_recovery import EpisodeInputOwner
 
@@ -6898,6 +7287,9 @@ _METADATA_ONLY_COMMANDS: frozenset[str] = frozenset(
         # Owner-only mutation of one ref the caller supplied; a result shows the
         # change to that page only at FULL release.
         "approve_procedure",
+        # Owner-only face operations: the leaf refuses every caller without unrestricted
+        # content authority before it reads anything, so no path it names is withheld from its caller.
+        "manage_faces",
         "process_media",
         "transfer_artifact",
         "adopt_vault",
@@ -7033,6 +7425,12 @@ _SELECTOR_ADAPTERS: dict[tuple[str, str], dict[str, str]] = {
         "revoke": "mutation",
         "quarantine": "mutation",
     },
+    ("manage_faces", "action"): {
+        "status": "structure",
+        "set": "mutation",
+        "name": "mutation",
+        "delete": "mutation",
+    },
     ("configure_memory", "action"): {
         "inspect": "structure",
         "set": "mutation",
@@ -7075,11 +7473,16 @@ _SELECTOR_ADAPTERS: dict[tuple[str, str], dict[str, str]] = {
         "retry": "mutation",
         "reprocess": "mutation",
         "replicate": "mutation",
+        "attach-speech": "mutation",
+        "rename-speakers": "mutation",
     },
     ("observe_memory", "operation"): {
         "add": "mutation",
+        "insert": "mutation",
         "update": "mutation",
         "remove": "mutation",
+        "embed": "mutation",
+        "move": "mutation",
         "validate": "structure",
         # A claim correction with `validate_only` is its preview, which writes nothing.
         "supersede": "validation",
@@ -7095,9 +7498,11 @@ _SELECTOR_ADAPTERS: dict[tuple[str, str], dict[str, str]] = {
         "maintenance-job": "structure",
         "maintenance-job-cancel": "mutation",
         "held-resolve": "mutation",
+        "unit-reference-resolve": "mutation",
         "structured-files": "apply-conditional",
         "curation": "mutation",
         "tag-variants": "apply-conditional",
+        "path-variants": "dry-run-default",
         "collections-store": "structure",
         "collections-store-adopt-local": "apply-conditional",
         "collections-store-export": "apply-conditional",
@@ -7115,6 +7520,8 @@ _SELECTOR_ADAPTERS: dict[tuple[str, str], dict[str, str]] = {
         "reclassify": "mutation",
         "propose-reclassification": "structure",
         "revert-reclassification": "mutation",
+        # A classify with `validate_only` is its preview, which writes nothing.
+        "classify": "validation",
     },
     ("schema_memory", "operation"): {
         "infer": "save-conditional",
@@ -7615,6 +8022,39 @@ def release_level_for(
     return level
 
 
+def full_release_among(
+    vault_root: Path, paths: Iterable[str], *, require_unstripped: bool = False,
+) -> frozenset[str]:
+    """Admit unit endpoints through the existing release decision without emitting receipts."""
+    wanted = list(dict.fromkeys(paths))
+    if not wanted:
+        return frozenset()
+    policy = policy_module.load(vault_root)
+    who = effective_principal()
+    tombstones = lifecycle.tombstoned_paths(vault_root)
+    purpose = _declared_purpose(vault_root, who, None)
+    grants_hash = _grants_hash(policy)
+    # The scope-class route proves the page has no bridge or carrier that can strip a full release.
+    # For other pages, use the same scalar release and strip decisions as the ordinary reader.
+    strip_for = release_strip_resolver(vault_root) if require_unstripped else None
+
+    def identity() -> tuple | None:
+        return _release_admission_identity(
+            vault_root, policy, who, purpose, grants_hash, tombstones, within_request=True,
+        )
+
+    def scalar(path: str, _publish: bool) -> tuple[bool, bool]:
+        level = release_level_for(
+            vault_root, path, principal=who, policy=policy, tombstones=tombstones, record=False,
+        )
+        return (level is not None and level >= LEVEL_FULL and not (strip_for and strip_for(path)), False)
+
+    return frozenset(path for path, (allowed, _) in _stored_admission_many(
+        vault_root, wanted, False, policy=policy, who=who, purpose=purpose,
+        tombstones=tombstones, identity=identity, scalar=scalar, minimum_level=LEVEL_FULL,
+    ).items() if allowed)
+
+
 def release_strip_resolver(
     vault_root: Path,
     *,
@@ -7897,7 +8337,6 @@ def _binary_boundary(
 #: scrubber's notice: a per-item description would itself carry information.
 WITHHELD_REFERENCE = "[withheld]"
 
-_WRAPPED_ARTIFACT_REFERENCE = re.compile(r"\[\[[^\[\]]+\]\]|exomem://[^\s\"'<>)\]]+", re.IGNORECASE)
 class _ArtifactReferenceGate:
     """Resolve and gate references against the vault's actual artifact set.
 
@@ -8148,7 +8587,7 @@ class _ArtifactReferenceGate:
                 return WITHHELD_REFERENCE
             return token
 
-        out = _WRAPPED_ARTIFACT_REFERENCE.sub(lambda match: _replace_token(match.group(0)), text)
+        out = context_refs.ARTIFACT_REFERENCE_TOKEN.sub(lambda match: _replace_token(match.group(0)), text)
         spans = artifact_census.literal_alias_spans(
             out, (*self.census.literals, self.tombstone_literals)
         )
@@ -10082,6 +10521,8 @@ def filter_withheld_entries(
             for resolved in _resolve_vault_item(candidate)
         )
     filtered = _walk(payload)
+    if _item_receipt and writer is not None and isinstance(filtered, dict) and isinstance(payload, Mapping):
+        filtered = _name_committed_store_row(writer, payload, filtered)
     if _item_receipt and policy.empty and who.resolved and writer is None and isinstance(filtered, dict):
         paths, version = filtered.get("paths"), filtered.get("after_item_hash")
         if (isinstance(paths, list) and len(paths) == 1 and isinstance(paths[0], str)

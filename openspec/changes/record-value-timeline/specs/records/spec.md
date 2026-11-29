@@ -189,14 +189,14 @@ A selection whose rows hold more versions than the documented direct bound SHALL
 - **THEN** its span indexes start empty, and a large timeline query warms rather than reads a copied index
 
 ### Requirement: Timeline facts are part of verified history
-Stated effective times, past points and corrections SHALL be append-only, written in the same transaction as their write, and covered by that transaction's event hash, so that history verification from the first transaction detects a changed or removed fact. Store schema 21 SHALL add them. A defaulted effective time SHALL NOT be stored, so history written before schema 21 reads with basis `written`.
+Stated effective times, past points and corrections SHALL be append-only, written in the same transaction as their write, and covered by that transaction's event hash, so that history verification from the first transaction detects a changed or removed fact. Store schema 22 SHALL add them. A defaulted effective time SHALL NOT be stored, so history written before schema 22 reads with basis `written`.
 
 #### Scenario: A changed fact fails verification
 - **WHEN** a stored effective time of an earlier write is changed outside the writer
 - **THEN** history verification from the first transaction fails at that write's transaction
 
 #### Scenario: The migration keeps history
-- **WHEN** a store at schema 20 migrates to schema 21
+- **WHEN** a store at schema 22 migrates to schema 22
 - **THEN** every row, version and transaction is unchanged, history verifies from the first transaction, and every existing point reads with basis `written`
 
 ### Requirement: Timeline arguments are limited to store-backed collections

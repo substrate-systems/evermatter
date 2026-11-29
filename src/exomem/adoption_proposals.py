@@ -639,6 +639,7 @@ def _contract_validation(root: Path, kind: str, payload: dict, *, why: str) -> d
     validate call is read-only: draft registration is ephemeral and writes nothing.
     """
     from . import commands as commands_module
+    from .semantic_writes import DUPLICATE_SEMANTIC_ANCHOR
 
     if kind == "compilation":
         op: Any = commands_module.op_remember
@@ -673,9 +674,11 @@ def _contract_validation(root: Path, kind: str, payload: dict, *, why: str) -> d
         # str() carries the code as a prefix) must NOT masquerade as contract
         # blocks. Prefer a structured ``code`` attribute; fall back to the code
         # string appearing in the wrapped message.
+        code = getattr(exc, "code", None)
+        message = str(exc)
         is_contract_block = (
-            getattr(exc, "code", None) == "SEMANTIC_CONTRACT_BLOCKED"
-            or "SEMANTIC_CONTRACT_BLOCKED" in str(exc)
+            code == "SEMANTIC_CONTRACT_BLOCKED" or "SEMANTIC_CONTRACT_BLOCKED" in message
+            or code == DUPLICATE_SEMANTIC_ANCHOR or message.startswith(f"{DUPLICATE_SEMANTIC_ANCHOR}:")
         )
         if is_contract_block:
             invalid_finding = _finding(

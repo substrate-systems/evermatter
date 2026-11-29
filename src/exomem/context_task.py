@@ -99,7 +99,7 @@ def item_line(item: Mapping[str, Any], *, method: bool = False) -> str:
             # The line is part of the method, so the allowance charges it with the method. It carries only the title.
             return f"Approved procedure: {title}. Read it, then follow it where it fits."
         return f"Method: {title}. Read the source for applicability and exclusions."
-    line = f"{item.get('title', '')}: {item.get('reason', '')}"
+    line = f"{vault_skills.task_lead_label(item)}: {item.get('reason', '')}"
     # The listed links are served beside the lead, so the allowance charges them with it.
     # The title is page text, so it is quoted and escaped exactly as the hook renderer quotes it.
     links = [
@@ -185,33 +185,41 @@ def _unit_candidates(page: Any, selected: Any) -> tuple[list[Any], dict[str, str
     return candidates, categories
 
 
-def _method_refs(root: Path, page: Any, caller: Any, cache: dict, *, selected=None, admitted=None, check=None) -> tuple[str, ...]:
-    """Current method identities after unit admission, shared by refresh and discovery."""
-    key = page.rel_path, page.snapshot_hash
-    if key in cache:
-        return cache[key]
-    basis = lifecycle_statuses.Basis(root)
-    if not working_set._is_current_page(root, page.rel_path, status_basis=basis, page=page):
-        cache[key] = ()
-        return cache[key]
+def _method_refs(
+    root: Path, page: Any, caller: Any, *, basis, selected=None, admitted=None, check=None,
+) -> tuple[str, ...]:
+    """Method identities from a current page after unit admission."""
     (check or _deadline_check)()
     selected = selected or semantic_index.selected_parent_index_state(root, page.rel_path)
     if selected.parent_source_hash != page.snapshot_hash:
         raise ValueError("method source changed during selection")
     categories = context_roles.projection_categories(context_roles.load_roles(root), "method")
     if not any(unit.category in categories for unit in selected.document.units):
-        cache[key] = ()
-        return cache[key]
+        return ()
     candidates, category_by_ref = _unit_candidates(page, selected)
     if admitted is None:
         verdicts = egress.classify_units(root, [working_set._served_unit(item) for item in candidates], purpose=caller.purpose)
         admitted = tuple(item for item, verdict in zip(candidates, verdicts, strict=True) if verdict == egress.UNIT_KEPT)
     current = working_set_currency.annotate(admitted, status_basis=basis, visible=caller.visible)
-    cache[key] = tuple(
+    return tuple(
         item.ref for item in current
         if category_by_ref[item.ref] in categories and not working_set_currency.state(item, status_basis=basis)[0]
     )
-    return cache[key]
+
+
+def _current_methods(
+    root: Path, page: Any, caller: Any, *, selected=None, admitted=None, check=None,
+) -> tuple[bool, tuple[str, ...] | None]:
+    """Resolve page currency and method identities without rereading the admitted page."""
+    current = False
+    basis = lifecycle_statuses.Basis(root)
+    try:
+        current = working_set._is_current_page(root, page.rel_path, status_basis=basis, page=page)
+        methods = _method_refs(root, page, caller, basis=basis, selected=selected, admitted=admitted,
+                               check=check) if current else ()
+    except Exception:  # noqa: BLE001 - method selection failure leaves the admitted prose readable
+        methods = None
+    return current, methods
 
 
 @dataclass(frozen=True, slots=True)
@@ -225,6 +233,7 @@ class SourceProjection:
     carrier: str | None
     #: The page's stable memory ref, read from the raw frontmatter, for the approval verdict.
     ref: str | None = None
+    current: bool = False
 
 
 class TaskDeadline(TimeoutError):
@@ -238,6 +247,8 @@ def _deadline_check() -> None:
 
 #: Every request-budget stage of task discovery is named under this prefix, from the whole lane down to its links.
 DISCOVERY_STAGE_PREFIX = "working_set.task_context"
+#: The final guard's recheck of the served task sources, named when the call's deadline stops it.
+GUARD_STAGE = f"{DISCOVERY_STAGE_PREFIX}_guard"
 
 
 @dataclass
@@ -272,8 +283,17 @@ class Reach:
 _LANE_FAILED = "lane_failed"
 
 
-def _serve_without_deadline() -> None:
-    """The final guard re-reads only leads already served, so a deadline that has passed must not drop them."""
+def _serve_until_the_call_deadline() -> None:
+    """Let the final guard serve leads past the activation's own deadline, and one stage reserve past the call's.
+
+    The guard rechecks only leads already found, so a nearer activation deadline must not drop them. The stages
+    before it may run to the call's deadline, so it gets one stage reserve beyond it, within the time between
+    the request budget and the client's own timeout. On a starved host it once kept rechecking leads 12-32 s
+    past the deadline, and the packet missed a 60 s client timeout. `guarded` withholds the task context when
+    this stops it, as any failed recheck does, and names the stage.
+    """
+    if request_budget.request_overrun() > request_budget.ACTIVATION_STAGE_RESERVE_SECONDS:
+        raise TaskDeadline("the call's deadline arrived while the served task sources were rechecked")
 
 
 def full_source_access(root: Path, caller: Any, *, provider=None) -> bool:
@@ -297,7 +317,6 @@ def project_source(root: Path, source_ref: str, caller: Any, *, cache=None, expe
             or not caller.sees(source_ref) or not egress.quick_page_visible(root, source_ref, purpose=caller.purpose)):
         return None
     check()
-    method_cache = {}
     if full_source_access(root, caller, provider=provider):
         if expected_hash is not None:
             _raw, guard = vault.read_bounded_guarded_bytes(
@@ -307,15 +326,12 @@ def project_source(root: Path, source_ref: str, caller: Any, *, cache=None, expe
         page = _source(root, source_ref, caller)
         if page is None:
             return None
-        try:
-            methods = _method_refs(root, page, caller, method_cache, check=check)
-        except Exception:  # noqa: BLE001 - failed method currency leaves the source read route usable
-            methods = None
+        current, methods = _current_methods(root, page, caller, check=check)
         public = {"path": source_ref, "frontmatter": dict(page.frontmatter), "body": page.body}
         reference = procedure_approval.page_ref(page.frontmatter)
         result = SourceProjection(
             public, page.snapshot_hash, page.snapshot_hash, _with_skill(methods, public, reference),
-            egress.without_wikilinks(page.title), page.page_type, reference,
+            egress.without_wikilinks(page.title), page.page_type, reference, current=current,
         )
     else:
         with runtime_resources.semantic_preparation(root, path, check=check, expected_hash=expected_hash) as prepared:
@@ -374,16 +390,13 @@ def project_source(root: Path, source_ref: str, caller: Any, *, cache=None, expe
             metadata = released.get("frontmatter")
             title = (vault.resolve_display_title(metadata, released["body"], path) if isinstance(metadata, Mapping) else None)
             carrier = metadata.get("type") if isinstance(metadata, Mapping) else None
-            try:
-                methods = _method_refs(root, page, caller, method_cache, selected=selected, admitted=admitted, check=check)
-            except Exception:  # noqa: BLE001 - failed currency cannot remove admitted source prose
-                methods = None
+            current, methods = _current_methods(root, page, caller, selected=selected, admitted=admitted, check=check)
             prepared.guard.recheck(root)
             check()
             version = hashlib.sha256(json.dumps(released, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
             result = SourceProjection(released, page.snapshot_hash, version, _with_skill(methods, released, reference),
                                       egress.without_wikilinks(title) if title else None, carrier if isinstance(carrier, str) else None,
-                                      reference)
+                                      reference, current=current)
     if cache is not None and provider is None:
         cache[source_ref] = result
     return result
@@ -780,12 +793,16 @@ def compile_context(
         if reach is not None and any(gap.get("reason") == _LANE_FAILED for gap in missing):
             reach.stop(_LANE_FAILED)
         candidates = []
+        routed = set()
+        current = set()
         identities: dict[tuple[str, str], dict[str, Any]] = {}
         methods_by_source: dict[str, list[dict[str, Any]]] = {}
         contract_chars = int(
             activation_conventions.load_conventions(root).conventions.budget("method_contract_max_chars") or 0
         )
         for candidate in discovered:
+            if candidate.pop("routed", False):
+                routed.add(candidate["source_ref"])
             try:
                 with find_types.timing_span(timings, "working_set.task_context_projection"):
                     source = project_source(root, candidate["source_ref"], caller, cache=sources)
@@ -807,6 +824,10 @@ def compile_context(
                 item["ref"] = source.public.get("ref") or source.public["path"]
             if source.title:
                 item["title"] = source.title
+            if skill := vault_skills.recognise(source.public["path"], source.public.get("frontmatter")):
+                # The catalogue arrives once per conversation, so a skill lead says what it is on every turn. Its
+                # description stays in the catalogue: a lead must stay cheap.
+                item["kind"], item["name"] = SKILL_KIND, skill.name
             if source.carrier:
                 item["carrier"] = source.carrier
             identity = item["ref"], item["source_version"]
@@ -816,12 +837,16 @@ def compile_context(
                 continue
             identities[identity] = item
             candidates.append(item)
+            if source.current:
+                current.add(item["source_ref"])
             if source.methods is None:
                 _add_missing(block, "lane_failed")
             if items := _method_items(
                 source, candidate["source_ref"],
             ):
                 methods_by_source.setdefault(candidate["source_ref"], []).extend(items)
+        if len(candidates) > 1 and full_source_access(root, caller):
+            working_set_runtime.prefer_named_task_notes(root, turn, candidates, routed, current)
         with find_types.timing_span(timings, "working_set.method_fit"):
             selected, block["method_fit"] = _selected_methods(
                 root, caller=caller, catalogue=catalogue, turn=turn, conversation=conversation, sources=sources,
@@ -842,7 +867,8 @@ def compile_context(
             )
         with find_types.timing_span(timings, "working_set.approvals"):
             kept = {item["source_ref"] for item in candidates}
-            kept |= {declared_by_lead[path] for path in kept if path in declared_by_lead}
+            declared = {declared_by_lead[path] for path in kept if path in declared_by_lead}
+            kept |= declared
             verdicts, checked = approvals(
                 root, {path: sources[path] for path in methods_by_source if path in kept},
             )
@@ -861,6 +887,14 @@ def compile_context(
                     method["attribution"] = approved_title(sources[path])
                     # The read handle is the stable ref, never the path: a rename must not put words into the line.
                     method["read_ref"] = sources[path].ref
+        # Retrieval rank decides which leads appear and never which pages the agent is told to read first. A lead's
+        # methods are served only when the owner approved them (an item carries `approval` only then, and a skill
+        # never does: the catalogue offers it), or when a collection declared the page as its capture method. The
+        # method-fit judgment's own selections are served apart from the leads, and only in the `ready` state. A
+        # lead that serves no method stays a candidate.
+        for path, methods in methods_by_source.items():
+            if path not in declared:
+                methods[:] = [method for method in methods if "approval" in method]
         target_paths: dict[str, str] = {}
         for reason in working_set.attach_task_links(
             root, candidates, link_targets=link_targets, caller=caller, timings=timings, target_paths=target_paths,
@@ -1023,12 +1057,18 @@ def guarded(root: Path, caller: Any, block: Mapping[str, Any], *, limit: int) ->
                     return empty("partial", reset=True)
                 if path not in sources:
                     sources[path] = project_source(
-                        root, path, caller, expected_hash=expected, check=_serve_without_deadline,
+                        root, path, caller, expected_hash=expected, check=_serve_until_the_call_deadline,
                     )
                 source = sources[path]
                 if (source is None or source.version != item["source_version"]
                         or (method and not _holds_method(source, item["ref"]))):
                     return empty("partial", reset=True)
+            except TaskDeadline:
+                # Named here, where the context is withheld: a stop that a helper swallowed withheld nothing.
+                working_set.note_stopped(GUARD_STAGE)
+                stopped = empty("partial", reset=True)
+                _add_missing(stopped, "budget")
+                return stopped
             except Exception:  # noqa: BLE001 - source races and admission failures release no projection
                 return empty("partial", reset=True)
     return result

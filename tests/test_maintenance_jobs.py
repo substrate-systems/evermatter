@@ -176,6 +176,147 @@ def test_an_interrupted_source_preview_never_publishes_its_staged_result(server,
     }
 
 
+@pytest.mark.parametrize("phase", ["staging", "publication"])
+def test_a_source_preview_deadline_discards_the_report(server, vault, monkeypatch, phase):
+    reached = threading.Event()
+    original_open = maintenance_jobs._open
+
+    def expire_work_budget():
+        check = request_budget.current_checkpoint()
+        if check is not None:
+            reached.set()
+            check.budget.deadline = 0
+
+    def open_observed(*args, **kwargs):
+        conn = original_open(*args, **kwargs)
+        if maintenance_jobs._JOB.get() is not None:
+            def observe(statement):
+                if statement.lstrip().startswith("INSERT OR REPLACE INTO held_evidence"):
+                    expire_work_budget()
+
+            conn.set_trace_callback(observe)
+        return conn
+
+    if phase == "publication":
+        monkeypatch.setattr(maintenance_jobs, "_open", open_observed)
+
+    def build(_stop):
+        def entries():
+            yield "rewritten", "Notes/staged.md", None
+            if phase == "staging":
+                expire_work_budget()
+            yield "rewritten", "Notes/remaining.md", None
+
+        return {"preview_digest": "unpublished"}, entries(), {"Notes/staged.md": {"private": "proof"}}
+
+    identity = {"binding": "owner-binding", "request_key": "source-request", "snapshot_key": "snapshot"}
+    handle = maintenance_jobs.start_source_preview(vault, **identity, build=build)
+    run_id = handle["run_id"]
+    status = _source_preview_terminal(vault, **identity, run_id=run_id, cursor="0")
+
+    assert reached.is_set()
+    assert status == {"run_id": run_id, "state": "interrupted"}
+    with maintenance_jobs._store(vault, create=False) as conn:
+        for table in ("entries", "held_evidence"):
+            assert conn.execute(f"SELECT COUNT(*) FROM {table} WHERE run_id = ?", (run_id,)).fetchone()[0] == 0
+    next_run = maintenance_jobs.start_source_preview(
+        vault, **identity, build=lambda _stop: ({"preview_digest": "complete"}, ()),
+    )
+    assert _source_preview_terminal(vault, **identity, run_id=next_run["run_id"])["state"] == "completed"
+
+
+def test_source_preview_keeps_an_acknowledged_commit_after_its_deadline(server, vault, monkeypatch):
+    admitted = threading.Event()
+    original_open = maintenance_jobs._open
+
+    def open_observed(*args, **kwargs):
+        conn = original_open(*args, **kwargs)
+        check = request_budget.current_checkpoint()
+        if check is not None and maintenance_jobs._JOB.get() is not None:
+            writing_report = False
+
+            def observe(statement):
+                nonlocal writing_report
+                if statement.lstrip().startswith("INSERT INTO entries"):
+                    writing_report = True
+                if writing_report and statement == "COMMIT":
+                    check.budget.deadline = 0
+                    admitted.set()
+
+            conn.set_trace_callback(observe)
+        return conn
+
+    monkeypatch.setattr(maintenance_jobs, "_open", open_observed)
+    identity = {"binding": "owner-binding", "request_key": "source-request", "snapshot_key": "snapshot"}
+
+    def build(_stop):
+        return {"preview_digest": "complete"}, [("rewritten", "Notes/current.md", None)]
+
+    handle = maintenance_jobs.start_source_preview(vault, **identity, build=build)
+    run_id = handle["run_id"]
+    status = _source_preview_terminal(vault, **identity, run_id=run_id)
+
+    assert admitted.is_set()
+    assert status == {
+        "run_id": run_id, "state": "completed", "result": {"preview_digest": "complete"},
+        "next_cursor": "0", "snapshot_current": True,
+    }
+    assert maintenance_jobs.start_source_preview(vault, **identity, build=build) == {
+        "run_id": run_id, "state": "completed",
+    }
+
+
+def test_source_preview_publication_does_not_wait_on_a_busy_job_store(server, vault):
+    building, can_publish = threading.Event(), threading.Event()
+    identity = {"binding": "owner-binding", "request_key": "source-request", "snapshot_key": "snapshot"}
+
+    def build(_stop):
+        building.set()
+        assert can_publish.wait(_DEADLINE_SECONDS)
+        return {"preview_digest": "unpublished"}, [("rewritten", "Notes/staged.md", None)]
+
+    handle = maintenance_jobs.start_source_preview(vault, **identity, build=build)
+    run_id = handle["run_id"]
+    assert building.wait(_DEADLINE_SECONDS)
+    with maintenance_jobs._LIVE_LOCK, maintenance_jobs._store(vault, create=True) as writer:
+        writer.execute("BEGIN IMMEDIATE")
+        try:
+            live = maintenance_jobs._registered_job(run_id)
+            assert live is not None
+            worker = live.thread
+            can_publish.set()
+            assert worker is not None
+            worker.join(2)
+            assert not worker.is_alive()
+        finally:
+            writer.rollback()
+            can_publish.set()
+
+    status = _source_preview_terminal(vault, **identity, run_id=run_id, cursor="0")
+    assert status == {"run_id": run_id, "state": "interrupted"}
+    next_run = maintenance_jobs.start_source_preview(
+        vault, **identity, build=lambda _stop: ({"preview_digest": "complete"}, ()),
+    )
+    assert _source_preview_terminal(vault, **identity, run_id=next_run["run_id"])["state"] == "completed"
+
+
+def test_a_source_preview_that_refuses_after_its_stop_ends_interrupted(server, vault):
+    building = threading.Event()
+
+    def build(stop):
+        building.set()
+        assert stop.wait(_DEADLINE_SECONDS)
+        raise OpError("NOT_FOUND", "The build noticed its stop.")
+
+    identity = {"binding": "owner-binding", "request_key": "source-request", "snapshot_key": "snapshot"}
+    handle = maintenance_jobs.start_source_preview(vault, **identity, build=build)
+    assert building.wait(_DEADLINE_SECONDS)
+    maintenance_jobs.stop_all(vault, wait=_DEADLINE_SECONDS)
+    assert maintenance_jobs.source_preview_status(vault, **identity, run_id=handle["run_id"]) == {
+        "run_id": handle["run_id"], "state": "interrupted",
+    }
+
+
 def test_a_source_preview_claim_does_not_wait_for_a_busy_job_store(server, vault):
     def unexpected_build(_stop):
         pytest.fail("the busy store must leave the worker unstarted")
@@ -288,6 +429,7 @@ _DOOR_OPERATIONS = {
     "capture-metadata": "maintenance.capture_metadata",
     "convert-originals": "maintenance.convert_originals",
     "fix": "maintenance.fix",
+    "path-variants": "maintenance.path_variants",
     "reconcile": "maintenance.reconcile",
     "maintenance-job": "maintenance.job",
     "maintenance-job-cancel": "maintenance.cancel_job",
@@ -673,6 +815,79 @@ def test_start_without_plan_and_reason_is_refused_and_leaves_no_job(server, vaul
     assert refused["error"]["message"].endswith("Nothing was saved.")
     assert _jobs(listed) == []
     assert _page_ids(vault) == before
+
+
+@pytest.mark.skipif(sys.platform in {"win32", "darwin"}, reason="needs a case-sensitive volume")
+def test_a_remote_merge_of_folder_splits_runs_as_the_owners_previewed_job(server, vault) -> None:
+    """Defect: a request-bound merge moves about one file per call on a large vault, so the owner cannot finish it."""
+    evidence = vault / "Knowledge Base" / "Evidence"
+    for folder, names in (("Garden", ("a", "b", "c")), ("garden", ("d", "e"))):
+        (evidence / folder).mkdir(parents=True)
+        for name in names:
+            (evidence / folder / f"{name}.md").write_text("---\ntype: note\n---\n\nBody.\n", encoding="utf-8")
+
+    async def scenario(client):
+        handle, previewed = await _preview_job(client, {"kind": "path-variants"})
+        planned = await _receipt_entries(client, handle["run_id"])
+        started = await _call(client, "repair_memory", {
+            "kind": "path-variants", "dry_run": False,
+            "plan_id": previewed["receipt"]["result"]["plan_id"], "why": "merge the garden split",
+        })
+        merged = await _until_terminal(client, started["run_id"])
+        return previewed, planned, started, merged, await _receipt_entries(client, started["run_id"])
+
+    previewed, planned, started, merged, entries = _session(server, scenario)
+
+    assert previewed["state"] == "completed"
+    assert {(entry["path"], entry["value"]) for entry in planned if entry["kind"] == "planned"} == {
+        *((f"Knowledge Base/Evidence/garden/{name}.md", f"Knowledge Base/Evidence/Garden/{name}.md") for name in ("d", "e")),
+        ("Knowledge Base/Evidence/garden", "removed once empty"),
+    }
+    assert started["state"] == "running"
+    assert merged["state"] == "completed" and merged["receipt"]["notes"]["outcome"] == "committed"
+    assert {entry["path"] for entry in entries if entry["kind"] == "committed"} == {
+        f"Knowledge Base/Evidence/Garden/{name}.md" for name in ("d", "e")
+    }
+    assert not (evidence / "garden").exists()
+
+
+@pytest.mark.skipif(sys.platform in {"win32", "darwin"}, reason="needs a case-sensitive volume")
+def test_a_remote_merge_lists_each_refused_move_with_its_reason(server, vault, monkeypatch) -> None:
+    """Defect: a remote owner sees only a count of skipped moves, never which files or why."""
+    from exomem import path_variants
+
+    evidence = vault / "Knowledge Base" / "Evidence"
+    for folder, names in (("Garden", ("a", "b", "c")), ("garden", ("d", "e"))):
+        (evidence / folder).mkdir(parents=True)
+        for name in names:
+            (evidence / folder / f"{name}.md").write_text("---\ntype: note\n---\n\nBody.\n", encoding="utf-8")
+    moving = path_variants._move
+    refused = "Knowledge Base/Evidence/garden/e.md"
+
+    def move(root, unit):
+        # The ordinary move refuses this one, as it does a page an append-only referrer cannot repoint.
+        if unit["from"] == refused:
+            return {"path": refused, "code": "APPEND_ONLY", "reason": "a referrer cannot be repointed"}
+        return moving(root, unit)
+
+    monkeypatch.setattr(path_variants, "_move", move)
+
+    async def scenario(client):
+        _, previewed = await _preview_job(client, {"kind": "path-variants"})
+        started = await _call(client, "repair_memory", {
+            "kind": "path-variants", "dry_run": False,
+            "plan_id": previewed["receipt"]["result"]["plan_id"], "why": "merge the garden split",
+        })
+        merged = await _until_terminal(client, started["run_id"])
+        return merged, await _receipt_entries(client, started["run_id"])
+
+    merged, entries = _session(server, scenario)
+
+    assert merged["receipt"]["notes"]["outcome"] == "partial"
+    assert [(entry["path"], entry["value"]) for entry in entries if entry["kind"] == "skipped"] == [
+        (refused, "APPEND_ONLY: a referrer cannot be repointed")
+    ]
+    assert (evidence / "garden" / "e.md").is_file()
 
 
 def test_a_remote_conversion_runs_only_as_the_owners_previewed_job(server, vault, monkeypatch) -> None:

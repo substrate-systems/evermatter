@@ -263,6 +263,46 @@ def validate_new_row(
         _validate_body(body)
 
 
+def _registered_classes(
+    root: Path, manifest: collections.CollectionManifest, values: Mapping[str, Any]
+) -> Mapping[str, Any]:
+    """The row with its own `sensitivity` classes in canonical form, or a refusal naming the registered keys.
+
+    Every collection, file or store, takes the same check that a page capture applies, so a row never keeps a
+    class that a policy would read as unclassified.
+    """
+    from . import sensitivity_classes
+    from .collection_store import governance
+
+    own = governance._own_classes(manifest.schema, values)
+    if not own:
+        return values
+    try:
+        canonical = sensitivity_classes.validated(root, own)
+    except sensitivity_classes.SensitivityError as error:
+        issue = {"field": governance.SENSITIVITY, "code": error.code, "reason": error.reason}
+        raise collections.CollectionError(
+            error.code, error.reason, {"field": governance.SENSITIVITY, "issues": [issue]}) from error
+    return {**values, governance.SENSITIVITY: list(canonical)}
+
+
+def _with_row_sensitivity(
+    root: Path, manifest: collections.CollectionManifest, values: Mapping[str, Any], result: dict[str, Any],
+    *, rel_path: str,
+) -> dict[str, Any]:
+    """A committed row's result with its own classes, as a page capture reports them. The classes are the
+    canonical ones `_registered_classes` already checked, so nothing is validated after the write; a row
+    without classes reports nothing, and a store collection's own report stays as it is."""
+    from . import sensitivity_classes
+    from .collection_store import governance
+
+    own = governance._own_classes(manifest.schema, values)
+    if not own or "sensitivity" in result:
+        return result
+    found = sensitivity_classes.Classification(tuple(own), sensitivity_classes.BASIS_DECLARED)
+    return {**result, "sensitivity": sensitivity_classes.report(root, found, rel_path=rel_path)}
+
+
 def append_record(
     vault_root: Path,
     collection: str | Path | collections.CollectionManifest,
@@ -295,6 +335,7 @@ def append_record(
     supplied_manifest = record_governance.resolve_collection_for_mutation(root, collection)
     if supplied_manifest.storage.strategy == "dataset":
         record_formats.load_adapter(root, supplied_manifest).refuse_mutation("append")
+    overrides = _registered_classes(root, supplied_manifest, overrides)
     key = (
         _validate_item_key(item_key, manifest=supplied_manifest, candidate=overrides)
         if item_key
@@ -608,6 +649,7 @@ def append_record(
     )
     sweep = _capture_sweep_carrier(root, after_manifest, key=key)
     committed = {"due_state": advisory, **committed} if advisory else committed
+    committed = _with_row_sensitivity(root, after_manifest, values, committed, rel_path=committed_path)
     return {"capture_sweep": sweep, **committed} if sweep else committed
 
 
@@ -1181,9 +1223,15 @@ def _bulk_sources_field(manifest: collections.CollectionManifest) -> bool:
 
 
 def _bulk_row_values(
-    manifest: collections.CollectionManifest, item: Mapping[str, Any], source_rel: str
+    manifest: collections.CollectionManifest, item: Mapping[str, Any], source_rel: str, *, root: Path | None
 ) -> dict[str, Any]:
-    """A bulk row's validated values: its item plus, where declared, a link to its source."""
+    """A bulk row's validated values: its item plus, where declared, a link to its source.
+
+    The row's own `sensitivity` classes take the registry check, so the file bulk path, the store bulk path, an
+    import batch and its preview refuse the same rows. A derived collection skips it: its rows keep no governance
+    metadata, and a rebuild replays the import log, which a class retired since the import must not refuse. Its
+    rebuild has no vault ``root`` to pass, so ``root`` may be ``None`` only for a derived manifest.
+    """
     values = dict(item)
     if _bulk_sources_field(manifest):
         link = _bulk_source_link(source_rel)
@@ -1192,7 +1240,8 @@ def _bulk_row_values(
             values["sources"] = [link]
         elif isinstance(listed, list) and link not in listed:
             values["sources"] = [*listed, link]
-    return _validate_values(manifest, values)
+    validated = _validate_values(manifest, values)
+    return validated if manifest.derived else dict(_registered_classes(root, manifest, validated))
 
 
 def resolve_preserved_source(
@@ -1422,7 +1471,7 @@ def bulk_upsert_records(
                     )
                     continue
                 source_rel, source_guard_row = resolved.path, resolved.guard
-                values = _bulk_row_values(manifest, raw["item"], source_rel)
+                values = _bulk_row_values(manifest, raw["item"], source_rel, root=root)
             except collections.CollectionError as error:
                 outcomes.append(_bulk_error_row(index, error))
                 continue
@@ -1842,6 +1891,98 @@ def bulk_upsert_records(
         )
 
 
+@dataclass(frozen=True, slots=True)
+class _FileUpdateTarget:
+    snapshot: record_formats.AdapterSnapshot
+    record: record_formats.Record
+    source_path: Path
+    source_bytes: bytes
+    source_text: str
+    source_guard: vault.PathGuard
+    source_hash: str
+    values: dict[str, Any]
+
+
+def _file_update_target(
+    root, manifest, item_key, changes, delete_fields, expected_container_hash, expected_item_version,
+    *, validate_snapshot=None,
+) -> _FileUpdateTarget:
+    """Read and check the file-backed row and its guards before judging any new value."""
+    adapter = record_formats.load_adapter(root, manifest)
+    if not adapter.mutable:
+        adapter.refuse_mutation("update")
+    _require_activity_log(root)
+    is_log = manifest.storage.strategy == "markdown-log"
+    if is_log:
+        source_bytes, source_guard = _read_record_bytes(root, manifest.storage.source)
+        source_text = source_bytes.decode("utf-8")
+        snapshot = adapter.read_bytes(source_bytes, manifest_version=manifest.manifest_version)  # type: ignore[attr-defined]
+        _expect_hash(expected_container_hash, hashlib.sha256(source_bytes).hexdigest(), "container")
+    else:
+        snapshot = adapter.read()
+    matches = [record for record in snapshot.records if record.identity.key == item_key]
+    if not matches:
+        raise collections.CollectionError("RECORD_NOT_FOUND", "record key does not exist")
+    if len(matches) != 1 or matches[0].ambiguous:
+        raise collections.CollectionError("AMBIGUOUS_RECORD", "record key is ambiguous")
+    record = matches[0]
+    final_values = dict(record.values)
+    for name in delete_fields:
+        final_values.pop(name, None)
+    final_values.update(changes)
+    if validate_snapshot is not None:
+        validate_snapshot(manifest, snapshot, item_key, dict(final_values))
+    if not is_log:
+        source_bytes, source_guard = _read_record_bytes(root, record.source.path)
+        source_text = source_bytes.decode("utf-8")
+    current_hash = hashlib.sha256(source_bytes).hexdigest()
+    current_item_hash = (hashlib.sha256(source_bytes[record.span.start : record.span.end]).hexdigest()
+                         if is_log else current_hash)
+    if record.source.hash != current_item_hash:
+        raise collections.CollectionError("STALE_RECORD", "record changed while resolving update")
+    if not is_log:
+        _expect_hash(expected_container_hash, snapshot.snapshot, "container")
+    _expect_hash(expected_item_version, record.source.hash, "item")
+    return _FileUpdateTarget(snapshot, record, root / record.source.path, source_bytes,
+                             source_text, source_guard, current_hash, final_values)
+
+
+def file_save_value_refusal(root, manifest, action, arguments):
+    """Check a plain file-backed Records write as far as its row-value validation."""
+    _validate_why(arguments.get("why"))
+    _validate_hold(True if arguments.get("hold") is None else arguments["hold"])
+    manifest, _, _ = _load_guarded_manifest(root, manifest)
+    body = arguments.get("body")
+    if body is not None:
+        _validate_body(body)
+    if action == "append":
+        if manifest.storage.strategy == "dataset" or (body and manifest.storage.strategy == "markdown-log"):
+            return None
+        values = arguments["item"]
+        _refuse_excluded_authored_names(values)
+        values = _registered_classes(root, manifest, values)
+        if key := arguments.get("item_key"):
+            _validate_item_key(key, manifest=manifest, candidate=values)
+        written = None
+    else:
+        changes = arguments["changes"]
+        key = _validate_update_item_key(root, manifest, arguments.get("item_key"), changes)
+        _refuse_excluded_authored_names(changes)
+        if (arguments.get("refresh_presentation") is True
+                and manifest.record_presentation is None and manifest.item_presentation is None):
+            return None
+        record_governance.require_mutation_visibility(root, manifest)
+        written = _registered_classes(root, manifest, changes)
+        target = _file_update_target(root, manifest, key, written, (),
+                                     arguments.get("expected_container_hash"), arguments.get("expected_item_version"))
+        values = target.values
+    try:
+        _validate_values(manifest, values, written=written)
+    except collections.CollectionError as error:
+        return error
+    return None
+
+
 def update_record(
     vault_root: Path,
     collection: str | Path | collections.CollectionManifest,
@@ -1910,59 +2051,16 @@ def update_record(
                 "INVALID_RECORD_PRESENTATION", "collection has no presentation recipe"
             )
         record_governance.require_mutation_visibility(root, manifest)
-        adapter = record_formats.load_adapter(root, manifest)
-        if not adapter.mutable:
-            adapter.refuse_mutation("update")
-        _require_activity_log(root)
-        directory_guards: tuple[vault.DirectoryCensusGuard, ...] = ()
-        if manifest.storage.strategy == "markdown-log":
-            source_bytes, source_guard = _read_record_bytes(root, manifest.storage.source)
-            source_text = source_bytes.decode("utf-8")
-            snapshot = adapter.read_bytes(source_bytes, manifest_version=manifest.manifest_version)  # type: ignore[attr-defined]
-            _expect_hash(
-                expected_container_hash,
-                hashlib.sha256(source_bytes).hexdigest(),
-                "container",
-            )
-        else:
-            snapshot = adapter.read()
-            directory_guards = snapshot.directory_guards
-            source_text = ""
-            source_bytes = b""
-            source_guard = None
-        matches = [record for record in snapshot.records if record.identity.key == item_key]
-        if not matches:
-            raise collections.CollectionError("RECORD_NOT_FOUND", "record key does not exist")
-        if len(matches) != 1 or matches[0].ambiguous:
-            raise collections.CollectionError("AMBIGUOUS_RECORD", "record key is ambiguous")
-        record = matches[0]
-        final_values = dict(record.values)
-        for name in delete_fields:
-            final_values.pop(name, None)
-        final_values.update(changes)
-        if validate_snapshot is not None:
-            validate_snapshot(manifest, snapshot, item_key, final_values)
-        source_path = root / record.source.path
-        if manifest.storage.strategy != "markdown-log":
-            source_bytes, source_guard = _read_record_bytes(root, record.source.path)
-            source_text = source_bytes.decode("utf-8")
-        current_hash = hashlib.sha256(source_bytes).hexdigest()
-        current_item_hash = (
-            hashlib.sha256(source_bytes[record.span.start : record.span.end]).hexdigest()
-            if manifest.storage.strategy == "markdown-log"
-            else current_hash
+        changes = _registered_classes(root, manifest, changes)
+        target = _file_update_target(
+            root, manifest, item_key, changes, delete_fields, expected_container_hash, expected_item_version,
+            validate_snapshot=validate_snapshot,
         )
-        if record.source.hash != current_item_hash:
-            raise collections.CollectionError(
-                "STALE_RECORD", "record changed while resolving update"
-            )
-        if manifest.storage.strategy != "markdown-log":
-            _expect_hash(expected_container_hash, snapshot.snapshot, "container")
-        _expect_hash(expected_item_version, record.source.hash, "item")
-        merged = dict(record.values)
-        for name in delete_fields:
-            merged.pop(name, None)
-        merged.update(changes)
+        snapshot, record = target.snapshot, target.record
+        directory_guards = snapshot.directory_guards
+        source_path, source_bytes, source_text = target.source_path, target.source_bytes, target.source_text
+        source_guard, current_hash = target.source_guard, target.source_hash
+        merged = target.values
         try:
             values = _validate_values(manifest, merged, written=changes)
         except collections.CollectionError as error:
@@ -3051,6 +3149,7 @@ def _validate_revision_manifest(
         root, root / current.path, manifest_text.encode("utf-8")
     )
     _refuse_excluded_manifest_fields(proposed)
+    collections.require_valid_subject(proposed)
     if proposed.view_diagnostics:
         diagnostic = proposed.view_diagnostics[0]
         raise collections.CollectionError(diagnostic.code, diagnostic.reason)
@@ -3464,6 +3563,7 @@ def _preflight_collection_create(
         )
     manifest = collections.parse_manifest_bytes(root, path, manifest_text.encode("utf-8"))
     _refuse_excluded_manifest_fields(manifest)
+    collections.require_valid_subject(manifest)
     if manifest.view_diagnostics:
         diagnostic = manifest.view_diagnostics[0]
         raise collections.CollectionError(diagnostic.code, diagnostic.reason)
@@ -4666,6 +4766,22 @@ def _issue_refusal(issues: list[_Issue]) -> collections.CollectionError:
     return collections.CollectionError(first.code, first.headline or first.reason, details)
 
 
+def supplied_value_refusal(
+    manifest: collections.CollectionManifest, values: Mapping[str, Any]
+) -> collections.CollectionError | None:
+    """The refusal that a write of `values` gets from the manifest's per-field rules alone, or None.
+
+    It runs the collector that `_validate_values` runs, over the declared fields that `values` names.
+    Nothing else decides it: not a required field, an undeclared name or the row's round trip, which
+    another field, a held candidate or an earlier write can still change. A value it refuses, the commit
+    refuses with the same code, field and allowed values.
+    """
+    issues: list[_Issue] = []
+    supplied = {name: value for name, value in values.items() if name in manifest.schema.fields}
+    _collect_schema_issues(manifest.schema, supplied, issues, supplied, check_required=False)
+    return _issue_refusal(issues) if issues else None
+
+
 def _value_class(value: Any) -> str:
     """The received value's JSON class, never the value itself."""
     if value is None:
@@ -4690,12 +4806,14 @@ def _collect_schema_issues(
     values: Mapping[str, Any],
     issues: list[_Issue],
     written: Collection[str] | None,
+    *,
+    check_required: bool = True,
 ) -> dict[str, Any]:
     """Run the shipped per-field schema rules field by field, in declared order."""
     value = dict(values)
     for name, spec in schema.fields.items():
         supplied = written is None or name in written
-        if spec.required and (name not in value or (supplied and value[name] is None)):
+        if check_required and spec.required and (name not in value or (supplied and value[name] is None)):
             gap = "missing" if name not in value else "null"
             issues.append(
                 _Issue(
@@ -4816,7 +4934,15 @@ def _refuse_excluded_authored_names(names: object) -> None:
 
 
 def _refuse_store_only_features(manifest: collections.CollectionManifest) -> None:
-    """A file collection is one view per row; summary rows and row references live only in a store collection."""
+    """A file collection is one view per row; summary rows, row references and a class floor live only in a store collection."""
+    if manifest.sensitivity:
+        raise collections.CollectionError(
+            "INVALID_COLLECTION_MANIFEST",
+            "a file collection keeps no row governance metadata to carry a sensitivity floor; only a store "
+            "collection can declare one",
+            {"field": "sensitivity", "received": list(manifest.sensitivity),
+             "expected": "a collection whose rows live in the store", "example": "remove the sensitivity declaration"},
+        )
     if found := collections.declared_references(manifest.schema):
         raise collections.CollectionError(
             "INVALID_FIELD_REFERENCE",

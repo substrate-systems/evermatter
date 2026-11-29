@@ -32,7 +32,7 @@ from exomem.governance.principal import library_scope
 
 
 def before_timeline_facts(patch):
-    """Let the maintained writer seed a store from before schema 21, which has no timeline fact tables.
+    """Let the maintained writer seed a store from before schema 22, which has no timeline fact tables.
 
     An edit reads its row's latest effective times from those tables. A store before them holds no stated
     time, so every write it took is current, as the release that wrote it placed it. It has no span index
@@ -93,7 +93,7 @@ def before_retractable_rows(patch):
 
         return filled
 
-    before_timeline_facts(patch)  # a store from before schema 19 is also from before schema 21
+    before_timeline_facts(patch)  # a store from before schema 19 is also from before schema 22
     patch.setattr(schema, "ensure_schema", seeding_schema)
     patch.setattr(connection.WriterConnection, "close", closing_store)
     patch.setattr(snapshot, "_backup_fill", copying(backup_fill))

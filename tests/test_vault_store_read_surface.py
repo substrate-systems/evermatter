@@ -27,6 +27,7 @@ from test_vault_store_graph_readers import (
     CLAIM,
     LAMP,
     UNIT_PAGES,
+    comparable_graph,
     record_store_reads,
     write_pages,
 )
@@ -108,6 +109,7 @@ SAMPLES = {
     "query_data": {"path": DATA},
     "list_directory": {"path": "Knowledge Base/Notes", "recursive": True},
     "list_trash": {},
+    "manage_faces:status": {"action": "status"},
     "list_inbound_links": {"target": CLAIM},
     "schema_memory:infer": {"operation": "infer", "subject": "categories"},
     "schema_memory:validate": {"operation": "validate", "subject": "categories"},
@@ -222,6 +224,7 @@ SAMPLES = {
     "maintain_memory:maintenance-job": {"mode": "maintenance-job"},
     "maintain_memory:structured-files": {"mode": "structured-files", "collection": DATASET},
     "maintain_memory:tag-variants": {"mode": "tag-variants"},
+    "maintain_memory:path-variants": {"mode": "path-variants"},
     "maintain_memory:collections-store": {"mode": "collections-store"},
     "maintain_memory:collections-store-adopt-local": {"mode": "collections-store-adopt-local"},
     "maintain_memory:collections-store-export": {"mode": "collections-store-export"},
@@ -249,6 +252,10 @@ SAMPLES = {
         "new_path": "Knowledge Base/Notes/Archive/Lantern Claim.md",
     },
     "manage_memory_file:trash-list": {"operation": "trash-list"},
+    "manage_memory_file:classify": {
+        "operation": "classify", "validate_only": True, "path": SOURCE, "sensitivity": ["identity"],
+        "reason": "The survey names the keeper",
+    },
     "manage_memory_file:propose-reclassification": {
         "operation": "propose-reclassification", "path": SOURCE, "source_kind": "article",
     },
@@ -409,9 +416,13 @@ class _RecordedArguments(dict):
 ADAPTER_ARGUMENTS = frozenset({"validate_only", "save", "dry_run", "apply", "path", "query", "family"})
 
 
-def test_the_inventory_knows_each_registry_that_the_classifier_reads():
+def test_the_inventory_knows_each_registry_that_the_classifier_reads(monkeypatch):
     """A selector value whose classification reads a further argument splits by a registry that
-    the inventory must list, or it samples one of that registry's values and skips the rest."""
+    the inventory must list, or it samples one of that registry's values and skips the rest. An argument
+    that only `invocation_writes_outside_writer` reads selects a write that skips the lease, not a read."""
+    # A write that skips the writer lease is still a write: it is outside the read surface. Patching its
+    # check out records only the reads that the read-only classification itself makes.
+    monkeypatch.setattr(commands, "invocation_writes_outside_writer", lambda command, kwargs: False)
     selectors = egress.selector_registry()
     for command in (*commands.COMMANDS, *commands.PRODUCT_COMMANDS):
         selector = egress.selector_for_command(command.name)
@@ -467,7 +478,7 @@ def answer(command, root, arguments, source_schema, *, store=False):
     return json.loads(json.dumps(value, default=str))
 
 
-def comparable(value, *, inbound_links=False):
+def comparable(value, *, inbound_links=False, prospective_relationships=False, graph_root=None):
     """Normalize response identity fields, retaining the content of a continuity token.
 
     The viewer's observed_at dates one observation. recall_context's
@@ -494,6 +505,15 @@ def comparable(value, *, inbound_links=False):
         generation.pop("index_generation", None)
     if "budget" in result:
         result["budget"].pop("serialized_chars", None)
+    if graph_root is not None and "graph" in result:
+        result["graph"] = comparable_graph(graph_root, result["graph"])
+    if prospective_relationships and "unit_ref" in result:
+        # Each preview allocates a fresh ID for its proposed row.
+        facts = result["semantic"]["contract_result"]["relation_disposition"]["qualifying_facts"]
+        for fact in facts:
+            if fact["logical_source_ref"] == result["unit_ref"]:
+                fact.pop("identity", None)
+        facts.sort(key=lambda fact: json.dumps(fact, sort_keys=True))
     if inbound_links:
         for container in (result, result.get("links")):
             if isinstance(container, dict) and isinstance(container.get("inbound"), list):
@@ -639,15 +659,20 @@ def test_each_registered_read_uses_the_store(vault, monkeypatch, record_property
         clear_reader_caches(vault)
         # Cache eviction also clears the watcher registry. Restore service readiness before
         # comparing bounded graph reads and complete link answers with the store's current rows.
-        if sample_arguments.get("links") or name == "viewer_map":
+        if sample_arguments.get("links") or name in {"viewer_map", "review_memory"}:
             freshness.seed(vault, "vault", (
                 (str(path), freshness.stat_signature(path)) for path in vaults.walk_vault_md(vault)
             ))
+            if name == "review_memory":
+                # Compare full annotations with the store's current structures, not a stale file catalogue.
+                assert lexstore.ensure_fresh(vault)
             assert epistemic_graph.EpistemicGraphIndex(vault).available()
         if sample_arguments.get("links"):
             assert vaults.prime_inbound_index(vault, eager=True)
         with scope():
-            before[caller] = comparable(answer(command, vault, arguments, source_schema), inbound_links=links)
+            before[caller] = comparable(
+                answer(command, vault, arguments, source_schema), inbound_links=links, graph_root=vault,
+            )
     # Exactly the listed samples refuse the owner, so the list counts the samples that prove only
     # an equal refusal.
     assert ("refusal" in before["owner"]) is (sample in OWNER_REFUSALS), f"file-mode sample: {before['owner']}"
@@ -673,6 +698,22 @@ def test_each_registered_read_uses_the_store(vault, monkeypatch, record_property
                 with scope():
                     before[caller] = comparable(answer(command, vault, arguments, source_schema), inbound_links=links)
     expected = copy.deepcopy(before)
+    if sample == "observe_memory:supersede":
+        # The store preview binds a stored relationship to its transition token.
+        for caller, scope in callers.items():
+            clear_reader_caches(vault)
+            with scope():
+                value = comparable(
+                    answer(command, vault, arguments, source_schema), inbound_links=links,
+                    prospective_relationships=caller == "owner",
+                )
+            if caller == "owner":
+                assert value["mutated"] is False
+                for field in ("operation", "path", "before_hash"):
+                    assert value[field] == before[caller][field]
+            else:
+                assert value == before[caller]
+            expected[caller] = value
     if name == "coordination_status":
         # Sidecar synchronization does not exist in store mode; assert the canonical revision instead.
         with read.snapshot(vault) as snapshot:
@@ -716,8 +757,13 @@ def test_each_registered_read_uses_the_store(vault, monkeypatch, record_property
         for caller, scope in callers.items():
             clear_reader_caches(vault)
             # Only migrated page rows count: a prospective destination or schema folder is no stored projection.
-            with scope(), record_store_reads(vault, monkeypatch, page_paths=owned) as events:
-                actual = comparable(answer(command, vault, arguments, source_schema, store=True), inbound_links=links)
+            with scope():
+                with record_store_reads(vault, monkeypatch, page_paths=owned) as events:
+                    raw = answer(command, vault, arguments, source_schema, store=True)
+                actual = comparable(
+                    raw, inbound_links=links, graph_root=vault,
+                    prospective_relationships=sample == "observe_memory:supersede" and caller == "owner",
+                )
             violations = []
             if actual != expected[caller]:
                 violations.append("answer differs")

@@ -8,6 +8,7 @@ import re
 import uuid
 from collections.abc import Mapping, Sequence
 from typing import Any, Literal, cast
+from urllib.parse import unquote
 
 from . import (
     capabilities,
@@ -21,6 +22,7 @@ from . import (
 from . import curation as curation_module
 from .kbdir import managed_join, managed_split
 from .operation_entries import OutcomeVerb
+from .speech_attach_schema import SPEECH_OPERATIONS
 
 log = logging.getLogger(__name__)
 
@@ -163,6 +165,13 @@ _MAX_DERIVED_DIAGNOSTICS = 9
 #: Each media operation and the outcome its result reports.
 # nosemgrep: ep-word-set -- the media tool's closed operations, each implemented by the media command.
 MEDIA_OUTCOMES = {"process": "processed", "retry": "retried", "reprocess": "reprocessed"}
+#: The speech-result fields of an attach or rename reply, which the agent reads as built.
+#: `speech_attach.reply` and `speaker_rename` bound each: the lists hold at most `MAX_NAMES` entries.
+_SPEECH_REPLY_FIELDS = (
+    "operation", "outcome", "media_type", "state", "sidecar_path", "extracted_by", "attached_digest",
+    "speakers", "speaker_verification", "names_not_carried", "prior_extraction", "speech_job", "renamed",
+    "next_action",
+)
 #: The media operations whose result reports how many jobs they requeued.
 MEDIA_REQUEUE_OPERATIONS = frozenset({"retry", "reprocess"})
 
@@ -495,7 +504,7 @@ def _adoption_control_projection(leaf: Mapping[str, Any]) -> dict[str, Any]:
     Without them the reply that must stop (`apply_stop`), that has a next page (`next_after`),
     that yielded the boundary to a waiting write (`stop_reason`) or that leaves staged files with
     the person (`finish.residual`) has the shape of ordinary progress. Each field is built by
-    `adoption_run` and is small: `stop_reason` is one token, `apply_stop` has five keys,
+    `adoption_run` and is small: `stop_reason` is one token, `apply_stop` has at most five keys,
     `next_actions` holds at most five entries of three strings, and `residual` counts files by a
     closed set of reasons. The inventory and the plan items are not copied. `residual` stays under
     `finish` because the next actions name it as `finish.residual`.
@@ -2247,16 +2256,18 @@ def with_leaf_index_observed(
     return source_result_attribution.carry(terminal, changed)
 
 
-def as_replay(terminal: Any) -> Any:
-    """Mark a stored terminal that answers a retry, so the reply says it is the earlier commit's.
+def as_replay(stored: Any) -> Any:
+    """Mark a stored reply that answers a retry, so the reply says it is the earlier call's.
 
     `mutated`, `request_id` and `receipt_id` stay those of the commit it replays: the egress
-    filter binds a unit write's parent on `mutated`, so a replay must not change it. Anything that
-    is not a terminal passes through.
+    filter binds a unit write's parent on `mutated`, so a replay must not change it. A leaf reply
+    that no commit wrapped (a paused preparation) carries the same marker. A value that is not a
+    mapping passes through, and so does a reply that defines its own `replayed` field (the
+    episode resume reply lists the leaves it replayed): the marker never overwrites it.
     """
-    if not isinstance(terminal, Mapping) or terminal.get("_terminal") != _TERMINAL_MARKER:
-        return terminal
-    return source_result_attribution.carry(terminal, {**terminal, "replayed": True})
+    if not isinstance(stored, Mapping) or "replayed" in stored:
+        return stored
+    return source_result_attribution.carry(stored, {**stored, "replayed": True})
 
 
 def replayed_terminal(
@@ -2588,13 +2599,20 @@ def _related_pages_projection(leaf: Any) -> list[Any] | None:
     return None
 
 
+def _is_adoption_leaf(leaf: Any) -> bool:
+    """Whether the leaf is an Adoption Studio call's reply, which carries its run's id."""
+    return isinstance(leaf, Mapping) and isinstance(leaf.get("run_id"), str) and leaf["run_id"].startswith("adr-")
+
+
 def _stated_outcome(leaf: Any) -> str | None:
-    """The sentence an approval leaf states itself.
+    """The sentence a leaf states itself in place of the generic "Saved" lead.
 
     An approval has no page `path` for `_user_summary` to name, and its outcome (approved, already
     approved, revoked, moved aside) depends on the ledger's state, so the leaf carries the sentence.
+    An import step that stopped before its end (`plan` or `finish` with a continuation) says so, because a
+    reader who stops at "Saved" never calls the step again.
     """
-    if not isinstance(leaf, Mapping) or leaf.get("operation") != "approve_procedure":
+    if not isinstance(leaf, Mapping) or not (leaf.get("operation") == "approve_procedure" or _is_adoption_leaf(leaf)):
         return None
     sentence = leaf.get("outcome")
     return sentence if isinstance(sentence, str) and sentence else None
@@ -2673,11 +2691,16 @@ def project_terminal(
             f"{user_summary}{_unfiled_record_clause(records_routing)} "
             f"({cloud_cell.store_identity()['name']})"
         )
-        # An update that dropped relations, or a compact observation whose source link went to the
-        # page, says so where the person reads, with the repair or the page field it cites.
+        # An update that dropped relations, a compact observation whose source link went to the
+        # page, or a dated observation reports its effect where the person reads the reply.
         if (
             isinstance(leaf, Mapping)
-            and (leaf.get("relations_dropped") or leaf.get("relations_cited"))
+            and (
+                leaf.get("relations_dropped")
+                or leaf.get("relations_cited")
+                or leaf.get("kind_defaulted")
+                or leaf.get("observation_at_end")
+            )
             and isinstance(leaf.get("outcome"), str)
         ):
             compact["user_summary"] += f". {leaf['outcome']}"
@@ -2762,6 +2785,8 @@ def project_terminal(
         compact.update({key: value for key, value in leaf.items() if key != "outcome"})
         if user_summary is None:
             compact["outcome"] = stated_outcome
+    elif isinstance(leaf, Mapping) and leaf.get("operation") in SPEECH_OPERATIONS:
+        compact.update({key: leaf[key] for key in _SPEECH_REPLY_FIELDS if key in leaf})
     elif isinstance(leaf, Mapping) and leaf.get("operation") == "configure_memory":
         # The configuration contract is metadata-only and bounded by the
         # canonical prominence vocabulary. Keep the newly effective contract
@@ -2805,11 +2830,7 @@ def project_terminal(
                 if key in leaf
             }
         )
-    elif (
-        isinstance(leaf, Mapping)
-        and isinstance(leaf.get("run_id"), str)
-        and str(leaf["run_id"]).startswith("adr-")
-    ):
+    elif _is_adoption_leaf(leaf):
         # An Adoption Studio call: the caller carries on with the run id, the plan id
         # and the continuation cursor, so these must survive the compact view. A `file`
         # reply is built small for this view: its state, summary, stop, person list and
@@ -2853,6 +2874,15 @@ def project_terminal(
             {key: leaf[key] for key in ("duplicate_of", "fields_not_applied", "same_url", "duplicate_check_unavailable")
              if key in leaf}
         )
+    if isinstance(leaf, Mapping) and isinstance(leaf.get("sensitivity"), Mapping):
+        # The classes the page records, from a write or from the earlier copy a repeat found, and what governs who
+        # reads them now; built by `sensitivity_classes.report`.
+        compact["sensitivity"] = leaf["sensitivity"]
+        # The record id a classify wrote: the caller passes it back as `revert_record` to undo the
+        # classification, so it must survive the default detail.
+        record = leaf.get("pointer_write")
+        if isinstance(record, str) and len(record) == 32 and all(c in "0123456789abcdef" for c in record):
+            compact["pointer_write"] = record
     if result.get("state") == "committed":
         compact.update(_commit_metadata_projection(leaf))
     compact.update(media_projection)
@@ -3108,7 +3138,7 @@ def _agent_reply(
     return reply, operational
 
 
-def _commit_metadata_projection(leaf: Any) -> dict[str, str]:
+def _commit_metadata_projection(leaf: Any) -> dict[str, Any]:
     """Preserve exact bounded identities, never page/unit bodies or diagnostics.
 
     Portable receipt recovery intentionally supplies no leaf; it cannot invent
@@ -3144,24 +3174,40 @@ def _commit_metadata_projection(leaf: Any) -> dict[str, str]:
         projection["after_hash"] = creation["after_hash"]
     for key in ("unit_ref", "removed_unit_ref"):
         value = leaf.get(key)
-        if not isinstance(value, str) or len(value) > 128:
-            continue
-        parent, separator, fragment = value.partition("#")
-        if (
-            separator
-            and parent.startswith("exomem://memory/")
-            and _normalized_uuid(parent.removeprefix("exomem://memory/"))
-            and (
-                re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,62}[A-Za-z0-9])?", fragment)
-                or re.fullmatch(r"unit-[0-9a-f]{64}", fragment)
-            )
-        ):
+        if isinstance(value, str) and _is_unit_receipt_ref(value):
             projection[key] = value
     for key in ("unit_id", "removed_unit_id"):
         # The short id an edit of that unit takes; a format check on a value this server mints.
         if page_ids.is_page_id(leaf.get(key)):
             projection[key] = leaf[key]
+    left = leaf.get("unchanged_referrers")
+    if "unit_ref" in projection and leaf.get("operation") == "move" and isinstance(left, list):
+        # The move bounded this list to admitted pages. Final path egress rechecks them.
+        projection["unchanged_referrers"] = [path for path in left if isinstance(path, str)]
     return projection
+
+
+def _is_unit_receipt_ref(value: str) -> bool:
+    """Accept the canonical unit reference shape before final path egress."""
+    from . import context_refs, semantic_units, vault
+
+    parent, separator, fragment = value.partition("#")
+    anchor = unquote(fragment)
+    if (
+        not separator or not anchor or len(anchor) > 128 or not anchor.isprintable()
+        or semantic_units._anchored_unit_ref(parent, anchor) != value
+    ):
+        return False
+    if parent.startswith("exomem://memory/"):
+        return _normalized_uuid(parent.removeprefix("exomem://memory/"))
+    if not parent.startswith("exomem://vault/"):
+        return False
+    path = unquote(parent.removeprefix("exomem://vault/"))
+    try:
+        vault._safe_guard_target(path)
+    except vault.PathGuardError:
+        return False
+    return path.lower().endswith(".md") and context_refs.vault_ref(path) == parent
 
 
 def valid_record_receipt(value: Any) -> bool:
