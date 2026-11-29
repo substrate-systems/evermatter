@@ -1457,6 +1457,8 @@ class Admission:
         started = time.monotonic()
         wait = intake_wait_seconds()
         deadline = started + wait
+        retry_deadline = started + (wait or _STORE_TIMEOUT_SECONDS)
+        retry_work_deadline = started + _STORE_TIMEOUT_SECONDS
         in_flight = False
         try:
             known = self.drainer.enter(self.origin)
@@ -1473,6 +1475,9 @@ class Admission:
             log.warning("write intake could not check a resend of a %s save", self.command.name, exc_info=True)
             known = None
         if known is not None:
+            # Before the legacy index exists, startup only cached applied terminals.
+            self.drainer.prepare_retained_origins(retry_deadline, work_deadline=retry_work_deadline)
+            known = self.drainer.retained_origin(self.origin) or known
             answer = self._known_answer(*known)
             if answer is not None:
                 return answer
@@ -1481,9 +1486,7 @@ class Admission:
             in_flight = True
         try:
             # A known receipt must still answer if the legacy database is temporarily unavailable.
-            self.drainer.prepare_retained_origins(
-                started + (wait or _STORE_TIMEOUT_SECONDS), work_deadline=started + _STORE_TIMEOUT_SECONDS,
-            )
+            self.drainer.prepare_retained_origins(retry_deadline, work_deadline=retry_work_deadline)
             retained = self.drainer.retained_origin(self.origin)
             if retained is not None and retained != known:
                 answer = self._known_answer(*retained)
@@ -2028,7 +2031,7 @@ def _pending_failure_notice(admission: Admission) -> PendingFailureNotice | None
     return None
 
 
-def mark_failure_notice(notice: PendingFailureNotice) -> int | None:
+def _mark_failure_notice(notice: PendingFailureNotice) -> int | None:
     """Name still-unnamed candidates without waiting on either store lock."""
     drainer = notice.admission.drainer
     try:
@@ -2089,10 +2092,10 @@ def with_failure_notice(admission: Admission, result: Any) -> Any:
     return render_failure_notice(notice, result)
 
 
-def render_failure_notice(notice: PendingFailureNotice, result: Any, *, mark_presented: bool = True) -> Any:
+def render_failure_notice(notice: PendingFailureNotice, result: Any) -> Any:
     if not isinstance(result, Mapping) or not isinstance(summary := result.get("user_summary"), str) or not summary:
         return result
-    count = mark_failure_notice(notice) if mark_presented else len(notice.rows)
+    count = _mark_failure_notice(notice)
     if not count:
         return result
     from . import capabilities

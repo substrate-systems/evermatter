@@ -985,32 +985,39 @@ async def test_signed_rest_receipts_use_live_authority_and_send_before_telemetry
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("disconnect", [False, True])
-async def test_signed_rest_marks_a_failure_notice_only_after_the_body_is_sent(
-    real_worker: _RealWorker, vault: Path, monkeypatch: pytest.MonkeyPatch, disconnect: bool,
+async def test_signed_rest_reports_only_failure_notices_it_claimed(
+    real_worker: _RealWorker, vault: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import json
+    import sqlite3
     from types import SimpleNamespace
 
     from exomem import write_intake, write_intake_access, writer_lease
 
     identifier = "c" * 32
-    attempted = []
+    holder: sqlite3.Connection | None = None
+    named_during_send = []
+    admission = None
 
     def named_at():
         with write_intake._store(vault, mode="read") as database:
             return database.execute("SELECT named_at FROM intake WHERE id = ?", (identifier,)).fetchone()[0]
 
     def save_with_notice(_command, vault, **_kwargs):
-        record = write_intake.principal_record(principal_module.effective_principal())
-        with write_intake._write(vault, create=True) as database:
-            assert write_intake_access.ensure_index(database)
-            database.execute(
-                "INSERT INTO intake (id, command, principal, state, accepted_at, updated_at, next_attempt_at) "
-                "VALUES (?, 'remember', ?, 'failed', 1, 1, 1)",
-                (identifier, json.dumps(record)),
-            )
-        admission = SimpleNamespace(drainer=write_intake.Drainer(vault), receipt_scopes=write_intake_access.scopes(record))
+        nonlocal admission, holder
+        if admission is None:
+            record = write_intake.principal_record(principal_module.effective_principal())
+            with write_intake._write(vault, create=True) as database:
+                assert write_intake_access.ensure_index(database)
+                database.execute(
+                    "INSERT INTO intake (id, command, principal, state, accepted_at, updated_at, next_attempt_at) "
+                    "VALUES (?, 'remember', ?, 'failed', 1, 1, 1)",
+                    (identifier, json.dumps(record)),
+                )
+            admission = SimpleNamespace(drainer=write_intake.Drainer(vault),
+                                        receipt_scopes=write_intake_access.scopes(record))
+            holder = sqlite3.connect(write_intake.store_path(vault), check_same_thread=False)
+            holder.execute("BEGIN IMMEDIATE")
         return write_intake.with_failure_notice(admission, {"user_summary": "Saved."})
 
     app = real_worker.app
@@ -1018,9 +1025,7 @@ async def test_signed_rest_marks_a_failure_notice_only_after_the_body_is_sent(
     async def watch_send(scope, receive, send):
         async def capture(message):
             if message["type"] == "http.response.body" and b"queued_writes_failed" in message.get("body", b""):
-                attempted.append(named_at())
-                if disconnect:
-                    raise OSError("the test client disconnected")
+                named_during_send.append(named_at())
             await send(message)
 
         await app(scope, receive, capture)
@@ -1028,16 +1033,25 @@ async def test_signed_rest_marks_a_failure_notice_only_after_the_body_is_sent(
     real_worker.app = watch_send
     monkeypatch.setattr(writer_lease, "invoke_command", save_with_notice)
     async with _real_doors(real_worker) as doors:
-        response = await doors.local.post("/api/remember", headers={
-            "authorization": f"Bearer {real_worker.local_token}",
-        }, json={"note_type": "insight", "title": "A synthetic save", "content": "Example content"})
+        async def save(title):
+            response = await doors.local.post("/api/remember", headers={
+                "authorization": f"Bearer {real_worker.local_token}",
+            }, json={"note_type": "insight", "title": title, "content": "Example content"})
+            assert response.status_code == 200, response.text
+            return response.json()["data"]
 
-    assert attempted == [None], response.text
-    if disconnect:
-        assert named_at() is None
-    else:
-        assert response.json()["data"]["queued_writes_failed"] == 1
-        assert named_at() is not None
+        try:
+            assert "queued_writes_failed" not in await save("First fixture save")
+            assert named_at() is None
+            assert holder is not None
+            holder.rollback()
+        finally:
+            if holder is not None:
+                holder.close()
+
+        assert (await save("Second fixture save"))["queued_writes_failed"] == 1
+        assert "queued_writes_failed" not in await save("Third fixture save")
+    assert len(named_during_send) == 1 and named_during_send[0] is not None
 
 
 @pytest.mark.anyio

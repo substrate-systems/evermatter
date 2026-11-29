@@ -798,11 +798,11 @@ class AuthorizationSessionMiddleware(Middleware):
                                        if self.surface_descriptor is not None else nullcontext())
                             with surface, principal_module.request_scope(bound):
                                 notice = delivery.pending_notice()
-                                if boundary_view()[0] != boundary_revision:
-                                    raise AuthorizationContextUnavailable
                                 may_name = delivery.check_release(bound, has_notice=notice is not None)
                                 if boundary_view()[0] != boundary_revision:
                                     raise AuthorizationContextUnavailable
+                                if may_name:
+                                    may_name = delivery.check_release(bound, has_notice=notice is not None)
                                 return _notice_on_delivery(notice, result) if may_name and notice is not None else result
 
                         result = await anyio.to_thread.run_sync(finish_receipt)
@@ -885,8 +885,6 @@ class AuthorizationSessionMiddleware(Middleware):
             if (await run_exact_receipt_work(boundary))[0] != revision:
                 return None
             if not await run_exact_receipt_work(write_intake_access.can_release, bound):
-                return None
-            if (await run_exact_receipt_work(boundary))[0] != revision:
                 return None
             return candidate if delivery.reference_found else None
 

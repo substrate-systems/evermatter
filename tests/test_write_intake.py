@@ -2862,17 +2862,19 @@ def test_a_dismissed_legacy_duplicate_leaves_the_older_receipt_addressable(
     first_id = first_ref.removeprefix(write_intake.REF_PREFIX)
     later_id = "a" * 32
     now = time.time()
+    write_intake.stop(vault)
     with write_intake._write(vault) as database:
-        database.execute("UPDATE intake SET state = 'failed', finished_at = ? WHERE id = ?", (now, first_id))
+        database.execute("UPDATE intake SET state = 'applied', finished_at = ? WHERE id = ?", (now, first_id))
         database.execute(
             "INSERT INTO intake (id, origin, origin_ttl, command, arguments, principal, surface, state, "
             "accepted_at, updated_at, next_attempt_at, finished_at) "
-            "SELECT ?, origin, origin_ttl, command, arguments, ?, surface, state, ?, ?, ?, ? "
+            "SELECT ?, origin, origin_ttl, command, arguments, ?, surface, 'failed', ?, ?, ?, ? "
             "FROM intake WHERE id = ?",
             (later_id, json.dumps(write_intake.principal_record(later)), now, now, now, now, first_id),
         )
+        database.execute("DROP INDEX intake_retry_deadline")
+        database.execute("DROP INDEX intake_retry_origin")
 
-    write_intake.stop(vault)
     write_intake.start(vault)
     later_ref = write_intake.ref_for(later_id)
     assert _send(remember, vault, arguments, principal=later)["queued_write"]["ref"] == later_ref

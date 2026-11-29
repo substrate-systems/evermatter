@@ -12,7 +12,6 @@ import time
 import typing
 from collections.abc import Awaitable, Callable
 from contextlib import ExitStack, nullcontext
-from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -91,17 +90,15 @@ class RestJSONResponse(JSONResponse):
 class _SignedRestResponse(Response):
     """Keep the signed release scope open from the final proof through the ASGI send."""
 
-    def __init__(self, finalize: Callable[[], Awaitable[tuple[JSONResponse, Callable[[], object] | None]]]) -> None:
+    def __init__(self, finalize: Callable[[], Awaitable[JSONResponse]]) -> None:
         super().__init__()
         self.finalize = finalize
         self.receipt_scope = ExitStack()
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         with self.receipt_scope:
-            response, mark_presented = await self.finalize()
+            response = await self.finalize()
             await response(scope, receive, send)
-        if mark_presented is not None:
-            await run_in_threadpool(mark_presented)
 
 
 _OPENAPI_TYPES = {
@@ -598,8 +595,6 @@ def register_rest_facade(
                                 return None
                             if not await run_exact_receipt_work(write_intake_access.can_release, bound):
                                 return None
-                            if (await run_exact_receipt_work(boundary_view, bound))[0] != revision:
-                                return None
                             return response
 
                         result = await write_intake_access.bounded_reference_response(principal, prepare_reference, entered=entered)
@@ -723,46 +718,44 @@ def register_rest_facade(
                             with (capabilities.active_surface(surface_descriptor),
                                   principal_module.request_scope(bound_principal)):
                                 notice = delivery.pending_notice()
-                                if notice is None:
-                                    return response, None, None
-                                noticed = write_intake.render_failure_notice(notice, result, mark_presented=False)
-                            if noticed is result:
-                                return response, None, None
-                            return response, RestJSONResponse(cli_ops.envelope(True, data=noticed)), notice
+                            return response, notice
 
-                        def revalidate(has_notice: bool) -> bool:
+                        def release(response, notice):
                             with (capabilities.active_surface(surface_descriptor),
                                   principal_module.request_scope(bound_principal)):
-                                may_name = delivery.check_release(bound_principal, has_notice=has_notice)
+                                may_name = delivery.check_release(bound_principal, has_notice=notice is not None)
                                 check_boundary()
-                                return may_name
+                                if may_name:
+                                    may_name = delivery.check_release(bound_principal, has_notice=notice is not None)
+                                if check is not None:
+                                    check()
+                                if may_name and notice is not None:
+                                    # Count only rows won by this bounded transaction.
+                                    noticed = write_intake.render_failure_notice(notice, result)
+                                    if noticed is not result:
+                                        return RestJSONResponse(cli_ops.envelope(True, data=noticed))
+                            return response
 
                         try:
-                            response, with_notice, notice = await run_in_threadpool(prepare)
+                            response, notice = await run_in_threadpool(prepare)
                             await run_in_threadpool(check_boundary)
                             await check_origin()
-                            # The host snapshot can block. Recheck the signed login after taking it.
-                            may_name = (await run_in_threadpool(revalidate, notice is not None)
-                                        if notice is not None or delivery.receipt else False)
-                            if check is not None:
-                                check()
+                            response = await run_in_threadpool(release, response, notice)
                         except write_intake._ReceiptCountsUnavailable:
                             response = RestJSONResponse(cli_ops.envelope(
                                 True, data=write_intake.unavailable_coordination_status(),
                             ))
-                            return observe_after_send(response, log_success), None
+                            return observe_after_send(response, log_success)
                         except request_budget.ReadBudgetExhausted:
                             if check is None:
                                 raise
                             from .reclassify_source import preview_warming
 
-                            return await refuse(preview_warming(), "OP_ERROR"), None
+                            return await refuse(preview_warming(), "OP_ERROR")
                         except response_errors as exc:
-                            return await refuse(exc, "OP_ERROR"), None
+                            return await refuse(exc, "OP_ERROR")
 
-                        if may_name and with_notice is not None:
-                            return observe_after_send(with_notice, log_success), partial(write_intake.mark_failure_notice, notice)
-                        return observe_after_send(response, log_success), None
+                        return observe_after_send(response, log_success)
 
                     send_receipt = observation_deferred = True
                     return _SignedRestResponse(finalize)
