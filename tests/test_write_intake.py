@@ -504,7 +504,8 @@ def test_acceptance_cannot_replace_a_claim_that_settled_after_the_scout(vault, m
     assert [row["ref"] for row in write_intake.read(vault)["items"]] == [write_intake.ref_for(existing)]
 
 
-def test_a_cleanup_refusal_keeps_its_original_local_diagnostics(vault, managers, drainer, monkeypatch):
+@pytest.mark.parametrize("legacy_marked", [False, True])
+def test_a_cleanup_refusal_keeps_its_original_local_diagnostics(vault, managers, drainer, monkeypatch, legacy_marked):
     _, holder = managers
     claim_head = write_intake._claim_head
     monkeypatch.setattr(write_intake, "_claim_head", lambda _root: 0.05)
@@ -518,12 +519,21 @@ def test_a_cleanup_refusal_keeps_its_original_local_diagnostics(vault, managers,
         code, vault_module.BatchTargetSummary(1, ("Notes/queued-save-31.md",), 0), False,
     ).as_public_dict()
     write_intake._finish_failed(vault, claim_head(vault), code, failure)
+    if legacy_marked:
+        with write_intake._write(vault) as db:
+            db.execute("UPDATE intake SET commit_reached = 1 WHERE id = ?", (ref.removeprefix(write_intake.REF_PREFIX),))
 
-    received = write_intake.read(vault, ref=ref)
-    assert received["queued_write"]["error"] == failure
-    assert received["queued_write"]["arguments"]["title"] == "Queued save 31"
+    local = write_intake.read(vault, ref=ref)["queued_write"]
+    if legacy_marked:
+        assert local["error"]["code"] == "MUTATION_OUTCOME_UNKNOWN"
+        assert local["diagnostics"]["recorded_refusal"] == failure
+        remote = write_intake.read(vault, ref=ref, principal=local_owner_principal(surface="mcp"))["queued_write"]
+        assert remote["error"]["code"] == "MUTATION_OUTCOME_UNKNOWN" and "diagnostics" not in remote
+    else:
+        assert local["error"] == failure
+    assert local["arguments"]["title"] == "Queued save 31"
     retried = _send(command, vault, arguments)
-    assert retried["queued_write"]["ref"] == ref and retried["committed"] is False
+    assert retried["queued_write"]["ref"] == ref and retried["committed"] is (None if legacy_marked else False)
     assert not _pages_titled(vault, "Queued save 31")
 
 
@@ -584,6 +594,53 @@ def test_activation_bookkeeping_cleanup_does_not_confirm_a_page(
         assert failed["error"]["code"] == "MUTATION_OUTCOME_UNKNOWN"
         retried = _send(command, vault, arguments)
         assert retried["queued_write"]["ref"] == ref and retried["committed"] is None
+
+
+def test_collection_setup_cleanup_does_not_confirm_an_append(vault, managers, drainer, monkeypatch):
+    from exomem import automatic_collection
+
+    _, holder = managers
+    claim_head = write_intake._claim_head
+    monkeypatch.setattr(write_intake, "_claim_head", lambda _root: 0.05)
+    command = _command("record_memory")
+    item = {"title": "First record"}
+    arguments = {"action": "append", "collection": "Fixture ledger", "item": item,
+                 "why": "preserve the first record", "new_collection": {"natural_key": ["title"]}}
+    draft = automatic_collection.minimal_manifest(vault, arguments["collection"], item, ["title"])
+    path = vault / draft.manifest_path
+    with _Hold(holder, vault):
+        ref = _send(command, vault, arguments)["queued_write"]["ref"]
+
+    cleanup = vault_module._cleanup_batch_workspaces
+    faulted = []
+
+    def fail_setup_cleanup(workspaces, **kwargs):
+        retained = cleanup(workspaces, **kwargs)
+        if path.exists() and not faulted:
+            faulted.append(True)
+            return True
+        return retained
+
+    def interrupt_settlement(*_args, **_kwargs):
+        raise SystemExit("worker stopped before settling the append")
+
+    monkeypatch.setattr(vault_module, "_cleanup_batch_workspaces", fail_setup_cleanup)
+    claim = claim_head(vault)
+    with monkeypatch.context() as crash:
+        crash.setattr(write_intake, "_finish_failed", interrupt_settlement)
+        with pytest.raises(SystemExit):
+            write_intake._apply(vault, claim)
+    write_intake.stop(vault)
+    write_intake.start(vault)
+    recovered = claim_head(vault)
+    assert recovered.generation == claim.generation and recovered.commit_reached
+    write_intake._apply(vault, recovered)
+
+    assert path.exists() and faulted == [True]
+    assert not any((path.parent / "Items").iterdir())
+    assert _wait_for_state(vault, ref, "failed")["error"]["code"] == "MUTATION_OUTCOME_UNKNOWN"
+    retried = _send(command, vault, arguments)
+    assert retried["queued_write"]["ref"] == ref and retried["committed"] is None
 
 
 @pytest.mark.parametrize("restart", [False, True])

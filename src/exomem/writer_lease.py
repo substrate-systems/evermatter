@@ -214,6 +214,8 @@ _ACTIVE_MUTATION_TRACE: ContextVar[tuple[str, str, str] | None] = ContextVar(
 _ACTIVE_MUTATION_COMMITTED: ContextVar[bool] = ContextVar(
     "exomem_active_mutation_committed", default=False
 )
+_ACTIVE_REQUESTED_COMMIT: ContextVar[bool] = ContextVar("exomem_active_requested_commit", default=False)
+_ACTIVE_MUTATION_STEP: ContextVar[bool] = ContextVar("exomem_active_mutation_step", default=False)
 _ACTIVE_MUTATION_PROTOCOL: ContextVar[tuple[str | None, str | None, str | None, bool] | None] = ContextVar(
     "exomem_active_mutation_protocol", default=None
 )
@@ -1631,6 +1633,8 @@ def mark_active_mutation_committed() -> None:
     """Mark that the current canonical writer crossed its durable commit boundary."""
     if _ACTIVE_MUTATION_TRACE.get() is not None:
         _ACTIVE_MUTATION_COMMITTED.set(True)
+        if not _ACTIVE_MUTATION_STEP.get():
+            _ACTIVE_REQUESTED_COMMIT.set(True)
 
 
 @contextmanager
@@ -2077,9 +2081,12 @@ class _CachedCommittedFailure(ValueError):
 
     committed = True
 
-    def __init__(self, payload: Any, *, canonical_commit: bool = False):
+    def __init__(
+        self, payload: Any, *, requested_commit: bool = False, attempt: _ExecutionAttempt | None = None,
+    ):
         self._payload = _validate_committed_failure_payload(payload)
-        self.canonical_commit = canonical_commit
+        self.requested_commit = requested_commit
+        self.attempt = attempt
         self.code = _COMMITTED_FAILURE_CODE
         ValueError.__init__(self, self.__str__())
 
@@ -3819,6 +3826,7 @@ class IdempotencyStore:
         on_replay=None,  # noqa: ANN001
         operation_guard=None,  # noqa: ANN001
         commit_observed=None,  # noqa: ANN001
+        requested_commit_observed: Callable[[], bool] | None = None,
         after_canonical_persisted=None,  # noqa: ANN001
         after_operation_guard=None,  # noqa: ANN001
         after_terminal_acknowledgement=None,  # noqa: ANN001
@@ -3879,7 +3887,9 @@ class IdempotencyStore:
                 stored = source_result.decode(stored)
             elif source_result is not None and disposition == "committed_failure":
                 stored = _CachedCommittedFailure(
-                    source_result.decode(stored.as_public_dict()), canonical_commit=stored.canonical_commit,
+                    source_result.decode(stored.as_public_dict()),
+                    requested_commit=stored.requested_commit,
+                    attempt=stored.attempt,
                 )
             if disposition == "canonical_resume":
                 if resume_canonically_committed is None:
@@ -3905,7 +3915,14 @@ class IdempotencyStore:
                         raise _PostCommitOutcomeUncertain() from storage_error
                     self._notify_waiters()
                     self._after_terminal_persisted()
-                    raise _CachedCommittedFailure(terminal_result.payload, canonical_commit=True)
+                    # The persisted terminal must carry the proof. Resuming
+                    # follow-up work cannot confirm an older requested write.
+                    requested_commit = (
+                        isinstance(stored, _CanonicalCommittedFailure)
+                        and isinstance(stored.result, Mapping)
+                        and stored.result.get("committed") is True
+                    )
+                    raise _CachedCommittedFailure(terminal_result.payload, requested_commit=requested_commit)
                 try:
                     terminal_result = self._persist_completed_from_canonical(
                         key, digest, terminal_result
@@ -3966,6 +3983,8 @@ class IdempotencyStore:
                         # The outer signed receipt disposition, rather than
                         # any portable terminal field, records this cut.
                         result = {"status": "committed", "mutated": True}
+                        if requested_commit_observed is not None and requested_commit_observed():
+                            result["committed"] = True
                     leaf_returned = True
                     if after_canonical_persisted is not None:
                         prepared = _call_after_canonical(
@@ -4457,7 +4476,7 @@ class IdempotencyStore:
                 completed = pickle.loads(row[2])  # noqa: S301 - trusted runtime state
             except Exception:  # noqa: BLE001 - probe the alternate fail-closed encoding
                 try:
-                    failure = self._cached_committed_failure(row, commit_evidence)
+                    failure = self._cached_committed_failure(row)
                 except Exception:  # noqa: BLE001 - corrupt state blocks mutation
                     raise self._reconciliation_error("cached completed mutation state") from None
                 return "committed_failure", failure
@@ -4466,7 +4485,7 @@ class IdempotencyStore:
             return "completed", completed
         if state == "committed_failure":
             try:
-                failure = self._cached_committed_failure(row, commit_evidence)
+                failure = self._cached_committed_failure(row)
             except Exception:  # noqa: BLE001 - corrupt state blocks mutation
                 raise self._reconciliation_error("cached committed mutation state") from None
             return "committed_failure", failure
@@ -4499,23 +4518,31 @@ class IdempotencyStore:
             return "outcome_unknown", None
         raise self._reconciliation_error("cached mutation state")
 
-    def _cached_committed_failure(self, row: tuple[Any, ...], commit_evidence: Any) -> _CachedCommittedFailure:
+    @staticmethod
+    def _cached_committed_failure(row: tuple[Any, ...]) -> _CachedCommittedFailure:
         payload = _deserialize_committed_failure_payload(row[2])
-        # The public error also describes prerequisite batches. Only this exact
-        # command's authenticated commit receipt proves the requested write.
         attempt = _ExecutionAttempt(
             attempt_id=row[5] if isinstance(row[5], str) else "",
             commit_token=row[6] if isinstance(row[6], str) else "",
             commit_secret=row[7] if isinstance(row[7], bytes) else b"",
             handle=None,
         )
+        return _CachedCommittedFailure(payload, attempt=attempt)
+
+    def requested_cleanup_commit_proved(
+        self, failure: _CachedCommittedFailure, digest: str, commit_evidence: Any,
+    ) -> bool:
+        if failure.requested_commit:
+            return True
+        if failure.attempt is None:
+            return False
+        # Read the exact private receipt after the idempotency transaction ends.
         try:
-            evidence = self._read_exact_evidence(commit_evidence, row[0], attempt)
-        except Exception:  # noqa: BLE001 - an old terminal can lack its exact proof
-            evidence = None
-        return _CachedCommittedFailure(
-            payload, canonical_commit=getattr(evidence, "canonical_disposition", None) == "committed_failure",
-        )
+            evidence = self._read_exact_evidence(commit_evidence, digest, failure.attempt)
+            return (getattr(evidence, "canonical_disposition", None) == "committed_failure"
+                    and evidence.terminal_projection.get("committed") is True)
+        except Exception:  # noqa: BLE001 - older receipts can lack proof of the requested write
+            return False
 
     def _wait_for_terminal(
         self,
@@ -6563,7 +6590,7 @@ class LeaseManager:
                 request_id=request_id,
                 canonical_terminal=vocabulary_replay_terminal,
             )
-        commit_state = {"observed": False, "leaf_started": False}
+        commit_state = {"observed": False, "requested": False, "leaf_started": False}
         # Derived work the leaf hands back rather than running inside its own
         # guard. Drained by `idempotency.run`'s post-persistence acknowledgement
         # hook, strictly after the terminal is durable.
@@ -6673,6 +6700,8 @@ class LeaseManager:
             commit_state["leaf_started"] = True
             trace_token = _ACTIVE_MUTATION_TRACE.set((request_id, command.name, receipt or "none"))
             commit_token = _ACTIVE_MUTATION_COMMITTED.set(False)
+            requested_token = _ACTIVE_REQUESTED_COMMIT.set(False)
+            step_token = _ACTIVE_MUTATION_STEP.set(False)
             manager_token = _ACTIVE_LEASE_MANAGER.set(self)
             from .governance.principal import effective_principal
             from .source_result_custody import carry_result
@@ -6764,9 +6793,12 @@ class LeaseManager:
                 raise
             finally:
                 commit_state["observed"] = _ACTIVE_MUTATION_COMMITTED.get()
+                commit_state["requested"] = _ACTIVE_REQUESTED_COMMIT.get()
                 _ACTIVE_POST_TERMINAL_FANOUT.reset(post_terminal_token)
                 _ACTIVE_POST_TERMINAL_HOUSEKEEPING.reset(housekeeping_token)
                 _ACTIVE_LEASE_MANAGER.reset(manager_token)
+                _ACTIVE_MUTATION_STEP.reset(step_token)
+                _ACTIVE_REQUESTED_COMMIT.reset(requested_token)
                 _ACTIVE_MUTATION_COMMITTED.reset(commit_token)
                 _ACTIVE_MUTATION_TRACE.reset(trace_token)
 
@@ -7574,6 +7606,7 @@ class LeaseManager:
                         on_replay=on_replay,
                         operation_guard=operation_guard,
                         commit_observed=lambda: commit_state["observed"],
+                        requested_commit_observed=lambda: commit_state["requested"],
                         after_canonical_persisted=persist_graph_sync_progress,
                         after_operation_guard=finish_before_terminal_persistence,
                         after_terminal_acknowledgement=finish_after_terminal_persistence,
@@ -7611,7 +7644,8 @@ class LeaseManager:
             except Exception as error:
                 if intake_replay is not None:
                     intake_replay.requested_commit_confirmed = (
-                        commit_state["observed"] or isinstance(error, _CachedCommittedFailure) and error.canonical_commit
+                        commit_state["requested"] or isinstance(error, _CachedCommittedFailure)
+                        and self.idempotency.requested_cleanup_commit_proved(error, digest, exact_commit_evidence)
                     )
                 raise
             if (
@@ -9066,9 +9100,11 @@ def mutation_step(step: str) -> Iterator[None]:
         yield
         return
     token = _ACTIVE_MUTATION_TRACE.set((f"{trace[0]}:{step}", trace[1], trace[2]))
+    step_token = _ACTIVE_MUTATION_STEP.set(True)
     try:
         yield
     finally:
+        _ACTIVE_MUTATION_STEP.reset(step_token)
         _ACTIVE_MUTATION_TRACE.reset(token)
 
 

@@ -2379,7 +2379,9 @@ def _receipt_columns(*, full: bool, details: bool) -> str:
     return columns
 
 
-def _view(row: sqlite3.Row, *, full: bool, position: int | None, details: bool = True) -> dict[str, Any]:
+def _view(
+    row: sqlite3.Row, *, full: bool, position: int | None, details: bool = True, local_recovery: bool = False,
+) -> dict[str, Any]:
     view: dict[str, Any] = {
         "ref": ref_for(row["id"]),
         "command": row["command"],
@@ -2395,6 +2397,8 @@ def _view(row: sqlite3.Row, *, full: bool, position: int | None, details: bool =
     if row["state"] == FAILED:
         if row["unresolved_effect"] and row["error_code"] != write_intake_access.UNKNOWN_EFFECT:
             view["error"] = _unproved_replay_effect().as_public_dict()
+            if local_recovery and details and row["error"]:
+                view["diagnostics"] = {"recorded_refusal": json.loads(row["error"])}
         elif details and row["error"]:
             view["error"] = json.loads(row["error"])
         elif row["error_code"] == write_intake_access.CONFIRMED_CLEANUP:
@@ -2707,7 +2711,8 @@ def read(
             row = None
         if row is None:
             raise reference_unavailable(started_at if signed else None)
-        view = _view(row, full=True, position=position, details=details)
+        local_recovery = principal is None or principal.administrative_ingress
+        view = _view(row, full=True, position=position, details=details, local_recovery=local_recovery)
         summaries = {  # nosemgrep: ep-word-dict -- keyed by this store's own closed row states.
             QUEUED: "Queued, not saved yet.",
             APPLYING: "Being applied now, not confirmed yet.",
