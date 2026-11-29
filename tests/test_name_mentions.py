@@ -145,3 +145,8 @@ def test_bare_web_addresses_are_inert_even_when_an_entity_has_the_name() -> None
         _entry("E/Other site.md", "Other site", "example.net"),
     ])
     assert _found("See www.example.org, then example.net.", index) == []
+
+
+def test_an_obsidian_comment_is_never_read_and_an_unclosed_one_hides_the_rest() -> None:
+    text = "Marin Holt %%Kestrel (sailing boat) in a hidden comment%% and `%%` then Signal %%Dana Reyes"
+    assert _found(text) == [("Marin Holt", "Marin Holt"), ("Signal", "Signal")]

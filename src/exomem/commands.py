@@ -208,7 +208,14 @@ from .governance import principal as principal_module
 from .governance import projection_runtime as projection_runtime_module
 from .governance import projection_timing as projection_timing_module
 from .governance import tool as governance_tool_module
-from .kbdir import is_in_managed_root, kb_page_target, managed_join, managed_root, managed_root_rel
+from .kbdir import (
+    is_in_managed_root,
+    kb_page_target,
+    managed_join,
+    managed_root,
+    managed_root_rel,
+    managed_split,
+)
 from .query_compat import public_filter_annotation as _public_filter_annotation
 from .vault import (
     VaultPathError,
@@ -6876,9 +6883,11 @@ def op_list_inbound_links(
     # links the release gate drops; the caller reads those links verbatim
     # elsewhere, so only this answer could disclose which of the two exists.
     governed = not egress_module.gate_state(Path(vault_root))[0].empty
-    entity_prefix = managed_join("Entities/")
+    from . import entity_recurrence
+
+    entity_prefix = entity_recurrence.entities_prefix()
     match_target = payload["target"]
-    if match_target.startswith("Entities/"):
+    if match_target.startswith(managed_split(entity_prefix) or entity_prefix):
         match_target = managed_join(match_target)
     if governed or match_target.startswith(entity_prefix):
         pages = _link_target_pages(vault_root, match_target)

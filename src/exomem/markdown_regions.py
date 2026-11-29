@@ -282,8 +282,9 @@ def markup_regions(text: str) -> MarkupRegions:
     """Read the exact source regions that prose scanning and wikilink detection skip.
 
     Both skip code, links, images, raw HTML and comments. Prose also skips headings,
-    where an authored wikilink can still resolve. Raises `MarkdownPositionError`
-    when a parser position cannot be bound to the original text.
+    where an authored wikilink can still resolve, and Obsidian `%%` comments, which a
+    reader never sees. Raises `MarkdownPositionError` when a parser position cannot be
+    bound to the original text.
     """
     if not text.strip():
         return MarkupRegions((), ())
@@ -295,7 +296,8 @@ def markup_regions(text: str) -> MarkupRegions:
     for span in locations.html_tags:
         html.record(text, span)
     excluded = _merge([*code, *locations.inert, *locations.html_tags, *html.spans, *comments])
-    return MarkupRegions(_merge([*excluded, *locations.headings]), excluded)
+    hidden = _comments(text, code, "%%", "%%") if "%%" in text else ()
+    return MarkupRegions(_merge([*excluded, *locations.headings, *hidden]), excluded)
 
 
 def outside(text: str, index: int, code: tuple[Span, ...]) -> bool:
@@ -304,15 +306,18 @@ def outside(text: str, index: int, code: tuple[Span, ...]) -> bool:
     return not (owner >= 0 and index < code[owner][1]) and not _escaped(text, index)
 
 
-def _comments(text: str, code: tuple[Span, ...]) -> tuple[Span, ...]:
+def _comments(
+    text: str, code: tuple[Span, ...], opener: str = "<!--", closer: str = "-->",
+) -> tuple[Span, ...]:
+    """Comment spans outside code. An unclosed comment runs to the end, as the renderer hides it."""
     comments: list[Span] = []
     cursor = 0
-    for opener in re.finditer("<!--", text):
-        start = opener.start()
+    for found in re.finditer(re.escape(opener), text):
+        start = found.start()
         if start < cursor or not outside(text, start, code):
             continue
-        closer = text.find("-->", start + 4)
-        cursor = len(text) if closer < 0 else closer + 3
+        end = text.find(closer, start + len(opener))
+        cursor = len(text) if end < 0 else end + len(closer)
         comments.append((start, cursor))
     return tuple(comments)
 

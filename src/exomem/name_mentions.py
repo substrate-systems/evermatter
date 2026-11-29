@@ -13,8 +13,10 @@ from __future__ import annotations
 
 import hashlib
 import re
+import threading
 import unicodedata
 from bisect import bisect_right
+from collections import OrderedDict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import cache
@@ -187,10 +189,31 @@ def candidate_terms(body: str, *, regions: ProseRegions | None = None) -> str:
     return " ".join(sorted(terms))
 
 
+#: Pages whose prose regions stay cached, so that the lexical rows, the name-candidate check and
+#: the graph rows of one page share one parse. Bounded: a bulk rebuild only misses.
+_REGION_CACHE_SIZE = 256
+_REGIONS: OrderedDict[bytes, ProseRegions] = OrderedDict()
+_REGIONS_LOCK = threading.Lock()
+
+
 def page_prose_regions(text: str, carriers: Mapping[str, Sequence[Span]] | None) -> ProseRegions:
-    """The same positional prose for the graph and its candidate lookup."""
+    """The same positional prose for the graph and its candidate lookup, parsed once per page."""
     carriers = carriers or {}
-    return prose_regions(text, excluded=(*carriers.get("owned", ()), *carriers.get("withheld", ())))
+    excluded = (*carriers.get("owned", ()), *carriers.get("withheld", ()))
+    key = hashlib.blake2b(
+        repr(excluded).encode() + b"\0" + text.encode("utf-8", "surrogatepass"), digest_size=16,
+    ).digest()
+    with _REGIONS_LOCK:
+        found = _REGIONS.get(key)
+        if found is not None:
+            _REGIONS.move_to_end(key)
+            return found
+    regions = prose_regions(text, excluded=excluded)
+    with _REGIONS_LOCK:
+        _REGIONS[key] = regions
+        if len(_REGIONS) > _REGION_CACHE_SIZE:
+            _REGIONS.popitem(last=False)
+    return regions
 
 
 def prose_regions(text: str, *, excluded: Sequence[Span] = ()) -> ProseRegions:
@@ -215,9 +238,20 @@ def prose_regions(text: str, *, excluded: Sequence[Span] = ()) -> ProseRegions:
         *markup.prose_exclusions,
         *(match.span() for match in links),
         *((marker.start, marker.end) for marker in markers),
-        *((match.index, match.last_index) for match in (LinkifyIt().match(text) or ())),
+        *((match.index, match.last_index) for match in (_linkify().match(text) or ())),
     ]
     return ProseRegions(merge_masks(spans), tuple(match.group(1).strip() for match in links))
+
+
+_THREAD = threading.local()
+
+
+def _linkify() -> LinkifyIt:
+    """This thread's matcher. Building one costs a regex compile, and match state lives on the instance."""
+    matcher = getattr(_THREAD, "linkify", None)
+    if matcher is None:
+        matcher = _THREAD.linkify = LinkifyIt()
+    return matcher
 
 
 def merge_masks(spans: Iterable[Span]) -> tuple[Span, ...]:
@@ -270,6 +304,8 @@ def _visible_words(text: str, mask: Sequence[Span]) -> list[Span]:
     words = []
     for start, end in (*mask, (len(text), len(text))):
         for found in _WORD.finditer(text, position, start):
+            # "://" separates a URI's scheme; linkify masks the addresses it recognises, and this
+            # drops the rest (an unknown scheme), whose words are an address, never prose.
             if "://" not in found.group():
                 words.append(found.span())
         position = end
