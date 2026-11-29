@@ -155,6 +155,19 @@ def test_bounded_empty_policy_preserves_known_governance_routes(vault: Path, lin
         assert qualified is False
 
 
+def test_bounded_empty_policy_cannot_follow_a_missing_rule(vault: Path) -> None:
+    rules = policy.governance_root(vault) / "rules"
+    rules.mkdir(parents=True)
+    try:
+        (rules / "restrict.yaml").symlink_to(rules / "missing.txt")
+    except OSError:
+        pytest.skip("symlinks are unavailable on the test filesystem")
+
+    assert policy.load(vault) is policy.EMPTY_POLICY
+    with policy.bounded_empty_release_policy(vault) as qualified:
+        assert qualified is None
+
+
 def test_valid_scope_and_rule_compile_clean(vault: Path) -> None:
     _write(vault, "scopes", "acmeco", _SCOPE_A)
     _write(vault, "rules", "acmeco-external", _RULE_A)

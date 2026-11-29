@@ -1460,8 +1460,10 @@ def _bounded_empty_policy_tree(root: Path) -> bool | None:
                     pending.append(path)
                     continue
                 if is_conflict_copy(entry.name) or _document_kind(relative) is not None:
-                    return False
-                if not entry.is_file(follow_symlinks=False) or _document_kind(relative.casefold()) is not None:
+                    if entry.is_file():
+                        return False
+                    uncertain = True
+                elif not entry.is_file(follow_symlinks=False) or _document_kind(relative.casefold()) is not None:
                     # An unfamiliar entry cannot prove emptiness or hide a known policy input.
                     uncertain = True
     if uncertain:

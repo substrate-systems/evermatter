@@ -24,7 +24,7 @@ from test_local_ingress_worker import (
 )
 
 from exomem import access, auth_sessions, local_ingress, server, server_auth
-from exomem.collection_store import runtime
+from exomem.collection_store import governance, runtime
 from exomem.governance import connector_boundary, receipts
 
 
@@ -35,10 +35,8 @@ from exomem.governance import connector_boundary, receipts
 @pytest.mark.parametrize("surface", ["mcp", "rest"])
 @pytest.mark.parametrize("cut", [
     "before-admission", "during-writer-check", "after-commit", "queued-access-change", "queued-oversized-access",
-    "after-contributors", "receipt-storage-unavailable", "compatible-append", "connector-restricted",
-    "revoked-during-refresh", "new-hold", "compatible-two-appends", "revoked-during-second-refresh",
-    "access-after-store-read", "compatible-three-appends", "third-write-changes-contributor",
-    "contributor-after-cutoff",
+    "revoked-during-proof", "receipt-storage-unavailable", "compatible-appends", "connector-restricted",
+    "new-hold", "access-after-store-read", "contributor-before-cutoff", "contributor-after-cutoff",
 ])
 async def test_records_wire_disclosure_matches_the_sidecar_commit(
     managed, service, monkeypatch, tmp_path, surface, cut,  # noqa: F811 - shared pytest fixtures
@@ -74,7 +72,7 @@ async def test_records_wire_disclosure_matches_the_sidecar_commit(
     first = store_server.call(lambda: call(root, "record_memory", **query), read_only=True, wake_maintenance=False)
     witness, = (row for row in first["rows"] if row["title"] == "Witnessed row")
     entered, finish, retired = (threading.Event() for _ in range(3))
-    prepared = threading.Event()
+    prepared, source_fixed = threading.Event(), threading.Event()
     real_origin_check = auth_sessions.origin_session_active
     committed_disclosures = []
 
@@ -82,11 +80,18 @@ async def test_records_wire_disclosure_matches_the_sidecar_commit(
         entered.set()
         assert finish.wait(10)
 
+    def change_witness():
+        assert call(root, "record_memory", action="update", collection=CID, item_id=witness["id"],
+                    changes={"target_path": ""}, why="remove the contributor's target")["outcome"] == "committed"
+
     async def live_origin(who):
-        still_live = (cut.startswith("queued-") or cut in {"receipt-storage-unavailable", "compatible-append", "connector-restricted", "new-hold",
-                                 "compatible-two-appends", "access-after-store-read", "compatible-three-appends",
-                                 "third-write-changes-contributor", "contributor-after-cutoff"}
-                      or not retired.is_set())
+        if cut == "contributor-after-cutoff" and source_fixed.is_set() and not retired.is_set():
+            finish.set()
+            await asyncio.get_running_loop().run_in_executor(None, change_witness)
+            retired.set()
+        still_live = (cut.startswith("queued-") or cut in {"receipt-storage-unavailable", "compatible-appends",
+                      "connector-restricted", "new-hold", "access-after-store-read", "contributor-before-cutoff",
+                      "contributor-after-cutoff"} or not retired.is_set())
         return still_live and await real_origin_check(who)
 
     real_append = receipts.append_event
@@ -140,73 +145,38 @@ async def test_records_wire_disclosure_matches_the_sidecar_commit(
     monkeypatch.setattr(receipts, "append_event", append)
     monkeypatch.setattr(receipts, "_receipt_append_target", prepare)
     monkeypatch.setattr(service.manager, "validate_fencing_token", verify_writer)
-    if cut in {"after-contributors", "compatible-append", "connector-restricted", "revoked-during-refresh",
-               "new-hold", "compatible-two-appends", "revoked-during-second-refresh", "compatible-three-appends",
-               "third-write-changes-contributor"}:
-        from exomem.collection_store.governance import OperationAuthorization
+    release_proof = governance.recheck_records_query_release
 
-        prove = OperationAuthorization._require_query_sources
-
-        moves = 0
-
-        def change_after_proof(operation, evidence, *, owner_only=False):
-            nonlocal moves
-            prove(operation, evidence, owner_only=owner_only)
-            if not owner_only or not prepared.is_set() or retired.is_set():
-                return
-            if cut in {"compatible-append", "revoked-during-refresh", "compatible-two-appends",
-                       "revoked-during-second-refresh", "compatible-three-appends", "third-write-changes-contributor"}:
-                required = 1
-                if cut in {"compatible-two-appends", "revoked-during-second-refresh"}:
-                    required = 2
-                elif cut in {"compatible-three-appends", "third-write-changes-contributor"}:
-                    required = 3
-                if moves < required:
-                    moves += 1
-                    finish.set()
-                    with ThreadPoolExecutor(max_workers=1) as writer:
-                        if cut == "third-write-changes-contributor" and moves == required:
-                            mutation = writer.submit(call, root, "record_memory", action="update", collection=CID,
-                                                     item_id=witness["id"], changes={"target_path": ""},
-                                                     why="remove the contributor's target")
-                        else:
-                            mutation = writer.submit(call, root, "record_memory", action="append", collection=CID,
-                                                     item={"title": f"Later row {moves}"}, why="record the later row")
-                        assert mutation.result(timeout=5)["outcome"] == "committed"
-                    if cut in {"revoked-during-refresh", "revoked-during-second-refresh"} or moves < required:
-                        return
-            if cut == "new-hold":
-                # A held write changes release eligibility without moving the store's commit head.
-                with closing(sqlite3.connect(runtime.connection.store_path(root))) as database, database:
-                    database.execute(
-                        "INSERT INTO held_candidates (held_id, collection_id, kind, candidate_json) "
-                        "VALUES ('held-during-wire-read', ?, 'write-refusal', '{}')", (CID,),
-                    )
-            retired.set()
-
-        monkeypatch.setattr(OperationAuthorization, "_require_query_sources", change_after_proof)
-    if cut in {"access-after-store-read", "contributor-after-cutoff"}:
-        from exomem.collection_store import governance
-
-        unchanged = governance.records_release_unchanged
-
-        def change_after_source_cutoff(handle, proof, head):
-            result = unchanged(handle, proof, head)
-            if not retired.is_set():
-                assert result
-                if cut == "access-after-store-read":
-                    access.access_config_path(root).write_text("excluded: ['Records/**']\n", encoding="utf-8")
+    def check_source(root, handle, proof):
+        if cut in {"compatible-appends", "contributor-before-cutoff"} and not retired.is_set():
+            finish.set()
+            with ThreadPoolExecutor(max_workers=1) as writer:
+                if cut == "contributor-before-cutoff":
+                    writer.submit(change_witness).result(timeout=5)
                 else:
-                    finish.set()
-                    with ThreadPoolExecutor(max_workers=1) as writer:
-                        result_future = writer.submit(call, root, "record_memory", action="update", collection=CID,
-                                                      item_id=witness["id"], changes={"target_path": ""},
-                                                      why="remove the contributor's target")
-                        assert result_future.result(timeout=5)["outcome"] == "committed"
-                retired.set()
-            return result
+                    for index in range(3):
+                        append = writer.submit(call, root, "record_memory", action="append", collection=CID,
+                                               item={"title": f"Later row {index}"}, why="record the later row")
+                        assert append.result(timeout=5)["outcome"] == "committed"
+            retired.set()
+        if cut == "new-hold" and not retired.is_set():
+            # A hold changes the collection's eligibility without moving the audit head.
+            with closing(sqlite3.connect(runtime.connection.store_path(root))) as database, database:
+                database.execute(
+                    "INSERT INTO held_candidates (held_id, collection_id, kind, candidate_json) "
+                    "VALUES ('held-during-wire-read', ?, 'write-refusal', '{}')", (CID,),
+                )
+            retired.set()
+        stamp = release_proof(root, handle, proof)
+        source_fixed.set()
+        if cut == "access-after-store-read":
+            access.access_config_path(root).write_text("excluded: ['Records/**']\n", encoding="utf-8")
+            retired.set()
+        if cut in {"revoked-during-proof", "connector-restricted"}:
+            retired.set()
+        return stamp
 
-        monkeypatch.setattr(governance, "records_release_unchanged", change_after_source_cutoff)
+    monkeypatch.setattr(governance, "recheck_records_query_release", check_source)
     if cut == "connector-restricted":
         release_view = connector_boundary.release_view
 
@@ -259,13 +229,12 @@ async def test_records_wire_disclosure_matches_the_sidecar_commit(
                 response = await doors.local.post("/api/record_memory", headers={"Authorization": f"Bearer {local}"},
                                                   json=query)
             assert retired.is_set(), response.text
-            if cut in {"after-commit", "compatible-append", "compatible-two-appends", "compatible-three-appends",
-                       "contributor-after-cutoff"}:
+            if cut in {"after-commit", "compatible-appends", "contributor-after-cutoff"}:
                 assert response.status_code == 200
                 assert "Witnessed row" in response.text and "Later row" not in response.text
                 assert first["snapshot"] in response.text
                 assert len(committed_disclosures) == 1
-            elif cut == "third-write-changes-contributor":
+            elif cut == "contributor-before-cutoff":
                 assert first["snapshot"] not in response.text and note_path not in response.text
                 if "COLLECTION_STORE_BUSY" in response.text:
                     assert not committed_disclosures

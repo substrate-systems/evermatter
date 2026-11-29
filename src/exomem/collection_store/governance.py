@@ -38,7 +38,6 @@ from ..governance.decisions import Decision, decide
 from ..governance.principal import RequestPrincipal, effective_principal
 from ..planning_values import PlanningValues
 from ..vocabulary import registry
-from . import chain as store_chain
 from . import connection, tokens, types
 from .summary import SUMMARY
 
@@ -503,8 +502,8 @@ def records_query_release_proof(value: Any) -> _CanonicalInspectionEvidence | No
 
 def recheck_records_query_release(
     root: Path, handle, evidence: _CanonicalInspectionEvidence,
-) -> tuple[tuple[int, str | None], str]:
-    """Prove the complete page, including metadata about rows beyond its limit."""
+) -> str:
+    """Set the source cutoff and prove the complete page in one read transaction."""
     try:
         with (state_paths.outside_resolution_scope(), state_paths.resolution_scope(),
               policy.bounded_empty_release_policy(root) as qualified, connection.store_reader(handle.path) as reader):
@@ -529,26 +528,11 @@ def recheck_records_query_release(
             current_access = access.publication_policy_snapshot(root)
             if current_access is None or current_access.fingerprint != access_state[0]:
                 OperationAuthorization.refuse(_StaleQueryHistoryProjection)
-            return store_chain.recorded_head(reader), access_state[0]
+            return access_state[0]
     except _StaleQueryHistoryProjection:
         raise
     except (collections.CollectionError, connector_boundary.BoundaryUnavailable):
         OperationAuthorization.refuse(_StaleQueryHistoryProjection)
-    except sqlite3.Error as error:
-        connection.refuse_locked_release(error)
-        raise
-
-
-def records_release_unchanged(handle, evidence: _CanonicalInspectionEvidence, head: tuple[int, str | None]) -> bool:
-    """Observe the canonical head and held-candidate eligibility together after the wire wait."""
-    state = evidence.query_sources
-    if state is None:
-        return False
-    try:
-        with connection.store_reader(handle.path) as reader:
-            reader.execute("BEGIN")
-            return (store_chain.recorded_head(reader) == head
-                    and connection.records_snapshot_eligible(reader, state.collection_id))
     except sqlite3.Error as error:
         connection.refuse_locked_release(error)
         raise
