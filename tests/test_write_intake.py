@@ -2520,7 +2520,7 @@ def test_parallel_resends_from_one_login_never_report_their_own_save_missing(
         refs = [_send(remember, vault, argument, principal=sender)["queued_write"]["ref"] for argument in arguments]
         with ThreadPoolExecutor(max_workers=len(arguments)) as worker:
             answers = list(worker.map(resend, arguments, timeout=10))
-        assert [answer or resend(argument) for answer, argument in zip(answers, arguments)] == refs
+        assert [answer or resend(argument) for answer, argument in zip(answers, arguments, strict=True)] == refs
 
 
 def test_legacy_alias_backfill_skips_logins_without_rotating_access_ids(vault: Path) -> None:
