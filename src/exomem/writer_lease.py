@@ -9474,6 +9474,7 @@ def invoke_command(
         disclosure_boundary,
         emit_boundary_receipt,
         exact_report_paths,
+        finish_profile_activation,
         held_report_evidence,
         is_vault_root,
         postfilter,
@@ -9733,7 +9734,11 @@ def invoke_command(
                     if retained_report is not None:
                         retained_report.require_complete_projection(result)
                 finish_ownership(checkpoint)
+                if command.name == "activate_context":
+                    result = finish_profile_activation(injected[0], result, request_kwargs=kwargs)
             except BaseException as error:
+                if command.name == "activate_context":
+                    finish_profile_activation(injected[0], None, failure=error)
                 # This exact internal terminal contains no content to scan or prove again.
                 if type(error) is _AuditBudgetExhausted:
                     raise

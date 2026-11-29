@@ -7554,8 +7554,10 @@ def op_activate_context(
 
                         # An empty turn is the hook's session-context fetch, which it may abandon at its deadline, so it
                         # must not consume this once-only delivery: the agent's first recall with a turn receives it.
-                        if str(turn or "").strip():
-                            upkeep_module.for_packet(vault_root, packet, session=session)
+                        carry_notices = bool(str(turn or "").strip()) and _abstention_reason(packet) != activation_result_module.WITHHELD
+                        deliveries = egress_module.profile_fit_deliveries(vault_root)
+                        if carry_notices:
+                            upkeep_module.for_packet(vault_root, packet, session=session, after_release=deliveries)
                         # Also outside the cache: each resolved anchor page's sensed status.
                         sensed_model.for_packet(vault_root, packet)
                         # The citations are decided under the purpose the request declared, as its leads were.
@@ -7571,10 +7573,11 @@ def op_activate_context(
                         # Guarded material supplies relevance; the agent decides whether to raise it.
                         due_state_module.for_activation(vault_root, packet, purpose=purpose)
                         # Vocabulary added since this conversation was last told, once per admitted
-                        # digest change and counted inside the packet's own `limit_chars`. Recorded
-                        # delivered on attach, so like upkeep it waits for the agent's first recall with a turn.
-                        if str(turn or "").strip():
-                            vocabulary_delta_module.for_packet(vault_root, packet, session=session)
+                        # digest change and counted inside the packet's own `limit_chars`.
+                        if carry_notices:
+                            vocabulary_delta_module.for_packet(
+                                vault_root, packet, session=session, after_release=deliveries,
+                            )
                         # A store-mode vault serves its rows while a registry pass re-derives them,
                         # or while the rows of recent saves are still being derived: the packet says
                         # so in the words of every store-mode reader, the diagnostics name the pass,
@@ -7622,16 +7625,29 @@ def op_activate_context(
         raise
     finally:
         try:
-            query_log.log_activation_call(
-                vault_root, packet=packet, client=client, session=session,
-                outcome=outcome, error_code=error_code,
+            record = partial(
+                query_log.log_activation_call, vault_root, client=client, session=session,
                 duration_ms=round((time.perf_counter() - started) * 1000, 3),
                 conversation=bounded.counts if bounded is not None else None,
                 spans=[{"name": name, "ms": stage["ms"]}
                        for name, stage in observation_timings.stages.items() if "ms" in stage],
             )
+            leaf_budget = None
+
+            def observe(released: Any, failure: BaseException | None) -> None:
+                if failure is None:
+                    record(packet=released, outcome=outcome, error_code=error_code, leaf_budget=leaf_budget)
+                else:
+                    record(packet=None, outcome="error", error_code=type(failure).__name__, leaf_budget=leaf_budget)
+
+            if outcome is None and egress_module.defer_activation_observation(vault_root, observe):
+                active_budget = request_budget_module.current()
+                if active_budget is not None:
+                    leaf_budget = active_budget.as_ledger_block()
+            else:
+                observe(packet, None)
         finally:
-            # After the row, so it reads the leaf's budget; before the caller, so the request's budget names what the leaf left out.
+            # Record the leaf budget before merging its omissions back into the caller's budget.
             activation_scope.close()
             if bound_token is not None:
                 request_budget_module.reset_current(bound_token)
@@ -7690,9 +7706,16 @@ def _attach_episode_advice(vault_root: Path, packet: dict[str, Any]) -> None:
     # After the guard and never cached: advice to this caller about recording
     # its conversation, not material about the vault, and it names no page.
     # Both packet modes carry it, so a mode switch never silences the nudge.
-    episode_due = episode_nudge_module.on_activation(vault_root)
-    if episode_due is not None:
-        packet["episode_due"] = episode_due
+    def attach(released: dict[str, Any]) -> None:
+        episode_due = episode_nudge_module.on_activation(vault_root)
+        if episode_due is not None:
+            released["episode_due"] = episode_due
+
+    deliveries = egress_module.profile_fit_deliveries(vault_root)
+    if deliveries is None:
+        attach(packet)
+    else:
+        deliveries.append(attach)
 
 
 class _ThreadRead(NamedTuple):
@@ -8386,7 +8409,7 @@ def _op_activate_context_body(
                         vault_root, packet, egress_module.AnnotatedHits(hits=[]), purpose=purpose
                     )
             if guarded is None:
-                return _abstain(activation_result_module.WITHHELD, generation=packet["generation"])
+                return _abstain(activation_result_module.WITHHELD, carry_thread=False)
             packet = guarded
         except Exception:  # noqa: BLE001 - an unreadable map never grants disclosure
             log.warning("activation map unavailable; abstaining", exc_info=True)
