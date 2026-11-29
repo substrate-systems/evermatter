@@ -582,6 +582,7 @@ def _export(
         relation_digests = _export_relationships(
             root, view.connection, destination, revision, found, recovery, authority_check,
         )
+        _export_lineage_bindings(view.connection, destination)
     if recovery.custody:
         write_summary()
     # The rebuild starts from the store's state: each file that differs gets the store's bytes, and the edit stays in the export.
@@ -612,6 +613,30 @@ def _export(
         "held_deletes": len(held_deletes),
         "moved_to_trash": len(absent_from_store),
     }, relation_digests
+
+
+def _export_lineage_bindings(conn: sqlite3.Connection, destination: Path) -> None:
+    """Keep each live derivation binding, by the dependent's path, its claim key and the target's path.
+
+    Page identities do not outlive the store, so the export names pages by path; a later migration can read
+    it back instead of leaving every bound page unresolved.
+    """
+    if conn.execute("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'lineage_bindings'").fetchone() is None:
+        return
+    rows = conn.execute(
+        "SELECT dependent.path, held.claim, target.path FROM lineage_head AS head "
+        "CROSS JOIN lineage_bindings AS held "
+        "JOIN store_page_lifetimes AS dependent ON dependent.identity = held.dependent "
+        "LEFT JOIN store_page_lifetimes AS target ON target.identity = held.target "
+        "WHERE head.singleton = 1 AND held.retired IS NULL AND held.born <= head.generation "
+        "AND dependent.path IS NOT NULL ORDER BY dependent.path, held.claim"
+    )
+    projection.write_file(
+        destination, "lineage-bindings.jsonl",
+        ((json.dumps({"dependent": dependent, "claim": claim, "target": target}, sort_keys=True) + "\n").encode()
+         for dependent, claim, target in rows),
+        durable=True,
+    )
 
 
 def _export_relationships(

@@ -99,6 +99,19 @@ def test_a_staged_edit_binds_its_source_and_the_note_inherits_a_later_raise(stor
 
     assert effective(NOTE) == frozenset({"health"})
 
+    # A rollback keeps the binding by path and claim key, since page identities do not outlive the store.
+    import json
+
+    from exomem.vault_store import rollback
+
+    export = stored.parent / "lineage-export"
+    export.mkdir()
+    with read.request_snapshot(stored), read.snapshot(stored) as view:
+        rollback._export_lineage_bindings(view.connection, export)
+    assert [json.loads(line) for line in (export / "lineage-bindings.jsonl").read_text().splitlines()] == [
+        {"dependent": NOTE, "claim": lineage_claims.key("Clinic visit"), "target": SOURCE},
+    ]
+
     with read.request_snapshot(stored), read.snapshot(stored) as view:
         source_before = view.page(SOURCE).body.decode()
     raised = source_before.replace("sensitivity: [health]", "sensitivity: [health, financial]")
