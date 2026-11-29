@@ -426,7 +426,8 @@ def read(writer, readable, request: Request, *, filters=None, columns=None, desc
     details: dict[tuple[int, int, int], timeline.Span] = {}
     # A ready index is current through the last write, and it answers any selection faster than its versions fold.
     field_key = timeline_index.ready(conn, readable, request.field)
-    if field_key is None and sum(version for _, version in rows) > DIRECT_BOUND:
+    small = sum(version for _, version in rows) <= DIRECT_BOUND
+    if field_key is None and not small:
         raise _warming(writer, readable, request.field)
     if field_key is None:
         source, entries = "versions", []
@@ -439,8 +440,9 @@ def read(writer, readable, request: Request, *, filters=None, columns=None, desc
         total, page = len(kept), kept[offset:offset + limit]
     else:
         source = "index"
+        # A selection small enough to fold is small enough to read row by row.
         window = {"lo": request.lo, "hi": request.hi, "changes": request.changes,
-                  "rows": None if every else [row for row, _ in rows]}
+                  "rows": None if every else [row for row, _ in rows], "by_row": small and not every}
         # The read seeks the values that answer, each decided once, never each span.
         held = None if request.op is None else sorted(
             pair for pair in timeline_index.values(conn, field_key, **window) if decide(*pair))

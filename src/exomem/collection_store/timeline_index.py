@@ -272,14 +272,17 @@ def listing(conn, collection_id: str, readable: Mapping[str, Any]) -> list[dict[
                 (collection_id,)) if field in readable]
 
 
-def _window(field_key: int, *, lo: int | None, hi: int | None, changes: bool,
-            rows: list[int] | None) -> tuple[list[str], list]:
-    """The SQL conditions on the entries of a window, as `timeline_query.Request.holds` decides a span.
+def _window(field_key: int, *, lo: int | None, hi: int | None, changes: bool, rows: list[int] | None,
+            by_row: bool = False) -> tuple[str, list[str], list]:
+    """The entries a read of a window takes, and the SQL conditions on them, as `timeline_query.Request.holds`
+    decides a span.
 
     A span answers when it starts before the window's end and, unless only changes are asked, overlaps the
-    window or starts in it. `rows` restricts the entries to some rows; None takes every current row.
+    window or starts in it. `rows` restricts the entries to some rows; None takes every current row. With
+    `by_row`, the read seeks each of those rows in the by-row index, so it costs those rows' entries; SQLite
+    would otherwise scan the field's window in the by-start index, whatever the number of rows.
     """
-    where, parameters = ["field_key=?"], [field_key]
+    entries, where, parameters = "field_spans", ["field_key=?"], [field_key]
     if changes:
         if lo is not None:
             where.append("start_at>=?")
@@ -290,10 +293,14 @@ def _window(field_key: int, *, lo: int | None, hi: int | None, changes: bool,
     if hi is not None:
         where.append("start_at<?")
         parameters.append(hi)
-    if rows is not None:
+    if rows is not None and by_row:
+        entries = "(SELECT value AS picked FROM json_each(?)) CROSS JOIN field_spans INDEXED BY field_spans_by_row"
+        where.append("row_id=picked")
+        parameters = [json.dumps(rows), *parameters]
+    elif rows is not None:
         where.append("row_id IN (SELECT value FROM json_each(?))")
         parameters.append(json.dumps(rows))
-    return where, parameters
+    return entries, where, parameters
 
 
 #: Each distinct (tag, key) of a field, one primary-key seek after another, up to a count.
@@ -309,39 +316,41 @@ _DISTINCT = (
     "SELECT tag,key FROM seen WHERE tag IS NOT NULL")
 
 
-def values(conn, field_key: int, *, lo: int | None, hi: int | None, changes: bool,
-           rows: list[int] | None) -> list[tuple[int, str]]:
+def values(conn, field_key: int, *, lo: int | None, hi: int | None, changes: bool, rows: list[int] | None,
+           by_row: bool = False) -> list[tuple[int, str]]:
     """Each distinct (tag, key) that a read of the window may meet, in one statement.
 
-    A field of up to SEEK_LIMIT values lists them from the primary key, one seek each, whatever the window. A
-    field of more lists those that an entry in the window holds, from one scan of the window.
+    A read `by_row` lists those its rows hold. Otherwise a field of up to SEEK_LIMIT values lists them from the
+    primary key, one seek each, whatever the window, and a field of more lists those that an entry in the window
+    holds, from one scan of the window.
     """
-    found = conn.execute(_DISTINCT, (field_key, SEEK_LIMIT + 1)).fetchall()
-    if len(found) <= SEEK_LIMIT:
-        return found
-    where, parameters = _window(field_key, lo=lo, hi=hi, changes=changes, rows=rows)
-    return conn.execute(f"SELECT DISTINCT value_tag,value_key FROM field_spans WHERE {' AND '.join(where)}",  # noqa: S608
+    if not by_row:
+        found = conn.execute(_DISTINCT, (field_key, SEEK_LIMIT + 1)).fetchall()
+        if len(found) <= SEEK_LIMIT:
+            return found
+    entries, where, parameters = _window(field_key, lo=lo, hi=hi, changes=changes, rows=rows, by_row=by_row)
+    return conn.execute(f"SELECT DISTINCT value_tag,value_key FROM {entries} WHERE {' AND '.join(where)}",  # noqa: S608
                         parameters).fetchall()
 
 
 def page(conn, field_key: int, *, lo: int | None, hi: int | None, changes: bool, rows: list[int] | None,
-         held: list[tuple[int, str]] | None = None, descending: bool,
+         by_row: bool = False, held: list[tuple[int, str]] | None = None, descending: bool,
          offset: int, limit: int) -> tuple[int, list[tuple[int, int, int, int | None, int, str]]]:
     """How many entries answer, and the (start_at, start_seq, row_id, end_at, tag, key) of one page of them.
 
-    `held` lists the (tag, key) pairs that answer, or is None when every value does. The read seeks up to
-    SEEK_LIMIT of them in the primary key, so it touches only the entries that held one of them before the window
-    ends (design D7); it looks more up as it scans the window once. The count and the page are one statement each,
-    so a read touches the entries in the window and returns only the page.
+    `held` lists the (tag, key) pairs that answer, or is None when every value does. Unless the read goes
+    `by_row`, it seeks up to SEEK_LIMIT of them in the primary key, so it touches only the entries that held one
+    of them before the window ends (design D7); it looks more up as it scans the window once. The count and the
+    page are one statement each, so a read touches the entries in the window and returns only the page.
     """
     if held is not None and not held:
         return 0, []
-    entries, where, parameters = "field_spans", *_window(field_key, lo=lo, hi=hi, changes=changes, rows=rows)
+    entries, where, parameters = _window(field_key, lo=lo, hi=hi, changes=changes, rows=rows, by_row=by_row)
     if held is not None and len(held) == 1:
         # Equality on both columns reads the primary key in start order, so a page stops at its limit.
         where += ["value_tag=?", "value_key=?"]
         parameters += list(held[0])
-    elif held is not None and len(held) <= SEEK_LIMIT:
+    elif held is not None and len(held) <= SEEK_LIMIT and not by_row:
         # SQLite answers a row-value IN list from the by-start index, which reads every span in the window;
         # a join driven by the list seeks the primary key once per value instead.
         entries = ("(SELECT json_extract(value,'$[0]') AS tag,json_extract(value,'$[1]') AS key FROM json_each(?)) "

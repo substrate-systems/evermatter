@@ -623,6 +623,27 @@ def test_a_ready_index_answers_a_small_selection(lamps, monkeypatch):
     assert reply == {**from_versions(monkeypatch, lamps, **QUERIES["one row"]), "timeline": reply["timeline"]}
 
 
+def test_a_small_selection_reads_its_own_rows_from_the_index(typed_lamps, monkeypatch):
+    """SQLite reads a filtered window through the by-start index, every row's spans in it, so a one-row read from a
+    ready index would cost as much as a read of every row. SQLite names the index each read searches."""
+    pytest.raises(OpError, from_index, monkeypatch, typed_lamps, timeline={"field": "location"})
+    build(typed_lamps)
+    for value in [None, {"op": "ne", "value": "Shelf A"}]:
+        statements = []
+        typed_lamps.handle.connection.set_trace_callback(statements.append)
+        try:
+            reply = query(typed_lamps, filters=[L17], timeline={"field": "location", "at": "2026-03-02"}
+                          | ({"value": value} if value else {}))
+        finally:
+            typed_lamps.handle.connection.set_trace_callback(None)
+
+        searched = {detail for statement in statements if "field_spans" in statement
+                    for *_, detail in typed_lamps.connection.execute(f"EXPLAIN QUERY PLAN {statement}")
+                    if "field_spans" in detail}
+        assert reply["timeline"]["source"] == "index" and reply["total_matched"] == 1
+        assert searched and all("field_spans_by_row (row_id=?" in detail for detail in searched), searched
+
+
 def test_a_large_selection_before_the_build_is_refused_never_answered_short(lamps, monkeypatch):
     """A warming index answered as it stands would return a partial list that reads as the whole timeline."""
     from_index_refusal = pytest.raises(OpError, from_index, monkeypatch, lamps, **QUERIES["every span"]).value
