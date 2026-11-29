@@ -3565,6 +3565,7 @@ def recurrence_advisory(
     *,
     path: str,
     key: str,
+    values: Mapping[str, Any],
 ) -> dict[str, Any] | None:
     """At most one recurrence advisory for a just-committed structured write.
 
@@ -3597,16 +3598,13 @@ def recurrence_advisory(
     # the delta skipped (a stale index, an invalid binding, a title or stem
     # link no resident resolver could decide), the index row holds PRE-write
     # facts, and repeating them would name the row's old group. Verify the
-    # stored facts against the row as written; a mismatch or an unreadable
-    # row means the delta did not apply and there is no advisory.
+    # stored facts against the values this write committed; a mismatch means
+    # the delta did not apply and there is no advisory.
     from . import audit as audit_module
 
-    written = audit_module._page_frontmatter(Path(vault_root), str(path))  # noqa: SLF001
-    if not isinstance(written, Mapping):
-        return None
     resolve = audit_module._linked_page_reader(vault_root)  # noqa: SLF001
     expected = recurrence_module.row_facts(
-        binding, path=str(path), key=str(key), values=written, resolve=resolve
+        binding, path=str(path), key=str(key), values=values, resolve=resolve
     )
     if (
         mine.occurred != expected.occurred

@@ -649,7 +649,9 @@ def append_record(
     )
     sweep = _capture_sweep_carrier(root, after_manifest, key=key)
     committed = {"due_state": advisory, **committed} if advisory else committed
-    recurrence = _recurrence_carrier(root, after_manifest, path=committed_path, key=key)
+    recurrence = _recurrence_carrier(
+        root, after_manifest, path=committed_path, key=key, values=values
+    )
     committed = {**committed, "recurrence": recurrence} if recurrence else committed
     committed = _with_row_sensitivity(root, after_manifest, values, committed, rel_path=committed_path)
     return {"capture_sweep": sweep, **committed} if sweep else committed
@@ -2286,7 +2288,9 @@ def update_record(
     )
     sweep = _capture_sweep_carrier(root, after_manifest, key=item_key)
     committed = {"due_state": advisory, **committed} if advisory else committed
-    recurrence = _recurrence_carrier(root, after_manifest, path=committed_path, key=item_key)
+    recurrence = _recurrence_carrier(
+        root, after_manifest, path=committed_path, key=item_key, values=values
+    )
     committed = {**committed, "recurrence": recurrence} if recurrence else committed
     return {"capture_sweep": sweep, **committed} if sweep else committed
 
@@ -6351,6 +6355,7 @@ def _recurrence_carrier(
     *,
     path: str,
     key: str,
+    values: Mapping[str, Any],
 ) -> dict[str, Any] | None:
     """The recurrence advisory this structured write may carry, on the same seam.
 
@@ -6362,7 +6367,9 @@ def _recurrence_carrier(
     try:
         from . import due_state
 
-        return due_state.recurrence_advisory(root, manifest, path=path, key=key)
+        return due_state.recurrence_advisory(
+            root, manifest, path=path, key=key, values=values
+        )
     except Exception:  # noqa: BLE001 -- a recurrence advisory never breaks a commit
         log.debug("structured recurrence advisory failed (non-fatal)", exc_info=True)
         return None

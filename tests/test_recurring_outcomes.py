@@ -1226,3 +1226,97 @@ def test_the_pointer_line_says_on_for_a_single_date() -> None:
     assert recurrence_module.pointer_line(group) == (
         "'diagnosis-a' has 3 open rows on 5 Sep; read them before you start again."
     )
+
+
+def test_the_family_runs_on_a_store_backed_collection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """sqlite rows have no frontmatter file: the advisory computes facts from the
+    write's committed values, reconcile reads the store, and the view serves it."""
+    from test_collection_store_s1_gate import _until, coordinator
+    from test_collection_store_service import ON, OPERATOR, Service, call, offline_create
+
+    from exomem import state_migration, writer_lease
+    from exomem.collection_store import capability, custody, runtime
+    from exomem.governance.principal import owner_principal, request_scope
+
+    owner = owner_principal(surface="mcp")
+
+    root = tmp_path / "vault"
+    monkeypatch.setenv("EXOMEM_STATE_ROOT", str(tmp_path / "state"))
+    monkeypatch.delenv(OPERATOR, raising=False)
+    monkeypatch.delenv(custody.SYNC_ROOTS_ENV, raising=False)
+    (root / "Knowledge Base/_Schema").mkdir(parents=True)
+    (root / "Knowledge Base/_Schema/SKILL.md").write_text("# Schema\n")
+    (root / "Knowledge Base/log.md").write_text("# Activity\n")
+    state_migration.require_vault_state_ready(root)
+    for name, value in {
+        "EXOMEM_VAULT_PATH": str(root),
+        "EXOMEM_WRITER_LEASE_URL": "http://localhost",
+        "EXOMEM_WRITER_LEASE_VAULT_ID": "gate",
+        "EXOMEM_WRITER_LEASE_REPLICA_ID": "service",
+        "EXOMEM_WRITER_LEASE_TOKEN": "lease",
+        "EXOMEM_WRITER_LEASE_STATE_DIR": str(tmp_path / "lease-service"),
+        "EXOMEM_WRITER_LEASE_PREFERRED": "1",
+    }.items():
+        monkeypatch.setenv(name, value)
+    (tmp_path / "c.md").write_text(
+        incident_manifest().replace(
+            "strategy: markdown-items\n  source: Incidents\n",
+            "strategy: sqlite\n  source: Summary\n",
+        )
+    )
+    monkeypatch.setattr(capability, "RELEASED", ON)
+
+    def append(summary: str, occurred_on: str, links: tuple[str, ...]) -> dict:
+        item: dict = {
+            "occurred_on": occurred_on, "summary": summary, "status": "open"
+        }
+        if links:
+            item["related_notes"] = list(links)
+        receipt = call(
+            root, "record_memory", action="append", collection=INCIDENTS_ID,
+            item=item, why=f"record {summary}",
+        )
+        assert receipt["outcome"] == "committed", receipt
+        return receipt
+
+    with coordinator(tmp_path / "coordinator.sqlite"):
+        assert (
+            offline_create(root, tmp_path / "c.md", INCIDENTS_PATH, why="incidents") == 0
+        )
+        service = Service(root, writer_lease.start_server_lifecycle())
+        try:
+            _until(
+                lambda: service.manager.status().get("collection_store", {}).get("status")
+                == "admitted"
+            )
+            page = _note(root, "diagnosis-a")
+            for index in range(1, 4):
+                append(f"incident {index}", f"2026-09-0{index}", (page,))
+
+            server = runtime._server(root)  # noqa: SLF001 -- run inside the binding
+
+            def in_owner_scope(work):
+                def wrapped():
+                    with request_scope(owner):
+                        return work()
+
+                return server.call(wrapped, wake_maintenance=False)
+
+            in_owner_scope(lambda: due_state_module.reconcile(root))
+            findings = in_owner_scope(lambda: _findings(root))
+            assert [finding.category for finding in findings] == [FAMILY]
+
+            receipt = append("incident 4", "2026-09-04", (page,))
+            advisory = receipt.get("recurrence")
+            assert advisory is not None, "a store row's receipt carries the advisory"
+            assert advisory["kind"] == "joined_group"
+            assert advisory["group_path"] == page
+            assert advisory["position"] == 4
+
+            view = in_owner_scope(lambda: due_state_module.recurrence_view(root))
+            assert [group["collection"] for group in view] == [INCIDENTS_PATH]
+            assert view[0]["open_count"] == 4
+        finally:
+            service.stop()
