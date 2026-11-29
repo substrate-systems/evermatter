@@ -2048,6 +2048,10 @@ def test_a_queued_records_fallback_returns_the_page_when_its_receipt_commits(ser
     from exomem.query_engine.runtime import current_queued_checkpoint
 
     root, server = service.root, runtime._server(service.root)
+    thread_time = time.thread_time
+
+    def worker_clock():
+        return thread_time() + (60 if threading.current_thread() is server.thread else 0)
     page = call(root, "remember", title="Receipt witness", slug="receipt-witness", suggestions=False,
                 content="# Receipt witness\n\n- [operating constraint] Keep the witness.\n")["path"]
     assert call(root, "record_memory", action="append", collection=CID,
@@ -2062,7 +2066,7 @@ def test_a_queued_records_fallback_returns_the_page_when_its_receipt_commits(ser
         entered.set()
         assert release.wait(5)
 
-    def ordinary_route():
+    def ordinary_route(*_args):
         release.set()
         return False
 
@@ -2077,8 +2081,9 @@ def test_a_queued_records_fallback_returns_the_page_when_its_receipt_commits(ser
             return True
         return False
 
-    monkeypatch.setattr(server, "permits_records_snapshot", ordinary_route)
+    monkeypatch.setattr(connection, "records_snapshot_eligible", ordinary_route)
     monkeypatch.setattr(egress, "emit_boundary_receipt", emit_at_deadline)
+    monkeypatch.setattr(time, "thread_time", worker_clock)
     with ThreadPoolExecutor(max_workers=1) as worker:
         occupied = worker.submit(server.call, occupy, wake_maintenance=False)
         try:
@@ -2160,7 +2165,7 @@ def test_a_queued_records_read_times_out_while_checkout_is_still_held(service, m
         occupied.set()
         assert queue.wait(5)
 
-    def ordinary_route():
+    def ordinary_route(*_args):
         queue.set()
         return False
 
@@ -2177,7 +2182,7 @@ def test_a_queued_records_read_times_out_while_checkout_is_still_held(service, m
         try:
             assert occupied.wait(2)
             monkeypatch.setattr(preview, "preview_store", pause_checkout)
-            monkeypatch.setattr(server, "permits_records_snapshot", ordinary_route)
+            monkeypatch.setattr(connection, "records_snapshot_eligible", ordinary_route)
             monkeypatch.setattr(query_runtime, "WALL_BACKSTOP_MS", 300)
             monkeypatch.setitem(query_runtime.PROFILES["records"], "timeout_ms", 300)
             reading = workers.submit(call, root, "record_memory", **query)
@@ -2561,6 +2566,7 @@ def test_detached_records_refuses_when_final_receipt_proof_cannot_release(servic
 ))], indirect=True)
 @pytest.mark.parametrize("change", [
     "update", "withhold-off-page", "host-ceiling", "lifecycle-marker", "access-unreadable", "access-after-proof",
+    "lifecycle-after-proof",
 ])
 def test_records_receipt_admission_rechecks_the_page_after_filtering(service, monkeypatch, change):
     from concurrent.futures import ThreadPoolExecutor
@@ -2618,13 +2624,17 @@ def test_records_receipt_admission_rechecks_the_page_after_filtering(service, mo
             appended.append(result["event_id"])
         return result
 
-    if change == "access-after-proof":
+    if change in {"access-after-proof", "lifecycle-after-proof"}:
         prove = OperationAuthorization._require_query_sources
 
         def replace_after_proof(operation, evidence, *, owner_only=False):
             prove(operation, evidence, owner_only=owner_only)
             if owner_only and threading.get_ident() == reader_thread:
-                access_file.write_text("excluded: ['Records/**']\n", encoding="utf-8")
+                if change == "access-after-proof":
+                    access_file.write_text("excluded: ['Records/**']\n", encoding="utf-8")
+                else:
+                    marker.parent.mkdir(parents=True, exist_ok=True)
+                    marker.write_text("{}", encoding="utf-8")
 
         monkeypatch.setattr(OperationAuthorization, "_require_query_sources", replace_after_proof)
 
@@ -2680,7 +2690,7 @@ def test_records_receipt_admission_rechecks_the_page_after_filtering(service, mo
             finally:
                 if change == "host-ceiling":
                     requirement.unlink(missing_ok=True)
-                if change == "lifecycle-marker":
+                if change in {"lifecycle-marker", "lifecycle-after-proof"}:
                     marker.unlink(missing_ok=True)
             assert held.value.code == "COLLECTION_STORE_BUSY"
         else:

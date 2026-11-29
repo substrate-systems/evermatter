@@ -57,7 +57,7 @@ class RecordsRelease:
     before: tuple[tuple, bool]
     committed: bool = False
 
-    def require_current(self) -> None:
+    def require_origin(self) -> None:
         check = request_budget.current_checkpoint()
         if check is None:
             raise AuthorizationContextUnavailable()
@@ -72,14 +72,15 @@ class RecordsRelease:
             raise request_budget.ReadBudgetExhausted() from None
         if not active:
             raise AuthorizationContextUnavailable()
-        from .policy import outside_request_policy_snapshot
+        check()
 
-        with state_paths.outside_resolution_scope(), outside_request_policy_snapshot():
+    def require_boundary(self) -> None:
+        with state_paths.outside_resolution_scope():
             revision, unrestricted = self.boundary_view()
         before_revision, before_unrestricted = self.before
         if revision != before_revision and not (unrestricted and before_unrestricted):
             raise AuthorizationContextUnavailable()
-        check()
+        request_budget.checkpoint()
 
 
 _RECORDS_RELEASE: ContextVar[RecordsRelease | None] = ContextVar("exomem_records_release", default=None)

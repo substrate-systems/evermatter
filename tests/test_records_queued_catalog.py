@@ -38,6 +38,43 @@ def test_queued_items_bounds_the_cold_catalog_before_building_subjects(store, mo
     assert complete.rows == expected.rows and complete.snapshot == expected.snapshot
 
 
+@pytest.mark.parametrize("same_collection", [False, True])
+def test_queued_summary_bounds_held_candidate_discovery(store, monkeypatch, same_collection):
+    from test_collection_store_summary import COPY_CID, COPY_PATH, summary_text
+    from test_collection_store_writer import manifest_text
+
+    make(store, summary=True, items=rows(1))
+    held_collection = CID
+    if not same_collection:
+        other = summary_text(manifest_text()).replace(CID, COPY_CID).replace("title: Work", "title: Daily")
+        store.create_collection(COPY_PATH, other, why="create another collection", scaffold=False)
+        held_collection = COPY_CID
+    for i in range(4):
+        with pytest.raises(collections.CollectionError):
+            store.append_record(held_collection, item={"title": f"Invalid {i}", "count": "not an integer"},
+                                why="record a refused append")
+    assert store.connection.execute("SELECT COUNT(*) FROM held_candidates").fetchone() == (4,)
+
+    arguments = {"columns": ["title"], "limit": 1, "sort_by": "item_version"}
+    expected = query(store, **arguments)
+    assert [row["title"] for row in expected.rows] == ["Row 00"]
+
+    # Four holds exceed the first cap. Matching metadata also exceeds the second cap.
+    for limit in ((3, 7) if same_collection else (3,)):
+        with monkeypatch.context() as short:
+            short.setitem(runtime.PROFILES["records"], "max_row_visits", limit)
+            with request_budget.checking(runtime.Deadline(1000).queued_checkpoint()):
+                with pytest.raises(collections.CollectionError) as failure:
+                    query(store, **arguments)
+            assert failure.value.code == "QUERY_COST_LIMIT"
+
+    # Allow the census of all holds, any matching lookups, and the one live row's three passes.
+    monkeypatch.setitem(runtime.PROFILES["records"], "max_row_visits", 11 if same_collection else 7)
+    with request_budget.checking(runtime.Deadline(1000).queued_checkpoint()):
+        complete = query(store, **arguments)
+    assert complete.rows == expected.rows and complete.snapshot == expected.snapshot
+
+
 def test_queued_partial_summary_charges_its_second_metadata_pass(store, monkeypatch):
     make(store, summary=True, items=rows(2))
     hidden_key = store.connection.execute(
@@ -59,6 +96,47 @@ def test_queued_partial_summary_charges_its_second_metadata_pass(store, monkeypa
                 query(store, **arguments)
         assert failure.value.code == "QUERY_COST_LIMIT"
 
+    with request_budget.checking(runtime.Deadline(1000).queued_checkpoint()):
+        complete = query(store, **arguments)
+    assert complete.rows == expected.rows and complete.snapshot == expected.snapshot
+
+
+def test_queued_whole_log_hold_charges_retained_rows_before_building_targets(store, monkeypatch):
+    from test_collection_store_edit_back import HELD, SETTLED, holds, passes
+    from test_collection_store_writer import KEY, OTHER, log_manifest_text, manifest_path
+
+    from exomem.collection_store import capability, log_view
+
+    monkeypatch.setattr(capability, "RELEASED", capability.RELEASED | {capability.COLLECTION_VIEWS_V1})
+    store.create_collection(manifest_path(), log_manifest_text(), why="create")
+    store.append_record(CID, item={"title": "Retired", "details": []}, item_key=KEY, why="capture")
+    receipt = store.append_record(CID, item={"title": "Current", "details": []}, item_key=OTHER, why="capture")
+    store.reconcile_views()
+    path = store.root / receipt["affected_paths"][0]
+    _, manifest, _ = store._collection(CID)
+    unstamped, _ = log_view.split_frame_stamp(manifest, path.read_bytes())
+    path.write_bytes(b"A note above the log.\n" + unstamped)
+    passes(store, 0.0, SETTLED, HELD + SETTLED)
+    assert [code for _, code, _ in holds(store)] == ["VIEW_INVALID"]
+    container, version = store.current_guards(CID, KEY)
+    store.retract_record(CID, item_key=KEY, expected_container_hash=container, expected_item_version=version,
+                         why="retire one row after the hold")
+
+    arguments = {"columns": ["title"], "limit": 1}
+    expected = query(store, **arguments)
+    assert [row["title"] for row in expected.rows] == ["Current"]
+
+    # The catalog needs one live row and one held candidate. The hold then needs both retained rows.
+    store.handle.release_cache.states.clear()
+    with monkeypatch.context() as short:
+        short.setitem(runtime.PROFILES["records"], "max_row_visits", 3)
+        with request_budget.checking(runtime.Deadline(1000).queued_checkpoint()):
+            with pytest.raises(collections.CollectionError) as failure:
+                query(store, **arguments)
+        assert failure.value.code == "QUERY_COST_LIMIT"
+
+    store.handle.release_cache.states.clear()
+    monkeypatch.setitem(runtime.PROFILES["records"], "max_row_visits", 5)
     with request_budget.checking(runtime.Deadline(1000).queued_checkpoint()):
         complete = query(store, **arguments)
     assert complete.rows == expected.rows and complete.snapshot == expected.snapshot

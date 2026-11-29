@@ -1809,7 +1809,7 @@ class StoreServer:
 
         manager, runtime = self.manager, self.runtime
 
-        def ordinary(scope):
+        def ordinary(scope, *, bounded_records=False):
             scope.close()
             if refreshing:
                 raise connection.busy("the collection changed before a fresh snapshot could be admitted")
@@ -1817,6 +1817,9 @@ class StoreServer:
                 raise connection.busy("the store has no open writer to read beside, and this read never queues")
             if not records_query:
                 return self.call(work, wake_maintenance=False, read_only=True, initial=initial)
+            if not bounded_records:
+                with request_budget.checking(None):
+                    return self.call(work, wake_maintenance=False, read_only=True, initial=initial)
             from ..query_engine import runtime as query_runtime
 
             with request_budget.checking(query_runtime.current_deadline().queued_checkpoint()):
@@ -1887,12 +1890,12 @@ class StoreServer:
                 except sqlite3.OperationalError as error:
                     if query_runtime._sqlite_refusal(error).code != "QUERY_BUSY":
                         raise
-                    return ordinary(scope)
+                    return ordinary(scope, bounded_records=True)
                 except query_runtime.QueryError:
                     # The ordinary route resolves visibility before it asks for a capped query reader.
-                    return ordinary(scope)
+                    return ordinary(scope, bounded_records=True)
                 if not qualified:
-                    return ordinary(scope)
+                    return ordinary(scope, bounded_records=True)
             else:
                 reader = scope.enter_context(connection.store_reader(runtime.path, handle.readers))
             # Read before the snapshot begins; a selection this proof cannot name reads the derived file.
@@ -1968,7 +1971,7 @@ class StoreServer:
                 except connection.RecordsSnapshotIneligible:
                     if snapshot.query_deadline is not None and snapshot.query_deadline.records_visits:
                         raise connection.busy("Records needs another reader to finish this query") from None
-                    return ordinary(scope)
+                    return ordinary(scope, bounded_records=True)
                 except _StaleQueryHistoryProjection:
                     deadline = snapshot.query_deadline
                     if refreshing:

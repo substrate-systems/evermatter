@@ -43,8 +43,9 @@ When the service admits the query to an independent snapshot, it SHALL answer wi
 - **AND** the query needs more row visits to complete
 - **THEN** the service returns a cost refusal without starting another scan
 
-#### Scenario: Wire authority changes around the receipt commit
+#### Scenario: An admitted owner read changes wire authority around the receipt commit
 
-- **WHEN** the service observes a wire authority change before disclosure admission
+- **WHEN** an unrestricted owner read uses the Records snapshot or its bounded fallback
+- **AND** the service observes a wire authority change before disclosure admission
 - **THEN** it withholds the page without committing its disclosure receipt
 - **AND** if the receipt already committed, the service returns the authorized page

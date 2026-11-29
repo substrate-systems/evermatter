@@ -124,11 +124,11 @@ async def test_records_wire_disclosure_matches_the_sidecar_commit(
     monkeypatch.setattr(receipts, "_receipt_append_target", prepare)
     monkeypatch.setattr(service.manager, "validate_fencing_token", verify_writer)
     if cut == "queued-access-change":
-        def queue_instead():
+        def queue_instead(*_args):
             finish.set()
             return False
 
-        monkeypatch.setattr(store_server, "permits_records_snapshot", queue_instead)
+        monkeypatch.setattr(runtime.connection, "records_snapshot_eligible", queue_instead)
     async with app.router.lifespan_context(app), _real_doors(_RealWorker(app, local, public)) as doors:
         holding = asyncio.create_task(asyncio.to_thread(store_server.call, hold_writer, wake_maintenance=False))
         try:

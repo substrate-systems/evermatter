@@ -717,18 +717,19 @@ def subject_factory(conn: sqlite3.Connection, cid: str, logical_vault_id: str):
 
 
 def iter_subjects(conn: sqlite3.Connection, cid: str, logical_vault_id: str, *, identity=None,
-                  view_path=None, row_key=None, row_ids=None, include_held=True, batch_size=128,
+                  view_path=None, row_key=None, row_ids=None, held_ids=None, include_held=True, batch_size=128,
                   query_order=False, retained=False, record_visits=None) -> Iterator[CanonicalSubject]:
     """Stream canonical metadata; a row key or a set of row ids selects no manifest or held candidate.
 
     ``row_ids`` selects the rows of a set from one statement, so a reader that decides many known rows
     reads their subjects once instead of once a row.
+    ``held_ids`` selects only the named held candidates.
     ``retained`` also yields a retracted row, which only a reader that judges that row's history or holds
     may ask for; every other caller sees the current rows of the ``items`` view.
     """
     if type(batch_size) is not int or not 1 <= batch_size <= 128:
         raise ValueError("canonical subject batches must contain 1 to 128 rows")
-    if sum(selector is not None for selector in (identity, view_path, row_key, row_ids)) > 1:
+    if sum(selector is not None for selector in (identity, view_path, row_key, row_ids, held_ids)) > 1:
         raise ValueError("canonical subject lookup must have one selector")
 
     def batches(cursor):
@@ -749,7 +750,7 @@ def iter_subjects(conn: sqlite3.Connection, cid: str, logical_vault_id: str, *, 
     contract = subject_factory(conn, cid, logical_vault_id)
     (path, source_path, layout, view_mode, manifest_meta, declared, make,
      metadata, version, content_hash) = contract
-    if identity in (None, path) and row_key is None and row_ids is None:
+    if identity in (None, path) and row_key is None and row_ids is None and held_ids is None:
         yield make(path, None, path, "collection", metadata, version, content_hash, "manifest")
     item_key = identity.rsplit("/", 1)[-1] if identity and identity.startswith(f"exomem://{declared.item_type}/{cid}/") else None
     held_key = identity.rsplit("/", 1)[-1] if identity and identity.startswith(f"exomem://collection-held/{cid}/") else None
@@ -764,17 +765,20 @@ def iter_subjects(conn: sqlite3.Connection, cid: str, logical_vault_id: str, *, 
         item_filter, item_args = " AND item_key=?", (row_key,)
     elif row_ids is not None:
         item_filter, item_args = " AND row_id IN (SELECT value FROM json_each(?))", (json.dumps(list(row_ids)),)
-    # Admission needs no result ordering; item keys follow the existing index
-    # without a sorter whose spill files escape the private TEMP-table quota.
-    item_order = "item_key" if query_order else "row_id"
-    with closing(conn.execute(
-        f"SELECT {_ROW_COLUMNS} "
-        "FROM " + ("item_rows" if retained else "items") + " WHERE collection_id=?" + item_filter + " ORDER BY " + item_order,
-        (cid, *item_args),
-    )) as cursor:
-        for batch in batches(cursor):
-            for row in batch:
-                yield _row_subject(cid, contract, row)
+    if held_ids is not None:
+        held_filter, held_args = " AND held_id IN (SELECT value FROM json_each(?))", (json.dumps(held_ids),)
+    else:
+        # Admission needs no result ordering; item keys follow the existing index
+        # without a sorter whose spill files escape the private TEMP-table quota.
+        item_order = "item_key" if query_order else "row_id"
+        with closing(conn.execute(
+            f"SELECT {_ROW_COLUMNS} " + ("FROM item_rows" if retained else "FROM items")
+            + " WHERE collection_id=?" + item_filter + " ORDER BY " + item_order,
+            (cid, *item_args),
+        )) as cursor:
+            for batch in batches(cursor):
+                for row in batch:
+                    yield _row_subject(cid, contract, row)
     if not include_held or row_key is not None or row_ids is not None:
         return
     # Legacy summary corrections have no persisted floor; canonical source ownership supplies the same held basis.
@@ -826,8 +830,14 @@ def held_targets(conn: sqlite3.Connection, hold: CanonicalSubject) -> tuple[Cano
         return tuple(islice(iter_subjects(conn, hold.collection_id, hold.basis.logical_vault_id, row_key=key,
                                           retained=True), 1))
     if row is not None and held_shows_every_row(row[0]):
+        from ..query_engine import runtime
+
+        record_visits = None
+        if runtime.current_queued_checkpoint() is not None and (deadline := runtime.current_deadline()) is not None:
+            record_visits = deadline, runtime.PROFILES["records"]["max_row_visits"]
         return tuple(subject for subject in iter_subjects(conn, hold.collection_id, hold.basis.logical_vault_id,
-                                                          include_held=False, retained=True)
+                                                          include_held=False, retained=True,
+                                                          record_visits=record_visits)
                      if subject.basis.domain == "row")
     return ()
 
@@ -1538,6 +1548,29 @@ class OperationAuthorization:
                 return selection.container
         return None
 
+    def _summary_held_subjects(self, cid):
+        from .. import request_budget
+        from ..query_engine import runtime
+
+        if runtime.current_queued_checkpoint() is not None and (deadline := runtime.current_deadline()) is not None:
+            limit = runtime.PROFILES["records"]["max_row_visits"]
+            # The collection filter has no leading index, so bound the census before filtering.
+            candidates = self.conn.execute(
+                "SELECT collection_id,held_id FROM held_candidates LIMIT ?",
+                (deadline.remaining_record_visits(limit) + 1,),
+            ).fetchall()
+            deadline.charge_record_visits(len(candidates), limit)
+            ids = sorted(held_id for collection, held_id in candidates if collection == cid)
+            deadline.charge_record_visits(len(ids), limit)
+            for offset in range(0, len(ids), 128):
+                request_budget.checkpoint()
+                yield from iter_subjects(self.conn, cid, self.logical_vault_id, held_ids=ids[offset:offset + 128])
+            return
+        for (held_id,) in self.conn.execute(
+                "SELECT held_id FROM held_candidates WHERE collection_id=? ORDER BY held_id", (cid,)).fetchall():
+            yield from subjects(self.conn, cid, self.logical_vault_id,
+                                identity=f"exomem://collection-held/{cid}/{held_id}")
+
     def _summary_policy_release(self, cid, head):
         """Share row variation, held decisions and representative admission with reporting."""
         manifest, decision = head
@@ -1549,12 +1582,7 @@ class OperationAuthorization:
             "JOIN collection_types ct ON ct.name=c.type_name WHERE c.collection_id=?", (cid,),
         ).fetchone()
         item_type = types.parse_declaration(json.loads(declaration), builtin=bool(builtin)).item_type
-        held = []
-        for (held_id,) in self.conn.execute(
-                "SELECT held_id FROM held_candidates WHERE collection_id=? ORDER BY held_id", (cid,)).fetchall():
-            for subject in subjects(self.conn, cid, self.logical_vault_id,
-                                    identity=f"exomem://collection-held/{cid}/{held_id}"):
-                held.append((subject, self.decision(subject)))
+        held = [(subject, self.decision(subject)) for subject in self._summary_held_subjects(cid)]
         container = tokens.container_hash(cid, generation, audit_head)
         prefix = f"exomem://{item_type}/{cid}/"
         varying = self._summary_varying_scopes(cid, prefix)

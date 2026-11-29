@@ -9737,12 +9737,17 @@ def invoke_command(
             if detached is not None:
                 detached.verify_release_writer()
             if transport_release is not None:
-                transport_release.require_current()
-                if queued_access is not None:
-                    root = Path(injected[0])
-                    with policy.bounded_empty_release_policy(root) as empty:
+                transport_release.require_origin()
+                root = Path(injected[0])
+                with policy.bounded_empty_release_policy(root) as empty:
+                    if not empty:
+                        if detached is not None:
+                            store_governance.OperationAuthorization.refuse(store_governance._StaleQueryHistoryProjection)
+                        raise AuthorizationContextUnavailable()
+                    transport_release.require_boundary()
+                    if queued_access is not None:
                         access_now = access.publication_policy_snapshot(root)
-                        if (not empty or access_now is None or access_now.fingerprint != queued_access
+                        if (access_now is None or access_now.fingerprint != queued_access
                                 or not lifecycle.receipt_markers_absent(root, request_budget.checkpoint)):
                             raise AuthorizationContextUnavailable()
             with admit_release() if admit_release is not None else nullcontext():
@@ -9766,6 +9771,8 @@ def invoke_command(
                 if not lifecycle.receipt_markers_absent(Path(injected[0]), request_budget.checkpoint):
                     store_governance.OperationAuthorization.refuse(store_governance._StaleQueryHistoryProjection)
                 store_governance.recheck_records_query_release(Path(injected[0]), detached, records_proof)
+                if not lifecycle.receipt_markers_absent(Path(injected[0]), request_budget.checkpoint):
+                    store_governance.OperationAuthorization.refuse(store_governance._StaleQueryHistoryProjection)
                 detached.admit_release()
                 yield
 
@@ -9784,7 +9791,7 @@ def invoke_command(
                                     and lifecycle.receipt_markers_absent(root, request_budget.checkpoint)):
                                 queued_access = state[0]
                     if queued_access is None:
-                        transport_release = None
+                        raise AuthorizationContextUnavailable()
                 if detached:
                     empty = snapshot_scope.enter_context(lifecycle.marker_free_records(
                         Path(injected[0]), request_budget.checkpoint,

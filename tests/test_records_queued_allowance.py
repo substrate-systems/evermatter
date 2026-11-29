@@ -32,11 +32,11 @@ def test_queued_records_refuses_before_restarting_or_exceeding_its_allowance(
         entered.set()
         assert release.wait(5)
 
-    def ordinary_route():
+    def ordinary_route(*_args):
         release.set()
         return False
 
-    monkeypatch.setattr(server, "permits_records_snapshot", ordinary_route)
+    monkeypatch.setattr(runtime.connection, "records_snapshot_eligible", ordinary_route)
     monkeypatch.setitem(query_runtime.PROFILES["records"], "max_row_visits", row_visits)
     with ThreadPoolExecutor(max_workers=1) as worker:
         occupied = worker.submit(server.call, occupy, wake_maintenance=False)
