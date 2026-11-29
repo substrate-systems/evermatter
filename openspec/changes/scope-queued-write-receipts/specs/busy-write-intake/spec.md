@@ -20,6 +20,8 @@ A signed personal receipt SHALL be available only to its originating owner accou
 
 - **WHEN** a connector has cached evidence for a login that the issuer cannot confirm
 - **THEN** the connector receives no receipt reference, arguments, outcome, counts, or failure notice
+- **AND** a lookup, list, or resend that the service could not verify before reading a receipt returns a retryable refusal, not a missing reference
+- **AND** a status reply marks only its intake counts unknown
 - **AND** the next eligible save can name a failure that this reply could not disclose
 
 #### Scenario: A token refresh keeps the same login
@@ -39,6 +41,7 @@ A signed personal receipt SHALL be available only to its originating owner accou
 
 - **WHEN** a verified login's indexed results may omit older access identifiers
 - **THEN** lists, counts, and notices mark their coverage partial and withhold queue position
+- **AND** a login with no older access identifier gets complete coverage and its queue position
 - **AND** the drainer can restore exact lookup after it verifies an older access identifier with the issuer
 - **AND** matching a reference starts no issuer lookup for that reference
 
@@ -117,7 +120,7 @@ On a matching resend, the intake SHALL keep the claim of an open save, an unreso
 
 ### Requirement: A failed queued save stays visible
 
-On failure outside contention, the intake SHALL keep the original arguments and public refusal. It SHALL leave failed saves for owner review. The owner SHALL be able to list open and failed saves and dismiss failures before a possible commit. An applied save SHALL keep its compact outcome and discard its arguments.
+On failure outside contention, the intake SHALL keep the original arguments and public refusal. It SHALL leave failed saves for owner review. The owner SHALL be able to list open and failed saves and dismiss failures before a possible commit. The local owner SHALL be able to dismiss a possible commit after checking its effect. An applied save SHALL keep its compact outcome and discard its arguments.
 
 #### Scenario: A stale edit fails visibly
 
@@ -131,6 +134,13 @@ On failure outside contention, the intake SHALL keep the original arguments and 
 - **WHEN** the owner asks to dismiss a save with an unknown effect or a recorded commit boundary
 - **THEN** the original receipt and its retry claim remain available
 - **AND** dismissal explains that the owner should check for the original effect
+
+#### Scenario: The local owner dismisses a checked unresolved effect
+
+- **WHEN** the local owner checks the original effect and dismisses the save with the local administrative intake command
+- **THEN** the receipt is removed and the service does not replay the save
+- **AND** a later identical save runs as a new save
+- **AND** a connector caller still cannot dismiss a save
 
 ### Requirement: The intake stays off the uncontended path
 

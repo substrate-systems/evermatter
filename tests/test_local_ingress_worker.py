@@ -838,7 +838,7 @@ async def test_signed_rest_checks_receipt_authority_at_delivery(
         try:
             assert await asyncio.to_thread(failure_log_entered.wait, 5)
             assert failure_logged_after_send == [True]
-            assert sent_bodies[0]["error"]["code"] == "QUEUED_WRITE_NOT_FOUND"
+            assert sent_bodies[0]["error"]["code"] == "QUEUED_WRITE_STATUS_UNAVAILABLE"
             assert to_thread.current_default_thread_limiter().borrowed_tokens == 0
             present = await asyncio.wait_for(asyncio.shield(polling), timeout=2)
         finally:
@@ -849,23 +849,23 @@ async def test_signed_rest_checks_receipt_authority_at_delivery(
         missing_ref = write_intake.ref_for("d" * 32)
         missing = await poll(missing_ref)
         assert dispatched == [ref]
+        # An issuer failure after the lookup read its row refuses as missing, for both references.
+        withheld = []
         withhold_lookup = True
         for selected in (ref, missing_ref):
             unreadable = False
-            late = await poll(selected)
-            assert late.status_code == present.status_code
-            assert late.json() == present.json()
+            withheld.append(await poll(selected))
         withhold_lookup = False
         withhold_delivery = True
         for selected in (ref, missing_ref):
             unreadable = False
-            late = await poll(selected)
-            assert late.status_code == present.status_code
-            assert late.json() == present.json()
+            withheld.append(await poll(selected))
     assert dispatched == [ref, ref, missing_ref, ref, missing_ref]
     assert present.status_code == missing.status_code and present.json() == missing.json()
-    assert present.json()["error"]["code"] == "QUEUED_WRITE_NOT_FOUND"
-    assert ref not in present.text
+    assert present.json()["error"]["code"] == "QUEUED_WRITE_STATUS_UNAVAILABLE"
+    assert {(late.status_code, late.text) for late in withheld} == {(withheld[0].status_code, withheld[0].text)}
+    assert withheld[0].json()["error"]["code"] == "QUEUED_WRITE_NOT_FOUND"
+    assert ref not in present.text and ref not in withheld[0].text
 
 
 @pytest.mark.anyio
@@ -1264,7 +1264,7 @@ async def test_slow_signed_counts_leave_capacity_for_an_unrelated_exact_receipt(
             snapshots.put(counts["state"])
             if counts["state"] == "ready":
                 resume_counts.wait(8)
-            return {"write_intake": counts}
+            return {"write_intake": counts, "other_status": "kept"}
         with write_intake._write(vault, create=True) as database:
             database.execute(
                 "INSERT INTO intake (id, command, principal, state, accepted_at, updated_at, next_attempt_at) "
@@ -1292,6 +1292,8 @@ async def test_slow_signed_counts_leave_capacity_for_an_unrelated_exact_receipt(
             count_responses = await asyncio.gather(*requests)
 
     assert {"state": "unknown"} in [reply.json()["data"]["write_intake"] for reply in count_responses]
+    # Unknown counts replace only their own key; the rest of the status survives.
+    assert all(reply.json()["data"]["other_status"] == "kept" for reply in count_responses)
 
 
 @pytest.mark.anyio
@@ -1485,7 +1487,7 @@ async def test_an_ordinary_ledger_wait_cannot_delay_an_exact_refusal(
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("surface", ["mcp", "rest"])
-async def test_exact_receipt_refuses_at_cutoff_while_initial_host_check_stalls(
+async def test_exact_receipt_refuses_retryably_at_cutoff_while_initial_host_check_stalls(
     real_worker: _RealWorker, monkeypatch: pytest.MonkeyPatch, surface: str,
 ) -> None:
     import asyncio
@@ -1550,12 +1552,13 @@ async def test_exact_receipt_refuses_at_cutoff_while_initial_host_check_stalls(
         submit_exact_observation(drained.set)
         assert await asyncio.to_thread(drained.wait, 5)
 
-    assert response.status_code == (200 if surface == "mcp" else 404)
+    # The lookup read no row before the cutoff, so the caller may retry instead of seeing a missing receipt.
+    assert response.status_code == (200 if surface == "mcp" else 503)
     data = response.json()
     if surface == "mcp":
         data = data["result"]["structuredContent"]
-        assert traces == [("refused", "QUEUED_WRITE_NOT_FOUND", None)]
-    assert data["error"]["code"] == "QUEUED_WRITE_NOT_FOUND"
+        assert traces == [("refused", "QUEUED_WRITE_STATUS_UNAVAILABLE", None)]
+    assert data["error"]["code"] == "QUEUED_WRITE_STATUS_UNAVAILABLE"
     assert ref not in response.text
 
 
