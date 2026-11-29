@@ -6,9 +6,10 @@
 K3s cluster of the cellctl live suite (`infra/cellctl/tests/test_k3s_integration.py`),
 which runs their marked blocks as written. The log-canary blocks carry the same
 markers but need a real cell with search, recall and review, so they run only
-on the Cloud node. On 2026-09-28 the operator certificate, the operator
+on the Cloud node. On 2026-09-28 the retired operator certificate, its
 checks, a break-glass mint, exec and audit trail, and the log canary with its
-negative control all ran on the Cloud node as written.
+negative control all ran on the Cloud node as written. The routine reader's
+issue, check and revoke blocks have run only on the disposable cluster so far.
 
 That evidence covers the legacy profile below.
 The access record, tenant log and scoped deploy profile remain disabled until their operational checks pass.
@@ -54,7 +55,16 @@ on standard input. The block applies the ServiceAccount and its binding with
 the Helm release's ownership metadata, so the next platform upgrade adopts
 them. It prints the credential once, as one line of JSON (`{"token": ...}`),
 and its progress goes to standard error. Send that line straight into the
-secret store; do not let it reach a terminal or a file.
+secret store; do not let it reach a terminal or a file. Do not paste the block
+into a root shell. Run it from the operator's machine over the admin login,
+with the template on standard input and the output piped to the store:
+
+```bash
+ssh exomem-admin@<server> "sudo bash -c $(printf %q "$ISSUE_READER_BLOCK")" < infra/helm/platform/templates/routine-reader.yaml | <write one line to the secret store>
+```
+
+The block refuses any input other than the reader's ServiceAccount and its
+ClusterRoleBinding, because it applies its input as cluster-admin.
 
 <!-- rehearsed: issue-reader -->
 ```bash
@@ -66,7 +76,10 @@ admin() { k3s kubectl --kubeconfig "$ADMIN_KUBECONFIG" "$@"; }
 namespace=exomem-platform
 reader=exomem-routine-reader
 secret="$reader-token"
-admin apply -f - >&2
+manifest=$(cat)
+objects=$(admin apply --dry-run=client -o name -f - <<<"$manifest" | sort | tr '\n' ' ')
+test "$objects" = "clusterrolebinding.rbac.authorization.k8s.io/$reader serviceaccount/$reader "
+admin apply -f - <<<"$manifest" >&2
 for kind in serviceaccount/"$reader" clusterrolebinding/"$reader"; do
   admin annotate --namespace "$namespace" --overwrite "$kind" \
     meta.helm.sh/release-name=exomem-platform meta.helm.sh/release-namespace="$namespace" >&2
@@ -165,6 +178,9 @@ CHECKS
 
 Keep the admin kubeconfig on the node, owned by root with mode `600`.
 Full Helm changes and CSR approval remain admin actions; the reader cannot do either.
+
+Once the reader works, delete the retired certificate's kubeconfig and key on the node, as root:
+`rm -f /root/.kube/exomem-operator.kubeconfig`. Nothing binds its group any more.
 
 ## Revoke or re-issue the reader
 

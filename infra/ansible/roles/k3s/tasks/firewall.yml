@@ -91,7 +91,7 @@
   community.general.ufw:
     rule: allow
     direction: in
-    interface: wt0
+    interface: "{{ k3s_api_netbird_interface }}"
     port: "6443"
     proto: tcp
     comment: "{{ k3s_api_netbird_comment }}"

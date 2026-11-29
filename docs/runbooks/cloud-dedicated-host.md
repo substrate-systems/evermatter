@@ -878,7 +878,7 @@ Preconditions:
 
 Steps:
 
-1. On the server as root, issue a one-hour probe certificate from the old client CA. It has no group and no binding, so it can only ask who it is. Expect `exomem-client-ca-probe`:
+1. On the server as root, issue a one-hour probe certificate from the old client CA. It has no group and no binding, so it can only ask who it is. Expect `exomem-client-ca-probe` and its `notAfter`; finish step 8 before that time, or an expired probe passes step 8 for the wrong reason:
 
    ```bash
    (
@@ -908,7 +908,9 @@ Steps:
      [ -n "$certificate" ] && break
      sleep 1
    done
+   test -n "$certificate"
    printf '%s' "$certificate" | base64 -d > "$work/cert.pem"
+   openssl x509 -in "$work/cert.pem" -noout -enddate
    admin config view --raw -o jsonpath='{.clusters[0].cluster.certificate-authority-data}' | base64 -d > "$work/ca.pem"
    k3s kubectl --kubeconfig "$probe" config set-cluster exomem --server="$(admin config view --raw -o jsonpath='{.clusters[0].cluster.server}')" --certificate-authority="$work/ca.pem" --embed-certs=true >/dev/null
    k3s kubectl --kubeconfig "$probe" config set-credentials probe --client-certificate="$work/cert.pem" --client-key="$work/key.pem" --embed-certs=true >/dev/null

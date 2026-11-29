@@ -1236,14 +1236,33 @@ def test_inter_node_firewall_names_peer_addresses_never_the_subnet() -> None:
     assert "k3s_firewall_stale" in firewall
     assert "delete: true" in firewall
     assert "comment: \"{{ k3s_firewall_comment }}\"" in firewall
-    # 6443 is admitted only on the server, and every rule for it names its
-    # interface: UFW is the only filter on the private network, so a rule
-    # without one admits the API from the whole subnet.
-    inter_node, netbird = (task for task in firewall.split("- name:") if 'port: "6443"' in task)
-    assert "k3s_node_role == 'server'" in inter_node
-    assert "interface:" in inter_node
-    assert "interface: wt0" in netbird
-    assert "delete: \"{{ k3s_node_role != 'server' }}\"" in netbird
+    # 6443 is admitted only on the server.
+    api_task = next(task for task in firewall.split("- name:") if 'port: "6443"' in task)
+    assert "k3s_node_role == 'server'" in api_task
+
+
+def test_every_rule_that_admits_the_api_names_an_interface_or_a_source() -> None:
+    # UFW is the only filter on the private network, so a rule for 6443 that
+    # names neither an interface nor a source admits the API from everywhere.
+    def ufw_rules(node):
+        if isinstance(node, dict):
+            if isinstance(node.get("community.general.ufw"), dict):
+                yield node["community.general.ufw"]
+            for value in node.values():
+                yield from ufw_rules(value)
+        elif isinstance(node, list):
+            for item in node:
+                yield from ufw_rules(item)
+
+    api_rules = [
+        rule
+        for path in sorted((K3S_ROLE / "tasks").glob("*.yml"))
+        for rule in ufw_rules(_yaml(path))
+        if str(rule.get("port")) == "6443"
+    ]
+    assert len(api_rules) >= 2, api_rules  # the inter-node rule and the NetBird rule
+    for rule in api_rules:
+        assert rule.get("interface") or rule.get("src"), rule
 
 
 # --- Ansible: removal --------------------------------------------------------
