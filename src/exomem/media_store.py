@@ -853,19 +853,21 @@ def recover_cache(vault: Path, path: Path, snapshot: OriginalSnapshot) -> bool:
 
 
 def _record_cache(conn, store: MediaJobStore, snapshot: OriginalSnapshot, source: reserved_paths.GenericBinarySource) -> None:
-    assert snapshot.reference is not None
+    assert snapshot.reference is not None and snapshot.binary_sha256 is not None
     source.require_current()
     from . import media_bindings
 
     key = media_bindings.snapshot_key(store.vault_root, snapshot)
+    relative, reference = store._relative(snapshot.path), _reference_key(snapshot.reference)
+    if key != relative:
+        media_bindings.record_cache_witness(conn, relative, reference, snapshot.binary_sha256)
     # `last_read` is the legacy record time; only `owner_read` decides idleness (D3, M4).
     conn.execute(
         "INSERT INTO media_cache(binary_rel, reference, sha256, identity, last_read, size, evicted) "
         "VALUES (?, ?, ?, ?, ?, ?, 0) "
         "ON CONFLICT(binary_rel) DO UPDATE SET reference=excluded.reference, sha256=excluded.sha256, "
         "identity=excluded.identity, last_read=excluded.last_read, size=excluded.size, evicted=0",
-        (key, _reference_key(snapshot.reference), snapshot.binary_sha256,
-         _source_identity(source), time.time(), snapshot.binary_size),
+        (key, reference, snapshot.binary_sha256, _source_identity(source), time.time(), snapshot.binary_size),
     )
     if snapshot.local_path is not None:
         media_bindings.coalesce_cache(conn, (key,))
@@ -4646,7 +4648,8 @@ def _pool_holds(vault: Path, binary: originals.BinaryBinding) -> bool:
     return original_pool.enabled(vault) and original_pool.locally_present(vault, binary.sha256, binary.size)
 
 
-def _physical_drain_census(vault: Path, conn: sqlite3.Connection) -> None:
+def _physical_drain_census(vault: Path, conn: sqlite3.Connection, *,
+                           unrepresented: tuple[originals.BinaryBinding, ...] = ()) -> None:
     """Stream unique objects into temporary ledger state; absence without own recovery is unknown."""
     from contextlib import nullcontext
 
@@ -4663,8 +4666,26 @@ def _physical_drain_census(vault: Path, conn: sqlite3.Connection) -> None:
         "SELECT object_key, MIN(sha256), MIN(size), "
         "COALESCE(MIN(CASE WHEN reference IS NOT NULL THEN binary_rel END), MIN(binary_rel)), MIN(reference) "
         "FROM media_bindings GROUP BY object_key")
-    conn.commit()
     blocked = []
+    if unrepresented:
+        pooled = original_pool.enabled(vault)
+        pool_rows = []
+        for binary in unrepresented:
+            if pooled and originals.may_pool(binary.path):
+                key = original_pool.object_path(vault, binary.sha256).relative_to(vault).as_posix()
+                pool_rows.append((key, binary.sha256, binary.size, binary.path))
+            elif len(blocked) < media_allowance.BLOCKERS_SHOWN and binary.path not in blocked:
+                blocked.append(binary.path)
+        # A displaced version without a filing at its own path cannot be hydrated by the drain worker.
+        # Probe its pool object and report unknown if the object is absent.
+        conn.executemany(
+            "INSERT INTO drain_census(object_key, sha256, size, binary_rel) VALUES (?, ?, ?, ?) "
+            "ON CONFLICT(object_key) DO UPDATE SET size = NULL "
+            "WHERE drain_census.sha256 != excluded.sha256 OR drain_census.size != excluded.size", pool_rows,
+        )
+        if conn.execute("SELECT 1 FROM drain_census WHERE size IS NULL LIMIT 1").fetchone():
+            raise ValueError("one physical original has inconsistent bindings")
+    conn.commit()
     with (read.snapshot(vault, join_request=False) if mode.store_mode_for_reads(vault) else nullcontext(None)) as view:
         cursor = conn.execute("SELECT * FROM drain_census ORDER BY object_key")
         while batch := cursor.fetchmany(256):
@@ -4682,7 +4703,7 @@ def _physical_drain_census(vault: Path, conn: sqlite3.Connection) -> None:
                 else:
                     present = _on_volume(vault, key)
                 updates.append((int(present), key))
-                if not present and row["reference"] is None:
+                if not present and row["reference"] is None and row["binary_rel"] not in blocked:
                     blocked.append(row["binary_rel"])
                     blocked.sort()
                     del blocked[media_allowance.BLOCKERS_SHOWN:]
@@ -4765,8 +4786,6 @@ def drain_census(vault: Path, *, inventory_only: bool = False) -> tuple[int, int
             if blocked:
                 raise _CompanionBlocks(blocked)
             raise ValueError("the canonical binding inventory could not complete")
-        if drain.unrepresented:
-            raise _CompanionBlocks(list(drain.unrepresented))
         with closing(ledger._connect()) as conn:
             with _guard(vault, "media_drain_census_start"):
                 before = media_bindings.checkpoint(conn)
@@ -4777,7 +4796,7 @@ def drain_census(vault: Path, *, inventory_only: bool = False) -> tuple[int, int
                 if config is None:
                     raise ValueError("the media store policy disappeared")
                 data_version = conn.execute("PRAGMA data_version").fetchone()[0] if personal else None
-            _physical_drain_census(vault, conn)
+            _physical_drain_census(vault, conn, unrepresented=drain.unrepresented)
             count, size = conn.execute("SELECT COUNT(*), COALESCE(SUM(size), 0) "
                                        "FROM drain_census WHERE present = 0").fetchone()
             if personal:
@@ -4798,7 +4817,9 @@ def drain_census(vault: Path, *, inventory_only: bool = False) -> tuple[int, int
                                                   local={"count": local_count, "bytes": local_size},
                                                   evicted={"count": count, "bytes": size})
                     if not inventory_only:
+                        media_bindings.preserve_drain_cache_witnesses(conn)
                         conn.execute("UPDATE media_cache SET evicted = 0 WHERE evicted != 0")
+                        # Keep the binding census encoding here. A copied companion cannot mint a cache receipt.
                         conn.execute(
                             "INSERT INTO media_cache(binary_rel, reference, sha256, identity, last_read, size, evicted) "
                             "SELECT object_key, reference, sha256, '', ?, size, 1 FROM drain_census WHERE present = 0 "

@@ -68,7 +68,7 @@ class DrainSnapshot:
     """The physical coverage of one published binding census."""
 
     checkpoint: Checkpoint | None = None
-    unrepresented: tuple[str, ...] = ()
+    unrepresented: tuple[originals.BinaryBinding, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -276,8 +276,7 @@ def coalesce_cache(conn: sqlite3.Connection, keys: Iterable[str] | None = None) 
     if conn.execute("SELECT 1 FROM cache_merge GROUP BY physical "
                     "HAVING MIN(sha256) != MAX(sha256) OR MIN(size) != MAX(size) LIMIT 1").fetchone():
         raise ValueError("physical cache rows disagree about one original")
-    conn.execute(f"INSERT OR IGNORE INTO {_CACHE_WITNESSES} "
-                 "SELECT previous, reference, sha256 FROM cache_merge WHERE previous <> physical")
+    _preserve_cache_witnesses(conn, "SELECT previous, reference, sha256 FROM cache_merge WHERE previous <> physical")
     conn.execute("DELETE FROM media_cache WHERE binary_rel IN (SELECT previous FROM cache_merge)")
     conn.execute(
         "INSERT INTO media_cache(binary_rel, reference, sha256, identity, last_read, size, evicted, owner_read) "
@@ -289,8 +288,26 @@ def coalesce_cache(conn: sqlite3.Connection, keys: Iterable[str] | None = None) 
     conn.execute("DROP TABLE cache_merge")
 
 
+def record_cache_witness(conn: sqlite3.Connection, binary_rel: str, reference: str, digest: str) -> None:
+    """Record the filing proof from a trusted cache writer that stores bytes under a physical key."""
+    conn.execute(f"INSERT OR IGNORE INTO {_CACHE_WITNESSES} VALUES (?, ?, ?)", (binary_rel, reference, digest))
+
+
+def _preserve_cache_witnesses(conn: sqlite3.Connection, source: str) -> None:
+    # Trusted cache writers used compact sorted JSON. A drain row may come from a companion alone and used spaces.
+    conn.execute(f"INSERT OR IGNORE INTO {_CACHE_WITNESSES} SELECT * FROM ({source}) "
+                 "WHERE CASE WHEN json_valid(reference) THEN reference = json(reference) ELSE 0 END")
+
+
+def preserve_drain_cache_witnesses(conn: sqlite3.Connection) -> None:
+    """Retain trusted cache receipts before the drain fills physical rows from the companion census."""
+    _preserve_cache_witnesses(conn, "SELECT c.binary_rel, c.reference, c.sha256 FROM media_cache c "
+                              "JOIN drain_census d ON d.object_key = c.binary_rel "
+                              "WHERE d.present = 0 AND d.binary_rel = c.binary_rel")
+
+
 def recorded_cache_versions(conn: sqlite3.Connection, wanted: list[tuple[str, str, str]]) -> list[bool]:
-    """Check exact filing receipts in the cache and in the receipts retained by coalescing."""
+    """Check exact filing receipts in the cache and in the receipts retained by its writers."""
     tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_schema WHERE type = 'table' "
                                            "AND name IN ('media_cache', ?)", (_CACHE_WITNESSES,))}
     if "media_cache" not in tables:
@@ -916,17 +933,15 @@ def _fill_displaced(conn: sqlite3.Connection) -> None:
                  "WHERE x.binary_rel = d.binary_rel)")
 
 
-def _unrepresented_displaced(conn: sqlite3.Connection) -> tuple[str, ...]:
-    """Keep drain unknown when its one binding per filing omits an exact physical object."""
-    from .media_allowance import BLOCKERS_SHOWN
-
+def _unrepresented_displaced(conn: sqlite3.Connection) -> tuple[originals.BinaryBinding, ...]:
+    """Give drain the displaced originals that its one binding per filing does not cover."""
     conn.execute("CREATE INDEX temp.binding_census_object ON binding_census(object_key, sha256, size)")
     rows = conn.execute(
-        "SELECT DISTINCT d.binary_rel FROM displaced_census d WHERE NOT EXISTS "
+        "SELECT DISTINCT d.binary_rel, d.sha256, d.size FROM displaced_census d WHERE NOT EXISTS "
         "(SELECT 1 FROM binding_census b WHERE b.object_key = d.object_key AND b.sha256 = d.sha256 "
-        "AND b.size = d.size) ORDER BY d.binary_rel LIMIT ?", (BLOCKERS_SHOWN,),
+        "AND b.size = d.size) ORDER BY d.binary_rel, d.sha256, d.size",
     )
-    return tuple(row[0] for row in rows)
+    return tuple(originals.BinaryBinding(*row) for row in rows)
 
 
 def _retire_census(vault: Path, conn: sqlite3.Connection, placements: trash_metadata.PlacementCensus) -> None:
