@@ -1116,38 +1116,58 @@ def test_a_referrer_continuation_recounts_current_visible_paths(served, writer, 
             commands.op_review_memory(served, **args)
 
 
-@pytest.mark.parametrize("anchored", [False, True])
-def test_attach_a_detached_embed_to_another_unit_without_losing_its_reference(served, writer, anchored):  # noqa: F811
+@pytest.mark.parametrize("binding", ["unanchored", "current", "detached", "both", "authored-link"])
+def test_attach_a_detached_embed_to_another_unit_without_losing_its_reference(served, writer, binding):  # noqa: F811
     from exomem import attention, audit
 
     referrer = b"# Alpha\n\n![[Beta#^chart]]\n"
-    target_anchor = b" ^route" if anchored else b""
+    if binding == "authored-link":
+        referrer += b"\n[[Beta#^route]]\n"
+    target_anchor = b"" if binding == "unanchored" else b" ^route"
     before = b"---\ntitle: Beta\n---\n\n# Beta\n\n- [rule] Bring the chart. ^chart\n- [rule] Check the route." + target_anchor + b"\n"
-    identity = relationships.UnitIdentity("route-unit", BETA, "route")
+    current = relationships.UnitIdentity("route-unit", BETA, "route")
+    detached = relationships.UnitIdentity("chart-unit", BETA, "chart")
+    identities = ()
+    edges = ()
+    if binding in ("current", "both", "authored-link"):
+        identities = (current,)
+        edges = (relationships.Relationship("route-edge", current.id, "supports", target_page_path=ALPHA),)
+    if binding in ("detached", "both"):
+        identities += (detached,)
     write.commit(writer, write.StoreChange(
         write.Origin.GOVERNED, "Record the route.", puts=(
             write.PagePut(ALPHA, referrer), write.PagePut(BETA, before),
-        ), relationship_change=relationships.Change(actor="owner", identities=(identity,)) if anchored else None,
+        ), relationship_change=relationships.Change(actor="owner", identities=identities, added=edges),
     ))
+    remaining = before.replace(b"- [rule] Bring the chart. ^chart\n", b"")
     write.commit(writer, write.StoreChange(
         write.Origin.OUTSIDE_EDITOR, "Remove the first rule in the editor.",
-        puts=(write.PagePut(BETA, before.replace(b"- [rule] Bring the chart. ^chart\n", b"")),),
+        puts=(write.PagePut(BETA, remaining),),
     ))
     with principal.library_scope():
         report = attention.attention(served, categories=[audit.RELATIONSHIP_ORPHAN], record_surfacing=False)
         [item] = [item for item in report.items if item.path == BETA]
         [target] = semantic_index.selected_parent_index_state(served, BETA).document.units
-        commands.op_maintain_memory(
-            served, mode="unit-reference-resolve", review_ref=item.ref, item_version=item.fingerprint,
+        repair = dict(mode="unit-reference-resolve", review_ref=item.ref, item_version=item.fingerprint,
             choice="attach", target_unit_ref=target.unit_ref, why="The route rule owns this reference.",
         )
+        if binding in ("both", "authored-link"):
+            refusal = "UNIT_REPAIR_TARGET_NAMED" if binding == "both" else "REFERENCED_UNIT_CHANGED"
+            with pytest.raises(OpError, match=refusal):
+                commands.op_maintain_memory(served, **repair)
+            assert stored_body(served, BETA) == remaining
+            return
+        commands.op_maintain_memory(served, **repair)
         result = commands.read_memory_stored(served, ALPHA, expand_embeds=True)["embeds"]
         retained = commands.read_memory_stored(served, BETA, unit_ref=target.unit_ref)
     assert stored_body(served, ALPHA) == referrer
     assert result["items"][0]["unit_ref"].endswith("#chart")
     assert result["items"][0]["unit_ref"] == retained["unit"]["unit_ref"]
-    if anchored:
-        assert unit_anchors.lookup(served, target.unit_ref) == relationships.UnitIdentity(identity.id, BETA, "chart")
+    if binding == "current":
+        assert unit_anchors.lookup(served, target.unit_ref) == relationships.UnitIdentity(current.id, BETA, "chart")
+        assert rows(served, "SELECT source_unit_id FROM store_relationships WHERE retired_revision IS NULL") == [(current.id,)]
+    if binding == "detached":
+        assert unit_anchors.lookup(served, target.unit_ref) == detached
 
 
 def test_retire_a_detached_reference_keeps_authored_embed_and_records_edge_retirement(served, writer):  # noqa: F811

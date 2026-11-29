@@ -117,6 +117,7 @@ def removed_names(
 
 def _stored_referrer(
     root: Path, path: str, parent: str | None, removed: Iterable[RemovedNames],
+    *, relocated_ids: Collection[str],
 ) -> str | None:
     anchors = {item.unit.anchor: item.unit.unit_ref for item in removed if item.fragments is None and item.unit.anchor}
     if not anchors:
@@ -129,7 +130,7 @@ def _stored_referrer(
         if not tx.execute("SELECT 1 FROM sqlite_schema WHERE name = 'store_relationships'").fetchone():
             return None  # A store older than the relationship tables holds no canonical relationship.
         located = relationships.identities_at(tx, {(path, anchor, parent) for anchor in anchors})
-        by_id = {unit.id: anchors[unit.anchor] for unit in located.values()}
+        by_id = {unit.id: anchors[unit.anchor] for unit in located.values() if unit.id not in relocated_ids}
         if not by_id:
             return None
         referrers = tx.execute(
@@ -155,7 +156,7 @@ def _stored_referrer(
 
 def require_kept(
     root: Path, path: str, before: semantic_units.SemanticUnitDocument,
-    after: semantic_units.SemanticUnitDocument, *, kept: Collection[str] = (),
+    after: semantic_units.SemanticUnitDocument, *, kept: Collection[str] = (), relocated_ids: Collection[str] = (),
 ) -> None:
     """Refuse only drops of currently visible hard references."""
     if not mode.store_mode_for_reads(root):
@@ -179,7 +180,7 @@ def require_kept(
             )
         reference = (
             by_key[link.dst_key].unit.unit_ref if link is not None
-            else _stored_referrer(root, path, before.parent_ref, removed)
+            else _stored_referrer(root, path, before.parent_ref, removed, relocated_ids=relocated_ids)
         )
     if reference:
         raise OpError(

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 from dataclasses import replace
 from pathlib import Path
 
@@ -15,7 +17,7 @@ from . import (
     vault,
 )
 from .cli_ops import OpError
-from .unit_edges import plan_retire
+from .unit_edges import StoredPlan, plan_retire
 from .unit_moves import _body_text, _rename_anchor, _revision
 from .unit_references import locate
 from .vault_store import mode, read, referrer_review, relationships, unit_anchors
@@ -90,10 +92,6 @@ def resolve(
                 raise OpError("REVIEW_ITEM_CHANGED", "that unit name no longer needs this repair")
             unit = located.unit
             logical = unit.form == "compact" or unit.anchor is None or prior is not None or not markdown_regions.is_block_name(name)
-            if logical and unit.anchor is not None and prior is not None:
-                raise OpError(
-                    "UNIT_REPAIR_TARGET_NAMED", "choose an unanchored unit to restore this stored identity",
-                )
             changed = _body_with_name(raw, unit, name, logical=logical)
             if logical and unit.unit_ref:
                 landing = unit_anchors.AnchorLanding.proposed(
@@ -106,7 +104,13 @@ def resolve(
                     existing = relationships.identities_at(snapshot.connection, locators)
                     previous = existing.get((path, unit.anchor, parent_ref)) or existing.get((path, unit.anchor, None))
                     if previous is not None:
+                        if prior is not None:
+                            raise OpError(
+                                "UNIT_REPAIR_TARGET_NAMED", "choose a unit without a separate stored identity",
+                            )
                         landing = replace(landing, identity=replace(landing.identity, id=previous.id), previous=previous)
+                if prior is not None:
+                    landing = replace(landing, identity=prior)
     probe = vault.PlannedWrite(root / path, changed, guard=guard)
     vault._validate_batch_write_access(root, (probe,))
     if choice == "retire":
@@ -119,8 +123,12 @@ def resolve(
         review_state.apply_for_item(root, item, action="dismiss", review_id=item.item_id,
                                     why=f"handled: {why.strip()}")
     else:
+        if landing is not None and landing.previous is not None:
+            intent = json.dumps([landing.previous.locator, landing.identity.locator, landing.identity.id])
+            plan = StoredPlan(hashlib.sha256(intent.encode()).hexdigest(), anchor_landings=(landing,))
         preflight = semantic_writes.preflight_existing(
             root, path=path, after_source=changed, operation="edit", expected_before_hash=guard.expected_content_hash,
+            relationship_plan=plan,
         )
         resolved = preflight.after.document.resolve_fragment(subject.fragment)
         if resolved.unit is None:

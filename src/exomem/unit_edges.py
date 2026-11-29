@@ -8,7 +8,7 @@ import sqlite3
 import time
 import uuid
 from collections import Counter, OrderedDict
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import closing, contextmanager
 from dataclasses import dataclass, replace
 from itertools import islice
@@ -37,6 +37,12 @@ class StoredPlan:
     target_paths: tuple[str, ...] = ()
     anchor_landings: tuple[AnchorLanding, ...] = ()
     moved_unit_refs: tuple[str, ...] = ()
+
+    @property
+    def relocated_units(self) -> dict[str, relationships.UnitIdentity]:
+        return {
+            landing.previous.id: landing.identity for landing in self.anchor_landings if landing.previous is not None
+        }
 
 
 @dataclass(frozen=True, slots=True)
@@ -485,6 +491,7 @@ def with_stored_facts(
         return before, after
     change = plan.change if plan is not None else None
     retired = {edge.id for edge in change.retired} if change is not None else set()
+    relocated = plan.relocated_units if plan is not None else None
     before_facts: list[semantic_contract.RelationFact] = []
     after_facts: list[semantic_contract.RelationFact] = []
     before_anchors: dict[str, dict[str, semantic_units.SemanticUnit | None]] = {}
@@ -498,6 +505,7 @@ def with_stored_facts(
                 before_facts.extend(_facts(before, admitted, before_anchors))
                 after_facts.extend(_facts(
                     after, (item for item in admitted if item.relationship.id not in retired), after_anchors,
+                    relocated=relocated,
                 ))
         # Keep refusal precedence independent of the order of the incident scans.
         before_facts.sort(key=lambda fact: fact.identity)
@@ -516,22 +524,28 @@ def _facts(
     corpus: semantic_contract.SemanticCorpusContext,
     stored: Iterable[relationships.BoundRelationship],
     anchors: dict[str, dict[str, semantic_units.SemanticUnit | None]],
+    *, relocated: Mapping[str, relationships.UnitIdentity] | None = None,
 ) -> tuple[semantic_contract.RelationFact, ...]:
     from . import request_budget, semantic_contract
 
     facts = []
     for item in stored:
         request_budget.checkpoint()
-        source = corpus.pages.get(item.source.parent_path)
-        target = corpus.pages.get(item.target_path)
+        source_identity, target_identity = item.source, item.target
+        if relocated:
+            source_identity = relocated.get(source_identity.id, source_identity)
+            if target_identity is not None:
+                target_identity = relocated.get(target_identity.id, target_identity)
+        source = corpus.pages.get(source_identity.parent_path)
+        target = corpus.pages.get(target_identity.parent_path if target_identity is not None else item.target_path)
         if source is None or target is None:
             continue
-        source_unit = _bound_unit(source, item.source, anchors)
+        source_unit = _bound_unit(source, source_identity, anchors)
         if source_unit is None:
             continue
         target_unit = None
-        if item.target is not None:
-            target_unit = _bound_unit(target, item.target, anchors)
+        if target_identity is not None:
+            target_unit = _bound_unit(target, target_identity, anchors)
             if target_unit is None:
                 continue
         elif (reference := item.relationship.target_page_ref) and reference != target.document.parent_ref:
