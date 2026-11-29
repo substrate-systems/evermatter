@@ -375,10 +375,11 @@ def test_the_next_save_after_a_queued_save_failed_says_so_once(vault: Path, mana
         "operation": {"kind": "replace_string", "old_string": "1%, 5%, 25%, 100%", "new_string": "1%, 10%, 50%, 100%"},
     }
     remember = _command("remember")
+    queued_arguments = _remember_kwargs(vault, 43)
     assert "queued_writes_failed" not in _send(remember, vault, _remember_kwargs(vault, 40))
     with _Hold(holder, vault):
         ref = _send(_command("edit_memory"), vault, kwargs)["queued_write"]["ref"]
-        behind = _send(remember, vault, _remember_kwargs(vault, 43), scope="principal:session-c")
+        behind = _send(remember, vault, queued_arguments, scope="principal:session-c")
         target = vault / page
         target.write_text(target.read_text(encoding="utf-8").replace("1%, 5%, 25%, 100%", "2%, 20%, 100%"),
                           encoding="utf-8")
@@ -386,6 +387,13 @@ def test_the_next_save_after_a_queued_save_failed_says_so_once(vault: Path, mana
     _wait_for_state(vault, behind["queued_write"]["ref"], "applied")
     read = _send(_command("record_memory"), vault, {"action": "describe"})
     assert "queued_writes_failed" not in read
+    retried = _send(remember, vault, queued_arguments, scope="principal:session-c")
+    assert retried["queued_write"]["ref"] == behind["queued_write"]["ref"]
+    assert "queued_writes_failed" not in retried
+    with _Hold(holder, vault):
+        accepted = _send(remember, vault, _remember_kwargs(vault, 45))
+        assert "queued_writes_failed" not in accepted
+    _wait_for_state(vault, accepted["queued_write"]["ref"], "applied")
 
     noticed = _send(remember, vault, _remember_kwargs(vault, 41), scope="principal:session-b")
     assert noticed["user_summary"].startswith("Saved")
@@ -1668,6 +1676,7 @@ def test_personal_receipt_release_uses_the_original_verified_login(
         with pytest.raises(OpError) as same_key:
             _send(remember, vault, arguments, principal=fresh_login)
         assert same_key.value.code == "QUEUED_WRITE_NOT_FOUND"
+        assert same_key.value.details["committed"] is None
         assert ref not in str(same_key.value.as_public_dict())
         revoked.add(sender.origin_session.session_id)
         with pytest.raises(OpError) as stale:
@@ -1722,7 +1731,8 @@ def test_oauth_refresh_keeps_the_original_receipt_and_retry_identity(vault, tmp_
 
     def alias_resolved() -> bool:
         with write_intake._store(vault, mode="read") as database:
-            return database.execute("SELECT 1 FROM intake_legacy_aliases WHERE family_scope IS NOT NULL").fetchone() is not None
+            return database.execute("SELECT 1 FROM intake_legacy_aliases "
+                                    "WHERE family_scope IS NOT NULL AND done = 1").fetchone() is not None
 
     with _Hold(holder, vault):
         with monkeypatch.context() as previous:
@@ -2153,6 +2163,7 @@ def test_http_receipt_delivery_rechecks_authority_before_releasing_or_naming_a_f
     from test_session_oauth import _proxy
 
     from exomem import server_auth
+    from exomem.governance import connector_boundary
 
     _, holder = managers
     issuer = "https://memory.example"
@@ -2172,20 +2183,36 @@ def test_http_receipt_delivery_rechecks_authority_before_releasing_or_naming_a_f
     unreadable = False
     withhold_next = False
     withhold_notice = False
+    change_notice_boundary = False
+    change_on_issuer_check = False
+    host_revision = 0
+    dispatched_lookups = []
+    boundary_identity = connector_boundary.cache_identity
+
+    def host_identity(*args, **kwargs):
+        return (*boundary_identity(*args, **kwargs), host_revision)
 
     async def check_login(**kwargs):
+        nonlocal change_on_issuer_check, host_revision
         if unreadable:
             raise auth_sessions.SessionStoreUnavailable("the issuer cannot read the login")
-        return await revalidate(**kwargs)
+        result = await revalidate(**kwargs)
+        if change_on_issuer_check:
+            change_on_issuer_check = False
+            host_revision += 1
+        return result
 
     monkeypatch.setattr(authority, "revalidate_login", check_login)
+    monkeypatch.setattr(connector_boundary, "cache_identity", host_identity)
     load_notice = write_intake._pending_failure_notice
 
     def read_notice(admission):
-        nonlocal unreadable
+        nonlocal unreadable, change_on_issuer_check
         notice = load_notice(admission)
         if notice is not None and withhold_notice:
             unreadable = True
+        if notice is not None and change_notice_boundary:
+            change_on_issuer_check = True
         return notice
 
     monkeypatch.setattr(write_intake, "_pending_failure_notice", read_notice)
@@ -2193,6 +2220,8 @@ def test_http_receipt_delivery_rechecks_authority_before_releasing_or_naming_a_f
     class ChangeAuthorityAfterDispatch(Middleware):
         async def on_call_tool(self, context, call_next):
             nonlocal unreadable, withhold_next
+            if context.message.name == "review_memory":
+                dispatched_lookups.append(context.message.arguments.get("ref"))
             result = await call_next(context)
             if withhold_next:
                 withhold_next = False
@@ -2207,12 +2236,13 @@ def test_http_receipt_delivery_rechecks_authority_before_releasing_or_naming_a_f
     page = "Knowledge Base/Notes/Insights/percentage-based-feature-flag-rollout.md"
     original = "1%, 5%, 25%, 100%"
     changes = [(original, "1%, 10%, 50%, 100%"), (original, "1%, 10%, 25%, 100%"),
-               ("1%, 10%, 25%, 100%", "1%, 10%, 75%, 100%")]
+               ("1%, 10%, 25%, 100%", "1%, 10%, 75%, 100%"),
+               ("1%, 10%, 75%, 100%", "1%, 25%, 75%, 100%")]
     writes = [{"note": page, "action": "replace_text", "old_text": before, "new_text": after,
                "why": "A source corrected the cohort steps."} for before, after in changes]
 
     async def run():
-        nonlocal unreadable, withhold_next, withhold_notice
+        nonlocal unreadable, withhold_next, withhold_notice, change_notice_boundary
         bearer, _ = await authority.issue(
             client_id="fixture-client", scopes=["exomem:read", "exomem:write"],
             identity=auth_sessions.SessionIdentity(42, "fixture-owner"),
@@ -2247,14 +2277,17 @@ def test_http_receipt_delivery_rechecks_authority_before_releasing_or_naming_a_f
                 assert not retry["isError"], retry.get("structuredContent")
                 ref = retry["structuredContent"]["queued_write"]["ref"]
                 assert [item["ref"] for item in write_intake.read(vault)["items"]] == [ref]
+            readable = await call({"mode": "queued-write", "ref": ref}, tool="review_memory")
+            assert readable["structuredContent"]["queued_write"]["ref"] == ref
             errors = []
+            unreadable = True
             for selected in (ref, write_intake.ref_for("f" * 32)):
-                withhold_next = True
                 refused = await call({"mode": "queued-write", "ref": selected}, tool="review_memory")
-                unreadable = False
                 assert write_intake.REF_PREFIX not in str(refused)
                 errors.append(refused["structuredContent"]["error"])
             assert errors[0] == errors[1] and errors[0]["code"] == "QUEUED_WRITE_NOT_FOUND"
+            assert dispatched_lookups == [ref]
+            unreadable = False
             claim = claim_head(vault)
             write_intake._finish_failed(vault, claim, "MUTATION_OUTCOME_UNKNOWN",
                                        {"code": "MUTATION_OUTCOME_UNKNOWN", "committed": None})
@@ -2265,7 +2298,11 @@ def test_http_receipt_delivery_rechecks_authority_before_releasing_or_naming_a_f
             assert not unavailable["isError"] and "queued_writes_failed" not in str(unavailable), unavailable.get("content")
             unreadable = False
             withhold_notice = False
-            noticed = await call(writes[2])
+            change_notice_boundary = True
+            changed = await call(writes[2])
+            assert changed["isError"] and "queued_writes_failed" not in str(changed)
+            change_notice_boundary = False
+            noticed = await call(writes[3])
             assert noticed["structuredContent"]["queued_writes_failed"] == 1
             assert "earlier queued save failed" in noticed["content"][0]["text"]
             lookup, _ = public_call("review_memory", {"mode": "queued-write"})

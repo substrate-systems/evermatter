@@ -25,7 +25,7 @@ from fastmcp.tools import ToolResult
 from mcp.shared.message import ServerMessageMetadata, SessionMessage
 from mcp.types import jsonrpc_message_adapter
 
-from .. import auth_sessions, capabilities, request_budget, write_intake
+from .. import auth_sessions, capabilities, request_budget, write_intake, write_intake_access
 from ..command_surface import mcp_preview_warming, mcp_read_refusal, mcp_request_correlation
 from ..log_events import log_event
 from . import authorization_sessions, connector_boundary
@@ -677,7 +677,8 @@ class AuthorizationSessionMiddleware(Middleware):
                     )
                     rule = credential_rule(context.message.name, arguments)
                     bound = enforce_credential_rule(admission, rule)
-                    if not await auth_sessions.origin_session_active(bound):
+                    exact_receipt = write_intake.authoritative_reference_request(context.message.name, arguments, bound)
+                    if not exact_receipt and not await auth_sessions.origin_session_active(bound):
                         raise AuthorizationContextUnavailable
                     if context.message.name == "manage_memory_file":
                         from ..reclassify_source import is_preview_call, managed_preview_stop
@@ -717,6 +718,14 @@ class AuthorizationSessionMiddleware(Middleware):
                     boundary_revision, unrestricted = (
                         await anyio.to_thread.run_sync(boundary_view) if check is not None else boundary_view()
                     )
+                    if exact_receipt:
+                        # Make the last issuer call before a receipt lookup can load any stored payload.
+                        if (not await anyio.to_thread.run_sync(write_intake_access.can_release, bound)
+                                or boundary_view()[0] != boundary_revision):
+                            return await mcp_read_refusal(
+                                context, arguments, write_intake.reference_unavailable(entry_started),
+                                self.surface_descriptor,
+                            )
                 except AuthorizationContextUnavailable as error:
                     raise ToolError(str(error)) from None
                 except AuthorizationRouteUnclassified as error:
@@ -729,19 +738,31 @@ class AuthorizationSessionMiddleware(Middleware):
                 )
                 entry_ms = (time.perf_counter() - entry_started) * 1000
                 phase = "downstream"
-                with principal_module.request_scope(bound), write_intake.receipt_delivery() as delivery:
+                with (
+                    principal_module.request_scope(bound),
+                    write_intake.receipt_delivery(verified_reference_started=entry_started if exact_receipt else None)
+                    as delivery,
+                ):
                     result = await call_next(context.copy(message=sanitized_message))
                 post_started = time.perf_counter()
                 phase = "post"
                 try:
+                    if not exact_receipt and not await auth_sessions.origin_session_active(bound):
+                        raise AuthorizationContextUnavailable
+                    notice = None
+                    if delivery.needs_release:
+                        surface = (capabilities.active_surface(self.surface_descriptor)
+                                   if self.surface_descriptor is not None else nullcontext())
+                        with surface, principal_module.request_scope(bound):
+                            notice = await anyio.to_thread.run_sync(delivery.authorized_notice, bound)
                     # A result computed under changed admission cannot expose its old
-                    # contributors. The caller retries under the current host revision.
+                    # contributors. Verify host scope after all issuer I/O and before naming a notice.
                     final_revision, final_unrestricted = (
                         await anyio.to_thread.run_sync(boundary_view) if check is not None else boundary_view()
                     )
                     changed = final_revision != boundary_revision
                     limited = not unrestricted or not final_unrestricted
-                    if not await auth_sessions.origin_session_active(bound) or changed and limited:
+                    if changed and (limited or exact_receipt or delivery.needs_release):
                         raise AuthorizationContextUnavailable
                     if check is not None and await anyio.to_thread.run_sync(
                         managed_preview_stop, self.vault_root, bound,
@@ -752,11 +773,11 @@ class AuthorizationSessionMiddleware(Middleware):
                     ):
                         raise AuthorizationContextUnavailable
                     request_budget.checkpoint()
-                    if delivery.needs_release:
+                    if notice is not None:
                         surface = (capabilities.active_surface(self.surface_descriptor)
                                    if self.surface_descriptor is not None else nullcontext())
                         with surface, principal_module.request_scope(bound):
-                            result = await anyio.to_thread.run_sync(_release_receipt_result, bound, delivery, result)
+                            result = await anyio.to_thread.run_sync(_notice_on_delivery, notice, result)
                 except (AuthorizationContextUnavailable, connector_boundary.BoundaryUnavailable, write_intake._ReceiptUnavailable):
                     if delivery.reference_started is not None:
                         return await mcp_read_refusal(
@@ -815,13 +836,6 @@ class AuthorizationSessionMiddleware(Middleware):
 
     async def on_get_prompt(self, context, call_next):
         return await self._read_content(context, call_next, PromptError)
-
-
-def _release_receipt_result(
-    bound: principal_module.RequestPrincipal, delivery: write_intake.ReceiptDelivery, result: ToolResult,
-) -> ToolResult:
-    notice = delivery.authorized_notice(bound)
-    return result if notice is None else _notice_on_delivery(notice, result)
 
 
 def _notice_on_delivery(notice: write_intake.PendingFailureNotice, result: ToolResult) -> ToolResult:

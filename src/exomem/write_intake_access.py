@@ -147,28 +147,35 @@ def latest_scoped_retry(
     if not indexed(conn):
         return None
     allowed = scopes(current)
-    # For each scope the expiry seek supplies a live floor, then the arrival seek selects the latest live row.
-    return conn.execute("""
-        WITH login_scopes(scope) AS (
-            SELECT :current UNION SELECT :access
-            UNION SELECT access_scope FROM intake_legacy_aliases WHERE family_scope = :family
-        )
-        SELECT * FROM intake WHERE seq = (
-            SELECT MAX((
-                SELECT recent.seq FROM intake_scoped_receipts AS recent INDEXED BY intake_receipt_retry_sequence
-                WHERE recent.origin = :origin AND recent.receipt_scope = login_scopes.scope
-                  AND recent.expires_at > :now AND recent.seq >= (
-                    SELECT live.seq FROM intake_scoped_receipts AS live INDEXED BY intake_receipt_retry_scope
-                    WHERE live.origin = :origin AND live.receipt_scope = login_scopes.scope AND live.expires_at > :now
-                    ORDER BY live.expires_at DESC, live.seq DESC LIMIT 1
-                  )
-                ORDER BY recent.seq DESC LIMIT 1
-            )) FROM login_scopes
-        )
-    """, {
-        "current": allowed[0], "access": allowed[-1], "family": allowed[0] if len(allowed) == 2 else None,
-        "origin": origin, "now": now,
-    }).fetchone()
+    family = allowed[0] if len(allowed) == 2 else None
+    if family is not None and conn.execute(
+        "SELECT 1 FROM intake_legacy_aliases AS pending WHERE family_scope = ? AND done = 0 AND EXISTS ("
+        "SELECT 1 FROM intake_scoped_receipts WHERE origin = ? AND receipt_scope = pending.access_scope "
+        "AND seq > pending.projection_cursor AND expires_at > ?) LIMIT 1", (family, origin, now),
+    ).fetchone() is not None:
+        raise TimeoutError("the verified login's retained receipt index is still warming")
+    newest = max((_live_retry_sequence(conn, origin, scope, now) for scope in allowed), default=0)
+    if family is not None:
+        newest = max(newest, _live_retry_sequence(conn, origin, family, now, alias=True))
+    return conn.execute("SELECT * FROM intake WHERE seq = ?", (newest,)).fetchone() if newest else None
+
+
+def _live_retry_sequence(
+    conn: sqlite3.Connection, origin: str, scope: str, now: float, *, alias: bool = False,
+) -> int:
+    column = "alias_scope" if alias else "receipt_scope"
+    expiry_index = "intake_alias_retry_expiry" if alias else "intake_receipt_retry_scope"
+    sequence_index = "intake_alias_retry_sequence" if alias else "intake_receipt_retry_sequence"
+    # The expiry seek supplies a live floor, then the arrival seek selects the latest live row.
+    row = conn.execute(f"""
+        SELECT seq FROM intake_scoped_receipts INDEXED BY {sequence_index}
+        WHERE origin = :origin AND {column} = :scope AND expires_at > :now AND seq >= (
+            SELECT seq FROM intake_scoped_receipts INDEXED BY {expiry_index}
+            WHERE origin = :origin AND {column} = :scope AND expires_at > :now
+            ORDER BY expires_at DESC, seq DESC LIMIT 1
+        ) ORDER BY seq DESC LIMIT 1
+    """, {"origin": origin, "scope": scope, "now": now}).fetchone()  # noqa: S608 - closed local schema names
+    return row[0] if row is not None else 0
 
 
 def exact_lookup_matches(
@@ -198,7 +205,8 @@ def _project(row: str) -> str:
          AND json_extract({principal}, '$.origin_session') IS NULL THEN '{_LEGACY_SCOPE}'
         ELSE json_array({fields}, COALESCE('{_FAMILY_PREFIX}' || json_extract({principal}, '$.receipt_family'),
                                          json_extract({principal}, '$.origin_session.session_id'))) END"""
-    return f"{row}.seq, {scope}, {row}.origin, {row}.state, {row}.named_at, {row}.finished_at + {row}.origin_ttl"
+    alias = f"(SELECT family_scope FROM intake_legacy_aliases WHERE access_scope = ({scope}))"
+    return f"{row}.seq, {scope}, {alias}, {row}.origin, {row}.state, {row}.named_at, {row}.finished_at + {row}.origin_ttl"
 
 
 def _alias_eligible(principal: str) -> str:
@@ -213,20 +221,26 @@ def _install_scope_schema(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE intake ADD COLUMN named_at REAL")
     conn.execute("CREATE TABLE intake_scope_progress (cursor INTEGER NOT NULL, ready INTEGER NOT NULL)")
     conn.execute("INSERT INTO intake_scope_progress VALUES (0, 0)")
-    conn.execute("CREATE TABLE intake_scoped_receipts (seq INTEGER PRIMARY KEY, receipt_scope TEXT, "
+    conn.execute("CREATE TABLE intake_scoped_receipts (seq INTEGER PRIMARY KEY, receipt_scope TEXT, alias_scope TEXT, "
                  "origin TEXT, state TEXT NOT NULL, named_at REAL, expires_at REAL)")
     conn.execute("CREATE INDEX intake_receipt_scope ON intake_scoped_receipts(receipt_scope, state, seq)")
+    conn.execute("CREATE INDEX intake_receipt_scope_sequence ON intake_scoped_receipts(receipt_scope, seq)")
     conn.execute("CREATE INDEX intake_receipt_retry_scope "
                  "ON intake_scoped_receipts(origin, receipt_scope, expires_at DESC, seq DESC)")
     conn.execute("CREATE INDEX intake_receipt_retry_sequence ON intake_scoped_receipts(origin, receipt_scope, seq DESC)")
     conn.execute("CREATE INDEX intake_receipt_origin_sequence ON intake_scoped_receipts(origin, seq DESC)")
+    conn.execute("CREATE INDEX intake_alias_retry_expiry ON intake_scoped_receipts(origin, alias_scope, expires_at DESC, "
+                 "seq DESC) WHERE alias_scope IS NOT NULL")
+    conn.execute("CREATE INDEX intake_alias_retry_sequence ON intake_scoped_receipts(origin, alias_scope, seq DESC) "
+                 "WHERE alias_scope IS NOT NULL")
     conn.execute("CREATE INDEX intake_receipt_notice ON intake_scoped_receipts(receipt_scope) "
                  "WHERE state = 'failed' AND named_at IS NULL")
     conn.execute("CREATE TABLE intake_legacy_aliases (access_scope TEXT PRIMARY KEY, principal TEXT NOT NULL, "
-                 "family_scope TEXT, done INTEGER NOT NULL DEFAULT 0, retry_at REAL NOT NULL DEFAULT 0)")
+                 "family_scope TEXT, done INTEGER NOT NULL DEFAULT 0, retry_at REAL NOT NULL DEFAULT 0, "
+                 "projection_cursor INTEGER NOT NULL DEFAULT 0)")
     conn.execute("CREATE INDEX intake_legacy_alias_retry ON intake_legacy_aliases(retry_at) WHERE done = 0")
-    conn.execute("CREATE INDEX intake_legacy_alias_family ON intake_legacy_aliases(family_scope, access_scope) "
-                 "WHERE family_scope IS NOT NULL")
+    conn.execute("CREATE INDEX intake_legacy_alias_pending_family ON intake_legacy_aliases(family_scope) "
+                 "WHERE family_scope IS NOT NULL AND done = 0")
     conn.execute("CREATE TABLE intake_receipt_counts (scope TEXT, state TEXT, n INTEGER, PRIMARY KEY(scope, state))")
     add = ("INSERT INTO intake_receipt_counts VALUES (NEW.receipt_scope, NEW.state, 1) "
            "ON CONFLICT(scope, state) DO UPDATE SET n = n + 1;")
@@ -249,7 +263,7 @@ def _install_scope_schema(conn: sqlite3.Connection) -> None:
     conn.execute(f"CREATE TRIGGER intake_project_update AFTER UPDATE OF state, named_at, principal, origin, "
                  f"finished_at, origin_ttl ON intake BEGIN {projection} ON CONFLICT(seq) DO UPDATE SET "
                  "receipt_scope=excluded.receipt_scope, origin=excluded.origin, state=excluded.state, "
-                 "named_at=excluded.named_at, expires_at=excluded.expires_at; END")
+                 "alias_scope=excluded.alias_scope, named_at=excluded.named_at, expires_at=excluded.expires_at; END")
 
 
 def ensure_index(conn: sqlite3.Connection) -> bool:
@@ -277,8 +291,10 @@ def ensure_index(conn: sqlite3.Connection) -> bool:
 def next_legacy_alias(conn: sqlite3.Connection) -> sqlite3.Row | None:
     if not _scope_schema_exists(conn):
         return None
-    return conn.execute("SELECT access_scope, principal, retry_at FROM intake_legacy_aliases "
-                        "WHERE done = 0 ORDER BY retry_at LIMIT 1").fetchone()
+    fields = "SELECT access_scope, principal, retry_at, family_scope FROM intake_legacy_aliases WHERE done = 0"
+    # Finish publishing the current alias before accumulating more unfinished mappings.
+    active = conn.execute(f"{fields} AND family_scope IS NOT NULL LIMIT 1").fetchone()
+    return active if active is not None else conn.execute(f"{fields} ORDER BY retry_at LIMIT 1").fetchone()
 
 
 def settle_legacy_alias(
@@ -287,8 +303,25 @@ def settle_legacy_alias(
     scope = recorded_scope(record)
     if retry_at is None:
         family_scope = _scope_key(record, _FAMILY_PREFIX + family) if family is not None else None
-        conn.execute("UPDATE intake_legacy_aliases SET family_scope = ?, done = 1 WHERE access_scope = ? AND done = 0",
-                     (family_scope, scope))
+        conn.execute("UPDATE intake_legacy_aliases SET family_scope = ?, done = ?, retry_at = 0 "
+                     "WHERE access_scope = ? AND done = 0 AND family_scope IS NULL",
+                     (family_scope, family_scope is None, scope))
     else:
         conn.execute("UPDATE intake_legacy_aliases SET retry_at = ? WHERE access_scope = ? AND done = 0",
                      (retry_at, scope))
+
+
+def advance_legacy_alias(conn: sqlite3.Connection, scope: str) -> None:
+    """Publish one batch of an issuer-confirmed alias under its effective retry scope."""
+    pending = conn.execute("SELECT family_scope, projection_cursor FROM intake_legacy_aliases "
+                           "WHERE access_scope = ? AND done = 0 AND family_scope IS NOT NULL", (scope,)).fetchone()
+    if pending is None:
+        return
+    family, cursor = pending
+    keys = conn.execute("SELECT seq FROM intake_scoped_receipts WHERE receipt_scope = ? AND seq > ? "
+                        "ORDER BY seq LIMIT ?", (scope, cursor, _BACKFILL_ROWS)).fetchall()
+    end = keys[-1][0] if keys else cursor
+    conn.execute("UPDATE intake_scoped_receipts SET alias_scope = ? WHERE receipt_scope = ? AND seq > ? AND seq <= ?",
+                 (family, scope, cursor, end))
+    conn.execute("UPDATE intake_legacy_aliases SET projection_cursor = ?, done = ? WHERE access_scope = ?",
+                 (end, len(keys) < _BACKFILL_ROWS, scope))

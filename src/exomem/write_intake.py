@@ -1024,7 +1024,7 @@ class Drainer:
         return math.inf
 
     def _prepare_scope_alias(self) -> float:
-        """Resolve one persisted alias without holding the intake write transaction."""
+        """Verify an alias without a write lock, or publish a bounded batch of its retry index."""
         with self._condition:
             remaining = self._scope_alias_check_at - time.monotonic()
             if remaining > 0:
@@ -1040,6 +1040,11 @@ class Drainer:
                 pause = _IDLE_RECHECK_SECONDS
             elif pending["retry_at"] > time.time():
                 pause = min(pending["retry_at"] - time.time(), _SCOPE_INDEX_RETRY_SECONDS)
+            elif pending["family_scope"] is not None:
+                now = time.monotonic()
+                with _write(self.vault_root, deadline=now + _SCOPE_INDEX_LOCK_SECONDS,
+                            work_deadline=now + _SCOPE_INDEX_LOCK_SECONDS + _SCOPE_BATCH_SECONDS) as conn:
+                    write_intake_access.advance_legacy_alias(conn, pending["access_scope"])
             else:
                 recorded = json.loads(pending["principal"])
                 try:
@@ -1407,7 +1412,10 @@ class Admission:
     def _check_receipt_access(self) -> None:
         from .governance.principal import effective_principal
 
-        _check_release(effective_principal())
+        try:
+            _check_release(effective_principal())
+        except _ReceiptUnavailable:
+            raise _receipt_unavailable(write=True) from None
 
     def run(self, call: Callable[[], Any]) -> Any:
         """Run the save, or queue it when the boundary stays busy.
@@ -1429,7 +1437,7 @@ class Admission:
                 "MUTATION_BUSY",
                 "the same save is still being sent",
                 "Send it again in a moment with the same idempotency key.",
-                details={"status": "retryable", "committed": False},
+                details={"status": "retryable", "committed": None},
             ) from error
         except Exception:  # noqa: BLE001 - an intake fault must not stop an ordinary save
             log.warning("write intake could not check a resend of a %s save", self.command.name, exc_info=True)
@@ -1547,7 +1555,7 @@ class Admission:
         except Exception:  # noqa: BLE001 - a known save is answered from the index, never run again
             log.warning("write intake answered a resend from its index", exc_info=True)
             if not self.principal.get("administrative_ingress"):
-                raise _receipt_unavailable() from None
+                raise _receipt_unavailable(write=True) from None
             return _index_answer(intake_id, state)
         if answer is not None:
             self._check_receipt_access()
@@ -1585,7 +1593,7 @@ class Admission:
                 row = write_intake_access.latest_scoped_retry(conn, self.principal, self.origin, now)
         if row is None:
             # The claim remains known even when none of its receipts can be released.
-            raise _receipt_unavailable()
+            raise _receipt_unavailable(write=True)
         if row["state"] in _OPEN_STATES:
             return _receipt(row, position=position)
         if row["finished_at"] is None or row["finished_at"] + (row["origin_ttl"] or 0.0) <= now:
@@ -1886,20 +1894,17 @@ class ReceiptDelivery:
 
     @property
     def needs_release(self) -> bool:
-        return self.receipt or self.notice is not None or self.reference_started is not None
+        return self.receipt or self.notice is not None
 
     def unavailable_reference(self) -> _ReceiptUnavailable:
-        _pad_reference_refusal(self.reference_started)
-        return _receipt_unavailable()
+        return reference_unavailable(self.reference_started)
 
     def authorized_notice(self, principal: RequestPrincipal) -> PendingFailureNotice | None:
         """Withhold a receipt or leave a notice unnamed when final authority fails."""
         notice = _pending_failure_notice(self.notice) if self.notice is not None else None
-        if notice is None and not self.receipt and self.reference_started is None:
+        if notice is None and not self.receipt:
             return None
         if not write_intake_access.can_release(principal):
-            if self.reference_started is not None:
-                raise self.unavailable_reference()
             if self.receipt:
                 from .governance.authorization_request import AuthorizationContextUnavailable
 
@@ -1917,8 +1922,8 @@ _RECEIPT_DELIVERY: contextvars.ContextVar[ReceiptDelivery | None] = contextvars.
 
 
 @contextmanager
-def receipt_delivery() -> Iterator[ReceiptDelivery]:
-    delivery = ReceiptDelivery()
+def receipt_delivery(*, verified_reference_started: float | None = None) -> Iterator[ReceiptDelivery]:
+    delivery = ReceiptDelivery(reference_started=verified_reference_started)
     token = _RECEIPT_DELIVERY.set(delivery)
     try:
         yield delivery
@@ -2001,6 +2006,8 @@ def with_failure_notice(admission: Admission, result: Any) -> Any:
     save has no admission, so none of them uses a failure up where the owner would not see it.
     """
     if not isinstance(result, Mapping) or result.get("success") is False or isinstance(result.get("error"), Mapping):
+        return result
+    if result.get("queued_write") is not None or result.get("replayed") is True:
         return result
     summary = result.get("user_summary")
     if not isinstance(summary, str) or not summary:
@@ -2148,11 +2155,25 @@ class _ReceiptUnavailable(OpError):
     """The receipt is missing or this request cannot disclose it."""
 
 
-def _receipt_unavailable() -> _ReceiptUnavailable:
+def _receipt_unavailable(*, write: bool = False) -> _ReceiptUnavailable:
     return _ReceiptUnavailable(
         "QUEUED_WRITE_NOT_FOUND", "this queued save is unavailable",
         "Check the reference and sign in through the login that sent the save, or ask the local owner to check it.",
+        details={"committed": None} if write else None,
     )
+
+
+def authoritative_reference_request(command: str, arguments: Mapping[str, Any], principal: RequestPrincipal) -> bool:
+    """Use strict issuer verification before serving a signed exact receipt lookup."""
+    ref = arguments.get("ref")
+    return (command == "review_memory" and arguments.get("mode") == MODE
+            and isinstance(ref, str) and ref.startswith(REF_PREFIX) and len(ref) > len(REF_PREFIX)
+            and write_intake_access.needs_authoritative_release(principal))
+
+
+def reference_unavailable(started_at: float | None) -> _ReceiptUnavailable:
+    _pad_reference_refusal(started_at)
+    return _receipt_unavailable()
 
 
 def _pad_reference_refusal(started_at: float | None) -> None:
@@ -2172,6 +2193,7 @@ def _scoped_retry_unavailable() -> _ScopedRetryUnavailable:
     return _ScopedRetryUnavailable(
         "QUEUED_WRITE_STATUS_UNAVAILABLE", "the service could not check the earlier save",
         "Check the save by its receipt reference or retry shortly using the same request.",
+        details={"status": "retryable", "committed": None},
     )
 
 
@@ -2242,10 +2264,8 @@ def read(
         started_at = time.perf_counter()
         delivery = _RECEIPT_DELIVERY.get()
         signed = principal is not None and write_intake_access.needs_authoritative_release(principal)
-        if delivery is not None and signed:
-            # Missing and matching references pass through the same transport release check.
-            delivery.reference_started = started_at
-        else:
+        verified_at_transport = signed and delivery is not None and delivery.reference_started is not None
+        if not verified_at_transport:
             _check_release(principal, record_delivery=False)
         current = principal_record(principal) if principal is not None else None
         row, position = None, None
@@ -2259,12 +2279,10 @@ def read(
                         position = _position(conn, row["seq"], scopes)
         except FileNotFoundError:
             pass
-        if delivery is None or not signed:
+        if not verified_at_transport:
             _check_release(principal)
         if row is None:
-            if signed:
-                _pad_reference_refusal(started_at)
-            raise _receipt_unavailable()
+            raise reference_unavailable(started_at if signed else None)
         view = _view(row, full=True, position=position)
         summaries = {  # nosemgrep: ep-word-dict -- keyed by this store's own closed row states.
             QUEUED: "Queued, not saved yet.",

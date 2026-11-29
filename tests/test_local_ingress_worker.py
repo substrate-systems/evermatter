@@ -716,7 +716,8 @@ async def test_signed_rest_checks_receipt_authority_at_delivery(
 
     identifier = "c" * 32
     ref = write_intake.ref_for(identifier)
-    unreadable = fail_on_release = seeded = False
+    unreadable = seeded = False
+    dispatched = []
     revalidate = auth_sessions.origin_login_state_sync
 
     def authority(who, *, require_owner=False):
@@ -726,7 +727,8 @@ async def test_signed_rest_checks_receipt_authority_at_delivery(
         )
 
     def completed_read(_command, vault, *, ref, **_kwargs):
-        nonlocal unreadable, seeded
+        nonlocal seeded
+        dispatched.append(ref)
         caller = principal_module.effective_principal()
         if not seeded:
             with write_intake._write(vault, create=True) as database:
@@ -736,10 +738,7 @@ async def test_signed_rest_checks_receipt_authority_at_delivery(
                     (identifier, json.dumps(write_intake.principal_record(caller))),
                 )
             seeded = True
-        try:
-            return write_intake.read(vault, ref=ref, principal=caller)
-        finally:
-            unreadable = fail_on_release
+        return write_intake.read(vault, ref=ref, principal=caller)
 
     monkeypatch.setattr(auth_sessions, "origin_login_state_sync", authority)
     monkeypatch.setattr(writer_lease, "invoke_command", completed_read)
@@ -750,10 +749,10 @@ async def test_signed_rest_checks_receipt_authority_at_delivery(
             }, json={"mode": "queued-write", "ref": selected})
 
         assert (await poll(ref)).json()["data"]["queued_write"]["ref"] == ref
-        fail_on_release = True
+        unreadable = True
         present = await poll(ref)
-        unreadable = False
         missing = await poll(write_intake.ref_for("d" * 32))
+    assert dispatched == [ref]
     assert present.status_code == missing.status_code
     assert present.json() == missing.json()
     assert present.json()["error"]["code"] == "QUEUED_WRITE_NOT_FOUND"
