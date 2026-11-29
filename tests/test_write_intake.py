@@ -1701,12 +1701,14 @@ def test_incomplete_signed_binding_cannot_borrow_a_valid_receipt_family(vault, m
     assert write_intake.read(vault, ref=ref)["queued_write"]["arguments"] == {}
 
 
-def test_signed_receipt_counts_keep_their_slot_until_final_authority(vault, monkeypatch):
+@pytest.mark.parametrize("store_exists", [True, False])
+def test_signed_receipt_counts_keep_their_slot_until_final_authority(vault, monkeypatch, store_exists):
     sender = replace(local_owner_principal(surface="mcp"),
                      client_binding=ClientBinding("https://issuer.invalid", "client-one"),
                      origin_session=OriginSessionBinding("login-a", "1", "mcp"))
-    with write_intake._write(vault, create=True) as database:
-        assert write_intake_access.ensure_index(database)
+    if store_exists:
+        with write_intake._write(vault, create=True) as database:
+            assert write_intake_access.ensure_index(database)
     state = auth_sessions.OriginLogin.VALID
     monkeypatch.setattr(auth_sessions, "origin_login_state_sync", lambda _who, **_kwargs: state)
     with write_intake.receipt_delivery() as delivery:

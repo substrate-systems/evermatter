@@ -580,14 +580,12 @@ def register_rest_facade(
                                         )
                                     if retained_identity is None:
                                         raise authorization_request.AuthorizationContextUnavailable
-                        boundary_revision, unrestricted = (
-                            await run_in_threadpool(boundary_view) if check is not None else boundary_view()
-                        )
                         if exact_receipt:
                             async def prepare_reference():
+                                revision, _unrestricted = await run_in_threadpool(boundary_view)
                                 if not await run_in_threadpool(write_intake_access.can_release, bound_principal):
                                     return None
-                                if (await run_in_threadpool(boundary_view))[0] != boundary_revision:
+                                if (await run_in_threadpool(boundary_view))[0] != revision:
                                     return None
                                 with write_intake.receipt_delivery(verified_reference_started=t0) as exact_delivery:
                                     try:
@@ -598,7 +596,7 @@ def register_rest_facade(
                                             if exact_delivery.reference_found else None)
                                 if not await run_in_threadpool(write_intake_access.can_release, bound_principal):
                                     return None
-                                if (await run_in_threadpool(boundary_view))[0] != boundary_revision:
+                                if (await run_in_threadpool(boundary_view))[0] != revision:
                                     return None
                                 return response
 
@@ -609,6 +607,9 @@ def register_rest_facade(
                             return observe_after_send(
                                 result, lambda duration_ms: _log_rest_success(tool=_cmd.name, duration_ms=duration_ms),
                             )
+                        boundary_revision, unrestricted = (
+                            await run_in_threadpool(boundary_view) if check is not None else boundary_view()
+                        )
                         delivery = receipt_scope.enter_context(write_intake.receipt_delivery())
                         result = await run_in_threadpool(invoke_bound)
                         if not delivery.uses_bounded_issuer and not await auth_sessions.origin_session_active(bound_principal):

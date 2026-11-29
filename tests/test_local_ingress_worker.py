@@ -989,6 +989,219 @@ async def test_signed_mcp_receipt_reply_does_not_wait_for_diagnostics(
 
 
 @pytest.mark.anyio
+async def test_an_ordinary_ledger_wait_cannot_delay_an_exact_refusal(
+    real_worker: _RealWorker, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+    import threading
+
+    from _public_call import public_call
+
+    from exomem import call_ledger, write_intake, writer_lease
+    from exomem.governance.authorization_transport import submit_exact_observation
+
+    first_ref = write_intake.ref_for("c" * 32)
+    target_ref = write_intake.ref_for("d" * 32)
+    ledger_held = threading.Event()
+    release_ledger = threading.Event()
+    target_dispatched = threading.Event()
+    ordinary_reached_ledger = threading.Event()
+    # A thread releases the fault even when the regression freezes the event loop.
+    rescue = threading.Timer(3, release_ledger.set)
+    rescue.daemon = True
+    append_row, record_call = call_ledger.append_row, call_ledger.record_call
+
+    def block_first_append(row, **kwargs):
+        if row["tool"] == "review_memory" and not ledger_held.is_set():
+            assert call_ledger._lock.locked()
+            ledger_held.set()
+            release_ledger.wait(7)
+        return append_row(row, **kwargs)
+
+    def observe_ordinary_ledger(**fields):
+        if fields["tool"] == "ask_memory":
+            ordinary_reached_ledger.set()
+            rescue.start()
+        return record_call(**fields)
+
+    def invoke(command, vault, **kwargs):
+        if command.name == "ask_memory":
+            return {"answer": "synthetic"}
+        ref = kwargs["ref"]
+        if ref == target_ref:
+            target_dispatched.set()
+        return write_intake.read(vault, ref=ref, principal=principal_module.effective_principal())
+
+    monkeypatch.setattr(call_ledger, "append_row", block_first_append)
+    monkeypatch.setattr(call_ledger, "record_call", observe_ordinary_ledger)
+    monkeypatch.setattr(writer_lease, "invoke_command", invoke)
+    app = real_worker.app
+    async with app.router.lifespan_context(app), _real_doors(real_worker) as doors:
+        async def call(request_id, tool, arguments):
+            name, arguments = public_call(tool, arguments)
+            request = _mcp_body(request_id)
+            request["params"].update(name=name, arguments=arguments)
+            response = await doors.local.post("/mcp", headers={
+                "authorization": f"Bearer {real_worker.local_token}",
+                "accept": "application/json, text/event-stream",
+                "mcp-protocol-version": PROTOCOL_VERSION,
+                "mcp-method": "tools/call",
+                "mcp-name": name,
+            }, json=request)
+            return response.json()["result"]["structuredContent"]
+
+        pending = []
+        try:
+            first = await call(1, "review_memory", {"mode": "queued-write", "ref": first_ref})
+            assert first["error"]["code"] == "QUEUED_WRITE_NOT_FOUND"
+            assert await asyncio.to_thread(ledger_held.wait, 5)
+            target = asyncio.create_task(call(2, "review_memory", {"mode": "queued-write", "ref": target_ref}))
+            pending.append(target)
+            assert await asyncio.to_thread(target_dispatched.wait, 5)
+            ordinary = asyncio.create_task(call(3, "ask_memory", {"query": "synthetic question"}))
+            pending.append(ordinary)
+            assert (await target)["error"]["code"] == "QUEUED_WRITE_NOT_FOUND"
+            assert ordinary_reached_ledger.is_set()
+            assert not release_ledger.is_set()
+        finally:
+            release_ledger.set()
+            rescue.cancel()
+            await asyncio.gather(*pending)
+            drained = threading.Event()
+            submit_exact_observation(drained.set)
+            assert await asyncio.to_thread(drained.wait, 5)
+        assert "error" not in await ordinary
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("surface", ["mcp", "rest"])
+async def test_exact_receipt_refuses_at_cutoff_while_initial_host_check_stalls(
+    real_worker: _RealWorker, monkeypatch: pytest.MonkeyPatch, surface: str,
+) -> None:
+    import asyncio
+    import threading
+
+    from _public_call import public_call
+
+    from exomem import write_intake, write_intake_access
+    from exomem.governance import connector_boundary
+
+    entered = threading.Event()
+    release = threading.Event()
+    finished = threading.Event()
+    cache_identity = connector_boundary.cache_identity
+
+    def stall_host(vault, principal):
+        if principal.origin_session is not None:
+            entered.set()
+            release.wait(4)
+            finished.set()
+        return cache_identity(vault, principal)
+
+    monkeypatch.setattr(connector_boundary, "cache_identity", stall_host)
+    ref = write_intake.ref_for("c" * 32)
+    headers = {"authorization": f"Bearer {real_worker.local_token}"}
+    arguments = {"mode": "queued-write", "ref": ref}
+    body, path = arguments, "/api/review_memory"
+    if surface == "mcp":
+        name, arguments = public_call("review_memory", arguments)
+        body, path = _mcp_body(1), "/mcp"
+        body["params"].update(name=name, arguments=arguments)
+        headers.update({
+            "accept": "application/json, text/event-stream",
+            "mcp-protocol-version": PROTOCOL_VERSION,
+            "mcp-method": "tools/call",
+            "mcp-name": name,
+        })
+    app = real_worker.app
+    async with app.router.lifespan_context(app), _real_doors(real_worker) as doors:
+        loop = asyncio.get_running_loop()
+        began = loop.time()
+        polling = asyncio.create_task(doors.local.post(path, headers=headers, json=body))
+        try:
+            assert await asyncio.to_thread(entered.wait, 5)
+            response = await asyncio.wait_for(asyncio.shield(polling), timeout=3)
+            assert not finished.is_set()
+            assert loop.time() - began >= write_intake_access._REFERENCE_RESPONSE_SECONDS
+        finally:
+            release.set()
+            await polling
+            assert await asyncio.to_thread(finished.wait, 5)
+
+    assert response.status_code == (200 if surface == "mcp" else 404)
+    data = response.json()
+    if surface == "mcp":
+        data = data["result"]["structuredContent"]
+    assert data["error"]["code"] == "QUEUED_WRITE_NOT_FOUND"
+    assert ref not in response.text
+
+
+@pytest.mark.anyio
+async def test_a_health_access_log_does_not_delay_the_exact_receipt_cutoff(
+    real_worker: _RealWorker, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+    import threading
+
+    from _public_call import public_call
+
+    from exomem import logging_config, write_intake, writer_lease
+
+    entered, release, emitted = threading.Event(), threading.Event(), threading.Event()
+    emit = logging_config._ReopeningRotatingFileHandler.emit
+
+    def stall(handler, record):
+        if getattr(record, "event", None) == "call_observation" and not entered.is_set():
+            entered.set()
+            release.wait(5)
+            emitted.set()
+        emit(handler, record)
+
+    def invoke(command, vault, **kwargs):
+        return write_intake.read(vault, ref=kwargs["ref"], principal=principal_module.effective_principal())
+
+    monkeypatch.setenv("EXOMEM_CALL_LEDGER_DIR", str(tmp_path / "ledger"))
+    monkeypatch.delenv("EXOMEM_DISABLE_ACCESS_LOG", raising=False)
+    monkeypatch.setattr(logging_config._ReopeningRotatingFileHandler, "emit", stall)
+    monkeypatch.setattr(writer_lease, "invoke_command", invoke)
+    root = logging.getLogger()
+    original_handlers, original_level = list(root.handlers), root.level
+    handler = logging_config.configure_logging(tmp_path, queued=True)
+    ref = write_intake.ref_for("c" * 32)
+    name, arguments = public_call("review_memory", {"mode": "queued-write", "ref": ref})
+    request = _mcp_body(1)
+    request["params"].update(name=name, arguments=arguments)
+    app = real_worker.app
+    try:
+        async with app.router.lifespan_context(app), _real_doors(real_worker) as doors:
+            polling = asyncio.create_task(doors.local.post("/mcp", headers={
+                "authorization": f"Bearer {real_worker.local_token}",
+                "accept": "application/json, text/event-stream",
+                "mcp-protocol-version": PROTOCOL_VERSION,
+                "mcp-method": "tools/call",
+                "mcp-name": name,
+            }, json=request))
+            try:
+                assert await asyncio.to_thread(entered.wait, 4)
+                health = await asyncio.wait_for(doors.worker.get("/health"), timeout=3)
+                response = await asyncio.wait_for(asyncio.shield(polling), timeout=3)
+                assert not emitted.is_set()
+            finally:
+                release.set()
+                await polling
+        assert health.status_code == response.status_code == 200
+        assert response.json()["result"]["structuredContent"]["error"]["code"] == "QUEUED_WRITE_NOT_FOUND"
+    finally:
+        release.set()
+        root.removeHandler(handler)
+        handler.close()
+        for previous in original_handlers:
+            if previous not in root.handlers:
+                root.addHandler(previous)
+        root.setLevel(original_level)
+
+
+@pytest.mark.anyio
 async def test_a_large_local_body_leaves_no_grant_for_the_next_request_on_its_connection(
     oauth_worker: _Harness,
 ) -> None:

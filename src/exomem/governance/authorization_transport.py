@@ -761,9 +761,10 @@ class AuthorizationSessionMiddleware(Middleware):
                         request_budget.checkpoint()
                         return view
 
-                    boundary_revision, unrestricted = (
-                        await anyio.to_thread.run_sync(boundary_view) if check is not None else boundary_view()
-                    )
+                    if not exact_receipt:
+                        boundary_revision, unrestricted = (
+                            await anyio.to_thread.run_sync(boundary_view) if check is not None else boundary_view()
+                        )
                 except AuthorizationContextUnavailable as error:
                     raise ToolError(str(error)) from None
                 except AuthorizationRouteUnclassified as error:
@@ -780,9 +781,10 @@ class AuthorizationSessionMiddleware(Middleware):
                     tool = await context.fastmcp_context.fastmcp.get_tool(context.message.name)
 
                     async def prepare_reference():
+                        revision, _unrestricted = await anyio.to_thread.run_sync(boundary_view)
                         if not await anyio.to_thread.run_sync(write_intake_access.can_release, bound):
                             return None
-                        if (await anyio.to_thread.run_sync(boundary_view))[0] != boundary_revision:
+                        if (await anyio.to_thread.run_sync(boundary_view))[0] != revision:
                             return None
                         with (
                             principal_module.request_scope(bound),
@@ -793,7 +795,7 @@ class AuthorizationSessionMiddleware(Middleware):
                             candidate = await call_next(context.copy(message=sanitized_message))
                         if not await anyio.to_thread.run_sync(write_intake_access.can_release, bound):
                             return None
-                        if (await anyio.to_thread.run_sync(boundary_view))[0] != boundary_revision:
+                        if (await anyio.to_thread.run_sync(boundary_view))[0] != revision:
                             return None
                         return candidate if delivery.reference_found else None
 

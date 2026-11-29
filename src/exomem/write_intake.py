@@ -2310,16 +2310,23 @@ def _receipt_list_reader(
         raise _scoped_retry_unavailable()
     keep = False
     try:
+        missing = None
         with write_intake_access.receipt_issuer_binding(reserved):
             _check_release(principal, record_delivery=False)
-            with _bounded_receipt_snapshot(vault_root) as conn:
-                yield conn
+            try:
+                with _bounded_receipt_snapshot(vault_root) as conn:
+                    yield conn
+            except FileNotFoundError as error:
+                # An empty result still needs the same proof before release.
+                missing = error
             _check_release(principal, record_delivery=False)
         delivery = _RECEIPT_DELIVERY.get()
         if delivery is not None:
             delivery.receipt = True
             delivery.read_reservation, delivery.counts = reserved, counts
             keep = True
+        if missing is not None:
+            raise missing
     finally:
         if not keep:
             reserved.close()
