@@ -128,6 +128,9 @@ after activation, use `search_memory` and then `read_page` on selected refs.
   subject resolved.
 - **Episode reminder.** An `episode_due` block asks for a recap at the next stopping point. It is
   advice, not permission ([engagement](engagement.md)).
+- **Recurring rows.** A `recurrence` block means earlier attempts at this are still open: tell the
+  person the count and the span the pointer's `line` gives, and read the latest rows before you
+  propose work. Do not propose again a fix that those rows say failed.
 - **Learning.** A `learning` advisory is handled in
   [engagement](engagement.md#activation-conventions-and-learning-from-corrections).
 

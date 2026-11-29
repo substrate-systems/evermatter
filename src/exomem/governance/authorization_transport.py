@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import sys
@@ -48,8 +49,10 @@ from .authorization_request import (
     INVALID_CREDENTIAL,
     AuthorizationContextUnavailable,
     AuthorizationRouteUnclassified,
+    RecordsRelease,
     credential_rule,
     enforce_credential_rule,
+    records_release_scope,
     verify_authorization_context,
 )
 from .credential_carrier import CredentialCarrier
@@ -694,15 +697,18 @@ def submit_exact_observation(observation: Callable[[], None]) -> None:
 def connector_release_view(
     root: Path, principal: principal_module.RequestPrincipal, *, require_details: bool = False,
 ) -> tuple[tuple, bool]:
+    """Read the connector revision and access decision from one live host snapshot.
+
+    The transport's entry and final checks and a Records release proof all compare these views.
+    """
     request_budget.checkpoint()
     with (
         state_paths.outside_resolution_scope(), state_paths.resolution_scope(),
         policy.outside_request_policy_snapshot(), policy.request_policy_snapshot(),
     ):
-        revision = connector_boundary.cache_identity(root, principal)
+        view = connector_boundary.release_view(root, principal)
         if require_details and not write_intake.stored_receipt_details_admitted(root, principal):
             raise AuthorizationContextUnavailable
-        view = revision, connector_boundary.unrestricted(root, principal)
     request_budget.checkpoint()
     return view
 
@@ -787,7 +793,8 @@ class AuthorizationSessionMiddleware(Middleware):
                     def boundary_view(*, require_details: bool = False) -> tuple[tuple, bool]:
                         return connector_release_view(self.vault_root, bound, require_details=require_details)
 
-                    boundary_revision, unrestricted = await anyio.to_thread.run_sync(boundary_view)
+                    boundary_before = await anyio.to_thread.run_sync(boundary_view)
+                    boundary_revision, unrestricted = boundary_before
                 except AuthorizationContextUnavailable as error:
                     raise ToolError(str(error)) from None
                 except AuthorizationRouteUnclassified as error:
@@ -802,31 +809,43 @@ class AuthorizationSessionMiddleware(Middleware):
                 phase = "downstream"
                 receipt_read = write_intake.authoritative_receipt_read_request(context.message.name, arguments, bound)
                 delivery = scopes.enter_context(write_intake.receipt_delivery(defer_diagnostics=receipt_read))
+                records_release = None
+                name = context.message.name
+                if (name == "query_records" and arguments.get("collection") is not None
+                        or name == "record_memory" and arguments.get("action") == "query"):
+                    records_release = RecordsRelease(
+                        asyncio.get_running_loop(), lambda: auth_sessions.origin_session_active(bound),
+                        boundary_view, boundary_before,
+                    )
+                    scopes.enter_context(records_release_scope(records_release))
                 with principal_module.request_scope(bound):
                     result = await call_next(context.copy(message=sanitized_message))
                 post_started = time.perf_counter()
                 phase = "post"
                 try:
-                    if not delivery.uses_bounded_issuer and not await auth_sessions.origin_session_active(bound):
-                        raise AuthorizationContextUnavailable
-                    if delivery.needs_release:
-                        def finish_receipt():
-                            surface = (capabilities.active_surface(self.surface_descriptor)
-                                       if self.surface_descriptor is not None else nullcontext())
-                            with surface, principal_module.request_scope(bound):
-                                notice = delivery.pending_notice()
-                                may_name = delivery.check_release(bound, has_notice=notice is not None)
-                                if boundary_view(require_details=delivery.stored_details)[0] != boundary_revision:
-                                    raise AuthorizationContextUnavailable
-                                if may_name:
-                                    may_name = delivery.check_release(bound, has_notice=notice is not None)
-                                return _notice_on_delivery(notice, result) if may_name and notice is not None else result
-
-                        result = await anyio.to_thread.run_sync(finish_receipt)
-                    else:
-                        final_revision, final_unrestricted = await anyio.to_thread.run_sync(boundary_view)
-                        if final_revision != boundary_revision and (not unrestricted or not final_unrestricted):
+                    # A committed Records release proved origin and boundary at its disclosure;
+                    # every other result, receipt delivery included, is checked here.
+                    if records_release is None or not records_release.committed or delivery.needs_release:
+                        if not delivery.uses_bounded_issuer and not await auth_sessions.origin_session_active(bound):
                             raise AuthorizationContextUnavailable
+                        if delivery.needs_release:
+                            def finish_receipt():
+                                surface = (capabilities.active_surface(self.surface_descriptor)
+                                           if self.surface_descriptor is not None else nullcontext())
+                                with surface, principal_module.request_scope(bound):
+                                    notice = delivery.pending_notice()
+                                    may_name = delivery.check_release(bound, has_notice=notice is not None)
+                                    if boundary_view(require_details=delivery.stored_details)[0] != boundary_revision:
+                                        raise AuthorizationContextUnavailable
+                                    if may_name:
+                                        may_name = delivery.check_release(bound, has_notice=notice is not None)
+                                    return _notice_on_delivery(notice, result) if may_name and notice is not None else result
+
+                            result = await anyio.to_thread.run_sync(finish_receipt)
+                        else:
+                            final_revision, final_unrestricted = await anyio.to_thread.run_sync(boundary_view)
+                            if final_revision != boundary_revision and (not unrestricted or not final_unrestricted):
+                                raise AuthorizationContextUnavailable
                     if check is not None and await anyio.to_thread.run_sync(
                         managed_preview_stop, self.vault_root, bound,
                     ) is None:

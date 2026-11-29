@@ -18,7 +18,7 @@ import time
 import uuid
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
-from contextvars import Context
+from contextvars import Context, ContextVar
 from dataclasses import dataclass, field
 from functools import lru_cache, partial
 from pathlib import Path
@@ -2053,6 +2053,22 @@ def receipt_markers_absent(vault_root: Path, checkpoint: Callable[[], None]) -> 
         return False
 
 
+_MARKER_FREE_RECORDS: ContextVar[Path | None] = ContextVar("marker_free_records", default=None)
+
+
+@contextmanager
+def marker_free_records(vault_root: Path, checkpoint: Callable[[], None]) -> Iterator[bool]:
+    """Keep a checked empty deny set for one Records body, which rechecks it before release."""
+    if not receipt_markers_absent(vault_root, checkpoint):
+        yield False
+        return
+    token = _MARKER_FREE_RECORDS.set(vault_root.resolve())
+    try:
+        yield True
+    finally:
+        _MARKER_FREE_RECORDS.reset(token)
+
+
 @dataclass(frozen=True, slots=True)
 class ReceiptLifecycleProof:
     tombstones: frozenset[str]
@@ -2133,6 +2149,8 @@ def tombstone_snapshot(vault_root: Path) -> TombstoneSnapshot:
     from .. import state_paths
 
     root = state_paths.resolved_vault_path(vault_root, expanduser=False)
+    if root == _MARKER_FREE_RECORDS.get():
+        return TombstoneSnapshot(frozenset(), _digest([]))
     return _cached_tombstone_snapshot(str(root), _tombstone_generation(root))
 
 

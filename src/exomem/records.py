@@ -649,6 +649,10 @@ def append_record(
     )
     sweep = _capture_sweep_carrier(root, after_manifest, key=key)
     committed = {"due_state": advisory, **committed} if advisory else committed
+    recurrence = _recurrence_carrier(
+        root, after_manifest, path=committed_path, key=key, values=values
+    )
+    committed = {**committed, "recurrence": recurrence} if recurrence else committed
     committed = _with_row_sensitivity(root, after_manifest, values, committed, rel_path=committed_path)
     return {"capture_sweep": sweep, **committed} if sweep else committed
 
@@ -2284,6 +2288,10 @@ def update_record(
     )
     sweep = _capture_sweep_carrier(root, after_manifest, key=item_key)
     committed = {"due_state": advisory, **committed} if advisory else committed
+    recurrence = _recurrence_carrier(
+        root, after_manifest, path=committed_path, key=item_key, values=values
+    )
+    committed = {**committed, "recurrence": recurrence} if recurrence else committed
     return {"capture_sweep": sweep, **committed} if sweep else committed
 
 
@@ -6346,6 +6354,32 @@ def _due_state_carrier(
         return {**block, "_vault": str(root)}
     except Exception:  # noqa: BLE001 -- a due-state count never breaks a commit
         log.debug("structured due-state projection failed (non-fatal)", exc_info=True)
+        return None
+
+
+def _recurrence_carrier(
+    root: Path,
+    manifest: collections.CollectionManifest,
+    *,
+    path: str,
+    key: str,
+    values: Mapping[str, Any],
+) -> dict[str, Any] | None:
+    """The recurrence advisory this structured write may carry, on the same seam.
+
+    Runs after `_due_state_carrier`, which has already applied the write's
+    projection delta, so the advisory reads maintained state and no collection.
+    At most one advisory, after the write's own outcome; a failure here costs
+    the caller the advisory and never the receipt.
+    """
+    try:
+        from . import due_state
+
+        return due_state.recurrence_advisory(
+            root, manifest, path=path, key=key, values=values
+        )
+    except Exception:  # noqa: BLE001 -- a recurrence advisory never breaks a commit
+        log.debug("structured recurrence advisory failed (non-fatal)", exc_info=True)
         return None
 
 

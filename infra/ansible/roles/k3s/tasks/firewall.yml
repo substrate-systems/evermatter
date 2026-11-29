@@ -81,3 +81,27 @@
     comment: "{{ k3s_firewall_comment }}"
   loop: "{{ k3s_firewall_peer_ips }}"
   when: k3s_node_role == 'server'
+
+# The routine reader reaches the API from administrator workstations over
+# NetBird (make-cloud-cells-operator-resistant D6, amendment 2026-11-27). The
+# NetBird account policy picks which peers may connect; this rule admits only
+# wt0, so the public interface stays closed. Its own comment keeps it out of
+# the inter-node prune above, and a node that is not the server drops it.
+# UFW drops the `on <interface>` clause when the interface is empty, which
+# would admit 6443 on every interface, so an empty override stops the play.
+- name: Require a NetBird interface for the K3s API rule
+  ansible.builtin.assert:
+    that:
+      - k3s_api_netbird_interface is string
+      - k3s_api_netbird_interface | length > 0
+    fail_msg: k3s_api_netbird_interface must name the NetBird interface, such as wt0
+
+- name: Admit the K3s API over NetBird on the server only
+  community.general.ufw:
+    rule: allow
+    direction: in
+    interface: "{{ k3s_api_netbird_interface }}"
+    port: "6443"
+    proto: tcp
+    comment: "{{ k3s_api_netbird_comment }}"
+    delete: "{{ k3s_node_role != 'server' }}"

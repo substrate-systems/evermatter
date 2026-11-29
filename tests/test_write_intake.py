@@ -3175,10 +3175,11 @@ def test_http_receipt_delivery_rechecks_authority_before_releasing_or_naming_a_f
     host_revision = 0
     dispatched_lookups = []
     rendered_receipts = []
-    boundary_identity = connector_boundary.cache_identity
+    boundary_view = connector_boundary.release_view
 
     def host_identity(*args, **kwargs):
-        return (*boundary_identity(*args, **kwargs), host_revision)
+        revision, unrestricted = boundary_view(*args, **kwargs)
+        return (*revision, host_revision), unrestricted
 
     async def check_login(**kwargs):
         nonlocal change_on_issuer_check, host_revision
@@ -3196,7 +3197,7 @@ def test_http_receipt_delivery_rechecks_authority_before_releasing_or_naming_a_f
         return await validate(bearer)
 
     monkeypatch.setattr(authority, "revalidate_login", check_login)
-    monkeypatch.setattr(connector_boundary, "cache_identity", host_identity)
+    monkeypatch.setattr(connector_boundary, "release_view", host_identity)
     lookup_sequence = write_intake._exact_reference_sequence
     render_receipt = write_intake._view
 

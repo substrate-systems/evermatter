@@ -550,7 +550,7 @@ def test_an_old_policy_inventory_failure_keeps_the_current_measurement(vault, lo
     _store, path = local_store
     inventory = media_store._physical_drain_census
 
-    def obsolete_attempt(root, _conn):
+    def obsolete_attempt(root, _conn, **_census):
         document = json.loads(path.read_bytes())
         document["vaults"][str(vault)]["upload_floor_bytes"] = 0
         path.write_text(json.dumps(document), encoding="utf-8")

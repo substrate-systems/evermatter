@@ -3053,13 +3053,18 @@ class CollectionWriter:
                 _import(self, result)
         writer_lease.mark_active_mutation_committed()
         advisory = None
+        recurrence = None
         # Reuse placement within this synchronous batch; each carrier still reads live state.
         with state_paths.resolution_scope():
             for key, values, _, path, before, _ in plans:
                 advisory = records._due_state_carrier(
                     self.root, manifest, path=path or manifest.path, key=key, values=values,
                     previous=None if before is None or _revived(before) else json.loads(before["values_json"]))
+                recurrence = records._recurrence_carrier(
+                    self.root, manifest, path=path or manifest.path, key=key, values=values,
+                ) or recurrence
         result = {"due_state": advisory, **result} if advisory else result
+        result = {**result, "recurrence": recurrence} if recurrence else result
         result = self._reference_check(result, manifest, [values for _, values, *_ in plans])
         created = [outcome["item_key"] for outcome in outcomes if outcome["outcome"] == "inserted"]
         related = prepared.related.notes(created) if prepared.related is not None else {}
@@ -3077,6 +3082,10 @@ class CollectionWriter:
         sweep = records._capture_sweep_carrier(self.root, manifest, key=key)
         result = {"due_state": advisory, **result} if advisory else result
         result = {"capture_sweep": sweep, **result} if sweep else result
+        recurrence = records._recurrence_carrier(
+            self.root, manifest, path=path, key=key, values=values
+        )
+        result = {**result, "recurrence": recurrence} if recurrence else result
         result = self._reference_check(result, manifest, [values] if values is not None else [])
         if manifest.semantic_profile == "planning" and previous is not None and values is not None:
             result = {**result, **planning.completion_advisory(self.root, manifest, previous, values)}

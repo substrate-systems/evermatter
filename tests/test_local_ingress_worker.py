@@ -900,7 +900,7 @@ async def test_signed_rest_receipts_use_live_authority_and_send_before_telemetry
     bodies = []
     render, observe = server_rest.RestJSONResponse.render, latency_watch.observe
     revalidate = auth_sessions.origin_login_state_sync
-    cache_identity = connector_boundary.cache_identity
+    release_view = connector_boundary.release_view
     access_file = access.access_config_path(vault)
     restricted = "excluded: ['Unrelated/**']\n"
     if revoke_during == "policy-rollback":
@@ -942,7 +942,7 @@ async def test_signed_rest_receipts_use_live_authority_and_send_before_telemetry
     def host_identity(vault, caller):
         if revoke_during in {"boundary", "exact-boundary"} and rendered.is_set():
             revoked.set()
-        return cache_identity(vault, caller)
+        return release_view(vault, caller)
 
     def observe_list(**fields):
         if ((fields["surface"], fields["tool"]) == ("rest", "review_memory")
@@ -969,7 +969,7 @@ async def test_signed_rest_receipts_use_live_authority_and_send_before_telemetry
     monkeypatch.setattr(writer_lease, "invoke_command", read_receipts)
     monkeypatch.setattr(auth_sessions, "origin_login_state_sync", authority)
     monkeypatch.setattr(server_rest.RestJSONResponse, "render", render_list)
-    monkeypatch.setattr(connector_boundary, "cache_identity", host_identity)
+    monkeypatch.setattr(connector_boundary, "release_view", host_identity)
     monkeypatch.setattr(latency_watch, "observe", observe_list)
     async with _real_doors(real_worker) as doors:
         exact = revoke_during in {"exact-boundary", "body", "lifecycle", "policy-rollback"}
@@ -1500,7 +1500,7 @@ async def test_exact_receipt_refuses_at_cutoff_while_initial_host_check_stalls(
     entered = threading.Event()
     release = threading.Event()
     finished = threading.Event()
-    cache_identity = connector_boundary.cache_identity
+    release_view = connector_boundary.release_view
     record_call = call_ledger.record_call
     traces = []
 
@@ -1509,14 +1509,14 @@ async def test_exact_receipt_refuses_at_cutoff_while_initial_host_check_stalls(
             entered.set()
             release.wait(4)
             finished.set()
-        return cache_identity(vault, principal)
+        return release_view(vault, principal)
 
     def observe_ledger(**fields):
         if fields["tool"] == "review_memory":
             traces.append((fields["outcome"], fields["error_code"], fields["duration_ms"]))
         return record_call(**fields)
 
-    monkeypatch.setattr(connector_boundary, "cache_identity", stall_host)
+    monkeypatch.setattr(connector_boundary, "release_view", stall_host)
     monkeypatch.setattr(call_ledger, "record_call", observe_ledger)
     ref = write_intake.ref_for("c" * 32)
     headers = {"authorization": f"Bearer {real_worker.local_token}"}

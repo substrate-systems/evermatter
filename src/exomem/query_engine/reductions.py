@@ -34,7 +34,7 @@ from . import cursors, ir
 from .buckets import EXTREMES, Accumulator, Basis, bucket_key, declared_kind, group_key
 from .reference_resolution import unresolved_values
 from .row_predicates import UNRESOLVED
-from .runtime import MAX_RESULT_BYTES, QueryError, wire_bytes
+from .runtime import MAX_RESULT_BYTES, QueryError, RecordVisitLimit, wire_bytes
 
 _UNSUPPORTED = frozenset({"percentile", "distinct_count"})
 _MAX_DECODE_BYTES = 256 * 1024
@@ -260,7 +260,7 @@ def _scan_sql(session, collection_id: str, layout, predicate: str, fields: tuple
     With ``with_row_id`` every variant selects ``i.row_id`` first and its
     decoder returns ``(row_id, values)``; the raw item key stays at ``row[1]``.
     """
-    columns, source, decode = scan_parts(session, collection_id, layout, fields, semantic_fields=semantic_fields)
+    columns, source, decode, _ = scan_parts(session, collection_id, layout, fields, semantic_fields=semantic_fields)
     head = "i.row_id," if with_row_id else ""
     skip = 1 + with_row_id
     sql = (f"SELECT {head}i.item_key,{','.join(columns)} FROM {source} "  # noqa: S608 - internal membership predicate
@@ -270,10 +270,14 @@ def _scan_sql(session, collection_id: str, layout, predicate: str, fields: tuple
     return sql, lambda row: decode(row[skip:])
 
 
-def scan_parts(session, collection_id: str, layout, fields: tuple[str, ...], *, semantic_fields=frozenset()):
+def scan_parts(
+    session, collection_id: str, layout, fields: tuple[str, ...], *, semantic_fields=frozenset(),
+    allow_row_fallback=True,
+):
     """The columns that read released ``fields`` of ``items i``, their source relation, and a decoder of those cells.
 
-    The decoder takes the selected cells in order and returns the row's values of ``fields``.
+    The decoder takes the cells in order and returns the row's values of ``fields``. The final
+    result gives the number of leading columns whose storage classes need no packed encoding.
     """
     from ..collection_store.field_admission import WHOLE_SUBTREE
 
@@ -285,15 +289,18 @@ def scan_parts(session, collection_id: str, layout, fields: tuple[str, ...], *, 
         prepared = prepare_dense_selection(session.connection, layout, selection,
                                            max_bytes=_MAX_DECODE_BYTES, check=session.check, semantic_fields=semantic_fields)
         if prepared is not None:
-            columns, decode_dense = prepared
+            columns, decode_dense, plain_prefix = prepared
 
             def decode_native(cells):
                 values = decode_dense(cells)
-                return values if values is not None else session.selected_values(
-                    cells[0], layout, fields, max_bytes=_MAX_DECODE_BYTES, check=session.check)
+                if values is not None:
+                    return values
+                if not allow_row_fallback:
+                    raise RecordVisitLimit
+                return session.selected_values(cells[0], layout, fields, max_bytes=_MAX_DECODE_BYTES, check=session.check)
 
             return (list(columns), f"{layout.items} i LEFT JOIN {layout.current_relation} t ON t.row_id=i.row_id",
-                    decode_native)
+                    decode_native, plain_prefix)
 
     if layout is not None and layout.encoding == typed_storage.TYPED_V1 and all(name in layout.fields and (selection.get(name) is True
                                  or selection.get(name) is WHOLE_SUBTREE) for name in fields):
@@ -325,13 +332,16 @@ def scan_parts(session, collection_id: str, layout, fields: tuple[str, ...], *, 
             return values
 
         return (["i.row_version", "t.row_version", *selected],
-                f"{layout.items} i LEFT JOIN {layout.current_relation} t ON t.row_id=i.row_id", decode_typed)
+                f"{layout.items} i LEFT JOIN {layout.current_relation} t ON t.row_id=i.row_id", decode_typed, 2)
+
+    if not allow_row_fallback:
+        raise RecordVisitLimit
 
     def decode(cells):
         return session.selected_values(cells[0], layout, fields, max_bytes=_MAX_DECODE_BYTES, check=session.check)
 
     items = "items" if layout is None else layout.items  # a derived collection's rows are in its file
-    return ["i.row_id"], f"{items} i", decode
+    return ["i.row_id"], f"{items} i", decode, 1
 
 
 def _iter_rows(session, collection_id: str, shape: _Shape, layout, predicate: str):

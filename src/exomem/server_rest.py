@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import inspect
 import json
@@ -37,6 +38,7 @@ from . import (
 from . import commands as commands_module
 from .command_surface import canonical_request_id, compact_input_schema
 from .governance import authorization_request, authorization_transport, projection_timing
+from .governance.egress import ReceiptUnavailableError
 from .server_transfer import TransferConfig
 from .speech_tracks import MAX_TRACKS
 
@@ -455,6 +457,7 @@ def register_rest_facade(
             response_errors = (
                 authorization_request.AuthorizationContextUnavailable,
                 authorization_request.AuthorizationRouteUnclassified,
+                ReceiptUnavailableError,
                 cli_ops.OpError,
                 ValueError,
                 TypeError,
@@ -650,9 +653,17 @@ def register_rest_facade(
                                         )
                                     if retained_identity is None:
                                         raise authorization_request.AuthorizationContextUnavailable
-                        boundary_revision, unrestricted = await run_in_threadpool(boundary_view, bound_principal)
+                        boundary_before = await run_in_threadpool(boundary_view, bound_principal)
+                        boundary_revision, unrestricted = boundary_before
                         delivery = receipt_scope.enter_context(write_intake.receipt_delivery())
-                        result = await run_in_threadpool(invoke_bound, bound_principal, kwargs)
+                        records_release = None
+                        if _cmd.name == "record_memory" and kwargs.get("action") == "query":
+                            records_release = authorization_request.RecordsRelease(
+                                asyncio.get_running_loop(), lambda: auth_sessions.origin_session_active(bound_principal),
+                                lambda: boundary_view(bound_principal), boundary_before,
+                            )
+                        with authorization_request.records_release_scope(records_release) if records_release else nullcontext():
+                            result = await run_in_threadpool(invoke_bound, bound_principal, kwargs)
                         protected_delivery = signed and delivery.needs_release
 
                         def check_boundary() -> None:
@@ -666,7 +677,10 @@ def register_rest_facade(
                             if not delivery.uses_bounded_issuer and not await auth_sessions.origin_session_active(bound_principal):
                                 raise authorization_request.AuthorizationContextUnavailable
 
-                        if not protected_delivery:
+                        # A committed Records release proved origin and boundary at its disclosure;
+                        # every other result, receipt delivery included, is checked here.
+                        records_committed = records_release is not None and records_release.committed
+                        if not protected_delivery and (not records_committed or delivery.needs_release):
                             await check_origin()
                             if delivery.needs_release:
                                 def finish_receipt():
