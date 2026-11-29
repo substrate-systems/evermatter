@@ -460,8 +460,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     # One real run at a time, so two runs never upload the same file together; a run that waits is replaced by
-    # a newer one. The window is checked again by that newer run, but a named dispatch tag can be dropped with the
-    # run that named it: the operator dispatches again when this job shows cancelled. Runs that write nothing have
+    # a newer one. A newer run on main checks the window again and a newer tag run checks only its own tag, so a
+    # named dispatch tag can be dropped with the run that named it: the operator dispatches again when this job
+    # shows cancelled. Runs that write nothing have
     # their own group, so one never displaces a real run.
     concurrency:
       group: release-notes-${{ needs.plan.outputs.notes_publish == 'true' && 'publish' || 'dry-run' }}
