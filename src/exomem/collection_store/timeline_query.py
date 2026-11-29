@@ -387,11 +387,10 @@ def _whole(writer, cid: str, row_ids: list[int]) -> set[int]:
     from . import governance
 
     operation = writer._operation
-    if not row_ids or not operation.holds_every_field(operation.field_manifest(cid)):
+    if not row_ids:
         return set()
-    subjects = {subject.row_id: subject for subject in governance.iter_subjects(
-        writer.connection, cid, operation.logical_vault_id, row_ids=row_ids)}
-    return {row_id for row_id in row_ids if operation.reads_whole_row(cid, subjects.get(row_id))}
+    return operation.whole_rows(cid, list(governance.iter_subjects(writer.connection, cid, operation.logical_vault_id,
+                                                                    row_ids=row_ids)))
 
 
 def _provenance(writer, spans: list[tuple[int, timeline.Span]]) -> tuple[dict[int, str | None], dict]:

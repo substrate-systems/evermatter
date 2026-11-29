@@ -442,6 +442,23 @@ def test_the_index_decides_each_value_predicate_as_the_versions_do(lamps, monkey
         assert {**indexed, "timeline": direct[name]["timeline"]} == direct[name], name
 
 
+def test_an_index_page_reads_the_store_as_often_at_any_size(lamps, monkeypatch):
+    """A store read per span or row on the page would make a full page of a large timeline cost hundreds."""
+    pytest.raises(OpError, from_index, monkeypatch, lamps, timeline={"field": "location"})
+    build(lamps)
+    counts = []
+    for limit in (1, 6):
+        statements = []
+        lamps.handle.connection.set_trace_callback(statements.append)
+        try:
+            reply = from_index(monkeypatch, lamps, timeline={"field": "location"}, limit=limit)
+        finally:
+            lamps.handle.connection.set_trace_callback(None)
+        assert (reply["timeline"]["source"], reply["returned"]) == ("index", limit)
+        counts.append(len(statements))
+    assert counts[0] == counts[1]
+
+
 def test_a_large_selection_before_the_build_is_refused_never_answered_short(lamps, monkeypatch):
     """A warming index answered as it stands would return a partial list that reads as the whole timeline."""
     from_index_refusal = pytest.raises(OpError, from_index, monkeypatch, lamps, **QUERIES["every span"]).value
