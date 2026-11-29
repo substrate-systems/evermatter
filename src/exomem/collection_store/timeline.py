@@ -323,15 +323,16 @@ class Write:
                             "corrects": None if point["corrects_txn"] is None else self.corrects}
                            for point in self.points]}
 
-    def receipt(self, committed_at: str) -> dict[str, Any]:
-        """The receipt's `timeline` block: the write's effective time and basis, and each field's placement."""
+    def receipt(self, txn: Mapping[str, Any]) -> dict[str, Any]:
+        """The receipt's `timeline` block: the write's transition id, which a later correction names, its
+        effective time and basis, and each field's placement."""
         if self.stated:
             effective_at, basis = self.effective.text, STATED
         elif self.inherited is not None:
             effective_at, basis = self.inherited
         else:
-            effective_at, basis = written(committed_at).text, WRITTEN
-        return {"effective_at": effective_at, "effective_basis": basis,
+            effective_at, basis = written(txn["committed_at"]).text, WRITTEN
+        return {"transition_id": txn["transition_id"], "effective_at": effective_at, "effective_basis": basis,
                 "placements": dict(sorted(self.placements.items())),
                 **({"corrects": self.corrects} if self.corrects is not None else {})}
 

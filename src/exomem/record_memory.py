@@ -199,9 +199,9 @@ def record_memory(
             than the write. Omitted, the write takes effect when it is made (basis `written`). On
             bulk_upsert it applies to every row, and a row's own `effective_at` wins. An update earlier
             than a field's latest point records a past value and leaves the current value as it is.
-        corrects: update only: the write's reply `audit_correlation` (its `transition_id` in the row's
-            history) whose point this update replaces. Name the corrected values in `changes`, a corrected `effective_at`,
-            or both.
+        corrects: update only: the `transition_id` of the write whose point this update replaces, as that
+            write's reply `timeline` block, a timeline span or the row's history names it. Name the corrected
+            values in `changes`, a corrected `effective_at`, or both.
         timeline: query only, store-routed collections only: list one field's spans, each a value with the
             effective times it held from and to, over the rows that `filters` select. Give
             `{"field": ..., "value": {"op": ..., "value": ...}, "at": ...}` or `from` and `to`, and
@@ -746,8 +746,8 @@ def _timeline_contract() -> dict[str, Any]:
                       "effective_at, corrects and timeline with TIMELINE_UNAVAILABLE",
         "effective_at": (
             "on append, update and bulk_upsert: a date (2026-03-07) or an RFC 3339 instant with its offset, no "
-            "later than the write. The receipt's `timeline` block echoes it with its basis and each field's "
-            "placement"),
+            "later than the write. The receipt's `timeline` block echoes it with its basis, each field's "
+            "placement and the write's transition_id"),
         "basis": {timeline.STATED: "the write gave effective_at",
                   timeline.WRITTEN: "the write gave none, so its values took effect when it was made"},
         "placements": {
@@ -757,9 +757,9 @@ def _timeline_contract() -> dict[str, Any]:
                 "current value as it is. Append and bulk_upsert refuse it with EFFECTIVE_BEFORE_CURRENT"),
         },
         "corrects": (
-            "on update: corrects takes the reply's `audit_correlation` of the write to replace (its "
-            "transition_id, as the row's history lists it). Name the corrected values in changes, a corrected "
-            "effective_at, or both. The history keeps both writes, each naming the other"),
+            "on update: corrects takes the transition_id of the write to replace, from that write's reply "
+            "`timeline` block, a timeline span or the row's history. Name the corrected values in changes, a "
+            "corrected effective_at, or both. The history keeps both writes, each naming the other"),
         "query": {
             "argument": {"timeline": {
                 "field": "a declared top-level scalar field",
@@ -796,7 +796,7 @@ def _timeline_contract() -> dict[str, Any]:
                       "why": "moved on 7 March"}},
             {"say": "That move was to Shelf D, not Shelf C",
              "call": {"action": "update", "collection": lamps, "item_key": "the same record_id",
-                      "changes": {"location": "Shelf D"}, "corrects": "the move's reply audit_correlation",
+                      "changes": {"location": "Shelf D"}, "corrects": "the move's reply timeline.transition_id",
                       **guards, "why": "it went to Shelf D"}},
             {"say": "Where was L-17 during March?",
              "call": {"action": "query", "collection": lamps,

@@ -91,8 +91,8 @@ def test_a_move_recorded_late_keeps_its_real_date(store):
 
     reply = edit(store, key, {"location": "Shelf B"}, effective_at="2026-03-07")
 
-    assert reply["timeline"] == {"effective_at": "2026-03-07", "effective_basis": "stated",
-                                 "placements": {"location": "current"}}
+    assert reply["timeline"] == {"transition_id": reply["audit_correlation"], "effective_at": "2026-03-07",
+                                 "effective_basis": "stated", "placements": {"location": "current"}}
     assert current(store, key)["location"] == "Shelf B"
     assert points(store, key) == [("Shelf A", "2026-03-01", "stated", "current"),
                                   ("Shelf B", "2026-03-07", "stated", "current")]
@@ -107,8 +107,8 @@ def test_an_unstated_effective_time_is_the_write_time_and_says_so(store):
 
     [(written_at,)] = store.connection.execute("SELECT committed_at FROM txns ORDER BY txn_id DESC LIMIT 1")
     expected = timeline.written(written_at).text
-    assert reply["timeline"] == {"effective_at": expected, "effective_basis": "written",
-                                 "placements": {"location": "current"}}
+    assert reply["timeline"] == {"transition_id": reply["audit_correlation"], "effective_at": expected,
+                                 "effective_basis": "written", "placements": {"location": "current"}}
     assert points(store, key)[-1] == ("Shelf B", expected, "written", "current")
     newest = revisions_of(store, key)[0]
     assert (newest["effective_at"], newest["effective_basis"]) == (expected, "written")
@@ -148,8 +148,9 @@ def test_a_replayed_request_returns_the_same_timeline_block(store):
     first = store.update_record(LAMPS, **request)
     replay = store.update_record(LAMPS, **request)
 
-    assert replay["timeline"] == first["timeline"] == {"effective_at": "2026-03-07", "effective_basis": "stated",
-                                                       "placements": {"location": "current"}}
+    assert replay["timeline"] == first["timeline"] == {
+        "transition_id": first["audit_correlation"], "effective_at": "2026-03-07", "effective_basis": "stated",
+        "placements": {"location": "current"}}
     assert len(points(store, key)) == 2
 
 
@@ -277,10 +278,9 @@ def test_reviving_a_retracted_row_before_its_latest_point_writes_nothing(store):
 
 
 def moved_to_shelf_b(store):
-    """Lamp L-17 on Shelf A from 1 March and on Shelf B from 7 March; the key and the move's transition id
-    (a write reply names it `audit_correlation`)."""
+    """Lamp L-17 on Shelf A from 1 March and on Shelf B from 7 March; the key and the move's transition id."""
     key = add_lamp(store)
-    return key, edit(store, key, {"location": "Shelf B"}, effective_at="2026-03-07")["audit_correlation"]
+    return key, edit(store, key, {"location": "Shelf B"}, effective_at="2026-03-07")["timeline"]["transition_id"]
 
 
 def test_a_wrong_place_is_corrected_with_no_change_between_the_two_values(store):
@@ -289,8 +289,9 @@ def test_a_wrong_place_is_corrected_with_no_change_between_the_two_values(store)
 
     reply = edit(store, key, {"location": "Shelf C"}, corrects=move, why="it was Shelf C")
 
-    assert reply["timeline"] == {"effective_at": "2026-03-07", "effective_basis": "stated",
-                                 "placements": {"location": "current"}, "corrects": move}
+    assert reply["timeline"] == {"transition_id": reply["audit_correlation"], "effective_at": "2026-03-07",
+                                 "effective_basis": "stated", "placements": {"location": "current"},
+                                 "corrects": move}
     assert current(store, key)["location"] == "Shelf C"
     assert points(store, key) == [("Shelf A", "2026-03-01", "stated", "current"),
                                   ("Shelf C", "2026-03-07", "stated", "current")]

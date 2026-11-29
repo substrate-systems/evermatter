@@ -676,7 +676,7 @@
         },
         "options": {
           "type": "object",
-          "description": "Rare knobs: new_fields; corrects, the audit_correlation of a write to correct."
+          "description": "Rare knobs: new_fields; corrects, the timeline.transition_id of a write to correct."
         },
         "detail": {
           "enum": [

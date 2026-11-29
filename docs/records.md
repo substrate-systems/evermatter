@@ -178,8 +178,9 @@ worked example.
 - An `update` earlier than a field's latest point records a past value and
   keeps the current value. `append` and `bulk_upsert` refuse such a time with
   `EFFECTIVE_BEFORE_CURRENT`.
-- `corrects` on `update` takes the reply's `audit_correlation` of the write to
-  replace. `history` keeps both writes, and each names the other.
+- `corrects` on `update` takes the `transition_id` of the write to replace,
+  which its reply's `timeline` block, a timeline span and `history` each name.
+  `history` keeps both writes, and each names the other.
 - `query` with `timeline: {field, value?, at? or from?/to?, changes?}` lists one
   field's spans: each value with the effective times it held from and to.
   `filters` select rows by their current values. A withheld field is refused as

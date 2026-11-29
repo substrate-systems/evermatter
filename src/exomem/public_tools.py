@@ -978,7 +978,7 @@ class EditRecord(Wire):
     )
     effective_at: str | None = Field(default=None, description=_EFFECTIVE_AT)
     options: dict[str, Any] | None = Field(
-        default=None, description="Rare knobs: new_fields; corrects, the audit_correlation of a write to correct.")
+        default=None, description="Rare knobs: new_fields; corrects, the timeline.transition_id of a write to correct.")
     detail: Detail | None = _DETAIL
 
 

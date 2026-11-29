@@ -13,17 +13,24 @@ The stocked lamps and their `location` spans:
 
 from __future__ import annotations
 
+import asyncio
 import shutil
 import sqlite3
 import time
 from contextlib import contextmanager
 
 import pytest
+from _public_call import public_call
+from fastmcp import Client
 from test_collection_field_admission import GUEST
+from test_collection_store_service import service as service  # noqa: F401
+from test_collection_store_writer import CID
 from test_governance_egress import _external, write_rule, write_scope
 from test_record_timeline_schema import LAMPS, equipment_manifest
+from test_records_receipt_names_the_row import served as served  # noqa: F401
 
 from exomem import semantic_contract
+from exomem import server as server_module
 from exomem.cli_ops import OpError
 from exomem.collection_store import (
     connection,
@@ -675,13 +682,48 @@ def test_a_client_that_reads_only_describe_records_corrects_and_reads_a_late_mov
                     "expected_container_hash": guards["expected_container_hash"], **extra}
 
         moved = call(filled(late_move))
-        corrected = call(filled(correction, corrects=moved["audit_correlation"]))
+        corrected = call(filled(correction, corrects=moved["timeline"]["transition_id"]))
         march = call(during_march)
         shelf_a = call(on_shelf_a)
 
-    assert "audit_correlation" in guide["corrects"]
+    assert "timeline.transition_id" in correction["corrects"]
     assert moved["timeline"]["effective_at"] == "2026-03-07"
     assert corrected["outcome"] == "committed"
     assert [(span["value"], span["effective_from"], span["effective_to"]) for span in march["spans"]] == [
         ("Shelf A", "2026-03-01", "2026-03-07"), ("Shelf D", "2026-03-07", None)]
     assert [(span["value"], span["effective_from"]) for span in shelf_a["spans"]] == [("Shelf A", "2026-03-01")]
+
+
+def test_an_agent_corrects_a_late_change_with_the_id_its_public_reply_shows(served):  # noqa: F811
+    """Guidance that names an id the public reply leaves out gives an agent no way to correct a change it recorded.
+
+    The real MCP server serves a summary collection; every call is the public tool call an agent sends."""
+    lamp = {"column": "title", "op": "eq", "value": "Lamp L-17"}
+
+    async def run():
+        async with Client(server_module.build_server(require_auth=False)) as client:
+            async def tool(name, arguments):
+                return (await client.call_tool(*public_call(name, arguments), raise_on_error=False)).structured_content
+
+            added = await tool("add_record", {"collection": CID, "item": {"title": "Lamp L-17", "count": 1},
+                                              "effective_at": "2026-03-01", "why": "stock count"})
+
+            async def row_id():
+                [row] = (await tool("query_records", {"collection": CID, "filters": [lamp]}))["rows"]
+                return row["id"]
+
+            moved = await tool("edit_record", {"collection": CID, "record": await row_id(), "changes": {"count": 2},
+                                               "effective_at": "2026-03-07", "why": "a second lamp came on 7 March"})
+            fixed = await tool("edit_record", {"collection": CID, "record": await row_id(), "changes": {"count": 3},
+                                               "options": {"corrects": moved["timeline"]["transition_id"]},
+                                               "why": "two more came, not one"})
+            read = await tool("query_records", {"collection": CID, "filters": [lamp], "timeline": {"field": "count"}})
+            return added, fixed, read
+
+    added, fixed, read = asyncio.run(run())
+
+    assert fixed["outcome"] == "committed"
+    assert [(span["value"], span["effective_from"], span["effective_to"], span["transition_id"])
+            for span in read["spans"]] == [
+        (1, "2026-03-01", "2026-03-07", added["timeline"]["transition_id"]),
+        (3, "2026-03-07", None, fixed["timeline"]["transition_id"])]

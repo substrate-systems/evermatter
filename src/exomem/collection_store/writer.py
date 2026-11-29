@@ -3113,7 +3113,7 @@ class CollectionWriter:
             for outcome in outcomes:
                 if outcome["outcome"] in {"inserted", "updated"}:
                     outcome["transition_id"] = txn["transition_id"]
-                    block = writes[outcome["item_key"]].receipt(txn["committed_at"])
+                    block = writes[outcome["item_key"]].receipt(txn)
                     outcome.update(effective_at=block["effective_at"], effective_basis=block["effective_basis"])
             self._precommit(manifest)
             for guard in source_guards.values():
@@ -3321,7 +3321,7 @@ class CollectionWriter:
                         payload_hash=payload,
                         outcome="committed",
                         audit_correlation=txn["transition_id"],
-                        timeline=write.receipt(txn["committed_at"]),
+                        timeline=write.receipt(txn),
                     )
                     self._precommit(manifest)
                     if delivery_guard:
@@ -3470,7 +3470,7 @@ class CollectionWriter:
                     payload_hash=None,
                     outcome="committed",
                     audit_correlation=txn["transition_id"],
-                    timeline=candidate.timeline.receipt(txn["committed_at"]),
+                    timeline=candidate.timeline.receipt(txn),
                 )
                 self._precommit(manifest)
                 for guard in source_guards:

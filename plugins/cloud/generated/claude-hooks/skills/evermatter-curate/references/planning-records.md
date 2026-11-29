@@ -355,8 +355,8 @@ Examples:
 - `effective_at` on `add_record` or `edit_record` says when the values took effect: a date such as 2026-03-07, or
   an RFC 3339 instant with its offset, no later than now. Without it, they take effect when written. An edit
   earlier than a field's latest point records a past value and keeps the current one; an add refuses it with
-  `EFFECTIVE_BEFORE_CURRENT`. To fix a recorded change, edit with `options={"corrects": <the reply's
-  audit_correlation of that write>}` and the corrected values or `effective_at`; the history keeps both writes.
+  `EFFECTIVE_BEFORE_CURRENT`. To fix a recorded change, edit with `options={"corrects": <that write's
+  timeline.transition_id>}` and the corrected values or `effective_at`; the history keeps both writes.
 - `query_records(timeline={field, value?, at? or from?/to?, changes?})` answers what one field held at a time or
   over a period, as spans with the times each value held from and to. On `TIMELINE_WARMING`, retry after
   `retry_after_ms` or narrow the rows with `filters`. File-canonical, dataset and derived collections refuse
