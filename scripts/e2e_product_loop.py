@@ -1650,7 +1650,11 @@ async def _maps_consumption_session(
     packet = recall_summary.expand(
         await _call(
             client, "recall_context",
-            {"turn": "What must Project Alpha retain after a release?", "max_chars": 8000, "response_detail": "full"},
+            {
+                "turn": "What must Project Alpha retain after a release?",
+                "max_chars": 8000,
+                "response_detail": "full",
+            },
             timeout,
         )
     )
