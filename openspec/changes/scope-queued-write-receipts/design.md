@@ -16,7 +16,9 @@ Reserve request capacity before checking the issuer. Verify the current login be
 
 Prepare the wire response on a worker, then check the issuer and host before delivery. Record MCP diagnostics during preparation and exact REST success diagnostics after sending the body. Use one deadline for every exact refusal. Hold the same issuer slot across the lookup, so a receipt list has the same access to capacity in every phase. For a refused lookup, hold the slot until both the deadline and the last worker's exit. Bound issuer slots per login, client and service.
 
-Reserve separate bounded issuer capacity for accepting new saves and delivering their receipts. A lookup from the same login cannot take that capacity. Both paths verify current authority before releasing a receipt.
+Reserve separate bounded issuer capacity for accepting new saves and delivering their receipts. A lookup from the same login cannot take that capacity. A competing save can wait within its issuer allowance. A temporary refusal before custody reports no new commit. A temporary refusal after custody preserves the claim and reports an unknown effect. Verify current authority before releasing a receipt.
+
+Admit a signed list or count before opening the intake store. Hold its read slot through the bounded SQLite snapshot and final issuer check. Counts report unknown if capacity or evidence is unavailable.
 
 For an offline login, read the session and its family in order and then verify their shared generation. Reuse the connection within each proof. If the family cannot be read, check the generation so a revoked login cannot hold a replay at the head of the queue.
 

@@ -1439,11 +1439,11 @@ class Admission:
     def receipt_scopes(self) -> tuple[str, ...]:
         return write_intake_access.scopes(self.principal)
 
-    def _check_receipt_access(self, *, record_delivery: bool = True, admission: bool = False) -> None:
+    def _check_receipt_access(self, *, record_delivery: bool = True) -> None:
         from .governance.principal import effective_principal
 
         try:
-            _check_release(effective_principal(), record_delivery=record_delivery, admission=admission)
+            _check_release(effective_principal(), record_delivery=record_delivery)
         except _ReceiptUnavailable:
             raise _receipt_unavailable(write=True) from None
 
@@ -1644,9 +1644,16 @@ class Admission:
         return None
 
     def _accept(self, *, reason: str, started: float) -> dict[str, Any]:
-        self._check_receipt_access(record_delivery=False, admission=True)
+        from .governance.principal import effective_principal
+
+        principal = effective_principal()
+        _check_admission_authority(principal, accepted=False)
         receipt = _with_store_retry(lambda: self._accept_once(reason=reason, started=started))
-        self._check_receipt_access(admission=True)
+        delivery = _RECEIPT_DELIVERY.get()
+        if delivery is not None and write_intake_access.needs_authoritative_release(principal):
+            delivery.receipt = delivery.admission = True
+        else:
+            _check_admission_authority(principal, accepted=True)
         return receipt
 
     def _accept_once(self, *, reason: str, started: float) -> dict[str, Any]:
@@ -1919,7 +1926,9 @@ class ReceiptDelivery:
         notice = _pending_failure_notice(self.notice) if self.notice is not None else None
         if notice is None and not self.receipt:
             return None
-        if not write_intake_access.can_release(principal, admission=self.admission):
+        if self.admission:
+            _check_admission_authority(principal, accepted=True)
+        elif not write_intake_access.can_release(principal):
             if self.receipt:
                 from .governance.authorization_request import AuthorizationContextUnavailable
 
@@ -2219,6 +2228,24 @@ class _ScopedRetryUnavailable(OpError):
     """Retained retry evidence could not be proved within the scoped read allowance."""
 
 
+class _AdmissionUnavailable(_ReceiptUnavailable):
+    """The service could not complete a new save's issuer proof within its allowance."""
+
+
+def _check_admission_authority(principal: RequestPrincipal, *, accepted: bool) -> None:
+    from .auth_sessions import OriginLogin
+
+    state = write_intake_access.admission_authority(principal)
+    if state is OriginLogin.VALID:
+        return
+    if state is OriginLogin.NOT_VALID:
+        raise _receipt_unavailable(write=True)
+    raise _AdmissionUnavailable(
+        "QUEUED_WRITE_STATUS_UNAVAILABLE", "the service could not verify this save's login yet",
+        "Retry shortly using the same request.", details={"status": "retryable", "committed": None if accepted else False},
+    )
+
+
 def _scoped_retry_unavailable() -> _ScopedRetryUnavailable:
     return _ScopedRetryUnavailable(
         "QUEUED_WRITE_STATUS_UNAVAILABLE", "the service could not check the earlier save",
@@ -2237,14 +2264,34 @@ def _read_scope(principal: RequestPrincipal | None) -> write_intake_access.Scope
     return write_intake_access.scopes(record)
 
 
-def _check_release(principal: RequestPrincipal | None, *, record_delivery: bool = True, admission: bool = False) -> None:
-    if principal is not None and not write_intake_access.can_release(principal, admission=admission):
+def _check_release(principal: RequestPrincipal | None, *, record_delivery: bool = True) -> None:
+    if principal is not None and not write_intake_access.can_release(principal):
         raise _receipt_unavailable()
     delivery = _RECEIPT_DELIVERY.get()
     if (record_delivery and delivery is not None and principal is not None
             and write_intake_access.needs_authoritative_release(principal)):
         delivery.receipt = True
-        delivery.admission = admission
+
+
+@contextmanager
+def _receipt_list_reader(vault_root: Path, principal: RequestPrincipal | None) -> Iterator[sqlite3.Connection]:
+    """Admit a signed list before it opens a bounded store snapshot."""
+    signed = principal is not None and write_intake_access.needs_authoritative_release(principal)
+    with write_intake_access.receipt_read_slot(principal) as admitted:
+        if not admitted:
+            raise _scoped_retry_unavailable()
+        if signed:
+            _check_release(principal, record_delivery=False)
+        try:
+            if signed:
+                with _bounded_receipt_snapshot(vault_root) as conn:
+                    yield conn
+            else:
+                with _store(vault_root, mode="read") as conn:
+                    conn.execute("BEGIN")
+                    yield conn
+        finally:
+            _check_release(principal)
 
 
 def _counts(conn: sqlite3.Connection, scopes: write_intake_access.Scopes) -> dict[str, int]:
@@ -2352,16 +2399,11 @@ def read(
         return {"user_summary": summary, "queued_write": view}
     cap = max(1, min(int(limit or _LIST_LIMIT), _LIST_LIMIT))
     try:
-        with _store(vault_root, mode="read") as conn:
-            conn.execute("BEGIN")
+        with _receipt_list_reader(vault_root, principal) as conn:
             counts = _counts(conn, scopes)
             rows = _list_receipts(conn, scopes, cap)
     except FileNotFoundError:
         counts, rows = {}, []
-    except Exception:
-        _check_release(principal)
-        raise
-    _check_release(principal)
     # The listing starts at the oldest row, so a running count of open rows is each one's position.
     items = []
     position = 0
@@ -2393,8 +2435,7 @@ def status(vault_root: Path, *, principal: RequestPrincipal | None = None) -> di
     try:
         scopes = _read_scope(principal)
         try:
-            with _store(vault_root, mode="read") as conn:
-                conn.execute("BEGIN")
+            with _receipt_list_reader(vault_root, principal) as conn:
                 counts = _counts(conn, scopes)
                 if scopes is None:
                     oldest = conn.execute(
@@ -2409,8 +2450,7 @@ def status(vault_root: Path, *, principal: RequestPrincipal | None = None) -> di
                     oldest = min((row[0] for row in rows), default=None)
         except FileNotFoundError:
             counts, oldest = {}, None
-        _check_release(principal)
-    except _ReceiptUnavailable:
+    except (_ReceiptUnavailable, _ScopedRetryUnavailable):
         return {"state": "unknown"}
     except Exception:  # noqa: BLE001 - an unreadable store is a visible unknown, never zero
         log.warning("write intake status read failed", exc_info=True)

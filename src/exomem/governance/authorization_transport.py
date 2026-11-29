@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import sys
+import threading
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import ExitStack, asynccontextmanager, contextmanager, nullcontext
@@ -13,6 +14,7 @@ from dataclasses import dataclass
 from functools import partial
 from io import TextIOWrapper
 from pathlib import Path
+from queue import Full, Queue
 from time import monotonic
 from typing import Any, Final
 from urllib.parse import quote_plus, unquote_plus
@@ -26,7 +28,12 @@ from mcp.shared.message import ServerMessageMetadata, SessionMessage
 from mcp.types import jsonrpc_message_adapter
 
 from .. import auth_sessions, capabilities, request_budget, write_intake, write_intake_access
-from ..command_surface import mcp_preview_warming, mcp_read_refusal, mcp_request_correlation
+from ..command_surface import (
+    agent_refusal_result,
+    mcp_preview_warming,
+    mcp_read_refusal,
+    mcp_request_correlation,
+)
 from ..log_events import log_event
 from . import authorization_sessions, connector_boundary
 from . import principal as principal_module
@@ -640,12 +647,39 @@ def _observe_authorization(request_id: str, phase: str, entry_ms: float, post_ms
         pass
 
 
+_EXACT_OBSERVATIONS: Queue[tuple[str, str, float, float | None]] = Queue(maxsize=64)
+_EXACT_OBSERVATION_WORKER_LOCK = threading.Lock()
+_exact_observation_worker: threading.Thread | None = None
+
+
+def _start_exact_observation_worker() -> None:
+    global _exact_observation_worker
+
+    def run() -> None:
+        while True:
+            observation = _EXACT_OBSERVATIONS.get()
+            try:
+                _observe_authorization(*observation)
+            finally:
+                _EXACT_OBSERVATIONS.task_done()
+
+    with _EXACT_OBSERVATION_WORKER_LOCK:
+        if _exact_observation_worker is None or not _exact_observation_worker.is_alive():
+            worker = threading.Thread(target=run, name="exomem-authorization-observation", daemon=True)
+            try:
+                worker.start()
+            except RuntimeError:
+                return
+            _exact_observation_worker = worker
+
+
 class AuthorizationSessionMiddleware(Middleware):
     """Verify MCP capability context before tracing and FunctionTool validation."""
 
     def __init__(self, vault_root: Path, *, surface_descriptor=None) -> None:
         self.vault_root = Path(vault_root)
         self.surface_descriptor = surface_descriptor
+        _start_exact_observation_worker()
 
     async def on_call_tool(
         self,
@@ -658,6 +692,7 @@ class AuthorizationSessionMiddleware(Middleware):
         entered = monotonic()
         check = None
         retained_identity = None
+        exact_receipt = False
         # These phases name fixed middleware stages, not authorization policy states.
         phase = "entry"
         with mcp_request_correlation() as request_id, ExitStack() as scopes:
@@ -793,6 +828,15 @@ class AuthorizationSessionMiddleware(Middleware):
                     ):
                         raise AuthorizationContextUnavailable
                     request_budget.checkpoint()
+                except write_intake._AdmissionUnavailable as error:
+                    phase = "refused"
+                    tool = await context.fastmcp_context.fastmcp.get_tool(context.message.name)
+                    surface = (capabilities.active_surface(self.surface_descriptor)
+                               if self.surface_descriptor is not None else nullcontext())
+                    with surface:
+                        return tool.convert_result(agent_refusal_result(
+                            error.as_public_dict(), error, context.message.name, arguments, arguments, write=True,
+                        ))
                 except (AuthorizationContextUnavailable, connector_boundary.BoundaryUnavailable, write_intake._ReceiptUnavailable):
                     raise ToolError("request authority changed before result consumption") from None
                 phase = "complete"
@@ -807,7 +851,14 @@ class AuthorizationSessionMiddleware(Middleware):
                 if entry_ms is None:
                     entry_ms = (finished - entry_started) * 1000
                 post_ms = (finished - post_started) * 1000 if post_started is not None else None
-                _observe_authorization(request_id, phase, entry_ms, post_ms)
+                if exact_receipt:
+                    # A stalled sink may lose samples, but must never hold a receipt or the event loop.
+                    try:
+                        _EXACT_OBSERVATIONS.put_nowait((request_id, phase, entry_ms, post_ms))
+                    except Full:
+                        pass
+                else:
+                    _observe_authorization(request_id, phase, entry_ms, post_ms)
 
     async def _read_content(self, context, call_next, error_type):
         who = principal_module.resolve_mcp_principal()

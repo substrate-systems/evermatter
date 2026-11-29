@@ -5,11 +5,11 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import json
-import logging
 import sqlite3
 import threading
 import time
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Iterator, Mapping
+from contextlib import contextmanager
 from typing import Any
 
 import anyio
@@ -37,13 +37,12 @@ _ISSUER_RELEASE_SECONDS = 0.25
 _ISSUER_RELEASE_CAPACITY = 4
 _ISSUER_RELEASE_CLIENT_CAPACITY = 2
 _ISSUER_ADMISSION_CAPACITY = 2
-_ISSUER_RELEASE_LOCK = threading.Lock()
+_ISSUER_RELEASE_CONDITION = threading.Condition()
 _ACTIVE_RELEASE_LOGINS: set[tuple[str, ...]] = set()
 _ACTIVE_ADMISSION_LOGINS: set[tuple[str, ...]] = set()
 _REFERENCE_TASKS: set[asyncio.Task[Any]] = set()
 # Two 50 ms snapshots, three 250 ms issuer reads, and the remaining time for the reply and host check.
 _REFERENCE_RESPONSE_SECONDS = 0.95
-log = logging.getLogger(__name__)
 
 
 class _IssuerReleaseSlot:
@@ -56,19 +55,20 @@ class _IssuerReleaseSlot:
         self.client_capacity = 1 if admission else _ISSUER_RELEASE_CLIENT_CAPACITY
 
     def acquire(self, *, timeout: float) -> bool:
-        if timeout != 0:
-            raise ValueError("an issuer release slot never waits")
-        with _ISSUER_RELEASE_LOCK:
-            if self.login in self.active or len(self.active) >= self.capacity:
-                return False
-            if sum(active[:2] == self.login[:2] for active in self.active) >= self.client_capacity:
+        def available():
+            return (self.login not in self.active and len(self.active) < self.capacity
+                    and sum(active[:2] == self.login[:2] for active in self.active) < self.client_capacity)
+
+        with _ISSUER_RELEASE_CONDITION:
+            if not _ISSUER_RELEASE_CONDITION.wait_for(available, timeout=max(0, timeout)):
                 return False
             self.active.add(self.login)
             return True
 
     def release(self) -> None:
-        with _ISSUER_RELEASE_LOCK:
+        with _ISSUER_RELEASE_CONDITION:
             self.active.remove(self.login)
+            _ISSUER_RELEASE_CONDITION.notify_all()
 
 
 class _ReferenceIssuerReservation:
@@ -152,29 +152,57 @@ def _release_login(principal: RequestPrincipal) -> tuple[str, ...] | None:
     return client.issuer, client.client_id, *login
 
 
-def can_release(principal: RequestPrincipal, *, admission: bool = False) -> bool:
+def can_release(principal: RequestPrincipal) -> bool:
     """Recheck a signed login without accepting stale personal connector evidence."""
+    return _issuer_state(principal, admission=False) is auth_sessions.OriginLogin.VALID
+
+
+def admission_authority(principal: RequestPrincipal) -> auth_sessions.OriginLogin:
+    return _issuer_state(principal, admission=True)
+
+
+def _issuer_state(principal: RequestPrincipal, *, admission: bool) -> auth_sessions.OriginLogin:
     if cloud_cell.is_cloud_issuer_family(principal.issuer_family):
         # The cell relies on the gateway's request proof. Personal issuer checks cannot verify it.
-        return True
+        return auth_sessions.OriginLogin.VALID
     login = _release_login(principal)
     if login is None:
-        return principal.client_binding is None and principal.origin_session is None
+        return (auth_sessions.OriginLogin.VALID if principal.client_binding is None and principal.origin_session is None
+                else auth_sessions.OriginLogin.NOT_VALID)
     reservation = None if admission else _REFERENCE_ISSUER.get()
     if reservation is not None and reservation.slot.login != login:
-        return False
+        return auth_sessions.OriginLogin.NOT_VALID
     slot = reservation if reservation is not None else _IssuerReleaseSlot(login, admission=admission)
     budget = request_budget.current()
     seconds = _ISSUER_RELEASE_SECONDS if budget is None else min(_ISSUER_RELEASE_SECONDS, budget.remaining())
     deadline = time.monotonic() + seconds
     try:
-        state = request_budget.bounded_blocking_call(
+        return request_budget.bounded_blocking_call(
             lambda: auth_sessions.origin_login_state_sync(principal, require_owner=True),
-            remaining=lambda: deadline - time.monotonic(), slots=slot, wait_for_slot=False,
+            remaining=lambda: deadline - time.monotonic(), slots=slot, wait_for_slot=admission,
         )
     except TimeoutError:
-        return False
-    return state is auth_sessions.OriginLogin.VALID
+        return auth_sessions.OriginLogin.UNREADABLE
+
+
+@contextmanager
+def receipt_read_slot(principal: RequestPrincipal | None) -> Iterator[bool]:
+    """Hold signed receipt read capacity from issuer proof through the SQLite snapshot."""
+    if principal is None or not needs_authoritative_release(principal):
+        yield True
+        return
+    login = _release_login(principal)
+    slot = _IssuerReleaseSlot(login) if login is not None else None
+    if slot is None or not slot.acquire(timeout=0):
+        yield False
+        return
+    reservation = _ReferenceIssuerReservation(slot)
+    token = _REFERENCE_ISSUER.set(reservation)
+    try:
+        yield True
+    finally:
+        _REFERENCE_ISSUER.reset(token)
+        reservation.close()
 
 
 async def bounded_reference_response(principal: RequestPrincipal, prepare: Callable[[], Awaitable[Any]]) -> Any:
@@ -213,8 +241,9 @@ async def bounded_reference_response(principal: RequestPrincipal, prepare: Calla
                 reservation.close()
             else:
                 loop.call_at(deadline, reservation.close)
-            if not done.cancelled() and (error := done.exception()) is not None and not isinstance(error, TimeoutError):
-                log.debug("exact receipt preparation failed", exc_info=error)
+            if not done.cancelled():
+                # The transport observes the refusal without running logging sinks on this response path.
+                done.exception()
 
         task.add_done_callback(finish)
         done, _ = await asyncio.wait({task}, timeout=max(0, deadline - loop.time()))

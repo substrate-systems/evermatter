@@ -601,6 +601,7 @@ def _real_app(tmp_path: Path) -> Any:
     return mcp.http_app(
         middleware=server.http_middleware(mcp, worker_socket=worker_socket),
         stateless_http=True,
+        json_response=True,
     )
 
 
@@ -714,7 +715,14 @@ async def test_signed_rest_checks_receipt_authority_at_delivery(
     import json
     import threading
 
-    from exomem import auth_sessions, latency_watch, metrics, write_intake, writer_lease
+    from exomem import (
+        auth_sessions,
+        latency_watch,
+        metrics,
+        server_rest,
+        write_intake,
+        writer_lease,
+    )
 
     identifier = "c" * 32
     ref = write_intake.ref_for(identifier)
@@ -757,35 +765,50 @@ async def test_signed_rest_checks_receipt_authority_at_delivery(
         return sequence
 
     app = real_worker.app
-    sent_receipts = []
+    sent_bodies = []
     counters_after_send = []
     observer_entered = threading.Event()
     release_observer = threading.Event()
+    failure_log_entered = threading.Event()
+    release_failure_log = threading.Event()
+    failure_logged_after_send = []
+    refusal_observed_after_send = []
     inc_counter, observe = metrics.inc_counter, latency_watch.observe
+    log_failure = server_rest._log_rest_failure
 
     async def watch_receipt_send(scope, receive, send):
         async def capture(message):
             await send(message)
-            if message["type"] == "http.response.body" and ref.encode() in message["body"]:
-                sent_receipts.append(json.loads(message["body"]))
+            if message["type"] == "http.response.body" and message.get("body"):
+                sent_bodies.append(json.loads(message["body"]))
 
         await app(scope, receive, capture)
 
     def count_success(name, labels=None, value=1):
         if name == "exomem_tool_calls_total" and labels == {"tool": "review_memory", "outcome": "success"}:
-            counters_after_send.append(bool(sent_receipts))
+            counters_after_send.append(bool(sent_bodies))
         inc_counter(name, labels, value)
 
-    def block_success_observer(**fields):
-        if (fields["surface"], fields["tool"], fields["outcome"]) == ("rest", "review_memory", "ok"):
-            observer_entered.set()
-            release_observer.wait(3)
+    def observe_receipt(**fields):
+        if (fields["surface"], fields["tool"]) == ("rest", "review_memory"):
+            if fields["outcome"] == "ok":
+                observer_entered.set()
+                release_observer.wait(3)
+            elif fields["outcome"] == "refused":
+                refusal_observed_after_send.append(bool(sent_bodies))
         observe(**fields)
+
+    def block_failure_log(**fields):
+        failure_logged_after_send.append(bool(sent_bodies))
+        failure_log_entered.set()
+        release_failure_log.wait(3)
+        log_failure(**fields)
 
     real_worker.app = watch_receipt_send
     monkeypatch.setattr(auth_sessions, "origin_login_state_sync", authority)
-    monkeypatch.setattr(latency_watch, "observe", block_success_observer)
+    monkeypatch.setattr(latency_watch, "observe", observe_receipt)
     monkeypatch.setattr(metrics, "inc_counter", count_success)
+    monkeypatch.setattr(server_rest, "_log_rest_failure", block_failure_log)
     monkeypatch.setattr(writer_lease, "invoke_command", completed_read)
     monkeypatch.setattr(write_intake, "_exact_reference_sequence", locate_receipt)
     async with _real_doors(real_worker) as doors:
@@ -798,14 +821,24 @@ async def test_signed_rest_checks_receipt_authority_at_delivery(
         try:
             assert await asyncio.to_thread(observer_entered.wait, 5)
             assert counters_after_send == [True]
-            assert sent_receipts[0]["data"]["queued_write"]["ref"] == ref
+            assert sent_bodies[0]["data"]["queued_write"]["ref"] == ref
             assert not polling.done()
         finally:
             release_observer.set()
             response = await polling
-        assert response.json() == sent_receipts[0]
+        assert response.json() == sent_bodies[0]
+        sent_bodies.clear()
         unreadable = True
-        present = await poll(ref)
+        polling = asyncio.create_task(poll(ref))
+        try:
+            assert await asyncio.to_thread(failure_log_entered.wait, 5)
+            assert failure_logged_after_send == [True]
+            assert sent_bodies[0]["error"]["code"] == "QUEUED_WRITE_NOT_FOUND"
+            assert not polling.done()
+        finally:
+            release_failure_log.set()
+            present = await polling
+        assert refusal_observed_after_send == [True]
         missing_ref = write_intake.ref_for("d" * 32)
         missing = await poll(missing_ref)
         assert dispatched == [ref]
@@ -826,6 +859,77 @@ async def test_signed_rest_checks_receipt_authority_at_delivery(
     assert present.status_code == missing.status_code and present.json() == missing.json()
     assert present.json()["error"]["code"] == "QUEUED_WRITE_NOT_FOUND"
     assert ref not in present.text
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("exists", [True, False])
+async def test_signed_mcp_receipt_reply_does_not_wait_for_diagnostics(
+    real_worker: _RealWorker, monkeypatch: pytest.MonkeyPatch, exists: bool,
+) -> None:
+    import asyncio
+    import json
+    import threading
+
+    from _public_call import public_call
+
+    from exomem import write_intake, writer_lease
+    from exomem.governance import authorization_transport
+
+    identifier = "c" * 32
+    ref = write_intake.ref_for(identifier)
+    observer_entered = threading.Event()
+    release_observer = threading.Event()
+    observer_finished = threading.Event()
+    phases = []
+
+    def read_receipt(_command, vault, *, ref, **_kwargs):
+        caller = principal_module.effective_principal()
+        if exists:
+            with write_intake._write(vault, create=True) as database:
+                database.execute(
+                    "INSERT INTO intake (id, command, principal, state, accepted_at, updated_at, next_attempt_at) "
+                    "VALUES (?, 'remember', ?, 'applied', 1, 1, 1)",
+                    (identifier, json.dumps(write_intake.principal_record(caller))),
+                )
+        return write_intake.read(vault, ref=ref, principal=caller)
+
+    def block_observer(request_id, phase, entry_ms, post_ms):
+        phases.append(phase)
+        observer_entered.set()
+        release_observer.wait(5)
+        observer_finished.set()
+
+    monkeypatch.setattr(writer_lease, "invoke_command", read_receipt)
+    monkeypatch.setattr(authorization_transport, "_observe_authorization", block_observer)
+    name, arguments = public_call("review_memory", {"mode": "queued-write", "ref": ref})
+    request = _mcp_body(1)
+    request["params"].update(name=name, arguments=arguments)
+    app = real_worker.app
+    async with app.router.lifespan_context(app), _real_doors(real_worker) as doors:
+        polling = asyncio.create_task(doors.local.post("/mcp", headers={
+            "authorization": f"Bearer {real_worker.local_token}",
+            "accept": "application/json, text/event-stream",
+            "mcp-protocol-version": PROTOCOL_VERSION,
+            "mcp-method": "tools/call",
+            "mcp-name": name,
+        }, json=request))
+        try:
+            assert await asyncio.to_thread(observer_entered.wait, 5)
+            response = await asyncio.wait_for(asyncio.shield(polling), timeout=3)
+            assert not observer_finished.is_set()
+        finally:
+            release_observer.set()
+            await polling
+            await asyncio.to_thread(observer_finished.wait, 5)
+
+    assert response.status_code == 200, response.text
+    result = response.json()["result"]["structuredContent"]
+    if exists:
+        assert result["queued_write"]["ref"] == ref
+        assert phases == ["complete"]
+    else:
+        assert result["error"]["code"] == "QUEUED_WRITE_NOT_FOUND"
+        assert phases == ["refused"]
 
 
 @pytest.mark.anyio

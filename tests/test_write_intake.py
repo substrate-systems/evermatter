@@ -1701,6 +1701,15 @@ def test_exact_polling_leaves_capacity_to_accept_and_release_a_new_save(vault, m
         try:
             await asyncio.wait_for(entered.wait(), timeout=1)
             assert not await asyncio.to_thread(write_intake_access.can_release, sender)
+            with monkeypatch.context() as guard:
+                def must_not_open(_root):
+                    pytest.fail("a signed read without issuer capacity opened the intake")
+
+                guard.setattr(write_intake, "_bounded_receipt_snapshot", must_not_open)
+                with pytest.raises(OpError) as retry:
+                    write_intake.read(vault, principal=sender)
+                assert retry.value.code == "QUEUED_WRITE_STATUS_UNAVAILABLE"
+                assert write_intake.status(vault, principal=sender) == {"state": "unknown"}
             receipt = await asyncio.to_thread(send_during_poll)
             assert not polling.done()
         finally:
@@ -1710,7 +1719,55 @@ def test_exact_polling_leaves_capacity_to_accept_and_release_a_new_save(vault, m
 
     with _Hold(holder, vault):
         receipt = asyncio.run(send())
-        assert write_intake.read(vault, ref=receipt["queued_write"]["ref"])["queued_write"]["state"] == "queued"
+        saved = write_intake.read(vault, ref=receipt["queued_write"]["ref"])["queued_write"]
+        assert saved["state"] in ("queued", "applying")
+
+
+def test_two_busy_saves_from_one_login_can_both_be_admitted(vault, managers, drainer, monkeypatch):
+    _, holder = managers
+    sender = replace(local_owner_principal(surface="mcp"),
+                     client_binding=ClientBinding("https://issuer.invalid", "client-one"),
+                     origin_session=OriginSessionBinding("login-a", "1", "mcp"))
+
+    def responsive_issuer(_who, *, require_owner=False):
+        if require_owner:
+            time.sleep(0.02)
+        return auth_sessions.OriginLogin.VALID
+
+    monkeypatch.setattr(auth_sessions, "origin_login_state_sync", responsive_issuer)
+    arguments = [_remember_kwargs(vault, number) for number in (959, 960)]
+    with _Hold(holder, vault), ThreadPoolExecutor(max_workers=2) as worker:
+        futures = [worker.submit(_send, _command("remember"), vault, argument, principal=sender)
+                   for argument in arguments]
+        refs = [future.result(timeout=3)["queued_write"]["ref"] for future in futures]
+        assert refs[0] != refs[1]
+        assert all(write_intake.read(vault, ref=ref)["queued_write"]["state"] in ("queued", "applying") for ref in refs)
+
+
+def test_admission_reports_temporary_issuer_failure_before_and_after_custody(vault, managers, drainer, monkeypatch):
+    _, holder = managers
+    sender = replace(local_owner_principal(surface="mcp"),
+                     client_binding=ClientBinding("https://issuer.invalid", "client-one"),
+                     origin_session=OriginSessionBinding("login-a", "1", "mcp"))
+    authority = auth_sessions.OriginLogin.UNREADABLE
+    monkeypatch.setattr(auth_sessions, "origin_login_state_sync", lambda _who, **_options: authority)
+    remember = _command("remember")
+    arguments = _remember_kwargs(vault, 963)
+    with _Hold(holder, vault):
+        with pytest.raises(OpError) as before:
+            _send(remember, vault, arguments, principal=sender)
+        assert before.value.details == {"status": "retryable", "committed": False}
+        assert write_intake.read(vault)["items"] == []
+
+        authority = auth_sessions.OriginLogin.VALID
+        with write_intake.receipt_delivery() as delivery:
+            receipt = _send(remember, vault, arguments, principal=sender)
+        authority = auth_sessions.OriginLogin.UNREADABLE
+        with pytest.raises(OpError) as after:
+            delivery.authorized_notice(sender)
+        assert after.value.code == before.value.code == "QUEUED_WRITE_STATUS_UNAVAILABLE"
+        assert after.value.details == {"status": "retryable", "committed": None}
+        assert [row["ref"] for row in write_intake.read(vault)["items"]] == [receipt["queued_write"]["ref"]]
 
 
 def test_personal_receipt_release_uses_the_original_verified_login(
@@ -1768,7 +1825,7 @@ def test_personal_receipt_release_uses_the_original_verified_login(
             with pytest.raises(OpError) as same_key:
                 _send(remember, vault, arguments, principal=fresh_login)
         assert payload_reads == []
-        assert same_key.value.code == "QUEUED_WRITE_NOT_FOUND"
+        assert same_key.value.code in ("QUEUED_WRITE_NOT_FOUND", "QUEUED_WRITE_STATUS_UNAVAILABLE")
         assert same_key.value.details["committed"] is None
         assert ref not in str(same_key.value.as_public_dict())
         revoked.add(sender.origin_session.session_id)
@@ -2528,7 +2585,11 @@ def test_http_receipt_delivery_rechecks_authority_before_releasing_or_naming_a_f
             with _Hold(holder, vault):
                 withhold_next = True
                 withheld = await call(writes[0])
-                assert withheld["isError"] and write_intake.REF_PREFIX not in str(withheld), withheld.get("content")
+                refusal = withheld["structuredContent"]
+                assert refusal["error"]["code"] == "QUEUED_WRITE_STATUS_UNAVAILABLE"
+                assert refusal["error"]["retry"] == {"tool": "edit_note"}
+                assert "Whether it was saved is not known." in refusal["error"]["message"]
+                assert write_intake.REF_PREFIX not in str(withheld)
                 unreadable = False
                 retry = await call(writes[0])
                 assert not retry["isError"], retry.get("structuredContent")

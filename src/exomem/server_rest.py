@@ -10,6 +10,7 @@ import os
 import secrets
 import time
 import typing
+from collections.abc import Callable
 from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
@@ -424,6 +425,44 @@ def register_rest_facade(
             t0 = time.perf_counter()
             outcome = "error"
             observation_deferred = False
+            exact_receipt = False
+
+            def observe_after_send(response: JSONResponse, log: Callable[[float], None]) -> JSONResponse:
+                nonlocal observation_deferred
+                duration_ms = (time.perf_counter() - t0) * 1000
+
+                def record() -> None:
+                    log(round(duration_ms, 2))
+                    _observe_rest(_cmd.name, outcome=outcome, duration_ms=duration_ms, request_id=request_id)
+
+                # Send the authorized result or content-free refusal before telemetry can block.
+                response.background = BackgroundTask(record)
+                observation_deferred = True
+                return response
+
+            def refuse(exc: Exception, fallback_code: str) -> JSONResponse:
+                nonlocal outcome
+                outcome = "refused"
+                error = cli_ops.error_dict(exc)
+
+                def log_failure(duration_ms: float) -> None:
+                    _log_rest_failure(
+                        tool=_cmd.name,
+                        request_id=request_id,
+                        code=str(error.get("code") or fallback_code),
+                        duration_ms=duration_ms,
+                        message=str(error.get("message") or ""),
+                        scope=log_scope,
+                    )
+
+                if not exact_receipt:
+                    log_failure(round((time.perf_counter() - t0) * 1000, 2))
+                response = RestJSONResponse(
+                    cli_ops.envelope(False, error=error),
+                    status_code=cli_ops.http_status_for(error["code"]),
+                )
+                return observe_after_send(response, log_failure) if exact_receipt else response
+
             try:
                 try:
                     from .governance import principal as principal_module
@@ -560,16 +599,10 @@ def register_rest_facade(
                             result = await write_intake_access.bounded_reference_response(bound_principal, prepare_reference)
                             if result is None:
                                 raise write_intake._receipt_unavailable()
-                            elapsed_ms = (time.perf_counter() - t0) * 1000
-
-                            def record_success() -> None:
-                                _log_rest_success(tool=_cmd.name, duration_ms=round(elapsed_ms, 2))
-                                _observe_rest(_cmd.name, outcome="ok", duration_ms=elapsed_ms, request_id=request_id)
-
-                            # Send the authorized receipt before any telemetry can block.
-                            result.background = BackgroundTask(record_success)
-                            observation_deferred = True
-                            return result
+                            outcome = "ok"
+                            return observe_after_send(
+                                result, lambda duration_ms: _log_rest_success(tool=_cmd.name, duration_ms=duration_ms),
+                            )
                         with write_intake.receipt_delivery() as delivery:
                             result = await run_in_threadpool(invoke_bound)
                         if not await auth_sessions.origin_session_active(bound_principal):
@@ -609,20 +642,7 @@ def register_rest_facade(
 
                         raise preview_warming() from None
                 except runtime_resources.ModelBusyError as exc:
-                    outcome = "refused"
-                    err = cli_ops.error_dict(exc)
-                    _log_rest_failure(
-                        tool=_cmd.name,
-                        request_id=request_id,
-                        code=str(err.get("code") or "MODEL_BUSY"),
-                        duration_ms=round((time.perf_counter() - t0) * 1000, 2),
-                        message=str(err.get("message") or ""),
-                        scope=log_scope,
-                    )
-                    return RestJSONResponse(
-                        cli_ops.envelope(False, error=err),
-                        status_code=cli_ops.http_status_for(err["code"]),
-                    )
+                    return refuse(exc, "MODEL_BUSY")
                 except (
                     authorization_request.AuthorizationContextUnavailable,
                     authorization_request.AuthorizationRouteUnclassified,
@@ -630,20 +650,7 @@ def register_rest_facade(
                     ValueError,
                     TypeError,
                 ) as exc:
-                    outcome = "refused"
-                    err = cli_ops.error_dict(exc)
-                    _log_rest_failure(
-                        tool=_cmd.name,
-                        request_id=request_id,
-                        code=str(err.get("code") or "OP_ERROR"),
-                        duration_ms=round((time.perf_counter() - t0) * 1000, 2),
-                        message=str(err.get("message") or ""),
-                        scope=log_scope,
-                    )
-                    return RestJSONResponse(
-                        cli_ops.envelope(False, error=err),
-                        status_code=cli_ops.http_status_for(err["code"]),
-                    )
+                    return refuse(exc, "OP_ERROR")
                 _log_rest_success(
                     tool=_cmd.name, duration_ms=round((time.perf_counter() - t0) * 1000, 2)
                 )
