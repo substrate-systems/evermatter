@@ -1987,17 +1987,23 @@ def _receipt_directory_signatures(
     return tuple(signatures)
 
 
+def _receipt_marker_ancestry(vault_root: Path) -> list[Path]:
+    root = vault_root.resolve(strict=True)
+    recovery = _validated_operational_directory(root, _recovery_root(root), create=False)
+    ancestry = [root]
+    for part in recovery.relative_to(root).parts:
+        ancestry.append(ancestry[-1] / part)
+    return ancestry
+
+
 def _receipt_marker_generation(
     vault_root: Path, checkpoint: request_budget.ReadCheckpoint | None,
     *, marker_digests: dict[Path, bytes] | None = None,
 ) -> _ReceiptMarkerGeneration:
     if checkpoint is not None:
         checkpoint()
-    root = vault_root.resolve(strict=True)
-    recovery = _validated_operational_directory(root, _recovery_root(root), create=False)
-    ancestry = [root]
-    for part in recovery.relative_to(root).parts:
-        ancestry.append(ancestry[-1] / part)
+    ancestry = _receipt_marker_ancestry(vault_root)
+    root = ancestry[0]
     directories = _receipt_directory_signatures(ancestry, checkpoint)
     markers = []
     for directory, stamp in zip(ancestry[-2:], directories[-2:], strict=True):
@@ -2024,6 +2030,27 @@ def _receipt_marker_generation(
     if checkpoint is not None:
         checkpoint()
     return _ReceiptMarkerGeneration(directories, tuple(markers))
+
+
+def receipt_markers_absent(vault_root: Path, checkpoint: Callable[[], None]) -> bool:
+    """Prove an empty lifecycle namespace without opening marker bytes or receipt history."""
+    try:
+        ancestry = _receipt_marker_ancestry(vault_root)
+        before = _receipt_directory_signatures(ancestry, None)
+        for directory, stamp in zip(ancestry[-2:], before[-2:], strict=True):
+            checkpoint()
+            if stamp == (str(directory), "missing"):
+                continue
+            with os.scandir(directory) as entries:
+                for position, entry in enumerate(entries):
+                    checkpoint()
+                    name = entry.name.casefold() if os.name == "nt" else entry.name
+                    # A large directory needs ordinary lifecycle validation even if its first names are unrelated.
+                    if position >= 256 or name.endswith(".json"):
+                        return False
+        return before == _receipt_directory_signatures(ancestry, None)
+    except (LifecycleError, OSError, ValueError, request_budget.ReadBudgetExhausted):
+        return False
 
 
 @dataclass(frozen=True, slots=True)

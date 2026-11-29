@@ -711,6 +711,7 @@ class Drainer:
         self._retry_index_upgrade = threading.Lock()
         self._open_origins: dict[str, str] = {}
         self._finished_origins: dict[str, _FinishedOrigin] = {}
+        self._terminal_coverage_from: float | None = None
         #: Origins with a send in flight (waiting for the boundary or being queued), with a count;
         #: a resend with one of them waits instead of running.
         self._accepting: dict[str, int] = {}
@@ -861,7 +862,9 @@ class Drainer:
         finished = self._finished_origins.get(origin)
         if finished is None:
             return None
-        if finished.retained_until <= time.time():
+        now = time.time()
+        if finished.retained_until <= now:
+            self._terminal_coverage_from = max(self._terminal_coverage_from or now, now)
             del self._finished_origins[origin]
             return None
         return finished.intake_id, finished.state
@@ -869,6 +872,12 @@ class Drainer:
     def retained_origin(self, origin: str) -> tuple[str, str] | None:
         with self._condition:
             return self._known(origin)
+
+    def retry_index_may_miss(self) -> bool:
+        """A backward clock step can revive terminals that were omitted or expired."""
+        with self._condition:
+            cutoff = self._terminal_coverage_from
+            return cutoff is not None and time.time() < cutoff
 
     def begin_insert(self) -> None:
         with self._condition:
@@ -909,9 +918,12 @@ class Drainer:
             self._origin_revision += 1
             if origin is not None and self._open_origins.get(origin) == intake_id:
                 del self._open_origins[origin]
+            previous_count = len(self._finished_origins)
             self._finished_origins = {
                 key: value for key, value in self._finished_origins.items() if value.retained_until > now
             }
+            if len(self._finished_origins) < previous_count or expires_at is not None and expires_at <= now:
+                self._terminal_coverage_from = max(self._terminal_coverage_from or now, now)
             if origin is not None and expires_at is not None and expires_at > now:
                 previous = self._finished_origins.get(origin)
                 retained_until = expires_at if previous is None else max(expires_at, previous.retained_until)
@@ -925,12 +937,14 @@ class Drainer:
             now = time.time()
             retry_indexes_needed = False
             scope_index_needed = False
+            terminal_coverage_from = None
             try:
                 with _store(self.vault_root, mode="read", deadline=deadline) as conn:
                     _limit_sqlite_work(conn, deadline)
                     retry_indexes_needed = not _has_retry_index(conn)
                     scope_index_needed = not write_intake_access.indexed(conn)
                     rows = _load_origins(conn, now, include_failures=not retry_indexes_needed)
+                    terminal_coverage_from = now
             except FileNotFoundError:
                 if expect_store:
                     raise
@@ -955,6 +969,7 @@ class Drainer:
                     continue
                 self._open, self._indexed = open_count, True
                 self._open_origins, self._finished_origins = open_origins, finished_origins
+                self._terminal_coverage_from = terminal_coverage_from
                 self._retry_indexes_needed = retry_indexes_needed
                 self._scope_index_needed = scope_index_needed
                 self._condition.notify_all()
@@ -1492,6 +1507,10 @@ class Admission:
                 answer = self._known_answer(*retained)
                 if answer is not None:
                     return answer
+            elif retained is None and self.drainer.retry_index_may_miss():
+                answer = self._known_answer(None, None)
+                if answer is not None:
+                    return answer
             return self._run_in_flight(call, started, deadline)
         finally:
             if in_flight:
@@ -1580,7 +1599,7 @@ class Admission:
             _QUEUEABLE.reset(queueable)
             _WAIT_CAP.reset(token)
 
-    def _known_answer(self, intake_id: str, state: str) -> dict[str, Any] | None:
+    def _known_answer(self, intake_id: str | None, state: str | None) -> dict[str, Any] | None:
         self._check_receipt_access(record_delivery=False)
         try:
             answer = _with_store_retry(self._stored_answer)
@@ -1588,6 +1607,8 @@ class Admission:
             raise
         except Exception:  # noqa: BLE001 - a known save is answered from the index, never run again
             log.warning("write intake answered a resend from its index", exc_info=True)
+            if intake_id is None or state is None:
+                raise _scoped_retry_unavailable() from None
             if not self.principal.get("administrative_ingress"):
                 raise _receipt_unavailable(write=True) from None
             return _index_answer(intake_id, state)
@@ -1641,16 +1662,11 @@ class Admission:
         return None
 
     def _applied_answer(self, intake_id: str, outcome: Mapping[str, Any]) -> dict[str, Any]:
-        from . import access
         from .governance import egress, principal
 
         root, who = self.drainer.vault_root, principal.effective_principal()
-        if who.origin_session is not None:
-            exclusions = access.publication_policy_exclusions(root)
-            if (exclusions is None or exclusions[1]
-                    or not egress.unrestricted_source_access(root, purpose=who.purpose, principal=who)):
-                # Old outcomes contain display text without a current disclosure proof.
-                return _index_answer(intake_id, APPLIED)
+        if not _stored_details_admitted(root, who):
+            return _index_answer(intake_id, APPLIED)
         result = egress.postfilter(self.command.name, outcome, root, request_kwargs=self.arguments)
         if not isinstance(result, Mapping) or result != outcome:
             return _index_answer(intake_id, APPLIED)
@@ -2127,7 +2143,31 @@ def render_failure_notice(notice: PendingFailureNotice, result: Any) -> Any:
 # --------------------------------------------------------------------------- reads and owner operations
 
 
-def _view(row: sqlite3.Row, *, full: bool, position: int | None) -> dict[str, Any]:
+def _stored_details_admitted(root: Path, who: RequestPrincipal | None) -> bool:
+    """Stored display text carries no disclosure proof for a restricted login."""
+    if who is None or who.administrative_ingress or who.origin_session is None:
+        return True
+    from . import access, state_paths
+    from .governance import egress, lifecycle, policy
+
+    with state_paths.outside_resolution_scope(), policy.outside_request_policy_snapshot():
+        exclusions = access.publication_policy_exclusions(root)
+        return (exclusions is not None and not exclusions[1]
+                and lifecycle.receipt_markers_absent(root, request_budget.checkpoint)
+                and egress.unrestricted_source_access(root, purpose=who.purpose, principal=who))
+
+
+def _receipt_columns(*, full: bool, details: bool) -> str:
+    columns = ("intake.id, intake.seq, intake.principal, intake.command, intake.state, intake.attempts, "
+               "intake.accepted_at, intake.error_code, intake.finished_at")
+    if details:
+        columns += ", intake.error"
+        if full:
+            columns += ", intake.outcome, intake.arguments"
+    return columns
+
+
+def _view(row: sqlite3.Row, *, full: bool, position: int | None, details: bool = True) -> dict[str, Any]:
     view: dict[str, Any] = {
         "ref": ref_for(row["id"]),
         "command": row["command"],
@@ -2141,12 +2181,12 @@ def _view(row: sqlite3.Row, *, full: bool, position: int | None) -> dict[str, An
         if row["error_code"]:
             view["last_wait_reason"] = row["error_code"]
     if row["state"] == FAILED:
-        view["error"] = json.loads(row["error"]) if row["error"] else {"code": row["error_code"]}
+        view["error"] = json.loads(row["error"]) if details and row["error"] else {"code": row["error_code"]}
     if row["state"] == APPLIED:
         view["finished_at"] = _iso(row["finished_at"])
-        if full:
+        if full and details:
             view["outcome"] = json.loads(row["outcome"]) if row["outcome"] else None
-    if full and row["arguments"] is not None:
+    if full and details and row["arguments"] is not None:
         view["arguments"] = json.loads(row["arguments"])
     return view
 
@@ -2370,9 +2410,10 @@ def _counts(conn: sqlite3.Connection, scopes: write_intake_access.Scopes) -> dic
     return counts
 
 
-def _list_receipts(conn: sqlite3.Connection, scopes: write_intake_access.Scopes, cap: int) -> list[sqlite3.Row]:
-    selection = ("SELECT intake.id, intake.command, intake.state, intake.attempts, intake.accepted_at, intake.error, "
-                 "intake.error_code, intake.finished_at, intake.seq FROM intake")
+def _list_receipts(
+    conn: sqlite3.Connection, scopes: write_intake_access.Scopes, cap: int, *, details: bool,
+) -> list[sqlite3.Row]:
+    selection = f"SELECT {_receipt_columns(full=False, details=details)} FROM intake"
     if scopes is None:
         return conn.execute(f"{selection} WHERE state IN (?, ?, ?) ORDER BY seq LIMIT ?",
                             (*_OPEN_STATES, FAILED, cap)).fetchall()
@@ -2420,6 +2461,7 @@ def read(
             # the metadata reader before issuer I/O and load payload only after approval.
             if not write_intake_access.can_release(principal):
                 raise reference_unavailable(started_at)
+        details = _stored_details_admitted(vault_root, principal)
         row, position = None, None
         try:
             reader = _bounded_receipt_snapshot(vault_root) if signed else _store(vault_root, mode="read")
@@ -2432,14 +2474,15 @@ def read(
                     conn.execute("BEGIN")
                     binding = conn.execute("SELECT principal FROM intake WHERE id = ?", (intake_id,)).fetchone()
                 if write_intake_access.exact_lookup_matches(conn, binding, current, scopes):
-                    row = conn.execute("SELECT * FROM intake WHERE id = ?", (intake_id,)).fetchone()
+                    columns = _receipt_columns(full=True, details=details)
+                    row = conn.execute(f"SELECT {columns} FROM intake WHERE id = ?", (intake_id,)).fetchone()
                     if row is not None and row["state"] in _OPEN_STATES and write_intake_access.row_matches(row, scopes):
                         position = _position(conn, row["seq"], scopes)
         except (FileNotFoundError, _ScopedRetryUnavailable):
             row = None
         if row is None:
             raise reference_unavailable(started_at if signed else None)
-        view = _view(row, full=True, position=position)
+        view = _view(row, full=True, position=position, details=details)
         summaries = {  # nosemgrep: ep-word-dict -- keyed by this store's own closed row states.
             QUEUED: "Queued, not saved yet.",
             APPLYING: "Being applied now, not confirmed yet.",
@@ -2448,18 +2491,20 @@ def read(
         }
         summary = summaries[view["state"]]
         if view["state"] == FAILED and view.get("error", {}).get("code") == "MUTATION_OUTCOME_UNKNOWN":
-            summary = (
-                "Not confirmed: the service stopped while applying this save, so it may have landed. "
-                "Check the page before sending it again; its arguments are below."
-            )
+            summary = "Not confirmed: the service stopped while applying this save, so it may have landed."
+            summary += (" Check the page before sending it again; its arguments are below." if details
+                        else " Check the page before sending it again.")
+        elif view["state"] == FAILED and not details:
+            summary = "The queued save failed. Its details are unavailable under the current access policy."
         if verified_at_transport:
             delivery.reference_found = True
         return {"user_summary": summary, "queued_write": view}
     cap = max(1, min(int(limit or _LIST_LIMIT), _LIST_LIMIT))
+    details = _stored_details_admitted(vault_root, principal)
     try:
         with _receipt_list_reader(vault_root, principal) as conn:
             counts = _counts(conn, scopes)
-            rows = _list_receipts(conn, scopes, cap)
+            rows = _list_receipts(conn, scopes, cap, details=details)
     except FileNotFoundError:
         counts, rows = {}, []
     # The listing starts at the oldest row, so a running count of open rows is each one's position.
@@ -2469,9 +2514,9 @@ def read(
     for row in rows:
         if row["state"] in _OPEN_STATES:
             position += 1
-            items.append(_view(row, full=False, position=None if coverage else position))
+            items.append(_view(row, full=False, position=None if coverage else position, details=details))
         else:
-            items.append(_view(row, full=False, position=None))
+            items.append(_view(row, full=False, position=None, details=details))
     listed = sum(counts.get(state, 0) for state in (*_OPEN_STATES, FAILED))
     return {
         "user_summary": _summary_line(counts),

@@ -2882,6 +2882,13 @@ def test_a_dismissed_legacy_duplicate_leaves_the_older_receipt_addressable(
 
     write_intake.start(vault)
     if clock_rollback:
+        with write_intake._store(vault, mode="read") as database:
+            origin, expiry = database.execute(
+                "SELECT origin, finished_at + origin_ttl FROM intake WHERE id = ?", (first_id,),
+            ).fetchone()
+        with monkeypatch.context() as forward:
+            forward.setattr(write_intake, "time", SimpleNamespace(**{**vars(time), "time": lambda: expiry + 1}))
+            assert write_intake.drainer_for(vault).retained_origin(origin) is None
         monkeypatch.setattr(write_intake, "time", SimpleNamespace(**{**vars(time), "time": lambda: now - 45}))
     later_ref = write_intake.ref_for(later_id)
     assert _send(remember, vault, arguments, principal=later)["queued_write"]["ref"] == later_ref
@@ -2910,6 +2917,15 @@ def test_a_retained_retry_uses_current_content_policy(vault, managers, drainer, 
     _wait_for_state(vault, ref, "applied")
     outcome = _send(remember, vault, arguments, principal=sender)
     path = outcome["path"]
+    assert path in json.dumps(write_intake.read(vault, ref=ref, principal=sender))
+    failed_ref = write_intake.ref_for("a" * 32)
+    with write_intake._write(vault) as database:
+        database.execute(
+            "INSERT INTO intake (id, command, principal, state, accepted_at, updated_at, next_attempt_at, error, error_code) "
+            "VALUES (?, 'remember', ?, 'failed', 1, 1, 1, ?, 'MUTATION_OUTCOME_UNKNOWN')",
+            ("a" * 32, json.dumps(write_intake.principal_record(sender)),
+             json.dumps({"code": "MUTATION_OUTCOME_UNKNOWN", "message": path})),
+        )
     write_scope(vault, paths=path)
     write_rule(vault, ceiling=0, audience=sender.audience_id)
 
@@ -2917,6 +2933,12 @@ def test_a_retained_retry_uses_current_content_policy(vault, managers, drainer, 
     assert withheld["queued_write"]["ref"] == ref
     assert withheld["committed"] is True
     assert path not in json.dumps(withheld)
+    assert "outcome" not in write_intake.read(vault, ref=ref, principal=sender)["queued_write"]
+    failure = write_intake.read(vault, ref=failed_ref, principal=sender)
+    assert "may have landed" in failure["user_summary"]
+    assert failure["queued_write"]["error"] == {"code": "MUTATION_OUTCOME_UNKNOWN"}
+    assert path not in json.dumps(write_intake.read(vault, principal=sender))
+    assert path in json.dumps(write_intake.read(vault, ref=failed_ref))
     assert len(_pages_titled(vault, "Queued save 975")) == 1
 
 

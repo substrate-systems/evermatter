@@ -28,6 +28,7 @@ from mcp.shared.message import ServerMessageMetadata, SessionMessage
 from mcp.types import jsonrpc_message_adapter
 
 from .. import (
+    access,
     auth_sessions,
     capabilities,
     request_budget,
@@ -42,7 +43,7 @@ from ..command_surface import (
     mcp_request_correlation,
 )
 from ..log_events import log_event
-from . import authorization_sessions, connector_boundary, policy
+from . import authorization_sessions, connector_boundary, lifecycle, policy
 from . import principal as principal_module
 from .authorization_request import (
     INVALID_CREDENTIAL,
@@ -697,7 +698,11 @@ def connector_release_view(root: Path, principal: principal_module.RequestPrinci
         state_paths.outside_resolution_scope(), state_paths.resolution_scope(),
         policy.outside_request_policy_snapshot(), policy.request_policy_snapshot(),
     ):
-        view = connector_boundary.cache_identity(root, principal), connector_boundary.unrestricted(root, principal)
+        revision = connector_boundary.cache_identity(root, principal)
+        if write_intake_access.needs_authoritative_release(principal):
+            revision += (policy.load(root).fingerprint, access.publication_policy_exclusions(root),
+                         lifecycle.receipt_markers_absent(root, request_budget.checkpoint))
+        view = revision, connector_boundary.unrestricted(root, principal)
     request_budget.checkpoint()
     return view
 

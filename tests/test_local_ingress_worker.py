@@ -869,9 +869,9 @@ async def test_signed_rest_checks_receipt_authority_at_delivery(
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("revoke_during", ["observer", "render", "boundary", "exact-boundary", "body"])
+@pytest.mark.parametrize("revoke_during", ["observer", "render", "boundary", "exact-boundary", "body", "lifecycle"])
 async def test_signed_rest_receipts_use_live_authority_and_send_before_telemetry(
-    real_worker: _RealWorker, monkeypatch: pytest.MonkeyPatch, revoke_during: str,
+    real_worker: _RealWorker, vault: Path, monkeypatch: pytest.MonkeyPatch, revoke_during: str,
 ) -> None:
     import asyncio
     import json
@@ -885,7 +885,7 @@ async def test_signed_rest_receipts_use_live_authority_and_send_before_telemetry
         write_intake_access,
         writer_lease,
     )
-    from exomem.governance import connector_boundary
+    from exomem.governance import connector_boundary, lifecycle
     from exomem.governance.authorization_transport import submit_exact_observation
 
     identifier = "c" * 32
@@ -918,6 +918,10 @@ async def test_signed_rest_receipts_use_live_authority_and_send_before_telemetry
             rendered.set()
         if revoke_during == "render" and rendered.is_set():
             revoked.set()
+        if revoke_during == "lifecycle" and ref in json.dumps(content):
+            marker_dir = lifecycle._tombstone_root(vault)
+            marker_dir.mkdir(parents=True, exist_ok=True)
+            (marker_dir / "fixture.json").write_text("{}", encoding="utf-8")
         return render(response, content)
 
     def host_identity(vault, caller):
@@ -949,7 +953,7 @@ async def test_signed_rest_receipts_use_live_authority_and_send_before_telemetry
     monkeypatch.setattr(connector_boundary, "cache_identity", host_identity)
     monkeypatch.setattr(latency_watch, "observe", observe_list)
     async with _real_doors(real_worker) as doors:
-        exact = revoke_during in {"exact-boundary", "body"}
+        exact = revoke_during in {"exact-boundary", "body", "lifecycle"}
         arguments = {"mode": "queued-write"}
         if exact:
             arguments["ref"] = ref
