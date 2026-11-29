@@ -43,6 +43,11 @@ When the service admits the query to an independent snapshot, it SHALL answer wi
 - **AND** the query needs more row visits to complete
 - **THEN** the service returns a cost refusal without starting another scan
 
+#### Scenario: An owner page needs per-row point reads during contention
+
+- **WHEN** a detached or bounded queued Records scan cannot decode a candidate within its batched read
+- **THEN** the service returns a cost refusal without starting per-row point reads
+
 #### Scenario: An admitted owner read changes wire authority around the receipt commit
 
 - **WHEN** an unrestricted owner read uses the Records snapshot or its bounded fallback

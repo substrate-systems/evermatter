@@ -76,9 +76,8 @@ class RecordsRelease:
 
     def require_boundary(self) -> None:
         with state_paths.outside_resolution_scope():
-            revision, unrestricted = self.boundary_view()
-        before_revision, before_unrestricted = self.before
-        if revision != before_revision and not (unrestricted and before_unrestricted):
+            _, unrestricted = self.boundary_view()
+        if not (unrestricted and self.before[1]):
             raise AuthorizationContextUnavailable()
         request_budget.checkpoint()
 

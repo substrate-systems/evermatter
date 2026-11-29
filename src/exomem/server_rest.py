@@ -477,10 +477,7 @@ def register_rest_facade(
                     def boundary_view() -> tuple[tuple, bool]:
                         with request_budget.checking(check) if check is not None else nullcontext():
                             request_budget.checkpoint()
-                            view = (
-                                connector_boundary.cache_identity(vault_root, bound_principal),
-                                connector_boundary.unrestricted(vault_root, bound_principal),
-                            )
+                            view = connector_boundary.release_view(vault_root, bound_principal)
                             request_budget.checkpoint()
                             return view
 

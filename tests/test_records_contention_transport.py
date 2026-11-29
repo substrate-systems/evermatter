@@ -24,7 +24,7 @@ from test_local_ingress_worker import (
 
 from exomem import access, auth_sessions, local_ingress, server, server_auth
 from exomem.collection_store import runtime
-from exomem.governance import receipts
+from exomem.governance import connector_boundary, receipts
 
 
 @pytest.mark.anyio
@@ -34,7 +34,7 @@ from exomem.governance import receipts
 @pytest.mark.parametrize("surface", ["mcp", "rest"])
 @pytest.mark.parametrize("cut", [
     "before-admission", "during-writer-check", "after-commit", "queued-access-change", "queued-oversized-access",
-    "after-contributors", "receipt-storage-unavailable", "compatible-append",
+    "after-contributors", "receipt-storage-unavailable", "compatible-append", "connector-restricted",
 ])
 async def test_records_wire_disclosure_matches_the_sidecar_commit(
     managed, service, monkeypatch, tmp_path, surface, cut,  # noqa: F811 - shared pytest fixtures
@@ -77,7 +77,7 @@ async def test_records_wire_disclosure_matches_the_sidecar_commit(
         assert finish.wait(10)
 
     async def live_origin(who):
-        still_live = (cut.startswith("queued-") or cut in {"receipt-storage-unavailable", "compatible-append"}
+        still_live = (cut.startswith("queued-") or cut in {"receipt-storage-unavailable", "compatible-append", "connector-restricted"}
                       or not retired.is_set())
         return still_live and await real_origin_check(who)
 
@@ -132,7 +132,7 @@ async def test_records_wire_disclosure_matches_the_sidecar_commit(
     monkeypatch.setattr(receipts, "append_event", append)
     monkeypatch.setattr(receipts, "_receipt_append_target", prepare)
     monkeypatch.setattr(service.manager, "validate_fencing_token", verify_writer)
-    if cut in {"after-contributors", "compatible-append"}:
+    if cut in {"after-contributors", "compatible-append", "connector-restricted"}:
         from exomem.collection_store.governance import OperationAuthorization
 
         prove = OperationAuthorization._require_query_sources
@@ -150,6 +150,14 @@ async def test_records_wire_disclosure_matches_the_sidecar_commit(
                     assert append.result(timeout=5)["outcome"] == "committed"
 
         monkeypatch.setattr(OperationAuthorization, "_require_query_sources", change_after_proof)
+    if cut == "connector-restricted":
+        release_view = connector_boundary.release_view
+
+        def check_boundary(root, who):
+            revision, unrestricted = release_view(root, who)
+            return revision, unrestricted and not retired.is_set()
+
+        monkeypatch.setattr(connector_boundary, "release_view", check_boundary)
     if cut.startswith("queued-"):
         def queue_instead(*_args):
             finish.set()

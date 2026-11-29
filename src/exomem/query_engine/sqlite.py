@@ -187,6 +187,8 @@ def _scan_cells(admitted: AdmittedCollection, fields: tuple[str, ...]):
     session, conn = admitted.session, admitted.session.connection
     project = session._project_values
     plan = session._field_plans[admitted.collection_id]
+    charge_scan = admitted.visible_count is None or session.queued_records
+    bounded_records = session.limits.profile == "records" and charge_scan
     if not fields:
         columns, source, plain_prefix = [], f"{admitted.items} i", 0
 
@@ -199,11 +201,15 @@ def _scan_cells(admitted: AdmittedCollection, fields: tuple[str, ...]):
 
         def decode(cells):
             if cells[0] is None:
+                if bounded_records:
+                    raise RecordVisitLimit
                 raise QueryError("QUERY_COST_LIMIT")
             stored = json.loads(cells[0])
             return {name: stored[name] for name in fields if name in stored}
     else:
-        columns, source, decode, plain_prefix = scan_parts(session, admitted.collection_id, admitted.layout, fields)
+        columns, source, decode, plain_prefix = scan_parts(
+            session, admitted.collection_id, admitted.layout, fields, allow_row_fallback=not bounded_records,
+        )
     head = _ROW_HEADER
     # The store's STRICT item headers are text or integers. A native derived item's key is a BLOB.
     plain_prefix = len(head) + plain_prefix if session.row_source(admitted.collection_id) is derived_rows.STORE else 0
@@ -213,8 +219,6 @@ def _scan_cells(admitted: AdmittedCollection, fields: tuple[str, ...]):
               f"WHERE i.collection_id=? AND {admitted.membership_sql} AND i.row_id {{}} ? "
               "ORDER BY i.row_id LIMIT ?")
     width, size, after, grow = len(head) + len(columns), _FIRST_CHUNK, None, True
-    charge_scan = admitted.visible_count is None or session.queued_records
-
     def before_replay(count: int) -> None:
         session.charge_visits(count)
         if count > session._visits_remaining():

@@ -709,10 +709,7 @@ class AuthorizationSessionMiddleware(Middleware):
 
                     def boundary_view() -> tuple[tuple, bool]:
                         request_budget.checkpoint()
-                        view = (
-                            connector_boundary.cache_identity(self.vault_root, bound),
-                            connector_boundary.unrestricted(self.vault_root, bound),
-                        )
+                        view = connector_boundary.release_view(self.vault_root, bound)
                         request_budget.checkpoint()
                         return view
 

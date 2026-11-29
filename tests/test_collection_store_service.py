@@ -2060,7 +2060,7 @@ def test_a_records_query_returns_during_an_active_derivation_slice(service, monk
 @pytest.mark.parametrize("service", [sqlite_text(manifest_text().replace(
     "    count: {type: integer}\n", "    target_path: {type: string}\n",
 ))], indirect=True)
-@pytest.mark.parametrize("cut", ["before-append", "after-receipt", "receipt-free-access-change"])
+@pytest.mark.parametrize("cut", ["before-append", "after-receipt", "receipt-free-access-change", "no-detached-writer"])
 def test_a_queued_records_fallback_returns_the_page_when_its_receipt_commits(service, monkeypatch, cut):
     from concurrent.futures import ThreadPoolExecutor
 
@@ -2106,10 +2106,21 @@ def test_a_queued_records_fallback_returns_the_page_when_its_receipt_commits(ser
             return True
         return False
 
-    monkeypatch.setattr(connection, "records_snapshot_eligible", ordinary_route)
-    monkeypatch.setattr(egress, "emit_boundary_receipt", emit_at_deadline)
-    monkeypatch.setattr(time, "thread_time", worker_clock)
-    with ThreadPoolExecutor(max_workers=1) as worker:
+    with monkeypatch.context() as guarded, ThreadPoolExecutor(max_workers=1) as worker:
+        if cut == "no-detached-writer":
+            guarded.setattr(server.runtime, "_bootstrap", True)
+
+            def reporting_ready(_token):
+                if threading.current_thread() is server.thread:
+                    return True
+                release.set()
+                return False
+
+            guarded.setattr(server.runtime, "reporting_ready", reporting_ready)
+        else:
+            guarded.setattr(connection, "records_snapshot_eligible", ordinary_route)
+        guarded.setattr(egress, "emit_boundary_receipt", emit_at_deadline)
+        guarded.setattr(time, "thread_time", worker_clock)
         occupied = worker.submit(server.call, occupy, wake_maintenance=False)
         try:
             assert entered.wait(2)
@@ -2140,6 +2151,63 @@ def test_a_queued_records_read_that_stops_waiting_closes_disclosure_admission():
     assert not checkpoint.completion_requires_wait()
     with pytest.raises(request_budget.ReadBudgetExhausted):
         checkpoint.begin_disclosure_commit()
+
+
+def test_a_queued_credential_block_cannot_append_after_the_caller_leaves(tmp_path, monkeypatch):
+    from exomem import request_budget
+    from exomem.governance import receipts
+    from exomem.query_engine import runtime as query_runtime
+
+    root = tmp_path / "vault"
+    root.mkdir()
+    check = query_runtime.Deadline(1000).queued_checkpoint()
+    target = receipts._receipt_append_target
+
+    def cancel_after_preparation(*args, **kwargs):
+        destination = target(*args, **kwargs)
+        assert not check.completion_requires_wait()
+        return destination
+
+    monkeypatch.setattr(receipts, "_receipt_append_target", cancel_after_preparation)
+    with request_budget.checking(check), pytest.raises(request_budget.ReadBudgetExhausted):
+        receipts.append_event(
+            root, event_type="credential_block", admit=lambda: None,
+            payload={"count": 1, "redaction_count": 1, "command": "record_memory"},
+        )
+    assert not receipts.event_records(root)
+
+
+@pytest.mark.parametrize("service", [sqlite_text(manifest_text().replace(
+    "    count: {type: integer}\n",
+    "".join(f"    payload_{index}: {{type: string}}\n" for index in range(9)),
+))], indirect=True)
+def test_a_records_snapshot_refuses_a_wide_scan_before_point_reads(service):
+    from concurrent.futures import ThreadPoolExecutor
+
+    root = service.root
+    item = {"title": "Wide row", **{f"payload_{index}": "x" * 30_000 for index in range(9)}}
+    assert call(root, "record_memory", action="append", collection=CID, item=item,
+                why="append a wide fixture row")["outcome"] == "committed"
+    entered, release = threading.Event(), threading.Event()
+
+    def occupy():
+        entered.set()
+        assert release.wait(5)
+
+    query = dict(action="query", collection=CID, columns=["title"], sort_by="title")
+    server = runtime._server(root)
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        active = worker.submit(server.call, occupy, wake_maintenance=False)
+        try:
+            assert entered.wait(2)
+            with pytest.raises(OpError) as refused:
+                call(root, "record_memory", **query)
+            assert refused.value.code == "QUERY_COST_LIMIT"
+        finally:
+            release.set()
+            active.result(timeout=5)
+    ordinary = server.call(lambda: call(root, "record_memory", **query), read_only=True, wake_maintenance=False)
+    assert "Wide row" in [row["title"] for row in ordinary["rows"]]
 
 
 def test_a_held_records_query_refuses_oversized_access_before_loading_it(service, monkeypatch):

@@ -1830,6 +1830,20 @@ class StoreServer:
             checkpoint = request_budget.current_checkpoint()
             self._await_admission(self._deadlines(time.monotonic(), checkpoint)[2], checkpoint)
         with ExitStack() as scope:
+            scope.enter_context(state_paths.resolution_scope())
+            if records_query:
+                from .. import access
+
+                if not scope.enter_context(policy.bounded_empty_release_policy(self.root)):
+                    return ordinary(scope)
+                access_state = access.bounded_policy_state(self.root)
+                if access_state is None:
+                    raise connection.busy("the Records Access policy could not be verified within its read allowance")
+                if access_state[1]["excluded"]:
+                    return ordinary(scope)
+                scope.enter_context(access.bind_bounded_policy(self.root, access_state))
+                if not self.permits_records_snapshot():
+                    return ordinary(scope)
             checkout = scope.enter_context(ExitStack())
             handle = None
             # A service's runtime that is not yet reporting resolves its takeover in a checkout on the store thread.
@@ -1852,23 +1866,11 @@ class StoreServer:
                             raise
                         handle = None  # the store thread's checkout reacquires, as it does for any read
             if handle is None:
-                return ordinary(scope)
+                return ordinary(scope, bounded_records=records_query)
             entry = None if initial is None or collection is None else initial.selected(self.root, collection)
             if records_query and entry is None:
-                return ordinary(scope)
-            scope.enter_context(state_paths.resolution_scope())
-            if records_query:
-                from .. import access
-
-                if not scope.enter_context(policy.bounded_empty_release_policy(self.root)):
-                    return ordinary(scope)
-                access_state = access.bounded_policy_state(self.root)
-                if access_state is None or access_state[1]["excluded"]:
-                    return ordinary(scope)
-                scope.enter_context(access.bind_bounded_policy(self.root, access_state))
-                if not self.permits_records_snapshot():
-                    return ordinary(scope)
-            else:
+                return ordinary(scope, bounded_records=True)
+            if not records_query:
                 scope.enter_context(policy.request_policy_snapshot())
             query = None
             query_scope = None
