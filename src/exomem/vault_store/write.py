@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING, Any
 from .. import epistemic_graph, lexstore, vault
 from ..cli_ops import OpError
 from ..collection_store import connection
-from . import derivation, derive, mode, ownership, read, rederive, relationships
+from . import derivation, derive, mode, ownership, read, rederive, relationships, unit_anchors
 from .read import AFTER, NOT_ACTIVE
 
 if TYPE_CHECKING:
@@ -279,6 +279,7 @@ class StoreChange:
     #: left to move and it is empty.
     vacated_folders: tuple[str, ...] = ()
     relationship_change: relationships.Change | None = None
+    anchor_landings: tuple[unit_anchors.AnchorLanding, ...] = ()
 
     @property
     def paths(self) -> tuple[str, ...]:
@@ -312,6 +313,19 @@ class StoreChange:
             seen_paths.add(self.relationship_change.projected_base.path)
         if not {seen.rel for seen in self.files_seen} <= seen_paths:
             raise ValueError("a store change records a file that it does not change")
+        put_paths = {put.rel for put in self.puts}
+        for landing in self.anchor_landings:
+            # An alias can outlive the request. Keep it only with the revision that gains the anchor.
+            target = landing.identity.parent_path
+            expected = self.expect.get(target)
+            if (expected is None or expected.revision is None or (landing.require_projected and not expected.projected)
+                    or target not in put_paths):
+                raise ValueError("an anchor landing requires its guarded page write")
+            if landing.previous is not None:
+                origin = landing.previous.parent_path
+                previous = self.expect.get(origin)
+                if origin not in put_paths or previous is None or previous.revision is None:
+                    raise ValueError("a unit move requires its guarded origin write")
 
 
 @dataclass(frozen=True, slots=True)
@@ -1040,6 +1054,8 @@ def commit(
                 ).fetchone()
             ):
                 audit.intents[base.path] = ("delete", None)
+        if change.anchor_landings:
+            unit_anchors.land(tx, change.anchor_landings)
         if overlay:
             # The overlay job settles the rows that the registries under ``_Schema`` derive.
             rederive.record_overlay_change(tx, revision)
@@ -1053,7 +1069,10 @@ def commit(
         derivation.enqueue(
             tx, list(dict.fromkeys((*change.page_paths, *relationship_paths))),
             list(change.refresh), revision, now, metered,
-            moved=frozenset(move.dst for move in change.moves),
+            moved=frozenset((
+                *(move.dst for move in change.moves),
+                *(landing.identity.parent_path for landing in change.anchor_landings if landing.previous is not None),
+            )),
         )
         for held in change.resolves_held:
             _drop_held(tx, held)

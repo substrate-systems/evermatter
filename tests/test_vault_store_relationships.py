@@ -13,14 +13,34 @@ from test_vault_store_readers import EXTERNAL, restrict_external
 from test_vault_store_write_path import served  # noqa: F401
 
 from exomem import (
-    commands, find, held_operation, observe_memory, reserved_paths, semantic_index, semantic_writes,
-    unit_corrections, unit_edges,
+    commands,
+    find,
+    held_operation,
+    observe_memory,
+    reserved_paths,
+    semantic_index,
+    semantic_writes,
+    unit_corrections,
+    unit_edges,
     vault_portability,
 )
 from exomem import vault as vault_module
 from exomem.cli_ops import OpError
-from exomem.governance.principal import ClientBinding, OriginSessionBinding, library_scope, request_scope
-from exomem.vault_store import derivation, held, importer, projector, relationship_files, relationships, write
+from exomem.governance.principal import (
+    ClientBinding,
+    OriginSessionBinding,
+    library_scope,
+    request_scope,
+)
+from exomem.vault_store import (
+    derivation,
+    held,
+    importer,
+    projector,
+    relationship_files,
+    relationships,
+    write,
+)
 from exomem.vault_store import read as store_read
 
 
@@ -71,6 +91,11 @@ def test_relationship_only_commit_queues_both_pages_without_changing_their_bytes
         recovered = relationship_files.parse(encoded)
     assert recovered.relationships[0].id == "edge-id"
     assert recovered.target_units[0].anchor == "lamp"
+    with library_scope(), pytest.raises(OpError, match="REFERENCED_UNIT_CHANGED.*#lamp"):
+        semantic_writes.preflight_existing(
+            served, path=BETA, after_source=second.decode().replace(" ^lamp", ""), operation="edit",
+        )
+    assert stored_body(served, BETA) == second
 
 
 def test_a_relationship_commit_with_a_missing_end_leaves_page_and_identity_unchanged(
@@ -181,12 +206,16 @@ def test_assess_anchors_the_far_end_and_later_changes_only_relationships(
     assert stored_body(served, source_path) == alpha
     [(anchor,)] = rows(served, "SELECT anchor FROM store_unit_ids WHERE parent_path = ?", target_path)
     assert stored_body(served, target_path) == beta.replace(b"Light the lamp.", f"Light the lamp. ^{anchor}".encode())
+    assert set(rows(served, """
+        SELECT alias.old_ref FROM store_unit_aliases AS alias
+        JOIN store_relationships AS edge ON alias.unit_id = edge.target_unit_id
+    """)) == {(old.unit_ref,), (f"{old.parent_ref}#unit-{old.fingerprint}",)}
     assert rows(served, "SELECT reason FROM store_relationship_history") == [("Record the support.",)]
     page_revisions = "SELECT path,revision,sha256 FROM store_pages WHERE path IN (?,?) ORDER BY path"
     before = rows(served, page_revisions, source_path, target_path)
     contradiction = dict(
         path=source_path, operation="assess", unit=claim_id,
-        relations=[{"kind": "contradicts", "target": f"[[Beta Report#{anchor}]]"}],
+        relations=[{"kind": "contradicts", "target": f"[[Beta Report#{fragment}]]"}],
         reason="Record the conflicting observation.",
     )
     checked = commands.op_observe_memory(served, **contradiction, validate_only=True)
@@ -200,6 +229,7 @@ def test_assess_anchors_the_far_end_and_later_changes_only_relationships(
     assert rows(served, "SELECT relation_type FROM store_relationships ORDER BY relation_type") == [
         ("contradicts",), ("supports",),
     ]
+
     with library_scope():
         page = unit_edges.relationship_page(served, source_path, "tide", limit=1)
         remaining = unit_edges.relationship_page(served, source_path, "tide", limit=1, after=page.next_after)
@@ -257,6 +287,74 @@ def test_assess_anchors_the_far_end_and_later_changes_only_relationships(
     assert excerpt_view.total == 1
     assert [(edge.target_path, edge.target) for edge in excerpt_view.edges] == [(target_path, None)]
 
+
+def test_assess_keeps_an_exact_anonymous_end_on_its_edited_page(served, writer):  # noqa: F811
+    path = "Knowledge Base/Notes/Observations/Lantern.md"
+    source = (
+        b"---\ntitle: Lantern\ntype: insight\nstatus: active\n"
+        b"exomem_id: 1e553224-341b-48d3-99a5-037ce6db7798\n---\n\n# Lantern\n\n"
+        b"- [rule] Keep the spare lamp handy.\n\n"
+        b"## Claim\n- category: rule\n- id: lantern\n\nUse the lantern after dusk.\n"
+    )
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Record both lamp rules.", puts=(write.PagePut(path, source),),
+    ))
+    with library_scope():
+        target, subject = semantic_index.selected_parent_index_state(served, path).document.units
+        fragment = target.unit_ref.rpartition("#")[2]
+        change = dict(
+            path=path, operation="assess", unit_ref=subject.unit_ref, check_by="2026-12-09",
+            relations=[{"kind": "supports", "target": f"[[#{fragment}]]"}],
+            reason="Add the supporting rule and a review date.",
+        )
+        preview = commands.op_observe_memory(served, **change, validate_only=True)
+        commands.op_observe_memory(served, **change, transition_token=preview["semantic"]["transition_token"])
+        target_read = commands.read_memory_stored(served, path, unit_ref=target.unit_ref)
+    assert target_read["unit"]["content"] == "Keep the spare lamp handy."
+    assert target_read["unit"]["anchor"] is not None
+    assert b"- check_by: 2026-12-09" in stored_body(served, path)
+    assert rows(served, """
+        SELECT target.anchor FROM store_relationships AS edge
+        JOIN store_unit_ids AS target ON target.id = edge.target_unit_id
+        WHERE edge.relation_type = 'supports' AND edge.retired_revision IS NULL
+    """) == [(target_read["unit"]["anchor"],)]
+
+
+def test_same_page_relationship_does_not_rebind_a_legacy_duplicate(served, writer):  # noqa: F811
+    path = "Knowledge Base/Notes/Observations/Lamp.md"
+    source = (
+        b"---\ntitle: Lamp\ntype: insight\nstatus: active\n"
+        b"exomem_id: 1e553224-341b-48d3-99a5-037ce6db7798\n---\n\n# Lamp\n\n"
+        b"- [rule] Keep the spare lamp handy.\n- [rule]  Keep the spare lamp handy.\n"
+    )
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Record both copies of the lamp rule.", puts=(write.PagePut(path, source),),
+    ))
+    with library_scope():
+        first, second = semantic_index.selected_parent_index_state(served, path).document.units
+        assert first.content == second.content and first.fingerprint != second.fingerprint
+        assert first.source_hash != second.source_hash
+        fragment = second.unit_ref.rpartition("#")[2]
+        arguments = dict(
+            path=path, unit_ref=first.unit_ref, expected_fingerprint=first.fingerprint,
+            kind="claim", category="rule", content="Use the lantern after dusk.",
+            relations=[{"kind": "supports", "target": f"[[#{fragment}]]"}],
+            reason="Clarify the first rule and retain the supporting rule.",
+        )
+        preview = commands.op_observe_memory(served, operation="validate", **arguments)
+        commands.op_observe_memory(
+            served, operation="update", transition_token=preview["semantic"]["transition_token"], **arguments,
+        )
+        original_first = f"{first.parent_ref}#unit-{first.fingerprint}"
+        original_second = f"{second.parent_ref}#unit-{second.fingerprint}"
+        for reference in (first.unit_ref, original_first):
+            assert commands.read_memory_stored(served, path, unit_ref=reference)["unit"]["content"] == (
+                "Use the lantern after dusk."
+            )
+        for reference in (second.unit_ref, original_second):
+            assert commands.read_memory_stored(served, path, unit_ref=reference)["unit"]["content"] == (
+                "Keep the spare lamp handy."
+            )
 
 def test_relation_file_carries_locators_and_keeps_managed_block_out_of_page_bytes():
     page = b"\xef\xbb\xbf---\r\ntitle: Tide\r\n---\r\n\r\n# Tide\r\n\r\nThe tide is high."
@@ -422,10 +520,11 @@ def test_supersede_refuses_a_relationship_that_lands_after_preflight(
 
 
 def test_personal_recall_omits_a_claim_replaced_by_a_stored_link(served, writer, monkeypatch):  # noqa: F811
+    from test_context_catalogue import _built
+
     from exomem import lexstore
     from exomem.collection_store.preview import unbound
     from exomem.writer_lease import invoke_command
-    from test_context_catalogue import _built
 
     predecessor = "Knowledge Base/Notes/Observations/Beacon.md"
     successor = "Knowledge Base/Notes/Observations/Inspection.md"

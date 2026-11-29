@@ -46,8 +46,18 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, TypeVar
 
-from .. import held_fs, lexstore, media_capacity, memory_refs, private_state, state_paths, vault
+from .. import (
+    held_fs,
+    lexstore,
+    media_capacity,
+    memory_refs,
+    private_state,
+    state_paths,
+    unit_references,
+    vault,
+)
 from ..cli_ops import OpError
+from ..collection_store import edit_back
 from ..collection_store import ownership as collection_ownership
 from ..media_store import DEFER, SUPPRESS
 from . import media, ownership, projector, read, relationship_files, write
@@ -206,7 +216,7 @@ class ImportReport:
     media_attempted: int = 0
     #: Media binaries whose file the media store itself evicted or restored: no outside change.
     managed: list[str] = field(default_factory=list)
-    #: Media binaries that a media store read holds open now, left for the watcher to look at again.
+    #: Paths that the watcher looks at again. A media read can hold a binary or a page can still be settling.
     deferred: list[str] = field(default_factory=list)
     #: Paths whose stored content needed no change or hold.
     unchanged: int = 0
@@ -949,6 +959,14 @@ class Importer:
         if facts.held or disk.body is None:
             self._hold(writer, rel, HELD_EDIT, facts, disk.sha256, disk.body, report)
             return
+        if facts.page is not None and disk.version is not None:
+            latest = max(disk.version.mtime_ns, disk.version.change_time_ns)
+            if (
+                time.time_ns() - latest < edit_back.SETTLE_SECONDS * 1_000_000_000
+                and unit_references.has_stored_references(writer.connection, rel)
+            ):
+                report.deferred.append(rel)
+                return
         base = facts.manifest or facts.page
         # One test says whether the store has moved since the file was projected: the commit's own.
         # An orphaned manifest row is no base: the store holds no page there to overwrite.

@@ -169,6 +169,31 @@ def test_an_intact_relations_block_allows_an_authored_wikilink_to_its_target(
     assert not rows(stored, "SELECT path FROM store_held")
 
 
+def test_an_editor_burst_defers_a_page_with_a_referenced_unit(stored, writer, projecting, importing, monkeypatch):
+    original = b"# Beta\n\n- [rule] Light the lamp. ^lamp\n"
+    commit(writer, puts=(
+        write.PagePut(ALPHA, b"# Alpha\n\n![[Beta#^lamp]]\n"),
+        write.PagePut(BETA, original),
+    ))
+    assert projecting.run_pass().projected == 2
+
+    monkeypatch.setattr(importer.edit_back, "SETTLE_SECONDS", 60)
+    (stored / BETA).write_bytes(original.replace(b" ^lamp", b""))
+    midway = importing.import_paths([BETA])
+    assert midway.deferred == [BETA] and not midway.imported and not midway.held
+    assert rows(stored, "SELECT body FROM store_pages WHERE path = ?", BETA) == [(original,)]
+
+    final = original.replace(b"Light", b"Check")
+    (stored / BETA).write_bytes(final)
+    assert importing.import_paths([BETA]).deferred == [BETA]
+    assert not imports(stored, BETA)
+
+    monkeypatch.setattr(importer.edit_back, "SETTLE_SECONDS", 0)
+    assert importing.import_paths([BETA]).imported == [BETA]
+    assert rows(stored, "SELECT body FROM store_pages WHERE path = ?", BETA) == [(final,)]
+    assert imports(stored, BETA) == [(BETA, "outside editor")]
+
+
 @pytest.mark.parametrize(
     ("edit_body", "sweep"),
     [(False, False), (False, True), (True, False)],

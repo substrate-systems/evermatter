@@ -14,7 +14,7 @@ from pathlib import Path
 
 from .. import epistemic_graph, lexstore, memory_refs, vault
 from ..governance import page_admission
-from . import projection
+from . import block_names, projection
 
 #: How many differing keys a refusal names per table.
 KEYS_REPORTED = 5
@@ -46,7 +46,9 @@ def derive_expected(vault_root: Path, path: Path) -> None:
         memory_refs.create_identity_schema(conn)
         vault.create_inbound_schema(conn)
         page_admission.create_schema(conn)
+        block_names.create_schema(conn)
         lexstore.derive_catalogue_rows(vault_root, conn)
+        block_names.derive_catalogue(conn)
         epistemic_graph.derive_row_tables(vault_root, conn)
         memory_refs.derive_identities(vault_root, conn)
         vault.derive_inbound_rows(vault_root, conn)

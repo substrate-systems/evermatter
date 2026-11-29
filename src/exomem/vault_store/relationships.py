@@ -7,9 +7,13 @@ from collections.abc import Generator, Iterable, Iterator
 from contextlib import closing
 from dataclasses import asdict, dataclass
 from sqlite3 import Connection, OperationalError
+from typing import TYPE_CHECKING
 
 from .. import memory_refs
 from ..cli_ops import OpError
+
+if TYPE_CHECKING:
+    from .unit_anchors import AliasRebinding
 
 UnitLocator = tuple[str, str, str | None]
 
@@ -98,6 +102,8 @@ class Change:
     projected_base: ProjectedBase | None = None
     supersession_check: SupersessionCheck | None = None
     expected_retirement: tuple[str, tuple[RelationshipKey, ...], int] | None = None
+    expected_incident: tuple[str, frozenset[str]] | None = None
+    aliases: tuple[AliasRebinding, ...] = ()
 
 
 def incident(tx: Connection, path: str) -> Generator[BoundRelationship, None, None]:
@@ -170,6 +176,34 @@ def units_on(tx: Connection, path: str) -> Iterator[UnitIdentity]:
         " WHERE parent_path = ? ORDER BY anchor,id", (path,),
     ):
         yield UnitIdentity(*row)
+
+
+def anchor_names(tx: Connection, paths: Iterable[str]) -> dict[str, set[str]]:
+    """Anchor names that still have a stable identity, including retained orphans."""
+    try:
+        names = tx.execute(
+            "SELECT unit.parent_path, unit.anchor FROM json_each(?) AS wanted"
+            " CROSS JOIN store_unit_ids AS unit ON unit.parent_path = wanted.value",
+            (json.dumps(tuple(dict.fromkeys(paths))),),
+        )
+    except OperationalError:
+        if tx.execute("SELECT 1 FROM sqlite_schema WHERE name = 'store_unit_ids'").fetchone():
+            raise
+        return {}  # A detached read can reach a store before the writer upgrades it.
+    result: dict[str, set[str]] = {}
+    for path, anchor in names:
+        result.setdefault(path, set()).add(anchor)
+    return result
+
+
+def active_incident_ids(tx: Connection, unit_id: str) -> tuple[str, ...]:
+    """The active relationships at either end of one unit, deduplicating self-links."""
+    return tuple(row[0] for row in tx.execute("""
+        SELECT id FROM store_relationships WHERE source_unit_id = ?1 AND retired_revision IS NULL
+        UNION
+        SELECT id FROM store_relationships WHERE target_unit_id = ?1 AND retired_revision IS NULL
+        ORDER BY id
+    """, (unit_id,)))
 
 
 def outgoing_on(tx: Connection, path: str) -> Iterator[BoundRelationship]:
@@ -427,6 +461,16 @@ def projection_samples(
     ).fetchall()
 
 
+def register_identities(tx: Connection, identities: tuple[UnitIdentity, ...]) -> None:
+    if identities:
+        tx.execute(
+            "INSERT INTO store_unit_ids(id,parent_path,parent_ref,anchor)"
+            " SELECT value->>'id',value->>'parent_path',value->>'parent_ref',value->>'anchor'"
+            " FROM json_each(?)",
+            (json.dumps([asdict(unit) for unit in identities]),),
+        )
+
+
 def apply(
     tx: Connection, change: Change, *, revision: int, reason: str, at: str,
 ) -> set[str]:
@@ -441,6 +485,12 @@ def apply(
         source_id, keys, revision_read = change.expected_retirement
         if last_retirement(tx, source_id, keys) != revision_read:
             raise OpError("RELATIONSHIP_CHANGED", "a relationship changed before the write")
+    if change.expected_incident is not None:
+        path, expected = change.expected_incident
+        with closing(incident(tx, path)) as edges:
+            current = frozenset(edge.relationship.id for edge in edges)
+        if current != expected:
+            raise OpError("RELATIONSHIP_CHANGED", "the copy's relationships changed before the fold")
     if (base := change.projected_base) is not None:
         stamp = tx.execute(
             "SELECT revision FROM store_manifest WHERE path = ?", (base.path,),
@@ -463,13 +513,11 @@ def apply(
         ).fetchone()
         if not current:
             raise OpError("RELATIONSHIP_CHANGED", "a relationship changed before the write")
-    if change.identities:
-        tx.execute(
-            "INSERT INTO store_unit_ids(id,parent_path,parent_ref,anchor)"
-            " SELECT value->>'id',value->>'parent_path',value->>'parent_ref',value->>'anchor'"
-            " FROM json_each(?)",
-            (json.dumps([asdict(unit) for unit in change.identities]),),
-        )
+    register_identities(tx, change.identities)
+    if change.aliases:
+        from .unit_anchors import rebind
+
+        rebind(tx, change.aliases)
     retirements = json.dumps([asdict(edge) for edge in change.retired])
     if change.retired:
         retired = tx.execute(
@@ -533,6 +581,18 @@ def move_page(tx: Connection, old: str, new: str, *, parent_ref: str | None) -> 
         " AND retired_revision IS NULL",
         (new, old, parent_ref),
     )
+
+
+def move_unit(tx: Connection, before: UnitIdentity, after: UnitIdentity) -> None:
+    """Move one locator while every relationship and existing alias keeps its unit id."""
+    if before.id != after.id:
+        raise ValueError("a moved unit keeps its identity")
+    moved = tx.execute("""
+        UPDATE store_unit_ids SET parent_path = ?, anchor = ?, parent_ref = ?
+        WHERE id = ? AND parent_path = ? AND anchor = ? AND parent_ref IS ?
+    """, (*after.locator, before.id, *before.locator))
+    if moved.rowcount != 1:
+        raise OpError("UNIT_LOCATION_CHANGED", "the unit moved before the write; read it again")
 
 
 def reproject_moved(tx: Connection, paths: tuple[str, ...], *, revision: int, at: str) -> None:

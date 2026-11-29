@@ -38,8 +38,21 @@ from ..cli_ops import OpError
 from ..collection_store import admission, authority, capability, connection
 from ..governance import page_admission
 from . import (
-    availability, dependency_pass, derive, graph_state, marker, mode, ownership, read, rederive,
-    relationship_files, verify,
+    alias_portability,
+    availability,
+    block_names,
+    dependency_pass,
+    derive,
+    graph_state,
+    marker,
+    mode,
+    ownership,
+    read,
+    rederive,
+    referrer_review,
+    relationship_files,
+    unit_anchors,
+    verify,
 )
 from .write import Origin, frontmatter_json
 
@@ -137,6 +150,9 @@ def create_owner_schema(
     vault.create_inbound_schema(conn)
     page_admission.create_schema(conn)
     dependency_pass.create_schema(conn)
+    unit_anchors.create_schema(conn)
+    block_names.create_schema(conn)
+    referrer_review.create_schema(conn)
     after = schema_objects(conn)
     return (
         {n: t for n, t in middle.items() if n not in before},
@@ -188,6 +204,7 @@ def _derive_links(vault_root: Path, conn: sqlite3.Connection) -> None:
     try:
         vault.derive_inbound_rows(vault_root, conn)
         page_admission.derive_files(vault_root, conn)
+        block_names.derive_catalogue(conn)
         conn.execute("COMMIT")
     except BaseException:
         conn.execute("ROLLBACK")
@@ -566,7 +583,7 @@ def _graph_sidecar_report(differences: tuple[verify.Difference, ...]) -> dict:
     }
 
 
-def apply_route(vault_root: Path, *, why: str) -> dict:
+def apply_route(vault_root: Path, *, why: str, aliases_from: Path | None = None) -> dict:
     """Move the vault into store mode as the offline owner, or refuse and leave file mode as it was."""
     if not isinstance(why, str) or not why.strip():
         raise ValueError("a store-mode migration needs a reason")
@@ -575,7 +592,7 @@ def apply_route(vault_root: Path, *, why: str) -> dict:
     result = admission.store_mode_route(
         root,
         "store-mode migrate",
-        lambda session, token, writer: _cutover(root, session, token, writer, why=why),
+        lambda session, token, writer: _cutover(root, session, token, writer, why=why, aliases_from=aliases_from),
     )
     refresh_review_advice(root, result)
     # What the replica says once the hand-back ran: "store" means that a file-mode start on another
@@ -606,7 +623,7 @@ def refresh_review_advice(root: Path, result: dict) -> None:
         }
     result.setdefault("timings", {})["review_advice_s"] = round(time.monotonic() - started, 3)
 
-def _cutover(root: Path, session, token, writer, *, why: str) -> dict:
+def _cutover(root: Path, session, token, writer, *, why: str, aliases_from: Path | None = None) -> dict:
     """Stage, verify, then install under the lease; the report carries each phase's seconds."""
     state_dir = state_paths.ensure_vault_state_dir(root)
     remove_stale_staging(root)
@@ -625,6 +642,7 @@ def _cutover(root: Path, session, token, writer, *, why: str) -> dict:
         state_migration.recorded_descriptor_ids(root) or ()
     )
     timings: dict[str, float] = {}
+    restored_aliases = 0
     with tempfile.TemporaryDirectory(prefix=STAGING_PREFIX, dir=state_dir) as scratch:
         work = Path(scratch)
         expected = work / "expected.sqlite"
@@ -635,6 +653,14 @@ def _cutover(root: Path, session, token, writer, *, why: str) -> dict:
             started = time.perf_counter()
             comparison, unprojected = verify_staged(conn, expected, work)
             timings["verify_s"] = time.perf_counter() - started
+            if aliases_from is not None and not comparison.differences and not unprojected:
+                conn.execute("BEGIN IMMEDIATE")
+                try:
+                    restored_aliases = alias_portability.restore(root, conn, aliases_from)
+                    conn.execute("COMMIT")
+                except BaseException:
+                    conn.execute("ROLLBACK")
+                    raise
         if comparison.differences or unprojected:
             raise OpError(
                 "VAULT_STORE_VERIFICATION_FAILED",
@@ -671,6 +697,7 @@ def _cutover(root: Path, session, token, writer, *, why: str) -> dict:
         "binaries": staged.binaries,
         "skipped": _skipped_report(staged.skipped),
         "verified_tables": len(comparison.tables),
+        **({"unit_aliases_restored": restored_aliases} if aliases_from is not None else {}),
         "graph_sidecar": _graph_sidecar_report(staged.graph_sidecar),
         **({"graph_catch_up": caught_up} if caught_up else {}),
         "timings": {name: round(seconds, 2) for name, seconds in timings.items()},
@@ -852,10 +879,10 @@ def _install_rows(
             *staged.lexical_tables,
             *staged.graph_tables,
             *staged.refs_tables,
-            *staged.link_tables,
             "store_pages",
             "store_binaries",
             "store_unit_ids",
+            *staged.link_tables,
             "store_relationships",
             "store_relationship_history",
         ):

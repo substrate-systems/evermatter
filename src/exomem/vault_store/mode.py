@@ -230,6 +230,7 @@ STORE_FIGURES = (
     "derived_failed",
     "derived_failed_by_code",
     "oldest_derivation_age_seconds",
+    "unit_anchors",
 )
 
 
@@ -297,7 +298,7 @@ def _reason(error: Exception) -> str:
 
 
 def _store_figures(vault_root: Path) -> dict:
-    from . import derivation, read, rederive
+    from . import derivation, read, rederive, unit_anchors
 
     reader, _ = connection._open_read_only(
         connection.store_path(vault_root), connection.BUSY_TIMEOUT_MS
@@ -335,6 +336,10 @@ def _store_figures(vault_root: Path) -> dict:
             reader.execute("SELECT kind, COUNT(*) FROM store_held GROUP BY kind").fetchall()
         )
         unowned = read.unowned_sweep(reader)
+        anchors = (
+            unit_anchors.figures(vault_root, reader)
+            if "store_unit_anchor_requests" in present else UNKNOWN
+        )
     return {
         "revision": revision,
         "release": release,
@@ -358,4 +363,5 @@ def _store_figures(vault_root: Path) -> dict:
         "parser_version": registry.parser_version if registry.parser_version is not None else UNKNOWN,
         "required_parser_version": semantic_index.PARSER_VERSION,
         "unowned_rows_as_of": unowned.get("at"),
+        "unit_anchors": anchors,
     }
