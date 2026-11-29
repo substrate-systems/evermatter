@@ -1114,7 +1114,14 @@ async def test_signed_mcp_receipt_reply_does_not_wait_for_diagnostics(
     from _public_call import public_call
     from anyio import to_thread
 
-    from exomem import call_ledger, log_events, write_intake, write_intake_access, writer_lease
+    from exomem import (
+        auth_sessions,
+        call_ledger,
+        log_events,
+        write_intake,
+        write_intake_access,
+        writer_lease,
+    )
     from exomem.governance import authorization_transport
 
     identifier = "c" * 32
@@ -1160,6 +1167,9 @@ async def test_signed_mcp_receipt_reply_does_not_wait_for_diagnostics(
             authorization_observed.set()
 
     monkeypatch.setattr(authorization_transport, "_observe_authorization", observe_authorization)
+    # The sinks are under test. An instant login recheck keeps a loaded runner from spending its allowance first.
+    monkeypatch.setattr(auth_sessions, "origin_login_state_sync",
+                        lambda _who, *, require_owner=False: auth_sessions.OriginLogin.VALID)
     if sink == "trace":
         log_info = server._call_log.info
 
