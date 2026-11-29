@@ -1438,6 +1438,7 @@ def _bounded_empty_policy_tree(root: Path) -> bool | None:
     pruned = _OPERATIONAL_DIRECTORIES | {_CURATION_DIRECTORY}
     pending = [root]
     scanned = {}
+    uncertain = False
     remaining = 256  # An empty policy needs only a small, bounded name census.
     while pending:
         current = pending.pop()
@@ -1455,17 +1456,16 @@ def _bounded_empty_policy_tree(root: Path) -> bool | None:
                     continue
                 path = Path(entry.path)
                 relative = path.relative_to(root).as_posix()
-                if entry.is_symlink():
-                    return None
                 if entry.is_dir(follow_symlinks=False):
                     pending.append(path)
                     continue
-                if not entry.is_file(follow_symlinks=False):
-                    return None
                 if is_conflict_copy(entry.name) or _document_kind(relative) is not None:
                     return False
-                if _document_kind(relative.casefold()) is not None:
-                    return None  # Ambiguous casing cannot prove a policy absent.
+                if not entry.is_file(follow_symlinks=False) or _document_kind(relative.casefold()) is not None:
+                    # An unfamiliar entry cannot prove emptiness or hide a known policy input.
+                    uncertain = True
+    if uncertain:
+        return None
     for directory, stamp in scanned.items():
         request_budget.checkpoint()
         if directory_stamp(directory) != stamp:

@@ -37,7 +37,8 @@ from exomem.governance import connector_boundary, receipts
     "before-admission", "during-writer-check", "after-commit", "queued-access-change", "queued-oversized-access",
     "after-contributors", "receipt-storage-unavailable", "compatible-append", "connector-restricted",
     "revoked-during-refresh", "new-hold", "compatible-two-appends", "revoked-during-second-refresh",
-    "access-after-store-read",
+    "access-after-store-read", "compatible-three-appends", "third-write-changes-contributor",
+    "contributor-after-cutoff",
 ])
 async def test_records_wire_disclosure_matches_the_sidecar_commit(
     managed, service, monkeypatch, tmp_path, surface, cut,  # noqa: F811 - shared pytest fixtures
@@ -70,6 +71,8 @@ async def test_records_wire_disclosure_matches_the_sidecar_commit(
                 item={"title": "Witnessed row", "target_path": note_path},
                 why="record the witness")["outcome"] == "committed"
     query = {"action": "query", "collection": CID, "columns": ["title", "target_path"]}
+    first = store_server.call(lambda: call(root, "record_memory", **query), read_only=True, wake_maintenance=False)
+    witness, = (row for row in first["rows"] if row["title"] == "Witnessed row")
     entered, finish, retired = (threading.Event() for _ in range(3))
     prepared = threading.Event()
     real_origin_check = auth_sessions.origin_session_active
@@ -81,7 +84,8 @@ async def test_records_wire_disclosure_matches_the_sidecar_commit(
 
     async def live_origin(who):
         still_live = (cut.startswith("queued-") or cut in {"receipt-storage-unavailable", "compatible-append", "connector-restricted", "new-hold",
-                                 "compatible-two-appends", "access-after-store-read"}
+                                 "compatible-two-appends", "access-after-store-read", "compatible-three-appends",
+                                 "third-write-changes-contributor", "contributor-after-cutoff"}
                       or not retired.is_set())
         return still_live and await real_origin_check(who)
 
@@ -137,7 +141,8 @@ async def test_records_wire_disclosure_matches_the_sidecar_commit(
     monkeypatch.setattr(receipts, "_receipt_append_target", prepare)
     monkeypatch.setattr(service.manager, "validate_fencing_token", verify_writer)
     if cut in {"after-contributors", "compatible-append", "connector-restricted", "revoked-during-refresh",
-               "new-hold", "compatible-two-appends", "revoked-during-second-refresh"}:
+               "new-hold", "compatible-two-appends", "revoked-during-second-refresh", "compatible-three-appends",
+               "third-write-changes-contributor"}:
         from exomem.collection_store.governance import OperationAuthorization
 
         prove = OperationAuthorization._require_query_sources
@@ -150,15 +155,24 @@ async def test_records_wire_disclosure_matches_the_sidecar_commit(
             if not owner_only or not prepared.is_set() or retired.is_set():
                 return
             if cut in {"compatible-append", "revoked-during-refresh", "compatible-two-appends",
-                       "revoked-during-second-refresh"}:
-                required = 2 if cut in {"compatible-two-appends", "revoked-during-second-refresh"} else 1
+                       "revoked-during-second-refresh", "compatible-three-appends", "third-write-changes-contributor"}:
+                required = 1
+                if cut in {"compatible-two-appends", "revoked-during-second-refresh"}:
+                    required = 2
+                elif cut in {"compatible-three-appends", "third-write-changes-contributor"}:
+                    required = 3
                 if moves < required:
                     moves += 1
                     finish.set()
                     with ThreadPoolExecutor(max_workers=1) as writer:
-                        append = writer.submit(call, root, "record_memory", action="append", collection=CID,
-                                               item={"title": f"Later row {moves}"}, why="record the later row")
-                        assert append.result(timeout=5)["outcome"] == "committed"
+                        if cut == "third-write-changes-contributor" and moves == required:
+                            mutation = writer.submit(call, root, "record_memory", action="update", collection=CID,
+                                                     item_id=witness["id"], changes={"target_path": ""},
+                                                     why="remove the contributor's target")
+                        else:
+                            mutation = writer.submit(call, root, "record_memory", action="append", collection=CID,
+                                                     item={"title": f"Later row {moves}"}, why="record the later row")
+                        assert mutation.result(timeout=5)["outcome"] == "committed"
                     if cut in {"revoked-during-refresh", "revoked-during-second-refresh"} or moves < required:
                         return
             if cut == "new-hold":
@@ -171,18 +185,28 @@ async def test_records_wire_disclosure_matches_the_sidecar_commit(
             retired.set()
 
         monkeypatch.setattr(OperationAuthorization, "_require_query_sources", change_after_proof)
-    if cut == "access-after-store-read":
+    if cut in {"access-after-store-read", "contributor-after-cutoff"}:
         from exomem.collection_store import governance
 
         unchanged = governance.records_release_unchanged
 
-        def change_access_after_store_read(handle, proof, head):
+        def change_after_source_cutoff(handle, proof, head):
             result = unchanged(handle, proof, head)
-            access.access_config_path(root).write_text("excluded: ['Records/**']\n", encoding="utf-8")
-            retired.set()
+            if not retired.is_set():
+                assert result
+                if cut == "access-after-store-read":
+                    access.access_config_path(root).write_text("excluded: ['Records/**']\n", encoding="utf-8")
+                else:
+                    finish.set()
+                    with ThreadPoolExecutor(max_workers=1) as writer:
+                        result_future = writer.submit(call, root, "record_memory", action="update", collection=CID,
+                                                      item_id=witness["id"], changes={"target_path": ""},
+                                                      why="remove the contributor's target")
+                        assert result_future.result(timeout=5)["outcome"] == "committed"
+                retired.set()
             return result
 
-        monkeypatch.setattr(governance, "records_release_unchanged", change_access_after_store_read)
+        monkeypatch.setattr(governance, "records_release_unchanged", change_after_source_cutoff)
     if cut == "connector-restricted":
         release_view = connector_boundary.release_view
 
@@ -235,10 +259,18 @@ async def test_records_wire_disclosure_matches_the_sidecar_commit(
                 response = await doors.local.post("/api/record_memory", headers={"Authorization": f"Bearer {local}"},
                                                   json=query)
             assert retired.is_set(), response.text
-            if cut in {"after-commit", "compatible-append", "compatible-two-appends"}:
+            if cut in {"after-commit", "compatible-append", "compatible-two-appends", "compatible-three-appends",
+                       "contributor-after-cutoff"}:
                 assert response.status_code == 200
                 assert "Witnessed row" in response.text and "Later row" not in response.text
+                assert first["snapshot"] in response.text
                 assert len(committed_disclosures) == 1
+            elif cut == "third-write-changes-contributor":
+                assert first["snapshot"] not in response.text and note_path not in response.text
+                if "COLLECTION_STORE_BUSY" in response.text:
+                    assert not committed_disclosures
+                else:
+                    assert "Witnessed row" in response.text and len(committed_disclosures) <= 1
             elif cut in {"new-hold", "access-after-store-read"}:
                 assert "Witnessed row" not in response.text
                 assert "COLLECTION_STORE_BUSY" in response.text

@@ -9755,24 +9755,19 @@ def invoke_command(
                         store_governance.OperationAuthorization.refuse(store_governance._StaleQueryHistoryProjection)
                     head, access_stamp = store_governance.recheck_records_query_release(root, detached, records_proof)
                 if transport_release is not None:
-                    transport_release.require_origin()
-                    if detached is not None:
-                        # A compatible append can move the head without invalidating the page.
-                        # Recheck contributors twice at most, under the original deadline.
-                        for _attempt in range(2):
-                            if store_governance.records_release_unchanged(detached, records_proof, head):
-                                break
-                            head, stamp = store_governance.recheck_records_query_release(root, detached, records_proof)
-                            if stamp != access_stamp:
-                                store_governance.OperationAuthorization.refuse(
-                                    store_governance._StaleQueryHistoryProjection,
-                                )
-                            transport_release.require_origin()
-                        else:
-                            if not store_governance.records_release_unchanged(detached, records_proof, head):
-                                store_governance.OperationAuthorization.refuse(
-                                    store_governance._StaleQueryHistoryProjection,
-                                )
+                    # Keep issuer waits bounded. After the last wait, a moved head
+                    # still requires a fresh local proof of this page's contributors.
+                    for _attempt in range(3):
+                        transport_release.require_origin()
+                        if detached is None or store_governance.records_release_unchanged(
+                            detached, records_proof, head,
+                        ):
+                            break
+                        head, stamp = store_governance.recheck_records_query_release(root, detached, records_proof)
+                        if stamp != access_stamp:
+                            store_governance.OperationAuthorization.refuse(store_governance._StaleQueryHistoryProjection)
+                # The last canonical read fixes the source cutoff. Check local
+                # disclosure authority against that page before the receipt commits.
                 with policy.bounded_empty_release_policy(root) as empty:
                     current_access = access.publication_policy_snapshot(root) if empty else None
                     if (current_access is None or current_access.fingerprint != access_stamp
