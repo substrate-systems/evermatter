@@ -16,8 +16,10 @@
 
 ## 3. Delivery
 
-- [ ] 3.1 Regenerate the skill contract stamps, the plugin tree and the cloud plugin copies; run the scoped tests and one independent review.
+- [x] 3.1 Regenerate the skill contract stamps, the plugin tree and the cloud plugin copies; run the scoped tests and one independent review.
+  - PR #3237 regenerated the shipped artifacts, passed its scoped CI checks, and received independent approval on f3bc02d.
 - [x] 3.2 Prove on real models that the rewritten skills route tasks to the right calls at least as often as the old ones, on the same cases.
   - Nine cases, one per workflow, written by a lane that never read the skills; Sonnet, one draw, main against the branch.
   - Calls the server refused for their shape: main 2, branch 0 after one repair round on the two cases that exposed guessed arguments. Both arms called every expected tool, kept the forbidden-write cases clean and changed exactly the pages each key requires.
-- [ ] 3.3 Merge, release, and synchronize this delta into the canonical specs and archive the change.
+- [x] 3.3 Merge, release, and synchronize this delta into the canonical specs and archive the change.
+  - PR #3237 merged as 2dcfc01f. The published v0.209.0 tag contains that commit.

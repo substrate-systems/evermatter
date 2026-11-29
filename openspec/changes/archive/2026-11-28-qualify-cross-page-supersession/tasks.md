@@ -7,4 +7,4 @@
 ## 2. Review and delivery
 
 - [x] 2.1 Record the audit window, reviewed claims, stale count and dated evidence behind each confirmed conflict. Give the uninspected remainder when known.
-- [ ] 2.2 Verify scoped regressions, bounded activation cost and the release.
+- [x] 2.2 Verify scoped regressions, bounded activation cost and the release.
