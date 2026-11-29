@@ -988,8 +988,13 @@ def load_active_projection_runtime(
     preactivated = _preactivated_runtime(root)
     if preactivated is not None:
         release_profile = projected_serving_release_profile()
+        # Projected rows freeze scope membership at publication and carry no class generation, so a class
+        # policy cannot trust them to reflect current classes; such a vault serves no projected retrieval.
+        from . import policy as policy_module
+
         if (
             not _PROJECTED_SERVING_RELEASE_ACCEPTED
+            or policy_module.load(root).sensitivity_scopes
             or release_profile is None
             or not _runtime_supports_release_profile(
                 preactivated,
