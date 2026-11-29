@@ -606,7 +606,9 @@ def emit_boundary_receipt(
 
     def append(**event):
         with ExitStack() as commit:
-            if admit is not None:
+            # Credential audits keep the receipt deadline. Only page disclosure
+            # runs the page's source proof and chooses its cutoff.
+            if admit is not None and event["event_type"] == "disclosure":
                 event["admit"] = lambda: commit.enter_context(admit())
             if bounded_evidence:
                 event["bounded_evidence"] = True

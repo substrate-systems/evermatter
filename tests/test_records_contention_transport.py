@@ -1,6 +1,7 @@
 """A Records disclosure receipt and its authenticated reply share one outcome."""
 
 import asyncio
+import json
 import shutil
 import sqlite3
 import threading
@@ -232,7 +233,25 @@ async def test_records_wire_disclosure_matches_the_sidecar_commit(
             if cut in {"after-commit", "compatible-appends", "contributor-after-cutoff"}:
                 assert response.status_code == 200
                 assert "Witnessed row" in response.text and "Later row" not in response.text
-                assert first["snapshot"] in response.text
+                if "text/event-stream" in response.headers.get("content-type", ""):
+                    events = (
+                        json.loads(line.removeprefix("data:"))
+                        for line in response.text.splitlines()
+                        if line.startswith("data:") and line.removeprefix("data:").strip()
+                    )
+                    envelope = next(event for event in events if "result" in event)
+                else:
+                    envelope = response.json()
+                if surface == "mcp":
+                    result = envelope["result"]
+                    envelope = result["structuredContent"]
+                    if "data" not in envelope and "rows" not in envelope:
+                        envelope = json.loads(result["content"][0]["text"])
+                page = envelope.get("data", envelope)
+                assert "snapshot" in page, page
+                assert page["snapshot"] == first["snapshot"]
+                shown, = (row for row in page["rows"] if row["title"] == "Witnessed row")
+                assert shown["target_path"] == note_path
                 assert len(committed_disclosures) == 1
             elif cut == "contributor-before-cutoff":
                 assert first["snapshot"] not in response.text and note_path not in response.text
