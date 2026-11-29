@@ -36,7 +36,8 @@ from exomem.governance import connector_boundary, receipts
 @pytest.mark.parametrize("cut", [
     "before-admission", "during-writer-check", "after-commit", "queued-access-change", "queued-oversized-access",
     "after-contributors", "receipt-storage-unavailable", "compatible-append", "connector-restricted",
-    "revoked-during-refresh", "new-hold",
+    "revoked-during-refresh", "new-hold", "compatible-two-appends", "revoked-during-second-refresh",
+    "access-after-store-read",
 ])
 async def test_records_wire_disclosure_matches_the_sidecar_commit(
     managed, service, monkeypatch, tmp_path, surface, cut,  # noqa: F811 - shared pytest fixtures
@@ -79,7 +80,8 @@ async def test_records_wire_disclosure_matches_the_sidecar_commit(
         assert finish.wait(10)
 
     async def live_origin(who):
-        still_live = (cut.startswith("queued-") or cut in {"receipt-storage-unavailable", "compatible-append", "connector-restricted", "new-hold"}
+        still_live = (cut.startswith("queued-") or cut in {"receipt-storage-unavailable", "compatible-append", "connector-restricted", "new-hold",
+                                 "compatible-two-appends", "access-after-store-read"}
                       or not retired.is_set())
         return still_live and await real_origin_check(who)
 
@@ -135,27 +137,30 @@ async def test_records_wire_disclosure_matches_the_sidecar_commit(
     monkeypatch.setattr(receipts, "_receipt_append_target", prepare)
     monkeypatch.setattr(service.manager, "validate_fencing_token", verify_writer)
     if cut in {"after-contributors", "compatible-append", "connector-restricted", "revoked-during-refresh",
-               "new-hold"}:
+               "new-hold", "compatible-two-appends", "revoked-during-second-refresh"}:
         from exomem.collection_store.governance import OperationAuthorization
 
         prove = OperationAuthorization._require_query_sources
 
-        moved = False
+        moves = 0
 
         def change_after_proof(operation, evidence, *, owner_only=False):
-            nonlocal moved
+            nonlocal moves
             prove(operation, evidence, owner_only=owner_only)
             if not owner_only or not prepared.is_set() or retired.is_set():
                 return
-            if cut in {"compatible-append", "revoked-during-refresh"} and not moved:
-                moved = True
-                finish.set()
-                with ThreadPoolExecutor(max_workers=1) as writer:
-                    append = writer.submit(call, root, "record_memory", action="append", collection=CID,
-                                           item={"title": "Later row"}, why="record the later row")
-                    assert append.result(timeout=5)["outcome"] == "committed"
-                if cut == "revoked-during-refresh":
-                    return
+            if cut in {"compatible-append", "revoked-during-refresh", "compatible-two-appends",
+                       "revoked-during-second-refresh"}:
+                required = 2 if cut in {"compatible-two-appends", "revoked-during-second-refresh"} else 1
+                if moves < required:
+                    moves += 1
+                    finish.set()
+                    with ThreadPoolExecutor(max_workers=1) as writer:
+                        append = writer.submit(call, root, "record_memory", action="append", collection=CID,
+                                               item={"title": f"Later row {moves}"}, why="record the later row")
+                        assert append.result(timeout=5)["outcome"] == "committed"
+                    if cut in {"revoked-during-refresh", "revoked-during-second-refresh"} or moves < required:
+                        return
             if cut == "new-hold":
                 # A held write changes release eligibility without moving the store's commit head.
                 with closing(sqlite3.connect(runtime.connection.store_path(root))) as database, database:
@@ -166,6 +171,18 @@ async def test_records_wire_disclosure_matches_the_sidecar_commit(
             retired.set()
 
         monkeypatch.setattr(OperationAuthorization, "_require_query_sources", change_after_proof)
+    if cut == "access-after-store-read":
+        from exomem.collection_store import governance
+
+        unchanged = governance.records_release_unchanged
+
+        def change_access_after_store_read(handle, proof, head):
+            result = unchanged(handle, proof, head)
+            access.access_config_path(root).write_text("excluded: ['Records/**']\n", encoding="utf-8")
+            retired.set()
+            return result
+
+        monkeypatch.setattr(governance, "records_release_unchanged", change_access_after_store_read)
     if cut == "connector-restricted":
         release_view = connector_boundary.release_view
 
@@ -218,11 +235,11 @@ async def test_records_wire_disclosure_matches_the_sidecar_commit(
                 response = await doors.local.post("/api/record_memory", headers={"Authorization": f"Bearer {local}"},
                                                   json=query)
             assert retired.is_set(), response.text
-            if cut in {"after-commit", "compatible-append"}:
+            if cut in {"after-commit", "compatible-append", "compatible-two-appends"}:
                 assert response.status_code == 200
                 assert "Witnessed row" in response.text and "Later row" not in response.text
                 assert len(committed_disclosures) == 1
-            elif cut == "new-hold":
+            elif cut in {"new-hold", "access-after-store-read"}:
                 assert "Witnessed row" not in response.text
                 assert "COLLECTION_STORE_BUSY" in response.text
                 assert not committed_disclosures

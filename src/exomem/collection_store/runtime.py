@@ -1834,16 +1834,16 @@ class StoreServer:
             if records_query:
                 from .. import access
 
+                access_state = access.bounded_policy_state(self.root)
+                if access_state is not None and access_state[1]["excluded"]:
+                    return ordinary(scope)
                 empty_policy = scope.enter_context(policy.bounded_empty_release_policy(self.root))
                 if empty_policy is False:
                     return ordinary(scope)
                 if empty_policy is None:
                     raise connection.busy("the Records release policy could not be verified within its read allowance")
-                access_state = access.bounded_policy_state(self.root)
                 if access_state is None:
                     raise connection.busy("the Records Access policy could not be verified within its read allowance")
-                if access_state[1]["excluded"]:
-                    return ordinary(scope)
                 scope.enter_context(access.bind_bounded_policy(self.root, access_state))
                 if not self.permits_records_snapshot():
                     return ordinary(scope)

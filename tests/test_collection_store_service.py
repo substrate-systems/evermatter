@@ -2210,16 +2210,26 @@ def test_a_records_snapshot_refuses_a_wide_scan_before_point_reads(service):
     assert "Wide row" in [row["title"] for row in ordinary["rows"]]
 
 
-def test_a_held_records_query_returns_busy_when_policy_emptiness_cannot_be_proved(service):
+@pytest.mark.parametrize("unknown", ["scan-limit", "non-policy-symlink", "scan-limit-with-exclusion"])
+def test_a_held_records_query_returns_busy_when_policy_emptiness_cannot_be_proved(service, unknown, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
 
+    from exomem import access
     from exomem.governance import policy
 
     root, server = service.root, runtime._server(service.root)
     governance = policy.governance_root(root)
     governance.mkdir(parents=True, exist_ok=True)
-    for index in range(257):
-        (governance / f"fixture-{index}.txt").touch()
+    if unknown.startswith("scan-limit"):
+        for index in range(257):
+            (governance / f"fixture-{index}.txt").touch()
+    else:
+        target = governance / "unrelated.txt"
+        target.touch()
+        try:
+            (governance / "shortcut.txt").symlink_to(target)
+        except OSError:
+            pytest.skip("symlinks are unavailable on the test filesystem")
     assert policy.load(root) is policy.EMPTY_POLICY
     entered, release = threading.Event(), threading.Event()
 
@@ -2227,15 +2237,32 @@ def test_a_held_records_query_returns_busy_when_policy_emptiness_cannot_be_prove
         entered.set()
         assert release.wait(5)
 
+    query = dict(action="query", collection=CID, columns=["title"])
+    known_exclusion = unknown == "scan-limit-with-exclusion"
+    if known_exclusion:
+        access.access_config_path(root).write_text("excluded: ['Unrelated/**']\n", encoding="utf-8")
+        run = server.call
+        expected = run(lambda: call(root, "record_memory", **query), read_only=True, wake_maintenance=False)
+
+        def run_ordinary_after_contention(*args, **kwargs):
+            if kwargs.get("read_only"):
+                release.set()
+            return run(*args, **kwargs)
+
+        monkeypatch.setattr(server, "call", run_ordinary_after_contention)
     with ThreadPoolExecutor(max_workers=1) as writer:
         active = writer.submit(server.call, occupy, wake_maintenance=False)
         try:
             assert entered.wait(2)
-            with pytest.raises(OpError) as refused:
-                call(root, "record_memory", action="query", collection=CID, columns=["title"])
-            assert refused.value.code == "COLLECTION_STORE_BUSY"
-            assert "release policy" in refused.value.as_public_dict()["message"]
-            assert not active.done()
+            if known_exclusion:
+                actual = call(root, "record_memory", **query)
+                assert actual["rows"] == expected["rows"] and actual["snapshot"] == expected["snapshot"]
+            else:
+                with pytest.raises(OpError) as refused:
+                    call(root, "record_memory", **query)
+                assert refused.value.code == "COLLECTION_STORE_BUSY"
+                assert "release policy" in refused.value.as_public_dict()["message"]
+                assert not active.done()
         finally:
             release.set()
             active.result(timeout=5)

@@ -131,7 +131,7 @@ def test_missing_dir_yields_empty_singleton(vault: Path) -> None:
 def test_bounded_empty_policy_recognizes_case_variants(vault: Path) -> None:
     _write(vault, "Rules", "restrict", _RULE_A)
     with policy.bounded_empty_release_policy(vault) as qualified:
-        assert qualified is False
+        assert qualified is None
 
 
 def test_valid_scope_and_rule_compile_clean(vault: Path) -> None:

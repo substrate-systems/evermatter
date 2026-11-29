@@ -1455,11 +1455,17 @@ def _bounded_empty_policy_tree(root: Path) -> bool | None:
                     continue
                 path = Path(entry.path)
                 relative = path.relative_to(root).as_posix()
-                if (entry.is_symlink() or is_conflict_copy(entry.name)
-                        or _document_kind(relative.casefold()) is not None):
-                    return False
+                if entry.is_symlink():
+                    return None
                 if entry.is_dir(follow_symlinks=False):
                     pending.append(path)
+                    continue
+                if not entry.is_file(follow_symlinks=False):
+                    return None
+                if is_conflict_copy(entry.name) or _document_kind(relative) is not None:
+                    return False
+                if _document_kind(relative.casefold()) is not None:
+                    return None  # Ambiguous casing cannot prove a policy absent.
     for directory, stamp in scanned.items():
         request_budget.checkpoint()
         if directory_stamp(directory) != stamp:
