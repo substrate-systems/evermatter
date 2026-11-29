@@ -583,7 +583,7 @@ def figures(conn: Connection) -> dict:
         (ATTEMPTS,),
     ).fetchall())
     state = "failed" if failed else "behind" if pending else "current"
-    # The pages that an Entity name change still re-derives on the store thread, after every intent.
+    # The changed Entity names whose pages the store thread still revisits, after every intent.
     walks = name_mention_pass.figures(conn, ATTEMPTS)
     return {
         "derived": state,
@@ -591,8 +591,8 @@ def figures(conn: Connection) -> dict:
         "derived_failed": failed,
         "derived_failed_by_code": by_code,
         "oldest_derivation_age_seconds": _age(oldest),
-        "name_mentions_pending": mode.UNKNOWN if walks is None else walks[0],
-        "name_mentions_failed": mode.UNKNOWN if walks is None else walks[1],
+        "name_changes_pending": mode.UNKNOWN if walks is None else walks[0],
+        "name_changes_failed": mode.UNKNOWN if walks is None else walks[1],
     }
 
 

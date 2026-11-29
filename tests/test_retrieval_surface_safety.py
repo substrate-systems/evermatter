@@ -9,7 +9,7 @@ import pytest
 from _public_call import public_call
 from pydantic import TypeAdapter
 
-from exomem import commands, epistemic_graph
+from exomem import commands, epistemic_graph, index_sync
 from exomem import find as find_module
 from exomem import server as server_module
 from exomem.governance import principal as principal_module
@@ -70,6 +70,51 @@ def test_public_inbound_and_graph_context_label_name_mentions(vault: Path, monke
     context = connect("graph-context", path=entity)
     assert any(edge["origin"] == "name_mention" and edge["source_path"] == source
                for edge in context["graph"]["edges"])
+
+
+def test_entity_name_changes_through_the_mcp_door_move_the_mention(
+    vault: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    entities = "Knowledge Base/Entities/Libraries"
+    note = "Knowledge Base/Notes/Insights/register-note.md"
+    (vault / note).write_text("---\ntype: insight\n---\n\nSable Register replied.\n", encoding="utf-8")
+    epistemic_graph.EpistemicGraphIndex(vault).rebuild_all()
+    server = _build_server(monkeypatch, vault)
+
+    def answer(tool: str, arguments: dict) -> dict:
+        with principal_module.request_scope(principal_module.owner_principal(surface="mcp")):
+            result = asyncio.run(server.call_tool(*public_call(tool, arguments), run_middleware=True)).structured_content
+        index_sync.drain_graph_work(vault)
+        return result.get("result", result)
+
+    def call(tool: str, arguments: dict) -> dict:
+        result = answer(tool, arguments)
+        assert "error" not in result, json.dumps(result)
+        return result
+
+    def mentioning(target: str) -> list[str]:
+        links = call("connect_memory", {"operation": "inbound-links", "target": target})
+        return [row["path"] for row in links.get("derived_mentions", {}).get("mentions", [])]
+
+    call("connect_memory", {
+        "operation": "create-entity", "entity_type": "library", "name": "Sable Register",
+        "summary": "A register office.",
+    })
+    entity = f"{entities}/Sable Register.md"
+    assert note in mentioning(entity)
+
+    renamed = f"{entities}/Sable Register Office.md"
+    call("manage_memory_file", {"operation": "move", "old_path": entity, "new_path": renamed})
+    assert note in mentioning(renamed)
+
+    sharing = {
+        "operation": "create-entity", "entity_type": "library", "name": "Quartz Hall",
+        "summary": "A second office that answers to the same name.", "aliases": ["Sable Register"],
+    }
+    refused = answer("connect_memory", sharing)["error"]["message"]
+    fingerprint = refused.split("candidate_fingerprint: ")[1][:64]
+    call("connect_memory", {**sharing, "identity_decision": {"outcome": "distinct", "candidate_fingerprint": fingerprint}})
+    assert mentioning(renamed) == []
 
 
 def test_get_can_return_bounded_body(vault: Path) -> None:

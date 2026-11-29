@@ -211,12 +211,12 @@ def test_an_entity_receipt_completes_before_its_name_walk(stored, writer, monkey
     with closing(connection.open_reader(connection.store_path(stored))) as reader:
         assert not derivation.holds_back(reader, head)
         figures = derivation.figures(reader)
-    assert (figures["derived_pending"], figures["name_mentions_pending"]) == (0, 1)
+    assert (figures["derived_pending"], figures["name_changes_pending"]) == (0, 1)
     assert store_rows(stored, MENTIONS) == [(20,)]
 
     derivation.drain(stored, writer)
     with closing(connection.open_reader(connection.store_path(stored))) as reader:
-        assert derivation.figures(reader)["name_mentions_pending"] == 0
+        assert derivation.figures(reader)["name_changes_pending"] == 0
     assert store_rows(stored, MENTIONS) == [(21,)]
 
 

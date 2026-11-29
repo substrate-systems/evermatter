@@ -18,7 +18,7 @@ For each unlinked Entity name in prose, the graph SHALL derive one `mentions` ed
 ### Requirement: The connection follows the Entity's names
 
 When an Entity is created, renamed, retired or removed, or its aliases change, the graph SHALL re-derive affected pages. It SHALL use existing name dependencies and lexical candidates for matches whose eligibility changed.
-One derivation batch SHALL re-derive at most 20 such pages. It SHALL queue the rest as ordinary derivation work and report them as pending until they run.
+One derivation batch SHALL re-derive at most 20 such pages. It SHALL keep the rest as durable pending work, keep serving reads meanwhile, and report that work as pending until it runs.
 
 #### Scenario: A new Entity connects to the notes that already named it
 
@@ -33,7 +33,8 @@ One derivation batch SHALL re-derive at most 20 such pages. It SHALL queue the r
 #### Scenario: A large backlog is queued, not dropped
 
 - **WHEN** a new Entity's title appears in more pages than one derivation batch re-derives
-- **THEN** the batch re-derives the bound, queues the rest, and the graph reports the queued pages as pending until they run
+- **THEN** the batch re-derives the bound and keeps the rest as pending work that survives a restart
+- **AND** reads keep serving, and status reports the pending work until it runs
 
 ### Requirement: The connection derives with its page's other graph rows
 
