@@ -697,8 +697,8 @@ _DECLARED_FALLBACK_DISPOSITIONS = {
     # Not a race: a cold process-local resolver cache. The delta is proven
     # complete when it fires, so the queue owns the repair.
     "resolver_snapshot_unavailable": "defer",
-    # An Entity's names changed: the changed Entity paths bound the repair, and
-    # the name dependencies and lexical candidates find the pages that use them.
+    # An Entity's rows landed but its name walks could not be queued: the delta
+    # and the pages the pass rewrote bound the repair.
     "entity_names_changed": "defer",
     # Unknown scope: the sidecar or the delta cannot be trusted to bound it.
     "checkpoint_scope_is_not_paths": "rebuild",
@@ -1060,7 +1060,9 @@ _DECLARED_GENERATION_RECORDING_SITES = {
     # is.
     "epistemic_graph.py::EpistemicGraphIndex::_queue_graph_repair": (
         "the deferring write's own checkpoint scope, widened, never narrowed; or a "
-        "behind publication's movement at the ACKNOWLEDGED generation"
+        "behind publication's movement at the ACKNOWLEDGED generation; or the "
+        "Entities whose name walks a published refresh started, at the generation "
+        "that refresh ACKNOWLEDGED"
     ),
     # A pass-through seam, not a scope decision: it records whatever generation
     # its caller hands it. Its callers are declared below.
@@ -1233,6 +1235,37 @@ def test_entity_name_repair_serves_reads_while_pending_and_survives_a_supersedin
     assert not deferred_index.list_graph_paths(vault)
     assert graph.available()
     assert not mentions()
+
+
+def test_an_entity_name_change_keeps_the_graph_readable_while_its_walk_runs(vault: Path) -> None:
+    entity = "Knowledge Base/Entities/Libraries/Amber Registry.md"
+    (vault / entity).parent.mkdir(parents=True)
+    (vault / PAGE_B).write_text(_page("Earlier note", "Amber Registry replied."), encoding="utf-8")
+    _seed_live_freshness(vault)
+    graph = EpistemicGraphIndex(vault)
+    graph.rebuild_all()
+    epistemic_graph.clear_publication_memos()
+    vault_module.batch_atomic_write(
+        [vault_module.PlannedWrite(
+            vault / entity, "---\ntitle: Amber Registry\ntype: entity\nentity_type: library\nstatus: active\n---\n",
+        )],
+        vault_root=vault,
+    )
+    graph_sync.await_active_rebuild(vault, timeout=30)
+    checkpoint = graph_sync.read_checkpoint(vault)
+    assert checkpoint is not None
+
+    assert graph.available() and not graph.reads_suspended()
+    assert _acknowledged(vault) == int(checkpoint.generation)
+    mentions = graph.inbound_name_mentions(entity, after="", limit=10, reader=None)
+    assert mentions["status"] == "pending"
+    assert deferred_index.list_graph_paths(vault) == [entity]
+
+    index_sync.drain_graph_work(vault)
+
+    assert not deferred_index.list_graph_paths(vault)
+    assert graph.inbound_name_mentions(entity, after="", limit=10, reader=None)["status"] == "available"
+    assert any(edge["origin"] == "name_mention" for edge in graph.edges(source_path=PAGE_B))
 
 
 def test_a_new_name_rederives_no_page_that_only_holds_it_in_another_case(

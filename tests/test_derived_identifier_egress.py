@@ -22,7 +22,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import time
 from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
@@ -32,7 +31,7 @@ from _vault_backend import backend_writer, initialize_backend, page_bytes, prepa
 from _vault_backend import coordinator_url as coordinator_url
 from _vault_backend import vault_backend as vault_backend
 
-from exomem import commands, deferred_index, epistemic_graph, graph_sync, index_sync, writer_lease
+from exomem import commands, epistemic_graph, graph_sync, writer_lease
 from exomem import find as find_module
 from exomem.governance import connector_boundary, egress
 from exomem.governance.principal import (
@@ -756,21 +755,15 @@ def _note(content: str) -> str:
 
 
 def _settle_graph(vault: Path) -> None:
-    """Join every graph flight the previous write started, then drain the graph queue.
+    """Join every graph flight the previous write started.
 
     The block reads the published dependency index, so the write under test
     must see the owner's earlier writes there, as
-    `test_write_time_entity_candidate` arranges with the same join. A file-mode
-    Entity name change queues its repair for the graph drain, which a service
-    runs in the background and this test runs here.
+    `test_write_time_entity_candidate` arranges with the same join.
     """
     for _ in range(5):
         if graph_sync.await_active_rebuild(vault, timeout=30) is None:
-            break
-    deadline = time.monotonic() + 30
-    while deferred_index.list_graph_paths(vault) and time.monotonic() < deadline:
-        if not index_sync.drain_graph_work(vault, limit=64):
-            time.sleep(0.05)  # A background publisher may hold the boundary.
+            return
 
 
 def _remember_reviewed(

@@ -8767,7 +8767,6 @@ class EpistemicGraphIndex:
                 replayed=replayed,
             )
         drain_scope = report.pop("_drain_after_release", None)
-        scoped_repair = report.pop("_scoped_repair_pending", False)
         if drain_scope:
             # Proved stale replayed pages, queued with the delta: repair them BY
             # the drain, O(changed), now that the hold is released. Its rules
@@ -8803,8 +8802,6 @@ class EpistemicGraphIndex:
                     if marker_stands:
                         report["whole_vault"] = 1
                     return report
-                if scoped_repair:
-                    return {"indexed_files": 0, "deferred": 1, "queued": 1, "scoped_repair_pending": 1}
                 log.info("graph replay drain left its repair queued; rebuilding")
             report["_rebuild_after_release"] = 1
             report["_durable_before_rebuild"] = 1
@@ -8928,6 +8925,8 @@ class EpistemicGraphIndex:
         # sources once those are computed. A bail-out enqueues whatever is known
         # at the point it fires; earlier bail-outs know less, and knowing less
         # is not the same as knowing nothing.
+        from .vault_store import name_mention_pass
+
         deferred_scope: set[str] = {
             rel
             for candidate in (*paths, *created_paths)
@@ -9223,6 +9222,7 @@ class EpistemicGraphIndex:
             if (rel := _vault_rel(self.vault_root, Path(path))) is not None
         }
         prepared_names = None
+        changed_names: dict[str, dict[str, frozenset[str]]] = {}
         name_witnesses: dict[str, str] = {}
         if any(rel.startswith(entity_recurrence.entities_prefix()) for rel in delta_rels):
             name_snapshot = self._open_read_snapshot(require_current_projection=False)
@@ -9232,16 +9232,6 @@ class EpistemicGraphIndex:
                 prepared_names, changed_names, name_witnesses = _refresh_entity_name_spellings(
                     self.vault_root, name_snapshot, delta_rels, resolver,
                 )
-            if changed_names:
-                deferred_scope.update(delta_rels)
-                pending = defer("entity_names_changed")
-                if pending is not None:
-                    if graph_checkpoint is None:
-                        return {"indexed_files": 0, "_drain_after_release": sorted(deferred_scope),
-                                "_scoped_repair_pending": True}
-                    pending["scoped_repair_pending"] = 1
-                    return pending
-                return fallback("entity_names_changed")
         resolver_fingerprint: str | None = None
         topology_affected: set[str] = set()
         if topology_changed:
@@ -9356,6 +9346,12 @@ class EpistemicGraphIndex:
                 if (rel := _vault_rel(self.vault_root, Path(path))) is not None
             }
 
+            def start_name_walks(conn: sqlite3.Connection) -> None:
+                # The changed Entities' rows land in this pass and the graph stays readable. Their
+                # name walks run behind them on the graph drain, as the vault store runs its own.
+                if changed_names:
+                    name_mention_pass.restart(conn, changed_names)
+
             def publish_incremental(conn: sqlite3.Connection) -> None:
                 if not (
                     _incremental_projection_identity(self.vault_root) == before
@@ -9368,6 +9364,7 @@ class EpistemicGraphIndex:
                     and freshness.recall_checkpoint(self.vault_root, "vault") == checkpoint
                 ):
                     raise RuntimeError("incremental graph publication proof changed")
+                start_name_walks(conn)
                 self._publish_available_marker_in_transaction(
                     conn,
                     before,
@@ -9380,7 +9377,7 @@ class EpistemicGraphIndex:
                 resolver=resolver,
                 indexed_versions=indexed_versions,
                 resolver_fingerprint=resolver_fingerprint,
-                before_commit=publish_incremental if graph_checkpoint is not None else None,
+                before_commit=publish_incremental if graph_checkpoint is not None else start_name_walks,
                 entity_names=prepared_names,
             )
             if graph_checkpoint is not None:
@@ -9391,6 +9388,13 @@ class EpistemicGraphIndex:
                     and freshness.live_recall_checkpoint(self.vault_root, "vault") == checkpoint
                 ):
                     self._record_complete_read_publication(resolver)
+            # A drain steps the walks only for a queued Entity. The receipt names the generation this
+            # pass acknowledged, which no lineage probe asks about, so its partial set claims nothing.
+            if changed_names and not self._queue_graph_repair(
+                set(changed_names), reason="entity_name_walks", graph_checkpoint=graph_checkpoint,
+            ):
+                stable = True
+                return fallback("entity_names_changed")
             if graph_checkpoint is None:
                 if registry_describes_affected() and self._mark_incremental_available(
                     before,

@@ -159,6 +159,19 @@ def restarted(walks: Sequence[Walk], changed: Mapping[str, Mapping[str, Collecti
     return sorted((*kept, *fresh.values()), key=lambda walk: walk.name_key)
 
 
+def changed_keys(changed: Mapping[str, Mapping[str, Collection[str]]]) -> list[str]:
+    """The name keys that ``changed`` (``name_mentions.changed_spellings``) starts again."""
+    return sorted({key for keys in changed.values() for key in keys})
+
+
+def restart(conn: Connection, changed: Mapping[str, Mapping[str, Collection[str]]]) -> None:
+    """Walk again each changed key, in the caller's transaction; every other key keeps its progress.
+
+    The key's walk is looked up by key, whichever Entity started it, so it keeps that walk's spellings.
+    """
+    store(conn, restarted(for_keys(conn, changed_keys(changed)), changed), ())
+
+
 def store(conn: Connection, remaining: Sequence[Walk], ended: Sequence[Walk]) -> None:
     """Record the walks that continue, and drop the ones that ended, in the caller's transaction."""
     conn.executemany(
@@ -452,8 +465,7 @@ def retain(
     # The owner pass keeps its cursor: the pages it has not reached derive with the current names,
     # and the walk finds the pages it has passed. A changed key starts again: its old position may
     # have passed pages that now mention it.
-    keys = sorted({key for keys in changed.values() for key in keys})
-    store(conn, restarted(for_keys(conn, keys), changed), ())
+    restart(conn, changed)
 
 
 def bump_entity_generation(conn: Connection) -> None:
