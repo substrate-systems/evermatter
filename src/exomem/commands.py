@@ -15260,14 +15260,17 @@ def op_classify_page(
     revert_record: str | None = None,
     expected_hash: str | None = None,
     validate_only: bool = False,
+    inherited_sensitivity: list[str] | None = None,
+    sensitivity_mask: list[str] | None = None,
 ) -> dict:
     """Record which sensitivity classes a page holds, without changing any other byte.
 
-    The page keeps its body, its path and every other frontmatter line; only its `sensitivity`
-    field changes, through the governed pointer write. Pass `sensitivity` with registered class
-    keys, or `[]` to clear them, or `revert_record` with the `pointer_write` id of an earlier
-    classification to return the page to its earlier bytes. `reason` is required and recorded.
-    With `validate_only` nothing is written.
+    The page keeps its body, its path and every other frontmatter line; only one classify field
+    changes, through the governed pointer write. Pass `sensitivity` with registered class keys, or
+    `[]` to clear them; `inherited_sensitivity` with the floor classes to keep (owner only);
+    `sensitivity_mask` with the inherited classes to exclude on this page (owner only, `[]` clears);
+    or `revert_record` with the `pointer_write` id of an earlier classification to return the page
+    to its earlier bytes. `reason` is required and recorded. With `validate_only` nothing is written.
     """
     from . import classify_page
 
@@ -15276,6 +15279,7 @@ def op_classify_page(
     try:
         return classify_page.classify(
             vault_root, path=path, sensitivity=sensitivity, reason=reason,
+            inherited_sensitivity=inherited_sensitivity, sensitivity_mask=sensitivity_mask,
             revert_record=revert_record, expected_hash=expected_hash, validate_only=validate_only,
         )
     except classify_page.ClassifyError as error:
@@ -15323,6 +15327,8 @@ def op_manage_memory_file(
     sensitivity: list[str] | None = None,
     revert_record: str | None = None,
     expected_hash: str | None = None,
+    inherited_sensitivity: list[str] | None = None,
+    sensitivity_mask: list[str] | None = None,
 ) -> dict:
     """Manage files when typed tools do not fit.
 
@@ -15340,6 +15346,10 @@ def op_manage_memory_file(
         reason: Required for reclassify, revert-reclassification and classify.
         sensitivity: classify only: the sensitivity classes the page holds, as registered keys;
             an empty list clears them. The page keeps every other byte and never moves.
+        inherited_sensitivity: classify only, owner only, instead of `sensitivity`: the floor
+            classes to keep; classify can only remove floor classes.
+        sensitivity_mask: classify only, instead of `sensitivity`: inherited classes to exclude
+            on this page. Adding one needs the owner and a class the page holds; `[]` clears.
         revert_record: classify only, instead of `sensitivity`: the `pointer_write` id of an
             earlier classification of this page, which returns the page to its earlier bytes.
         expected_hash: classify only: the page's content hash, to refuse a stale write.
@@ -15472,6 +15482,7 @@ def op_manage_memory_file(
     if operation == "classify":
         return op_classify_page(
             vault_root, path=path, sensitivity=sensitivity, reason=reason,
+            inherited_sensitivity=inherited_sensitivity, sensitivity_mask=sensitivity_mask,
             revert_record=revert_record, expected_hash=expected_hash, validate_only=validate_only,
         )
     if operation == "trash-list":

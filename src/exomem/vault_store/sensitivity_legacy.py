@@ -117,7 +117,7 @@ def local_fields(
     try:
         own = frozenset(sensitivity_classes.validated(root, fields.get(sensitivity_classes.FIELD)))
         floor = frozenset(sensitivity_classes.validated(root, fields.get(page_fields.INHERITED_SENSITIVITY_FIELD)))
-        mask = frozenset(sensitivity_classes.validated(root, fields.get("sensitivity_mask")))
+        mask = frozenset(sensitivity_classes.validated(root, fields.get(sensitivity_classes.MASK_FIELD)))
     except sensitivity_classes.SensitivityError:
         return None
     return own, floor, mask

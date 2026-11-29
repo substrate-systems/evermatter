@@ -23,6 +23,8 @@ from .vocabulary import registry
 PACK = "sensitivity-classes.yaml"
 #: The `sensitivity` frontmatter field, which the `page-fields` pack declares a classify-only pointer.
 FIELD = "sensitivity"
+#: The owner's per-page exception to floor and inherited classes, the other classify-only pointer.
+MASK_FIELD = "sensitivity_mask"
 UNKNOWN_CODE = "SENSITIVITY_CLASS_UNKNOWN"
 #: How a result says where a page's classes came from.
 # nosemgrep: ep-word-set -- The closed `basis` values of the capture result schema, not vocabulary.
