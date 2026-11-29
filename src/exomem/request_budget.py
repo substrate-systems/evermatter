@@ -472,10 +472,15 @@ class _BlockingSlots(Protocol):
 
 def bounded_blocking_call(
     operation: Callable[[], _Result], *, remaining: Callable[[], float], slots: _BlockingSlots, wait_for_slot: bool = True,
+    slot_seconds: float | None = None,
 ) -> _Result:
-    """Limit the caller's wait and keep a slot until blocking I/O actually ends."""
+    """Limit the caller's wait and keep a slot until blocking I/O actually ends.
+
+    `slot_seconds` bounds the wait for a slot when it is shorter than the remaining time.
+    """
     seconds = remaining()
-    if seconds <= 0 or not slots.acquire(timeout=seconds if wait_for_slot else 0):
+    wait = (seconds if slot_seconds is None else min(seconds, slot_seconds)) if wait_for_slot else 0
+    if seconds <= 0 or not slots.acquire(timeout=wait):
         raise TimeoutError()
     result: Queue[_Result | BaseException] = Queue(maxsize=1)
 

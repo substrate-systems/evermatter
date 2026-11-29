@@ -2190,11 +2190,6 @@ class ReceiptDelivery:
     def uses_bounded_issuer(self) -> bool:
         return self.admission or self.read_reservation is not None
 
-    def authorized_notice(self, principal: RequestPrincipal) -> PendingFailureNotice | None:
-        """Withhold a receipt or leave a notice unnamed when final authority fails."""
-        notice = self.pending_notice()
-        return notice if self.check_release(principal, has_notice=notice is not None) else None
-
     def pending_notice(self) -> PendingFailureNotice | None:
         return _pending_failure_notice(self.notice) if self.notice is not None else None
 
@@ -2549,8 +2544,8 @@ class _ReceiptUnavailable(OpError):
 def _receipt_unavailable(*, write: bool = False) -> _ReceiptUnavailable:
     return _ReceiptUnavailable(
         "QUEUED_WRITE_NOT_FOUND", "this queued save is unavailable",
-        "Check the reference and retry with the same login; signing in again does not restore access. "
-        "The local owner can also check it.",
+        "Check the reference. Only the login that sent a save can read it, and signing in again does not "
+        "restore access. The local owner can also check it.",
         details={"committed": None} if write else None,
     )
 

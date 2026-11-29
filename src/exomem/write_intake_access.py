@@ -211,14 +211,15 @@ def _issuer_state(principal: RequestPrincipal, *, admission: bool, exact: bool =
         return auth_sessions.OriginLogin.NOT_VALID
     slot = reservation if reservation is not None else _IssuerReleaseSlot(login, admission=admission, exact=exact)
     # A reservation already belongs to this request, so only a check without one waits for a slot.
-    seconds = _ISSUER_RELEASE_SECONDS if reservation is not None else _ISSUER_SLOT_WAIT_SECONDS + _ISSUER_RELEASE_SECONDS
+    wait = 0.0 if reservation is not None else _ISSUER_SLOT_WAIT_SECONDS
+    seconds = wait + _ISSUER_RELEASE_SECONDS
     if (budget := request_budget.current()) is not None:
         seconds = min(seconds, budget.remaining())
     deadline = time.monotonic() + seconds
     try:
         return request_budget.bounded_blocking_call(
             lambda: auth_sessions.origin_login_state_sync(principal, require_owner=True),
-            remaining=lambda: deadline - time.monotonic(), slots=slot, wait_for_slot=reservation is None,
+            remaining=lambda: deadline - time.monotonic(), slots=slot, wait_for_slot=wait > 0, slot_seconds=wait,
         )
     except TimeoutError:
         return auth_sessions.OriginLogin.UNREADABLE
