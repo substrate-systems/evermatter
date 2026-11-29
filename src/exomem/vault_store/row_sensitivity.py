@@ -1,0 +1,97 @@
+"""Retain the private Source lifetime and class floor of an authorized Records binding."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Callable, Mapping, Sequence
+from sqlite3 import Connection
+from typing import TYPE_CHECKING
+
+from . import page_sensitivity
+
+if TYPE_CHECKING:
+    from ..collection_store.version_sources import Binding, EffectInput
+
+
+TABLE = "row_sensitivity_sources"
+_Resolved = tuple[str, str, int, str]  # stable lifetime, path, page revision, guarded hash
+_Owner = tuple[int, str]  # effect ordinal and canonical Source ref
+
+
+def create_schema(tx: Connection) -> None:
+    tx.execute("""CREATE TABLE IF NOT EXISTS row_sensitivity_sources (
+        row_id INTEGER NOT NULL,
+        row_version INTEGER NOT NULL,
+        source_ref TEXT NOT NULL,
+        source_identity TEXT NOT NULL,
+        source_revision INTEGER NOT NULL,
+        floor TEXT NOT NULL CHECK (json_type(floor) = 'array'),
+        PRIMARY KEY (row_id, row_version, source_ref),
+        FOREIGN KEY (row_id, row_version, source_ref)
+            REFERENCES version_source_bindings(row_id, row_version, canonical_ref)
+    ) STRICT, WITHOUT ROWID""")
+    tx.execute("""CREATE INDEX IF NOT EXISTS row_sensitivity_sources_by_identity
+        ON row_sensitivity_sources(source_identity, row_id, row_version)""")
+
+
+def capture(
+    tx: Connection, inputs: Sequence[EffectInput], bindings: Sequence[Binding], transition: str,
+) -> dict[_Owner, tuple[str, int, str]]:
+    """Capture only the current row's exact authorized Sources, with their proven class floors.
+
+    A legacy or incomplete claim gains no binding from a current title, ref lookup or replacement page.
+    """
+    wanted = {(binding.effect_ordinal, binding.canonical_ref) for binding in bindings
+              if binding.creation_transition == transition}
+    candidates: dict[_Owner, _Resolved | None] = {}
+    for ordinal, item in enumerate(inputs):
+        for source in item.resolved_current:
+            stamp, sha256 = source.lifetime, source.guard.expected_content_hash
+            if (source.canonical_ref is None or stamp is None or stamp.path != source.path
+                    or source.guard.leaf_policy != "store" or sha256 is None):
+                continue
+            owner = ordinal, source.canonical_ref
+            if owner in wanted:
+                resolved = stamp.identity, source.path, stamp.revision, sha256
+                if candidates.setdefault(owner, resolved) != resolved:
+                    candidates[owner] = None
+    if not candidates or tx.execute(
+        "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?", (TABLE,),
+    ).fetchone() is None:
+        return {}
+
+    current = {
+        (identity, path, revision, sha256) for identity, path, revision, sha256 in tx.execute(
+            "SELECT live.identity, live.path, page.revision, page.sha256 FROM json_each(?) AS wanted "
+            "CROSS JOIN store_page_lifetimes AS live "
+            "ON live.identity = wanted.value->>0 AND live.path = wanted.value->>1 "
+            "CROSS JOIN store_pages AS page INDEXED BY store_pages_meta "
+            "ON page.path = live.path AND page.revision = wanted.value->>2 AND page.sha256 = wanted.value->>3",
+            (json.dumps(list({resolved for resolved in candidates.values() if resolved is not None})),),
+        )
+    }
+    proofs = page_sensitivity.current(tx, list({(path, identity) for identity, path, _, _ in current}))
+    captured = {}
+    for owner, resolved in candidates.items():
+        if resolved is None or resolved not in current:
+            continue
+        identity, path, revision, _ = resolved
+        if (proof := proofs.get((path, identity))) is not None:
+            captured[owner] = (identity, revision, json.dumps(sorted(proof.classes.effective)))
+    return captured
+
+
+def persist(
+    execute: Callable, bindings: Sequence[Binding], row_ids: Mapping[str, int],
+    captured: Mapping[_Owner, tuple[str, int, str]], transition: str,
+) -> None:
+    """Write the floor only beside the immutable Source binding it was checked against."""
+    packed = [(row_ids[binding.item_key], binding.row_version, binding.canonical_ref, *stamp)
+              for binding in bindings if binding.creation_transition == transition
+              and (stamp := captured.get((binding.effect_ordinal, binding.canonical_ref))) is not None]
+    if packed:
+        execute(
+            "INSERT INTO row_sensitivity_sources(row_id, row_version, source_ref, source_identity, source_revision, floor) "
+            "SELECT value->>0, value->>1, value->>2, value->>3, value->>4, value->>5 FROM json_each(?)",
+            (json.dumps(packed),),
+        )

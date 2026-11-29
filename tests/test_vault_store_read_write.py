@@ -77,6 +77,41 @@ def stored_body(root, rel):
     return rows(root, "SELECT body FROM store_pages WHERE path = ?", rel)[0][0]
 
 
+def test_an_authored_record_stores_the_exact_source_incarnation_and_class_floor(stored, writer):  # noqa: F811
+    from test_collection_store_writer import CID, KEY, manifest_path, manifest_text
+
+    from exomem.governance.principal import library_scope
+
+    collection_id = "e8494be0-04b0-4fd8-8bdd-9b7daa2bc366"
+    manifest = manifest_text().replace(CID, collection_id).replace("Work", "Findings")
+    collection_path = manifest_path().replace("/Work/", "/Findings/")
+    source = "Knowledge Base/Sources/Seed.md"
+    source_id = "aa557913-9c8b-4e2a-befa-eccb78f6bc00"
+    raw = f"---\ntype: source\nexomem_id: {source_id}\nsensitivity: [health]\n---\n# Seed\n".encode()
+    with library_scope():
+        write.commit(writer, put(source, raw))
+        with read.snapshot(stored) as view:
+            initial = page_lifetimes.by_path(view.connection, [source])[source].stamp
+        writer.create_collection(collection_path, manifest, why="create records", scaffold=False)
+        receipt = writer.append_record(
+            collection_id, item={"title": "Finding"}, item_key=KEY, sources=(source,), why="record finding",
+        )
+        assert receipt["outcome"] == "committed"
+        moved = "Knowledge Base/Sources/Moved.md"
+        write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "move source", moves=(write.PageMove(source, moved),)))
+        write.commit(writer, put(source, b"---\ntype: source\n---\n# Different source\n"))
+
+    with read.snapshot(stored) as view:
+        lifetimes = page_lifetimes.by_path(view.connection, [source, moved])
+        assert lifetimes[source].identity != initial.identity
+        assert lifetimes[moved].identity == initial.identity
+        assert view.connection.execute(
+            "SELECT s.row_version, s.source_ref, s.source_identity, s.source_revision, s.floor "
+            "FROM row_sensitivity_sources s JOIN version_source_bindings b "
+            "ON b.row_id = s.row_id AND b.row_version = s.row_version AND b.canonical_ref = s.source_ref",
+        ).fetchall() == [(1, f"exomem://memory/{source_id}", initial.identity, initial.revision, '["health"]')]
+
+
 @pytest.mark.parametrize("committed", [False, True])
 def test_inherited_worker_snapshot_cannot_mix_revisions(stored, writer, committed):
     """A worker may join only the request's revision; a raced worker tells the caller to retry."""

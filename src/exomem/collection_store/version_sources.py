@@ -5,12 +5,15 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Annotated
+from typing import TYPE_CHECKING, Annotated
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
 from .. import memory_refs, record_source_custody, source_capture
 from . import tables
+
+if TYPE_CHECKING:
+    from ..records import ResolvedSource
 
 
 def _reference(value: str) -> str:
@@ -43,6 +46,7 @@ class EffectInput:
     prior: record_source_custody.Facts
     before_row_id: int | None
     before_version: int | None
+    resolved_current: tuple[ResolvedSource, ...] = ()
 
 
 def effect_input(key: str, payload: str, body: str, before: Mapping | None, *,
@@ -58,7 +62,7 @@ def effect_input(key: str, payload: str, body: str, before: Mapping | None, *,
     limit = record_source_custody.MAX_PAYLOAD_REFERENCES
     return EffectInput(key, payload, record_source_custody.Facts(references[:limit], complete and len(references) <= limit),
         record_source_custody.facts(before["body"] if before else None),
-        None if before is None else before["row_id"], None if before is None else before["row_version"])
+        None if before is None else before["row_id"], None if before is None else before["row_version"], tuple(explicit))
 
 
 def plan(conn, inputs: Sequence[EffectInput], *, transition: str, operation: str,

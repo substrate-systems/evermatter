@@ -19,7 +19,7 @@ from contextlib import closing
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
-from typing import Any, NotRequired
+from typing import TYPE_CHECKING, Any, NotRequired
 
 from typing_extensions import TypedDict
 
@@ -35,6 +35,9 @@ from . import structured_collections as collections
 from .collection_profiles import profile_for
 from .collection_store import link_declarations
 from .kbdir import managed_join
+
+if TYPE_CHECKING:
+    from .vault_store.page_lifetimes import Stamp
 
 log = logging.getLogger(__name__)
 
@@ -1190,6 +1193,7 @@ class ResolvedSource:
     path: str
     guard: vault.PathGuard
     canonical_ref: str | None
+    lifetime: Stamp | None = None
 
 
 def _bulk_reject(index: int, code: str, message: str, **extra: Any) -> dict[str, Any]:
@@ -1292,16 +1296,24 @@ def _resolve_bulk_source(
         return None
     if reference in cache:
         return cache[reference]
-    resolved: ResolvedSource | None = None
-    found = resolve_preserved_source(root, reference, lambda relative, _path: allowed(relative))
-    if found is not None:
-        try:
-            from . import memory_refs
+    from . import memory_refs
+    from .vault_store import page_lifetimes, read
 
-            text, guard = vault.read_guarded_text(root, found[0])
-            resolved = ResolvedSource(found[1], guard, memory_refs.ref_from_markdown(text))
-        except (vault.VaultPathError, vault.PathGuardError, OSError, UnicodeDecodeError):
-            resolved = None
+    resolved: ResolvedSource | None = None
+    with read.request_snapshot(root):
+        found = resolve_preserved_source(root, reference, lambda relative, _path: allowed(relative))
+        if found is not None:
+            try:
+                text, guard = vault.read_guarded_text(root, found[0])
+                lifetime = None
+                if guard.leaf_policy == "store":
+                    with read.snapshot(root) as view:
+                        if page_lifetimes.installed(view.connection):
+                            page = page_lifetimes.by_path(view.connection, [found[1]]).get(found[1])
+                            lifetime = page.stamp if page is not None else None
+                resolved = ResolvedSource(found[1], guard, memory_refs.ref_from_markdown(text), lifetime)
+            except (vault.VaultPathError, vault.PathGuardError, OSError, UnicodeDecodeError):
+                resolved = None
     cache[reference] = resolved
     return resolved
 

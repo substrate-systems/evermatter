@@ -55,6 +55,7 @@ from . import (
     rederive,
     referrer_review,
     relationship_files,
+    row_sensitivity,
     sensitivity_legacy,
     unit_anchors,
     verify,
@@ -162,6 +163,7 @@ def create_owner_schema(
     lineage_receipts.create_schema(conn)
     lineage_pending.create_schema(conn)
     page_sensitivity.create_schema(conn)
+    row_sensitivity.create_schema(conn)
     after = schema_objects(conn)
     return (
         {n: t for n, t in middle.items() if n not in before},

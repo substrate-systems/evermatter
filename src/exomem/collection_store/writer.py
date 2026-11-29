@@ -1034,6 +1034,8 @@ class CollectionWriter:
         }
         event_version = 1 if _source_inputs is None else 2
         if event_version == 2:
+            from ..vault_store import row_sensitivity
+
             if self._dependency_plan is None:
                 _source_bindings, _source_completeness = version_sources.plan(
                     self.connection, _source_inputs, transition=transition, operation=transition)
@@ -1051,6 +1053,11 @@ class CollectionWriter:
             if not hasattr(self._publication, "source_bindings"):
                 self._publication.source_bindings = {}
             self._publication.source_bindings[txn_id] = _source_bindings
+            captured = row_sensitivity.capture(self.connection, _source_inputs, _source_bindings, transition)
+            if captured:
+                if not hasattr(self._publication, "source_sensitivity"):
+                    self._publication.source_sensitivity = {}
+                self._publication.source_sensitivity[txn_id] = captured
         event_hash = tokens.event_hash(event, version=event_version)
         return {
             "txn_id": txn_id,
@@ -1121,6 +1128,11 @@ class CollectionWriter:
                 "SELECT item_key,row_id FROM item_rows WHERE collection_id=? "
                 "AND item_key IN (SELECT value FROM json_each(?))", (txn["collection_id"], _json(keys))))
             version_sources.persist(self, bindings, txn_id=txn["txn_id"], row_ids=row_ids)
+            captured = getattr(self._publication, "source_sensitivity", {}).get(txn["txn_id"])
+            if captured:
+                from ..vault_store import row_sensitivity
+
+                row_sensitivity.persist(self._execute, bindings, row_ids, captured, txn["transition_id"])
         from . import history
 
         through = history.verify(self.connection, txn["collection_id"],
