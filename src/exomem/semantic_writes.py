@@ -2293,12 +2293,14 @@ def _preflight_existing(
         )
         _check_unit_names(after.document, before.document)
         unit_names = [(path, before.document, after.document)]
+        moved = relationship_plan.moved_unit_refs if relationship_plan is not None else ()
         if relationship_plan is not None and relationship_plan.writes:
             for rel, proposed in pages.items():
                 prior = before_corpus.pages.get(rel)
                 unit_names.append((rel, prior.document if prior is not None else None, proposed.document))
+                if prior is not None:
+                    unit_references.require_kept(root, rel, prior.document, proposed.document, kept=moved)
         unit_references.require_available_names(root, unit_names)
-        moved = relationship_plan.moved_unit_refs if relationship_plan is not None else ()
         unit_references.require_kept(root, path, before.document, after.document, kept=(*retire_units, *moved))
     if not validate_only:
         require_profile_preview(root, before.page_type, after.page_type, previewed=transition_token is not None)

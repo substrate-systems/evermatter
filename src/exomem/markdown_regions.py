@@ -280,6 +280,10 @@ class ObsidianBlocks:
     first_paragraph_end: int | None
     placements: tuple[BlockPlacement, ...] = ()
 
+    @property
+    def first_paragraph_marker(self) -> BlockName | None:
+        return next((marker for marker in self.names if marker.start == self.first_paragraph_end), None)
+
     def without_names(self, text: str) -> str:
         pieces = []
         start = 0

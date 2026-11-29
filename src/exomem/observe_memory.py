@@ -300,7 +300,7 @@ def observe_memory(
             "remove accepts only the parent, unit reference, and drift guards",
         )
     proposal_mode = _proposal_mode(op, unit_ref=unit_ref, unit=unit)
-    if proposal_mode in {"add", "insert", "update"}:  # nosemgrep: ep-word-set -- operation enum.
+    if proposal_mode in {"add", "insert", "update"}:  # nosemgrep: ep-word-membership -- enum.
         # These are the closed required argument fields, spelled by the serving surface.
         missing = {}
         if category is None or not str(category).strip():

@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
-from itertools import islice
 from pathlib import Path
 from sqlite3 import Connection
 from typing import TYPE_CHECKING
@@ -16,6 +15,7 @@ if TYPE_CHECKING:
 
 TABLE = "store_unit_referrer_reviews"
 PAGE_SIZE = 50
+_SUBJECT_WHERE = "WHERE kind = ? AND target_path = ? AND fragment = ?"
 
 
 @dataclass(frozen=True, slots=True)
@@ -23,6 +23,10 @@ class Subject:
     kind: str
     path: str
     fragment: str
+
+    @property
+    def partition(self) -> str:
+        return f"unit-referrers:{self.kind}:{self.fragment}"
 
 
 def subject_of(item: AttentionItem) -> Subject | None:
@@ -50,16 +54,16 @@ class Page:
         return {"paths": list(paths), "total": self.total, "continuation": continuation}
 
 
-def after_cursor(subject: Subject, value: str) -> str:
-    from ..cli_ops import OpError
-
+def cursor_subject(value: str) -> tuple[Subject, str] | None:
+    """Read a referrer cursor. The review lookup still verifies its subject and authority."""
     try:
-        kind, path, fragment, after = json.loads(value)
-        if (kind, path, fragment) != (subject.kind, subject.path, subject.fragment) or not isinstance(after, str):
-            raise ValueError
-    except (TypeError, ValueError) as error:
-        raise OpError("INVALID_CURSOR", "use the continuation from this unit reference review item") from error
-    return after
+        parsed = json.loads(value)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(parsed, list) or len(parsed) != 4 or not all(isinstance(item, str) for item in parsed):
+        return None
+    kind, path, fragment, after = parsed
+    return Subject(kind, path, fragment), after
 
 
 def create_schema(tx: Connection) -> None:
@@ -123,26 +127,89 @@ def ready(tx: Connection) -> bool:
     ).fetchone()
 
 
-def pages(root: Path, tx: Connection, *, owner: bool, subject: Subject | None = None, after: str = "") -> Iterator[Page]:
-    """Count each currently visible referring page before taking its bounded window."""
+def _source_page(tx: Connection, subject: Subject, after: str, limit: int, *, through: str | None = None) -> list[str]:
+    upper_bound = " AND source_path <= ?" if through is not None else ""
+    arguments: tuple[str, ...] = (subject.kind, subject.path, subject.fragment, after)
+    if through is not None:
+        arguments = (*arguments, through)
+    return [source for (source,) in tx.execute(
+        f"SELECT DISTINCT source_path FROM {TABLE} {_SUBJECT_WHERE} AND source_path > ?"
+        + upper_bound + " ORDER BY source_path LIMIT ?", (*arguments, limit),
+    )]
+
+
+def _one_page(root: Path, tx: Connection, subject: Subject, *, owner: bool, after: str) -> Page | None:
     from .. import request_budget
     from ..governance import egress
     from .read import KEYS_PER_QUERY
 
-    selected = "" if subject is None else "WHERE kind = ? AND target_path = ? AND fragment = ? "
-    arguments = () if subject is None else (subject.kind, subject.path, subject.fragment)
-    rows = tx.execute(
-        "SELECT DISTINCT kind, target_path, fragment, source_path FROM store_unit_referrer_reviews "
-        + selected + "ORDER BY kind, target_path, fragment, source_path", arguments,
-    )
+    if owner and egress.restricted_release_filter(root) is None:
+        (count,) = tx.execute(
+            f"SELECT count(*) FROM (SELECT DISTINCT source_path FROM {TABLE} {_SUBJECT_WHERE})",
+            (subject.kind, subject.path, subject.fragment),
+        ).fetchone()
+        return Page(subject, tuple(_source_page(tx, subject, after, PAGE_SIZE + 1)), count) if count else None
+    if not owner and subject.kind != "detached":
+        return None
+    if subject.path not in egress.full_release_among(root, (subject.path,)):
+        return None
+
+    # Current authority can change between pages. Recount the indexed ranges under this request's release decision.
+    count = 0
+    window: list[str] = []
+    for cursor, through in ((after, None), ("", after)):
+        if through == "":
+            continue
+        while True:
+            request_budget.checkpoint()
+            sources = _source_page(tx, subject, cursor, KEYS_PER_QUERY, through=through)
+            if not sources:
+                break
+            visible = egress.full_release_among(root, sources)
+            count += len(visible)
+            if through is None and len(window) <= PAGE_SIZE:
+                window.extend(source for source in sources if source in visible)
+                del window[PAGE_SIZE + 1:]
+            if len(sources) < KEYS_PER_QUERY:
+                break
+            cursor = sources[-1]
+    return Page(subject, tuple(window), count) if count else None
+
+
+def _inventory_batches(tx: Connection, *, owner: bool, batch_size: int) -> Iterator[list[tuple[str, str, str, str]]]:
+    cursor = "", "", "", ""
+    selected = "" if owner else " AND kind = 'detached'"
+    while batch := tx.execute(
+        f"SELECT DISTINCT kind, target_path, fragment, source_path FROM {TABLE} "
+        "WHERE (kind, target_path, fragment, source_path) > (?, ?, ?, ?)" + selected +
+        " ORDER BY kind, target_path, fragment, source_path LIMIT ?", (*cursor, batch_size),
+    ).fetchall():
+        yield batch
+        if len(batch) < batch_size:
+            return
+        cursor = batch[-1]
+
+
+def pages(root: Path, tx: Connection, *, owner: bool, subject: Subject | None = None, after: str = "") -> Iterator[Page]:
+    """Yield a bounded path window and exact visible total per current review subject."""
+    from .. import request_budget
+    from ..governance import egress
+    from .read import KEYS_PER_QUERY
+
+    if subject is not None:
+        page = _one_page(root, tx, subject, owner=owner, after=after)
+        if page is not None:
+            yield page
+        return
     current = None
     count = 0
     window: list[str] = []
-    while batch := list(islice(rows, KEYS_PER_QUERY)):
+    needs_release = not owner or egress.restricted_release_filter(root) is not None
+    for batch in _inventory_batches(tx, owner=owner, batch_size=KEYS_PER_QUERY):
         request_budget.checkpoint()
-        if not owner:
+        if needs_release:
             visible = egress.full_release_among(root, {path for _, target, _, source in batch for path in (target, source)})
-            batch = [row for row in batch if row[0] == "detached" and row[1] in visible and row[3] in visible]
+            batch = [row for row in batch if row[1] in visible and row[3] in visible]
         for kind, path, fragment, source in batch:
             key = Subject(kind, path, fragment)
             if key != current:
@@ -150,7 +217,7 @@ def pages(root: Path, tx: Connection, *, owner: bool, subject: Subject | None = 
                     yield Page(current, tuple(window), count)
                 current, count, window = key, 0, []
             count += 1
-            if source > after and len(window) <= PAGE_SIZE:
+            if len(window) <= PAGE_SIZE:
                 window.append(source)
     if current is not None:
         yield Page(current, tuple(window), count)

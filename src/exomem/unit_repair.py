@@ -39,7 +39,7 @@ def _body_with_name(raw: str, unit: semantic_units.SemanticUnit, name: str, *, l
         paragraph_end = blocks.first_paragraph_end
         if paragraph_end is None:
             raise OpError("UNIT_EMBED_NO_PARAGRAPH", "the chosen unit needs a paragraph for its block name")
-        if any(marker.end == paragraph_end for marker in blocks.names):
+        if blocks.first_paragraph_marker is not None:
             raise OpError("UNIT_REPAIR_TARGET_NAMED", "choose a unit whose first paragraph is free for this block name")
         at = offset + paragraph_end
         changed = text[:at] + " ^" + name + text[at:]

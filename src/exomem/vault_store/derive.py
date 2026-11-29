@@ -205,7 +205,8 @@ class _FragmentLanding:
         for reference, identity in aliases.items():
             path = identity.parent_path
             parent_ref = unit_anchors.identity_parent(identity)
-            target = self(path, "^" + identity.anchor) if self.parent_reference(path) == parent_ref else None
+            # An alias binds a logical anchor. A physical block can reuse its spelling.
+            target = self(path, identity.anchor) if self.parent_reference(path) == parent_ref else None
             if target is not None and target[2].get("fragment_resolution") != "unit":
                 target = None
             for canonical, fragment in wanted[reference]:

@@ -498,6 +498,54 @@ def test_embedding_a_rich_unit_changes_its_block_name_but_not_its_identity(serve
         assert attention._decided_findings(served, [conflict]) == []
 
 
+def test_a_first_embed_replaces_the_colliding_marker_on_its_paragraph(served, writer):  # noqa: F811
+    home = "Knowledge Base/Notes/Dispatch.md"
+    original = (
+        b"# Dispatch\n\n- [rule] Read the roster. ^shared\n\n"
+        b"## Claim\n- id: tide_rule\n- category: rule\n\nCheck the tide. ^shared\n"
+    )
+    write.commit(writer, write.StoreChange(
+        write.Origin.OUTSIDE_EDITOR, "Import the dispatch with a copied block name.",
+        puts=(write.PagePut(home, original),),
+    ))
+    with principal.library_scope():
+        _, rich = semantic_index.selected_parent_index_state(served, home).document.units
+        made = commands.op_observe_memory(
+            served, BETA, operation="embed", unit_ref=rich.unit_ref, reason="Cite the tide rule.",
+        )
+        expanded = commands.read_memory_stored(served, BETA, expand_embeds=True)["embeds"]["items"]
+    name = made["embed"].partition("#^")[2].removesuffix("]]")
+    assert name and name != "shared"
+    assert stored_body(served, home) == original.replace(
+        b"Check the tide. ^shared", f"Check the tide. ^{name}".encode(),
+    )
+    assert expanded[0]["unit_ref"] == rich.unit_ref
+
+
+def test_a_first_embed_keeps_a_referenced_marker_on_its_home_page(served, writer):  # noqa: F811
+    home = "Knowledge Base/Notes/Dispatch.md"
+    original = (
+        b"# Dispatch\n\nRead the roster. ^shared\n\n"
+        b"## Claim\n- id: tide_rule\n- category: rule\n\nCheck the tide. ^shared\n"
+    )
+    destination = stored_body(served, BETA)
+    write.commit(writer, write.StoreChange(
+        write.Origin.OUTSIDE_EDITOR, "Import a duplicate marker and an existing link.", puts=(
+            write.PagePut(home, original),
+            write.PagePut(ALPHA, b"# Alpha\n\n![[Dispatch#^shared]]\n"),
+        ),
+    ))
+    with principal.library_scope():
+        [rich] = semantic_index.selected_parent_index_state(served, home).document.units
+        current = commands.read_memory_stored(served, ALPHA, expand_embeds=True)["embeds"]["items"]
+        assert current[0]["unit_ref"] == rich.unit_ref
+        with pytest.raises(OpError, match="REFERENCED_UNIT_CHANGED"):
+            commands.op_observe_memory(
+                served, BETA, operation="embed", unit_ref=rich.unit_ref, reason="Cite the tide rule.",
+            )
+    assert stored_body(served, home) == original and stored_body(served, BETA) == destination
+
+
 def test_a_rich_unit_without_a_paragraph_needs_a_link(served, writer):  # noqa: F811
     home = "Knowledge Base/Notes/Observations/Supplies.md"
     source = (
@@ -560,6 +608,47 @@ def test_a_second_move_rewrites_an_older_embed_only_to_an_unambiguous_block(serv
     else:
         assert f"Exit#^{physical}]]".encode() in stored_body(served, BETA)
     assert embedded["unit_ref"] == second["unit_ref"]
+
+
+def test_a_block_name_cannot_take_over_a_stale_alias(stored, writer):  # noqa: F811
+    target = "Knowledge Base/Notes/Dispatch.md"
+    original = relationships.UnitIdentity("tide-rule", BETA, "old")
+    saved = context_refs.vault_ref(BETA) + "#old"
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Record a tide rule and its embed.", puts=(
+            write.PagePut(ALPHA, b"# Alpha\n\n![[Beta#^old]]\n"),
+            write.PagePut(BETA, b"# Beta\n\n- [rule] Check the tide. ^old\n"),
+            write.PagePut(target, b"# Dispatch\n\nDuty log.\n"),
+        ), relationship_change=relationships.Change(actor="owner", identities=(original,)),
+    ))
+    revisions = dict(rows(stored, "SELECT path, revision FROM store_pages WHERE path IN (?, ?)", BETA, target))
+    moved = relationships.UnitIdentity(original.id, target, "current")
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Move the tide rule.", puts=(
+            write.PagePut(BETA, b"# Beta\n\nTide table.\n"),
+            write.PagePut(target, b"# Dispatch\n\n- [rule] Check the tide. ^current\n"),
+        ), expect={path: write.Expect(revision=revision) for path, revision in revisions.items()},
+        anchor_landings=(unit_anchors.AnchorLanding(saved, moved, require_projected=False, previous=original),),
+    ))
+    with principal.library_scope():
+        attached = commands.read_memory_stored(stored, ALPHA, expand_embeds=True)["embeds"]["items"]
+    assert attached[0]["unit_ref"].endswith("#current")
+
+    write.commit(writer, write.StoreChange(
+        write.Origin.OUTSIDE_EDITOR, "Import the replacement page.", puts=(
+            write.PagePut(target, (
+                b"# Dispatch\n\n## Claim\n- id: unrelated\n- category: rule\n\n"
+                b"A different observation. ^current\n"
+            )),
+        ),
+    ))
+    with principal.library_scope():
+        addressed = commands.read_memory_stored(stored, BETA, unit_ref=saved)
+        expanded = commands.read_memory_stored(stored, ALPHA, expand_embeds=True)["embeds"]["items"]
+        linked = epistemic_graph.EpistemicGraphIndex(stored).unit_links(ALPHA)
+    assert addressed["status"] == "stale"
+    assert expanded == [{"status": "missing"}]
+    assert linked.total == 0
 
 
 def test_public_mcp_embeds_an_unanchored_unit_by_reference(stored, monkeypatch):  # noqa: F811
@@ -935,6 +1024,40 @@ def test_insert_after_an_unanchored_unit_keeps_the_placement_reference(served, w
     ]
     assert second.unit_ref == inserted["unit_ref"]
     assert first.unit_ref != before.unit_ref and kept["unit"]["content"] == first.content
+
+
+def test_a_referrer_continuation_recounts_current_visible_paths(served, writer, monkeypatch):  # noqa: F811
+    from exomem import attention, audit
+    from exomem.governance import egress
+
+    paths = [f"Knowledge Base/Notes/Tide Reference {index:02d}.md" for index in range(55)]
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Record a referenced tide rule.", puts=(
+            write.PagePut(BETA, b"# Beta\n\n- [rule] Check the tide. ^tide\n"),
+            *(write.PagePut(path, b"# Tide reference\n\n![[Beta#^tide]]\n") for path in paths),
+        ),
+    ))
+    write.commit(writer, write.StoreChange(
+        write.Origin.OUTSIDE_EDITOR, "Import an editor removal.",
+        puts=(write.PagePut(BETA, b"# Beta\n\nThe tide table is current.\n"),),
+    ))
+    with principal.library_scope():
+        report = attention.attention(served, categories=[audit.RELATIONSHIP_ORPHAN], record_surfacing=False)
+        [item] = [item for item in report.items if item.path == BETA]
+        first = item.reasons[0]["meta"]["referring_pages"]
+        assert first["paths"] == paths[:50] and first["total"] == 55
+        args = {"mode": "item", "ref": item.ref, "continuation": first["continuation"]}
+        second = commands.op_review_memory(served, **args)["referring_pages"]
+        assert second == {"paths": paths[50:], "total": 55, "continuation": None}
+
+    withheld = {paths[0], paths[-1]}
+    monkeypatch.setattr(egress, "full_release_among", lambda _root, paths: frozenset(paths) - withheld)
+    with principal.request_scope(principal.most_restrictive_principal(surface="mcp")):
+        second = commands.op_review_memory(served, **args)["referring_pages"]
+        assert second == {"paths": paths[50:-1], "total": 53, "continuation": None}
+        withheld.add(BETA)
+        with pytest.raises(OpError, match="REVIEW_ITEM_NOT_FOUND"):
+            commands.op_review_memory(served, **args)
 
 
 def test_attach_a_detached_embed_to_another_unit_without_losing_its_reference(served, writer):  # noqa: F811

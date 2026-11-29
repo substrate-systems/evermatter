@@ -159,17 +159,17 @@ def require_kept(
     }
     graph = epistemic_graph.EpistemicGraphIndex(root)
     with read.request_snapshot(root):
-        links = graph.unit_links(
-            path, incoming=True, limit=1, keep=egress.restricted_release_filter(root),
+        current, link = graph.first_unit_referrer(
+            path, keep=egress.restricted_release_filter(root),
             bindings={key: item.fragments for key, item in by_key.items()},
         )
-        if links.total is None:
+        if not current:
             raise OpError(
                 read.DERIVED_BEHIND, "the current unit references are still being derived",
                 "Retry this page edit after derivation finishes.",
             )
         reference = (
-            by_key[links.links[0][1].dst_key].unit.unit_ref if links.links
+            by_key[link.dst_key].unit.unit_ref if link is not None
             else _stored_referrer(root, path, before.parent_ref, removed)
         )
     if reference:

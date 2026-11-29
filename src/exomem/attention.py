@@ -945,20 +945,28 @@ def continue_unit_referrers(vault_root: Path, reference: str, continuation: str)
     from .governance.principal import effective_principal
     from .vault_store import block_names, read, referrer_review
 
-    item = item_by_ref(vault_root, reference)
-    subject = referrer_review.subject_of(item)
-    if subject is not None:
-        after = referrer_review.after_cursor(subject, continuation)
+    if (cursor := referrer_review.cursor_subject(continuation)) is not None:
+        subject, after = cursor
+        wanted = review_state_module.parse_review_ref(reference)
         owner = egress.unrestricted_content_access(vault_root, effective_principal())
-        with read.snapshot(vault_root) as snapshot:
+        family = audit_module.RELATIONSHIP_ORPHAN
+        excluded, _ = _excluded_families(_review_state_payload(vault_root), requested={family}, state="all")
+        with _whole_lookup(), read.request_snapshot(vault_root), read.snapshot(vault_root) as snapshot:
             if not referrer_review.ready(snapshot.connection):
                 raise OpError(read.DERIVED_BEHIND, "the unit references are being derived", "Retry this review read.")
             page = next(referrer_review.pages(
                 vault_root, snapshot.connection, owner=owner, subject=subject, after=after,
             ), None)
-        if page is None:
-            raise OpError("REVIEW_ITEM_CHANGED", "the unit reference review has resolved")
-        return {"ref": item.ref, "unit_fragment": subject.fragment, "referring_pages": page.as_dict()}
+            if page is None or family in excluded:
+                raise OpError("REVIEW_ITEM_NOT_FOUND", f"no current review item for {reference}")
+            target_ref = review_state_module.refs_for_paths(vault_root, [subject.path])[subject.path]
+            if review_state_module.item_id(target_ref, partition=subject.partition) != wanted:
+                raise OpError("INVALID_CURSOR", "use the continuation from this unit reference review item")
+        return {
+            "ref": review_state_module.review_ref(wanted), "unit_fragment": subject.fragment,
+            "referring_pages": page.as_dict(),
+        }
+    item = item_by_ref(vault_root, reference)
     name = next((
         (reason.get("meta") or {}).get("block_name") for reason in item.reasons
         if (reason.get("meta") or {}).get("block_name") is not None
@@ -1269,9 +1277,8 @@ def _apply_review_state(
             for reason in item.reasons
             if (reason.get("meta") or {}).get("review_partition")
         }
-        if len(partitions) == 1:
-            identity = f"{identity}:{next(iter(partitions))}"
-        review_id = review_state_module.item_id(identity)
+        partition = next(iter(partitions)) if len(partitions) == 1 else None
+        review_id = review_state_module.item_id(identity, partition=partition)
         related_paths = sorted(
             {
                 path

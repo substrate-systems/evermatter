@@ -4531,7 +4531,7 @@ def _unit_referrer_findings(vault_root: Path, *, owner: bool) -> Iterator[AuditF
             return
         for page in referrer_review.pages(vault_root, snapshot.connection, owner=owner):
             subject = page.subject
-            partition = f"unit-referrers:{subject.kind}:{subject.fragment}"
+            partition = subject.partition
             # The referrer witness schema defines these outcomes.
             action = {
                 "alias": ("still name the unit through its prior reference", "Update the referring pages to the new unit reference."),

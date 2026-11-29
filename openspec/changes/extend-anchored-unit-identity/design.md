@@ -126,7 +126,7 @@ A unit lives in one page, its home. Another page shows it with an embed, which O
 The first embed of a rich unit names a block id it already has, or writes one:
 
 - When the body holds a block id that is unique on the page, the embed names the first such id in body order and the store writes none, so a person's `[[Page#^xyz]]` links keep working and now reach the unit.
-- Otherwise the same commit writes one at the end of the last line of the body's first paragraph. This is the only place where the store writes a block name. It writes the unit's `id` when that is a valid block id (letters, digits and hyphens), else a new one generated as `observe_memory` generates anchors. The unit's own anchor may name its first block. If the proposed name already names another unit or a block on the page, the store generates a different name. `observe_memory` in turn treats block names as taken when it generates an anchor.
+- Otherwise the same commit writes one at the end of the last line of the body's first paragraph. If that paragraph already carries a conflicting name, the write replaces that marker. This is the only place where the store writes a block name. It writes the unit's `id` when that is a valid block id (letters, digits and hyphens), else a new one generated as `observe_memory` generates anchors. The unit's own anchor may name its first block. If the proposed name already names another unit or a block on the page, the store generates a different name. `observe_memory` in turn treats block names as taken when it generates an anchor.
 - A body with no paragraph, such as one that holds only a table or a code fence, refuses the first embed with `UNIT_EMBED_NO_PARAGRAPH`, which names a unit-level link as the way forward. The store does not write the standalone form, because Obsidian's placement rules for it differ by block kind. Reading accepts the standalone form only after a table or code block; a standalone line after a blockquote, a callout or a list is out of scope and reads as text, so such a block is not embeddable by that name.
 
 Writing the block id keeps the unit's identity, content and fingerprint. Its span end and `source_hash` move. A promotion puts the compact line's block id at the end of the rich block's first paragraph. A structured edit carries each name to its uniquely matched unchanged block. It also keeps the name on a lone changed block in the same position when the layout matches and no unchanged block moved into that position. For other replacements, supply the name on the intended block. Obsidian shows the block that carries the block id. An expanded page read returns the whole unit. A6 and A7 guard a block name that an embed or a unit-level link uses, so deleting the block that carries it is caught.
@@ -195,7 +195,7 @@ The load target stays the store's: 20,000 pages, about 100,000 units and 120,000
 - **Expanded reads.** The reader resolves embed addresses, applies the existing release decisions and reads the selected spans in batches. The read adds at most 64 embeds, with an added 50 ms p95 budget on the load target, measured by task 5.3.
 - **The anchor job.** Up to 32 due requests per store-thread step, each a keyed parse of one page and at most one governed write. Requests and aliases grow with soft references to unanchored units, about one a month on the measured vault.
 - **Resolution.** A fingerprint-bound reference adds one indexed alias lookup. The link resolver batches the block names and alias keys for one derived page. Writers probe the exact proposed names and can make one further batch of deterministic revision-specific choices. First relationship targets use their committed page revisions to choose the names before the existing batched preflight.
-- **Lists.** A review item lists embedding pages 50 at a time. Every list is bounded or paged.
+- **Lists.** The review inventory reads indexed batches. A referrer-page continuation seeks after the previous page's last path and returns at most 50 paths. The unscoped owner uses an indexed count. A scoped reader recomputes the exact visible total in bounded batches under current release rules. A governed write needs only the first visible hard reference.
 
 ## The rejected option: full unit records
 
@@ -239,8 +239,8 @@ Sizes use the store change's pace, the Records and Planning move's, which landed
 ## Migration Plan
 
 1. The owner's vault switches to store mode and runs the releases for tasks 5.2, 5.5, and 5.6.
-2. This change ships behind its release capability. Its build's registry pass creates the two owner tables and derives every page once.
-3. Soft references start anchoring their units, and unit operations and embeds become available.
+2. The anchored-unit release uses the existing store-mode activation. Its registry pass creates the owner tables and derives every page once.
+3. In store mode, unit operations and embeds become available. Deferred anchoring uses savers whose current authority the worker can verify. Cloud store activation remains a separate rollout.
 4. A return to an earlier build needs no command. Rollback to file mode follows A9.
 
 ## Owner decisions (2026-11-24)

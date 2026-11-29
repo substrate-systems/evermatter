@@ -54,8 +54,10 @@ def _choose_block(
     if not markdown_regions.is_block_name(name) or name in used or historical.contains(name):
         base = "block-" + hashlib.sha256(str(unit.unit_ref).encode()).hexdigest()[:12]
         [name] = historical.allocate((base,), used)
-    offset = unit.span.start_offset + body_offset + blocks.first_paragraph_end
-    page.edits.append((offset, offset, f" ^{name}"))
+    start = unit.span.start_offset + body_offset
+    marker = blocks.first_paragraph_marker
+    end = blocks.first_paragraph_end if marker is None else marker.end
+    page.edits.append((start + blocks.first_paragraph_end, start + end, f" ^{name}"))
     return name
 
 

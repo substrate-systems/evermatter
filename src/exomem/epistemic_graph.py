@@ -25,7 +25,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
 from pathlib import Path
-from typing import Any, Literal, NamedTuple
+from typing import Any, Literal, NamedTuple, TypeVar
 
 from . import (
     access,
@@ -387,6 +387,8 @@ _DEPENDENCY_PROOF_KEY = "dependency_index_complete"
 _DEPENDENCY_PROOF_VERSION = 1
 #: SQLite's default cap on bound variables is 999; a batch of `IN (?, ...)` stays below it.
 _SQL_PARAMETER_BATCH = 900
+_UNIT_LINK_PAGE_SIZE = 50
+_UnitLinkRead = TypeVar("_UnitLinkRead")
 #: The tables the proof describes, each with whether only its file rows count.
 _DEPENDENCY_PROOF_TABLES = (
     ("graph_nodes", True),
@@ -10372,24 +10374,47 @@ class EpistemicGraphIndex:
         return cur.rowcount if cur.rowcount is not None else 0
 
     def unit_links(
-        self, path: str, *, incoming: bool = False, limit: int = 50,
+        self, path: str, *, incoming: bool = False, limit: int = _UNIT_LINK_PAGE_SIZE,
         after: tuple[str, int] | None = None, keep: Callable[[str], bool] | None = None,
         resolver: vault_module.WikilinkResolver | None = None,
         bindings: Mapping[str, Collection[str] | None] | None = None,
     ) -> UnitLinkPage:
         """Read unit links in one store snapshot. Public graph readers do not call this door."""
+        if not 1 <= limit <= _UNIT_LINK_PAGE_SIZE:
+            raise ValueError("unit link page limit must be between 1 and 50")
+        return self._read_unit_links(
+            lambda view: view.unit_links(
+                _page_rel(path), incoming=incoming, limit=limit, after=after, bindings=bindings,
+            ), keep=keep, resolver=resolver,
+        ) or UnitLinkPage()
+
+    def first_unit_referrer(
+        self, path: str, *, keep: Callable[[str], bool] | None,
+        bindings: Mapping[str, Collection[str] | None],
+    ) -> tuple[bool, UnitLink | None]:
+        """Return currentness and one visible witness for a governed edit."""
+        def first(view: GraphView) -> tuple[bool, UnitLink | None]:
+            matches = view.visible_unit_links(
+                _page_rel(path), incoming=True, bindings=bindings, ordered=False,
+            )
+            return True, next((link for _, link in matches), None)
+
+        return self._read_unit_links(first, keep=keep) or (False, None)
+
+    def _read_unit_links(
+        self, read: Callable[[GraphView], _UnitLinkRead], *, keep: Callable[[str], bool] | None,
+        resolver: vault_module.WikilinkResolver | None = None,
+    ) -> _UnitLinkRead | None:
         from .vault_store import derivation, mode, rederive
         from .vault_store import read as store_read
 
-        if not 1 <= limit <= 50:
-            raise ValueError("unit link page limit must be between 1 and 50")
         with ExitStack() as scope:
             scope.enter_context(store_read.request_snapshot(self.vault_root))
             if not mode.store_mode_for_reads(self.vault_root):
-                return UnitLinkPage()
+                return None
             conn = store_read.lend(self.vault_root)
             if conn is None:
-                return UnitLinkPage()
+                return None
             scope.enter_context(closing(conn))
             with request_budget.bound_to(derivation.READ_WAIT_SECONDS) as budget:
                 def expired():
@@ -10404,28 +10429,22 @@ class EpistemicGraphIndex:
                     if rederive.owner_schema_behind(
                         conn, required_version=rederive.UNIT_LINKS_OWNER_VERSION,
                     ):
-                        return UnitLinkPage()
+                        return None
                     store_read.require_current_parser(conn)
                     view = GraphView(
                         self.vault_root, conn, keep=keep, resolver=resolver, check=check,
                     )
-                    return view.unit_links(
-                        _page_rel(path),
-                        incoming=incoming,
-                        limit=limit,
-                        after=after,
-                        bindings=bindings,
-                    )
+                    return read(view)
                 except GraphSnapshotUnavailable:
-                    return UnitLinkPage()
+                    return None
                 except OpError as error:
                     if error.code == store_read.DERIVED_BEHIND:
-                        return UnitLinkPage()
+                        return None
                     raise
                 except sqlite3.OperationalError as error:
                     error_code = getattr(error, "sqlite_errorcode", None)
                     if error_code == sqlite3.SQLITE_INTERRUPT and expired():
-                        return UnitLinkPage()
+                        return None
                     raise
 
     def neighbors_for(
@@ -17335,7 +17354,8 @@ class GraphView:
                 and target is not None
                 and target.structure.parent_ref == parent_ref
             ):
-                current = target.structure.resolve_fragment("^" + anchor)
+                reference = semantic_units._anchored_unit_ref(parent_ref, anchor)
+                current = target.structure.resolve_unit(reference)
                 if current.index is not None:
                     unit = target.structure.units[current.index]
                     key, outcome = _candidate_key(path, unit.occurrence_key, unit.form), "unit"
@@ -17373,8 +17393,9 @@ class GraphView:
         *,
         incoming: bool,
         bindings: Mapping[str, Collection[str] | None] | None = None,
+        ordered: bool = True,
     ) -> Iterator[tuple[str, UnitLink]]:
-        """Stream current, selected unit links in source path and occurrence order."""
+        """Stream selected unit links, in order when a page needs it."""
         self.parents.admit([path])
         if not self.allowed(path):
             return
@@ -17392,12 +17413,14 @@ class GraphView:
                 "SELECT prior_path FROM prior_paths WHERE path = ?", (path,),
             ))}
             keys = sorted(_dependency_changed_keys(names, shared))
+            # An existence proof can stop in either indexed branch. A page needs both in order.
+            combine = " UNION " if ordered else " UNION ALL "
+            order = " ORDER BY l.source_path, l.occurrence" if ordered else ""
             # Use the name and destination indexes even when statistics are skewed by hubs.
             candidates = self.conn.execute(
                 "WITH candidates AS ("
                 " SELECT source_path, occurrence FROM graph_unit_links"
-                " INDEXED BY idx_graph_unit_links_target WHERE target_path = ?"
-                " UNION"
+                " INDEXED BY idx_graph_unit_links_target WHERE target_path = ?" + combine +
                 " SELECT l.source_path, l.occurrence FROM graph_dependencies AS d"
                 " INDEXED BY idx_graph_fragment_dependencies"
                 " CROSS JOIN graph_unit_links AS l INDEXED BY idx_graph_unit_links_authored"
@@ -17405,8 +17428,7 @@ class GraphView:
                 " WHERE d.lookup_key IN (SELECT value FROM json_each(?))"
                 " AND instr(d.raw_target, '#') > 0"
                 ") SELECT l.* FROM candidates AS c"
-                " CROSS JOIN graph_unit_links AS l USING(source_path, occurrence)"
-                " ORDER BY l.source_path, l.occurrence",
+                " CROSS JOIN graph_unit_links AS l USING(source_path, occurrence)" + order,
                 (path, json.dumps(keys)),
             )
         else:
@@ -17415,7 +17437,8 @@ class GraphView:
             )
         destinations: dict[str, str | None] = {}
         landed: dict[tuple[str, str], tuple[str, str] | None] = {}
-        while batch := candidates.fetchmany(_SQL_PARAMETER_BATCH):
+        batch_size = _SQL_PARAMETER_BATCH if ordered else _UNIT_LINK_PAGE_SIZE
+        while batch := candidates.fetchmany(batch_size):
             self._check()
             sources = {row[0] for row in batch}
             self.parents.admit(sources)
@@ -17509,11 +17532,11 @@ class GraphView:
             for key in references[reference]:
                 landed[key] = None
             target = self.parent(identity.parent_path)
-            if target is None or target.structure.parent_ref != unit_anchors.identity_parent(
-                identity
-            ):
+            parent_ref = unit_anchors.identity_parent(identity)
+            if target is None or target.structure.parent_ref != parent_ref:
                 continue
-            match = target.structure.resolve_fragment("^" + identity.anchor)
+            current = semantic_units._anchored_unit_ref(parent_ref, identity.anchor)
+            match = target.structure.resolve_unit(current)
             if match.index is None:
                 continue
             unit = target.structure.units[match.index]
