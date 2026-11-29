@@ -287,12 +287,18 @@ def record_memory(
             return _with_new_fields(vault_root, action, values, new_fields, new_collection)
         if automatic_collection.creates_from_row(action, collection, new_collection):
             return _append_creating(vault_root, values, new_collection)
+        if action == "find_title":
+            from .collection_store import title_lookup
+
+            # The native catalogue cannot see file collections; this is the sweep a titled Records read runs.
+            try:
+                values["visible"] = record_governance.visible_collections(vault_root, semantic_profile="records")[0]
+            except CollectionError as error:
+                return title_lookup.unavailable(error.code)
         selected, result = preview.dispatch(vault_root, "records", action, values)
         if selected:
             return structured_collections.note_assigned_id(result, action, assigned_id)
         if action == "find_title":
-            from .collection_store import title_lookup
-
             return title_lookup.unavailable("TITLE_LOOKUP_UNSUPPORTED")
         if action in {"import", "retract"} or query is not None or (action == "query" and item_key is not None):
             # Resolve under the caller's authority first: an absent or withheld selector

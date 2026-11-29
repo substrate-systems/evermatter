@@ -52,7 +52,9 @@ _SUMMARIES = {  # nosemgrep: ep-word-dict -- keyed by the closed refusal codes t
                                + " To set one up, add title_lookup and a one-field index on its title to the manifest.",
     "TITLE_LOOKUP_INCOMPLETE": "No Records collection set up for exact-title lookup could be checked in full. "
                                + _FILTER_INSTEAD,
-    "TITLE_LOOKUP_UNSUPPORTED": "Exact-title lookup is not available for this access. " + _FILTER_INSTEAD,
+    "TITLE_LOOKUP_UNSUPPORTED": "Exact-title lookup is not available for this collection or connection. "
+                                + _FILTER_INSTEAD,
+    "COLLECTION_DISCOVERY_LIMIT": "There are too many collections to check for an exact title. " + _FILTER_INSTEAD,
     "QUERY_RESULT_TOO_LARGE": "A matching row is too large for the reply. "
                               "Remove identifying fields from title_lookup details in the collection's manifest.",
 }
@@ -66,11 +68,12 @@ def unavailable(code="QUERY_UNAVAILABLE"):
 def _unchecked_note(unchecked):
     """Say which visible collections the lookup left out, so a miss is never read as a whole-Records miss."""
     parts = []
-    if count := unchecked.get("not_set_up"):
-        parts.append(f"{count} Records collection{'s are' if count > 1 else ' is'} not set up for exact-title lookup")
-    if count := unchecked.get("incomplete"):
-        noun = "" if parts else f" Records collection{'s' if count > 1 else ''}"
-        parts.append(f"{count}{noun} could not be checked in full")
+    for status, verb in (("not_set_up", "{} not set up for exact-title lookup"),
+                         ("not_supported", "cannot use exact-title lookup"),
+                         ("incomplete", "could not be checked in full")):
+        if count := unchecked.get(status):
+            noun = "" if parts else f" Records collection{'s' if count > 1 else ''}"
+            parts.append(f"{count}{noun} {verb.format('are' if count > 1 else 'is')}")
     return f" {' and '.join(parts)}." if parts else ""
 
 
@@ -91,6 +94,7 @@ class _Release:
     as_of: str
     private: bool
     binding: dict[str, str]
+    visible: tuple = ()  # Every visible Records collection's (title, manifest path, id), from the facade's sweep.
     verified: bool = False
 
 
@@ -103,8 +107,16 @@ def _query(collection_id, field, title, limit):
     )
 
 
-def _visible_manifests(session, proof, selector):
+def _names(selector, title, path, cid):
+    selector = selector.strip()
+    if collection_refs.names_a_manifest(selector):
+        return selector == path or memory_refs.normalize_id(selector.rsplit("/", 1)[-1]) == cid
+    return vault.title_key(selector) == vault.title_key(title)
+
+
+def _visible_manifests(session, proof, selector, files):
     operation = session._authorization
+    original = selector
     # A delegated session may name individual rows. This lookup never widens a row-specific grant.
     if operation.context is not None:
         raise QueryError("TITLE_LOOKUP_UNSUPPORTED")
@@ -134,6 +146,8 @@ def _visible_manifests(session, proof, selector):
     if selector is not None and len(found) > 1:
         raise QueryError("AMBIGUOUS_COLLECTION", "Use a collection reference to select one collection with that name.")
     if not found and (selector is not None or entries is not proof.entries):
+        if any(_names(original, *row) for row in files):
+            raise QueryError("TITLE_LOOKUP_UNSUPPORTED")
         # A withheld collection answers as an absent one.
         raise QueryError("COLLECTION_NOT_FOUND", "No Records collection with that name is available. "
                          "Check the name, or leave out collection to search all Records.")
@@ -150,8 +164,12 @@ def _scope(session, request, store_path):
         raise QueryError("QUERY_UNAVAILABLE")
     store_id = proof.marker["store_id"]
     catalogue, plans, dependencies = {}, {}, {}
+    # A visible collection that the store does not own is a file collection, which this lookup cannot read.
+    files = tuple(row for row in request.visible if proof.selected(operation.root, row[1]) is None)
+    if request.selector is None:
+        catalogue.update((f"file:{path}", "not_supported") for _title, path, _cid in files)
     declared = []
-    for manifest, contract, key_scheme in _visible_manifests(session, proof, request.selector):
+    for manifest, contract, key_scheme in _visible_manifests(session, proof, request.selector, files):
         if manifest.title_lookup is None:
             catalogue[manifest.collection_id] = "not_set_up"
         else:
@@ -160,6 +178,7 @@ def _scope(session, request, store_path):
         conn, [manifest.collection_id for manifest, _, _ in declared], max_rows=session.limits.max_row_visits,
         max_bytes=session.limits.max_state_bytes, check=session.check,
     )
+    row_metadata = operation.collections_declaring_row_metadata([manifest.collection_id for manifest, _, _ in declared])
     for manifest, contract, key_scheme in declared:
         session.check()
         declaration = manifest.title_lookup
@@ -168,12 +187,14 @@ def _scope(session, request, store_path):
             store_id, key_scheme, mappings.get(cid, ())))
         fields = plan.whole_fields
         if declaration.field not in fields:
+            catalogue[cid] = "not_set_up"  # A withheld title declaration answers as an absent one.
             continue
         details = tuple(name for name in declaration.details if name in fields)
         candidates = (*manifest.schema.natural_key, declaration.field, *details)
         if (plan.natural_key_withheld or any(manifest.schema.fields[name].references is not None
                                            for name in manifest.schema.natural_key)
-                or not operation.admits_all_native_summary_rows(manifest, contract, check=session.check)):
+                or not operation.admits_all_native_summary_rows(manifest, contract, check=session.check,
+                                                                row_metadata=cid in row_metadata)):
             catalogue[cid] = "incomplete"
             continue
         dependencies[cid] = candidates
@@ -410,7 +431,8 @@ def lookup(writer, values, *, private):
         raise QueryError("QUERY_VALUE_INVALID", "Use a non-empty exact title that fits the Records reply.")
     if type(limit) is not int or not 1 <= limit <= _MAX_PAGE:
         raise QueryError("QUERY_VALUE_INVALID", f"Set limit between 1 and {_MAX_PAGE}.")
-    request = _Release(title, selector, limit, dt.datetime.now(dt.UTC).isoformat(), private, {})
+    request = _Release(title, selector, limit, dt.datetime.now(dt.UTC).isoformat(), private, {},
+                       visible=tuple(tuple(row) for row in values.get("visible") or ()))
     try:
         with runtime.read_session(writer.root, writer.handle.path, limits=_LIMITS, deadline=deadline()) as session:
             codec = cursors._codec(session)
@@ -426,6 +448,8 @@ def lookup(writer, values, *, private):
                     return unavailable("TITLE_LOOKUP_INCOMPLETE")
                 if unchecked.get("not_set_up"):
                     return unavailable("TITLE_LOOKUP_NOT_SET_UP")
+                if unchecked.get("not_supported"):
+                    return unavailable("TITLE_LOOKUP_UNSUPPORTED")
                 return {"summary": "No Records collections are available to check.", "coverage": "complete",
                         "matches": []}
             matches, continuation = _page(session, scopes, request, token, codec)

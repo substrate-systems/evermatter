@@ -124,7 +124,7 @@ For example, `{"title":"The Glass Harbor"}` matches that exact spelling and case
 Each match carries the title, the released details, and references to the record and its collection.
 
 `coverage` reports whether the lookup checked all visible Records collections, checked some, or could not check any.
-A collection with no title declaration, or one whose rules vary by row, leaves coverage partial, and the summary counts them. If the reply includes `next_cursor`, pass it as `more`
+A collection with no title declaration, one stored as files, or one whose rules vary by row leaves coverage partial, and the summary counts them. If the reply includes `next_cursor`, pass it as `more`
 with the same title, collection and limit to read the next page.
 
 To include a native Records collection, declare its title field and a single-field index on it in the manifest.

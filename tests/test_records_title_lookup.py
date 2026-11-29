@@ -6,12 +6,13 @@ from pathlib import Path
 import pytest
 from test_agent_tool_surface import _call, _session
 from test_collection_store_service import _served_vault, coordinator, offline_create
-from test_collection_store_writer import CID, KEY, OTHER
+from test_collection_store_writer import CID, KEY, OTHER, manifest_text
 from test_collection_store_writer import store as store
 from test_governance_egress import _external, _gov_dir, write_rule, write_scope
 from test_record_memory_query_route import refusal, tool
 
-from exomem import server, writer_lease
+from exomem import record_governance as records_governance
+from exomem import records, server, writer_lease
 from exomem import structured_collections as collections
 from exomem.collection_store import ownership, title_lookup, tokens
 from exomem.governance.principal import owner_principal, request_scope
@@ -102,15 +103,20 @@ def test_mixed_row_admission_returns_only_covered_collections(store):
     assert [row["details"]["edition"] for row in result["matches"]] == ["First"]
 
 
-def test_hidden_title_is_absent_from_coverage_and_results(store):
+def test_hidden_title_answers_as_a_collection_not_set_up(store):
     create(store, CID, "Archive")
     create(store, TWIN, "Editions", classification=", classification: location")
+    create(store, OTHER, "Plain", title_lookup=False)
     add(store, CID, "First")
     add(store, TWIN, "Second")
 
     result = lookup(store, who=_external())
-    assert result["coverage"] == "complete"
+    assert result["coverage"] == "partial"
+    assert "2 Records collections are not set up for exact-title lookup" in result["summary"]
     assert [row["details"]["edition"] for row in result["matches"]] == ["First"]
+    hidden, plain = (lookup(store, who=_external(), collection=name) for name in ("Editions", "Plain"))
+    assert hidden == plain
+    assert hidden["diagnostics"]["code"] == "TITLE_LOOKUP_NOT_SET_UP"
 
 
 def test_a_miss_counts_visible_collections_not_set_up_for_title_lookup(store):
@@ -125,6 +131,20 @@ def test_a_miss_counts_visible_collections_not_set_up_for_title_lookup(store):
     assert only["coverage"] == "unavailable"
     assert only["diagnostics"]["code"] == "TITLE_LOOKUP_NOT_SET_UP"
     assert "Retry" not in only["summary"]
+
+
+def test_a_file_collection_is_counted_and_named_as_unable_to_use_title_lookup(store, monkeypatch):
+    monkeypatch.setattr("exomem.records._capture_sweep_carrier", lambda *a, **kw: None)
+    monkeypatch.setattr("exomem.records._due_state_carrier", lambda *a, **kw: None)
+    records.create_collection(store.root, "Knowledge Base/Records/Legacy/_collection.md",
+                              manifest_text("records").replace(CID, KEY), why="legacy fixture", scaffold=True)
+    create(store, CID, "Archive")
+
+    result = lookup(store)
+    assert result["coverage"] == "partial" and result["matches"] == []
+    assert "1 Records collection cannot use exact-title lookup" in result["summary"]
+    named = lookup(store, collection="Knowledge Base/Records/Legacy/_collection.md")
+    assert named["diagnostics"]["code"] == "TITLE_LOOKUP_UNSUPPORTED"
 
 
 def test_an_unknown_collection_is_refused_as_not_found(store):
@@ -288,6 +308,8 @@ def test_catalogue_overflow_refuses_before_loading_manifests(store, monkeypatch)
     create(store, CID, "Archive")
     create(store, TWIN, "Editions")
     monkeypatch.setattr(collections, "_MAX_DISCOVERY_CANDIDATES", 1)
+    # The facade's file sweep has its own discovery bound; this case is the lookup's catalogue intake.
+    monkeypatch.setattr(records_governance, "visible_collections", lambda *args, **kwargs: ((), 0))
 
     def fail_if_parsed(*args, **kwargs):
         pytest.fail("an uncertified catalogue reached a manifest parser")
@@ -297,9 +319,14 @@ def test_catalogue_overflow_refuses_before_loading_manifests(store, monkeypatch)
     assert result["coverage"] == "unavailable" and result["matches"] == []
 
 
-@pytest.mark.parametrize("title", [TITLE, "A different work"])
-def test_lookup_statement_count_stays_batched_across_collections(store, title, monkeypatch):
+@pytest.mark.parametrize(("title", "tag_scope"), [(TITLE, False), ("A different work", False), (TITLE, True)])
+def test_lookup_statement_count_stays_batched_across_collections(store, title, tag_scope, monkeypatch):
     from exomem.collection_store import connection
+
+    if tag_scope:  # A tag selector makes row admission read each collection's manifest history.
+        write_scope(store.root, paths="Records/unused/**")
+        scope = _gov_dir(store.root) / "scopes" / "patterns.yaml"
+        scope.write_text(scope.read_text() + 'tags: ["archived"]\n')
 
     open_reader = connection.open_query_reader
     statements = []
@@ -355,7 +382,8 @@ def test_public_mcp_searches_across_native_records_and_names_conflicting_argumen
             })
             assert "error" not in written, written
         result = await _call(client, "query_records", {"title": TITLE})
-        assert result["coverage"] == "complete", result
+        assert result["coverage"] == "partial", result  # The vault's file collection A cannot be searched.
+        assert "1 Records collection cannot use exact-title lookup" in result["summary"]
         assert {row["details"]["edition"] for row in result["matches"]} == {"First", "Second"}
         invalid = await _call(client, "query_records", {"title": TITLE, "sort_by": "edition"})
         assert invalid["error"]["code"] == "INVALID_ARGUMENT"
