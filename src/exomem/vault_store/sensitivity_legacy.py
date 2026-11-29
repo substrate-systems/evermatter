@@ -19,17 +19,93 @@ from . import (
 )
 
 
-def seed_missing(
+def seed_or_carry(
     tx: Connection, root: Path, paths: Sequence[str], *,
     parsed: Mapping[str, semantic_index.SemanticParentIndexState | None] | None = None,
     selection: instances.DefinitionsSelection | None = None,
 ) -> None:
-    """Seed unbound canonical Markdown and leave owned lineage for its derivation intent."""
+    """Keep proofs current for derived pages without a lineage intent.
+
+    A page with no proof that no binding or pending work owns gets its local classes. A proven page that
+    was rewritten or moved keeps its proof only while the write changed no class input: the claims in its
+    bytes equal its live bindings, nothing is pending, and its own, floor and mask classes give the same
+    effective classes with the inherited ones it holds. Any other page stays unresolved until an intent
+    derives it.
+    """
     if not paths:
         return
     selected = selection or instances.DefinitionsSelection(root, ("categories", "relations"))
-    for start in range(0, len(paths), derivation.BATCH_PAGES):
-        _seed_batch(tx, root, paths[start:start + derivation.BATCH_PAGES], parsed or {}, selected)
+    graph = [path for path in paths if epistemic_graph._is_graph_page(path)]
+    for start in range(0, len(graph), derivation.BATCH_PAGES):
+        batch = graph[start:start + derivation.BATCH_PAGES]
+        _carry_batch(tx, root, batch, parsed or {}, selected)
+        _seed_batch(tx, root, batch, parsed or {}, selected)
+
+
+def _states(
+    tx: Connection, root: Path, hashes: Mapping[str, str],
+    parsed: Mapping[str, semantic_index.SemanticParentIndexState | None],
+) -> dict[str, semantic_index.SemanticParentIndexState | None]:
+    """Each page's parsed state for its committed bytes, reusing a parse that matches them."""
+    states: dict[str, semantic_index.SemanticParentIndexState | None] = {}
+    reload = set()
+    for path, sha in hashes.items():
+        state = parsed.get(path)
+        if path not in parsed or (state is not None and (state.path != path or state.parent_source_hash != sha)):
+            reload.add(path)
+        else:
+            states[path] = state
+    raw = dict(tx.execute(
+        "SELECT page.path, page.body FROM json_each(?) AS wanted "
+        "CROSS JOIN store_pages AS page ON page.path = wanted.value",
+        (json.dumps(sorted(reload)),),
+    ))
+    for path in reload:
+        states[path] = None
+        if path in raw:
+            try:
+                states[path] = semantic_index.current_parent_index_state(root, path, source=raw[path].decode("utf-8"))
+            except UnicodeError:
+                pass
+    return states
+
+
+def _carry_batch(
+    tx: Connection, root: Path, paths: Sequence[str],
+    parsed: Mapping[str, semantic_index.SemanticParentIndexState | None], selection: instances.DefinitionsSelection,
+) -> None:
+    rows = page_sensitivity.stale(tx, paths)
+    if not rows:
+        return
+    identities = [row.identity for row in rows]
+    pending = lineage_pending.pending_members(tx, identities)
+    bound: dict[str, set[str]] = {identity: set() for identity in identities}
+    for binding in lineage_bindings.current(tx, identities):
+        bound[binding.dependent].add(binding.claim)
+    hashes = dict(tx.execute(
+        "SELECT page.path, page.sha256 FROM json_each(?) AS wanted "
+        "CROSS JOIN store_pages AS page INDEXED BY store_pages_meta ON page.path = wanted.value",
+        (json.dumps([row.live.path for row in rows]),),
+    ))
+    states = _states(tx, root, hashes, parsed)
+    carried = []
+    for row in rows:
+        state = states.get(row.live.path)
+        if row.identity in pending or state is None or state.candidates is None:
+            continue
+        try:
+            definitions = selection.page_definitions(state.path, dict(state.frontmatter))
+        except (OSError, ValueError):
+            continue
+        if lineage_claims.claims(state, definitions) != bound[row.identity]:
+            continue
+        local = local_fields(root, state.frontmatter)
+        if local is None:
+            continue
+        own, floor, mask = local
+        if own | ((floor | row.classes.inherited) - mask) == row.classes.effective:
+            carried.append(row)
+    page_sensitivity.carry_forward(tx, carried)
 
 
 def _seed_batch(
@@ -41,7 +117,7 @@ def _seed_batch(
         "CROSS JOIN store_page_lifetimes AS held ON held.path = wanted.value "
         "CROSS JOIN store_pages AS page INDEXED BY store_pages_meta ON page.path = held.path "
         "WHERE NOT EXISTS (SELECT 1 FROM page_sensitivity AS prior WHERE prior.identity = held.identity)",
-        (json.dumps([path for path in paths if epistemic_graph._is_graph_page(path)]),),
+        (json.dumps(list(paths)),),
     ))
     if not missing:
         return
@@ -51,24 +127,10 @@ def _seed_batch(
         binding.dependent for binding in lineage_bindings.current(tx, identities)
     }
     needed = {path: page for path, page in pages.items() if page.identity not in owned}
-    reload = set()
-    for path in needed:
-        state = parsed.get(path)
-        if path not in parsed or (state is not None and (state.path != path or state.parent_source_hash != missing[path])):
-            reload.add(path)
-    raw = dict(tx.execute(
-        "SELECT page.path, page.body FROM json_each(?) AS wanted "
-        "CROSS JOIN store_pages AS page ON page.path = wanted.value",
-        (json.dumps(sorted(reload)),),
-    ))
+    states = _states(tx, root, {path: missing[path] for path in needed}, parsed)
     results = []
     for path, page in needed.items():
-        state = parsed.get(path) if path not in reload else None
-        if path in raw:
-            try:
-                state = semantic_index.current_parent_index_state(root, path, source=raw[path].decode("utf-8"))
-            except UnicodeError:
-                state = None
+        state = states.get(path)
         classes = classes_for_unbound_page(root, state, selection) if state is not None else None
         results.append(page_sensitivity.Result(page.stamp, classes))
     page_sensitivity.seed_missing(tx, results)

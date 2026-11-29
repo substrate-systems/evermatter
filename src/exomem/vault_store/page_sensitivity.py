@@ -66,6 +66,67 @@ def seed_missing(tx: Connection, results: Sequence[Result]) -> None:
     )
 
 
+@dataclass(frozen=True, slots=True)
+class Stale:
+    """A proven row whose page was rewritten or moved since the proof."""
+
+    identity: str
+    held_path: str
+    held_revision: int
+    generation: int
+    classes: Classes
+    live: page_lifetimes.Stamp
+
+
+def stale(tx: Connection, paths: Sequence[str]) -> list[Stale]:
+    """Proven rows for these live paths that name an older path or revision of the same page."""
+    rows = tx.execute(
+        "SELECT live.identity, held.path, held.page_revision, held.generation, held.effective, held.inherited, "
+        "live.path, page.revision FROM json_each(?) AS wanted "
+        "CROSS JOIN store_page_lifetimes AS live ON live.path = wanted.value "
+        "CROSS JOIN store_pages AS page INDEXED BY store_pages_meta ON page.path = live.path "
+        "CROSS JOIN page_sensitivity AS held ON held.identity = live.identity "
+        "WHERE held.effective IS NOT NULL AND (held.path != live.path OR held.page_revision != page.revision)",
+        (json.dumps(list(paths)),),
+    ).fetchall()
+    found = []
+    for identity, held_path, held_revision, generation, effective, inherited, path, revision in rows:
+        classes = _decoded(effective, inherited)
+        if classes is not None:
+            found.append(Stale(identity, held_path, held_revision, generation, classes,
+                               page_lifetimes.Stamp(identity, path, revision)))
+    return found
+
+
+def carry_forward(tx: Connection, rows: Sequence[Stale]) -> None:
+    """Move each proof to its page's new path and revision, unless the row changed since it was read.
+
+    The classes and generation stay as they are: a carried proof says the write changed no class input.
+    A stale row of another page that still holds a new path loses its proof, so that page reads as
+    unresolved rather than as another page's classes.
+    """
+    if not rows:
+        return
+    guarded = json.dumps([(row.identity, row.held_path, row.held_revision, row.generation) for row in rows])
+    # Park each carried row on a name no page can hold, so two pages can swap paths in one batch.
+    tx.execute(
+        "UPDATE page_sensitivity SET path = char(0) || identity WHERE (identity, path, page_revision, generation) IN "
+        "(SELECT value->>0, value->>1, value->>2, value->>3 FROM json_each(?))",
+        (guarded,),
+    )
+    tx.execute(
+        "DELETE FROM page_sensitivity WHERE path IN (SELECT value->>0 FROM json_each(?1)) "
+        "AND identity NOT IN (SELECT value->>1 FROM json_each(?1))",
+        (json.dumps([(row.live.path, row.identity) for row in rows]),),
+    )
+    tx.execute(
+        "UPDATE page_sensitivity SET path = moved.value->>1, page_revision = moved.value->>2 "
+        "FROM json_each(?) AS moved WHERE page_sensitivity.identity = moved.value->>0 "
+        "AND page_sensitivity.path = char(0) || page_sensitivity.identity",
+        (json.dumps([(row.identity, row.live.path, row.live.revision) for row in rows]),),
+    )
+
+
 def _encoded(classes: Classes | None) -> tuple[str | None, str | None]:
     if classes is None:
         return None, None

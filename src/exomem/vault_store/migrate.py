@@ -221,7 +221,7 @@ def _derive_links(vault_root: Path, conn: sqlite3.Connection) -> None:
         selection = instances.DefinitionsSelection(vault_root, ("categories", "relations"))
         paths = conn.execute("SELECT path FROM store_page_lifetimes WHERE path IS NOT NULL ORDER BY path")
         while batch := paths.fetchmany(read.KEYS_PER_QUERY):
-            sensitivity_legacy.seed_missing(conn, vault_root, [path for (path,) in batch], selection=selection)
+            sensitivity_legacy.seed_or_carry(conn, vault_root, [path for (path,) in batch], selection=selection)
         conn.execute("COMMIT")
     except BaseException:
         conn.execute("ROLLBACK")

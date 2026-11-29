@@ -120,6 +120,32 @@ def test_pinned_class_membership_changes_without_reparsing_the_dependent_page(
         assert misses == [citer, citer, citer]
 
 
+def test_a_proof_follows_an_edit_and_a_move_that_change_no_class_input(stored, writer):  # noqa: F811
+    """Without carry-forward every edited page would read as missing under a class policy."""
+    class_scope, residual = "01ARZ3NDEKTSV4RRFFQ69G5FAV", "01ARZ3NDEKTSV4RRFFQ69G5FB0"
+    compiled = policy.compile_documents({
+        "scopes/classes.yaml": f"governance_version: 1\nid: {class_scope}\nsensitivity: [health]\n".encode(),
+        "scopes/rest.yaml": f"governance_version: 1\nid: {residual}\nresidual: true\n".encode(),
+    })
+    page, moved = "Knowledge Base/Notes/Plain.md", "Knowledge Base/Notes/Renamed.md"
+
+    def scopes(path):
+        derivation.drain(stored, writer)
+        with read.request_snapshot(stored):
+            return page_admission.scopes_many(stored, [path], compiled)
+
+    write.commit(writer, put(page, b"---\ntype: note\nsensitivity: [health]\n---\n# Plain\n"))
+    proven = {page: frozenset({class_scope, residual})}
+    assert scopes(page) == proven
+    write.commit(writer, put(page, b"---\ntype: note\nsensitivity: [health]\n---\n# Plain\n\nEdited.\n"))
+    assert scopes(page) == proven
+    write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "rename", moves=(write.PageMove(page, moved),)))
+    assert scopes(moved) == {moved: frozenset({class_scope, residual})}
+    # Dropping the class changes a class input: the proof is not carried, and the page reads as missing.
+    write.commit(writer, put(moved, b"---\ntype: note\n---\n# Plain\n\nEdited.\n"))
+    assert scopes(moved) == {}
+
+
 def test_a_held_original_cannot_release_when_its_evidence_class_becomes_pending(
     stored, writer, monkeypatch,  # noqa: F811
 ):

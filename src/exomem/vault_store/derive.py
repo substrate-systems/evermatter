@@ -451,7 +451,7 @@ class _Derivation:
         before, before_resolver = held if held is not None else (self._resolver_entries(), None)
         derived = self._write_lexical_and_identity()
         if page_sensitivity.TABLE in self.projections:
-            sensitivity_legacy.seed_missing(
+            sensitivity_legacy.seed_or_carry(
                 self.tx, self.root, list(derived),
                 parsed={path: prepared.state for path, prepared in self.prepared_lexical.items()},
             )
