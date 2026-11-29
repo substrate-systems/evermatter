@@ -3056,7 +3056,7 @@ class LeaseCoordinatorClient:
         # deadline, and the in-flight GET keeps the sole slot until it finishes or notices it.
         return request_budget.bounded_blocking_call(
             read, remaining=lambda: deadline - time.monotonic(),
-            slots=_PASSIVE_COORDINATOR_READ, wait_for_slot=False,
+            slots=_PASSIVE_COORDINATOR_READ, wait_for_slot=check.wait_for_store_read_slot,
         )
 
     def _request_json(
@@ -5486,6 +5486,7 @@ class LeaseManager:
         self._file_store_marker = None
         self._store_bound = False
         self._store_borrowers: dict[int, int] = {}
+        self._store_release_pins = 0
         self._store_handoff = False
         # A coalesced replica publication holds the handoff; arrivals wait for it instead.
         self._store_publishing = False
@@ -8422,7 +8423,7 @@ class LeaseManager:
                 if (time.monotonic() >= deadline or (cancelled is not None and cancelled())):
                     return False
                 with self._store_condition:
-                    if (not self._store_borrowers and not self._active_mutations
+                    if (not self._store_borrowers and not self._store_release_pins and not self._active_mutations
                             and not self._active_authority_guards):
                         break
                     self._store_condition.wait(min(0.05, max(0, deadline - time.monotonic())))
@@ -8730,7 +8731,7 @@ class LeaseManager:
                         if time.monotonic() >= deadline or (cancelled is not None and cancelled()):
                             self._stop.set()
                             raise OpError("COLLECTION_STORE_FLUSH_PENDING", "preview borrowers remain active")
-                        if not self._store_borrowers:
+                        if not (self._store_borrowers or self._store_release_pins):
                             break
                         self._store_condition.wait(min(0.05, max(0, deadline - time.monotonic())))
                 self._stop.set()
@@ -9377,11 +9378,28 @@ def _collection_store_thread(func):
                     command.name, injected[0], kwargs, write=not (read_only or import_status)
                 )
                 server = routing.server
-                if server is not None and import_status and read_only:
-                    # Status answers while a batch keeps the store thread busy: it reads the store's
-                    # last commit on this thread, under the proof that routed it.
-                    return server.read_beside(lambda: func(command, *injected, **kwargs), initial=routing.proof,
-                                              collection=kwargs.get("collection"))
+                # Row lists carry a bounded proof of their contributors. Named bodies,
+                # aggregates and audit history use the ordinary store route.
+                records_query = (command.name == "record_memory" and kwargs.get("action") == "query"
+                                 and all(kwargs.get(key) is None for key in ("view", "query", "item_key", "aggregate"))
+                                 and not kwargs.get("include_agent_history"))
+                records_query = records_query and server is not None and server.has_competing_work()
+                if records_query:
+                    from .governance.authorization_request import (
+                        current_records_release,
+                        records_snapshot_principal,
+                    )
+                    from .governance.principal import effective_principal
+
+                    wire = current_records_release()
+                    records_query = records_snapshot_principal(effective_principal()) and (wire is None or wire.before[1])
+                if server is not None and read_only and (import_status or records_query):
+                    from .governance.egress import disclosure_retry_scope
+
+                    # These reads can answer from the last commit while a batch occupies the store thread.
+                    with disclosure_retry_scope(Path(injected[0])) if records_query else nullcontext():
+                        return server.read_beside(lambda: func(command, *injected, **kwargs), initial=routing.proof,
+                                                  collection=kwargs.get("collection"), records_query=records_query)
                 if server is not None:
                     if needs_acquisition_request(command.name, kwargs):
                         return server.call_record_request(
@@ -9646,6 +9664,8 @@ def invoke_command(
         call_spans.meter(call_spans.MOVE_PREFLIGHT_MS, call_spans.MOVE_PREFLIGHTS)
         if command.name == "manage_memory_file" else nullcontext()
     )
+    from .collection_store import connection as store_connection
+    from .collection_store import governance as store_governance
     from .collection_store import ownership
 
     if not read_only:
@@ -9672,9 +9692,14 @@ def invoke_command(
     # the way out, so an except-block outside it records credential blocks into
     # a collector that is already gone, and emits no receipt for a governed read
     # that touched withheld items before failing.
-    from . import published_admission
+    from . import access, published_admission
     from .collection_store import preview as store_preview
-    from .governance import companions
+    from .governance import companions, lifecycle, policy
+    from .governance.authorization_request import (
+        current_records_release,
+        records_snapshot_principal,
+    )
+    from .governance.principal import effective_principal
     from .vault_store import mode as vault_store_mode
     from .vault_store import read as vault_store_read
 
@@ -9684,6 +9709,7 @@ def invoke_command(
             disclosure_boundary(injected[0], command.name) as collector, \
             published_admission.deciding(), companions.request_byte_proofs():
         from .cli_ops import _AuditBudgetExhausted
+        from .query_engine.runtime import current_queued_checkpoint
 
         preview_checkpoint = None
         if command.name == "manage_memory_file":
@@ -9696,7 +9722,8 @@ def invoke_command(
             request_budget.ReadCheckpoint(budget)
             if budget is not None and invocation_is_audit(command, kwargs) else None
         )
-        checkpoint = audit_checkpoint or preview_checkpoint
+        queued_checkpoint = current_queued_checkpoint()
+        checkpoint = audit_checkpoint or preview_checkpoint or queued_checkpoint
 
         def finish_ownership(check: request_budget.ReadCheckpoint | None) -> None:
             with request_budget.checking(check), call_spans.span("command.ownership_finish"):
@@ -9708,13 +9735,97 @@ def invoke_command(
 
         # The dispatcher's own checks before the body, which the leaf span alone does not separate.
         call_spans.record_span_since("command.leaf_pre", "command.leaf_start")
+        detached = ownership_scope.records_snapshot
+        body_returned = False
+        record_release_check = None
+        records_proof = None
+        records_ready = False
+        transport_release = current_records_release()
+        queued_access = None
+
+        @contextmanager
+        def admit_disclosure():
+            root = Path(injected[0])
+            if detached is not None:
+                detached.verify_release_writer()
+            with detached.pin_release() if detached is not None else nullcontext():
+                access_stamp = queued_access
+                if detached is not None:
+                    detached.admit_release()
+                    if not lifecycle.receipt_markers_absent(root, request_budget.checkpoint):
+                        store_governance.OperationAuthorization.refuse(store_governance._StaleQueryHistoryProjection)
+                    access_stamp = store_governance.recheck_records_query_release(root, detached, records_proof)
+                wire_revision = transport_release.require_boundary() if transport_release is not None else None
+                if transport_release is not None:
+                    transport_release.require_origin()
+                if detached is not None:
+                    detached.admit_release()
+                # Confirm local authority across the origin lookup without moving the source cutoff.
+                with policy.bounded_empty_release_policy(root) as empty:
+                    current_access = access.publication_policy_snapshot(root) if empty else None
+                    if (current_access is None or current_access.fingerprint != access_stamp
+                            or not lifecycle.receipt_markers_absent(root, request_budget.checkpoint)):
+                        request_budget.checkpoint()
+                        # A retry starts after this source cutoff and takes the route the new authority allows.
+                        raise store_connection.busy("Records authority changed before the query could be released")
+                    if transport_release is not None:
+                        transport_release.require_boundary(same_as=wire_revision)
+                yield
+
+        def disclosure_committed() -> None:
+            if queued_checkpoint is not None:
+                queued_checkpoint.disclosure_committed = True
+            if transport_release is not None:
+                transport_release.committed = True
+
+        def records_release_timeout():
+            return detached.expired_query_refusal() or OpError(
+                "QUERY_TIMEOUT", "the Records read passed its completion deadline",
+            )
+
         try:
             try:
+                if queued_checkpoint is not None:
+                    # Use the same bounded evidence for the queued body and final wire proof.
+                    root = Path(injected[0])
+                    empty = snapshot_scope.enter_context(policy.bounded_empty_release_policy(root))
+                    state = access.bounded_policy_state(root) if empty else None
+                    if (not records_snapshot_principal(effective_principal()) or state is None or state[1]["excluded"]
+                            or not snapshot_scope.enter_context(lifecycle.marker_free_records(
+                                root, request_budget.checkpoint,
+                            ))):
+                        # Authority changed after routing; a retry takes the route the new authority allows.
+                        raise store_connection.busy("Records authority changed before the query could be released")
+                    snapshot_scope.enter_context(access.bind_bounded_policy(root, state))
+                    queued_access = state[0]
+                if detached:
+                    empty = snapshot_scope.enter_context(lifecycle.marker_free_records(
+                        Path(injected[0]), request_budget.checkpoint,
+                    ))
+                    if not empty:
+                        raise store_connection.RecordsSnapshotIneligible
                 if vault_store_mode.store_mode_for_reads(injected[0]):
-                    snapshot_scope.enter_context(vault_store_read.request_snapshot(injected[0], catch_up=True))
+                    if detached:
+                        snapshot_scope.enter_context(vault_store_read.records_page_snapshot(injected[0],
+                                                                                           detached.query_snapshot))
+                    else:
+                        snapshot_scope.enter_context(vault_store_read.request_snapshot(injected[0], catch_up=True))
                 # Fixed phase labels carry timing only, never caller or vault data.
                 with body_meter as measured, call_spans.span("command.body", measured):
                     result = _invoke()
+                body_returned = True
+                if detached:
+                    records_proof = store_governance.records_query_release_proof(result)
+                    if records_proof is None:
+                        raise store_connection.RecordsSnapshotIneligible
+                    record_release_check = detached.release_checkpoint()
+                    snapshot_scope.close()
+                    if not lifecycle.receipt_markers_absent(Path(injected[0]), record_release_check):
+                        store_governance.OperationAuthorization.refuse(store_governance._StaleQueryHistoryProjection)
+                    # Authority may wait on the coordinator. Recheck contributors after that wait.
+                    ownership_scope.require_release_current()
+                    with request_budget.checking(record_release_check):
+                        detached.refresh_for_release()
                 retained_report = None
                 if preview_checkpoint is not None:
                     from .reclassification_preview import RetainedReport
@@ -9728,25 +9839,44 @@ def invoke_command(
                     held_report_evidence(retained_report.held_evidence)
                     if retained_report is not None else nullcontext(),
                 ):
-                    result = postfilter(command.name, result, injected[0], request_kwargs=kwargs,
-                                        checkpoint=checkpoint, reprove_aggregate=audit_checkpoint is not None)
+                    try:
+                        result = postfilter(command.name, result, injected[0], request_kwargs=kwargs,
+                                            checkpoint=record_release_check or checkpoint,
+                                            reprove_aggregate=audit_checkpoint is not None)
+                    except sqlite3.OperationalError as error:
+                        if detached is not None:
+                            store_connection.refuse_locked_release(error)
+                        raise
+                    if detached is not None and (timeout := detached.expired_query_refusal()) is not None:
+                        raise timeout
                     result = store_preview.note_withheld_pages(command.name, result, injected[0])
                     if retained_report is not None:
                         retained_report.require_complete_projection(result)
                 finish_ownership(checkpoint)
+                records_ready = detached is not None or queued_checkpoint is not None
                 if command.name == "activate_context":
                     result = finish_profile_activation(injected[0], result, request_kwargs=kwargs)
             except BaseException as error:
+                if detached is not None:
+                    collector.discard_release_outcomes()
+                    if isinstance(error, store_connection.RecordsSnapshotIneligible):
+                        raise
                 if command.name == "activate_context":
                     finish_profile_activation(injected[0], None, failure=error)
                 # This exact internal terminal contains no content to scan or prove again.
                 if type(error) is _AuditBudgetExhausted:
                     raise
+                if detached is not None and isinstance(error, Exception):
+                    if (timeout := detached.expired_query_refusal()) is not None:
+                        # Drop the reader on unwind without fresh authority I/O for a fixed timeout.
+                        raise timeout from None
+                    if not body_returned:
+                        record_release_check = detached.release_checkpoint()
                 try:
                     if isinstance(error, request_budget.ReadBudgetExhausted):
                         raise
                     # Fatal signals keep their existing filtering and ownership finalization.
-                    error_checkpoint = checkpoint if isinstance(error, Exception) else None
+                    error_checkpoint = (record_release_check or checkpoint) if isinstance(error, Exception) else None
                     with request_budget.checking(error_checkpoint):
                         try:
                             if error_checkpoint is not None:
@@ -9763,6 +9893,8 @@ def invoke_command(
                             raise
                         finish_ownership(error_checkpoint)
                 except request_budget.ReadBudgetExhausted:
+                    if detached is not None:
+                        raise records_release_timeout() from None
                     if preview_checkpoint is not None:
                         from .reclassify_source import preview_warming
 
@@ -9772,8 +9904,33 @@ def invoke_command(
                     raise _AuditBudgetExhausted() from None
                 raise
         finally:
-            with call_spans.span("command.disclosure_receipt"):
-                emit_boundary_receipt(collector)
+            if detached is not None:
+                detached.release_query_reader()
+            try:
+                with (
+                    request_budget.checking(record_release_check or queued_checkpoint)
+                    if record_release_check is not None or queued_checkpoint is not None else nullcontext(),
+                    call_spans.span("command.disclosure_receipt"),
+                ):
+                    if record_release_check is not None:
+                        record_release_check()
+                    if records_ready:
+                        appended = emit_boundary_receipt(collector, admit=admit_disclosure,
+                                                         on_disclosure_commit=disclosure_committed,
+                                                         bounded_evidence=detached is not None)
+                    else:
+                        appended = emit_boundary_receipt(collector)
+                    if records_ready and not appended:
+                        with admit_disclosure():
+                            request_budget.checkpoint()
+            except store_governance._StaleQueryHistoryProjection:
+                collector.discard_release_outcomes()
+                raise
+            except request_budget.ReadBudgetExhausted:
+                if detached is not None:
+                    collector.discard_release_outcomes()
+                    raise records_release_timeout() from None
+                raise
         from . import call_ledger
         from .governance.egress import released_item_count
 

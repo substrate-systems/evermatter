@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import sys
@@ -33,8 +34,10 @@ from .authorization_request import (
     INVALID_CREDENTIAL,
     AuthorizationContextUnavailable,
     AuthorizationRouteUnclassified,
+    RecordsRelease,
     credential_rule,
     enforce_credential_rule,
+    records_release_scope,
     verify_authorization_context,
 )
 from .credential_carrier import CredentialCarrier
@@ -706,14 +709,11 @@ class AuthorizationSessionMiddleware(Middleware):
 
                     def boundary_view() -> tuple[tuple, bool]:
                         request_budget.checkpoint()
-                        view = (
-                            connector_boundary.cache_identity(self.vault_root, bound),
-                            connector_boundary.unrestricted(self.vault_root, bound),
-                        )
+                        view = connector_boundary.release_view(self.vault_root, bound)
                         request_budget.checkpoint()
                         return view
 
-                    boundary_revision, unrestricted = (
+                    boundary_before = (
                         await anyio.to_thread.run_sync(boundary_view) if check is not None else boundary_view()
                     )
                 except AuthorizationContextUnavailable as error:
@@ -728,6 +728,15 @@ class AuthorizationSessionMiddleware(Middleware):
                 )
                 entry_ms = (time.perf_counter() - entry_started) * 1000
                 phase = "downstream"
+                records_release = None
+                name = context.message.name
+                if (name == "query_records" and arguments.get("collection") is not None
+                        or name == "record_memory" and arguments.get("action") == "query"):
+                    records_release = RecordsRelease(
+                        asyncio.get_running_loop(), lambda: auth_sessions.origin_session_active(bound),
+                        boundary_view, boundary_before,
+                    )
+                    scopes.enter_context(records_release_scope(records_release))
                 with principal_module.request_scope(bound):
                     result = await call_next(context.copy(message=sanitized_message))
                 post_started = time.perf_counter()
@@ -735,13 +744,15 @@ class AuthorizationSessionMiddleware(Middleware):
                 try:
                     # A result computed under changed admission cannot expose its old
                     # contributors. The caller retries under the current host revision.
-                    final_revision, final_unrestricted = (
-                        await anyio.to_thread.run_sync(boundary_view) if check is not None else boundary_view()
-                    )
-                    changed = final_revision != boundary_revision
-                    limited = not unrestricted or not final_unrestricted
-                    if not await auth_sessions.origin_session_active(bound) or changed and limited:
-                        raise AuthorizationContextUnavailable
+                    if records_release is None or not records_release.committed:
+                        final_revision, final_unrestricted = (
+                            await anyio.to_thread.run_sync(boundary_view) if check is not None else boundary_view()
+                        )
+                        boundary_revision, unrestricted = boundary_before
+                        changed = final_revision != boundary_revision
+                        limited = not unrestricted or not final_unrestricted
+                        if not await auth_sessions.origin_session_active(bound) or changed and limited:
+                            raise AuthorizationContextUnavailable
                     if check is not None and await anyio.to_thread.run_sync(
                         managed_preview_stop, self.vault_root, bound,
                     ) is None:

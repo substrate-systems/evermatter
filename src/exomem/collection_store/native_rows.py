@@ -239,7 +239,7 @@ def prepare_dense_selection(connection, layout: NativeLayout, selection, *, max_
                             semantic_fields=frozenset()):
     """Share one bounded physical decoder across an admitted scalar scan.
 
-    Returns the selected column expressions, in the order the decoder reads its row, and the decoder.
+    Returns the column expressions, decoder, and count of leading integer or NULL columns.
     """
     from .field_admission import WHOLE_SUBTREE
 
@@ -342,7 +342,7 @@ def prepare_dense_selection(connection, layout: NativeLayout, selection, *, max_
             result[name] = value
         return result
 
-    return tuple(columns), decode
+    return tuple(columns), decode, cells_at
 
 
 def _stream_selected_json(connection, layout, row_id, column, selection, *, extent, max_bytes, check, prefix=0,
@@ -370,7 +370,7 @@ def selected_current_values(connection, layout: NativeLayout, row_id: int, selec
         raise TypedStorageError("native selected values require a byte budget")
     prepared = prepare_dense_selection(connection, layout, selection, max_bytes=max_bytes, check=check)
     if prepared is not None:
-        columns, decode = prepared
+        columns, decode, _ = prepared
         check()
         physical = connection.execute(
             f"SELECT {','.join(columns)} FROM {layout.items} i "
