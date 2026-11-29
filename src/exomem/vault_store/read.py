@@ -659,9 +659,9 @@ def registry_notice(state: StoreReadiness) -> dict | None:
 
 
 def request_registry_notice(vault_root: Path) -> dict | None:
-    """``registry_notice`` at this request's snapshot, or None when the vault is not in store mode."""
+    """Return the pinned registry notice when the caller may see derivation state."""
     root = _as_path(vault_root)
-    if not mode.store_mode_for_reads(root):
+    if not mode.store_mode_for_reads(root) or _conceal_derivation_state(root):
         return None
     try:
         return registry_notice(readiness(root))
@@ -794,8 +794,8 @@ def request_snapshot(vault_root: Path, *, catch_up: bool = False) -> Iterator[No
     A write acknowledges once its page commits, and the store thread derives the page's rows after
     that (``derivation``). So the request door of a read (``catch_up``, the dispatcher's read-only
     invocation) first waits for the intents at or below the revision that it first read
-    (``_caught_up``): what it reads then reflects every write acknowledged before it began. Any
-    other scope reads at once, so no write, drain, warm-up or cache build waits for rows.
+    (``_caught_up``). A restricted caller under a sensitivity policy reads at once and the
+    class proof withholds pending pages. A write, drain, warm-up or cache build also reads at once.
     """
     root = Path(vault_root)
     with mode.read_mode_scope(root) as stored:
@@ -813,6 +813,13 @@ def request_snapshot(vault_root: Path, *, catch_up: bool = False) -> Iterator[No
                     yield
                     return
         yield
+
+
+def _conceal_derivation_state(root: Path) -> bool:
+    from ..governance import egress, policy
+
+    # The connector ceiling can restrict a principal with the owner audience.
+    return egress.caller_restricted(root) and bool(policy.load(root).sensitivity_scopes)
 
 
 def _caught_up(root: Path, scope: ExitStack, catch_up: bool) -> tuple[StoreSnapshot, bool]:
@@ -834,7 +841,8 @@ def _caught_up(root: Path, scope: ExitStack, catch_up: bool) -> tuple[StoreSnaps
     first = ExitStack()
     with first:
         view = first.enter_context(snapshot(root))
-        if not catch_up or runtime.on_store_thread(root) or mutation_lock.current_thread_holds_boundary():
+        if (not catch_up or runtime.on_store_thread(root) or mutation_lock.current_thread_holds_boundary()
+                or _conceal_derivation_state(root)):
             scope.enter_context(first.pop_all())
             return view, False
         target = view.revision

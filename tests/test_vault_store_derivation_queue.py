@@ -18,6 +18,7 @@ from itertools import zip_longest
 from types import SimpleNamespace
 
 import pytest
+from test_connector_boundary import PUBLIC_SCOPE, configured_boundary  # noqa: F401
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_migration import ALPHA, vault  # noqa: F401
 from test_vault_store_read_write import stored, writer  # noqa: F401
@@ -35,6 +36,8 @@ from exomem import (
 from exomem import vault as vault_module
 from exomem.cli_ops import OpError
 from exomem.collection_store import connection, preview, runtime
+from exomem.governance import egress, page_admission, policy
+from exomem.governance.principal import owner_principal, request_scope
 from exomem.vault_store import (
     derivation,
     derive,
@@ -1129,6 +1132,61 @@ def test_a_reader_with_no_drainer_answers_at_once_and_says_what_lags(served, wri
 
     assert waited < 5, f"the read waited {waited:.1f} s for rows that no process derives"
     assert behind is not None and behind["lag"]["derived_pending"] == 1
+
+
+def test_a_fenced_owner_reads_about_pending_lineage_without_waiting_or_seeing_lag(
+    served, writer, configured_boundary, monkeypatch,  # noqa: F811
+):
+    _, authenticate = configured_boundary
+    owner = owner_principal(surface="library")
+    fenced = authenticate("limited")
+    assert fenced.resolved and fenced.audience_id == owner.audience_id
+    assert egress.caller_restricted(served, principal=fenced)
+    assert not egress.caller_restricted(served, principal=owner)
+
+    with request_scope(owner):
+        save(served, SMALL, SMALL_TEXT)
+        safe = "Knowledge Base/Notes/Independent.md"
+        save(served, safe, SMALL_TEXT.replace("Small", "Independent"))
+        with read.snapshot(served) as view:
+            identity = page_lifetimes.by_path(view.connection, [SMALL])[SMALL].identity
+        prep = lineage_pending.Preparation(0, "classify-source")
+        with derivation.scope(served), writer.handle.transaction() as tx:
+            lineage_pending.begin_preparation(tx, prep)
+            lineage_pending.stage_members(tx, prep, [identity])
+            lineage_pending.stage_commit_work(tx, prep, [SMALL])
+            assert lineage_pending.advance_preparation(tx, prep)
+        with monkeypatch.context() as stopped:
+            stopped.setattr(derivation, "drain", lambda *_args, **_kwargs: None)
+            with writer_lease.get_manager().mutation_guard(served):
+                write.commit(writer, write.StoreChange(
+                    write.Origin.GOVERNED, "classify source", puts=(write.PagePut(
+                        SMALL, SMALL_TEXT.replace("type: note", "type: note\nsensitivity: [health]").encode(),
+                    ),), lineage_preparation=prep,
+                ))
+
+    class_scope = "01ARZ3NDEKTSV4RRFFQ69G5FB0"
+    scopes = policy.governance_root(served) / "scopes"
+    documents = {f"scopes/{path.name}": path.read_bytes() for path in scopes.glob("*.yaml")}
+    documents["scopes/classes.yaml"] = f"governance_version: 1\nid: {class_scope}\nsensitivity: [health]\n".encode()
+    compiled = policy.compile_documents(documents)
+    monkeypatch.setattr(policy, "load", lambda _root: compiled)
+    monkeypatch.setattr(runtime, "drains", lambda _root: True)
+    waited = []
+
+    def observe_wait(still_held_back, _seconds):
+        waited.append(still_held_back())
+        return False
+
+    monkeypatch.setattr(derivation, "caught_up", observe_wait)
+    with request_scope(fenced), read.request_snapshot(served, catch_up=True):
+        assert page_admission.scopes_many(served, [SMALL, safe], compiled) == {safe: frozenset({PUBLIC_SCOPE})}
+        assert read.request_registry_notice(served) is None
+        assert waited == []
+
+    with request_scope(owner), read.request_snapshot(served, catch_up=True):
+        assert waited == [True]
+        assert read.request_registry_notice(served)["lag"]["derived_pending"] == 1
 
 
 def test_personal_recall_waits_for_cross_page_replacement_rows(served, writer, monkeypatch):  # noqa: F811

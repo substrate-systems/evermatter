@@ -8845,6 +8845,8 @@ def release_walk_filter(
             if named is None or (collector is not None and not collector.sink):
                 return decide_paths(paths)
             key = (named, who, policy.conflicted, membership_module.subject_inputs(vault_root, policy))
+            if policy.sensitivity_scopes:
+                return admission_memo.decide(vault_root, key, paths, decide_for_memo, who, require_sensitivity=True)
             return admission_memo.decide(vault_root, key, paths, decide_for_memo, who)
 
     keep = AdmittedPredicate(Admission(identity, judge, judge_many, judge_kept))

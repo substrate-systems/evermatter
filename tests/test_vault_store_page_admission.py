@@ -16,7 +16,7 @@ from test_vault_store_rederive import settle_to_the_end
 
 from exomem import epistemic_graph, find, find_corpus, published_admission
 from exomem.collection_store import connection
-from exomem.governance import egress, membership, page_admission, policy
+from exomem.governance import admission_memo, egress, membership, page_admission, policy
 from exomem.governance.principal import request_scope
 from exomem.vault_store import (
     derivation,
@@ -57,6 +57,17 @@ def test_pinned_class_membership_changes_without_reparsing_the_dependent_page(
         "scopes/rest.yaml": f"governance_version: 1\nid: {residual}\nresidual: true\n".encode(),
     })
     source, citer = "Knowledge Base/Notes/Seed.md", "Knowledge Base/Notes/Report.md"
+    misses = []
+
+    def decide(paths):
+        misses.extend(paths)
+        scopes = page_admission.scopes_many(stored, paths, compiled)
+        return ({path: path in scopes and class_scope not in scopes[path] for path in paths},
+                frozenset(path for path in paths if path not in scopes))
+
+    def kept():
+        return admission_memo.decide(stored, compiled.fingerprint, [citer], decide, EXTERNAL, require_sensitivity=True)
+
     write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "create pages", puts=(
         write.PagePut(source, b"---\ntype: note\n---\n# Seed\n"),
         write.PagePut(citer, b"---\ntype: note\n---\n# Report\n"),
@@ -67,6 +78,8 @@ def test_pinned_class_membership_changes_without_reparsing_the_dependent_page(
         parsed = find_corpus.parse_page(stored / citer, 0, stored, content=initial.body, resolved_relative=citer)
         assert page_admission.scopes_many(stored, [citer], compiled) == {citer: frozenset({residual})}
         assert membership.evaluate_snapshot(parsed, compiled, content_hash=initial.meta.sha256) == {residual}
+        assert kept() == kept() == {citer: True}
+        assert misses == [citer]
 
     preparation = lineage_pending.Preparation(0, "classify-source")
     binding = lineage_bindings.Binding(identities[citer], "authored-source", identities[source])
@@ -83,6 +96,8 @@ def test_pinned_class_membership_changes_without_reparsing_the_dependent_page(
 
     with read.request_snapshot(stored):
         assert page_admission.scopes_many(stored, [citer], compiled) == {}
+        assert kept() == {citer: False}
+        assert misses == [citer, citer]
         with pytest.raises(membership.MembershipUnresolved, match="current sensitivity classes"):
             membership.evaluate_snapshot(parsed, compiled, content_hash=initial.meta.sha256)
         derivation.drain(stored, writer)
@@ -93,6 +108,8 @@ def test_pinned_class_membership_changes_without_reparsing_the_dependent_page(
         assert view.page_meta(citer).sha256 == initial.meta.sha256
         assert page_admission.scopes_many(stored, [citer], compiled) == {citer: frozenset({class_scope, residual})}
         assert membership.evaluate_snapshot(parsed, compiled, content_hash=initial.meta.sha256) == {class_scope, residual}
+        assert kept() == kept() == {citer: False}
+        assert misses == [citer, citer, citer]
 
 
 def test_ordinary_hub_uses_facts_after_a_commit_and_during_a_registry_pass(stored, writer, monkeypatch):  # noqa: F811
