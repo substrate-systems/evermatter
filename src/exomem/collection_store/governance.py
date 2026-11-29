@@ -1492,41 +1492,38 @@ class OperationAuthorization:
         return bool(selection.uniform_rows_complete) and all(decision.level >= 6 for _s, decision in selection.held)
 
     def admits_all_native_summary_rows(self, manifest, contract, *, check) -> bool:
-        """Prove a native summary's committed row admission without reading any of its rows or holds."""
+        """Prove a native summary's committed row admission without reading any of its rows or holds.
+
+        It runs the reporting proof (`_summary_row_variation`, `_every_placement_released`) on a
+        synthetic row in place of the first committed one, so an empty collection proves alike.
+        """
         if (manifest.view_mode != "summary" or manifest.derived or manifest.storage.strategy != collections.SQLITE_STORAGE
                 or self.context is not None or self.failed or self.policy.blocked):
             return False
         path, _source, _layout, mode, metadata, declaration, make = contract[:7]
         if mode != "summary" or path != manifest.path:
             return False
-        prefix = f"exomem://{declaration.item_type}/{manifest.collection_id}/"
+        cid = manifest.collection_id
+        prefix = f"exomem://{declaration.item_type}/{cid}/"
+        # Rows carry tags and classes only from declared fields; `_summary_row_variation` treats any
+        # such selector as varying when some manifest version declared one, so the sample omits them.
         sample = make(prefix, 0, path, declaration.item_type,
                       _json({"projects": metadata["projects"], "tags": [], "classes": []}), 1, "", "row")
-        if (self.decision(sample, session=False, mutation=False).level < egress.LEVEL_FULL
-                or lifecycle.tombstoned_below(self.tombstones, prefix) is not False):
+        if self.decision(sample, session=False, mutation=False).level < egress.LEVEL_FULL:
             return False
+        check()
+        varying, named = self._summary_row_variation(cid, prefix)
+        return not named and (not varying or self._every_placement_released(sample, varying))
 
-        fixed = membership.evaluate_metadata_selectors(sample.basis.subject, self.policy)
-        varying = set()
-        for scope_id, scope in self.policy.scopes.items():
-            check()
-            # Treat row tags and classes as variable even when the current manifest omits their fields.
-            # Older committed rows can carry them, and deciding from their history would require a scan.
-            if (scope.tags or scope.classes or scope.exclude_tags or scope.exclude_classes
-                    or any(ref.startswith(prefix) for ref in (*scope.refs, *scope.exclude_refs))):
-                varying.add(scope_id)
-        if not varying:
-            return True
+    def _summary_row_variation(self, cid: str, prefix: str) -> tuple[tuple[str, ...], bool]:
+        """Every decision input that can tell one summary row from another.
 
-        # Every possible match is a meet of fixed and varying decisions. Options can change that meet.
-        for scope_id in fixed | varying:
-            check()
-            if not self._scopes_released(sample.basis, (scope_id,)):
-                return False
-        if fixed - varying:
-            return True  # At least one selector matches every possible row.
-        residual = self.policy.residual_scope_id
-        return self._scopes_released(sample.basis, () if residual is None else (residual,))
+        The varying scopes, and whether a grant or tombstone names rows of this collection. Reporting
+        and title lookup both read row admission from this one list.
+        """
+        named = (any(identity.startswith(prefix) for identity in self.grants)
+                 or any(cid in tombstone.casefold() for tombstone in self.tombstones))
+        return self._summary_varying_scopes(cid, prefix), named
 
     def _summary_policy_release(self, cid, head):
         """Share row variation, held decisions and representative admission with reporting."""
@@ -1547,9 +1544,7 @@ class OperationAuthorization:
                 held.append((subject, self.decision(subject)))
         container = tokens.container_hash(cid, generation, audit_head)
         prefix = f"exomem://{item_type}/{cid}/"
-        varying = self._summary_varying_scopes(cid, prefix)
-        named = (any(identity.startswith(prefix) for identity in self.grants)
-                 or any(cid in tombstone.casefold() for tombstone in self.tombstones))
+        varying, named = self._summary_row_variation(cid, prefix)
         varies = bool(varying) or named
         derived = self.conn.execute("SELECT derived FROM collections WHERE collection_id=?", (cid,)).fetchone()[0]
         derived_rows = None
@@ -1661,8 +1656,10 @@ class OperationAuthorization:
         if first is None:
             return True
         sample = next(iter(subjects(self.conn, cid, self.logical_vault_id, identity=prefix + first[0])))
-        if self.decision(sample).level < 6:
-            return False
+        return self.decision(sample).level >= 6 and self._every_placement_released(sample, varying)
+
+    def _every_placement_released(self, sample, varying: tuple[str, ...]) -> bool:
+        """Whether a row decided like ``sample`` is released in each scope placement that ``varying`` allows."""
         residual = self.policy.residual_scope_id
         alone = sorted({*self.cache.scopes(sample, self.policy), *varying, *((residual,) if residual else ())})
         return all(self._scopes_released(sample.basis, scope_ids)

@@ -45,10 +45,33 @@ def check_ownership():
         raise ownership.unavailable()
 
 
+_FILTER_INSTEAD = "Query one collection with a filter on its title field instead."
+# Outcomes that a retry cannot change name the change that would. Any other code is transient.
+_SUMMARIES = {  # nosemgrep: ep-word-dict -- keyed by the closed refusal codes this module raises, not vocabulary.
+    "TITLE_LOOKUP_NOT_SET_UP": "No Records collection here is set up for exact-title lookup. " + _FILTER_INSTEAD
+                               + " To set one up, add title_lookup and a one-field index on its title to the manifest.",
+    "TITLE_LOOKUP_INCOMPLETE": "No Records collection set up for exact-title lookup could be checked in full. "
+                               + _FILTER_INSTEAD,
+    "TITLE_LOOKUP_UNSUPPORTED": "Exact-title lookup is not available for this access. " + _FILTER_INSTEAD,
+    "QUERY_RESULT_TOO_LARGE": "A matching row is too large for the reply. "
+                              "Remove identifying fields from title_lookup details in the collection's manifest.",
+}
+
+
 def unavailable(code="QUERY_UNAVAILABLE"):
-    summary = ("The matching fields exceed the reply limit. Use a smaller selection of identifying fields."
-               if code == "QUERY_RESULT_TOO_LARGE" else "Exact-title lookup could not check Records. Retry shortly.")
+    summary = _SUMMARIES.get(code, "Exact-title lookup could not check Records. Retry shortly.")
     return {"summary": summary, "coverage": "unavailable", "matches": [], "diagnostics": {"code": code}}
+
+
+def _unchecked_note(unchecked):
+    """Say which visible collections the lookup left out, so a miss is never read as a whole-Records miss."""
+    parts = []
+    if count := unchecked.get("not_set_up"):
+        parts.append(f"{count} Records collection{'s are' if count > 1 else ' is'} not set up for exact-title lookup")
+    if count := unchecked.get("incomplete"):
+        noun = "" if parts else f" Records collection{'s' if count > 1 else ''}"
+        parts.append(f"{count}{noun} could not be checked in full")
+    return f" {' and '.join(parts)}." if parts else ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -83,7 +106,9 @@ def _query(collection_id, field, title, limit):
 def _visible_manifests(session, proof, selector):
     operation = session._authorization
     # A delegated session may name individual rows. This lookup never widens a row-specific grant.
-    if operation.failed or operation.policy.blocked or operation.access_blocked or operation.context is not None:
+    if operation.context is not None:
+        raise QueryError("TITLE_LOOKUP_UNSUPPORTED")
+    if operation.failed or operation.policy.blocked or operation.access_blocked:
         raise QueryError("QUERY_UNAVAILABLE")
     if selector is not None and collection_refs.names_a_manifest(selector.strip()):
         entry = proof.selected(operation.root, selector)
@@ -108,6 +133,10 @@ def _visible_manifests(session, proof, selector):
             found.append((manifest, contract, key_scheme))
     if selector is not None and len(found) > 1:
         raise QueryError("AMBIGUOUS_COLLECTION", "Use a collection reference to select one collection with that name.")
+    if not found and (selector is not None or entries is not proof.entries):
+        # A withheld collection answers as an absent one.
+        raise QueryError("COLLECTION_NOT_FOUND", "No Records collection with that name is available. "
+                         "Check the name, or leave out collection to search all Records.")
     return found
 
 
@@ -120,14 +149,17 @@ def _scope(session, request, store_path):
     if proof.marker is None:
         raise QueryError("QUERY_UNAVAILABLE")
     store_id = proof.marker["store_id"]
-    declared = [(manifest, contract, key_scheme)
-                for manifest, contract, key_scheme in _visible_manifests(session, proof, request.selector)
-                if manifest.title_lookup is not None]
+    catalogue, plans, dependencies = {}, {}, {}
+    declared = []
+    for manifest, contract, key_scheme in _visible_manifests(session, proof, request.selector):
+        if manifest.title_lookup is None:
+            catalogue[manifest.collection_id] = "not_set_up"
+        else:
+            declared.append((manifest, contract, key_scheme))
     mappings = field_admission.catalogue_mappings(
         conn, [manifest.collection_id for manifest, _, _ in declared], max_rows=session.limits.max_row_visits,
         max_bytes=session.limits.max_state_bytes, check=session.check,
     )
-    catalogue, plans, dependencies = {}, {}, {}
     for manifest, contract, key_scheme in declared:
         session.check()
         declaration = manifest.title_lookup
@@ -178,7 +210,11 @@ def _scope(session, request, store_path):
     binding["schema"] = cursors._hash(sorted(catalogue.items()))
     binding["authorization"] = cursors._hash([binding["authorization"], grants])
     binding["visible"] = cursors._hash(visible)
-    return binding, len(catalogue) > len(admitted), admitted
+    unchecked = {}
+    for status in catalogue.values():
+        if isinstance(status, str):
+            unchecked[status] = unchecked.get(status, 0) + 1
+    return binding, unchecked, admitted
 
 
 def _execute_arms(session, arms, *, order_by, limit=None):
@@ -381,17 +417,21 @@ def lookup(writer, values, *, private):
             token = codec.open(values["continuation"]) if values.get("continuation") is not None else None
             if token is not None:
                 request = replace(request, as_of=token["as_of"])
-            binding, partial, scopes = _scope(session, request, writer.handle.path)
+            binding, unchecked, scopes = _scope(session, request, writer.handle.path)
             request = replace(request, binding=binding)
             if token is not None:
                 codec.verify(token, binding)
             if not scopes:
-                return unavailable()
+                if unchecked.get("incomplete"):
+                    return unavailable("TITLE_LOOKUP_INCOMPLETE")
+                if unchecked.get("not_set_up"):
+                    return unavailable("TITLE_LOOKUP_NOT_SET_UP")
+                return {"summary": "No Records collections are available to check.", "coverage": "complete",
+                        "matches": []}
             matches, continuation = _page(session, scopes, request, token, codec)
             summary = "Found matching Records rows." if matches else "Found no matching title in the collections checked."
-            if partial:
-                summary += " Some collections could not be checked."
-            payload = {"summary": summary, "coverage": "partial" if partial else "complete", "matches": matches}
+            summary += _unchecked_note(unchecked)
+            payload = {"summary": summary, "coverage": "partial" if unchecked else "complete", "matches": matches}
             if continuation is not None:
                 payload["next_cursor"] = continuation
             operation = session._authorization
@@ -402,7 +442,7 @@ def lookup(writer, values, *, private):
             evidence = operation._inspection_proof(writer.handle, (), refs, title_lookup=request)
             return governance._seal_metadata_projection(payload, evidence)
     except (QueryError, typed_storage.TypedStorageError, collections.CollectionError, OpError) as error:
-        if error.code in ("QUERY_CURSOR_INVALID", "QUERY_CURSOR_STALE", "AMBIGUOUS_COLLECTION"):
+        if error.code in ("QUERY_CURSOR_INVALID", "QUERY_CURSOR_STALE", "AMBIGUOUS_COLLECTION", "COLLECTION_NOT_FOUND"):
             raise
         return unavailable(error.code)
     except (TypeError, ValueError, KeyError):

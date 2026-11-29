@@ -9,7 +9,7 @@ from test_collection_store_service import _served_vault, coordinator, offline_cr
 from test_collection_store_writer import CID, KEY, OTHER
 from test_collection_store_writer import store as store
 from test_governance_egress import _external, _gov_dir, write_rule, write_scope
-from test_record_memory_query_route import tool
+from test_record_memory_query_route import refusal, tool
 
 from exomem import server, writer_lease
 from exomem import structured_collections as collections
@@ -21,7 +21,8 @@ TWIN = "6f1c2d01-5c0f-4f8e-9a51-4a438d0b6b4a"
 TITLE = "The Glass Harbor"
 
 
-def manifest(cid, name, *, classification=""):
+def manifest(cid, name, *, classification="", title_lookup=True):
+    declaration = "title_lookup:\n  field: work_name\n  details: [edition]\n" if title_lookup else ""
     return f"""---
 type: collection
 exomem_id: {cid}
@@ -37,10 +38,7 @@ storage:
 indexes:
   by_title:
     keys: [{{field: work_name}}]
-title_lookup:
-  field: work_name
-  details: [edition]
-item_schema:
+{declaration}item_schema:
   natural_key: [edition]
   fields:
     work_name: {{type: string, required: true{classification}}}
@@ -113,6 +111,26 @@ def test_hidden_title_is_absent_from_coverage_and_results(store):
     result = lookup(store, who=_external())
     assert result["coverage"] == "complete"
     assert [row["details"]["edition"] for row in result["matches"]] == ["First"]
+
+
+def test_a_miss_counts_visible_collections_not_set_up_for_title_lookup(store):
+    create(store, CID, "Archive")
+    create(store, TWIN, "Plain", title_lookup=False)
+    add(store, TWIN, "Second")
+
+    result = lookup(store)
+    assert result["coverage"] == "partial" and result["matches"] == []
+    assert "1 Records collection is not set up for exact-title lookup" in result["summary"]
+    only = lookup(store, collection="Plain")
+    assert only["coverage"] == "unavailable"
+    assert only["diagnostics"]["code"] == "TITLE_LOOKUP_NOT_SET_UP"
+    assert "Retry" not in only["summary"]
+
+
+def test_an_unknown_collection_is_refused_as_not_found(store):
+    create(store, CID, "Archive")
+    error = refusal(store, "record_memory", action="find_title", title=TITLE, collection="Nonexistent")
+    assert error["code"] == "COLLECTION_NOT_FOUND", error
 
 
 @pytest.mark.parametrize("role", ["title", "detail"])

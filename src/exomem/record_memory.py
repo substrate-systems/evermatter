@@ -293,7 +293,7 @@ def record_memory(
         if action == "find_title":
             from .collection_store import title_lookup
 
-            return title_lookup.unavailable()
+            return title_lookup.unavailable("TITLE_LOOKUP_UNSUPPORTED")
         if action in {"import", "retract"} or query is not None or (action == "query" and item_key is not None):
             # Resolve under the caller's authority first: an absent or withheld selector
             # answers exactly as a sealed store-routed collection does, so the refusal
