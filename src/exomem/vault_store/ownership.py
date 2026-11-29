@@ -81,6 +81,15 @@ def is_markdown(rel: str) -> bool:
     return rel.lower().endswith(".md")
 
 
+def is_schema_overlay(rel: str) -> bool:
+    """Whether a vault-relative path is a file in the schema overlay folder: rule 6 of ``classify_by_rule``."""
+    below = managed_split(rel)
+    if below is None:
+        return False
+    parts = below.split("/")
+    return len(parts) > 1 and parts[0] == vault.SCHEMA_OVERLAY_DIRNAME
+
+
 def classify_by_rule(rel: str) -> Ownership:
     """Who owns one vault-relative POSIX path. It does no I/O, and the first matching rule wins.
 
@@ -105,7 +114,7 @@ def classify_by_rule(rel: str) -> Ownership:
     claimed = _claimed(rel)
     if claimed is not None:
         return claimed
-    if len(parts) > 1 and parts[0] == vault.SCHEMA_OVERLAY_DIRNAME:
+    if is_schema_overlay(rel):
         return Ownership.PAGE
     if is_markdown(rel):
         return Ownership.PAGE

@@ -744,6 +744,53 @@ def test_an_overlay_file_trashed_and_recovered_re_derives_the_registry_each_way(
     assert mode.status(served)["registry"] == rederive.CURRENT
 
 
+def test_a_schema_overlay_file_that_is_not_text_comes_back_from_the_trash_byte_for_byte(served, writer):
+    """A trash of an overlay file that holds image bytes whose recovery then refuses, so the file
+    is gone for good, or restores bytes that differ from the ones trashed."""
+    logo = "Knowledge Base/_Schema/assets/logo.png"
+    image = b"\x89PNG\r\n\x1a\n\x00\xff\xfe not utf-8"
+    write.commit(
+        writer,
+        write.StoreChange(write.Origin.GOVERNED, "logo", puts=(write.PagePut(logo, image),)),
+    )
+    projecting = projector.Projector(served, run=lambda work: work(writer))
+    projecting.run_pass()
+
+    trashed = delete_file.delete_file(served, path=logo, confirm=True)
+    projecting.run_pass()
+    assert (served / trashed.trash_path).read_bytes() == image
+
+    recover_from_trash.recover_from_trash(served, trash_path=trashed.trash_path)
+    projecting.run_pass()
+
+    assert read.owned_bytes(served, logo) == image
+    assert (served / logo).read_bytes() == image
+    assert not (served / trashed.trash_path).exists()
+
+
+@pytest.mark.parametrize(
+    "reserved",
+    ["Knowledge Base/_compiled/history.json", "Knowledge Base/_sources/custody/item.json"],
+)
+def test_a_trash_of_a_reserved_file_that_is_not_markdown_refuses_as_file_mode_does(
+    served, writer, reserved
+):
+    """A trash of a subsystem's file that the store holds as a page, which the overlay's page-to-binary
+    form carries to the trash although file mode refuses it as reserved."""
+    write.commit(
+        writer,
+        write.StoreChange(write.Origin.GOVERNED, "reserved", puts=(write.PagePut(reserved, b"{}\n"),)),
+    )
+    before, start = tree(served), revision(served)
+
+    with pytest.raises(delete_file.DeleteFileError) as refused:
+        delete_file.delete_file(served, path=reserved, confirm=True)
+
+    assert refused.value.code == "RESERVED_PATH"
+    assert revision(served) == start and tree(served) == before
+    assert read.owned_bytes(served, reserved) == b"{}\n"
+
+
 def test_a_move_out_of_the_store_refuses_by_the_path_it_cannot_hold_and_changes_nothing(served):
     """A move of a stored page to a path outside the Knowledge Base that reports the page moved while
     nothing created its file, or a refusal that names no path to change."""

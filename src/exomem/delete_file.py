@@ -233,7 +233,10 @@ def _delete_file_local(
         source_rel
     ) is store_ownership.Ownership.PAGE
     try:
-        # A stored page has no file to acquire; its spelling is checked when its bytes are read.
+        if stored_page and reserved_paths.classify_logical(rel_path).blocked:
+            # A stored page has no file to acquire, so its reserved spelling is judged by the rule
+            # that acquiring a file runs first: a family that the store holds is still its owner's.
+            raise reserved_paths.ReservedPathLeafError("RESERVED_PATH")
         if evicted_original is None and not stored_page:
             reserved_paths.inspect_generic_file(vault_root, rel_path)
     except reserved_paths.ReservedPathLeafError as error:
@@ -992,7 +995,9 @@ def _trash_in_store(
             source = judged_hash or getattr(view.page_meta(rel_path), "sha256", None)
             if source is None:
                 raise DeleteFileError("STALE_DELETE", "delete source changed since it was read")
-            if store_ownership.classify(trash_rel) is store_ownership.Ownership.BINARY:
+            if store_ownership.is_schema_overlay(rel_path) and store_ownership.classify(
+                trash_rel
+            ) is store_ownership.Ownership.BINARY:
                 # A schema overlay file that is not Markdown: the store holds it as a page, and its
                 # trash entry is a binary. The commit deletes the page and records the entry, and the
                 # file follows (``binaries.Placement``), so the overlay change settles the registries.

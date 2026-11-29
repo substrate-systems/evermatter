@@ -21,6 +21,7 @@ from __future__ import annotations
 import dataclasses
 import datetime as dt
 import hashlib
+import io
 import itertools
 import logging
 import time
@@ -47,11 +48,13 @@ from .trash_metadata import METADATA_SUFFIX, TRASH_SUBPATH
 from .trash_metadata import original_path as trash_original_path
 from .vault import (
     DIRECTORY_TRANSITION_LIMIT,
+    MISSING_CONTENT_HASH,
     CreateOnlyConflict,
     DirectoryCensusGuard,
     PathGuard,
     PathGuardError,
     PlannedWrite,
+    PreparedBinaryContent,
     VaultPathError,
     batch_atomic_write,
     content_hash,
@@ -1308,8 +1311,8 @@ def _recover_in_store(
         expect: dict[str, Expect] = {}
         companion: tuple[str, str] | None = None
         keep_metadata = False
-        # A trashed schema overlay file that is not Markdown comes back as a page: (its text, its record).
-        overlay: tuple[str, BinaryMeta] | None = None
+        # A trashed schema overlay file that is not Markdown comes back as a page: (its bytes, its record).
+        overlay: tuple[bytes, BinaryMeta] | None = None
         if trash_kind == "directory":
             with store_read.snapshot(root) as view:
                 listing = store_targets.folder_files(
@@ -1373,7 +1376,7 @@ def _recover_in_store(
         else:
             if (
                 store_ownership.classify(trash_rel) is store_ownership.Ownership.BINARY
-                and store_ownership.classify(restore_rel) is store_ownership.Ownership.PAGE
+                and store_ownership.is_schema_overlay(restore_rel)
             ):
                 overlay = _trashed_overlay(root, trash_rel)
             else:
@@ -1499,10 +1502,18 @@ def _recover_in_store(
     expect.update(relocation.expect())
     puts: list[PlannedWrite] = []
     if overlay is not None:
-        text, record = overlay
+        data, record = overlay
         # The put recreates the overlay as a page and the delete drops the trash entry's record: the
-        # overlay change makes the commit settle the registries (``write.commit``).
-        puts.append(PlannedWrite(root / restore_rel, text, create_only=True))
+        # overlay change makes the commit settle the registries (``write.commit``). An overlay file
+        # need not be text, so its bytes travel as they are read.
+        puts.append(
+            PlannedWrite(
+                root / restore_rel,
+                PreparedBinaryContent(io.BytesIO(data), len(data), record.sha256),
+                create_only=True,
+                expected_hash=MISSING_CONTENT_HASH,
+            )
+        )
         expect[trash_rel] = Expect(revision=record.revision, sha256=record.sha256)
         expect[restore_rel] = Expect(absent=True)
     if companion is not None:
@@ -1604,8 +1615,8 @@ def _recover_in_store(
     )
 
 
-def _trashed_overlay(vault_root: Path, trash_rel: str) -> tuple[str, BinaryMeta]:
-    """The text of a trashed schema overlay file and the record that the store keeps for its entry.
+def _trashed_overlay(vault_root: Path, trash_rel: str) -> tuple[bytes, BinaryMeta]:
+    """The bytes of a trashed schema overlay file and the record that the store keeps for its entry.
 
     The entry is a binary whose bytes stay on disk, so they are read there and must be the bytes
     that the record names: the commit binds that record, and the restored page holds these bytes.
@@ -1624,18 +1635,17 @@ def _trashed_overlay(vault_root: Path, trash_rel: str) -> tuple[str, BinaryMeta]
         )
     try:
         data = reserved_paths.read_generic_bytes(vault_root, trash_rel, physical=True).data
-        text = data.decode("utf-8")
-    except (reserved_paths.ReservedPathLeafError, UnicodeDecodeError) as error:
+    except reserved_paths.ReservedPathLeafError as error:
         raise RecoverError(
             code="RECOVER_FAILED",
-            reason="the trash entry could not be read as the text of a schema overlay file.",
+            reason="the trash entry of a schema overlay file could not be read from disk.",
         ) from error
     if hashlib.sha256(data).hexdigest() != record.sha256:
         raise RecoverError(
             code="PATH_GUARD_CHANGED",
             reason="trash contents changed before the recovery transition",
         )
-    return text, record
+    return data, record
 
 
 def _restore_taken(vault_root: Path, trash_kind: str, restore_rel: str) -> bool:
