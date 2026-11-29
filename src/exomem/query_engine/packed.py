@@ -33,15 +33,17 @@ def _signature(name: str) -> str:
             f"ELSE substr(typeof({name}),1,1) END")
 
 
-def rows(conn: sqlite3.Connection, sql: str, parameters: Sequence, width: int) -> list[tuple]:
+def rows(conn: sqlite3.Connection, sql: str, parameters: Sequence, width: int, *, plain_prefix: int = 0) -> list[tuple]:
     """The rows ``sql`` returns, each exactly as a cursor returns it, in no particular order.
 
-    ``width`` is the number of result columns of ``sql``. SQLITE_TOOBIG reaches the caller, which
-    reads fewer rows per statement.
+    ``width`` is the number of result columns. ``plain_prefix`` counts leading columns whose
+    schema already limits them to text, integers and nulls. SQLITE_TOOBIG reaches the caller.
     """
     names = [f"c{index}" for index in range(width)]
-    signature = "||".join(_signature(name) for name in names)
-    groups = ",".join("json_array(" + ",".join(map(_cell, names[start:start + _GROUP])) + ")"
+    # A caller can supply a prefix made only of known SQLite text, integers and nulls.
+    signature = "||".join(_signature(name) for name in names[plain_prefix:]) or "''"
+    cells = names[:plain_prefix] + [_cell(name) for name in names[plain_prefix:]]
+    groups = ",".join("json_array(" + ",".join(cells[start:start + _GROUP]) + ")"
                       for start in range(0, width, _GROUP))
     # Internal SQL with bound parameters only.
     packed = (f"WITH s({','.join(names)}) AS ({sql}) "  # noqa: S608
@@ -54,7 +56,7 @@ def rows(conn: sqlite3.Connection, sql: str, parameters: Sequence, width: int) -
         if "r" in kinds or "b" in kinds or "z" in kinds:
             if "z" in kinds:
                 return conn.execute(sql, tuple(parameters)).fetchall()
-            for index, kind in enumerate(kinds):
+            for index, kind in enumerate(kinds, start=plain_prefix):
                 if kind == "r":
                     values[index] = float(values[index])
                 elif kind == "b":

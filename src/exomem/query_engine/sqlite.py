@@ -22,6 +22,7 @@ from .runtime import _MAX_DECODE_BYTES, AdmittedCollection, QueryError
 #: `_MAX_CHUNK`, until one packed result passes the session's length limit.
 _FIRST_CHUNK = 256
 _MAX_CHUNK = 8192
+_ROW_HEADER = ("item_key", "view_path", "created_txn", "row_id")
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,13 +77,18 @@ def execute_legacy(admitted: AdmittedCollection, query: LegacyQuery, *, path: st
     page = _Smallest(0 if spec else query.offset + query.limit)
     matched_rows = [] if spec and spec != "count" else None
     total = matched = 0
-    for row_id, key, values in scan(admitted, fields):
+    for header, values in _scan_cells(admitted, fields):
+        row_id = header[-1]
         total += 1
+        key = None
         if lead:
+            key = _input_key(admitted, header)
             leading.push((key, row_id))
         if not all(match(values, predicate, as_string=as_string) for predicate, as_string in tests):
             continue
         matched += 1
+        if key is None and (matched_rows is not None or not spec):
+            key = _input_key(admitted, header)
         if matched_rows is not None:
             matched_rows.append((key, row_id, values))
         elif not spec:
@@ -162,6 +168,16 @@ def scan(admitted: AdmittedCollection, fields: tuple[str, ...]):
     ``values`` holds only ``fields``, after the session's projection. A withheld row is excluded
     before any of its values is read.
     """
+    for header, values in _scan_cells(admitted, fields):
+        yield header[-1], _input_key(admitted, header), values
+
+
+def _input_key(admitted: AdmittedCollection, cells):
+    return admitted.input_key(dict(zip(_ROW_HEADER, cells, strict=True)))
+
+
+def _scan_cells(admitted: AdmittedCollection, fields: tuple[str, ...]):
+    from ..collection_store import derived_rows
     from .reductions import scan_parts
 
     admitted.check()
@@ -169,14 +185,14 @@ def scan(admitted: AdmittedCollection, fields: tuple[str, ...]):
     project = session._project_values
     plan = session._field_plans[admitted.collection_id]
     if not fields:
-        columns, source = [], f"{admitted.items} i"
+        columns, source, plain_prefix = [], f"{admitted.items} i", 0
 
         def decode(cells):
             return {}
     elif admitted.layout is None and plan.owner:
         # The owner reads its stored document whole: one JSON decode beats a field-tree walk per row.
         columns = [f"CASE WHEN length(CAST(i.values_json AS BLOB)) <= {_MAX_DECODE_BYTES} THEN i.values_json END"]
-        source = f"{admitted.items} i"
+        source, plain_prefix = f"{admitted.items} i", 1
 
         def decode(cells):
             if cells[0] is None:
@@ -184,9 +200,10 @@ def scan(admitted: AdmittedCollection, fields: tuple[str, ...]):
             stored = json.loads(cells[0])
             return {name: stored[name] for name in fields if name in stored}
     else:
-        columns, source, decode = scan_parts(session, admitted.collection_id, admitted.layout, fields)
-    key = admitted.input_key
-    head = ("item_key", "view_path", "created_txn", "row_id")
+        columns, source, decode, plain_prefix = scan_parts(session, admitted.collection_id, admitted.layout, fields)
+    head = _ROW_HEADER
+    # The store's STRICT item headers are text or integers. A native derived item's key is a BLOB.
+    plain_prefix = len(head) + plain_prefix if session.row_source(admitted.collection_id) is derived_rows.STORE else 0
     # Row id order walks the current-row index (item_rows_current) and both tables in storage order; item key order
     # reads them at random, about three times slower once a collection outgrows the page cache.
     select = (f"SELECT {','.join([*(f'i.{name}' for name in head), *columns])} FROM {source} "  # noqa: S608
@@ -197,7 +214,8 @@ def scan(admitted: AdmittedCollection, fields: tuple[str, ...]):
         session.check()
         try:
             found = packed.rows(conn, select.format(">=" if after is None else ">"),
-                                (admitted.collection_id, -1 << 63 if after is None else after, size), width)
+                                (admitted.collection_id, -1 << 63 if after is None else after, size), width,
+                                plain_prefix=plain_prefix)
         except sqlite3.Error as error:
             if not packed.too_big(error) or size == 1:
                 raise
@@ -205,8 +223,7 @@ def scan(admitted: AdmittedCollection, fields: tuple[str, ...]):
             continue
         for row in found:
             values = decode(row[len(head):])
-            yield row[3], key({"item_key": row[0], "view_path": row[1], "created_txn": row[2], "row_id": row[3]}), \
-                values if project is None else project(values)
+            yield row[:len(head)], values if project is None else project(values)
         if len(found) < size:
             session.check()
             return

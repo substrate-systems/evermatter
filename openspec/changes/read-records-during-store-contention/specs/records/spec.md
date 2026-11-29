@@ -8,14 +8,15 @@ When the service admits the query to an independent snapshot, it SHALL answer wi
 
 - **WHEN** the service detects a competing request or maintenance turn on the store thread
 - **AND** a reader slot is available
-- **AND** an owner with unrestricted access and an empty release policy sends an ordinary filtered query on an admitted non-derived collection
+- **AND** an owner with unrestricted access and an empty release policy sends a filtered query on a non-derived summary collection
+- **AND** the service verifies that the collection has no held candidates within the admission allowance
 - **AND** the service verifies current authority within the query budget
 - **THEN** the service admits release of the committed page within the Records budget
 - **AND** a required disclosure receipt commits before the service returns that page
 
 #### Scenario: A query needs the ordinary store release path
 
-- **WHEN** a query requests one named row, an aggregate, or agent history
+- **WHEN** a query requests one named row, an aggregate, or agent history, or would require an unbounded release census
 - **THEN** the service uses its ordinary store route and release checks
 
 #### Scenario: A row commits during the read

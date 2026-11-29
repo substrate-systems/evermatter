@@ -44,6 +44,8 @@ DRAIN_SHARE = 0.5
 #: The `_Collections/` watch (A4): stat the replica every tick; hash it only when that changes.
 WATCH_SECONDS = 1.0
 _BUSY_RETRY_SECONDS = 0.05
+# The held table has no collection index. An incomplete probe keeps the ordinary route.
+_DETACHED_HELD_PROOF_ROWS = 256
 # Producer-bound runtimes by vault: the export flush and the in-service owner route find them.
 _SERVING = weakref.WeakValueDictionary()
 
@@ -1816,7 +1818,18 @@ class StoreServer:
                         runtime.path, limits=query_runtime.QueryLimits(profile="records"), deadline=deadline,
                         wait_for_lock=False))
                     reader = query.connection
-                    already_derived = derived_rows.is_derived(reader, entry["collection_id"])
+                    # A cold items catalogue or held-row census enumerates subjects
+                    # before query admission. Keep both on the ordinary path.
+                    cid = entry["collection_id"]
+                    qualified = reader.execute(
+                        "SELECT 1 FROM collections WHERE collection_id=? AND view_mode='summary' AND derived=0",
+                        (cid,),
+                    ).fetchone()
+                    if qualified is not None:
+                        holds = reader.execute("SELECT collection_id FROM held_candidates LIMIT ?",
+                                               (_DETACHED_HELD_PROOF_ROWS + 1,)).fetchall()
+                        if len(holds) > _DETACHED_HELD_PROOF_ROWS or any(row[0] == cid for row in holds):
+                            qualified = None
                     request_budget.checkpoint()
                 except sqlite3.OperationalError as error:
                     if query_runtime._sqlite_refusal(error).code != "QUERY_BUSY":
@@ -1825,7 +1838,7 @@ class StoreServer:
                 except query_runtime.QueryError:
                     # The ordinary route resolves visibility before it asks for a capped query reader.
                     return ordinary(scope)
-                if already_derived:
+                if qualified is None:
                     return ordinary(scope)
             else:
                 reader = scope.enter_context(connection.store_reader(runtime.path, handle.readers))
@@ -1980,14 +1993,10 @@ class StoreServer:
                 name = self._next_tick(now)
                 request = self._take(self._idle_wait(name, now))
                 if request is not None:
-                    try:
-                        if request.execution == "record":
-                            self._start_record_request(request)
-                            continue
-                        self._serve(request)
-                    finally:
-                        with self._condition:
-                            self._request_active = False
+                    if request.execution == "record":
+                        self._start_record_request(request)
+                        continue
+                    self._serve(request)
                     served = self._served_at = time.monotonic()
                     if request.wake_maintenance:
                         # The request may have started a job, revised a declaration or left views pending.
@@ -2261,7 +2270,7 @@ class StoreServer:
                     self._condition.notify_all()
                     continue
                 request.taken = True
-                self._request_active = True
+                self._request_active = request.execution != "record"
                 self._condition.notify_all()
                 return request
             return None
@@ -2385,7 +2394,9 @@ class StoreServer:
                 committed = request.context.run(active_mutation_committed)
                 request.result = StoreUnitOutcome(request.result, request.error, committed)
                 request.error = None
-            request.done.set()
+            with self._condition:
+                self._request_active = False
+                request.done.set()
 
     @contextmanager
     def lent(self):

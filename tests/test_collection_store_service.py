@@ -1800,6 +1800,35 @@ def test_contended_records_queries_without_a_qualified_reader_keep_the_store_ref
             busy.result(timeout=5)
 
 
+def test_a_contended_records_query_leaves_held_candidates_on_the_store_route(service, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    root, server = service.root, runtime._server(service.root)
+    with closing(sqlite3.connect(connection.store_path(root))) as database, database:
+        database.execute(
+            "INSERT INTO held_candidates (held_id, collection_id, kind, candidate_json) "
+            "VALUES ('test-held-row', ?, 'write-refusal', '{}')", (CID,),
+        )
+    entered, release = threading.Event(), threading.Event()
+
+    def occupy():
+        entered.set()
+        assert release.wait(5)
+
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        busy = worker.submit(server.call, occupy, wake_maintenance=False)
+        try:
+            assert entered.wait(2)
+            with monkeypatch.context() as short:
+                short.setattr(service.manager, "_mutation_timeout_seconds", 0.25)
+                with pytest.raises(OpError) as refusal:
+                    call(root, "record_memory", action="query", collection=CID, columns=["title"], limit=1)
+            assert refusal.value.code == "COLLECTION_STORE_BUSY"
+        finally:
+            release.set()
+        busy.result(timeout=5)
+
+
 def test_a_records_query_returns_during_an_active_derivation_slice(service, monkeypatch):
     from exomem.collection_store import preview
     from exomem.vault_store import derivation, migrate, mode
