@@ -11,7 +11,7 @@ import secrets
 import time
 import typing
 from collections.abc import Callable
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
 from pathlib import Path
 from typing import Any
 
@@ -428,6 +428,7 @@ def register_rest_facade(
             outcome = "error"
             observation_deferred = False
             exact_receipt = False
+            receipt_scope = ExitStack()
 
             def observe_after_send(response: JSONResponse, log: Callable[[float], None]) -> JSONResponse:
                 nonlocal observation_deferred
@@ -608,9 +609,9 @@ def register_rest_facade(
                             return observe_after_send(
                                 result, lambda duration_ms: _log_rest_success(tool=_cmd.name, duration_ms=duration_ms),
                             )
-                        with write_intake.receipt_delivery() as delivery:
-                            result = await run_in_threadpool(invoke_bound)
-                        if not delivery.admission and not await auth_sessions.origin_session_active(bound_principal):
+                        delivery = receipt_scope.enter_context(write_intake.receipt_delivery())
+                        result = await run_in_threadpool(invoke_bound)
+                        if not delivery.uses_bounded_issuer and not await auth_sessions.origin_session_active(bound_principal):
                             raise authorization_request.AuthorizationContextUnavailable
                         if delivery.needs_release:
                             def finish_receipt():
@@ -640,6 +641,9 @@ def register_rest_facade(
                             check()
                             preview_response = RestJSONResponse(cli_ops.envelope(True, data=result))
                             check()
+                    except write_intake._ReceiptCountsUnavailable:
+                        result = write_intake.unavailable_coordination_status()
+                        preview_response = None
                     except request_budget.ReadBudgetExhausted:
                         if check is None:
                             raise
@@ -664,6 +668,7 @@ def register_rest_facade(
                 return response
 
             finally:
+                receipt_scope.close()
                 if not observation_deferred:
                     _observe_rest(
                         _cmd.name, outcome=outcome, duration_ms=(time.perf_counter() - t0) * 1000,

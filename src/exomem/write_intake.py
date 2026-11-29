@@ -1862,7 +1862,7 @@ def admission(command: Any, injected: tuple[Any, ...], kwargs: Mapping[str, Any]
     except SelectorCoverageError:
         return None
     principal = principal_record(principal_module.current_principal())
-    if principal is None:
+    if principal is None or not write_intake_access.scopes(principal):
         return None
     try:
         # JSON mode: a typed argument (an MCP operation model) is stored as the JSON it came from.
@@ -1916,10 +1916,16 @@ class ReceiptDelivery:
     reference_started: float | None = None
     reference_found: bool = False
     reference_renderer: Callable[[Any], Any] | None = None
+    read_reservation: write_intake_access._ReferenceIssuerReservation | None = None
+    counts: bool = False
 
     @property
     def needs_release(self) -> bool:
         return self.receipt or self.notice is not None
+
+    @property
+    def uses_bounded_issuer(self) -> bool:
+        return self.admission or self.read_reservation is not None
 
     def authorized_notice(self, principal: RequestPrincipal) -> PendingFailureNotice | None:
         """Withhold a receipt or leave a notice unnamed when final authority fails."""
@@ -1928,12 +1934,17 @@ class ReceiptDelivery:
             return None
         if self.admission:
             _check_admission_authority(principal, accepted=True)
-        elif not write_intake_access.can_release(principal):
-            if self.receipt:
-                from .governance.authorization_request import AuthorizationContextUnavailable
+        else:
+            with write_intake_access.receipt_issuer_binding(self.read_reservation):
+                state = write_intake_access.read_authority(principal)
+            if self.counts and state is auth_sessions.OriginLogin.UNREADABLE:
+                raise _ReceiptCountsUnavailable
+            if state is not auth_sessions.OriginLogin.VALID:
+                if self.receipt:
+                    from .governance.authorization_request import AuthorizationContextUnavailable
 
-                raise AuthorizationContextUnavailable
-            return None
+                    raise AuthorizationContextUnavailable
+                return None
         from . import request_budget
 
         request_budget.checkpoint()
@@ -1955,6 +1966,8 @@ def receipt_delivery(
         yield delivery
     finally:
         _RECEIPT_DELIVERY.reset(token)
+        if delivery.read_reservation is not None:
+            delivery.read_reservation.close()
 
 
 def prepare_reference_result(result: Any) -> Any:
@@ -2232,6 +2245,14 @@ class _AdmissionUnavailable(_ReceiptUnavailable):
     """The service could not complete a new save's issuer proof within its allowance."""
 
 
+class _ReceiptCountsUnavailable(Exception):
+    """The transport must replace unproved signed status with unknown counts."""
+
+
+def unavailable_coordination_status() -> dict[str, Any]:
+    return {"write_intake": {"state": "unknown"}}
+
+
 def _check_admission_authority(principal: RequestPrincipal, *, accepted: bool) -> None:
     from .auth_sessions import OriginLogin
 
@@ -2259,9 +2280,9 @@ def _read_scope(principal: RequestPrincipal | None) -> write_intake_access.Scope
     if principal is None or principal.administrative_ingress:
         return None
     record = principal_record(principal)
-    if record is None:
+    if record is None or not (scopes := write_intake_access.scopes(record)):
         raise _receipt_unavailable()
-    return write_intake_access.scopes(record)
+    return scopes
 
 
 def _check_release(principal: RequestPrincipal | None, *, record_delivery: bool = True) -> None:
@@ -2274,24 +2295,34 @@ def _check_release(principal: RequestPrincipal | None, *, record_delivery: bool 
 
 
 @contextmanager
-def _receipt_list_reader(vault_root: Path, principal: RequestPrincipal | None) -> Iterator[sqlite3.Connection]:
-    """Admit a signed list before it opens a bounded store snapshot."""
-    signed = principal is not None and write_intake_access.needs_authoritative_release(principal)
-    with write_intake_access.receipt_read_slot(principal) as admitted:
-        if not admitted:
-            raise _scoped_retry_unavailable()
-        if signed:
+def _receipt_list_reader(
+    vault_root: Path, principal: RequestPrincipal | None, *, counts: bool = False,
+) -> Iterator[sqlite3.Connection]:
+    """Hold one signed receipt reservation through data read and wire delivery."""
+    if principal is None or not write_intake_access.needs_authoritative_release(principal):
+        with _store(vault_root, mode="read") as conn:
+            conn.execute("BEGIN")
+            yield conn
+        _check_release(principal)
+        return
+    reserved = write_intake_access.reserve_receipt_reader(principal)
+    if reserved is None:
+        raise _scoped_retry_unavailable()
+    keep = False
+    try:
+        with write_intake_access.receipt_issuer_binding(reserved):
             _check_release(principal, record_delivery=False)
-        try:
-            if signed:
-                with _bounded_receipt_snapshot(vault_root) as conn:
-                    yield conn
-            else:
-                with _store(vault_root, mode="read") as conn:
-                    conn.execute("BEGIN")
-                    yield conn
-        finally:
-            _check_release(principal)
+            with _bounded_receipt_snapshot(vault_root) as conn:
+                yield conn
+            _check_release(principal, record_delivery=False)
+        delivery = _RECEIPT_DELIVERY.get()
+        if delivery is not None:
+            delivery.receipt = True
+            delivery.read_reservation, delivery.counts = reserved, counts
+            keep = True
+    finally:
+        if not keep:
+            reserved.close()
 
 
 def _counts(conn: sqlite3.Connection, scopes: write_intake_access.Scopes) -> dict[str, int]:
@@ -2435,7 +2466,7 @@ def status(vault_root: Path, *, principal: RequestPrincipal | None = None) -> di
     try:
         scopes = _read_scope(principal)
         try:
-            with _receipt_list_reader(vault_root, principal) as conn:
+            with _receipt_list_reader(vault_root, principal, counts=True) as conn:
                 counts = _counts(conn, scopes)
                 if scopes is None:
                     oldest = conn.execute(

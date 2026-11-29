@@ -803,15 +803,13 @@ class AuthorizationSessionMiddleware(Middleware):
                     result = await write_intake_access.bounded_reference_response(bound, prepare_reference)
                     phase = "refused" if result is None else "complete"
                     return refusal if result is None else result
-                with (
-                    principal_module.request_scope(bound),
-                    write_intake.receipt_delivery() as delivery,
-                ):
+                delivery = scopes.enter_context(write_intake.receipt_delivery())
+                with principal_module.request_scope(bound):
                     result = await call_next(context.copy(message=sanitized_message))
                 post_started = time.perf_counter()
                 phase = "post"
                 try:
-                    if not delivery.admission and not await auth_sessions.origin_session_active(bound):
+                    if not delivery.uses_bounded_issuer and not await auth_sessions.origin_session_active(bound):
                         raise AuthorizationContextUnavailable
                     if delivery.needs_release:
                         def finish_receipt():
@@ -839,6 +837,10 @@ class AuthorizationSessionMiddleware(Middleware):
                     ):
                         raise AuthorizationContextUnavailable
                     request_budget.checkpoint()
+                except write_intake._ReceiptCountsUnavailable:
+                    phase = "complete"
+                    tool = await context.fastmcp_context.fastmcp.get_tool(context.message.name)
+                    return tool.convert_result(write_intake.unavailable_coordination_status())
                 except write_intake._AdmissionUnavailable as error:
                     phase = "refused"
                     tool = await context.fastmcp_context.fastmcp.get_tool(context.message.name)

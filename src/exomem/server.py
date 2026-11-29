@@ -521,22 +521,15 @@ class CallTraceMiddleware(Middleware):
         self.traffic_monitor = traffic_monitor
 
     async def on_call_tool(self, context: MiddlewareContext, call_next):
-        from . import request_budget, write_intake
+        from . import request_budget
         from .command_surface import (
+            _emit_tool_diagnostics,
             current_activation_result,
             mcp_request_context,
             mcp_request_id,
             pop_call_spans,
             pop_tool_failure,
         )
-
-        async def record_ledger(**fields):
-            if write_intake.preparing_reference():
-                from anyio import to_thread
-
-                await to_thread.run_sync(lambda: _record_ledger_row(**fields))
-            else:
-                _record_ledger_row(**fields)
 
         # The wall clock the *caller* experiences: everything this middleware
         # does, not just the leaf. `duration_ms` below measures the leaf alone
@@ -568,7 +561,7 @@ class CallTraceMiddleware(Middleware):
                     # "the write silently did not happen" gap the ledger
                     # exists to close. Record what the client actually sent,
                     # which is the untranslated message.
-                    await record_ledger(
+                    _record_ledger_row(
                         request_id=request_id,
                         tool=tool_name,
                         outcome="refused",
@@ -615,7 +608,7 @@ class CallTraceMiddleware(Middleware):
                     # `error`. `guard_text_content` encodes that code in its
                     # message ("CODE: detail"), matching the tool→ValueError
                     # convention.
-                    await record_ledger(
+                    _record_ledger_row(
                         request_id=request_id,
                         tool=tool_name,
                         outcome="refused",
@@ -633,7 +626,8 @@ class CallTraceMiddleware(Middleware):
                 else ""
             )
             event_prefix = "hosted_call kind=" if self.hosted else ""
-            _call_log.info(
+            _emit_tool_diagnostics(
+                _call_log.info,
                 f"event={event_prefix}tool_start tool={tool_name} "
                 f"request_id={request_id}{extras}"
             )
@@ -667,18 +661,20 @@ class CallTraceMiddleware(Middleware):
                 # `None`.
                 failure = pop_tool_failure(call_token)
                 if failure is not None:
-                    _call_log.info(
+                    _emit_tool_diagnostics(
+                        _call_log.info,
                         f"event={event_prefix}tool_failure tool={tool_name} "
                         f"request_id={request_id} duration_ms={dur} "
                         f"code={failure.get('code')}{extras}"
                     )
                 else:
-                    _call_log.info(
+                    _emit_tool_diagnostics(
+                        _call_log.info,
                         f"event={event_prefix}tool_success tool={tool_name} "
                         f"request_id={request_id} duration_ms={dur}{extras}"
                     )
                     try:
-                        self.traffic_monitor.record_successful_tool_call()
+                        _emit_tool_diagnostics(self.traffic_monitor.record_successful_tool_call)
                     except Exception:  # noqa: BLE001 - telemetry must not break a call
                         log.debug("silent traffic tool tracking failed", exc_info=True)
                 # One row, at the one point where both the duration and the
@@ -692,7 +688,7 @@ class CallTraceMiddleware(Middleware):
                     else "abstained" if observation is not None and observation.abstained is True
                     else "ok"
                 )
-                await record_ledger(
+                _record_ledger_row(
                     request_id=request_id,
                     tool=tool_name,
                     outcome=outcome,
@@ -707,12 +703,13 @@ class CallTraceMiddleware(Middleware):
             except Exception as exc:
                 pop_tool_failure(call_token)
                 dur = round((time.perf_counter() - t0) * 1000, 2)
-                _call_log.error(
+                _emit_tool_diagnostics(
+                    _call_log.error,
                     f"event={event_prefix}tool_error tool={tool_name} "
                     f"request_id={request_id} duration_ms={dur} "
                     f"err={type(exc).__name__}{extras}"
                 )
-                await record_ledger(
+                _record_ledger_row(
                     request_id=request_id,
                     tool=tool_name,
                     outcome="error",
@@ -752,17 +749,23 @@ def _record_ledger_row(
     activation_result: dict[str, object] | None = None,
 ) -> None:
     """Append one call-ledger row. Never raises into the call path."""
-    started = time.perf_counter()
-    try:
-        from . import call_ledger, request_budget
-        from .command_surface import (
-            current_rendering,
-            mcp_caller_identity,
-            mcp_protocol_features,
-            mcp_retry_scope,
-        )
-        from .governance.principal import resolve_mcp_principal
+    from . import call_ledger, call_spans, request_budget
+    from .command_surface import (
+        _emit_tool_diagnostics,
+        current_rendering,
+        mcp_caller_identity,
+        mcp_protocol_features,
+        mcp_retry_scope,
+    )
+    from .governance.principal import resolve_mcp_principal
 
+    # Snapshot diagnostics under the request. The worker needs its call token,
+    # not its credential, HTTP request, or FastMCP session.
+    started = time.perf_counter()
+    call_token = call_spans.MCP_CALL_TOKEN.get()
+    identity: dict[str, str | None] = {}
+    fields = None
+    try:
         identity = mcp_caller_identity()
         try:
             features = mcp_protocol_features()
@@ -778,7 +781,7 @@ def _record_ledger_row(
         # request context is still open: the budget object is the same one the
         # stages mutated, so this is the outcome as the caller experienced it.
         active_budget = request_budget.current()
-        call_ledger.record_call(
+        fields = dict(
             rendering=current_rendering(),
             request_id=request_id,
             tool=tool,
@@ -805,39 +808,50 @@ def _record_ledger_row(
         )
     except Exception:  # noqa: BLE001 - the ledger must never break a call
         pass
-    ledger_finished = time.perf_counter()
-    # After the row, never before it: the watch is a reader of the same facts,
-    # and a failure in it must leave the ledger exactly as it was.
-    try:
-        from . import latency_watch
-        from .command_surface import mcp_caller_identity
+    snapshot_ms = (time.perf_counter() - started) * 1000
 
-        latency_watch.observe(
-            tool=tool,
-            client=mcp_caller_identity().get("client_name"),
-            deep=latency_watch.deep_flag(arguments),
-            total_ms=total_ms,
-            spans=spans,
-            surface="mcp",
-            outcome=outcome,
-            correlated=bool(request_id and request_id != "unknown"),
-        )
-    except Exception:  # noqa: BLE001 - the watch must never break a call either
-        from . import latency_watch
+    def record() -> None:
+        started = time.perf_counter()
+        if fields is not None:
+            reset = call_spans.MCP_CALL_TOKEN.set(call_token)
+            try:
+                call_ledger.record_call(**fields)
+            except Exception:  # noqa: BLE001 - the ledger must never break a call
+                pass
+            finally:
+                call_spans.MCP_CALL_TOKEN.reset(reset)
+        ledger_finished = time.perf_counter()
+        # After the row, never before it: a watch failure must leave the row intact.
+        try:
+            from . import latency_watch
 
-        latency_watch.current().record_failure()
-    # The ledger's total ends before observation; keep these phases on the same request id.
-    observation_finished = time.perf_counter()
-    try:
-        from .log_events import log_event
+            latency_watch.observe(
+                tool=tool,
+                client=identity.get("client_name"),
+                deep=latency_watch.deep_flag(arguments),
+                total_ms=total_ms,
+                spans=spans,
+                surface="mcp",
+                outcome=outcome,
+                correlated=bool(request_id and request_id != "unknown"),
+            )
+        except Exception:  # noqa: BLE001 - the watch must never break a call either
+            from . import latency_watch
 
-        log_event(_call_log, logging.INFO, "call_observation", fields={
-            "request_id": request_id,
-            "ledger_record_ms": round((ledger_finished - started) * 1000, 2),
-            "latency_watch_ms": round((observation_finished - ledger_finished) * 1000, 2),
-        })
-    except Exception:  # noqa: BLE001 - observation must not change the call outcome
-        pass
+            latency_watch.current().record_failure()
+        observation_finished = time.perf_counter()
+        try:
+            from .log_events import log_event
+
+            log_event(_call_log, logging.INFO, "call_observation", fields={
+                "request_id": request_id,
+                "ledger_record_ms": round(snapshot_ms + (ledger_finished - started) * 1000, 2),
+                "latency_watch_ms": round((observation_finished - ledger_finished) * 1000, 2),
+            })
+        except Exception:  # noqa: BLE001 - observation must not change the call outcome
+            pass
+
+    _emit_tool_diagnostics(record)
 
 
 def _translated_edit_context(context: MiddlewareContext) -> MiddlewareContext:

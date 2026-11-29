@@ -870,16 +870,18 @@ async def test_signed_rest_checks_receipt_authority_at_delivery(
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("exists", [True, False])
+@pytest.mark.parametrize("sink", ["authorization", "trace", "ledger", "command"])
 async def test_signed_mcp_receipt_reply_does_not_wait_for_diagnostics(
-    real_worker: _RealWorker, monkeypatch: pytest.MonkeyPatch, exists: bool,
+    real_worker: _RealWorker, monkeypatch: pytest.MonkeyPatch, exists: bool, sink: str,
 ) -> None:
     import asyncio
     import json
     import threading
 
     from _public_call import public_call
+    from anyio import to_thread
 
-    from exomem import write_intake, writer_lease
+    from exomem import call_ledger, log_events, write_intake, writer_lease
     from exomem.governance import authorization_transport
 
     identifier = "c" * 32
@@ -887,7 +889,9 @@ async def test_signed_mcp_receipt_reply_does_not_wait_for_diagnostics(
     observer_entered = threading.Event()
     release_observer = threading.Event()
     observer_finished = threading.Event()
+    authorization_observed = threading.Event()
     phases = []
+    ledger_outcomes = []
 
     def read_receipt(_command, vault, *, ref, **_kwargs):
         caller = principal_module.effective_principal()
@@ -900,14 +904,57 @@ async def test_signed_mcp_receipt_reply_does_not_wait_for_diagnostics(
                 )
         return write_intake.read(vault, ref=ref, principal=caller)
 
-    def block_observer(request_id, phase, entry_ms, post_ms):
-        phases.append(phase)
+    def block(function, *args, **kwargs):
         observer_entered.set()
         release_observer.wait(5)
-        observer_finished.set()
+        try:
+            return function(*args, **kwargs)
+        finally:
+            observer_finished.set()
+
+    observe = authorization_transport._observe_authorization
+
+    def observe_authorization(request_id, phase, entry_ms, post_ms):
+        phases.append(phase)
+        try:
+            if sink == "authorization":
+                block(observe, request_id, phase, entry_ms, post_ms)
+            else:
+                observe(request_id, phase, entry_ms, post_ms)
+        finally:
+            authorization_observed.set()
+
+    monkeypatch.setattr(authorization_transport, "_observe_authorization", observe_authorization)
+    if sink == "trace":
+        log_info = server._call_log.info
+
+        def trace(message, *args, **kwargs):
+            if "tool=review_memory " in message:
+                return block(log_info, message, *args, **kwargs)
+            return log_info(message, *args, **kwargs)
+
+        monkeypatch.setattr(server._call_log, "info", trace)
+    elif sink == "ledger":
+        record_call = call_ledger.record_call
+
+        def ledger(**fields):
+            if fields["tool"] == "review_memory":
+                ledger_outcomes.append((fields["principal_kind"], fields["outcome"]))
+                return block(record_call, **fields)
+            return record_call(**fields)
+
+        monkeypatch.setattr(call_ledger, "record_call", ledger)
+    elif sink == "command":
+        log_event = log_events.log_event
+
+        def command_event(logger, level, event, **kwargs):
+            if event in {"tool_success", "tool_failure"} and kwargs["fields"]["tool"] == "review_memory":
+                return block(log_event, logger, level, event, **kwargs)
+            return log_event(logger, level, event, **kwargs)
+
+        monkeypatch.setattr(log_events, "log_event", command_event)
 
     monkeypatch.setattr(writer_lease, "invoke_command", read_receipt)
-    monkeypatch.setattr(authorization_transport, "_observe_authorization", block_observer)
     name, arguments = public_call("review_memory", {"mode": "queued-write", "ref": ref})
     request = _mcp_body(1)
     request["params"].update(name=name, arguments=arguments)
@@ -924,19 +971,21 @@ async def test_signed_mcp_receipt_reply_does_not_wait_for_diagnostics(
             assert await asyncio.to_thread(observer_entered.wait, 5)
             response = await asyncio.wait_for(asyncio.shield(polling), timeout=3)
             assert not observer_finished.is_set()
+            assert to_thread.current_default_thread_limiter().borrowed_tokens == 0
         finally:
             release_observer.set()
             await polling
-            await asyncio.to_thread(observer_finished.wait, 5)
+            assert await asyncio.to_thread(authorization_observed.wait, 5)
 
     assert response.status_code == 200, response.text
     result = response.json()["result"]["structuredContent"]
     if exists:
         assert result["queued_write"]["ref"] == ref
-        assert phases == ["complete"]
     else:
         assert result["error"]["code"] == "QUEUED_WRITE_NOT_FOUND"
-        assert phases == ["refused"]
+    assert phases == ["complete" if exists else "refused"]
+    if sink == "ledger":
+        assert ledger_outcomes == [("owner-local", "ok" if exists else "refused")]
 
 
 @pytest.mark.anyio

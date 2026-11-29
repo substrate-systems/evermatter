@@ -22,6 +22,7 @@ _BINDING_FIELDS = (
     "audience_id", "issuer_family", "client_binding.issuer", "client_binding.client_id",
     "origin_session.generation", "origin_session.audience",
 )
+_SIGNED_FIELDS = (*_BINDING_FIELDS, "origin_session.session_id")
 _LEGACY_SCOPE = ""
 _INVALID_SCOPE = "invalid"
 _FAMILY_PREFIX = "family:"
@@ -131,6 +132,9 @@ def recorded_scope(record: Mapping[str, Any]) -> str:
     if record.get("client_binding") is None and record.get("origin_session") is None:
         return _LEGACY_SCOPE
     family = record.get("receipt_family")
+    if (any(not isinstance(value := _path_value(record, path), str) or not value for path in _SIGNED_FIELDS)
+            or family is not None and (not isinstance(family, str) or not family)):
+        return _INVALID_SCOPE
     login = _FAMILY_PREFIX + family if isinstance(family, str) else _path_value(record, "origin_session.session_id")
     return _scope_key(record, login)
 
@@ -138,6 +142,8 @@ def recorded_scope(record: Mapping[str, Any]) -> str:
 def scopes(record: Mapping[str, Any]) -> tuple[str, ...]:
     """Seek the current login and the earlier format's current access identifier."""
     stable = recorded_scope(record)
+    if stable == _INVALID_SCOPE:
+        return ()
     if record.get("receipt_family") is None:
         return (stable,)
     return stable, _scope_key(record, _path_value(record, "origin_session.session_id"))
@@ -154,7 +160,11 @@ def _release_login(principal: RequestPrincipal) -> tuple[str, ...] | None:
 
 def can_release(principal: RequestPrincipal) -> bool:
     """Recheck a signed login without accepting stale personal connector evidence."""
-    return _issuer_state(principal, admission=False) is auth_sessions.OriginLogin.VALID
+    return read_authority(principal) is auth_sessions.OriginLogin.VALID
+
+
+def read_authority(principal: RequestPrincipal) -> auth_sessions.OriginLogin:
+    return _issuer_state(principal, admission=False)
 
 
 def admission_authority(principal: RequestPrincipal) -> auth_sessions.OriginLogin:
@@ -185,24 +195,22 @@ def _issuer_state(principal: RequestPrincipal, *, admission: bool) -> auth_sessi
         return auth_sessions.OriginLogin.UNREADABLE
 
 
-@contextmanager
-def receipt_read_slot(principal: RequestPrincipal | None) -> Iterator[bool]:
-    """Hold signed receipt read capacity from issuer proof through the SQLite snapshot."""
-    if principal is None or not needs_authoritative_release(principal):
-        yield True
-        return
+def reserve_receipt_reader(principal: RequestPrincipal) -> _ReferenceIssuerReservation | None:
+    """Claim one slot for all proofs on an authenticated receipt read."""
     login = _release_login(principal)
     slot = _IssuerReleaseSlot(login) if login is not None else None
     if slot is None or not slot.acquire(timeout=0):
-        yield False
-        return
-    reservation = _ReferenceIssuerReservation(slot)
+        return None
+    return _ReferenceIssuerReservation(slot)
+
+
+@contextmanager
+def receipt_issuer_binding(reservation: _ReferenceIssuerReservation | None) -> Iterator[None]:
     token = _REFERENCE_ISSUER.set(reservation)
     try:
-        yield True
+        yield
     finally:
         _REFERENCE_ISSUER.reset(token)
-        reservation.close()
 
 
 async def bounded_reference_response(principal: RequestPrincipal, prepare: Callable[[], Awaitable[Any]]) -> Any:
@@ -380,6 +388,8 @@ def _scope_schema_exists(conn: sqlite3.Connection) -> bool:
 def _project(row: str) -> str:
     principal = f"{row}.principal"
     fields = ", ".join(f"json_extract({principal}, '$.{field}')" for field in _BINDING_FIELDS)
+    signed = " AND ".join(f"json_type({principal}, '$.{field}') IS 'text' "
+                         f"AND json_extract({principal}, '$.{field}') != ''" for field in _SIGNED_FIELDS)
     scope = f"""CASE WHEN NOT json_valid({principal}) THEN '{_INVALID_SCOPE}'
         WHEN json_type({principal}) IS NOT 'object'
          OR json_extract({principal}, '$.audience_id') IS NOT '{OWNER_AUDIENCE}'
@@ -389,8 +399,12 @@ def _project(row: str) -> str:
          OR json_type({principal}, '$.origin_session') IS NULL THEN '{_INVALID_SCOPE}'
         WHEN json_extract({principal}, '$.client_binding') IS NULL
          AND json_extract({principal}, '$.origin_session') IS NULL THEN '{_LEGACY_SCOPE}'
-        ELSE json_array({fields}, COALESCE('{_FAMILY_PREFIX}' || json_extract({principal}, '$.receipt_family'),
-                                         json_extract({principal}, '$.origin_session.session_id'))) END"""
+        WHEN {signed} AND (json_extract({principal}, '$.receipt_family') IS NULL
+                           OR (json_type({principal}, '$.receipt_family') IS 'text'
+                               AND json_extract({principal}, '$.receipt_family') != ''))
+        THEN json_array({fields}, COALESCE('{_FAMILY_PREFIX}' || json_extract({principal}, '$.receipt_family'),
+                                         json_extract({principal}, '$.origin_session.session_id')))
+        ELSE '{_INVALID_SCOPE}' END"""
     alias = f"(SELECT family_scope FROM intake_legacy_aliases WHERE access_scope = ({scope}))"
     return (f"{row}.seq, {scope}, {alias}, {row}.origin, {row}.state, {row}.named_at, {row}.finished_at, "
             f"{row}.finished_at + {row}.origin_ttl")

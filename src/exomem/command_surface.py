@@ -151,6 +151,17 @@ def _retry_scope_hash(retry_scope: str | None) -> str | None:
     return hashlib.sha256(retry_scope.encode("utf-8")).hexdigest()[:16]
 
 
+def _emit_tool_diagnostics(record: Callable, /, *args, **kwargs) -> None:
+    from .write_intake import preparing_reference
+
+    if preparing_reference():
+        from .governance.authorization_transport import submit_exact_observation
+
+        submit_exact_observation(functools.partial(record, *args, **kwargs))
+    else:
+        record(*args, **kwargs)
+
+
 def _log_tool_failure(
     *,
     tool: str,
@@ -160,29 +171,32 @@ def _log_tool_failure(
     message: str,
     retry_scope: str | None = None,
 ) -> None:
-    try:
-        from . import metrics
-        from .log_events import log_event
+    def record() -> None:
+        try:
+            from . import metrics
+            from .log_events import log_event
 
-        log_event(
-            _log,
-            logging.WARNING,
-            "tool_failure",
-            fields={
-                "tool": tool,
-                "request_id": request_id,
-                "code": code,
-                "duration_ms": duration_ms,
-                "scope": _scope_kind(retry_scope),
-                "retry_scope_hash": _retry_scope_hash(retry_scope),
-            },
-            content={"message": str(message)[:300]},
-        )
-        metrics.inc_counter("exomem_tool_calls_total", {"tool": tool, "outcome": "failure"})
-        metrics.inc_counter("exomem_tool_failures_total", {"tool": tool, "code": code})
-        metrics.observe_duration_ms("exomem_tool_duration_ms", duration_ms, {"tool": tool})
-    except Exception:  # noqa: BLE001 - observability must never break a tool call
-        pass
+            log_event(
+                _log,
+                logging.WARNING,
+                "tool_failure",
+                fields={
+                    "tool": tool,
+                    "request_id": request_id,
+                    "code": code,
+                    "duration_ms": duration_ms,
+                    "scope": _scope_kind(retry_scope),
+                    "retry_scope_hash": _retry_scope_hash(retry_scope),
+                },
+                content={"message": str(message)[:300]},
+            )
+            metrics.inc_counter("exomem_tool_calls_total", {"tool": tool, "outcome": "failure"})
+            metrics.inc_counter("exomem_tool_failures_total", {"tool": tool, "code": code})
+            metrics.observe_duration_ms("exomem_tool_duration_ms", duration_ms, {"tool": tool})
+        except Exception:  # noqa: BLE001 - observability must never break a tool call
+            pass
+
+    _emit_tool_diagnostics(record)
     _record_tool_failure(_MCP_CALL_TOKEN.get() or request_id, code)
 
 
@@ -192,24 +206,27 @@ def _log_tool_success(
     """Count a successful MCP tool call. Exactly one of `_log_tool_success`
     or `_log_tool_failure` runs per call, both from this same wrapper, so a
     call is counted exactly once."""
-    try:
-        from . import metrics
-        from .log_events import log_event
+    def record() -> None:
+        try:
+            from . import metrics
+            from .log_events import log_event
 
-        log_event(
-            _log,
-            logging.DEBUG,
-            "tool_success",
-            fields={
-                "tool": tool,
-                "duration_ms": duration_ms,
-                "retry_scope_hash": _retry_scope_hash(retry_scope),
-            },
-        )
-        metrics.inc_counter("exomem_tool_calls_total", {"tool": tool, "outcome": "success"})
-        metrics.observe_duration_ms("exomem_tool_duration_ms", duration_ms, {"tool": tool})
-    except Exception:  # noqa: BLE001 - observability must never break a tool call
-        pass
+            log_event(
+                _log,
+                logging.DEBUG,
+                "tool_success",
+                fields={
+                    "tool": tool,
+                    "duration_ms": duration_ms,
+                    "retry_scope_hash": _retry_scope_hash(retry_scope),
+                },
+            )
+            metrics.inc_counter("exomem_tool_calls_total", {"tool": tool, "outcome": "success"})
+            metrics.observe_duration_ms("exomem_tool_duration_ms", duration_ms, {"tool": tool})
+        except Exception:  # noqa: BLE001 - observability must never break a tool call
+            pass
+
+    _emit_tool_diagnostics(record)
 
 # Text-write ops -> the argument field(s) whose value must not be a base64 binary
 # blob. The model pays for those characters as output tokens before the request

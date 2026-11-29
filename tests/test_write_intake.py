@@ -38,6 +38,7 @@ from exomem import (
     call_ledger,
     client_artifacts,
     cloud_cell,
+    cloud_origin,
     commands,
     mutation_journal,
     request_budget,
@@ -1673,6 +1674,52 @@ def test_unreadable_ownership_is_not_a_legacy_receipt(vault: Path) -> None:
         assert write_intake.read(vault, ref=ref)["queued_write"]["arguments"] == {}
 
 
+def test_incomplete_signed_binding_cannot_borrow_a_valid_receipt_family(vault, monkeypatch):
+    sender = replace(local_owner_principal(surface="mcp"),
+                     client_binding=ClientBinding("https://issuer.invalid", "client-one"),
+                     origin_session=OriginSessionBinding("login-a", "1", "mcp"))
+    monkeypatch.setattr(auth_sessions, "current_receipt_family", lambda _who: "family-a")
+    monkeypatch.setattr(auth_sessions, "origin_login_state_sync",
+                        lambda _who, **_kwargs: auth_sessions.OriginLogin.VALID)
+    bound = write_intake.principal_record(sender)
+    incomplete = {**bound, "origin_session": {"generation": "1", "audience": "mcp"}}
+    valid, broken = "a" * 32, "b" * 32
+    with write_intake._write(vault, create=True) as database:
+        assert write_intake_access.ensure_index(database)
+        database.executemany(
+            "INSERT INTO intake (id, command, principal, arguments, state, accepted_at, updated_at, next_attempt_at) "
+            "VALUES (?, 'remember', ?, '{}', 'failed', 1, 1, 1)",
+            ((key, json.dumps(record)) for key, record in ((valid, bound), (broken, incomplete))),
+        )
+    listing = write_intake.read(vault, principal=sender)
+    assert listing["counts"]["failed"] == 1
+    assert [item["ref"] for item in listing["items"]] == [write_intake.ref_for(valid)]
+    ref = write_intake.ref_for(broken)
+    with pytest.raises(OpError) as withheld:
+        write_intake.read(vault, ref=ref, principal=sender)
+    assert withheld.value.code == "QUEUED_WRITE_NOT_FOUND"
+    assert write_intake.read(vault, ref=ref)["queued_write"]["arguments"] == {}
+
+
+def test_signed_receipt_counts_keep_their_slot_until_final_authority(vault, monkeypatch):
+    sender = replace(local_owner_principal(surface="mcp"),
+                     client_binding=ClientBinding("https://issuer.invalid", "client-one"),
+                     origin_session=OriginSessionBinding("login-a", "1", "mcp"))
+    with write_intake._write(vault, create=True) as database:
+        assert write_intake_access.ensure_index(database)
+    state = auth_sessions.OriginLogin.VALID
+    monkeypatch.setattr(auth_sessions, "origin_login_state_sync", lambda _who, **_kwargs: state)
+    with write_intake.receipt_delivery() as delivery:
+        assert write_intake.status(vault, principal=sender)["queued"] == 0
+        assert not write_intake_access.can_release(sender)
+        assert delivery.authorized_notice(sender) is None
+        state = auth_sessions.OriginLogin.UNREADABLE
+        with pytest.raises(write_intake._ReceiptCountsUnavailable):
+            delivery.authorized_notice(sender)
+    state = auth_sessions.OriginLogin.VALID
+    assert write_intake_access.can_release(sender)
+
+
 def test_exact_polling_leaves_capacity_to_accept_and_release_a_new_save(vault, managers, drainer, monkeypatch):
     _, holder = managers
     sender = replace(local_owner_principal(surface="mcp"),
@@ -1836,7 +1883,6 @@ def test_personal_receipt_release_uses_the_original_verified_login(
 
 
 def test_legacy_alias_backfill_skips_logins_without_rotating_access_ids(vault: Path) -> None:
-    from exomem import cloud_cell, cloud_origin
     from exomem.governance.principal import LOCAL_INGRESS_ISSUER_FAMILY
 
     access = write_intake.write_intake_access
@@ -2605,6 +2651,11 @@ def test_http_receipt_delivery_rechecks_authority_before_releasing_or_naming_a_f
                 assert [item["ref"] for item in write_intake.read(vault)["items"]] == [ref]
             readable = await call({"mode": "queued-write", "ref": ref}, tool="review_memory")
             assert readable["structuredContent"]["queued_write"]["ref"] == ref
+            healthy_status = await call({}, tool="coordination_status")
+            assert healthy_status["structuredContent"]["write_intake"]["state"] == "ready"
+            withhold_next = True
+            withheld_status = await call({}, tool="coordination_status")
+            assert withheld_status["structuredContent"]["write_intake"] == {"state": "unknown"}
             errors = []
             unreadable = True
             for selected in (ref, write_intake.ref_for("f" * 32)):
@@ -2912,10 +2963,11 @@ def test_a_cloud_owners_queued_save_is_applied_without_a_live_request(
     # the cell binding is rechecked before the replay.
     _writer, holder = managers
     monkeypatch.setattr(principal_module, "cloud_owner_binding_matches", lambda _cell: True)
+    origin = cloud_origin.Origin("tenant", "cell-123", "app", "login-2", "family", "https://cell.invalid")
     cloud_owner = replace(
-        local_owner_principal(surface="mcp"),
-        issuer_family=cloud_cell.issuer_family("cell-123"),
-        origin_session=OriginSessionBinding(session_id="login-2", generation="1", audience="mcp"),
+        principal_module.cloud_owner_principal(origin.cell_id, surface="mcp"),
+        client_binding=origin.client_binding(),
+        origin_session=origin.session(),
     )
     (receipt,) = _hold_and_queue(
         holder, vault, lambda: _send(_command("remember"), vault, _remember_kwargs(vault, 24), principal=cloud_owner)
