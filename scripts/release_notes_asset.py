@@ -250,7 +250,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
 
-    find = commands.add_parser("missing", help="print the first 40 releases since the previous month's start that have no notes file")
+    find = commands.add_parser("missing", help="print up to 40 releases without a notes file: a named one, then those since the previous month's start, oldest first")
     named = find.add_mutually_exclusive_group()
     named.add_argument("--also", metavar="TAG", help="a release of any age to include when it lacks the file")
     named.add_argument("--only", metavar="TAG", help="print this release alone when it lacks the file, and read no release list")

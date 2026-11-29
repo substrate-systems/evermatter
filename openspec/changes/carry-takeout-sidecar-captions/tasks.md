@@ -13,12 +13,12 @@
 ## 3. Delivery checks
 
 - [x] 3.1 Add a `user-notes/` entry. Run the scoped suites, the guard modules in `tests/pr_guard_modules.txt` and the read-surface test.
-- [ ] 3.2 Measure where Google's `photoTakenTime` comes from, on the owner's own Google Photos Takeout zip, which sits on the laptop.
-  1. Read the zip locally, not from a stage: the archive door cannot take a Takeout part, and a stage keeps no member times.
-  2. For each sidecar, compare `photoTakenTime` and `creationTime` with the modification time of its photo's zip member and with the image's EXIF capture time. Count the shares that agree, apart for the screenshots, scans and chat images that state no capture time.
-  3. Count the undated share: the images with no EXIF capture time over all images, because a held date leaves those photos undated after they file.
-  4. Extract the zip into a folder and import it through the real path, the CLI's folder import into a sandbox cell. Record the sidecar and left-out reason counts. Report the share of sidecars that stay unpaired, with album entries counted separately.
-  5. Record the result in the design. A partial Takeout that fits one window cannot show a window effect: the two-window and album-window tests of task 1.3 cover those.
+- [x] 3.2 Check timestamp provenance and filing on a real Google Photos Takeout ZIP.
+  1. Read the original ZIP directly to retain its member times for comparison.
+  2. Compare both Google timestamps with ZIP member times and EXIF capture times. Count agreement by image category where labels permit.
+  3. Count images without EXIF capture times and images that have neither a media metadata date nor a file-name date.
+  4. Import the extracted folder into a sandbox cell with the CLI sender. Count filing reasons, unpaired sidecars, and album entries.
+  5. Record the outcome in the design.
 
   Dating a photo from a sidecar becomes a follow-up change, decided on that result. This task does not gate the merge: nothing here dates a page from a sidecar.
 - [ ] 3.3 Archive this change after `import-app-exports`, `import-notes-and-mail-exports` and `recover-media-capture-dates`, in that order. `app-export-import` has no canonical spec until the first of them archives.

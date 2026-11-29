@@ -14,9 +14,9 @@
 
 ## 3. Acceptance
 
-- [ ] 3.1 The next release carries `release-notes.json` and its page starts with "What's new".
-- [ ] 3.2 A run again on that release uploads nothing and leaves one section on the page.
-- [ ] 3.3 The section on the first real release page shows no link from note text (check after merge).
+- [x] 3.1 The next release carries `release-notes.json` and its page starts with "What's new".
+- [x] 3.2 A run again on that release uploads nothing and leaves one section on the page.
+- [x] 3.3 The section on the first real release page shows no link from note text (check after merge).
 
 ## 4. Follow-up from the review of the first delivery
 

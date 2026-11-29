@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.212.0](https://github.com/substrate-systems/evermatter/compare/v0.211.3...v0.212.0) (2026-11-29)
+
+
+### Features
+
+* Keep links to observations through edits and moves ([#3435](https://github.com/substrate-systems/evermatter/issues/3435)) ([a30ed52](https://github.com/substrate-systems/evermatter/commit/a30ed52d96ec962d40fbed14ee62abe52a93ef61))
+
+
+### Bug Fixes
+
+* **media:** let saves proceed during offload scans ([#3439](https://github.com/substrate-systems/evermatter/issues/3439)) ([7c8b089](https://github.com/substrate-systems/evermatter/commit/7c8b089ae2566982672cd4e7a9d26011e600535e))
+* **recall:** fit directly touched profiles before ancestors ([#3427](https://github.com/substrate-systems/evermatter/issues/3427)) ([df9be40](https://github.com/substrate-systems/evermatter/commit/df9be4027bf1674c006453e8337277d5f0986343))
+
 ## [0.211.3](https://github.com/substrate-systems/evermatter/compare/v0.211.2...v0.211.3) (2026-11-29)
 
 
