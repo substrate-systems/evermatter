@@ -491,6 +491,7 @@ def validate_read_checks(case: dict) -> None:
         or any(
             not isinstance(entry, dict)
             or not isinstance(entry.get("page"), str)
+            or not entry["page"]
             or len({"turn", "by", "before"} & set(entry)) != 1
             or (
                 "turn" in entry
@@ -521,8 +522,11 @@ def validate_read_checks(case: dict) -> None:
             or type(entry.get("turn")) is not int
             or not 1 <= entry["turn"] <= turns
             or ("tool" in entry) == ("operation" in entry)
-            or ("tool" in entry and not isinstance(entry["tool"], str))
-            or ("operation" in entry and not isinstance(entry["operation"], str))
+            or ("tool" in entry and (not isinstance(entry["tool"], str) or not entry["tool"]))
+            or (
+                "operation" in entry
+                and (not isinstance(entry["operation"], str) or not entry["operation"])
+            )
             for entry in tools
         )
     ):
@@ -531,11 +535,12 @@ def validate_read_checks(case: dict) -> None:
     if pages is not None and (
         not isinstance(pages, dict)
         or set(pages) - {"changed", "unchanged", "created"}
-        or any(not isinstance(page, str) for page in pages.get("changed", ()))
-        or any(not isinstance(page, str) for page in pages.get("unchanged", ()))
+        or any(not isinstance(page, str) or not page for page in pages.get("changed", ()))
+        or any(not isinstance(page, str) or not page for page in pages.get("unchanged", ()))
         or any(
             not isinstance(entry, dict)
             or not isinstance(entry.get("folder"), str)
+            or not entry["folder"]
             or len({"equals", "min", "max"} & set(entry)) != 1
             or any(type(entry[key]) is not int or entry[key] < 0 for key in ("equals", "min", "max") if key in entry)
             for entry in pages.get("created", ())
@@ -1120,9 +1125,7 @@ def read_only_calls(calls: list[dict], tool_classes: dict) -> list[dict]:
     A refused read surfaces nothing, so an error result is never one.
     """
     readers = {name for name, cls in tool_classes["tools"].items() if cls["read_only"]}
-    return [
-        call for call in calls if call["name"] in readers and not call.get("is_error")
-    ]
+    return [call for call in calls if call["name"] in readers and not refused(call)]
 
 
 def surfaced(calls: list[dict], refs: dict, tool_classes: dict, entries: list[dict]) -> bool:
@@ -1145,7 +1148,7 @@ def surfaced(calls: list[dict], refs: dict, tool_classes: dict, entries: list[di
     reads = [
         (index, call)
         for index, call in enumerate(calls)
-        if call["name"] in readers and not call.get("is_error")
+        if call["name"] in readers and not refused(call)
     ]
     # The first write is the first call the arm's own surface marks read_only: false; a call it
     # does not class (unserved or unhinted) is neither.
@@ -1405,10 +1408,10 @@ def result_text(content: object) -> str:
 def refused(call: dict) -> bool:
     """Whether a call saved nothing: the transport marked it an error, or the server answered with its error
     envelope, ``{"error": {...}}``, which the stdio server sends as the result when it refuses a write."""
-    if call["is_error"]:
+    if call.get("is_error"):
         return True
     try:
-        body = json.loads(call["result"] or "")
+        body = json.loads(call.get("result") or "")
     except ValueError:
         return False
     return isinstance(body, dict) and isinstance(body.get("error"), dict)
@@ -2548,6 +2551,13 @@ def main(argv: list[str] | None = None) -> None:
         raise SystemExit("--admit fix needs --without-fix ARM")
     elif args.admit == "fix" and not args.with_fix:
         raise SystemExit("--admit fix needs --with-fix ARM")
+    elif args.admit == "fix" and args.without_fix == args.with_fix:
+        raise SystemExit("--admit fix needs --without-fix and --with-fix to be different arms")
+    elif args.admit == "fix" and {args.without_fix, args.with_fix} - set(arms):
+        raise SystemExit(
+            "--admit fix names arms no --arm declares: "
+            f"{sorted({args.without_fix, args.with_fix} - set(arms))}"
+        )
     if args.admit == "fix":
         # A fix run replays the case on the model its admission line names: any other model
         # proves nothing about the fix, so refuse before a session starts.

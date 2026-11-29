@@ -77,6 +77,9 @@ def check_line(line: dict, case_ids: set[str], admitted: dict[str, str | None]) 
     arms = line.get("arms") or {}
     repeats = line.get("repeats") or 0
 
+    if line.get("case") not in case_ids:
+        return f"case {line.get('case')!r} is not a loaded case"
+
     def count(arm: str, key: str) -> int:
         return (arms.get(arm) or {}).get(key) or 0
 
@@ -106,6 +109,8 @@ def check_line(line: dict, case_ids: set[str], admitted: dict[str, str | None]) 
     if kind == "fix":
         if repeats < 3:
             return f"repeats {repeats}: a fix line needs at least three"
+        if line.get("without_fix") == line.get("with_fix"):
+            return "a fix line's without_fix and with_fix arms are the same"
         for flag in ("without_fix", "with_fix"):
             if line.get(flag) not in arms:
                 return f"{flag} {line.get(flag)!r} is not among the line's arms"

@@ -207,7 +207,23 @@ def _line(kind: str, **extra) -> dict:
 
 
 def test_admission_line_rules() -> None:
-    ids = {"protected"}
+    ids = {"protected", "c"}
+    # a line names a loaded case.
+    assert admission.check_line(
+        _line("regression", case="nosuch", arms={"main": {"passed": 3}}), ids, {}
+    )
+    assert admission.check_line(_line("legacy", case="nosuch", commit="abc"), ids, {})
+    # a fix line's two named arms must differ.
+    assert admission.check_line(
+        _line(
+            "fix",
+            without_fix="x",
+            with_fix="x",
+            arms={"x": {"failed": 2, "passed": 3}},
+        ),
+        ids,
+        {"d": None},
+    )
     # regression: two passes of three on the one arm that is the current product.
     assert admission.check_line(_line("regression", arms={"main": {"passed": 2}}), ids, {}) is None
     assert admission.check_line(_line("regression", arms={"main": {"passed": 1}}), ids, {})
@@ -306,16 +322,41 @@ def test_a_fix_run_on_a_different_model_is_refused_before_sessions(
                 "fix",
                 "--arm",
                 f"old={arm}",
+                "--arm",
+                f"new={arm}",
                 "--without-fix",
                 "old",
                 "--with-fix",
-                "old",
+                "new",
                 "--case",
                 case["id"],
                 "--run-root",
                 str(tmp_path / "run"),
             ]
         )
+
+
+def test_a_fix_run_preflights_its_two_arms(tmp_path: Path) -> None:
+    arm = tmp_path / "arm"
+    (arm / "src" / "exomem").mkdir(parents=True)
+    (arm / "plugins" / "claude-code").mkdir(parents=True)
+    case = incidents.load_cases(None)[0]["id"]
+    argv = lambda *extra: [
+        "--admit",
+        "fix",
+        "--arm",
+        f"old={arm}",
+        *extra,
+        "--case",
+        case,
+        "--run-root",
+        str(tmp_path / "run"),
+    ]
+    # the two named arms must differ, and each must be a declared --arm, before any session.
+    with pytest.raises(SystemExit, match="different arms"):
+        incidents.main(argv("--without-fix", "old", "--with-fix", "old"))
+    with pytest.raises(SystemExit, match="no --arm declares"):
+        incidents.main(argv("--without-fix", "old", "--with-fix", "new"))
 
 
 def test_a_state_admission_runs_on_the_one_current_product_arm(tmp_path: Path) -> None:
@@ -444,6 +485,36 @@ def test_the_no_read_check() -> None:
         _CLASSES,
         [1],
     )
+
+
+def test_a_refused_read_counts_as_no_read_for_any_actor() -> None:
+    # The openai actor sets no ``is_error`` flag, so the error envelope in the result is the only
+    # sign of a refusal: a refused read surfaces nothing and reads nothing.
+    refused_read = {
+        "name": "read_page",
+        "turn": 1,
+        "input": {},
+        "result": json.dumps({"error": {"reason": "withheld", "page": "Notes/a.md"}}),
+    }
+    assert incidents.no_read([refused_read], _REFS, _CLASSES, [1])
+    assert not incidents.surfaced(
+        [refused_read], _REFS, _CLASSES, [{"page": "Notes/a.md", "turn": 1}]
+    )
+    assert not incidents.read_only_calls([refused_read], _CLASSES)
+
+
+def test_empty_strings_in_the_read_checks_are_refused() -> None:
+    case = {"id": "c", "turns": ["first", "second"], "pass": {}}
+    for rule in (
+        {"surfaced": [{"page": "", "turn": 1}]},
+        {"pages": {"changed": [""]}},
+        {"pages": {"unchanged": [""]}},
+        {"pages": {"created": [{"folder": "", "equals": 1}]}},
+        {"turn_tools": [{"turn": 1, "tool": ""}]},
+        {"turn_tools": [{"turn": 1, "operation": ""}]},
+    ):
+        with pytest.raises(SystemExit, match="case c"):
+            incidents.validate_read_checks({**case, "pass": rule})
 
 
 def test_the_turn_tools_check() -> None:
@@ -581,8 +652,10 @@ def test_real_read_results_feed_the_checks(tmp_path: Path) -> None:
     assert incidents.result_names(rows, set(refs["rows"]))
     assert not incidents.no_read([call("inspect_memory", rows)], refs, classes, [1])
 
-    # A read that returns the page satisfies ``surfaced`` for it and fails ``no_read``.
-    opened = read("read_page", {"page": page["memory_id"]})
+    # A read that returns the page satisfies ``surfaced`` for it and fails ``no_read``. The page is
+    # read by its path; its frontmatter carries the memory id, so the result names both needles.
+    opened = read("read_page", {"page": page["path"]})
+    assert incidents.result_names(opened, {page["memory_id"]})
     assert incidents.surfaced(
         [call("read_page", opened)], refs, classes, [{"page": page["path"], "turn": 1}]
     )
