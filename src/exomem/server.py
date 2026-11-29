@@ -521,7 +521,7 @@ class CallTraceMiddleware(Middleware):
         self.traffic_monitor = traffic_monitor
 
     async def on_call_tool(self, context: MiddlewareContext, call_next):
-        from . import request_budget
+        from . import request_budget, write_intake
         from .command_surface import (
             current_activation_result,
             mcp_request_context,
@@ -529,6 +529,14 @@ class CallTraceMiddleware(Middleware):
             pop_call_spans,
             pop_tool_failure,
         )
+
+        async def record_ledger(**fields):
+            if write_intake.preparing_reference():
+                from anyio import to_thread
+
+                await to_thread.run_sync(lambda: _record_ledger_row(**fields))
+            else:
+                _record_ledger_row(**fields)
 
         # The wall clock the *caller* experiences: everything this middleware
         # does, not just the leaf. `duration_ms` below measures the leaf alone
@@ -560,7 +568,7 @@ class CallTraceMiddleware(Middleware):
                     # "the write silently did not happen" gap the ledger
                     # exists to close. Record what the client actually sent,
                     # which is the untranslated message.
-                    _record_ledger_row(
+                    await record_ledger(
                         request_id=request_id,
                         tool=tool_name,
                         outcome="refused",
@@ -607,7 +615,7 @@ class CallTraceMiddleware(Middleware):
                     # `error`. `guard_text_content` encodes that code in its
                     # message ("CODE: detail"), matching the tool→ValueError
                     # convention.
-                    _record_ledger_row(
+                    await record_ledger(
                         request_id=request_id,
                         tool=tool_name,
                         outcome="refused",
@@ -684,7 +692,7 @@ class CallTraceMiddleware(Middleware):
                     else "abstained" if observation is not None and observation.abstained is True
                     else "ok"
                 )
-                _record_ledger_row(
+                await record_ledger(
                     request_id=request_id,
                     tool=tool_name,
                     outcome=outcome,
@@ -704,7 +712,7 @@ class CallTraceMiddleware(Middleware):
                     f"request_id={request_id} duration_ms={dur} "
                     f"err={type(exc).__name__}{extras}"
                 )
-                _record_ledger_row(
+                await record_ledger(
                     request_id=request_id,
                     tool=tool_name,
                     outcome="error",

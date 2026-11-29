@@ -10,7 +10,9 @@ Keep the existing local administrative recovery command. This phase restricts si
 
 Decide access before reading arguments or projecting outcomes. Use one verified scope for lists, counts, queue positions, and notice consumption. Report position only when the scope is complete and it fits the first list page. Name up to that page's limit of failures per reply and keep later failures available for the next eligible reply. Use the same verified request login in final release checks. An origin that the worker cannot independently verify is outside future pre-dispatch acceptance.
 
-Verify the current login before an exact connector lookup opens the receipt store. Read only the row's sequence, close the snapshot, and verify the login again for both present and missing rows. If either check fails, return the same refusal without loading a payload. Bound concurrent issuer checks per login, per client and per service. Verify the same row and its binding before loading its payload.
+Reserve request capacity before checking the issuer. Verify the current login before an exact connector lookup opens the receipt store. Read only the row's sequence, close the snapshot, and verify the login again for both present and missing rows. If either check fails, withhold the payload. Verify the same row and its binding before loading its payload.
+
+Prepare the wire response and record its diagnostics on a worker, then check the issuer and host before delivery. Use one deadline for every exact refusal. Hold the same issuer slot across the lookup, so a receipt list has the same access to capacity in every phase. For a refused lookup, hold the slot until both the deadline and the last worker's exit. Bound issuer slots per login, client and service.
 
 A legacy receipt contains an access identifier without its refresh family. Resolve those identifiers from retained receipts in the drainer. Coalesce lookups by issuer, client, generation and access identifier.
 

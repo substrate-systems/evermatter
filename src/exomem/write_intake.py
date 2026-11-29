@@ -1891,13 +1891,12 @@ class ReceiptDelivery:
     receipt: bool = False
     notice: Admission | None = None
     reference_started: float | None = None
+    reference_found: bool = False
+    reference_renderer: Callable[[Any], Any] | None = None
 
     @property
     def needs_release(self) -> bool:
         return self.receipt or self.notice is not None
-
-    def unavailable_reference(self) -> _ReceiptUnavailable:
-        return reference_unavailable(self.reference_started)
 
     def authorized_notice(self, principal: RequestPrincipal) -> PendingFailureNotice | None:
         """Withhold a receipt or leave a notice unnamed when final authority fails."""
@@ -1922,13 +1921,28 @@ _RECEIPT_DELIVERY: contextvars.ContextVar[ReceiptDelivery | None] = contextvars.
 
 
 @contextmanager
-def receipt_delivery(*, verified_reference_started: float | None = None) -> Iterator[ReceiptDelivery]:
-    delivery = ReceiptDelivery(reference_started=verified_reference_started)
+def receipt_delivery(
+    *, verified_reference_started: float | None = None, reference_renderer: Callable[[Any], Any] | None = None,
+) -> Iterator[ReceiptDelivery]:
+    delivery = ReceiptDelivery(reference_started=verified_reference_started, reference_renderer=reference_renderer)
     token = _RECEIPT_DELIVERY.set(delivery)
     try:
         yield delivery
     finally:
         _RECEIPT_DELIVERY.reset(token)
+
+
+def prepare_reference_result(result: Any) -> Any:
+    """Use the transport's ordinary renderer on the command's worker thread."""
+    delivery = _RECEIPT_DELIVERY.get()
+    if delivery is not None and delivery.reference_renderer is not None:
+        return delivery.reference_renderer(result)
+    return result
+
+
+def preparing_reference() -> bool:
+    delivery = _RECEIPT_DELIVERY.get()
+    return delivery is not None and delivery.reference_started is not None
 
 
 @dataclass(frozen=True)
@@ -2316,6 +2330,8 @@ def read(
                 "Not confirmed: the service stopped while applying this save, so it may have landed. "
                 "Check the page before sending it again; its arguments are below."
             )
+        if verified_at_transport:
+            delivery.reference_found = True
         return {"user_summary": summary, "queued_write": view}
     cap = max(1, min(int(limit or _LIST_LIMIT), _LIST_LIMIT))
     try:

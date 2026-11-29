@@ -718,6 +718,7 @@ async def test_signed_rest_checks_receipt_authority_at_delivery(
     ref = write_intake.ref_for(identifier)
     unreadable = seeded = False
     withhold_lookup = False
+    withhold_delivery = False
     dispatched = []
     revalidate = auth_sessions.origin_login_state_sync
     lookup_sequence = write_intake._exact_reference_sequence
@@ -729,7 +730,7 @@ async def test_signed_rest_checks_receipt_authority_at_delivery(
         )
 
     def completed_read(_command, vault, *, ref, **_kwargs):
-        nonlocal seeded
+        nonlocal seeded, unreadable
         dispatched.append(ref)
         caller = principal_module.effective_principal()
         if not seeded:
@@ -740,7 +741,11 @@ async def test_signed_rest_checks_receipt_authority_at_delivery(
                     (identifier, json.dumps(write_intake.principal_record(caller))),
                 )
             seeded = True
-        return write_intake.read(vault, ref=ref, principal=caller)
+        try:
+            return write_intake.read(vault, ref=ref, principal=caller)
+        finally:
+            if withhold_delivery:
+                unreadable = True
 
     def locate_receipt(*args):
         nonlocal unreadable
@@ -770,7 +775,14 @@ async def test_signed_rest_checks_receipt_authority_at_delivery(
             late = await poll(selected)
             assert late.status_code == present.status_code
             assert late.json() == present.json()
-    assert dispatched == [ref, ref, missing_ref]
+        withhold_lookup = False
+        withhold_delivery = True
+        for selected in (ref, missing_ref):
+            unreadable = False
+            late = await poll(selected)
+            assert late.status_code == present.status_code
+            assert late.json() == present.json()
+    assert dispatched == [ref, ref, missing_ref, ref, missing_ref]
     assert present.status_code == missing.status_code and present.json() == missing.json()
     assert present.json()["error"]["code"] == "QUEUED_WRITE_NOT_FOUND"
     assert ref not in present.text

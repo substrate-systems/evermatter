@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextvars
 import json
+import logging
 import sqlite3
 import threading
 import time
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
+
+import anyio
 
 from . import auth_sessions, cloud_cell, request_budget
 from .governance.principal import RequestPrincipal
@@ -28,6 +33,10 @@ _ISSUER_RELEASE_CAPACITY = 4
 _ISSUER_RELEASE_CLIENT_CAPACITY = 2
 _ISSUER_RELEASE_LOCK = threading.Lock()
 _ACTIVE_RELEASE_LOGINS: set[tuple[str, ...]] = set()
+_REFERENCE_TASKS: set[asyncio.Task[Any]] = set()
+# Two 50 ms snapshots, three 250 ms issuer reads, and the remaining time for the reply and host check.
+_REFERENCE_RESPONSE_SECONDS = 0.95
+log = logging.getLogger(__name__)
 
 
 class _IssuerReleaseSlot:
@@ -50,6 +59,43 @@ class _IssuerReleaseSlot:
     def release(self) -> None:
         with _ISSUER_RELEASE_LOCK:
             _ACTIVE_RELEASE_LOGINS.remove(self.login)
+
+
+class _ReferenceIssuerReservation:
+    """Keep exact lookup and issuer work under one slot through release or refusal."""
+
+    def __init__(self, slot: _IssuerReleaseSlot) -> None:
+        self.slot = slot
+        self._lock = threading.Lock()
+        self._checking = self._closed = False
+
+    def acquire(self, *, timeout: float) -> bool:
+        if timeout != 0:
+            raise ValueError("an issuer check never waits for an exact lookup")
+        with self._lock:
+            if self._checking or self._closed:
+                return False
+            self._checking = True
+            return True
+
+    def release(self) -> None:
+        with self._lock:
+            self._checking = False
+            if self._closed:
+                self.slot.release()
+
+    def close(self) -> None:
+        with self._lock:
+            if self._closed:
+                return
+            self._closed = True
+            if not self._checking:
+                self.slot.release()
+
+
+_REFERENCE_ISSUER: contextvars.ContextVar[_ReferenceIssuerReservation | None] = contextvars.ContextVar(
+    "exomem_reference_issuer", default=None,
+)
 
 
 def _path_value(record: Mapping[str, Any], path: str) -> Any:
@@ -83,19 +129,27 @@ def scopes(record: Mapping[str, Any]) -> tuple[str, ...]:
     return stable, _scope_key(record, _path_value(record, "origin_session.session_id"))
 
 
+def _release_login(principal: RequestPrincipal) -> tuple[str, ...] | None:
+    client, origin = principal.client_binding, principal.origin_session
+    if client is None or origin is None:
+        return None
+    family = auth_sessions.current_receipt_family(principal)
+    login = (("family", family) if family is not None else ("access", origin.session_id, origin.generation))
+    return client.issuer, client.client_id, *login
+
+
 def can_release(principal: RequestPrincipal) -> bool:
     """Recheck a signed login without accepting stale personal connector evidence."""
     if cloud_cell.is_cloud_issuer_family(principal.issuer_family):
         # The cell relies on the gateway's request proof. Personal issuer checks cannot verify it.
         return True
-    if principal.client_binding is None and principal.origin_session is None:
-        return True
-    if principal.client_binding is None or principal.origin_session is None:
+    login = _release_login(principal)
+    if login is None:
+        return principal.client_binding is None and principal.origin_session is None
+    reservation = _REFERENCE_ISSUER.get()
+    if reservation is not None and reservation.slot.login != login:
         return False
-    client, origin = principal.client_binding, principal.origin_session
-    family = auth_sessions.current_receipt_family(principal)
-    login = (("family", family) if family is not None else ("access", origin.session_id, origin.generation))
-    slot = _IssuerReleaseSlot((client.issuer, client.client_id, *login))
+    slot = reservation if reservation is not None else _IssuerReleaseSlot(login)
     budget = request_budget.current()
     seconds = _ISSUER_RELEASE_SECONDS if budget is None else min(_ISSUER_RELEASE_SECONDS, budget.remaining())
     deadline = time.monotonic() + seconds
@@ -107,6 +161,55 @@ def can_release(principal: RequestPrincipal) -> bool:
     except TimeoutError:
         return False
     return state is auth_sessions.OriginLogin.VALID
+
+
+async def bounded_reference_response(principal: RequestPrincipal, prepare: Callable[[], Awaitable[Any]]) -> Any:
+    """Release a prepared exact receipt, or hold all refusals to the same cutoff."""
+    from .governance.projection_timing import surface_refusal_floor
+
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + _REFERENCE_RESPONSE_SECONDS
+    login = _release_login(principal)
+    slot = _IssuerReleaseSlot(login) if login is not None else None
+
+    if slot is not None and slot.acquire(timeout=0):
+        reservation = _ReferenceIssuerReservation(slot)
+
+        async def prepare_before_cutoff():
+            binding = _REFERENCE_ISSUER.set(reservation)
+            try:
+                async with surface_refusal_floor():
+                    with anyio.CancelScope(deadline=deadline):
+                        return await prepare()
+                return None
+            finally:
+                _REFERENCE_ISSUER.reset(binding)
+
+        try:
+            task = asyncio.create_task(prepare_before_cutoff())
+            _REFERENCE_TASKS.add(task)
+        except BaseException:
+            slot.release()
+            raise
+
+        def finish(done: asyncio.Task) -> None:
+            # A refusal holds capacity until both the cutoff and the worker's exit.
+            _REFERENCE_TASKS.discard(done)
+            if loop.time() >= deadline:
+                reservation.close()
+            else:
+                loop.call_at(deadline, reservation.close)
+            if not done.cancelled() and (error := done.exception()) is not None and not isinstance(error, TimeoutError):
+                log.debug("exact receipt preparation failed", exc_info=error)
+
+        task.add_done_callback(finish)
+        done, _ = await asyncio.wait({task}, timeout=max(0, deadline - loop.time()))
+        if done and not task.cancelled() and task.exception() is None and loop.time() < deadline:
+            if (response := task.result()) is not None:
+                reservation.close()
+                return response
+    await asyncio.sleep(max(0, deadline - loop.time()))
+    return None
 
 
 def needs_authoritative_release(principal: RequestPrincipal) -> bool:

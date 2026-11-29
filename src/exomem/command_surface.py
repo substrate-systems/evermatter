@@ -1119,6 +1119,10 @@ def bind_vault(
                     duration_ms=round((time.perf_counter() - t0) * 1000, 2),
                     retry_scope=retry_scope,
                 )
+                if tool_name == "review_memory":
+                    from . import write_intake
+
+                    return write_intake.prepare_reference_result(result)
                 return result
             except Exception as error:
                 from . import cli_ops

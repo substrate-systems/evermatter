@@ -42,6 +42,7 @@ from exomem import (
     mutation_journal,
     request_budget,
     write_intake,
+    write_intake_access,
     writer_lease,
 )
 from exomem import schema as schema_module
@@ -364,7 +365,7 @@ def test_a_queued_edit_whose_page_changed_fails_visibly_with_its_arguments(
     assert write_intake.read(vault)["items"] == []
 
 
-def test_the_next_save_after_a_queued_save_failed_says_so_once(vault: Path, managers, drainer) -> None:
+def test_the_next_save_after_a_queued_save_failed_says_so_once(vault: Path, managers, drainer, monkeypatch) -> None:
     # Without the notice, a queued save that fails later is seen only by a caller who asks. The
     # replay queued behind it, a read and a restart must not use the notice up or repeat it.
     _writer, holder = managers
@@ -395,6 +396,11 @@ def test_the_next_save_after_a_queued_save_failed_says_so_once(vault: Path, mana
         assert "queued_writes_failed" not in accepted
     _wait_for_state(vault, accepted["queued_write"]["ref"], "applied")
 
+    # Notice consumption deliberately does not wait for an intake lock. Keep
+    # a live, quiescent drainer after the queue has proved it can settle.
+    write_intake.stop(vault)
+    monkeypatch.setattr(write_intake.Drainer, "_loop", lambda self: self._stop.wait())
+    write_intake.start(vault)
     noticed = _send(remember, vault, _remember_kwargs(vault, 41), scope="principal:session-b")
     assert noticed["user_summary"].startswith("Saved")
     assert "1 earlier queued save failed" in noticed["user_summary"]
@@ -2155,6 +2161,70 @@ def test_stalled_issuer_checks_do_not_take_other_logins_or_clients_receipt_capac
         assert all(event.wait(2) for event in exited.values())
 
 
+@pytest.mark.anyio
+async def test_a_timed_out_receipt_reader_keeps_its_slot_until_its_worker_exits(monkeypatch):
+    import anyio
+
+    caller = replace(local_owner_principal(surface="mcp"),
+                     client_binding=ClientBinding("https://issuer.invalid", "client-one"),
+                     origin_session=OriginSessionBinding("first", "2", "mcp"))
+    other = replace(caller, client_binding=ClientBinding("https://issuer.invalid", "client-two"))
+    entered, release, finished = (threading.Event() for _ in range(3))
+    monkeypatch.setattr(write_intake_access, "_REFERENCE_RESPONSE_SECONDS", 0.08)
+
+    def wait_in_worker():
+        entered.set()
+        try:
+            assert release.wait(5)
+            return "expired payload"
+        finally:
+            finished.set()
+
+    async def blocked():
+        return await anyio.to_thread.run_sync(wait_in_worker)
+
+    async def healthy():
+        return "current payload"
+
+    started = time.monotonic()
+    try:
+        assert await write_intake_access.bounded_reference_response(caller, blocked) is None
+        assert entered.is_set() and not finished.is_set()
+        assert time.monotonic() - started < 0.5
+        assert await write_intake_access.bounded_reference_response(caller, healthy) is None
+        assert await write_intake_access.bounded_reference_response(other, healthy) == "current payload"
+    finally:
+        release.set()
+        assert await anyio.to_thread.run_sync(finished.wait, 2)
+        await asyncio.gather(*tuple(write_intake_access._REFERENCE_TASKS), return_exceptions=True)
+
+
+@pytest.mark.anyio
+async def test_a_refused_receipt_uses_the_same_capacity_until_its_response_deadline(monkeypatch):
+    caller = replace(local_owner_principal(surface="mcp"),
+                     client_binding=ClientBinding("https://issuer.invalid", "client-one"),
+                     origin_session=OriginSessionBinding("first", "2", "mcp"))
+    lookup_finished = asyncio.Event()
+    monkeypatch.setattr(write_intake_access, "_REFERENCE_RESPONSE_SECONDS", 0.08)
+    monkeypatch.setattr(auth_sessions, "origin_login_state_sync",
+                        lambda _who, **_kwargs: auth_sessions.OriginLogin.VALID)
+
+    async def missing():
+        lookup_finished.set()
+        return None
+
+    async def matching():
+        return "current payload"
+
+    pending = asyncio.create_task(write_intake_access.bounded_reference_response(caller, missing))
+    await asyncio.wait_for(lookup_finished.wait(), timeout=1)
+    assert not write_intake_access.can_release(caller)
+    assert await write_intake_access.bounded_reference_response(caller, matching) is None
+    assert await pending is None
+    assert await write_intake_access.bounded_reference_response(caller, matching) == "current payload"
+    assert write_intake_access.can_release(caller)
+
+
 def test_http_receipt_delivery_rechecks_authority_before_releasing_or_naming_a_failure(
     vault, managers, drainer, monkeypatch, tmp_path,
 ):
@@ -2317,6 +2387,18 @@ def test_http_receipt_delivery_rechecks_authority_before_releasing_or_naming_a_f
             assert dispatched_lookups[1:] == [ref, write_intake.ref_for("f" * 32)]
             assert rendered_receipts == []
             withhold_lookup = False
+            late_delivery = []
+            for selected in (ref, write_intake.ref_for("f" * 32)):
+                unreadable = False
+                withhold_next = True
+                started = time.perf_counter()
+                refused = await call({"mode": "queued-write", "ref": selected}, tool="review_memory")
+                assert refused["structuredContent"]["error"] == errors[0]
+                assert write_intake.REF_PREFIX not in str(refused)
+                late_delivery.append(time.perf_counter() - started)
+            assert rendered_receipts == [ref.removeprefix(write_intake.REF_PREFIX)]
+            assert min(late_delivery) >= write_intake_access._REFERENCE_RESPONSE_SECONDS
+            assert abs(late_delivery[0] - late_delivery[1]) < 0.15
             unreadable = False
             claim = claim_head(vault)
             write_intake._finish_failed(vault, claim, "MUTATION_OUTCOME_UNKNOWN",
@@ -2425,6 +2507,9 @@ def test_an_unknown_outcome_keeps_its_receipt_after_restart_and_the_queue_moves_
     with write_intake._write(vault) as database:
         database.execute("DROP INDEX intake_retry_deadline")
         database.execute("DROP INDEX intake_retry_origin")
+    # The prior queue already settled. Do not race the lock-free notice check
+    # against idle bookkeeping or the deliberate store outage below.
+    monkeypatch.setattr(write_intake.Drainer, "_loop", lambda self: self._stop.wait())
     write_intake.start(vault)
     with write_intake._store(vault, mode="read") as database:
         assert not write_intake._has_retry_index(database)
