@@ -1554,7 +1554,7 @@ def test_bound_mcp_tool_returns_public_operation_error_as_failure_content(
     full = bound(response_detail="full")
 
     assert result["error"]["code"] == "MUTATION_BUSY"
-    assert result["error"]["message"].endswith("Nothing was saved. Try again in about 1 seconds.")
+    assert result["error"]["message"].endswith("Try again in about 1 seconds. Nothing was saved.")
     assert result["error"]["retry"] == {"tool": "mutate", "after_s": 1}
     assert full["diagnostics"]["error"] == public_error.as_public_dict()
 
@@ -1773,8 +1773,8 @@ def test_fastmcp_busy_is_normal_tool_content_but_unexpected_fault_is_native(
         error = result.structured_content["error"]
         assert error["code"] == "MUTATION_BUSY"
         assert error["message"] == (
-            "Memory is busy with another change right now. Nothing was saved. "
-            "Try again in about 1 seconds."
+            "Memory is busy with another change right now. Try again in about 1 seconds. "
+            "Nothing was saved."
         )
         assert error["retry"] == {"tool": "mutate", "after_s": 1}
         assert "req-fastmcp" not in error["message"]
