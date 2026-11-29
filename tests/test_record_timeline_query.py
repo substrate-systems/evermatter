@@ -23,6 +23,7 @@ from test_collection_field_admission import GUEST
 from test_governance_egress import _external, write_rule, write_scope
 from test_record_timeline_schema import LAMPS, equipment_manifest
 
+from exomem import semantic_contract
 from exomem.cli_ops import OpError
 from exomem.collection_store import (
     connection,
@@ -434,6 +435,19 @@ def test_a_link_to_a_page_the_caller_may_not_read_reads_as_absent_in_past_and_cu
     assert [(span.get("value"), span.get("missing"), span["effective_from"]) for span in guest["spans"]] == [
         (None, True, "2026-03-02"), (open_ref, None, "2026-03-05"), (None, True, "2026-03-08")]
     assert not [trace for trace in (RESTRICTED_MANUAL, "Restricted Guide", "Withheld") if trace in str(guest)]
+
+
+def test_a_link_timeline_is_refused_while_the_link_index_is_coming(manual_lamps, monkeypatch):
+    """Without the index every bare-title link reads as absent, so an answer then would report false absences."""
+    writer = manual_lamps
+    add(writer, {"asset_tag": "L-20", "manual": "Open Guide"}, "2026-03-02")
+    monkeypatch.setattr(semantic_contract, "borrow_link_snapshot", lambda root, **_: (None, "generation pending"))
+    monkeypatch.setattr(semantic_contract, "link_corpus_coming", lambda root, declined: True)
+
+    refused = pytest.raises(OpError, query, writer, timeline={"field": "manual"}).value
+
+    assert refused.code == "LINK_INDEX_WARMING"
+    assert refused.details["retry_after_ms"] > 0
 
 
 # --- 5.4 the span index ---------------------------------------------------------------------------------------

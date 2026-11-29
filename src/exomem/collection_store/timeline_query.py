@@ -274,18 +274,24 @@ class _Shown:
 
 
 def _links(writer, manifest, field: str, filters, columns):
-    """The caller's link projector, when the field, a filter or a column can read a link."""
+    """The caller's link projector, when the field, a filter or a column can read a link, and those link fields."""
     from .. import record_governance
 
     carrying = {name for name, spec in manifest.schema.fields.items()
                 if record_governance._LinkProjector.carries_links(spec)}
     named = {field} | {str(predicate.get("column", "")).split(".", 1)[0] for predicate in filters or ()
                        if isinstance(predicate, Mapping)} | set(columns or ())
-    if not carrying & named:
-        return None
-    return record_governance._LinkProjector.create(
-        writer.root, manifest, policy=writer._operation.policy, allow_cold_index=True,
+    if not (linked := sorted(carrying & named)):
+        return None, linked
+    # As in query_records: walk for the link index only when no published one is coming, since a walk
+    # inside the query deadline outran the Records budget. A timeline selects on its field, so it refuses
+    # while the index is coming rather than show a link as absent for want of it.
+    links = record_governance._LinkProjector.create(
+        writer.root, manifest, policy=writer._operation.policy, cold_index="unless_corpus_coming",
         authorize_path=writer._operation.allows_file, visible_path=None)
+    if links.awaits_corpus():
+        raise record_governance._link_index_warming(linked)
+    return links, linked
 
 
 def _current(writer, manifest, row_ids: list[int], snapshot: str, links) -> list[tuple[dict, dict]]:
@@ -429,7 +435,7 @@ def read(writer, readable, request: Request, *, filters=None, columns=None, desc
     identity = {"timeline": request.identity(), "filters": filters, "columns": columns,
                 "descending": bool(descending), "limit": limit}
     offset = record_formats._continuation_offset(continuation, readable, snapshot, identity)
-    links = _links(writer, readable, request.field, filters, columns)
+    links, linked = _links(writer, readable, request.field, filters, columns)
     shown = _Shown(request.field, links if kind == "link" else None)
     rows, every = _selection(writer, readable, filters, released, snapshot, links)
     details: dict[tuple[int, int, int], timeline.Span] = {}
@@ -500,6 +506,11 @@ def read(writer, readable, request: Request, *, filters=None, columns=None, desc
         if columns is not None:
             found["columns"] = {name: values[name] for name in columns if name in values}
         rendered.append(found)
+    if links is not None and links.unchecked_values:
+        # A walk that stopped at its cap withheld a link for want of the index, not by governance.
+        from .. import record_governance
+
+        raise record_governance._link_index_incomplete(linked)
     rendered, _ = query_data._bounded_response_rows(rendered, overhead=1024)
     returned = len(rendered)
     truncated = offset + returned < total
