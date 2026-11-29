@@ -27,4 +27,4 @@
 ## 6. Delivery
 
 - [x] 6.1 Update the shipped skill's failure-capture guidance so that an agent links a diagnosis page when it files an incident, and reuses a group that the advisory names when one fits. Add the user note.
-- [ ] 6.2 Run the strict OpenSpec gate before and after archive.
+- [x] 6.2 Run the strict OpenSpec gate before and after archive.
