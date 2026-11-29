@@ -18,6 +18,7 @@ import sqlite3
 import sys
 import threading
 from contextlib import closing
+from functools import cache
 from pathlib import Path, PurePosixPath
 
 import pytest
@@ -54,6 +55,7 @@ from exomem import (
     graph_read_publication,
     held_fs,
     lexstore,
+    memory_refs,
     recover_from_trash,
     semantic_index,
     semantic_units,
@@ -178,17 +180,27 @@ def answers_for_both_callers(root):
     return {"owner": owner, "external": external}
 
 
-def comparable_graph(value):
-    """Compare graph content across modes while checking the parent of each anonymous address."""
-    if isinstance(value, dict):
-        return {
-            key: (semantic_units.fingerprint_bound_parent(item) or item)
-            if key == "unit_ref" and isinstance(item, str) else comparable_graph(item)
-            for key, item in value.items()
-        }
-    if isinstance(value, list):
-        return [comparable_graph(item) for item in value]
-    return value
+def comparable_graph(root, value):
+    """Compare the units addressed in each mode, outside the measured graph request."""
+    @cache
+    def document(parent):
+        path = memory_refs.resolve_identifier_read_only(root, parent)
+        return semantic_index.selected_parent_index_state(root, path).document
+
+    def compare(item):
+        if isinstance(item, dict):
+            result = {key: compare(value) for key, value in item.items()}
+            reference = item.get("unit_ref")
+            if isinstance(reference, str) and (parent := semantic_units.fingerprint_bound_parent(reference)):
+                unit = document(parent).resolve_unit(reference).unit
+                assert unit is not None, f"graph returned an unavailable unit reference: {reference}"
+                result["unit_ref"] = (parent, unit.fingerprint, unit.span.start_offset)
+            return result
+        if isinstance(item, list):
+            return [compare(value) for value in item]
+        return item
+
+    return compare(value)
 
 
 @contextlib.contextmanager
@@ -367,6 +379,7 @@ def test_each_graph_reader_answers_from_the_store_as_it_answers_in_file_mode(
         assert any(hit.get("display") for hit in caller["attribution"]["hits"])
     assert {row[0] for row in owner["inbound"][CLAIM][1]} == {EVIDENCE, SECRET, OUTSIDE}
     assert SECRET not in {row[0] for row in external["inbound"][CLAIM][1]}
+    expected = comparable_graph(vault, in_file_mode)
     assert migrate_apply(vault) == 0
 
     damage_every_owned_projection(vault, "poisoned")
@@ -377,7 +390,6 @@ def test_each_graph_reader_answers_from_the_store_as_it_answers_in_file_mode(
     find.clear_cache()
     with record_store_reads(vault, monkeypatch) as events:
         in_store_mode = answers_for_both_callers(vault)
-        assert comparable_graph(in_store_mode) == comparable_graph(in_file_mode)
         assert SENTINEL.decode().strip() not in json.dumps(in_store_mode, default=str)
         assert events["machinery"] == []
         # Retain this regression's original stat contract; the surface test also checks opens.
@@ -387,6 +399,7 @@ def test_each_graph_reader_answers_from_the_store_as_it_answers_in_file_mode(
         commands.op_graph_context(vault, path=CLAIM, depth=2)
         commands.op_list_inbound_links(vault, target=CLAIM)
         assert len(events["snapshots"]) == 2, "one snapshot for each tool call"
+    assert comparable_graph(vault, in_store_mode) == expected
 
 
 def test_a_store_commit_expires_vocabulary_continuations_and_advances_census(vault):  # noqa: F811

@@ -17118,20 +17118,11 @@ def _build_product_commands() -> tuple[Command, ...]:
             else None
         )
         if name == "edit_memory":
+            edit_parameters = inspect.signature(leaf).parameters
             params = tuple(
-                Param(
-                    name=param.name,
-                    type=param.type,
-                    required=True if param.name == "operation" else param.required,
-                    help=param.help,
-                    cli_positional=param.cli_positional,
-                    choices=param.choices,
-                    schema=param.schema,
-                    schema_description=param.schema_description,
-                    schema_default=param.schema_default,
-                )
+                replace(param, required=param.name == "operation" or param.required)
                 for param in params
-                if param.name in {"path", "why", "operation", "validate_only", "identity_decision", "retire_units"}
+                if edit_parameters[param.name].kind is not inspect.Parameter.VAR_KEYWORD
             )
         if response_detail is not None:
             response_detail_help = (
