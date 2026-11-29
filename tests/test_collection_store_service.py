@@ -1872,18 +1872,30 @@ def test_records_reader_capacity_keeps_withheld_and_missing_collections_indistin
     assert replies[0] == replies[1] and replies[0]["code"] == "COLLECTION_NOT_FOUND"
 
 
-def test_records_release_rechecks_a_contributor_rewritten_during_final_authority(service, monkeypatch):
+@pytest.mark.parametrize("refresh_allowed", [True, False])
+def test_records_release_rechecks_a_contributor_rewritten_during_final_authority(service, monkeypatch, refresh_allowed):
     from concurrent.futures import ThreadPoolExecutor
 
     from exomem import request_budget
-    from exomem.collection_store.governance import _StaleQueryHistoryProjection
 
     root, server = service.root, runtime._server(service.root)
     query = dict(action="query", collection=CID, columns=["title"])
-    (before,) = call(root, "record_memory", **query)["rows"]
+    original = call(root, "record_memory", **query)
+    (before,) = original["rows"]
     container = call(root, "record_memory", action="inspect", collection=CID)["snapshot"]
     occupied, free_store, checking_authority, release = (threading.Event() for _ in range(4))
     status = service.manager.client.status
+    permits_records_snapshot = server.permits_records_snapshot
+    open_query_reader = connection.open_query_reader
+    refresh_timeouts = []
+
+    def can_refresh():
+        return (refresh_allowed or not release.is_set()) and permits_records_snapshot()
+
+    def open_reader(path, *, busy_timeout_ms):
+        if release.is_set() and request_budget.store_read_checkpoint() is not None:
+            refresh_timeouts.append(busy_timeout_ms)
+        return open_query_reader(path, busy_timeout_ms=busy_timeout_ms)
 
     def occupy():
         occupied.set()
@@ -1897,6 +1909,8 @@ def test_records_release_rechecks_a_contributor_rewritten_during_final_authority
         return status()
 
     monkeypatch.setattr(service.manager.client, "status", pause_final_authority)
+    monkeypatch.setattr(server, "permits_records_snapshot", can_refresh)
+    monkeypatch.setattr(connection, "open_query_reader", open_reader)
     with ThreadPoolExecutor(max_workers=2) as worker:
         active = worker.submit(server.call, occupy, wake_maintenance=False)
         assert occupied.wait(5)
@@ -1912,8 +1926,15 @@ def test_records_release_rechecks_a_contributor_rewritten_during_final_authority
         finally:
             free_store.set()
             release.set()
-        with pytest.raises(_StaleQueryHistoryProjection):
-            reading.result(timeout=5)
+        if refresh_allowed:
+            fresh = reading.result(timeout=5)
+            assert [row["title"] for row in fresh["rows"]] == ["Replacement"]
+            assert fresh["snapshot"] != original["snapshot"]
+            assert refresh_timeouts == [0]
+        else:
+            with pytest.raises(OpError) as stopped:
+                reading.result(timeout=5)
+            assert stopped.value.code == "COLLECTION_STORE_BUSY" and refresh_timeouts == []
     assert call(root, "record_memory", **query)["rows"][0]["title"] == "Replacement"
 
 

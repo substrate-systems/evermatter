@@ -547,7 +547,7 @@ def _sqlite_refusal(error: sqlite3.Error) -> QueryError:
 
 
 @contextmanager
-def query_snapshot(store_path: Path, *, limits: QueryLimits) -> Iterator[QuerySnapshot]:
+def query_snapshot(store_path: Path, *, limits: QueryLimits, wait_for_lock: bool = True) -> Iterator[QuerySnapshot]:
     """Own one reader slot and a transaction on a read-only main database."""
     target = Path(store_path).resolve()
     analytics = limits.profile == "analytics"
@@ -560,7 +560,9 @@ def query_snapshot(store_path: Path, *, limits: QueryLimits) -> Iterator[QuerySn
     try:
         with ExitStack() as opened:
             try:
-                conn = opened.enter_context(closing(connection.open_query_reader(target, busy_timeout_ms=limits.timeout_ms)))
+                conn = opened.enter_context(closing(connection.open_query_reader(
+                    target, busy_timeout_ms=limits.timeout_ms if wait_for_lock else 0,
+                )))
                 conn.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 1024 * 1024)
                 attached = derived_rows.attach(conn, target)
                 page_size = conn.execute("PRAGMA temp.page_size").fetchone()[0]

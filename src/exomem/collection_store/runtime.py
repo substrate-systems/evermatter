@@ -1753,13 +1753,22 @@ class StoreServer:
                 fields["refused"] = 1
                 raise
 
-    def _read_beside(self, work, *, initial, collection, progress, queue, records_query):
+    def _read_beside(self, work, *, initial, collection, progress, queue, records_query, refreshing=False):
         from ..cli_ops import OpError
         from ..governance import policy
         from . import capability, derived_rows, ownership
         from .preview import preview_store
 
         manager, runtime = self.manager, self.runtime
+
+        def ordinary(scope):
+            scope.close()
+            if refreshing:
+                raise connection.busy("the collection changed before a fresh snapshot could be admitted")
+            if not queue:
+                raise connection.busy("the store has no open writer to read beside, and this read never queues")
+            return self.call(work, wake_maintenance=False, read_only=True, initial=initial)
+
         if queue:
             # A read that may queue waits out a store handoff as the queue does, to the same deadline.
             checkpoint = request_budget.current_checkpoint()
@@ -1787,14 +1796,10 @@ class StoreServer:
                             raise
                         handle = None  # the store thread's checkout reacquires, as it does for any read
             if handle is None:
-                scope.close()
-                if not queue:
-                    raise connection.busy("the store has no open writer to read beside, and this read never queues")
-                return self.call(work, wake_maintenance=False, read_only=True, initial=initial)
+                return ordinary(scope)
             entry = None if initial is None or collection is None else initial.selected(self.root, collection)
             if records_query and entry is None:
-                scope.close()
-                return self.call(work, wake_maintenance=False, read_only=True, initial=initial)
+                return ordinary(scope)
             scope.enter_context(state_paths.resolution_scope())
             scope.enter_context(policy.request_policy_snapshot())
             query = None
@@ -1805,15 +1810,15 @@ class StoreServer:
                 try:
                     query_scope = scope.enter_context(ExitStack())
                     query = query_scope.enter_context(query_runtime.query_snapshot(
-                        runtime.path, limits=query_runtime.QueryLimits(profile="records")))
+                        runtime.path, limits=query_runtime.QueryLimits(profile="records"), wait_for_lock=not refreshing))
+                    if refreshing:
+                        request_budget.checkpoint()
                 except query_runtime.QueryError:
                     # The ordinary route resolves visibility before it asks for a capped query reader.
-                    scope.close()
-                    return self.call(work, wake_maintenance=False, read_only=True, initial=initial)
+                    return ordinary(scope)
                 reader = query.connection
                 if derived_rows.is_derived(reader, entry["collection_id"]):
-                    scope.close()
-                    return self.call(work, wake_maintenance=False, read_only=True, initial=initial)
+                    return ordinary(scope)
             else:
                 reader = scope.enter_context(connection.store_reader(runtime.path, handle.readers))
             # Read before the snapshot begins; a selection this proof cannot name reads the derived file.
@@ -1846,8 +1851,32 @@ class StoreServer:
                     records_snapshot=snapshot if records_query else None,
                 ))
             if records_query:
+                from .governance import _StaleQueryHistoryProjection
+
                 checkout.close()
-                return work()
+                try:
+                    return work()
+                except _StaleQueryHistoryProjection:
+                    deadline = snapshot.query_deadline
+                    if refreshing:
+                        raise connection.busy("the collection changed again before the query could be released") from None
+                    if deadline is None:
+                        raise
+                    if error := deadline.expired():
+                        raise query_runtime.records_refusal(error, deadline) from None
+                    # Retry on this thread so the fresh snapshot shares the original CPU and wall budget.
+                    scope.close()
+                    with query_runtime.deadline_scope(deadline), request_budget.checking(deadline.release_checkpoint()):
+                        try:
+                            request_budget.checkpoint()
+                            if not self.permits_records_snapshot():
+                                raise connection.busy("the collection changed before a fresh snapshot could be admitted")
+                            request_budget.checkpoint()
+                            return self._read_beside(work, initial=initial, collection=collection, progress=progress,
+                                                     queue=False, records_query=True, refreshing=True)
+                        except request_budget.ReadBudgetExhausted:
+                            error = deadline.expired() or query_runtime.QueryError("QUERY_TIMEOUT")
+                            raise query_runtime.records_refusal(error, deadline) from None
             # One read transaction, so the job row and every check of it read the same commit.
             reader.execute("BEGIN")
             try:
@@ -1864,6 +1893,13 @@ class StoreServer:
         """Whether an active store operation or queued request would delay a new read."""
         with self._condition:
             return self._scope is not None or self._maintenance_running or bool(self._requests)
+
+    def permits_records_snapshot(self):
+        from ..governance.egress import unrestricted_source_access
+        from ..governance.principal import effective_principal
+
+        principal = effective_principal()
+        return unrestricted_source_access(self.root, purpose=principal.purpose, principal=principal)
 
     def _busy_refusal(self, message):
         """The retryable refusal for a request this store thread did not serve in time."""

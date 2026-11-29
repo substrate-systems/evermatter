@@ -9383,11 +9383,7 @@ def _collection_store_thread(func):
                                  and all(kwargs.get(key) is None for key in ("view", "query", "item_key", "aggregate"))
                                  and not kwargs.get("include_agent_history"))
                 if server is not None and records_query and server.has_competing_work():
-                    from .governance.egress import unrestricted_source_access
-                    from .governance.principal import effective_principal
-
-                    principal = effective_principal()
-                    records_query = unrestricted_source_access(server.root, purpose=principal.purpose, principal=principal)
+                    records_query = server.permits_records_snapshot()
                 else:
                     records_query = False
                 if server is not None and read_only and (import_status or records_query):

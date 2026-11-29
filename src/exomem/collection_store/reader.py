@@ -38,7 +38,7 @@ class StoreAdapter:
         """Bound this adapter's reads by one Records query deadline."""
         from ..query_engine import runtime
 
-        self.deadline = runtime.Deadline(runtime.PROFILES["records"]["timeout_ms"])
+        self.deadline = runtime.current_deadline() or runtime.Deadline(runtime.PROFILES["records"]["timeout_ms"])
         if getattr(self.writer.handle, "query_snapshot", None) is not None:
             self.writer.handle.query_deadline = self.deadline
 

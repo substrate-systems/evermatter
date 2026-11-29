@@ -28,6 +28,8 @@ When the service admits the query to an independent snapshot, it SHALL answer wi
 
 - **WHEN** a selected row changes while the query waits for final writer authority
 - **THEN** the service withholds the earlier page after rechecking its contributors
+- **AND** it can read a fresh committed page once within the original query budget
+- **AND** a second contributor change returns a retryable refusal
 
 #### Scenario: Writer ownership changes during the authority check
 
