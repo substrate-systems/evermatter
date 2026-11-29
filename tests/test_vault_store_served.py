@@ -1302,6 +1302,45 @@ def test_store_mode_restart_admits_retrieval_without_a_file_catalogue(stored, mo
         readiness.reset()
 
 
+def test_store_mode_standby_reads_the_graph_without_the_retired_file_proof(stored):
+    # A file outside the canonical graph can change the legacy resolver's topology.
+    outside = stored / "Outside" / "file-only.md"
+    outside.parent.mkdir()
+    outside.write_text("---\ntitle: A file-only note\n---\n\nThis page has no store row.\n", encoding="utf-8")
+    assert epistemic_graph.EpistemicGraphIndex(stored).available()
+    service_standby.reset_for_tests()
+    readiness.reset()
+    readiness.begin_warm()
+    try:
+        assert service_standby.prove_retrieval_catalog(stored)
+        service_standby.prove_graph_snapshot(stored)
+        assert service_standby.cutover_components()["graph_snapshot"] == "ready"
+        assert service_standby.proved_checkpoint() is None
+        assert service_standby.adoption_record()["residue"] == 0
+    finally:
+        readiness.reset()
+        service_standby.reset_for_tests()
+
+
+def test_store_mode_standby_retries_an_unreadable_graph_without_a_file_change(stored, monkeypatch):
+    def unavailable(*args, **kwargs):
+        raise OSError("store unavailable")
+
+    service_standby.reset_for_tests()
+    service_standby.enter_standby()
+    monkeypatch.setattr(service_standby, "REPROVE_INTERVAL_SECONDS", 0.0)
+    try:
+        with monkeypatch.context() as broken:
+            broken.setattr(read, "snapshot", unavailable)
+            service_standby.prove_graph_snapshot(stored)
+        assert service_standby.cutover_components()["graph_snapshot"] == "waiting"
+
+        assert service_standby.reprove_graph_snapshot_if_due(stored)
+        assert service_standby.cutover_components()["graph_snapshot"] == "ready"
+    finally:
+        service_standby.reset_for_tests()
+
+
 def test_store_mode_startup_retries_a_temporary_read_failure(stored, monkeypatch):
     """A quiet worker can recover without a health probe or the file event indexes."""
     monkeypatch.setenv("EXOMEM_DISABLE_EVENT_INDEXES", "1")

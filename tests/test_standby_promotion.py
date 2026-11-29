@@ -279,8 +279,8 @@ def test_the_standby_primes_the_resolver_even_when_caches_are_not_preloaded(
     does not preload CPU caches -- the personal service's `mode=normal` among
     them -- so on that path the standby proved its snapshot with no resolver.
     """
+    from exomem import epistemic_graph, mode
     from exomem import find as find_module
-    from exomem import mode
 
     vault = tmp_path / "vault"
     (vault / "Knowledge Base" / "Notes").mkdir(parents=True)
@@ -291,14 +291,14 @@ def test_the_standby_primes_the_resolver_even_when_caches_are_not_preloaded(
     monkeypatch.setattr(mode, "preload_cpu_caches", lambda: False, raising=True)
 
     primed_before_proof: list[bool] = []
-    real_prove = service_standby.prove_graph_snapshot
+    real_adopt = epistemic_graph.EpistemicGraphIndex.adopt_published_snapshot
 
-    def observed_prove(root):
-        primed_before_proof.append(Path(root) in find_module._RECALL_RESOLVER_CACHE)
-        return real_prove(root)
+    def observed_adopt(graph, **kwargs):
+        primed_before_proof.append(graph.vault_root in find_module._RECALL_RESOLVER_CACHE)
+        return real_adopt(graph, **kwargs)
 
     monkeypatch.setattr(
-        service_standby, "prove_graph_snapshot", observed_prove, raising=True
+        epistemic_graph.EpistemicGraphIndex, "adopt_published_snapshot", observed_adopt
     )
 
     find_module.evict_resolver_caches(vault)
