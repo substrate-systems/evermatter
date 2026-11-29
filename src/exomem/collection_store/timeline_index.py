@@ -20,9 +20,12 @@ from ..query_engine import scalars
 from . import timeline, typed_storage
 
 #: The format of `value_key`; a change makes every index rebuild.
-KEY_FORMAT = 1
-#: The tag of a stored value that does not fit the field's declared type: it equals no typed literal.
+KEY_FORMAT = 2
+#: The tag of a stored value that does not fit the field's declared type.
 UNKEYED_TAG = 255
+#: The most values a read seeks one by one in the primary key. Past it, one scan of the window costs less than a
+#: seek per value, so the read scans instead, and a field of more values lists them from that scan.
+SEEK_LIMIT = 256
 #: How many requests the in-memory set holds; a full set takes no new one until the next seed drains it.
 _REQUEST_LIMIT = 64
 _requests: dict[str, set[tuple[str, str]]] = {}
@@ -30,11 +33,21 @@ _requests_guard = threading.Lock()
 
 
 def keyed(value: Any, kind: str) -> tuple[int, str]:
-    """A span value's (tag, key) under the field's declared type, as a current filter compares it."""
+    """A span value's (tag, key): its scalar tag under the field's declared type, or UNKEYED_TAG when it does not
+    fit, and its canonical JSON. `value` reads the key back exactly, so a value predicate decides the stored value
+    itself, with its spelling, as a filter does."""
+    if value is timeline.MISSING:
+        return scalars.MISSING_TAG, ""
     try:
-        return scalars.scalar_key(value, kind)
+        tag = scalars.scalar_key(value, kind)[0]
     except scalars.ScalarValueError:
-        return UNKEYED_TAG, typed_storage.canonical_json(value)
+        tag = UNKEYED_TAG
+    return tag, typed_storage.canonical_json(value)
+
+
+def value(tag: int, key: str) -> Any:
+    """The span value that `keyed` gave this (tag, key)."""
+    return timeline.MISSING if tag == scalars.MISSING_TAG else json.loads(key)
 
 
 def encoding_hash(kind: str) -> str:
@@ -283,40 +296,62 @@ def _window(field_key: int, *, lo: int | None, hi: int | None, changes: bool,
     return where, parameters
 
 
+#: Each distinct (tag, key) of a field, one primary-key seek after another, up to a count.
+_DISTINCT = (
+    "WITH RECURSIVE seen(tag,key) AS ("
+    "SELECT * FROM (SELECT value_tag,value_key FROM field_spans WHERE field_key=?1 "
+    "ORDER BY value_tag,value_key LIMIT 1) UNION ALL "
+    "SELECT (SELECT value_tag FROM field_spans WHERE field_key=?1 AND (value_tag,value_key)>(seen.tag,seen.key) "
+    "ORDER BY value_tag,value_key LIMIT 1),"
+    "(SELECT value_key FROM field_spans WHERE field_key=?1 AND (value_tag,value_key)>(seen.tag,seen.key) "
+    "ORDER BY value_tag,value_key LIMIT 1) "
+    "FROM seen WHERE seen.tag IS NOT NULL LIMIT ?2) "
+    "SELECT tag,key FROM seen WHERE tag IS NOT NULL")
+
+
 def values(conn, field_key: int, *, lo: int | None, hi: int | None, changes: bool,
            rows: list[int] | None) -> list[tuple[int, str]]:
-    """Each distinct (tag, key) that an entry in the window holds, in one statement."""
+    """Each distinct (tag, key) that a read of the window may meet, in one statement.
+
+    A field of up to SEEK_LIMIT values lists them from the primary key, one seek each, whatever the window. A
+    field of more lists those that an entry in the window holds, from one scan of the window.
+    """
+    found = conn.execute(_DISTINCT, (field_key, SEEK_LIMIT + 1)).fetchall()
+    if len(found) <= SEEK_LIMIT:
+        return found
     where, parameters = _window(field_key, lo=lo, hi=hi, changes=changes, rows=rows)
     return conn.execute(f"SELECT DISTINCT value_tag,value_key FROM field_spans WHERE {' AND '.join(where)}",  # noqa: S608
                         parameters).fetchall()
 
 
 def page(conn, field_key: int, *, lo: int | None, hi: int | None, changes: bool, rows: list[int] | None,
-         value: tuple[str, list] | None = None, held: list[tuple[int, str]] | None = None, descending: bool,
+         held: list[tuple[int, str]] | None = None, descending: bool,
          offset: int, limit: int) -> tuple[int, list[tuple[int, int, int, int | None, int, str]]]:
     """How many entries answer, and the (start_at, start_seq, row_id, end_at, tag, key) of one page of them.
 
-    `value` is an SQL condition on (value_tag, value_key) and its parameters. `held` instead lists the exact
-    (tag, key) pairs that answer, and the read seeks each in the primary key, so it touches only the entries
-    that held one of them before the window ends (design D7). The count and the page are one statement each,
+    `held` lists the (tag, key) pairs that answer, or is None when every value does. The read seeks up to
+    SEEK_LIMIT of them in the primary key, so it touches only the entries that held one of them before the window
+    ends (design D7); it looks more up as it scans the window once. The count and the page are one statement each,
     so a read touches the entries in the window and returns only the page.
     """
-    where, parameters = _window(field_key, lo=lo, hi=hi, changes=changes, rows=rows)
-    entries = "field_spans"
-    if value is not None:
-        where.append(value[0])
-        parameters += value[1]
+    if held is not None and not held:
+        return 0, []
+    entries, where, parameters = "field_spans", *_window(field_key, lo=lo, hi=hi, changes=changes, rows=rows)
     if held is not None and len(held) == 1:
         # Equality on both columns reads the primary key in start order, so a page stops at its limit.
         where += ["value_tag=?", "value_key=?"]
         parameters += list(held[0])
-    elif held is not None:
+    elif held is not None and len(held) <= SEEK_LIMIT:
         # SQLite answers a row-value IN list from the by-start index, which reads every span in the window;
         # a join driven by the list seeks the primary key once per value instead.
         entries = ("(SELECT json_extract(value,'$[0]') AS tag,json_extract(value,'$[1]') AS key FROM json_each(?)) "
                    "AS held CROSS JOIN field_spans")
         where += ["value_tag=held.tag", "value_key=held.key"]
         parameters = [json.dumps(held), *parameters]
+    elif held is not None:
+        where.append("(value_tag,value_key) IN "
+                     "(SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]') FROM json_each(?))")
+        parameters.append(json.dumps(held))
     condition = " AND ".join(where)
     total = conn.execute(f"SELECT count(*) FROM {entries} WHERE {condition}", parameters).fetchone()[0]  # noqa: S608
     order = "start_at DESC,start_seq DESC,row_id DESC" if descending else "start_at,start_seq,row_id"

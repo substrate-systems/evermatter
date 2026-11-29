@@ -486,8 +486,7 @@ def test_the_index_answers_every_query_as_the_versions_do(lamps, monkeypatch):
         assert {**indexed, "timeline": direct[name]["timeline"]} == direct[name], name
 
 
-#: One value predicate for each way the index decides one: presence, equality, inequality and order in SQL, and a
-#: text operator in Python, once per distinct value.
+#: One value predicate for each kind of filter operator: presence, equality, inequality, order and text.
 PREDICATES = {
     "exists": {"field": "status", "value": {"op": "exists"}},
     "missing": {"field": "status", "value": {"op": "missing"}},
@@ -499,8 +498,8 @@ PREDICATES = {
 
 
 def test_the_index_decides_each_value_predicate_as_the_versions_do(lamps, monkeypatch):
-    """The index decides a predicate in SQL and the versions in Python; a condition that differed would add or
-    drop spans. An empty status reads as absent to both."""
+    """The index reads the spans of the values that answer and the versions fold every span; a read that missed a
+    value, or met one twice, would add or drop spans. An empty status reads as absent to both."""
     edit(lamps, lamps.keys["L-19"], {"status": ""}, effective_at="2026-03-12")
     direct = {name: query(lamps, timeline=timeline) for name, timeline in PREDICATES.items()}
     for field in ("location", "status"):
@@ -510,6 +509,60 @@ def test_the_index_decides_each_value_predicate_as_the_versions_do(lamps, monkey
     assert [direct[name]["total_matched"] for name in PREDICATES] == [2, 3, 3, 3, 2, 1]
     for name, timeline in PREDICATES.items():
         indexed = from_index(monkeypatch, lamps, timeline=timeline)
+        assert indexed["timeline"]["source"] == "index", name
+        assert {**indexed, "timeline": direct[name]["timeline"]} == direct[name], name
+    with monkeypatch.context() as patched:
+        patched.setattr(timeline_index, "SEEK_LIMIT", 1)  # as for a field of many values: the read scans its window
+        for name, timeline in PREDICATES.items():
+            scanned = from_index(monkeypatch, lamps, timeline=timeline)
+            assert {**scanned, "timeline": direct[name]["timeline"]} == direct[name], name
+
+
+@pytest.fixture(params=["json-v1", "typed"])
+def checked_lamps(request, tmp_path):
+    """The stocked lamps with a `checked_on` date: L-17 was checked in March, L-18 in February and again in March,
+    and L-19 never."""
+    text = manifest(request.param).replace("    status: {type: string}\n",
+                                           "    status: {type: string}\n    checked_on: {type: date}\n")
+    with stocked(tmp_path, request.param, text=text) as writer:
+        edit(writer, writer.keys["L-17"], {"checked_on": "2026-03-05"}, effective_at="2026-03-05")
+        edit(writer, writer.keys["L-18"], {"checked_on": "2026-02-27"}, effective_at="2026-02-27")
+        edit(writer, writer.keys["L-18"], {"checked_on": "2026-03-04"}, effective_at="2026-03-04")
+        yield writer
+
+
+#: Predicates that a filter decides by its own rules: a text operator reads a date as its text, and an inequality
+#: holds for an absent value.
+FILTER_RULES = {
+    "startswith on a date": ("checked_on", {"op": "startswith", "value": "2026-03"}),
+    "ne with an absent value": ("status", {"op": "ne", "value": "lent"}),
+    "nin with an absent value": ("status", {"op": "nin", "value": ["lent"]}),
+}
+
+
+def test_a_timeline_value_decides_each_span_as_a_filter_decides_a_current_value(checked_lamps, monkeypatch):
+    """A timeline that judged values by rules of its own would answer "which rows hold this now" differently from
+    the same predicate in filters: a date read as text matched nothing, and an absent status was never unequal."""
+    def selected(field, value):
+        return sorted(row["asset_tag"] for row in query(checked_lamps, columns=["asset_tag"],
+                                                        filters=[{"column": field, **value}])["rows"])
+
+    def holding_now(reply):
+        named = tags(checked_lamps)
+        return sorted(named[span["id"]] for span in reply["spans"] if span["effective_to"] is None)
+
+    direct = {name: query(checked_lamps, timeline={"field": field, "value": value})
+              for name, (field, value) in FILTER_RULES.items()}
+    for field in ("checked_on", "status"):
+        pytest.raises(OpError, from_index, monkeypatch, checked_lamps, timeline={"field": field})
+    build(checked_lamps)
+
+    assert {name: selected(*predicate) for name, predicate in FILTER_RULES.items()} == {
+        "startswith on a date": ["L-17", "L-18"], "ne with an absent value": ["L-17", "L-19"],
+        "nin with an absent value": ["L-17", "L-19"]}
+    for name, (field, value) in FILTER_RULES.items():
+        assert holding_now(direct[name]) == selected(field, value), name
+        indexed = from_index(monkeypatch, checked_lamps, timeline={"field": field, "value": value})
         assert indexed["timeline"]["source"] == "index", name
         assert {**indexed, "timeline": direct[name]["timeline"]} == direct[name], name
 
@@ -554,7 +607,7 @@ def test_an_index_read_of_equal_values_seeks_those_values(typed_lamps, monkeypat
     searched = {detail for statement in reads
                 for *_, detail in typed_lamps.connection.execute(f"EXPLAIN QUERY PLAN {statement}")
                 if "field_spans" in detail}
-    assert reply["timeline"]["source"] == "index" and len(reads) == 2  # the count and the page
+    assert reply["timeline"]["source"] == "index" and len(reads) == 3  # the field's values, the count and the page
     assert searched and all("USING PRIMARY KEY" in detail for detail in searched), searched
 
 

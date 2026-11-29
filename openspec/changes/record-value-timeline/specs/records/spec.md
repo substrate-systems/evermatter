@@ -114,7 +114,7 @@ On a store-backed collection, each revision that `records.history` returns SHALL
 - **THEN** the revision for Shelf B names the correction's transition and write time as its replacement, and the correction's revision names the transition it corrects
 
 ### Requirement: query_records reads one field's timeline
-`query_records` SHALL take an optional `timeline`: `field`, a declared scalar field path; an optional `value` predicate with the filter operators; optionally `at`, an instant or a date, or a window of `from`, `to` or both; and an optional `changes` flag. `filters` SHALL select rows by their current values, as without `timeline`. The reply SHALL list the field's spans in pages bound to the collection snapshot.
+`query_records` SHALL take an optional `timeline`: `field`, a declared scalar field path; an optional `value` predicate with the filter operators; optionally `at`, an instant or a date, or a window of `from`, `to` or both; and an optional `changes` flag. `filters` SHALL select rows by their current values, as without `timeline`. The `value` predicate SHALL decide a span's value exactly as the same predicate in `filters` decides a current value, an absent value included. The reply SHALL list the field's spans in pages bound to the collection snapshot.
 
 #### Scenario: One row's values over time
 - **WHEN** a caller queries with a filter on `asset_tag` equal to L-17 and `timeline` `{"field": "location"}`
@@ -123,6 +123,10 @@ On a store-backed collection, each revision that `records.history` returns SHALL
 #### Scenario: Rows that held a value on a day
 - **WHEN** a caller queries with `timeline` `{"field": "location", "value": {"op": "eq", "value": "Shelf A"}, "at": "2026-03-01"}`
 - **THEN** the reply lists each row whose `location` was Shelf A at any moment of that UTC day, and no other row
+
+#### Scenario: A value predicate reads as a filter does
+- **WHEN** a caller asks for `timeline` `{"field": "checked_on", "value": {"op": "startswith", "value": "2026-03"}}` on a date field, or `{"field": "status", "value": {"op": "ne", "value": "lent"}}`
+- **THEN** each current span in the reply belongs to a row that the same predicate in `filters` selects, a row with no `status` included, and to no other row
 
 #### Scenario: Rows that changed the field in a range
 - **WHEN** a caller queries with `timeline` `{"field": "location", "from": "2026-03-01", "to": "2026-03-31", "changes": true}`

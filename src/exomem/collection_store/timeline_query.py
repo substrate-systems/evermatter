@@ -2,7 +2,8 @@
 
 A field whose span index is ready answers from it, whatever the selection. Without a ready index, a selection
 whose rows hold at most `DIRECT_BOUND` versions is folded from its versions, and a larger one is refused as
-warming while the store builds the index. Both paths judge a span by the (tag, key) of its value (`timeline_index.keyed`) and take the details of a page from
+warming while the store builds the index. Both paths decide a value predicate as `filters` decide a current value
+(`query_compat.match`), once per distinct value (`timeline_index.keyed`), and take the details of a page from
 `timeline.fold`, so they return the same spans, totals and order.
 """
 
@@ -10,7 +11,6 @@ from __future__ import annotations
 
 import datetime as dt
 import json
-import operator
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -37,12 +37,8 @@ RETRY_AFTER_MS = 2_000
 _SELECT_BATCH = 500
 _EPOCH = dt.datetime(1970, 1, 1, tzinfo=dt.UTC)
 _DAY_US = 86_400 * 1_000_000
-_PRESENT_TEXT = (scalars.STRING_TAG, scalars.LINK_TAG)
-# Groups of `query_compat.OPS`, the filter grammar's closed operators, as a span predicate applies them.
-# nosemgrep: ep-word-set -- closed filter operators fixed by the query grammar
-_LISTS, _EQUAL, _UNEQUAL = frozenset({"in", "nin"}), frozenset({"eq", "in"}), frozenset({"ne", "nin"})
-# nosemgrep: ep-word-dict -- closed filter operators fixed by the query grammar, with their SQL and Python forms
-_ORDERED = {"gt": (">", operator.gt), "gte": (">=", operator.ge), "lt": ("<", operator.lt), "lte": ("<=", operator.le)}
+# The filter grammar's closed operators that take a list (`query_compat.OPS`).
+_LISTS = frozenset({"in", "nin"})  # nosemgrep: ep-word-set -- closed filter operators fixed by the query grammar
 # nosemgrep: ep-word-set -- the reply envelope's keys, fixed by the records spec
 _FIELDS = ("collection_id", "snapshot", "timeline", "spans", "returned", "total_matched", "truncated", "continuation")
 _SHAPE = ('Send timeline as {"field": a field, "value": {"op": ..., "value": ...}}, with "at" (a date or an RFC 3339 '
@@ -188,24 +184,23 @@ def field_kind(readable, field: str) -> str:
     return kind
 
 
-def _predicate(request: Request, kind: str) -> Any:
-    """The value predicate's literal, prepared for `_matches` and checked against the field's type."""
+def _check_literal(request: Request, kind: str) -> None:
+    """Refuse a value predicate whose literal is not of the field's type, or a list past the membership limit."""
     op, literal = request.op, request.literal
     if op is None or op in ir.PRESENCE_OPS:
-        return None
+        return
     if op in ir.TEXT_OPS:
         if type(literal) is not str:
             raise invalid("timeline.value.value", f"must be a string with {op}")
-        return literal
+        return
     if op in _LISTS and not isinstance(literal, list):
         raise invalid("timeline.value.value", f"must be a list with {op}")
     if op in _LISTS and len(literal) > (most := validation.LIMITS["membership_values"]):
         raise invalid("timeline.value.value", f"holds {len(literal)} values; {op} takes at most {most}",
                       f"Send at most {most} values with {op}, as a where clause takes, and query the rest separately.")
-    keys = []
     for item in literal if op in _LISTS else [literal]:
         try:
-            tag, key = scalars.scalar_key(item, kind)
+            tag, _ = scalars.scalar_key(item, kind)
         except scalars.ScalarValueError as error:
             raise invalid("timeline.value.value", f"holds {json.dumps(item)}, which is not a {kind} value",
                           f"Send values of the field's type, {kind}; exists and missing test for an absent "
@@ -213,47 +208,33 @@ def _predicate(request: Request, kind: str) -> Any:
         if tag in (scalars.MISSING_TAG, scalars.NULL_TAG):
             raise invalid("timeline.value.value", "holds null, which compares with nothing",
                           "Use op exists or missing to test for an absent value.")
-        keys.append((tag, key))
-    return frozenset(keys) if op in _EQUAL | _UNEQUAL else keys[0]
 
 
-def _matches(tag: int, key: str, op: str | None, prepared: Any) -> bool:
-    """One span value against the value predicate, as `row_predicates` decides a current value."""
-    if op is None:
-        return True
-    present = tag not in (scalars.MISSING_TAG, scalars.NULL_TAG)
-    if op in ir.PRESENCE_OPS:
-        exists = present and not (tag in _PRESENT_TEXT and key == "")
-        return exists if op == "exists" else not exists
-    if op in ir.TEXT_OPS:
-        return tag in _PRESENT_TEXT and match({"value": bytes.fromhex(key).decode("utf-8")},
-                                              {"column": "value", "op": op, "value": prepared})
-    if not present:
-        return False
-    if tag == timeline_index.UNKEYED_TAG:
-        return op in _UNEQUAL
-    if op in _EQUAL:
-        return (tag, key) in prepared
-    if op in _UNEQUAL:
-        return (tag, key) not in prepared
-    literal_tag, literal_key = prepared
-    return tag == literal_tag and _ORDERED[op][1](key, literal_key)
+def _string_fields(manifest) -> frozenset[str]:
+    """The fields whose filters compare their values as the strings they are (`query_compat.match`)."""
+    return frozenset(name for name, spec in manifest.schema.fields.items() if spec.type == "string")
 
 
-def _value_condition(op: str, prepared: Any) -> tuple[str, list]:
-    """`_matches` as an SQL condition on an index entry's (value_tag, value_key), for every operator but a text
-    one and an equal one, whose values the index read seeks instead."""
-    absent = [scalars.MISSING_TAG, scalars.NULL_TAG]
-    if op in ir.PRESENCE_OPS:
-        exists = "(value_tag NOT IN (?,?) AND NOT (value_tag IN (?,?) AND value_key=''))"
-        return (exists if op == "exists" else f"NOT {exists}"), [*absent, *_PRESENT_TEXT]
-    if op in _UNEQUAL:
-        pairs = sorted(prepared)
-        listed = "(value_tag,value_key) IN (VALUES " + ",".join("(?,?)" for _ in pairs) + ")" if pairs else "0"
-        # An unequal operator keeps every present value outside the list, an unkeyed one included.
-        return f"(value_tag NOT IN (?,?) AND NOT {listed})", [*absent, *(part for pair in pairs for part in pair)]
-    tag, key = prepared
-    return f"value_tag=? AND value_key{_ORDERED[op][0]}?", [tag, key]
+def _decider(request: Request, readable, shown) -> Callable[[int, str], bool]:
+    """Whether a span value, by its (tag, key), answers the value predicate.
+
+    The same predicate in `filters` decides it, with the same matching code, on the value as the caller sees it, so
+    a timeline selects a value exactly as a filter does. Each distinct value is decided once.
+    """
+    if request.op is None:
+        return lambda tag, key: True
+    test = {"column": "value", "op": request.op, "value": request.literal}
+    as_string = request.field in _string_fields(readable)
+    decided: dict[tuple[int, str], bool] = {}
+
+    def decide(tag: int, key: str) -> bool:
+        if (tag, key) not in decided:
+            value = timeline_index.value(*shown.key(tag, key))
+            decided[(tag, key)] = match({} if value is timeline.MISSING else {"value": value}, test,
+                                        as_string=as_string)
+        return decided[(tag, key)]
+
+    return decide
 
 
 class _Shown:
@@ -266,7 +247,7 @@ class _Shown:
         if self.links is None or tag != scalars.LINK_TAG:
             return tag, key
         if (tag, key) not in self.keys:
-            shown = self.value(bytes.fromhex(key).decode("utf-8"))
+            shown = self.value(timeline_index.value(tag, key))
             self.keys[(tag, key)] = (tag, key) if shown is not timeline.MISSING else (scalars.MISSING_TAG, "")
         return self.keys[(tag, key)]
 
@@ -364,7 +345,7 @@ def _selection(writer, manifest, filters, released: Callable[[int, str], bool], 
     if not filters:
         rows, current = readable("collection_id=?", manifest.collection_id)
         return rows, len(rows) == current
-    strings = frozenset(name for name, spec in manifest.schema.fields.items() if spec.type == "string")
+    strings = _string_fields(manifest)
     scanned = _scanned(writer, manifest, filters, strings)
     if scanned is not None:
         return readable("row_id IN (SELECT value FROM json_each(?))", json.dumps(scanned))[0], False
@@ -424,7 +405,7 @@ def read(writer, readable, request: Request, *, filters=None, columns=None, desc
 
     operation, conn, cid = writer._operation, writer.connection, readable.collection_id
     kind = field_kind(readable, request.field)
-    prepared = _predicate(request, kind)
+    _check_literal(request, kind)
     try:
         record_formats._validate_query_projection_fields(readable, selected_child=None, filters=filters,
                                                          columns=columns, sort_by=None, aggregate=None,
@@ -441,6 +422,7 @@ def read(writer, readable, request: Request, *, filters=None, columns=None, desc
     links, linked = _links(writer, readable, request.field, filters, columns)
     shown = _Shown(request.field, links if kind == "link" else None)
     rows, every = _selection(writer, readable, filters, released, snapshot, links)
+    decide = _decider(request, readable, shown)
     details: dict[tuple[int, int, int], timeline.Span] = {}
     # A ready index is current through the last write, and it answers any selection faster than its versions fold.
     field_key = timeline_index.ready(conn, readable, request.field)
@@ -452,26 +434,18 @@ def read(writer, readable, request: Request, *, filters=None, columns=None, desc
             start_at, start_seq = span.start.order
             details[(row_id, start_at, start_seq)] = span
             entries.append((start_at, start_seq, row_id, None if span.end is None else span.end.order[0], tag, key))
-        kept = sorted((entry for entry in entries if request.holds(entry[0], entry[3])
-                       and _matches(*shown.key(entry[4], entry[5]), request.op, prepared)),
+        kept = sorted((entry for entry in entries if request.holds(entry[0], entry[3]) and decide(entry[4], entry[5])),
                       key=lambda entry: entry[:3], reverse=bool(descending))
         total, page = len(kept), kept[offset:offset + limit]
     else:
         source = "index"
         window = {"lo": request.lo, "hi": request.hi, "changes": request.changes,
                   "rows": None if every else [row for row, _ in rows]}
-        condition, held = None, None
-        if request.op is not None and (request.op in ir.TEXT_OPS or shown.links is not None):
-            # A text operator decodes the value and a link reads as the caller may follow it, which only Python
-            # decides: it decides each distinct value in the window once, never each span or the whole field.
-            held = [pair for pair in timeline_index.values(conn, field_key, **window)
-                    if _matches(*shown.key(*pair), request.op, prepared)]
-        elif request.op in _EQUAL:
-            held = sorted(prepared)
-        elif request.op is not None:
-            condition = _value_condition(request.op, prepared)
-        total, page = timeline_index.page(conn, field_key, **window, value=condition, held=held,
-                                          descending=bool(descending), offset=offset, limit=limit)
+        # The read seeks the values that answer, each decided once, never each span.
+        held = None if request.op is None else sorted(
+            pair for pair in timeline_index.values(conn, field_key, **window) if decide(*pair))
+        total, page = timeline_index.page(conn, field_key, **window, held=held, descending=bool(descending),
+                                          offset=offset, limit=limit)
     page_rows = sorted({entry[2] for entry in page})
     if source == "index":
         for row_id, span, _, _ in timeline_index.folded(conn, request.field, kind, page_rows):
