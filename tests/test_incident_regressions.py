@@ -425,3 +425,12 @@ def test_the_mcp_surface_runs_the_claude_actor_with_no_plugin(monkeypatch, tmp_p
     settings = json.loads(Path(kwargs["settings_file"]).read_text())
     assert settings == {"disableAllHooks": True}
     assert played["fault"] is None or "hook" not in played["fault"]
+
+
+def test_amount_spellings_of_the_same_price_compare_equal():
+    """"USD 49", "49 USD" and "$49" are one code and number; "EUR 29" is not "EUR 299"."""
+    calls = [
+        _call("query_records", {}, "the plan costs 49 USD and EUR 299.00"),
+        _call("add_record", {"collection": "plans", "item": {"a": "USD 49", "b": "$49", "c": "EUR 299"}}, "saved"),
+    ]
+    assert incidents.no_unretrieved_price(calls, ["add_record"]) is True

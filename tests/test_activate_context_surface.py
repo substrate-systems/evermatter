@@ -645,3 +645,34 @@ def test_the_server_instructions_skip_a_turn_a_hook_already_activated() -> None:
     text = server.SERVER_INSTRUCTIONS
     assert "skip it if a hook injected this turn's context" in text
     assert "task_refresh" in text
+
+
+def test_every_key_of_a_real_packet_is_classified(activation_vault):
+    """The compact projection's classification runs on a real assembled packet,
+    not only the fixture in test_recall_summary."""
+    from test_recall_summary import ITEM_DIAGNOSTICS, TOP_LEVEL_DIAGNOSTICS
+
+    packet = commands.op_activate_context(activation_vault, turn=TURN)
+    bad = [
+        key for key in packet
+        if key not in recall_summary.TOP_LEVEL_KEEP and key not in TOP_LEVEL_DIAGNOSTICS
+    ]
+    item_keeps = dict.fromkeys(recall_summary._BLOCK_ITEM_LISTS, recall_summary.ITEM_KEEP)
+    item_keeps["relevant_due_refs"] = recall_summary.DUE_ITEM_KEEP
+    item_keeps["methods"] = recall_summary.METHOD_ITEM_KEEP
+    for block_name, list_keys in recall_summary._BLOCK_ITEM_LISTS.items():
+        block = packet.get(block_name)
+        if not isinstance(block, dict):
+            continue
+        for list_key in list_keys:
+            for item in block.get(list_key) or []:
+                bad += [
+                    f"{block_name}.{list_key}: {item_key}" for item_key in item
+                    if item_key not in item_keeps[block_name] and item_key not in ITEM_DIAGNOSTICS
+                ]
+    for item in packet.get("relevant_due_refs") or []:
+        bad += [
+            f"relevant_due_refs: {item_key}" for item_key in item
+            if item_key not in recall_summary.DUE_ITEM_KEEP and item_key not in ITEM_DIAGNOSTICS
+        ]
+    assert not bad, "unclassified packet keys: " + ", ".join(bad)

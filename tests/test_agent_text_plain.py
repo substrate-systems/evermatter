@@ -134,11 +134,32 @@ def _command_texts(command) -> dict[str, str]:
     return texts
 
 
+def _schema_descriptions(node: Any, path: str = "") -> dict[str, str]:
+    """Every `description` a schema carries, keyed by its dotted property path,
+    so nested shapes (conversation.focus, items of a list field) are gated too."""
+    texts: dict[str, str] = {}
+    if isinstance(node, Mapping):
+        if path and isinstance(node.get("description"), str):
+            texts[path] = node["description"]
+        props = node.get("properties")
+        if isinstance(props, Mapping):
+            for name, sub in props.items():
+                texts.update(_schema_descriptions(sub, f"{path}.{name}" if path else name))
+        for key, value in node.items():
+            if key != "properties":
+                texts.update(_schema_descriptions(value, path))
+    elif isinstance(node, list):
+        for item in node:
+            texts.update(_schema_descriptions(item, path))
+    return texts
+
+
 def _wire_texts(wire: public_tools.WireTool) -> dict[str, str]:
     texts = {"<description>": wire.description}
     for field_name, info in wire.model.model_fields.items():
         if info.description:
             texts[field_name] = info.description
+    texts.update(_schema_descriptions(public_surface.tool_schema(wire)))
     return texts
 
 
@@ -213,9 +234,7 @@ def test_every_agent_text_identifier_resolves():
         allowed.update(public_surface.PASSTHROUGH_COMMANDS.values())
         allowed.update(REPLY_CONTRACT_KEYS)
         texts = {"<description>": description}
-        for prop, spec in schema["properties"].items():
-            if "description" in spec:
-                texts[prop] = spec["description"]
+        texts.update(_schema_descriptions(schema))
         bad += _check(texts, allowed, door)
 
     everywhere = _all_tool_allowed(ctx)

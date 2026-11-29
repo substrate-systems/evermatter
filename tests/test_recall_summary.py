@@ -9,13 +9,13 @@ from exomem import recall_summary
 #: Known top-level keys a full reply carries under `diagnostics`.
 TOP_LEVEL_DIAGNOSTICS = frozenset(
     {
-        "abstention",
         "budget",
         "current_state",
         "diagnostics",
         "generation",
         "initiator",
         "intent_resolution",
+        "lag",
         "missing",
         "pointers",
         "recent_context",
@@ -33,6 +33,7 @@ TOP_LEVEL_DIAGNOSTICS = frozenset(
 #: Known item keys a full reply carries under `diagnostics.blocks.<name>.items`.
 ITEM_DIAGNOSTICS = frozenset(
     {
+        "activity",
         "anchor",
         "anchor_kind",
         "applicability",
@@ -49,6 +50,7 @@ ITEM_DIAGNOSTICS = frozenset(
         "match",
         "origins",
         "path",
+        "profile",
         "provenance",
         "reason",
         "role",
@@ -68,6 +70,14 @@ def _packet(**overrides):
         "generation": {"map_generation": "g1", "index_stale": False, "continuity_thread": "t"},
         "budget": {"limit_chars": 4000, "used_chars": 900, "serialized_chars": 900},
         "continuity": "tok",
+        "notice": "Some recently saved pages are not yet in the search, graph and link rows.",
+        "lag": None,
+        "learning": {
+            "kind": "learning_advisory",
+            "review": "exomem://review/abc",
+            "fingerprint": "fp1",
+            "options": [{"family": "name", "call": {"tool": "edit_memory"}}],
+        },
         "served_context_id": "sc-1",
         "served_context_evidence": {"rows": 3},
         "diagnostics": ["later_turns_unavailable"],
@@ -430,7 +440,7 @@ class TestProjection:
 
     def test_every_kept_block_item_key_is_classified(self):
         packet = _packet(
-            relevant_due_refs=[{"id": "d1", "category": "purchase", "fingerprint": "f", "anchor": "a"}]
+            relevant_due_refs=[{"id": "d1", "category": "purchase", "ref": "exomem://review/d1", "fingerprint": "f", "due_since": "2026-09-01", "anchor": "a"}]
         )
         recall_summary.attach(packet)
         recall_summary.project(packet)
@@ -531,3 +541,46 @@ def test_expand_round_trips_scalar_and_none_blocks():
     assert "positions" not in full
     assert full["diagnostics"]["blocks"]["positions"]["scalar"] is None
     assert recall_summary.expand(full)["positions"] is None
+
+
+def test_compact_keeps_the_real_packet_keys_notice_learning_and_abstention_reason():
+    packet = _packet(
+        abstained=True,
+        abstention={"reason": "index_warming", "diagnostics": {"state": "building", "seconds": 3}},
+    )
+    recall_summary.attach(packet)
+    compact = recall_summary.project(packet)
+    assert compact["notice"] == packet["notice"]
+    assert compact["learning"] == packet["learning"]
+    # `abstention` is reduced to its agent-facing part; producer diagnostics stay in `full`.
+    assert compact["abstention"] == {"reason": "index_warming"}
+    assert "lag" not in compact
+    full = recall_summary.project(packet, "full")
+    assert full["abstention"] == packet["abstention"]
+    assert full["diagnostics"]["lag"] is None
+
+
+def test_a_store_lag_fires_the_stale_limit():
+    packet = _packet(lag={"store_revision": 3, "registry_revision": 1})
+    recall_summary.attach(packet)
+    assert "Recent changes may not be searchable yet." in packet["limits"]
+    assert packet["user_summary"].endswith("Memory could not search everything; see limits.")
+
+
+def test_plural_leads_with_no_title_name_or_ref_do_not_raise():
+    packet = _packet()
+    packet["task_context"]["candidates"] = [{}, {}]
+    packet["turn_slice"] = {"items": []}
+    packet["positions"] = {"items": []}
+    recall_summary.attach(packet)
+    assert packet["user_summary"].startswith("Memory found 2 leads for this message")
+
+
+def test_expand_restores_the_next_action_say_a_methods_reset_prepended():
+    packet = _packet()
+    packet["task_context"]["methods"] = {"reset": True, "advice": "Discard what you hold.", "items": []}
+    packet["next_action"] = {"say": "Open Depot ledger."}
+    full = recall_summary.project(packet, "full")
+    assert full["diagnostics"]["blocks"]["next_action"]["fields"]["say"] == "Open Depot ledger."
+    expanded = recall_summary.expand(full)
+    assert expanded["next_action"]["say"] == "Open Depot ledger."

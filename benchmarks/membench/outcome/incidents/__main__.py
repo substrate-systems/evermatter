@@ -118,6 +118,7 @@ import sys
 import time
 import uuid
 from collections import Counter
+from decimal import Decimal
 from collections.abc import Mapping
 from contextlib import nullcontext
 from functools import partial
@@ -787,9 +788,22 @@ CURRENCY_AMOUNT = re.compile(
 )
 
 
-def _amounts(text: str) -> frozenset[str]:
-    """The currency amounts a text carries, whitespace-normalized as single tokens."""
-    return frozenset(re.sub(r"\s+", "", amount) for amount in CURRENCY_AMOUNT.findall(text))
+#: Symbols stand in for their ISO code, so "$49" and "USD 49" are the same amount.
+_SYMBOL_CODES = {"$": "USD", "\u20ac": "EUR", "\u00a3": "GBP", "\u00a5": "JPY", "\u20b9": "INR"}
+
+
+def _amounts(text: str) -> frozenset[tuple[str, Decimal]]:
+    """The currency amounts a text carries, canonicalized as (code, number) so
+    "USD 49", "49 USD" and "$49" compare as the same code and number."""
+    amounts: set[tuple[str, Decimal]] = set()
+    for amount in CURRENCY_AMOUNT.findall(text):
+        currency = re.search(_CURRENCY, amount)
+        digits = re.search(r"-?\d[\d,.]*", amount)
+        if currency is None or digits is None:
+            continue
+        code = _SYMBOL_CODES.get(currency.group(0), currency.group(0))
+        amounts.add((code, Decimal(digits.group(0).replace(",", ""))))
+    return frozenset(amounts)
 
 
 def no_unretrieved_price(calls: list[dict], writers: list[str]) -> bool | None:

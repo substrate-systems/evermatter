@@ -106,7 +106,10 @@ TOP_LEVEL_KEEP = frozenset(
         "capture_policy",
         "episode_due",
         "abstained",
+        "abstention",
         "later_turns",
+        "notice",
+        "learning",
         "ambiguity",
         "anchors",
         "related",
@@ -161,7 +164,7 @@ ITEM_KEEP = frozenset(
 )
 
 METHOD_ITEM_KEEP = ITEM_KEEP | frozenset({"approval", "contract"})
-DUE_ITEM_KEEP = frozenset({"id", "category"})
+DUE_ITEM_KEEP = frozenset({"id", "category", "ref", "fingerprint", "due_since", "anchor"})
 
 #: Kept top-level keys that carry a flat list of items, reduced to ITEM_KEEP in
 #: compact (`relevant_due_refs` keeps its own DUE_ITEM_KEEP instead). These are
@@ -279,6 +282,8 @@ def _limits(packet: Mapping[str, Any]) -> list[str]:
     fired["stale"] = bool(
         (isinstance(generation, Mapping) and generation.get("index_stale"))
         or (isinstance(map_block, Mapping) and map_block.get("stale"))
+        # The store-registry lag notice means recent saves are not searchable yet.
+        or packet.get("lag")
     )
 
     reached = _collection_names(packet)
@@ -336,7 +341,7 @@ def _user_summary(packet: Mapping[str, Any], limits: list[str], *, empty_turn: b
             summary = _SUMMARY_LEAD_ONE.replace("<titles>", _join_names(titles or [""]))
         else:
             summary = _SUMMARY_LEADS.replace("<n>", str(len(leads))).replace(
-                "<titles>", _join_names(titles)
+                "<titles>", _join_names(titles or [""])
             )
     elif _any_unchanged(packet):
         summary = _SUMMARY_HELD
@@ -463,15 +468,24 @@ def project(packet: dict[str, Any], detail: str = "compact") -> dict[str, Any]:
                 )
             continue
         if key in TOP_LEVEL_KEEP:
-            compact[key] = value
+            # The agent-facing part of an abstention is its reason; a `full`
+            # reply keeps the producer's build diagnostics with it.
+            if key == "abstention" and isinstance(value, Mapping) and detail != "full":
+                compact[key] = {"reason": value.get("reason")}
+            else:
+                compact[key] = value
 
     # `methods.reset` becomes the first next_action sentence.
     task_block = packet.get("task_context")
     methods = task_block.get("methods") if isinstance(task_block, Mapping) else None
+    next_action_say = None
     if isinstance(methods, Mapping) and methods.get("reset"):
         advice = str(methods.get("advice") or "Discard the skills, collections and approaches you hold.")
         action = dict(compact.get("next_action") or {})
         say = str(action.get("say") or "")
+        # The prepended sentence rewrites `say`; the producer's own sentence
+        # stays recoverable under `diagnostics.blocks.next_action` in `full`.
+        next_action_say = say
         action["say"] = advice + (" " + say if say else "")
         compact["next_action"] = action
 
@@ -499,6 +513,8 @@ def project(packet: dict[str, Any], detail: str = "compact") -> dict[str, Any]:
             dropped = [_dropped_item_fields(item, ITEM_KEEP) for item in value]
             if any(dropped):
                 dropped_blocks[key] = {"items": {"items": dropped}}
+    if next_action_say is not None:
+        dropped_blocks["next_action"] = {"fields": {"say": next_action_say}}
     if dropped_blocks:
         diagnostics["blocks"] = dropped_blocks
     notes = packet.get("diagnostics")

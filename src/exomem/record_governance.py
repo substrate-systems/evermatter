@@ -2723,7 +2723,7 @@ def _withheld_query() -> dict[str, Any]:
     return {
         "withheld": True,
         "reason": "invalid_record_query",
-        "message": "This query could not be run as written. Call query_records with no collection to list the collections and their fields.",
+        "message": "This query could not be run as written. Call this tool again with no collection to list the collections and their fields.",
     }
 
 

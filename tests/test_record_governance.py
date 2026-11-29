@@ -601,7 +601,7 @@ def test_query_projection_withholds_a_rebuilt_response_over_the_producer_bound(
     )
 
     # The withheld reply is closed: a constant sentence, and no row, field or collection detail.
-    assert projected == {"withheld": True, "reason": "invalid_record_query", "message": "This query could not be run as written. Call query_records with no collection to list the collections and their fields."}
+    assert projected == {"withheld": True, "reason": "invalid_record_query", "message": "This query could not be run as written. Call this tool again with no collection to list the collections and their fields."}
 
 
 def test_query_projection_withholds_forged_query_system_source_and_aggregate_fields(
@@ -626,7 +626,7 @@ def test_query_projection_withholds_forged_query_system_source_and_aggregate_fie
         assert record_governance.project_query_result(forged, manifest) == {
             "withheld": True,
             "reason": "invalid_record_query",
-            "message": "This query could not be run as written. Call query_records with no collection to list the collections and their fields.",
+            "message": "This query could not be run as written. Call this tool again with no collection to list the collections and their fields.",
         }
 
 
@@ -685,7 +685,7 @@ One ordinary""",
     assert record_governance.project_query_result(
         replace(result, view={"name": "scheduled", "definition": {}, "identity": "forged"}),
         manifest,
-    ) == {"withheld": True, "reason": "invalid_record_query", "message": "This query could not be run as written. Call query_records with no collection to list the collections and their fields."}
+    ) == {"withheld": True, "reason": "invalid_record_query", "message": "This query could not be run as written. Call this tool again with no collection to list the collections and their fields."}
 
 
 @pytest.mark.parametrize("view", ("asset-membership", "service-membership"))
