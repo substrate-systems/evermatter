@@ -220,8 +220,12 @@ def charge_queued_record_visits(count: int) -> None:
 
 def records_refusal(error: QueryError, deadline: Deadline) -> collections.CollectionError:
     """The refusal of a Records query that ``error`` stopped, the same on every route it takes."""
-    return collections.CollectionError(error.code, f"the records query stopped: {error.message}",
-                                       {"timeout_ms": deadline.cpu_ms, "wall_ms": deadline.wall_ms})
+    details = {"timeout_ms": deadline.cpu_ms, "wall_ms": deadline.wall_ms}
+    if isinstance(error, RecordVisitLimit):
+        # Only the routes beside a busy store refuse on row visits; the idle route reads the rest whole.
+        details["remediation"] = ("Retry once the collection store is not busy, "
+                                  "or add filters so the query reads fewer rows.")
+    return collections.CollectionError(error.code, f"the records query stopped: {error.message}", details)
 
 
 def current_deadline() -> Deadline | None:
