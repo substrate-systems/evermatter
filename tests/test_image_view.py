@@ -563,3 +563,13 @@ def test_a_cloud_cell_move_names_only_the_calls_it_serves(monkeypatch):
 
     assert move["args"] == {"operation": "media.video", "arguments": {"path": "Clips/b.mp4"}}
     assert "image" not in move["say"] and "download" not in move["say"]
+
+    # A default cell runs no frame engine and serves no media view at all.
+    monkeypatch.delenv("EXOMEM_MEDIA_ENGINES")
+    served = commands.product_commands_for("mcp", cloud=True)
+    default_cell = capabilities.ActiveSurfaceDescriptor(
+        surface="mcp", profile="product-cloud", tier2_enabled=True, tool_shape="public",
+        product_commands=public_surface().listed_names(served), contributing_commands=served,
+    )
+    with capabilities.active_surface(default_cell):
+        assert read_next_action.move({"hits": [photo, clip]}, search=True) is None

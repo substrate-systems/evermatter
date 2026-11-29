@@ -48,9 +48,11 @@ def _offered(command: str, arguments: Mapping[str, Any]) -> tuple[str, dict[str,
         from .commands import PRODUCT_COMMANDS
 
         served = PRODUCT_COMMANDS
-    for entry in served:
-        if getattr(entry, "name", None) != command:
-            continue
+    entries = [entry for entry in served if getattr(entry, "name", None) == command]
+    if not entries:
+        # A default Cloud cell serves no `read_media`, though its door tool is listed for other operations.
+        return None
+    for entry in entries:
         for rendering in entry.renderings:
             if rendering.selector and arguments.get(rendering.selector) not in {
                 variant.action for variant in rendering.variants
@@ -212,7 +214,7 @@ def _media_view_move(packet: Mapping[str, Any]) -> dict[str, Any]:
     """Show the first viewable hit: a complete one-tool call; `say` adds the download where it is offered."""
     hits = packet.get("hits", packet.get("results", packet.get("items"))) or ()
     tool, args, kind = next(found for found in map(_viewable, hits) if found)
-    text = f"Call {tool} with these args to show this {kind}; for another hit, use its media_file as the path."
+    text = f"Call {tool} with these args to show this {kind}; for another hit of that kind, use its media_file as the path."
     download = _offered("transfer_artifact", {"operation": "download", "artifacts": ["<media_file>"]})
     if download is not None:
         text += f" To give the user the file, call {format_call(*download)}."
