@@ -62,12 +62,12 @@ def prepare(
         births = dict(lineage_pending.births(tx, prep, list(plan.births)))
         if state == "preparing":
             births = _stage(tx, prep, plan, commit_paths)
-    while True:
-        with transaction() as tx:
-            if lineage_pending.advance_preparation(tx, prep):
-                return Staged(prep, True, births)
-        if clock() >= deadline:
-            return Staged(prep, False, births)
+    # Several slices share one transaction: most of a slice's cost is opening it. The walk commits its
+    # progress when the budget runs out, so a retry resumes there.
+    with transaction() as tx:
+        while not (sealed := lineage_pending.advance_preparation(tx, prep)) and clock() < deadline:
+            pass
+    return Staged(prep, sealed, births)
 
 
 def _stage(

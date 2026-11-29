@@ -14,7 +14,7 @@
 
 ## 2. Carry-over at authored writes
 
-- [ ] 2.1 Add carry-over to every authored write: one plan, an amend step before each surface renders, and the superset check at the shared gate and in validation. Bind only authorized resolutions. Resolve claims that have no target again on each authored write.
+- [ ] 2.1 Add carry-over to every authored write: one plan, applied to the planned bytes in the store batch path before the access gates, so validation and commit judge the same bytes. Bind only authorized resolutions. Resolve claims that have no target again on each authored write.
 - [x] 2.2 Accept `sources` on `add_record` and `edit_record`, within each tool's schema byte ceiling.
 - [x] 2.3 Add the one-line `sources` prompt to read results that release a page with effective classes.
 - [x] 2.4 Teach agents, in the scaffold references and the capture skill, to name in `sources` or `links` every page whose content a write uses.

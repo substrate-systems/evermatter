@@ -50,6 +50,12 @@ def create_schema(tx: Connection) -> None:
         generation INTEGER NOT NULL CHECK (generation >= 0),
         CHECK ((effective IS NULL) = (inherited IS NULL))
     ) STRICT, WITHOUT ROWID""")
+    # The last effective classes of a page that left the graph while pages still drew on it. A null set
+    # means the page was unresolved, so its dependents stay unresolved rather than lose a class.
+    tx.execute("""CREATE TABLE IF NOT EXISTS page_sensitivity_tombstones (
+        identity TEXT PRIMARY KEY CHECK (identity != ''),
+        effective TEXT CHECK (json_type(effective) = 'array')
+    ) STRICT, WITHOUT ROWID""")
 
 
 def seed_missing(tx: Connection, results: Sequence[Result]) -> None:
@@ -257,11 +263,59 @@ def source_proofs(conn: Connection, identities: Sequence[str]) -> dict[str, Sour
     return _proved_sources(conn, versions)
 
 
+def record_tombstones(tx: Connection, identities: Sequence[str]) -> None:
+    """Keep the last classes of pages leaving the graph, for the pages bound to them; call before retiring.
+
+    A page without a current proof leaves an unresolved tombstone. A page nothing draws on leaves none.
+    """
+    if not identities:
+        return
+    tx.execute(
+        "INSERT INTO page_sensitivity_tombstones(identity, effective) "
+        "SELECT wanted.value, CASE WHEN EXISTS (SELECT 1 FROM store_page_lifetimes AS live "
+        "CROSS JOIN store_pages AS page INDEXED BY store_pages_meta ON page.path = live.path "
+        "WHERE live.identity = held.identity AND live.path = held.path AND page.revision = held.page_revision) "
+        "AND NOT EXISTS (SELECT 1 FROM lineage_pending AS pending CROSS JOIN lineage_head AS head "
+        "WHERE pending.identity = wanted.value AND pending.generation <= head.generation) "
+        "THEN held.effective END "
+        "FROM json_each(?) AS wanted LEFT JOIN page_sensitivity AS held ON held.identity = wanted.value "
+        "WHERE EXISTS (SELECT 1 FROM lineage_bindings AS edge INDEXED BY lineage_binding_dependents "
+        "WHERE edge.target = wanted.value AND edge.retired IS NULL) "
+        "ON CONFLICT(identity) DO UPDATE SET effective = excluded.effective",
+        (json.dumps(list(identities)),),
+    )
+
+
+def drop_unbound_tombstones(tx: Connection, identities: Sequence[str]) -> None:
+    """Drop the tombstones that no live binding names any more: a keyed check over the named pages only."""
+    if identities:
+        tx.execute(
+            "DELETE FROM page_sensitivity_tombstones WHERE identity IN (SELECT value FROM json_each(?)) "
+            "AND NOT EXISTS (SELECT 1 FROM lineage_bindings AS edge INDEXED BY lineage_binding_dependents "
+            "WHERE edge.target = page_sensitivity_tombstones.identity AND edge.retired IS NULL)",
+            (json.dumps(list(identities)),),
+        )
+
+
+def _tombstones(conn: Connection, identities: Sequence[str]) -> dict[str, frozenset[str] | None]:
+    found: dict[str, frozenset[str] | None] = {}
+    for identity, effective in conn.execute(
+        "SELECT identity, effective FROM page_sensitivity_tombstones WHERE identity IN (SELECT value FROM json_each(?))",
+        (json.dumps(list(identities)),),
+    ):
+        found[identity] = None if effective is None else frozenset(json.loads(effective))
+    return found
+
+
 def _proved_sources(conn: Connection, versions: Sequence[page_lifetimes.Stamp]) -> dict[str, SourceProof]:
     rows = _rows(conn, [(page.path, page.identity) for page in versions if page.path is not None])
+    tombstones = _tombstones(conn, [page.identity for page in versions])
     proofs = {}
     for page in versions:
-        if page.path is None:
+        if page.identity in tombstones and (page.path is None or (page.path, page.identity) not in rows):
+            # A page that left the graph keeps passing on what it held when it left.
+            proofs[page.identity] = SourceProof(page, tombstones[page.identity], None)
+        elif page.path is None:
             proofs[page.identity] = SourceProof(page, frozenset(), None)
         elif (seen := rows.get((page.path, page.identity))) is not None:
             classes, generation = seen

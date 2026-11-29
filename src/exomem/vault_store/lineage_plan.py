@@ -188,7 +188,7 @@ def plan(
     wanted = {target for *_rest, targets, _own in drafts for target in targets}
     wanted.update(identity for _write, identity, *_rest in drafts if identity)
     wanted.update(removed_identities)
-    effective, pending, generations = _effective(tx, root, sorted(wanted), reads)
+    effective, pending, _generations = _effective(tx, root, sorted(wanted), reads)
 
     pages, all_changes, all_rekeys, roots, births = {}, [], [], [], {}
     removed_classes = frozenset().union(*(effective.get(identity, frozenset()) for identity in removed_identities))
@@ -210,9 +210,14 @@ def plan(
         if changes or class_change:
             quiet = not class_change and required <= effective.get(identity, frozenset())
             roots.append(Root(identity, walk=not quiet))
+    # The raw proof generation of every input, current or not: the commit compares the row as it stands.
+    held_generations = dict(tx.execute(
+        "SELECT identity, generation FROM page_sensitivity WHERE identity IN (SELECT value FROM json_each(?))",
+        (json.dumps(list(reads)),),
+    ).fetchall())
     inputs = tuple(
         Input(page.identity, page.path, page.revision if page.path is not None else page.retired_revision or 0,
-              generations.get(page.identity))
+              held_generations.get(page.identity))
         for page in reads.values()
     )
     return LineagePlan(pages, tuple(all_changes), tuple(all_rekeys), tuple(roots), births, inputs,

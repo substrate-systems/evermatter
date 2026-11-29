@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from sqlite3 import Connection
 from typing import NamedTuple
@@ -82,8 +82,25 @@ def register_existing(tx: Connection, paths: Sequence[str]) -> None:
 
 def apply(
     tx: Connection, revision: int, *, puts: Sequence[str], deletes: Sequence[str], moves: Sequence[tuple[str, str]],
-) -> None:
-    """Keep identity changes in the canonical transaction that applies these disjoint page changes."""
+    births: Mapping[str, str] | None = None,
+) -> list[str]:
+    """Keep identity changes in the canonical transaction that applies these disjoint page changes.
+
+    `births` gives new pages the identities their lineage preparation minted for them. Return each such path
+    that already had an identity, which the caller refuses: its staged bindings name another page.
+    """
+    taken = []
+    if births:
+        taken = [path for (path,) in tx.execute(
+            "SELECT path FROM store_page_lifetimes WHERE path IN (SELECT value FROM json_each(?))",
+            (json.dumps(sorted(births)),),
+        )]
+        if taken:
+            return taken
+        tx.execute(
+            "INSERT INTO store_page_lifetimes(identity, path) SELECT value, key FROM json_each(?)",
+            (json.dumps(dict(births)),),
+        )
     if deletes:
         tx.execute(
             "UPDATE store_page_lifetimes SET path = NULL, retired_revision = ? "
@@ -100,6 +117,7 @@ def apply(
         *(path for path in puts if ownership.is_markdown(path)),
         *(dst for src, dst in moves if ownership.is_markdown(src) or ownership.is_markdown(dst)),
     ])
+    return taken
 
 
 def by_identity(conn: Connection, identities: Sequence[str]) -> dict[str, Lifetime]:

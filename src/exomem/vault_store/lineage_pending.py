@@ -278,6 +278,8 @@ def activate(tx: Connection, prep: Preparation, *, graph_revision: int | None = 
     if graph_revision is not None:
         tx.execute("UPDATE lineage_intents SET graph_revision = ? WHERE generation = ?", (graph_revision, prep.generation))
     tx.execute("UPDATE lineage_head SET generation = ? WHERE singleton = 1", (prep.generation,))
+    # The commit adopted its minted identities into the page lifetimes before this point.
+    tx.execute("DELETE FROM lineage_intent_births WHERE generation = ?", (prep.generation,))
     return prep.generation
 
 
@@ -456,6 +458,23 @@ def finish_intents(tx: Connection, generations: Sequence[int]) -> None:
             "AND intent.generation > lineage_head.watermark AND intent.generation <= lineage_head.generation "
             "ORDER BY intent.generation LIMIT 1), generation) WHERE singleton = 1",
         )
+
+
+def inputs_current(tx: Connection, inputs: Sequence[tuple[str, str | None, int, int | None]]) -> bool:
+    """Whether each planned input still has its path, revision and class generation, with no pending work."""
+    if not inputs:
+        return True
+    moved = tx.execute(
+        "SELECT 1 FROM json_each(?) AS wanted "
+        "LEFT JOIN store_page_lifetimes AS live ON live.identity = wanted.value->>0 "
+        "LEFT JOIN store_pages AS page ON page.path = live.path "
+        "LEFT JOIN page_sensitivity AS proof ON proof.identity = wanted.value->>0 "
+        "WHERE live.identity IS NULL OR live.path IS NOT wanted.value->>1 "
+        "OR coalesce(page.revision, live.retired_revision) IS NOT wanted.value->>2 "
+        "OR proof.generation IS NOT wanted.value->>3 LIMIT 1",
+        (json.dumps([list(item) for item in inputs]),),
+    ).fetchone()
+    return moved is None and not pending_members(tx, [identity for identity, *_ in inputs])
 
 
 def pending_members(conn: Connection, identities: Sequence[str]) -> frozenset[str]:

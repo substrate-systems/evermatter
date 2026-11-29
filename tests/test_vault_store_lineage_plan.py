@@ -105,3 +105,21 @@ def test_a_staged_edit_binds_its_source_and_the_note_inherits_a_later_raise(stor
     commit_planned([lineage_plan.PageWrite(SOURCE, source_before, raised)], lambda item: item.after)
     assert effective(SOURCE) == frozenset({"health", "financial"})
     assert effective(NOTE) == frozenset({"health", "financial"})
+
+
+def test_a_commit_refuses_when_a_cited_source_changed_after_the_plan(stored, writer):  # noqa: F811
+    import pytest
+
+    write.commit(writer, put(SOURCE, b"---\ntype: source\nsensitivity: [health]\n---\n# Clinic visit\n"))
+    derivation.drain(stored, writer)
+    planned = _plan(stored, [lineage_plan.PageWrite(NOTE, None, _note("Clinic visit", ["health"]))],
+                    visibility=_visibility([SOURCE]))
+    inputs = tuple((item.identity, item.path, item.revision, item.generation) for item in planned.inputs)
+
+    write.commit(writer, put(SOURCE, b"---\ntype: source\nsensitivity: [health, financial]\n---\n# Clinic visit\n"))
+    with pytest.raises(write.StoreConflict, match="draws its classes from changed"):
+        write.commit(writer, write.StoreChange(
+            write.Origin.GOVERNED, "test", puts=(write.PagePut(NOTE, _note("Clinic visit", ["health"]).encode()),),
+            lineage_inputs=inputs, lineage_subject=NOTE))
+    with read.request_snapshot(stored), read.snapshot(stored) as view:
+        assert view.bodies([NOTE]) == {}
