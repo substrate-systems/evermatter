@@ -103,7 +103,8 @@ _STORE_TIMEOUT_SECONDS = 5.0
 _FINAL_NOTICE_SECONDS = 0.05
 _SCOPED_RETRY_SQL_SECONDS = 0.05
 _RETRY_BINDING_COLUMNS = (
-    "intake.id, intake.seq, intake.principal, intake.state, intake.accepted_at, intake.finished_at, intake.origin_ttl"
+    "intake.id, intake.seq, intake.principal, intake.state, intake.accepted_at, intake.finished_at, "
+    f"{write_intake_access.retry_deadline_sql()} AS retry_deadline"
 )
 _SCOPE_BATCH_SECONDS = 0.1
 _SCOPE_BATCH_INTERVAL = 0.02
@@ -490,6 +491,7 @@ class _Replay:
     vault_root: Path
     claim: _Claim
     commit_reached: bool = False
+    rolled_back_error: Exception | None = None
     closed: bool = False
     lock: threading.Lock = field(default_factory=threading.Lock)
     #: Opened before the dispatcher runs, so the commit gate's marker is one commit on an open
@@ -963,7 +965,7 @@ class Drainer:
             # Sorting the selected rows preserves the expiry index scan and resolves legacy duplicates.
             for row in sorted(rows, key=lambda receipt: receipt["seq"]):
                 if row["state"] not in _OPEN_STATES:
-                    expiry = row["finished_at"] + row["origin_ttl"]
+                    expiry = row["retry_deadline"]
                     previous = finished_origins.get(row["origin"])
                     finished_origins[row["origin"]] = _FinishedOrigin(
                         row["id"], row["state"], expiry if previous is None else max(expiry, previous.retained_until),
@@ -1250,11 +1252,11 @@ def _apply_in_context(vault_root: Path, claim: _Claim, stop: threading.Event | N
     elif outcome[0] == QUEUED:
         _with_store_retry(lambda: _requeue(vault_root, claim, outcome[1]))
     else:
-        _with_store_retry(lambda: _finish_failed(vault_root, claim, outcome[1], outcome[2]))
+        _with_store_retry(lambda: _finish_failed(vault_root, claim, *outcome[1:]))
 
 
 def _replay(vault_root: Path, claim: _Claim, *, stop: threading.Event | None = None) -> tuple[Any, ...]:
-    """Run one replay; return ``(applied, result)``, ``(queued, code)`` or ``(failed, code, refusal)``.
+    """Run one replay and return its outcome, including any proved rollback.
 
     Every step from the command lookup to the dispatcher sits in one try, so any error ends
     in a recorded outcome and the row never stays applying behind the queue.
@@ -1263,7 +1265,7 @@ def _replay(vault_root: Path, claim: _Claim, *, stop: threading.Event | None = N
 
     def unproved_effect() -> OpError:
         return OpError(
-            "MUTATION_OUTCOME_UNKNOWN", "the service could not prove the queued save's commit outcome",
+            write_intake_access.UNKNOWN_EFFECT, "the service could not prove the queued save's commit outcome",
             "Check the original effect before submitting a new save.",
             details={"status": "uncertain", "committed": None},
         )
@@ -1327,14 +1329,15 @@ def _replay(vault_root: Path, claim: _Claim, *, stop: threading.Event | None = N
             # The stop ended a wait the save needed, such as episode reference re-planning: the
             # refusal proves nothing committed, so the save stays queued for the next process.
             return (QUEUED, code)
-        if replay.commit_reached and (refusal is None or refusal.get("committed") is not True):
+        rolled_back = not claim.commit_reached and replay.rolled_back_error is error
+        if replay.commit_reached and not rolled_back and (refusal is None or refusal.get("committed") is not True):
             # A new pre-dispatch refusal cannot prove what an earlier marked attempt did.
             unknown = unproved_effect()
             return (FAILED, unknown.code, unknown.as_public_dict())
         if refusal is None:
             log.warning("write intake replay of %s failed", claim.command, exc_info=True)
             refusal = {"code": "INTERNAL", "message": type(error).__name__}
-        return (FAILED, code, refusal)
+        return (FAILED, code, refusal, rolled_back)
     finally:
         with replay.lock:
             replay.closed = True
@@ -1437,19 +1440,22 @@ def _prune_applied(vault_root: Path) -> None:
         log.debug("write intake could not prune an expired batch", exc_info=True)
 
 
-def _finish_failed(vault_root: Path, claim: _Claim, code: str, refusal: Mapping[str, Any]) -> None:
+def _finish_failed(
+    vault_root: Path, claim: _Claim, code: str, refusal: Mapping[str, Any], rolled_back: bool = False,
+) -> None:
     now = time.time()
     with _write(vault_root) as conn:
         finished = conn.execute(
             "UPDATE intake SET state = ?, owner = NULL, error_code = ?, error = ?, updated_at = ?, "
-            "finished_at = ? WHERE id = ? AND state = ? AND generation = ?",
-            (FAILED, code, _report_json(dict(refusal)), now, now, claim.id, APPLYING, claim.generation),
-        ).rowcount
-    if not finished:
+            "commit_reached = CASE WHEN ? THEN 0 ELSE commit_reached END, "
+            "finished_at = ? WHERE id = ? AND state = ? AND generation = ? "
+            f"RETURNING {write_intake_access.retry_deadline_sql()}",
+            (FAILED, code, _report_json(dict(refusal)), now, rolled_back, now, claim.id, APPLYING, claim.generation),
+        ).fetchone()
+    if finished is None:
         log.warning("write intake dropped a stale finish of %s", claim.id)
         return
-    expires_at = now + claim.origin_ttl if claim.origin_ttl is not None else None
-    _note_finished(vault_root, claim.origin, claim.id, expires_at, state=FAILED)
+    _note_finished(vault_root, claim.origin, claim.id, finished[0], state=FAILED)
     _note_failed(vault_root)
     log.warning("write intake save %s failed with %s", claim.id, code)
 
@@ -1601,6 +1607,8 @@ class Admission:
         return True
 
     def _run_in_flight(self, call: Callable[[], Any], started: float, deadline: float) -> Any:
+        if not enabled():
+            return call()
         try:
             backlog = self.drainer.has_backlog()
         except Exception:  # noqa: BLE001 - an intake fault must not stop an ordinary save
@@ -1714,7 +1722,7 @@ class Admission:
         if row["state"] in _OPEN_STATES:
             return _receipt(row, position=position)
         if row["finished_at"] is None or (
-            row["id"] != observed_open and row["finished_at"] + (row["origin_ttl"] or 0.0) <= now
+            row["id"] != observed_open and (row["retry_deadline"] or 0.0) <= now
         ):
             return None
         if row["state"] == APPLIED:
@@ -1811,17 +1819,20 @@ _STORE_RETRIES = 5
 
 def _add_retry_indexes(conn: sqlite3.Connection) -> None:
     # Startup seeks by expiry, while a resend after dismissal seeks by origin first.
-    conn.execute("CREATE INDEX IF NOT EXISTS intake_retry_deadline ON intake(finished_at + origin_ttl)")
-    conn.execute("CREATE INDEX IF NOT EXISTS intake_retry_origin ON intake(origin, finished_at + origin_ttl)")
+    deadline = write_intake_access.retry_deadline_sql()
+    conn.execute(f"CREATE INDEX IF NOT EXISTS {write_intake_access.RETRY_DEADLINE_INDEX} ON intake({deadline})")
+    conn.execute(f"CREATE INDEX IF NOT EXISTS {write_intake_access.RETRY_ORIGIN_INDEX} ON intake(origin, {deadline})")
 
 
 def _has_retry_index(conn: sqlite3.Connection) -> bool:
-    return conn.execute("SELECT 1 FROM sqlite_schema WHERE name = 'intake_retry_deadline'").fetchone() is not None
+    return conn.execute("SELECT 1 FROM sqlite_schema WHERE name = ?",
+                        (write_intake_access.RETRY_DEADLINE_INDEX,)).fetchone() is not None
 
 
 def _load_origins(conn: sqlite3.Connection, now: float, *, include_failures: bool) -> list[sqlite3.Row]:
-    fields = "seq, id, origin, state, finished_at, origin_ttl"
-    terminals = "finished_at + origin_ttl > ? AND origin IS NOT NULL"
+    deadline = write_intake_access.retry_deadline_sql()
+    fields = f"seq, id, origin, state, {deadline} AS retry_deadline"
+    terminals = f"{deadline} > ? AND origin IS NOT NULL"
     parameters = (*_OPEN_STATES, now)
     if not include_failures:
         # Legacy idle startup uses the state index. Its first save installs the expiry index.
@@ -1934,7 +1945,7 @@ def _index_answer(intake_id: str, state: str, *, committed: bool | None = None) 
 
 def admission(command: Any, injected: tuple[Any, ...], kwargs: Mapping[str, Any]) -> Admission | None:
     """The intake admission for one dispatched call, or ``None`` when the intake does not apply."""
-    if _REPLAY.get() is not None or not getattr(command, "busy_intake", False) or not injected or not enabled():
+    if _REPLAY.get() is not None or not getattr(command, "busy_intake", False) or not injected:
         return None
     drainer = drainer_for(injected[0])
     if drainer is None:

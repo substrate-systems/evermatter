@@ -312,6 +312,24 @@ def test_a_resend_while_queued_returns_the_same_receipt_and_commits_once(
     assert len(_pages_titled(vault, "Queued save 2")) == 1
 
 
+def test_disabling_intake_stops_new_acceptance_and_keeps_existing_retries(
+    vault, managers, drainer, monkeypatch,
+):
+    _, holder = managers
+    remember = _command("remember")
+    arguments = _remember_kwargs(vault, 2)
+    with _Hold(holder, vault):
+        original = _send(remember, vault, arguments)["queued_write"]["ref"]
+        monkeypatch.setenv("EXOMEM_BUSY_INTAKE", "0")
+        monkeypatch.setenv("EXOMEM_CAPTURE_WAIT_SECONDS", "0")
+        assert _send(remember, vault, arguments)["queued_write"]["ref"] == original
+        with pytest.raises(OpError) as busy:
+            _send(remember, vault, _remember_kwargs(vault, 3))
+        assert busy.value.code == "MUTATION_BUSY"
+    _wait_for_state(vault, original, "applied")
+    assert len(_pages_titled(vault, "Queued save 2")) == 1
+
+
 @pytest.mark.parametrize("terminal", ["private", "legacy", "expired", "blocked-before-dispatch", "unreadable-terminal"])
 def test_a_replay_after_a_stop_that_followed_the_commit_writes_nothing_new(
     vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch, terminal,
@@ -1191,6 +1209,7 @@ def test_a_refusal_whose_queue_answers_after_the_budget_queues_the_save(
     paused.set()
     failed = _wait_for_state(vault, receipt["queued_write"]["ref"], "failed")
     assert failed["error"]["code"] == "SCHEMA_ENUM"
+    write_intake.dismiss(vault, receipt["queued_write"]["ref"])
 
 
 def test_a_refusal_whose_queue_open_spends_most_of_the_budget_queues_the_save_within_it(
@@ -1825,16 +1844,21 @@ def test_exact_polling_leaves_capacity_to_accept_and_release_a_new_save(
         polling = asyncio.create_task(write_intake_access.bounded_reference_response(sender, prepare))
         try:
             await asyncio.wait_for(entered.wait(), timeout=1)
-            assert not await asyncio.to_thread(write_intake_access.can_release, sender)
-            with monkeypatch.context() as guard:
-                def must_not_open(_root):
-                    pytest.fail("a signed read without issuer capacity opened the intake")
+            assert not await asyncio.to_thread(write_intake_access.can_release, sender, exact=True)
+            ordinary = write_intake_access.reserve_receipt_reader(sender)
+            assert ordinary is not None
+            try:
+                with monkeypatch.context() as guard:
+                    def must_not_open(_root):
+                        pytest.fail("a signed read without issuer capacity opened the intake")
 
-                guard.setattr(write_intake, "_bounded_receipt_snapshot", must_not_open)
-                with pytest.raises(OpError) as retry:
-                    write_intake.read(vault, principal=sender)
-                assert retry.value.code == "QUEUED_WRITE_STATUS_UNAVAILABLE"
-                assert write_intake.status(vault, principal=sender) == {"state": "unknown"}
+                    guard.setattr(write_intake, "_bounded_receipt_snapshot", must_not_open)
+                    with pytest.raises(OpError) as retry:
+                        write_intake.read(vault, principal=sender)
+                    assert retry.value.code == "QUEUED_WRITE_STATUS_UNAVAILABLE"
+                    assert write_intake.status(vault, principal=sender) == {"state": "unknown"}
+            finally:
+                ordinary.close()
             receipt = await asyncio.to_thread(send_during_poll)
             assert not polling.done()
         finally:
@@ -2612,11 +2636,11 @@ async def test_a_refused_receipt_uses_the_same_capacity_until_its_response_deadl
         async with projection_timing.surface_refusal_floor():
             pending = asyncio.create_task(write_intake_access.bounded_reference_response(caller, missing))
             await asyncio.wait_for(lookup_finished.wait(), timeout=1)
-            assert not write_intake_access.can_release(caller)
+            assert not write_intake_access.can_release(caller, exact=True)
             assert await write_intake_access.bounded_reference_response(caller, matching) is None
             assert await pending is None
             assert await write_intake_access.bounded_reference_response(caller, matching) == "current payload"
-            assert write_intake_access.can_release(caller)
+            assert write_intake_access.can_release(caller, exact=True)
     finally:
         release_shared_floor.set()
         await asyncio.gather(*tuple(write_intake_access._REFERENCE_TASKS), return_exceptions=True)
@@ -2626,11 +2650,13 @@ def test_http_receipt_delivery_rechecks_authority_before_releasing_or_naming_a_f
     vault, managers, drainer, monkeypatch, tmp_path,
 ):
     import httpx
+    from cryptography.fernet import Fernet
     from fastmcp.server.middleware.middleware import Middleware
     from test_session_oauth import _proxy
 
     from exomem import server_auth
     from exomem.governance import connector_boundary
+    from exomem.session_validation_cache import SessionValidationCache
 
     _, holder = managers
     issuer = "https://memory.example"
@@ -2638,6 +2664,8 @@ def test_http_receipt_delivery_rechecks_authority_before_releasing_or_naming_a_f
         directory=tmp_path / "issuer", signing_root="disposable-issuer-key",
         issuer=issuer, audience=f"{issuer}/mcp", allowed_github_user_id=42,
     )
+    cache = SessionValidationCache(tmp_path / "stale-validations.sqlite", encryption_key=Fernet.generate_key())
+    monkeypatch.setattr(authority, "_validation_cache", cache)
     monkeypatch.setenv("EXOMEM_BASE_URL", issuer)
     monkeypatch.setenv("EXOMEM_GITHUB_USER_ID", "42")
     monkeypatch.setenv("EXOMEM_OWNER_OAUTH_SUBJECT", "github:42")
@@ -2774,8 +2802,13 @@ def test_http_receipt_delivery_rechecks_authority_before_releasing_or_naming_a_f
                 assert not retry["isError"], retry.get("structuredContent")
                 ref = retry["structuredContent"]["queued_write"]["ref"]
                 assert [item["ref"] for item in write_intake.read(vault)["items"]] == [ref]
-            readable = await call({"mode": "queued-write", "ref": ref}, tool="review_memory")
-            assert readable["structuredContent"]["queued_write"]["ref"] == ref
+            with sqlite3.connect(cache.path) as cache_writer:
+                cache_writer.execute("BEGIN IMMEDIATE")
+                readable = await asyncio.wait_for(
+                    call({"mode": "queued-write", "ref": ref}, tool="review_memory"), 2,
+                )
+                assert readable["structuredContent"]["queued_write"]["ref"] == ref
+                cache_writer.rollback()
             healthy_status = await call({}, tool="coordination_status")
             assert healthy_status["structuredContent"]["write_intake"]["state"] == "ready"
             withhold_next = True
@@ -2922,8 +2955,10 @@ def test_an_unknown_outcome_keeps_its_receipt_after_restart_and_the_queue_moves_
     monkeypatch.setattr(writer_lease, "invoke_command", real_invoke)
     write_intake.stop(vault)
     with write_intake._write(vault) as database:
-        database.execute("DROP INDEX intake_retry_deadline")
-        database.execute("DROP INDEX intake_retry_origin")
+        database.execute("UPDATE intake SET finished_at = accepted_at - origin_ttl - 1 WHERE id = ?",
+                         (failed["ref"].removeprefix(write_intake.REF_PREFIX),))
+        database.execute(f"DROP INDEX {write_intake_access.RETRY_DEADLINE_INDEX}")
+        database.execute(f"DROP INDEX {write_intake_access.RETRY_ORIGIN_INDEX}")
     # The prior queue already settled. Do not race the lock-free notice check
     # against idle bookkeeping or the deliberate store outage below.
     monkeypatch.setattr(write_intake.Drainer, "_loop", lambda self: self._stop.wait())
@@ -2992,8 +3027,8 @@ def test_a_dismissed_legacy_duplicate_leaves_the_older_receipt_addressable(
         if clock_rollback:
             database.execute("UPDATE intake SET finished_at = ?, origin_ttl = 30 WHERE id = ?", (now - 60, later_id))
         else:
-            database.execute("DROP INDEX intake_retry_deadline")
-            database.execute("DROP INDEX intake_retry_origin")
+            database.execute(f"DROP INDEX {write_intake_access.RETRY_DEADLINE_INDEX}")
+            database.execute(f"DROP INDEX {write_intake_access.RETRY_ORIGIN_INDEX}")
 
     write_intake.start(vault)
     if clock_rollback:

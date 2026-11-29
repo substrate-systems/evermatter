@@ -161,12 +161,15 @@ async def test_hosted_validation_cache_contention_does_not_delay_exact_receipt(t
         validation = asyncio.create_task(authority.validate(bearer))
         assert await asyncio.to_thread(entered.wait, 2)
         assert await write_intake_access.bounded_reference_response(caller, _exact_payload) == "receipt"
+        assert await asyncio.wait_for(validation, 1) == record
         assert not released.is_set()
+        assert cache.get(bearer) is None
     finally:
         release.set()
         await asyncio.to_thread(holder.join, 4)
         if validation is not None:
             assert await validation == record
+    assert await authority.validate(bearer) == record
     assert cache.get(bearer) is not None
 
 

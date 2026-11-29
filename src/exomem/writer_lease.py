@@ -3825,6 +3825,7 @@ class IdempotencyStore:
         legacy_graph_pending_proof=None,  # noqa: ANN001
         reconcile_abandoned: bool = False,
         existing_only: Callable[[], bool] | None = None,
+        on_rollback: Callable[[Exception], None] | None = None,
     ) -> Any:
         from . import source_result_custody
 
@@ -4073,6 +4074,8 @@ class IdempotencyStore:
                 and (commit_observed is None or not commit_observed())
             ):
                 self._delete_executing(key, digest, attempt)
+                if commit_observed is not None and on_rollback is not None:
+                    on_rollback(error)
             elif not leaf_started and not attempt.reconciling:
                 self._delete_executing(key, digest, attempt)
             elif not canonical_persisted:
@@ -7562,6 +7565,8 @@ class LeaseManager:
                         legacy_graph_pending_proof=legacy_graph_pending_proof,
                         reconcile_abandoned=command.name == "adoption_studio" and kwargs.get("action") in ("apply", "file"),
                         existing_only=(lambda: intake_replay.commit_reached) if intake_replay is not None else None,
+                        on_rollback=(lambda error: setattr(intake_replay, "rolled_back_error", error))
+                        if intake_replay is not None else None,
                 )
 
             result = self._run_absorbing_capture_contention(

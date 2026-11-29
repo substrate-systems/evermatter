@@ -32,6 +32,9 @@ _BACKFILL_ROWS = 256
 _RECENT_RETRY_ROWS = 16
 # An expiry range can still contain many older live duplicates. Keep its proof bounded.
 _RETRY_EXPIRY_ROWS = 256
+UNKNOWN_EFFECT = "MUTATION_OUTCOME_UNKNOWN"
+RETRY_ORIGIN_INDEX = "intake_retry_origin_v2"
+RETRY_DEADLINE_INDEX = "intake_retry_deadline_v2"
 # Use a small pool for authoritative checks, separate from the service's request workers.
 _ISSUER_RELEASE_SECONDS = 0.25
 _ISSUER_RELEASE_CAPACITY = 4
@@ -328,10 +331,10 @@ def _check_newer_unresolved_aliases(
     conn: sqlite3.Connection, origin: str, now: float, newest: int, family: str,
 ) -> None:
     """An unresolved newer login may supersede the newest verified receipt."""
-    live = conn.execute("""
+    live = conn.execute(f"""
         WITH terminal AS MATERIALIZED (
-            SELECT seq FROM intake INDEXED BY intake_retry_origin
-            WHERE origin = ? AND finished_at + origin_ttl > ? LIMIT ?
+            SELECT seq FROM intake INDEXED BY {RETRY_ORIGIN_INDEX}
+            WHERE origin = ? AND {retry_deadline_sql()} > ? LIMIT ?
         ), candidates AS (
             SELECT seq FROM terminal UNION ALL
             SELECT seq FROM intake INDEXED BY intake_open_origin
@@ -341,7 +344,7 @@ def _check_newer_unresolved_aliases(
         FROM candidates JOIN intake_scoped_receipts AS receipt USING (seq)
         LEFT JOIN intake_legacy_aliases AS alias ON alias.access_scope = receipt.receipt_scope
             AND alias.done = 0 AND candidates.seq > ?
-    """, (origin, now, _RETRY_EXPIRY_ROWS + 1, origin, newest)).fetchall()
+    """, (origin, now, _RETRY_EXPIRY_ROWS + 1, origin, newest)).fetchall()  # noqa: S608 - fixed schema and expiry expression
     fields = json.loads(family)[:-1]
     if len(live) > _RETRY_EXPIRY_ROWS or any(
         scope is not None and (mapped == family or (mapped is None and json.loads(scope)[:-1] == fields))
@@ -367,15 +370,24 @@ def _live_retry_sequence(
     """, (origin, scope, now)) or 0  # noqa: S608 - closed local schema names and predicates
 
 
+def retry_deadline_sql(row: str = "") -> str:
+    """Keep unresolved effects eligible; settled outcomes use the normal retry window."""
+    prefix = f"{row}." if row else ""
+    return (f"CASE WHEN {prefix}state = 'failed' AND {prefix}error_code = '{UNKNOWN_EFFECT}' THEN 1e999 "
+            f"ELSE {prefix}finished_at + {prefix}origin_ttl END")
+
+
 def latest_retained_retry_sequence(conn: sqlite3.Connection, origin: str, now: float) -> int | None:
     """Seek the latest live terminal for an origin before applying caller scope."""
     if indexed(conn):
         sequence = _recent_retry_sequence(conn, "intake_receipt_origin_sequence", "origin = ?", (origin,), now)
         if sequence is not None:
             return sequence
-    if conn.execute("SELECT 1 FROM sqlite_schema WHERE name = 'intake_retry_origin'").fetchone() is not None:
-        return _bounded_expiry_sequence(conn, "SELECT seq FROM intake INDEXED BY intake_retry_origin "
-                                        "WHERE origin = ? AND finished_at + origin_ttl > ? LIMIT ?", (origin, now))
+    if conn.execute("SELECT 1 FROM sqlite_schema WHERE name = ?", (RETRY_ORIGIN_INDEX,)).fetchone() is not None:
+        return _bounded_expiry_sequence(
+            conn, f"SELECT seq FROM intake INDEXED BY {RETRY_ORIGIN_INDEX} "
+            f"WHERE origin = ? AND {retry_deadline_sql()} > ? LIMIT ?", (origin, now),  # noqa: S608 - fixed schema
+        )
     raise TimeoutError("the retained receipt expiry index is still warming")
 
 
@@ -439,7 +451,7 @@ def _project(row: str) -> str:
         ELSE '{_INVALID_SCOPE}' END"""
     alias = f"(SELECT family_scope FROM intake_legacy_aliases WHERE access_scope = ({scope}))"
     return (f"{row}.seq, {scope}, {alias}, {row}.origin, {row}.state, {row}.named_at, {row}.accepted_at, {row}.finished_at, "
-            f"{row}.finished_at + {row}.origin_ttl")
+            f"{retry_deadline_sql(row)}")
 
 
 def _alias_eligible(principal: str) -> str:
@@ -511,7 +523,7 @@ def _install_scope_schema(conn: sqlite3.Connection) -> None:
                  "(SELECT 1 FROM intake_scoped_receipts WHERE receipt_scope = intake_legacy_aliases.access_scope "
                  "AND seq != OLD.seq); DELETE FROM intake_scoped_receipts WHERE seq = OLD.seq; END")
     conn.execute(f"CREATE TRIGGER intake_project_update AFTER UPDATE OF state, named_at, principal, origin, "
-                 f"accepted_at, finished_at, origin_ttl ON intake BEGIN {projection} ON CONFLICT(seq) DO UPDATE SET "
+                 f"accepted_at, finished_at, origin_ttl, error_code ON intake BEGIN {projection} ON CONFLICT(seq) DO UPDATE SET "
                  "receipt_scope=excluded.receipt_scope, origin=excluded.origin, state=excluded.state, "
                  "alias_scope=excluded.alias_scope, named_at=excluded.named_at, finished_at=excluded.finished_at, "
                  "accepted_at=excluded.accepted_at, expires_at=excluded.expires_at; END")

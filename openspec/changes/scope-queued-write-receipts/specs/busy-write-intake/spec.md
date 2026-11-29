@@ -13,7 +13,7 @@ A signed personal receipt SHALL be available only to its originating owner accou
 #### Scenario: A newly signed-in client retries an older login's save
 
 - **WHEN** the same client resends a recognised write using the same original identity after signing in again
-- **THEN** the service does not execute the save again within the retry window
+- **THEN** the service preserves the earlier save's eligible execution claim
 - **AND** the response does not disclose the earlier login's reference, arguments, or outcome
 
 #### Scenario: The issuer cannot confirm a previously valid login
@@ -69,7 +69,7 @@ The drainer SHALL build the legacy scope projection in bounded transactions and 
 
 ### Requirement: A resend of a queued save runs nothing
 
-On a matching resend of an open save or a recognised terminal within its retry window, the intake SHALL preserve the original execution claim. Only current receipt authority can obtain its reference and outcome. An unreadable legacy store with no known claim keeps its existing fallback. The same identity with a different payload SHALL remain a different save.
+On a matching resend, the intake SHALL keep the execution claim of an open save, an unresolved effect, or a confirmed outcome within its retry window. Turning acceptance off SHALL preserve existing claims. Only current receipt authority can obtain the reference and outcome. An unreadable legacy store with no known claim keeps its existing fallback. The same identity with a different payload SHALL remain a different save.
 
 #### Scenario: A resend while queued runs nothing
 
@@ -86,14 +86,14 @@ On a matching resend of an open save or a recognised terminal within its retry w
 #### Scenario: A resend after an unresolved effect keeps the same failure receipt
 
 - **WHEN** a queued save fails with `MUTATION_OUTCOME_UNKNOWN`
-- **AND** after restart the originating login resends the same call within its retry window
+- **AND** after restart the originating login resends the same call after the ordinary retry window
 - **THEN** the reply names the original failed receipt and reports that its commit effect is unknown
 - **AND** the service does not execute a new write
 
 #### Scenario: An older release created two receipts
 
 - **WHEN** more than one retained terminal receipt matches the originating login's resend
-- **THEN** the service returns the latest matching receipt still within the retry window
+- **THEN** the service returns the latest matching receipt eligible for retry
 - **AND** when the owner dismisses that receipt, a resend can find the surviving receipt before and after restart
 
 ### Requirement: A failed queued save stays visible

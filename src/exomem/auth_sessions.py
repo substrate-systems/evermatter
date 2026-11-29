@@ -53,18 +53,30 @@ from .session_validation_cache import (
 
 logger = logging.getLogger(__name__)
 
-_VALIDATION_CACHE_WORKERS = RunVar[CapacityLimiter]("exomem_validation_cache_workers")
+@dataclass
+class _ValidationCacheWorker:
+    limiter: CapacityLimiter
+    pending: int = 0
 
 
-async def _validation_cache_io(operation: Callable, /, *args, **kwargs):
+_VALIDATION_CACHE_WORKER = RunVar[_ValidationCacheWorker]("exomem_validation_cache_worker")
+
+
+async def _validation_cache_io(operation: Callable, /, *args, best_effort: bool = False, **kwargs):
     """Keep slow replica-local storage off the request loop and its usual workers."""
-    limiter = _VALIDATION_CACHE_WORKERS.get(None)
-    if limiter is None:
-        limiter = CapacityLimiter(1)
-        _VALIDATION_CACHE_WORKERS.set(limiter)
-    # Keep invalidation queued even if a caller leaves after an authoritative revoke.
-    with CancelScope(shield=True):
-        return await to_thread.run_sync(partial(operation, *args, **kwargs), limiter=limiter)
+    worker = _VALIDATION_CACHE_WORKER.get(None)
+    if worker is None:
+        worker = _ValidationCacheWorker(CapacityLimiter(1))
+        _VALIDATION_CACHE_WORKER.set(worker)
+    if best_effort and worker.pending:
+        return None  # A verified login can proceed without refreshing optional outage evidence.
+    worker.pending += 1
+    try:
+        # Keep invalidation queued even if a caller leaves after an authoritative revoke.
+        with CancelScope(shield=True):
+            return await to_thread.run_sync(partial(operation, *args, **kwargs), limiter=worker.limiter)
+    finally:
+        worker.pending -= 1
 
 _TOKEN_VERSION = "exo_s1"
 _ACCESS_TOKEN_VERSION = "exo_a2"
@@ -1418,6 +1430,8 @@ class SessionAuthority:
                     bearer,
                     record.to_dict(),
                     validated_at=float(self.clock()),
+                    best_effort=True,
+                    wait=False,
                 )
             except (OSError, sqlite3.Error, ValueError):
                 logger.warning("event=session_validation_cache_write_failed")

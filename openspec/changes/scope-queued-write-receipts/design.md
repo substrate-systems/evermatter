@@ -10,7 +10,7 @@ Use a private writer identity for queue replays. Reserve the exact wire shape of
 
 If a retry's receipt has been dismissed or has expired, acquire the original identity's admission slot before starting a new save. Recheck for a receipt after taking the slot. A competing retry can already have accepted the replacement.
 
-Keep the receipt when dismissal would discard a recorded commit boundary or unknown effect. A later pre-dispatch refusal leaves an earlier marked attempt unknown. The retained claim prevents an accidental resend from repeating a possible effect within its retry window.
+Keep the receipt when dismissal would discard an unresolved effect. A later pre-dispatch refusal leaves an earlier marked attempt unknown. An unknown effect keeps its execution claim until the outcome is proved. A confirmed terminal keeps its existing retry window. Turning acceptance off preserves accepted execution claims.
 
 The hosted OAuth connector keeps its implicit retry identity on refresh. The managed local issuer provisions long-lived access credentials and has no refresh endpoint. Retain its existing implicit namespace. Qualify any future local refresh flow with a stable retry identity before enabling it.
 
