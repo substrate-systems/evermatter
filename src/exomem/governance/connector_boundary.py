@@ -261,10 +261,19 @@ def _read_snapshot(
         raise BoundaryUnavailable() from error
 
 
-def cache_identity(root: Path, who: RequestPrincipal, compiled: policy.Policy | None = None) -> tuple:
-    current = snapshot(root, compiled)
+def _principal_identity(who: RequestPrincipal, current: Snapshot | None) -> tuple:
     return (who.client_binding, who.origin_session, who.administrative_ingress,
             current.revision if current is not None else None)
+
+
+def cache_identity(root: Path, who: RequestPrincipal, compiled: policy.Policy | None = None) -> tuple:
+    return _principal_identity(who, snapshot(root, compiled))
+
+
+def release_view(root: Path, who: RequestPrincipal) -> tuple[tuple, bool]:
+    """Read the connector revision and access decision from one host snapshot."""
+    current = snapshot(root)
+    return _principal_identity(who, current), current is None or not current.denied_scopes(who)
 
 
 def ceiling_identity(root: Path, who: RequestPrincipal) -> tuple[str, ...] | None:

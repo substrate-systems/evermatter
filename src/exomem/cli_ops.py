@@ -202,6 +202,7 @@ _SERVICE_UNAVAILABLE_CODES = frozenset(
         "WRITER_COORDINATOR_CONTRACT_ABSENT",
         "MUTATION_LOCK_UNAVAILABLE",
         "RECORD_RECOVERY_REQUIRED",
+        "GOVERNANCE_RECEIPT_UNAVAILABLE",
         "MODEL_BUSY",
         media_capacity.UPLOAD_SPACE_BUSY,
         # Retrieval-index-reliability (restore-indexed-category-recall): a safe
