@@ -5,6 +5,7 @@ import json
 import shutil
 import sqlite3
 import threading
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 
@@ -31,13 +32,13 @@ from exomem.governance import connector_boundary, receipts
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("service", [sqlite_text(manifest_text().replace(
-    "    count: {type: integer}\n", "    target_path: {type: string}\n",
+    "    count: {type: integer}\n", "    target_path: {type: string}\n    remark: {type: string}\n",
 ))], indirect=True)
 @pytest.mark.parametrize("surface", ["mcp", "rest"])
 @pytest.mark.parametrize("cut", [
     "before-admission", "during-writer-check", "after-commit", "queued-access-change", "queued-oversized-access",
     "revoked-during-proof", "receipt-storage-unavailable", "compatible-appends", "connector-restricted",
-    "new-hold", "access-after-store-read", "contributor-before-cutoff", "contributor-after-cutoff",
+    "new-hold", "access-after-store-read", "contributor-before-cutoff", "contributor-after-cutoff", "credential-reread",
 ])
 async def test_records_wire_disclosure_matches_the_sidecar_commit(
     managed, service, monkeypatch, tmp_path, surface, cut,  # noqa: F811 - shared pytest fixtures
@@ -66,16 +67,21 @@ async def test_records_wire_disclosure_matches_the_sidecar_commit(
     store_server = runtime._server(root)
     note_path = call(root, "remember", title="Transport witness", slug="transport-witness", suggestions=False,
                      content="# Transport witness\n\n- [operating constraint] Keep the witness.\n")["path"]
-    assert call(root, "record_memory", action="append", collection=CID,
-                item={"title": "Witnessed row", "target_path": note_path},
+    item = {"title": "Witnessed row", "target_path": note_path}
+    fixture_credential = "Authorization: Bearer sk-proj-" + "example" * 8
+    fields = ["title", "target_path"]
+    if cut == "credential-reread":
+        item["remark"] = fixture_credential
+        fields.append("remark")
+    assert call(root, "record_memory", action="append", collection=CID, item=item,
                 why="record the witness")["outcome"] == "committed"
-    query = {"action": "query", "collection": CID, "columns": ["title", "target_path"]}
+    query = {"action": "query", "collection": CID, "columns": fields}
     first = store_server.call(lambda: call(root, "record_memory", **query), read_only=True, wake_maintenance=False)
     witness, = (row for row in first["rows"] if row["title"] == "Witnessed row")
     entered, finish, retired = (threading.Event() for _ in range(3))
     prepared, source_fixed = threading.Event(), threading.Event()
     real_origin_check = auth_sessions.origin_session_active
-    committed_disclosures = []
+    committed_disclosures, credential_audits = [], []
 
     def hold_writer():
         entered.set()
@@ -92,7 +98,7 @@ async def test_records_wire_disclosure_matches_the_sidecar_commit(
             retired.set()
         still_live = (cut.startswith("queued-") or cut in {"receipt-storage-unavailable", "compatible-appends",
                       "connector-restricted", "new-hold", "access-after-store-read", "contributor-before-cutoff",
-                      "contributor-after-cutoff"} or not retired.is_set())
+                      "contributor-after-cutoff", "credential-reread"} or not retired.is_set())
         return still_live and await real_origin_check(who)
 
     real_append = receipts.append_event
@@ -111,6 +117,10 @@ async def test_records_wire_disclosure_matches_the_sidecar_commit(
         return result
 
     def append(root, **event):
+        if event["event_type"] == "credential_block":
+            audit = real_append(root, **event)
+            credential_audits.append(audit["event_id"])
+            return audit
         if event["event_type"] != "disclosure":
             return real_append(root, **event)
         if cut == "receipt-storage-unavailable":
@@ -149,6 +159,9 @@ async def test_records_wire_disclosure_matches_the_sidecar_commit(
     release_proof = governance.recheck_records_query_release
 
     def check_source(root, handle, proof):
+        if cut == "credential-reread" and not retired.is_set():
+            retired.set()
+            governance.OperationAuthorization.refuse(governance._StaleQueryHistoryProjection)
         if cut in {"compatible-appends", "contributor-before-cutoff"} and not retired.is_set():
             finish.set()
             with ThreadPoolExecutor(max_workers=1) as writer:
@@ -230,7 +243,7 @@ async def test_records_wire_disclosure_matches_the_sidecar_commit(
                 response = await doors.local.post("/api/record_memory", headers={"Authorization": f"Bearer {local}"},
                                                   json=query)
             assert retired.is_set(), response.text
-            if cut in {"after-commit", "compatible-appends", "contributor-after-cutoff"}:
+            if cut in {"after-commit", "compatible-appends", "contributor-after-cutoff", "credential-reread"}:
                 assert response.status_code == 200
                 assert "Witnessed row" in response.text and "Later row" not in response.text
                 if "text/event-stream" in response.headers.get("content-type", ""):
@@ -253,6 +266,12 @@ async def test_records_wire_disclosure_matches_the_sidecar_commit(
                 shown, = (row for row in page["rows"] if row["title"] == "Witnessed row")
                 assert shown["target_path"] == note_path
                 assert len(committed_disclosures) == 1
+                if cut == "credential-reread":
+                    assert fixture_credential not in response.text
+                    disclosure, = committed_disclosures
+                    assert credential_audits == [
+                        uuid.uuid5(uuid.NAMESPACE_URL, f"credential:{disclosure}").hex,
+                    ]
             elif cut == "contributor-before-cutoff":
                 assert first["snapshot"] not in response.text and note_path not in response.text
                 if "COLLECTION_STORE_BUSY" in response.text:

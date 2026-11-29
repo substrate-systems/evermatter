@@ -318,6 +318,30 @@ _DISCLOSURE_BOUNDARY_OWNERS: ContextVar[tuple[bool, ...]] = ContextVar(
 )
 
 
+@dataclass
+class _DisclosureRetry:
+    vault_root: Path
+    parent: DisclosureCollector | None
+    boundary_id: str
+    credential_committed: bool = False
+
+    def mark_credential_committed(self) -> None:
+        self.credential_committed = True
+
+
+_DISCLOSURE_RETRY: ContextVar[_DisclosureRetry | None] = ContextVar("disclosure_retry", default=None)
+
+
+@contextmanager
+def disclosure_retry_scope(vault_root: Path) -> Iterator[None]:
+    """Retain one boundary identity and committed audit across internal rereads."""
+    token = _DISCLOSURE_RETRY.set(_DisclosureRetry(vault_root, _collector(), uuid.uuid4().hex))
+    try:
+        yield
+    finally:
+        _DISCLOSURE_RETRY.reset(token)
+
+
 @contextmanager
 def disclosure_boundary(
     vault_root: Path, command_name: str, *, join_existing: bool = False, sink: bool = False,
@@ -334,11 +358,14 @@ def disclosure_boundary(
     if join_existing and existing is not None and existing.vault_root != root:
         raise RuntimeError("nested disclosure boundary cannot use a different vault")
     owns_collector = not (join_existing and existing is not None)
-    collector = (
-        existing
-        if not owns_collector
-        else DisclosureCollector(root, uuid.uuid4().hex, command_name, sink=sink)
-    )
+    collector = existing
+    if owns_collector:
+        retry = _DISCLOSURE_RETRY.get()
+        boundary_id = (
+            retry.boundary_id if retry is not None and retry.vault_root == root and retry.parent is existing and not sink
+            else uuid.uuid4().hex
+        )
+        collector = DisclosureCollector(root, boundary_id, command_name, sink=sink)
     token = _DISCLOSURE_COLLECTOR.set(collector) if owns_collector else None
     owners = _DISCLOSURE_BOUNDARY_OWNERS.set((*_DISCLOSURE_BOUNDARY_OWNERS.get(), owns_collector))
     try:
@@ -614,10 +641,14 @@ def emit_boundary_receipt(
                 event["bounded_evidence"] = True
             receipts.append_event(collector.vault_root, **event)
 
+    retry = _DISCLOSURE_RETRY.get()
+    if retry is not None and retry.boundary_id != collector.boundary_id:
+        retry = None
     try:
-        if collector.credential_redactions:
+        if collector.credential_redactions and not (retry is not None and retry.credential_committed):
             append(
                 event_type="credential_block",
+                **({"on_commit": retry.mark_credential_committed} if retry is not None else {}),
                 event_id=uuid.uuid5(uuid.NAMESPACE_URL, f"credential:{collector.boundary_id}").hex,
                 payload={
                     "count": collector.credential_redactions,

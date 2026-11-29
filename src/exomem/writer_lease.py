@@ -9394,9 +9394,12 @@ def _collection_store_thread(func):
                     wire = current_records_release()
                     records_query = records_snapshot_principal(effective_principal()) and (wire is None or wire.before[1])
                 if server is not None and read_only and (import_status or records_query):
+                    from .governance.egress import disclosure_retry_scope
+
                     # These reads can answer from the last commit while a batch occupies the store thread.
-                    return server.read_beside(lambda: func(command, *injected, **kwargs), initial=routing.proof,
-                                              collection=kwargs.get("collection"), records_query=records_query)
+                    with disclosure_retry_scope(Path(injected[0])) if records_query else nullcontext():
+                        return server.read_beside(lambda: func(command, *injected, **kwargs), initial=routing.proof,
+                                                  collection=kwargs.get("collection"), records_query=records_query)
                 if server is not None:
                     if needs_acquisition_request(command.name, kwargs):
                         return server.call_record_request(
