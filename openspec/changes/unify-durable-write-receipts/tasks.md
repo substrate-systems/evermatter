@@ -26,6 +26,9 @@ Use the shipped `retain-failed-write-receipts` and `scope-queued-write-receipts`
 - [ ] 5.2 Replace the once-only failure notice with an `unsettled_writes` block on every recall and write reply, read from the intake on each reply. Verify own saves stay named until applied or dismissed, a reply that timed out loses nothing, another owner login sees only a count, and an unreadable intake shows unknown.
 - [ ] 5.3 List failed saves newest first with a continuation in the local intake command and the owner's queued-write review. Verify that open saves keep their queue positions, a page cut at its limit reports the total, and the continuation repeats no save.
 - [ ] 5.4 Answer a covered save that meets `MUTATION_ACKNOWLEDGEMENT_PENDING` with the receipt of a save that settles through the earlier claim. Verify the reference settles to the first claim's outcome without a second write.
+- [ ] 5.5 Run the files a covered Source batch has not stored after its acknowledgement-pending reply under the receipt's own allowance or the drainer, never the caller's spent budget.
+- [ ] 5.6 Keep each file's outcome of a partly stored Source batch on its receipt until every failed file is applied or the receipt is dismissed, without the implicit-key replay record or download URLs.
+- [ ] 5.7 Keep the original bytes of files that fail after the pending reply with the receipt, within the admission byte cap, and record an over-cap file failed with its reason. Verify end to end with an eight-file batch that stores three and fails five: the per-file outcome and the retained bytes survive past the replay record's 600 s.
 
 ## 4. Integration
 

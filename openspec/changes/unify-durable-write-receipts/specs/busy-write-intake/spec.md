@@ -79,6 +79,30 @@ A covered save that meets `MUTATION_ACKNOWLEDGEMENT_PENDING` SHALL get, in place
 - **THEN** the reply is a receipt whose commit is unconfirmed, with a `queued_write.ref`
 - **AND** checking that reference reports the outcome of the earlier claim once it settles, without running the write again
 
+### Requirement: A covered Source batch that answers pending finishes as its receipt
+
+After a covered `save_source` batch answers `MUTATION_ACKNOWLEDGEMENT_PENDING` with its reference, its remaining files SHALL run as that receipt's work. The receipt SHALL keep each file's outcome, and the original bytes of each file that fails, until it settles.
+
+#### Scenario: The rest of a batch runs after the caller has gone
+
+- **WHEN** a covered batch of eight files answers `MUTATION_ACKNOWLEDGEMENT_PENDING` after storing some of them
+- **AND** the caller's request budget is spent
+- **THEN** each remaining file waits for the vault boundary under the receipt's own allowance
+- **AND** no file is recorded failed only because the caller's budget ran out
+
+#### Scenario: A partly stored batch keeps its per-file outcome
+
+- **WHEN** three files of such a batch are stored and five fail because the boundary stays busy
+- **THEN** checking the reference reports each file's outcome, with the stored files' references
+- **AND** the receipt stays in `unsettled_writes` and the owner lists until each failed file is applied or the receipt is dismissed
+- **AND** it still reports the same outcomes after the implicit-key replay record has expired
+
+#### Scenario: Failed files keep their bytes within the cap
+
+- **WHEN** a file fails after the pending reply
+- **THEN** the receipt keeps its original bytes, so applying it later needs neither the caller nor its download URL
+- **AND** a file whose bytes would exceed the admission byte cap is recorded failed with that reason, and the other files keep theirs
+
 ### Requirement: Admission remains bounded under backlog
 
 The service SHALL bound accepted work by its configured open-save count and retained bytes. Attachment preparations SHALL reserve capacity before writing bytes and transfer it to the receipt at acceptance. A save beyond either bound SHALL receive a retryable refusal before acceptance. Existing receipts keep their order and report the reason while a temporary dependency keeps them waiting.

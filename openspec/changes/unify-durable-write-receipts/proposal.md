@@ -9,6 +9,7 @@ Saves accepted as queued can also fail later in the background, and nobody learn
 - Record a save in the existing intake before the store can take it. Return one reference that the caller can check until it has a terminal outcome.
 - Report accepted, committed, and failed states with the same reference. Keep uncertainty visible when recovery cannot establish whether a write committed.
 - Answer a covered save that meets `MUTATION_ACKNOWLEDGEMENT_PENDING` with a receipt that settles through the earlier claim, so the caller has a reference to check.
+- Finish a covered Source batch that answers pending as its receipt's work: run its remaining files under their own allowance, keep each file's outcome and the failed files' original bytes on the receipt.
 - Show a caller its accepted writes alongside recall, direct reads, and search. Keep their proposed contents out of canonical results.
 - Keep the same reference on a resend and recheck the caller's authority before applying the save or releasing its receipt.
 - Before acceptance, check only what the request decides. Leave refusals that read vault state to the replay.

@@ -86,6 +86,10 @@ List open saves in arrival order, then failed saves with the most recently accep
 
 On a covered save, `MUTATION_ACKNOWLEDGEMENT_PENDING` means that an earlier claim on the same identity is still executing. The service records a receipt for that identity, marked as possibly committed, and returns that receipt in place of the refusal. The drainer resolves the receipt through the same canonical identity, so it reads the earlier claim's terminal and never executes a second write. Stdio, the CLI, REST calls without an idempotency key, Cloud cells, delegated sessions and a refusal raised by a check after the write returned are outside this change and keep their current refusal.
 
+### Finish an acknowledgement-pending Source batch as its receipt
+
+A Source batch that answers `MUTATION_ACKNOWLEDGEMENT_PENDING` keeps running in a copy of the caller's request context, whose budget is already spent. Each remaining file then gets one bounded boundary attempt, and a busy vault fails it. The per-file outcome lives only in the implicit-key replay record, which expires, and the inline cleanup deletes the staged bytes of the failed files. The pending reply now carries the receipt's reference, so the remaining files belong to that receipt. They run with an allowance of their own, or the drainer takes them. The receipt keeps each file's outcome until every failed file is applied or the receipt is dismissed. The original bytes of a failed file move into the receipt's retained inputs, within the admission byte cap, and a file over that cap fails with its reason. Dismissal stays per receipt, as it is today. The cap's policy for failed bytes stays deferred (Open policy).
+
 ## Open policy
 
 These choices stay with the operator and are deferred.
