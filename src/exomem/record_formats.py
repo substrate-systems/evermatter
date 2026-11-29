@@ -2671,8 +2671,7 @@ def _selected_query(
             cols = None
             if date_column is None and (date_from or date_to or aggregate) and DEFAULT_DATE_COLUMN in store.fields:
                 # The default date column applies only when the default columns hold it.
-                cols = inferred(store.select(legacy.normalize(columns_available=(), limit=1),
-                                             lead=query_data.INFERENCE_ROWS).leading_row_ids)
+                cols = inferred(store.leading_for_inference(query_data.INFERENCE_ROWS))
             infer = cols is None and (bool(aggregate) or not columns)
             selection = store.select(legacy.normalize(columns_available=cols or (), **arguments),
                                      lead=query_data.INFERENCE_ROWS if infer else 0)

@@ -167,11 +167,28 @@ class _Selecting:
         """The `query_engine.sqlite.LegacySelection` answering ``query`` over the released rows."""
         from ..query_engine import sqlite
 
-        if self._scanned:
+        if self._scanned and getattr(self.adapter.writer.handle, "query_snapshot", None) is not None:
             self.admitted.session.charge_visits(self.admitted.visible_count)
         self._scanned = True  # Admission charged the first pass.
         return sqlite.execute_legacy(self.admitted, query, path=self.manifest.storage.source,
                                      format=self.manifest.storage.strategy, lead=lead)
+
+    def leading_for_inference(self, limit: int) -> tuple[int, ...]:
+        """Use the item-key index for the released summary's first input rows."""
+        from ..query_engine import legacy
+
+        admitted = self.admitted
+        admitted.check()
+        if self.manifest.view_mode == governance.SUMMARY and admitted.membership_sql == "1":
+            # Summary order is item key. Bound visits to retracted rows in its unique index too.
+            rows = admitted.session.connection.execute(
+                "SELECT row_id, retracted_txn FROM item_rows WHERE collection_id = ? ORDER BY item_key LIMIT ?",
+                (admitted.collection_id, 2 * limit),
+            ).fetchall()
+            leading = tuple(row_id for row_id, retracted in rows if retracted is None)[:limit]
+            if len(leading) == limit or len(rows) < 2 * limit:
+                return leading
+        return self.select(legacy.normalize(columns_available=(), limit=1), lead=limit).leading_row_ids
 
     def records(self, row_ids: Sequence[int]) -> record_formats.AdapterSnapshot:
         """The records of ``row_ids`` in that order, built as the whole read builds each one.

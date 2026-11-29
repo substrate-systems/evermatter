@@ -1991,6 +1991,15 @@ def _receipt_marker_generation(
     vault_root: Path, checkpoint: request_budget.ReadCheckpoint | None,
     *, marker_digests: dict[Path, bytes] | None = None,
 ) -> _ReceiptMarkerGeneration:
+    def marker_signature(path: Path, entry: os.stat_result) -> tuple[Any, ...]:
+        physical = _physical_signature(path, entry)
+        if os.name != "nt":
+            return physical
+        witness = _marker_file_signature(root, path)
+        if witness[:-1] != physical:
+            raise LifecycleError("LIFECYCLE_PATH_UNSAFE", "receipt marker identity changed during the read")
+        return witness
+
     if checkpoint is not None:
         checkpoint()
     root = vault_root.resolve(strict=True)
@@ -2009,13 +2018,12 @@ def _receipt_marker_generation(
             entry = path.lstat()
             if not stat.S_ISREG(entry.st_mode) or _receipt_path_is_reparse(entry) or entry.st_size > MAX_MARKER_BYTES:
                 raise LifecycleError("LIFECYCLE_PATH_UNSAFE", "receipt lifecycle marker is unsafe")
-            signature = _physical_signature(path, entry)
+            signature = marker_signature(path, entry)
             if marker_digests is not None:
-                # Only the background refresh reads marker bytes. Windows lstat ctime is a creation
-                # time, so the refresh binds its validation to these exact bytes. A request compares
-                # stat signatures alone to bound its cost; a proof only ever holds validated bytes.
+                # Only the background refresh reads marker bytes. Request-time checks confirm the
+                # same marker through its held-file change witness without replaying evidence.
                 raw = _read_marker_bytes(root, path)
-                if raw is None or _physical_signature(path, path.lstat()) != signature:
+                if raw is None or marker_signature(path, path.lstat()) != signature:
                     raise LifecycleError("LIFECYCLE_PATH_UNSAFE", "receipt marker changed during the read")
                 marker_digests[path] = hashlib.sha256(raw).digest()
             markers.append(signature)

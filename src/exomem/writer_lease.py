@@ -9725,6 +9725,7 @@ def invoke_command(
         release_pin = ExitStack()
         admit_release = None
         records_proof = None
+        records_lifecycle = None
 
         def records_release_timeout():
             return detached.expired_query_refusal() or OpError(
@@ -9734,7 +9735,10 @@ def invoke_command(
         def admit_records_release():
             detached.admit_release()
             if records_proof is not None:
-                store_governance.recheck_records_query_release(Path(injected[0]), detached, records_proof)
+                assert records_lifecycle is not None
+                store_governance.recheck_records_query_release(
+                    Path(injected[0]), detached, records_proof, records_lifecycle, record_release_check,
+                )
                 detached.admit_release()
 
         try:
@@ -9844,6 +9848,11 @@ def invoke_command(
                     ):
                         if record_release_check is not None:
                             record_release_check()
+                        if admit_release is not None and records_proof is not None:
+                            # Prepare any lifecycle history outside the disclosure receipt's append lock.
+                            records_lifecycle = detached.receipt_lifecycle.snapshot(record_release_check)
+                            if records_lifecycle is None:
+                                raise store_governance._StaleQueryHistoryProjection()
                         appended = (emit_boundary_receipt(collector, admit=admit_release) if admit_release is not None
                                     else emit_boundary_receipt(collector))
                         if record_release_check is not None and not appended:

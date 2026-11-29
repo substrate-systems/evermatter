@@ -1479,7 +1479,10 @@ class StoreServer:
     """
 
     def __init__(self, root, manager):
+        from ..governance.lifecycle import ReceiptLifecycle
+
         self.root, self.manager = root, manager
+        self._records_lifecycle = ReceiptLifecycle(root)
         self.session = self.runtime = None
         self.refusal = ("COLLECTION_STORE_UNAVAILABLE", "the collection store is opening")
         self._stack = None
@@ -1884,6 +1887,7 @@ class StoreServer:
             if records_query:
                 snapshot.pin_release = pin_query_release
                 snapshot.admit_release = admit_query_release
+                snapshot.receipt_lifecycle = self._records_lifecycle
 
             if initial is not None:
                 scope.enter_context(ownership.read_scope(

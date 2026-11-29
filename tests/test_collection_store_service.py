@@ -1818,7 +1818,7 @@ def test_optional_delegated_authority_keeps_records_on_ordinary_dispatch(service
 @pytest.mark.parametrize("service", [sqlite_text(manifest_text().replace(
     "    count: {type: integer}\n", "    date: {type: date}\n",
 ))], indirect=True)
-def test_contended_records_charge_both_date_inference_and_selection(service, monkeypatch):
+def test_contended_records_infer_default_date_within_one_scan_allowance(service, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
 
     from exomem.query_engine import runtime as query_runtime
@@ -1835,12 +1835,8 @@ def test_contended_records_charge_both_date_inference_and_selection(service, mon
         holder = worker.submit(server.call, occupy, wake_maintenance=False)
         try:
             assert occupied.wait(5)
-            monkeypatch.setitem(query_runtime.PROFILES["records"], "max_row_visits", 2)
-            inferred = call(root, "record_memory", **query)
             monkeypatch.setitem(query_runtime.PROFILES["records"], "max_row_visits", 1)
-            with pytest.raises(OpError) as limited:
-                call(root, "record_memory", **query)
-            assert limited.value.code == "QUERY_COST_LIMIT"
+            inferred = call(root, "record_memory", **query)
             explicit = call(root, "record_memory", date_column="date", **query)
             assert inferred["snapshot"] == explicit["snapshot"]
             assert not holder.done()
@@ -2217,13 +2213,13 @@ def test_a_store_handoff_waits_for_records_receipt_admission(service, monkeypatc
 @pytest.mark.parametrize("service", [sqlite_text(manifest_text().replace(
     "    count: {type: integer}\n", "    target_path: {type: string}\n",
 ))], indirect=True)
-@pytest.mark.parametrize("change", ["update", "withhold-off-page", "host-ceiling"])
+@pytest.mark.parametrize("change", ["update", "withhold-off-page", "host-ceiling", "lifecycle-marker"])
 def test_records_receipt_admission_rechecks_the_page_after_filtering(service, monkeypatch, change):
     from concurrent.futures import ThreadPoolExecutor
 
     from test_governance_egress import write_rule, write_scope
 
-    from exomem.governance import connector_boundary, egress, receipts
+    from exomem.governance import connector_boundary, egress, lifecycle, receipts
 
     root, server = service.root, runtime._server(service.root)
     page = call(root, "remember", title="Release witness", slug="release-witness", suggestions=False,
@@ -2235,6 +2231,7 @@ def test_records_receipt_admission_rechecks_the_page_after_filtering(service, mo
     if hide:
         query.update(limit=1, sort_by="title")
     requirement = root / connector_boundary.requirement_relative_path()
+    marker = lifecycle._tombstone_root(root) / "fixture-marker.json"
     original = call(root, "record_memory", **query)
     row = next(row for row in original["rows"] if row["title"] == "Before")
     if hide:
@@ -2285,6 +2282,9 @@ def test_records_receipt_admission_rechecks_the_page_after_filtering(service, mo
             elif change == "host-ceiling":
                 # Simulate an incomplete host configuration with the same request memo key.
                 requirement.write_bytes(b"{}")
+            elif change == "lifecycle-marker":
+                marker.parent.mkdir(parents=True, exist_ok=True)
+                marker.write_text("{}", encoding="utf-8")
             else:
                 changed = call(root, "record_memory", action="update", collection=CID, item_key=LATER,
                                changes={"title": "After"}, why="correct the row", expected_container_hash=container,
@@ -2300,7 +2300,9 @@ def test_records_receipt_admission_rechecks_the_page_after_filtering(service, mo
             finally:
                 if change == "host-ceiling":
                     requirement.unlink(missing_ok=True)
-            assert held.value.code == "COLLECTION_STORE_BUSY"
+                if change == "lifecycle-marker":
+                    marker.unlink(missing_ok=True)
+            assert held.value.code == ("COLLECTION_NOT_FOUND" if change == "lifecycle-marker" else "COLLECTION_STORE_BUSY")
         else:
             fresh = reading.result(timeout=5)
     if hide:

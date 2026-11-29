@@ -500,13 +500,15 @@ def records_query_release_proof(value: Any) -> _CanonicalInspectionEvidence | No
     return evidence if evidence is not None and evidence.query_sources is not None else None
 
 
-def recheck_records_query_release(root: Path, handle, evidence: _CanonicalInspectionEvidence) -> None:
+def recheck_records_query_release(root: Path, handle, evidence: _CanonicalInspectionEvidence,
+                                  lifecycle_proof: lifecycle.ReceiptLifecycleProof, checkpoint) -> None:
     """Prove the complete page, including metadata about rows beyond its limit."""
     try:
         with (state_paths.outside_resolution_scope(), state_paths.resolution_scope(),
               policy.outside_request_policy_snapshot(), connection.store_reader(handle.path) as reader):
             reader.execute("BEGIN")
-            with closing(OperationAuthorization(root, reader, mutation=False)) as operation:
+            with closing(OperationAuthorization(root, reader, mutation=False,
+                                                tombstones=lifecycle_proof.tombstones)) as operation:
                 operation._validate_evidence_binding(handle, evidence)
                 state = evidence.query_sources
                 if (state is None or state.summary_release_basis is None
@@ -515,6 +517,8 @@ def recheck_records_query_release(root: Path, handle, evidence: _CanonicalInspec
                         or operation.uniform_summary_snapshot(state.collection_id) is None):
                     operation.refuse(_StaleQueryHistoryProjection)
                 operation._require_query_sources(state, owner_only=True)
+                if not handle.receipt_lifecycle.current(lifecycle_proof, checkpoint):
+                    operation.refuse(_StaleQueryHistoryProjection)
     except _StaleQueryHistoryProjection:
         raise
     except (collections.CollectionError, connector_boundary.BoundaryUnavailable):
@@ -1197,13 +1201,13 @@ class OperationAuthorization:
     """One policy/time/access/authority snapshot, with grants grouped by subject."""
 
     def __init__(self, root: Path, conn: sqlite3.Connection, *, mutation: bool, cache=None,
-                 ownership_proof=None) -> None:
+                 ownership_proof=None, tombstones: frozenset[str] | None = None) -> None:
         self.root, self.conn, self.mutation = root, conn, mutation
         self.cache = cache or ReleaseCache(conn)
         self.policy = policy.load(root)
         self.who = effective_principal()
         self.now = int(time.time())
-        self.tombstones = lifecycle.tombstoned_paths(root)
+        self.tombstones = lifecycle.tombstoned_paths(root) if tombstones is None else tombstones
         self.access_fingerprint, self.access, self.access_blocked = access._policy_state(root)
         self.context = self.who.verified_authorization_session
         self.purpose = self.who.purpose
