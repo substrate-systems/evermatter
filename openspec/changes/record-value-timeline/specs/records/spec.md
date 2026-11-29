@@ -189,7 +189,7 @@ A selection whose rows hold more versions than the documented direct bound SHALL
 - **THEN** both return the same spans, totals and order
 
 #### Scenario: A small collection answers at once
-- **WHEN** a caller asks for a timeline on a 200-row collection with no built index
+- **WHEN** a caller asks for a timeline whose selected rows hold at most the direct bound of versions, and the field has no built index
 - **THEN** the reply returns the spans without a warming refusal
 
 #### Scenario: A ready index answers a small selection
