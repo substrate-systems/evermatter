@@ -21,6 +21,12 @@ The service SHALL persist a covered save and all inputs needed to resume it befo
 - **THEN** the receipt covers the files in durable custody
 - **AND** the receipt keeps the other files' specific acquisition refusals
 
+#### Scenario: A save the command would refuse is not accepted
+
+- **WHEN** the store is occupied and a save carries an input that the command's own validation refuses, such as a field value outside the collection schema, a row named by its record id where the edit needs its row id, or an episode entry over its length limit
+- **THEN** the service returns that validation refusal at once, with the same code and remediation that commit would give
+- **AND** it issues no receipt, so no failure appears later for the caller to miss
+
 ### Requirement: The same receipt resolves to one terminal outcome
 
 The service SHALL settle each accepted reference as committed or failed with a reason. It SHALL treat unsettled commit evidence as unknown and never replay it automatically. A matching resend within the retry window SHALL return the same reference, including when it failed. The service SHALL verify current authority at receipt lookup and before application.
@@ -64,6 +70,40 @@ The service SHALL bound accepted work by its configured open-save count and reta
 - **WHEN** the per-vault count or byte bound prevents admission
 - **THEN** the caller receives the retryable refusal and no accepted reference
 - **AND** the service can still settle receipts already in the queue
+
+### Requirement: Every verified owner login learns of a failed save
+
+When a queued save fails, the service SHALL tell the next admitted save of every verified owner login, not only the login that sent it. The originating login SHALL keep the full failure notice. Every other login SHALL receive the count, acceptance time, command and error code of each failed save, and SHALL NOT receive its reference, arguments or outcome details.
+
+#### Scenario: A save from one client fails and another client saves later
+
+- **WHEN** a save sent by one owner client fails and a different owner client makes its next admitted save
+- **THEN** that response tells the second client that one save from another client failed, with its time, command and error code
+- **AND** it withholds the failed save's reference and arguments
+
+#### Scenario: The originating login saves again
+
+- **WHEN** the login that sent a failed save makes its next admitted save
+- **THEN** it receives the full failure notice with the reference it can check
+
+### Requirement: Each login hears of each failure once
+
+Each verified owner login SHALL receive each failure notice once. The service SHALL track delivery with one cursor per login over failed saves, so delivery cost does not grow with the number of logins times the number of failures.
+
+#### Scenario: A login saves twice after a failure
+
+- **WHEN** a login has received the notice for a failed save and makes another admitted save
+- **THEN** the second response carries no notice for that failure
+
+### Requirement: The owner list shows the newest failures
+
+The local administrative intake list and the owner's queued-write review SHALL list failed saves newest first and SHALL page through the rest. A list cut at its limit SHALL say how many failed saves it left out.
+
+#### Scenario: More failed saves wait than one page holds
+
+- **WHEN** more failed saves wait than the list limit
+- **THEN** the first page holds the newest failed saves
+- **AND** the response gives the total and a continuation for the older ones
 
 ## MODIFIED Requirements
 

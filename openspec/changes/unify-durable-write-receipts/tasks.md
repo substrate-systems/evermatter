@@ -20,6 +20,12 @@ Use the shipped `retain-failed-write-receipts` and `scope-queued-write-receipts`
 - [x] 3.2 Verify the handover to the existing committed overlay and the removal of failed writes. Exercise both outcomes over MCP with the durable projection delayed.
 - [ ] 3.3 Teach the public tool contract to check the same reference until it settles. Prove with a real model that accepted, failed, and unknown results do not lead to duplicate writes or canonical claims. Obtain spend authority before any metered run.
 
+## 5. Failure visibility
+
+- [ ] 5.1 Refuse at admission every queued save that the command's own validation refuses. Verify a schema enum value, a record id used as a row id, and an oversized episode entry each return the commit refusal with no receipt while the store is held.
+- [ ] 5.2 Tell every verified owner login once about a failed save, with a content-free notice for logins that did not send it. Verify two clients under one owner, a revoked login, and per-login once-only delivery.
+- [ ] 5.3 List failed saves newest first with a continuation in the local intake command and the owner's queued-write review. Verify a page cut at its limit reports the total.
+
 ## 4. Integration
 
 - [ ] 4.1 Exercise accepted, committed, and failed responses on the installed candidate in disposable state. Verify old canonical identities, non-attachment receipts, and old raw-handle rows with live or expired handles and with interrupted effects. With acceptance off after rollback, match a handle renewed for the first time, drop the reply, expire the handle, and retry it.
