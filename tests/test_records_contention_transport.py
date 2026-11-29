@@ -43,7 +43,8 @@ from exomem.query_engine.runtime import current_deadline
     "revoked-during-proof", "receipt-storage-unavailable", "compatible-appends", "connector-restricted",
     "new-hold", "access-after-store-read", "access-comment-at-cutoff", "access-comment-after-cutoff",
     "contributor-before-cutoff", "contributor-after-cutoff", "credential-reread", "deadline-in-final-marker-check",
-    "brief-writer-lock", "revoked-at-connector-check",
+    "brief-writer-lock", "revoked-at-connector-check", "access-during-origin", "queued-access-during-origin",
+    "connector-revised-during-origin",
 ])
 async def test_records_wire_disclosure_matches_the_sidecar_commit(
     managed, service, monkeypatch, tmp_path, surface, cut,  # noqa: F811 - shared pytest fixtures
@@ -106,11 +107,17 @@ async def test_records_wire_disclosure_matches_the_sidecar_commit(
             finish.set()
             await asyncio.get_running_loop().run_in_executor(None, change_witness)
             retired.set()
+        if not retired.is_set() and (source_fixed.is_set() or cut.startswith("queued-") and prepared.is_set()):
+            if cut in {"access-during-origin", "queued-access-during-origin"}:
+                access.access_config_path(root).write_text("excluded: ['Records/**']\n", encoding="utf-8")
+                retired.set()
+            elif cut == "connector-revised-during-origin":
+                retired.set()
         still_live = (cut.startswith("queued-") or cut in {"receipt-storage-unavailable", "compatible-appends",
                       "connector-restricted", "new-hold", "access-after-store-read", "contributor-before-cutoff",
                       "contributor-after-cutoff", "credential-reread", "access-comment-at-cutoff",
                       "access-comment-after-cutoff", "deadline-in-final-marker-check", "brief-writer-lock",
-                      "revoked-at-connector-check"}
+                      "revoked-at-connector-check", "access-during-origin", "connector-revised-during-origin"}
                       or not retired.is_set())
         return still_live and await real_origin_check(who)
 
@@ -234,11 +241,13 @@ async def test_records_wire_disclosure_matches_the_sidecar_commit(
             assert await authority.revoke_bearer(bearer, reason="fixture logout")
             assert await authority.validate(bearer) is None
 
-        def check_boundary_then_revoke(release):
-            require_boundary(release)
-            assert source_fixed.is_set()
-            asyncio.run_coroutine_threadsafe(revoke(), loop).result(timeout=3)
-            retired.set()
+        def check_boundary_then_revoke(release, **kwargs):
+            revision = require_boundary(release, **kwargs)
+            if not retired.is_set():
+                assert source_fixed.is_set()
+                asyncio.run_coroutine_threadsafe(revoke(), loop).result(timeout=3)
+                retired.set()
+            return revision
 
         monkeypatch.setattr(RecordsRelease, "require_boundary", check_boundary_then_revoke)
     if cut == "brief-writer-lock":
@@ -249,12 +258,14 @@ async def test_records_wire_disclosure_matches_the_sidecar_commit(
                 retired.set()
                 time.sleep(0.1)
 
-        def check_boundary_then_hold(release):
+        def check_boundary_then_hold(release, **kwargs):
             nonlocal lock_holder
-            require_boundary(release)
-            lock_holder = threading.Thread(target=hold_local_writer)
-            lock_holder.start()
-            assert retired.wait(1)
+            revision = require_boundary(release, **kwargs)
+            if lock_holder is None:
+                lock_holder = threading.Thread(target=hold_local_writer)
+                lock_holder.start()
+                assert retired.wait(1)
+            return revision
 
         monkeypatch.setattr(RecordsRelease, "require_boundary", check_boundary_then_hold)
     if cut == "deadline-in-final-marker-check":
@@ -269,12 +280,16 @@ async def test_records_wire_disclosure_matches_the_sidecar_commit(
             return marker_ancestry(root)
 
         monkeypatch.setattr(lifecycle, "_receipt_marker_ancestry", expire_during_scan)
-    if cut == "connector-restricted":
+    if cut in {"connector-restricted", "connector-revised-during-origin"}:
         release_view = connector_boundary.release_view
 
         def check_boundary(root, who):
             revision, unrestricted = release_view(root, who)
-            return revision, unrestricted and not retired.is_set()
+            if not retired.is_set():
+                return revision, unrestricted
+            if cut == "connector-revised-during-origin":
+                return (*revision, "fixture-change"), unrestricted
+            return revision, False
 
         monkeypatch.setattr(connector_boundary, "release_view", check_boundary)
     if cut.startswith("queued-"):
@@ -357,7 +372,8 @@ async def test_records_wire_disclosure_matches_the_sidecar_commit(
                     assert not committed_disclosures
                 else:
                     assert "Witnessed row" in response.text and len(committed_disclosures) <= 1
-            elif cut in {"access-after-store-read", "access-comment-at-cutoff", "access-comment-after-cutoff"}:
+            elif cut in {"access-after-store-read", "access-comment-at-cutoff", "access-comment-after-cutoff",
+                         "access-during-origin"}:
                 assert source_proof_attempts == 1
                 assert "Witnessed row" not in response.text
                 assert "COLLECTION_STORE_BUSY" in response.text

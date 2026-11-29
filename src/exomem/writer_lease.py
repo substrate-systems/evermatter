@@ -9756,7 +9756,12 @@ def invoke_command(
                     if not lifecycle.receipt_markers_absent(root, request_budget.checkpoint):
                         store_governance.OperationAuthorization.refuse(store_governance._StaleQueryHistoryProjection)
                     access_stamp = store_governance.recheck_records_query_release(root, detached, records_proof)
-                # The canonical transaction fixes the source cutoff before release authority is checked.
+                wire_revision = transport_release.require_boundary() if transport_release is not None else None
+                if transport_release is not None:
+                    transport_release.require_origin()
+                if detached is not None:
+                    detached.admit_release()
+                # Confirm local authority across the origin lookup without moving the source cutoff.
                 with policy.bounded_empty_release_policy(root) as empty:
                     current_access = access.publication_policy_snapshot(root) if empty else None
                     if (current_access is None or current_access.fingerprint != access_stamp
@@ -9767,11 +9772,7 @@ def invoke_command(
                             raise store_connection.busy("Records authority changed before the query could be released")
                         raise AuthorizationContextUnavailable()
                     if transport_release is not None:
-                        transport_release.require_boundary()
-                if detached is not None:
-                    detached.admit_release()
-                if transport_release is not None:
-                    transport_release.require_origin()
+                        transport_release.require_boundary(same_as=wire_revision)
                 yield
 
         def disclosure_committed() -> None:

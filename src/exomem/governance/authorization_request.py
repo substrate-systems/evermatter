@@ -74,12 +74,13 @@ class RecordsRelease:
             raise AuthorizationContextUnavailable()
         check()
 
-    def require_boundary(self) -> None:
+    def require_boundary(self, *, same_as: tuple | None = None) -> tuple:
         with state_paths.outside_resolution_scope():
-            _, unrestricted = self.boundary_view()
-        if not (unrestricted and self.before[1]):
+            revision, unrestricted = self.boundary_view()
+        if not (unrestricted and self.before[1]) or (same_as is not None and revision != same_as):
             raise AuthorizationContextUnavailable()
         request_budget.checkpoint()
+        return revision
 
 
 _RECORDS_RELEASE: ContextVar[RecordsRelease | None] = ContextVar("exomem_records_release", default=None)
