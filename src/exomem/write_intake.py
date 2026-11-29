@@ -561,9 +561,8 @@ def mark_replay_reached_commit() -> None:
     if replay is None:
         return
     with replay.lock:
-        # Work that outlived its replay commits as designed: the requeue of an uncertain
-        # outcome already marked its identity, so no reclaim replays it under a fresh one.
-        if replay.commit_reached or replay.closed:
+        # A late worker can commit only if its replay recorded the marker before closing.
+        if replay.commit_reached:
             return
         try:
             _mark_commit_reached(replay)
@@ -593,7 +592,7 @@ def _mark_uncertain(replay: _Replay) -> None:
 
 def _mark_commit_reached(replay: _Replay) -> None:
     conn, claim = replay.conn, replay.claim
-    if conn is None:
+    if replay.closed or conn is None:
         raise RuntimeError("the replay has no open intake connection")
     conn.execute("BEGIN IMMEDIATE")
     try:
@@ -1014,16 +1013,19 @@ class Drainer:
                 self._open, self._indexed = open_count, True
                 self._open_origins, self._finished_origins = open_origins, finished_origins
                 self._terminal_coverage_from = terminal_coverage_from
-                self._unresolved_origins = {
-                    entry["origin"]: entry["id"] for entry in reversed(unresolved_origins[:_UNRESOLVED_CACHE_LIMIT])
-                    if entry["unresolved"] and entry["origin"] is not None
-                }
-                self._unresolved_missing = len(unresolved_origins) > _UNRESOLVED_CACHE_LIMIT
+                self._replace_unresolved_origins(unresolved_origins)
                 self._retry_indexes_needed = retry_indexes_needed
                 self._scope_index_needed = scope_index_needed
                 self._condition.notify_all()
                 return
         raise RuntimeError("acceptances kept overlapping the intake index read")
+
+    def _replace_unresolved_origins(self, rows: list[sqlite3.Row]) -> None:
+        self._unresolved_origins = {
+            entry["origin"]: entry["id"] for entry in reversed(rows[:_UNRESOLVED_CACHE_LIMIT])
+            if entry["unresolved"] and entry["origin"] is not None
+        }
+        self._unresolved_missing = len(rows) > _UNRESOLVED_CACHE_LIMIT
 
     def _refresh_open(self) -> None:
         """Recount open saves read-only; a failed read keeps the last known count."""
@@ -1097,11 +1099,21 @@ class Drainer:
             self._scope_retry_at = time.monotonic() + _SCOPE_BATCH_INTERVAL
             return _SCOPE_BATCH_INTERVAL
         try:
-            self._load(expect_store=True, deadline=time.monotonic() + _SCOPE_BATCH_SECONDS)
+            with self._condition:
+                seen = self._origin_revision
+            with _bounded_receipt_snapshot(self.vault_root) as conn:
+                unresolved_origins = write_intake_access.recent_unresolved(conn, _UNRESOLVED_CACHE_LIMIT + 1)
         except (OSError, sqlite3.Error, RuntimeError, OpError):
             # Keep the conservative overflow answer until the indexed lookup can replace it.
             self._scope_retry_at = time.monotonic() + _SCOPE_INDEX_RETRY_SECONDS
             return _SCOPE_INDEX_RETRY_SECONDS
+        with self._condition:
+            if self._origin_revision != seen:
+                self._scope_retry_at = time.monotonic() + _SCOPE_BATCH_INTERVAL
+                return _SCOPE_BATCH_INTERVAL
+            self._replace_unresolved_origins(unresolved_origins)
+            self._scope_index_needed = False
+            self._condition.notify_all()
         return math.inf
 
     def _prepare_scope_alias(self) -> float:
@@ -1530,6 +1542,8 @@ class Admission:
     declared_refusal: Callable[[], Exception | None] | None = None
     #: The call's arguments, whose own references the terminal filter leaves as sent.
     arguments: Mapping[str, Any] = field(default_factory=dict)
+    #: A verified authorization session can share the execution identity, but never receives custody or a receipt.
+    claim_only: bool = False
     _released: bool = field(default=False, init=False, repr=False)
 
     @property
@@ -1547,9 +1561,8 @@ class Admission:
     def run(self, call: Callable[[], Any]) -> Any:
         """Run the save, or queue it when the boundary stays busy.
 
-        A save that never meets contention reads no store: a resend is recognised from the
-        drainer's in-memory index. Any intake fault before `call()` runs the save as if the
-        intake were off, and a fault while accepting keeps the original busy refusal.
+        A fresh save skips the intake store while the in-memory claim index has coverage.
+        If the index lacks coverage, the durable lookup has to establish that dispatch is safe.
         """
         started = time.monotonic()
         # One expiry instant covers both the identity probe and its authorized read.
@@ -1560,14 +1573,16 @@ class Admission:
         retry_work_deadline = started + _STORE_TIMEOUT_SECONDS
         in_flight = False
         after_wait = None
+        rewound = False
         try:
             known = self._enter_origin()
+            checked_at = min(checked_at, time.time())
             in_flight = known is None
         except OpError:
             raise
-        except Exception:  # noqa: BLE001 - an intake fault must not stop an ordinary save
+        except Exception as error:  # noqa: BLE001 - no execution without a reliable admission check
             log.warning("write intake could not check a resend of a %s save", self.command.name, exc_info=True)
-            known = None
+            raise _scoped_retry_unavailable() from error
         if known is not None:
             initially_open = known[0] if known[1] in _OPEN_STATES else None
             # Before the legacy index exists, startup only cached applied terminals.
@@ -1578,13 +1593,17 @@ class Admission:
                 return answer
             # A disappeared receipt can admit a new save. Recheck after acquiring exclusive admission.
             after_wait = self._enter_origin(hold_known=True)
+            # A replacement may have settled under a rewind while this send was out of admission.
+            resumed_at = time.time()
+            rewound = resumed_at < checked_at
+            checked_at = min(checked_at, resumed_at)
             in_flight = True
         try:
             # A known receipt must still answer if the legacy database is temporarily unavailable.
             self.drainer.prepare_retained_origins(retry_deadline, work_deadline=retry_work_deadline)
             retained = self.drainer.retained_origin(self.origin) or after_wait
             held_open = after_wait[0] if after_wait is not None and after_wait[1] in _OPEN_STATES else None
-            if retained is not None and (retained != known or held_open is not None):
+            if retained is not None and (retained != known or held_open is not None or rewound):
                 answer = self._known_answer(*retained, checked_at=checked_at, observed_open=held_open)
                 if answer is not None:
                     return answer
@@ -1652,7 +1671,7 @@ class Admission:
         return True
 
     def _run_in_flight(self, call: Callable[[], Any], started: float, deadline: float) -> Any:
-        if not enabled() or not self.drainer.running:
+        if self.claim_only or not enabled() or not self.drainer.running:
             return call()
         try:
             backlog = self.drainer.has_backlog()
@@ -1697,6 +1716,10 @@ class Admission:
     def _known_answer(
         self, intake_id: str, state: str, *, checked_at: float, observed_open: str | None = None,
     ) -> dict[str, Any] | None:
+        if self.claim_only:
+            if observed_open is not None or state in _OPEN_STATES or self._durable_claim(checked_at) is not None:
+                raise _receipt_unavailable(write=True)
+            return None
         self._check_receipt_access(record_delivery=False)
         if observed_open is None and state in _OPEN_STATES:
             observed_open = intake_id
@@ -2026,6 +2049,7 @@ def admission(command: Any, injected: tuple[Any, ...], kwargs: Mapping[str, Any]
     )
     from .governance import principal as principal_module
     from .governance.egress import SelectorCoverageError
+    from .governance.raw_protection import is_owner
 
     control_names = writer_lease.invoke_control_arguments()
     arguments = {key: value for key, value in kwargs.items() if key not in control_names}
@@ -2034,8 +2058,10 @@ def admission(command: Any, injected: tuple[Any, ...], kwargs: Mapping[str, Any]
             return None
     except SelectorCoverageError:
         return None
-    principal = principal_record(principal_module.current_principal())
-    if principal is None or not write_intake_access.scopes(principal):
+    who = principal_module.current_principal()
+    principal = principal_record(who)
+    claim_only = who is not None and who.verified_authorization_session is not None and is_owner(who)
+    if not claim_only and (principal is None or not write_intake_access.scopes(principal)):
         return None
     try:
         # JSON mode: a typed argument (an MCP operation model) is stored as the JSON it came from.
@@ -2066,13 +2092,16 @@ def admission(command: Any, injected: tuple[Any, ...], kwargs: Mapping[str, Any]
         command=command,
         encoded=encoded,
         control=control,
-        principal=principal,
+        principal=principal or {},
         surface=surface_record(),
         origin=origin[0],
         origin_ttl=origin[1],
-        refusal=refusal_before_queueing(command, jsonable),
-        declared_refusal=lambda: declared_refusal_before_queueing(command, jsonable, drainer.vault_root),
+        refusal=None if claim_only else refusal_before_queueing(command, jsonable),
+        declared_refusal=None if claim_only else (
+            lambda: declared_refusal_before_queueing(command, jsonable, drainer.vault_root)
+        ),
         arguments=jsonable,
+        claim_only=claim_only,
     )
 
 
@@ -2247,7 +2276,8 @@ def with_failure_notice(admission: Admission, result: Any) -> Any:
     Only an admitted save carries the notice: a replay, a read, a delegated caller or an unkeyed
     save has no admission, so none of them uses a failure up where the owner would not see it.
     """
-    if not isinstance(result, Mapping) or result.get("success") is False or isinstance(result.get("error"), Mapping):
+    if (admission.claim_only or not isinstance(result, Mapping) or result.get("success") is False
+            or isinstance(result.get("error"), Mapping)):
         return result
     if result.get("queued_write") is not None or result.get("replayed") is True:
         return result

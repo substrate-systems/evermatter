@@ -422,6 +422,41 @@ def test_a_v1_intake_reopens_uncertain_history_without_rebuilding_its_indexes(
     assert len(_pages_titled(vault, "Queued save 23")) == 1
 
 
+@pytest.mark.parametrize("settled", [False, True])
+def test_a_verified_authorization_session_cannot_repeat_or_read_an_existing_claim(
+    vault, managers, drainer, settled,
+):
+    from exomem.governance.authorization_session_lifecycle import AuthorizationSessionContext
+
+    _, holder = managers
+    owner = local_owner_principal(surface="mcp")
+    context = AuthorizationSessionContext(
+        session_id="authorization-session:0123456789abcdef0123456789abcdef",
+        principal_id=owner.audience_id, issuer_family=owner.issuer_family,
+        cell_id="fixture-cell", logical_vault_id="fixture-vault", keyring_id="fixture-keyring",
+        credential_generation=1, expires_at=int(time.time()) + 600,
+    )
+    delegated = owner.with_verified_authorization_session(context, issuer_family=context.issuer_family)
+    remember = _command("remember")
+    arguments = _remember_kwargs(vault, 26)
+
+    def resend():
+        with pytest.raises(OpError) as withheld:
+            _send(remember, vault, arguments, principal=delegated)
+        assert withheld.value.code == "QUEUED_WRITE_NOT_FOUND"
+        assert withheld.value.details["committed"] is None
+        assert original not in json.dumps(withheld.value.as_public_dict())
+
+    with _Hold(holder, vault):
+        original = _send(remember, vault, arguments, principal=owner)["queued_write"]["ref"]
+        if not settled:
+            resend()
+    _wait_for_state(vault, original, "applied")
+    if settled:
+        resend()
+    assert len(_pages_titled(vault, "Queued save 26")) == 1
+
+
 def test_a_warm_intake_keeps_confirmed_failure_history_off_a_fresh_save(vault, managers, drainer, monkeypatch):
     write_intake.stop(vault)
     with write_intake._write(vault, create=True) as database:
@@ -3420,6 +3455,63 @@ def test_two_resends_after_dismissal_take_one_new_admission(vault, managers, dra
     assert len(_pages_titled(vault, "Queued save 38")) == 1
 
 
+def test_a_retry_takes_the_replacement_that_settles_before_readmission(vault, managers, drainer, monkeypatch):
+    from types import SimpleNamespace
+
+    _, holder = managers
+    claim_head = write_intake._claim_head
+    monkeypatch.setattr(write_intake, "_claim_head", lambda _root: 0.05)
+    command = _command("remember")
+    arguments = _remember_kwargs(vault, 39)
+    (receipt,) = _hold_and_queue(holder, vault, lambda: _send(command, vault, arguments))
+    dismissed = receipt["queued_write"]["ref"]
+    claim = claim_head(vault)
+    write_intake._finish_failed(vault, claim, "STALE_ANCHOR", {"code": "STALE_ANCHOR", "committed": False})
+    write_intake.dismiss(vault, dismissed)
+    answer = write_intake.Admission._stored_answer
+    execute = write_intake.Admission._run_in_flight
+    callers = threading.local()
+    observed_dismissal = threading.Event()
+    resume = threading.Event()
+
+    def retry_first():
+        callers.is_first = True
+        return _send(command, vault, arguments)
+
+    def pause_after_dismissal(*args, **kwargs):
+        result = answer(*args, **kwargs)
+        if getattr(callers, "is_first", False) and not observed_dismissal.is_set():
+            assert result is None
+            observed_dismissal.set()
+            assert resume.wait(10)
+        return result
+
+    def record_execution(*args, **kwargs):
+        assert not getattr(callers, "is_first", False), "the retained replacement must answer the first retry"
+        return execute(*args, **kwargs)
+
+    monkeypatch.setattr(write_intake.Admission, "_stored_answer", pause_after_dismissal)
+    monkeypatch.setattr(write_intake.Admission, "_run_in_flight", record_execution)
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        first = worker.submit(retry_first)
+        try:
+            assert observed_dismissal.wait(5)
+            (replacement,) = _hold_and_queue(holder, vault, lambda: _send(command, vault, arguments))
+            expected = replacement["queued_write"]["ref"]
+            assert expected != dismissed
+            replacement_claim = claim_head(vault)
+            preceding_time = time.time()
+            rollback = preceding_time - replacement_claim.origin_ttl - 1
+            with monkeypatch.context() as clock:
+                clock.setattr(write_intake, "time", SimpleNamespace(**{**vars(time), "time": lambda: rollback}))
+                write_intake._apply(vault, replacement_claim)
+                resume.set()
+                assert first.result(timeout=5)["queued_write"] == {"ref": expected, "state": "applied"}
+        finally:
+            resume.set()
+    assert len(_pages_titled(vault, "Queued save 39")) == 1
+
+
 def test_a_retained_retry_uses_current_content_policy(vault, managers, drainer, monkeypatch):
     from test_governance_egress import write_rule, write_scope
 
@@ -3762,10 +3854,16 @@ def test_the_commit_marker_is_written_from_the_store_thread(
             with write_intake._store(vault, mode="read") as reader:
                 marked = reader.execute("SELECT commit_reached FROM intake WHERE id = ?", (intake_id,)).fetchone()[0]
             assert marked == 1
-            # Work that outlives its replay may still commit; its requeue already marked the identity.
-            replay.commit_reached = False
+            # A worker that outlives its replay can pass the gate with a durable marker.
             replay.closed = True
             write_intake.mark_replay_reached_commit()
+            with write_intake._write(vault) as database:
+                database.execute("UPDATE intake SET commit_reached = 0 WHERE id = ?", (intake_id,))
+            replay.commit_reached = False
+            with pytest.raises(OpError) as refused:
+                write_intake.mark_replay_reached_commit()
+            assert refused.value.code == "MUTATION_BUSY"
+            assert refused.value.details["committed"] is False
         finally:
             write_intake._REPLAY.reset(token)
 

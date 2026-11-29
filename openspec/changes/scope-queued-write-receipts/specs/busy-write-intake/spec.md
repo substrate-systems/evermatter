@@ -84,6 +84,12 @@ On a matching resend, the intake SHALL keep the claim of an open save, an unreso
 - **THEN** the reply is the same queued receipt
 - **AND** only one commit results
 
+#### Scenario: An authorization session accompanies a resend
+
+- **WHEN** an owner resends an accepted write with the same execution identity and a verified authorization session
+- **THEN** the intake preserves the earlier claim and runs no new write
+- **AND** the authorization session receives no receipt details
+
 #### Scenario: A reused identity with a different payload is a different save
 
 - **WHEN** a save is queued
@@ -128,7 +134,8 @@ An idle drainer SHALL poll at most once every few minutes. It SHALL preserve vau
 
 #### Scenario: An unreadable intake store does not block an ordinary save
 
-- **WHEN** intake was unreadable at startup and the service knows of no matching receipt or legacy store
+- **WHEN** startup did not establish claim coverage
+- **AND** a subsequent private path check establishes that the intake database is absent
 - **AND** an otherwise eligible save does not meet contention
 - **THEN** the save commits as it would without the intake
 
