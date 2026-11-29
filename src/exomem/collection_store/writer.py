@@ -2586,11 +2586,10 @@ class CollectionWriter:
                       manifest=manifest)
 
     def _hold(self, manifest, error, candidate, why, hold, resumed=None, key=None):
-        if (
-            not records._holding_enabled(manifest, hold)
-            or error.code not in records._CANDIDATE_CONTENT_CODES
-        ):
+        if error.code not in records._CANDIDATE_CONTENT_CODES:
             raise error
+        if not records._holding_enabled(manifest, hold):
+            raise records._DefiniteCandidateRejection(error.code, error.reason, error.details) from error
         if not records._held_directory_is_outside_source(manifest):
             return collections.CollectionError(
                 error.code,
