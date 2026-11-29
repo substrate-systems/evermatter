@@ -9725,7 +9725,6 @@ def invoke_command(
         release_pin = ExitStack()
         admit_release = None
         records_proof = None
-        records_lifecycle = None
 
         def records_release_timeout():
             return detached.expired_query_refusal() or OpError(
@@ -9733,19 +9732,31 @@ def invoke_command(
             )
 
         def admit_records_release():
+            from .governance import lifecycle
+
             detached.admit_release()
             if records_proof is not None:
-                assert records_lifecycle is not None
-                store_governance.recheck_records_query_release(
-                    Path(injected[0]), detached, records_proof, records_lifecycle, record_release_check,
-                )
-                detached.admit_release()
+                store_governance.recheck_records_query_release(Path(injected[0]), detached, records_proof)
+            if not lifecycle.receipt_markers_absent(Path(injected[0]), request_budget.checkpoint):
+                store_governance.OperationAuthorization.refuse(store_governance._StaleQueryHistoryProjection)
+            detached.admit_release()
 
         try:
             try:
+                if detached:
+                    from .governance import lifecycle
+
+                    empty = snapshot_scope.enter_context(lifecycle.marker_free_records(
+                        Path(injected[0]), request_budget.checkpoint,
+                    ))
+                    if not empty:
+                        raise store_connection.RecordsSnapshotIneligible
                 if vault_store_mode.store_mode_for_reads(injected[0]):
-                    # Like the store thread, a detached query reads the available commit without a derivation wait.
-                    snapshot_scope.enter_context(vault_store_read.request_snapshot(injected[0], catch_up=not detached))
+                    if detached:
+                        snapshot_scope.enter_context(vault_store_read.records_page_snapshot(injected[0],
+                                                                                           detached.query_snapshot))
+                    else:
+                        snapshot_scope.enter_context(vault_store_read.request_snapshot(injected[0], catch_up=True))
                 # Fixed phase labels carry timing only, never caller or vault data.
                 with body_meter as measured, call_spans.span("command.body", measured):
                     result = _invoke()
@@ -9754,6 +9765,8 @@ def invoke_command(
                     records_proof = store_governance.records_query_release_proof(result)
                     record_release_check = detached.release_checkpoint()
                     snapshot_scope.close()
+                    if not lifecycle.receipt_markers_absent(Path(injected[0]), record_release_check):
+                        store_governance.OperationAuthorization.refuse(store_governance._StaleQueryHistoryProjection)
                     # Authority may wait on the coordinator. Recheck contributors after that wait.
                     ownership_scope.require_release_current()
                     with request_budget.checking(record_release_check):
@@ -9848,11 +9861,6 @@ def invoke_command(
                     ):
                         if record_release_check is not None:
                             record_release_check()
-                        if admit_release is not None and records_proof is not None:
-                            # Prepare any lifecycle history outside the disclosure receipt's append lock.
-                            records_lifecycle = detached.receipt_lifecycle.snapshot(record_release_check)
-                            if records_lifecycle is None:
-                                raise store_governance._StaleQueryHistoryProjection()
                         appended = (emit_boundary_receipt(collector, admit=admit_release) if admit_release is not None
                                     else emit_boundary_receipt(collector))
                         if record_release_check is not None and not appended:

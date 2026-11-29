@@ -1479,10 +1479,7 @@ class StoreServer:
     """
 
     def __init__(self, root, manager):
-        from ..governance.lifecycle import ReceiptLifecycle
-
         self.root, self.manager = root, manager
-        self._records_lifecycle = ReceiptLifecycle(root)
         self.session = self.runtime = None
         self.refusal = ("COLLECTION_STORE_UNAVAILABLE", "the collection store is opening")
         self._stack = None
@@ -1887,7 +1884,6 @@ class StoreServer:
             if records_query:
                 snapshot.pin_release = pin_query_release
                 snapshot.admit_release = admit_query_release
-                snapshot.receipt_lifecycle = self._records_lifecycle
 
             if initial is not None:
                 scope.enter_context(ownership.read_scope(
@@ -1941,12 +1937,15 @@ class StoreServer:
 
     def permits_records_snapshot(self):
         from ..governance.egress import unrestricted_source_access
+        from ..governance.lifecycle import receipt_markers_absent
         from ..governance.principal import effective_principal
 
         principal = effective_principal()
         if principal.verified_authorization_session is not None or principal.authorization_session_id is not None:
             # Expired delegated authority can require import history during field resolution.
             return False
+        if not receipt_markers_absent(self.root, request_budget.checkpoint):
+            return False  # Lifecycle evidence can require receipt history; ordinary dispatch owns that check.
         return unrestricted_source_access(self.root, purpose=principal.purpose, principal=principal)
 
     def _busy_refusal(self, message):

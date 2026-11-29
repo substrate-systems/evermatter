@@ -1969,6 +1969,7 @@ def test_a_records_query_returns_during_an_active_derivation_slice(service, monk
         assert result["rows"] == expected["rows"]
         assert result["snapshot"] == expected["snapshot"]
         assert statements and all("FROM IMPORT_JOBS" not in statement.upper() for statement in statements)
+        assert any("SELECT MODE, REVISION FROM STORE_MODE" in statement.upper() for statement in statements)
     finally:
         release.set()
 
@@ -2302,7 +2303,7 @@ def test_records_receipt_admission_rechecks_the_page_after_filtering(service, mo
                     requirement.unlink(missing_ok=True)
                 if change == "lifecycle-marker":
                     marker.unlink(missing_ok=True)
-            assert held.value.code == ("COLLECTION_NOT_FOUND" if change == "lifecycle-marker" else "COLLECTION_STORE_BUSY")
+            assert held.value.code == "COLLECTION_STORE_BUSY"
         else:
             fresh = reading.result(timeout=5)
     if hide:

@@ -511,7 +511,6 @@ class SnapshotHandle:
         self.connection = conn
         self.query_snapshot = query_snapshot
         self.query_deadline = None
-        self.receipt_lifecycle = None
         self.release_query_reader = release_query_reader
         self.pin_release = None
         self.admit_release = None

@@ -500,15 +500,13 @@ def records_query_release_proof(value: Any) -> _CanonicalInspectionEvidence | No
     return evidence if evidence is not None and evidence.query_sources is not None else None
 
 
-def recheck_records_query_release(root: Path, handle, evidence: _CanonicalInspectionEvidence,
-                                  lifecycle_proof: lifecycle.ReceiptLifecycleProof, checkpoint) -> None:
+def recheck_records_query_release(root: Path, handle, evidence: _CanonicalInspectionEvidence) -> None:
     """Prove the complete page, including metadata about rows beyond its limit."""
     try:
         with (state_paths.outside_resolution_scope(), state_paths.resolution_scope(),
               policy.outside_request_policy_snapshot(), connection.store_reader(handle.path) as reader):
             reader.execute("BEGIN")
-            with closing(OperationAuthorization(root, reader, mutation=False,
-                                                tombstones=lifecycle_proof.tombstones)) as operation:
+            with closing(OperationAuthorization(root, reader, mutation=False, tombstones=frozenset())) as operation:
                 operation._validate_evidence_binding(handle, evidence)
                 state = evidence.query_sources
                 if (state is None or state.summary_release_basis is None
@@ -517,8 +515,6 @@ def recheck_records_query_release(root: Path, handle, evidence: _CanonicalInspec
                         or operation.uniform_summary_snapshot(state.collection_id) is None):
                     operation.refuse(_StaleQueryHistoryProjection)
                 operation._require_query_sources(state, owner_only=True)
-                if not handle.receipt_lifecycle.current(lifecycle_proof, checkpoint):
-                    operation.refuse(_StaleQueryHistoryProjection)
     except _StaleQueryHistoryProjection:
         raise
     except (collections.CollectionError, connector_boundary.BoundaryUnavailable):
