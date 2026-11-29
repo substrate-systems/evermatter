@@ -6852,31 +6852,66 @@ def postfilter(
     reprove_aggregate: bool = False,
 ) -> Any:
     """Release a whole result under an optional request-owned allowance."""
-    release = _profile_fit_release(Path(vault_root)) if command_name == "activate_context" else None
-    value = None
-    failure: BaseException | None = None
+    with request_budget.checking(checkpoint), (
+        policy_module.outside_request_policy_snapshot() if reprove_aggregate else nullcontext()
+    ):
+        request_budget.checkpoint()
+        value = _postfilter(command_name, result, vault_root, request_kwargs=request_kwargs)
+        request_budget.checkpoint()
+        if reprove_aggregate:
+            # Filtering cannot remove a withheld page's contribution from aggregate counts.
+            with state_paths.outside_resolution_scope(), state_paths.resolution_scope():
+                refusal = owner_only_aggregate(vault_root, checkpoint=checkpoint)
+            request_budget.checkpoint()
+            if refusal is not None:
+                return refusal
+        return value
+
+
+def _record_served_activation(
+    vault_root: Path, packet: dict[str, Any], request_kwargs: Mapping[str, Any] | None,
+) -> None:
+    from .. import context_views, served_context
+
+    with call_spans.span("working_set.served_context"):
+        served_context.finalize(
+            vault_root, packet, session=(request_kwargs or {}).get("session"),
+            purpose=(request_kwargs or {}).get("purpose"),
+        )
+    if "map" in packet and isinstance(packet.get("budget"), dict):
+        packet["budget"]["serialized_chars"] = context_views.serialized_chars(packet)
+
+
+def finish_profile_activation(
+    vault_root: Path, packet: Any, *,
+    request_kwargs: Mapping[str, Any] | None = None, failure: BaseException | None = None,
+) -> Any:
+    """Finish a fitted activation after the dispatcher re-proves ownership."""
+    vault_root = Path(vault_root)
+    invocation = invocation_served()
+    release = invocation.pop((_PROFILE_FIT_SOURCE, vault_root), None) if invocation is not None else None
+    if release is None:
+        return packet
     try:
-        with request_budget.checking(checkpoint), (
-            policy_module.outside_request_policy_snapshot() if reprove_aggregate else nullcontext()
-        ):
-            request_budget.checkpoint()
-            value = _postfilter(command_name, result, vault_root, request_kwargs=request_kwargs)
-            request_budget.checkpoint()
-            if reprove_aggregate:
-                # Filtering cannot remove a withheld page's contribution from aggregate counts.
-                with state_paths.outside_resolution_scope(), state_paths.resolution_scope():
-                    refusal = owner_only_aggregate(vault_root, checkpoint=checkpoint)
-                request_budget.checkpoint()
-                if refusal is not None:
-                    value = refusal
-            return value
+        if failure is not None or not isinstance(packet, dict) or packet.get("abstained"):
+            return packet
+        if not _current_unrestricted_source_access(vault_root, purpose=release.purpose):
+            from .. import activation_result, working_set
+
+            packet = working_set.abstained_packet(
+                reason=activation_result.WITHHELD, max_chars=packet["budget"]["limit_chars"], generation={},
+            )
+            return packet
+        for deliver in release.deliveries:
+            deliver(packet)
+        _record_served_activation(vault_root, packet, request_kwargs)
+        return packet
     except BaseException as error:
         failure = error
         raise
     finally:
-        if release is not None and release.observe is not None:
-            observe, release.observe = release.observe, None
-            observe(value if failure is None else None, failure)
+        if release.observe is not None:
+            release.observe(packet if failure is None else None, failure)
 
 
 def _postfilter(
@@ -7018,33 +7053,14 @@ def _postfilter(
     ):
         cleaned.pop("evidence_version", None)
     if command_name == "activate_context" and isinstance(cleaned, dict):
-        from .. import context_views, served_context
-
-        profile_release = _profile_fit_release(vault_root)
-        if profile_release is not None and not cleaned.get("abstained"):
-            if not _current_unrestricted_source_access(vault_root, purpose=profile_release.purpose):
-                from .. import activation_result, working_set
-
-                return working_set.abstained_packet(
-                    reason=activation_result.WITHHELD, max_chars=cleaned["budget"]["limit_chars"], generation={},
-                )
-            deliveries = tuple(profile_release.deliveries)
-            profile_release.deliveries.clear()
-            for deliver in deliveries:
-                deliver(cleaned)
-        with call_spans.span("working_set.served_context"):
-            served_context.finalize(
-                vault_root, cleaned, session=(request_kwargs or {}).get("session"),
-                purpose=(request_kwargs or {}).get("purpose"),
-            )
         if "positions" in cleaned:
             # The block leads the response. Real-model replays of two incident conversations, on a leading yes/no
             # question that presupposes a default cause: mid-packet, the block was passed over, and last it opened
             # the first answer in 1 of 8 replays. First, every first answer opened with the person's position
             # (4 of 4), with no "Yes" before it. Do not move it back to the end or the middle.
             cleaned = {"positions": cleaned.pop("positions"), **cleaned}
-        if "map" in cleaned and isinstance(cleaned.get("budget"), dict):
-            cleaned["budget"]["serialized_chars"] = context_views.serialized_chars(cleaned)
+        if _profile_fit_release(vault_root) is None:
+            _record_served_activation(vault_root, cleaned, request_kwargs)
     if material_projection is not None and isinstance(cleaned, dict):
         from ..episode_recovery import EpisodeInputOwner
 

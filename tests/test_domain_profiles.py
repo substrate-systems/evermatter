@@ -11,6 +11,7 @@ from __future__ import annotations
 import base64
 import json
 import sqlite3
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -49,6 +50,8 @@ from exomem import (
     working_set_runtime,
 )
 from exomem._hooks import exomem_retrieve_nudge as hook
+from exomem.cli_ops import OpError
+from exomem.collection_store import ownership
 from exomem.governance import egress, principal
 from exomem.writer_lease import invoke_command
 
@@ -509,6 +512,44 @@ def test_empty_profile_block_cannot_refuse_an_unrelated_turn(profiles_vault, mon
 
     assert not packet["abstained"]
     assert packet["domain_profiles"]["state"] == "empty"
+
+
+def test_discarded_ownership_proof_does_not_record_delivery(profiles_vault, activation_log, monkeypatch) -> None:
+    _as_mcp_caller(monkeypatch)
+    monkeypatch.setattr(episode_nudge, "_clock", lambda: 10_000.0)
+    monkeypatch.setattr(capture_sweep, "_proactive_capture_permitted", lambda: True)
+    for _ in range(episode_nudge.EPISODE_NUDGE_ACTIVATIONS - 1):
+        assert episode_nudge.on_activation(profiles_vault) is None
+    postfilter = egress._postfilter
+    resolve = ownership.resolve
+    filtered = False
+
+    def after_filter(command, packet, root, **options):
+        nonlocal filtered
+        released = postfilter(command, packet, root, **options)
+        if command == "activate_context":
+            assert set(_served(released)) == {"games", "music", "media"}
+            filtered = True
+        return released
+
+    def changed_binding(root, **options):
+        proof = resolve(root, **options)
+        if filtered and root == profiles_vault:
+            return replace(proof, binding=(*proof.binding, "changed-binding"))
+        return proof
+
+    with monkeypatch.context() as change:
+        change.setattr(egress, "_postfilter", after_filter)
+        change.setattr(ownership, "resolve", changed_binding)
+        with pytest.raises(OpError, match="COLLECTION_STORE_UNAVAILABLE"):
+            _activate(profiles_vault, BOTH_TURN, session="retry-ownership")
+
+    [refused] = map(json.loads, activation_log.read_text().splitlines())
+    assert refused["outcome"] == "error" and not refused["episode_due"]
+    assert not served_context.sidecar_path(profiles_vault).exists()
+
+    retry = _activate(profiles_vault, BOTH_TURN, session="retry-ownership")
+    assert retry.get("episode_due") and retry.get("served_context_id")
 
 
 def test_a_held_profile_is_unchanged_and_spends_no_budget(profiles_vault) -> None:
