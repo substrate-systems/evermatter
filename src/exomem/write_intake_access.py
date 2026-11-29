@@ -15,7 +15,7 @@ from typing import Any
 import anyio
 
 from . import auth_sessions, cloud_cell, request_budget
-from .governance.principal import LOCAL_INGRESS_ISSUER_FAMILY, RequestPrincipal
+from .governance.principal import LOCAL_INGRESS_ISSUER_FAMILY, OWNER_AUDIENCE, RequestPrincipal
 
 # These paths belong to the intake's stored principal record, not user vocabulary.
 _BINDING_FIELDS = (
@@ -29,12 +29,17 @@ Scopes = tuple[str, ...] | None
 _BACKFILL_ROWS = 256
 # Most origins only have one receipt. Check a short arrival suffix before seeking by expiry.
 _RECENT_RETRY_ROWS = 16
+# An expiry range can still contain many older live duplicates. Keep its proof bounded.
+_RETRY_EXPIRY_ROWS = 256
+_PENDING_ALIAS_ROWS = 16
 # Use a small pool for authoritative checks, separate from the service's request workers.
 _ISSUER_RELEASE_SECONDS = 0.25
 _ISSUER_RELEASE_CAPACITY = 4
 _ISSUER_RELEASE_CLIENT_CAPACITY = 2
+_ISSUER_ADMISSION_CAPACITY = 2
 _ISSUER_RELEASE_LOCK = threading.Lock()
 _ACTIVE_RELEASE_LOGINS: set[tuple[str, ...]] = set()
+_ACTIVE_ADMISSION_LOGINS: set[tuple[str, ...]] = set()
 _REFERENCE_TASKS: set[asyncio.Task[Any]] = set()
 # Two 50 ms snapshots, three 250 ms issuer reads, and the remaining time for the reply and host check.
 _REFERENCE_RESPONSE_SECONDS = 0.95
@@ -42,25 +47,28 @@ log = logging.getLogger(__name__)
 
 
 class _IssuerReleaseSlot:
-    """One in-flight issuer check per login, retained until that check actually ends."""
+    """One in-flight issuer check per login in each of the read and admission pools."""
 
-    def __init__(self, login: tuple[str, ...]) -> None:
+    def __init__(self, login: tuple[str, ...], *, admission: bool = False) -> None:
         self.login = login
+        self.active = _ACTIVE_ADMISSION_LOGINS if admission else _ACTIVE_RELEASE_LOGINS
+        self.capacity = _ISSUER_ADMISSION_CAPACITY if admission else _ISSUER_RELEASE_CAPACITY
+        self.client_capacity = 1 if admission else _ISSUER_RELEASE_CLIENT_CAPACITY
 
     def acquire(self, *, timeout: float) -> bool:
         if timeout != 0:
             raise ValueError("an issuer release slot never waits")
         with _ISSUER_RELEASE_LOCK:
-            if self.login in _ACTIVE_RELEASE_LOGINS or len(_ACTIVE_RELEASE_LOGINS) >= _ISSUER_RELEASE_CAPACITY:
+            if self.login in self.active or len(self.active) >= self.capacity:
                 return False
-            if sum(active[:2] == self.login[:2] for active in _ACTIVE_RELEASE_LOGINS) >= _ISSUER_RELEASE_CLIENT_CAPACITY:
+            if sum(active[:2] == self.login[:2] for active in self.active) >= self.client_capacity:
                 return False
-            _ACTIVE_RELEASE_LOGINS.add(self.login)
+            self.active.add(self.login)
             return True
 
     def release(self) -> None:
         with _ISSUER_RELEASE_LOCK:
-            _ACTIVE_RELEASE_LOGINS.remove(self.login)
+            self.active.remove(self.login)
 
 
 class _ReferenceIssuerReservation:
@@ -116,6 +124,10 @@ def _scope_key(record: Mapping[str, Any], login: str | None) -> str:
 
 def recorded_scope(record: Mapping[str, Any]) -> str:
     """The scope of a stored receipt, including rows from before the scope index."""
+    if record.get("audience_id") != OWNER_AUDIENCE or not isinstance(record.get("surface"), str) or not record["surface"]:
+        return _INVALID_SCOPE
+    if "client_binding" not in record or "origin_session" not in record:
+        return _INVALID_SCOPE
     if record.get("client_binding") is None and record.get("origin_session") is None:
         return _LEGACY_SCOPE
     family = record.get("receipt_family")
@@ -140,7 +152,7 @@ def _release_login(principal: RequestPrincipal) -> tuple[str, ...] | None:
     return client.issuer, client.client_id, *login
 
 
-def can_release(principal: RequestPrincipal) -> bool:
+def can_release(principal: RequestPrincipal, *, admission: bool = False) -> bool:
     """Recheck a signed login without accepting stale personal connector evidence."""
     if cloud_cell.is_cloud_issuer_family(principal.issuer_family):
         # The cell relies on the gateway's request proof. Personal issuer checks cannot verify it.
@@ -148,10 +160,10 @@ def can_release(principal: RequestPrincipal) -> bool:
     login = _release_login(principal)
     if login is None:
         return principal.client_binding is None and principal.origin_session is None
-    reservation = _REFERENCE_ISSUER.get()
+    reservation = None if admission else _REFERENCE_ISSUER.get()
     if reservation is not None and reservation.slot.login != login:
         return False
-    slot = reservation if reservation is not None else _IssuerReleaseSlot(login)
+    slot = reservation if reservation is not None else _IssuerReleaseSlot(login, admission=admission)
     budget = request_budget.current()
     seconds = _ISSUER_RELEASE_SECONDS if budget is None else min(_ISSUER_RELEASE_SECONDS, budget.remaining())
     deadline = time.monotonic() + seconds
@@ -224,7 +236,8 @@ def row_matches(row: sqlite3.Row, allowed: Scopes, *, prior_login=None) -> bool:
     try:
         record = json.loads(row["principal"])
         return isinstance(record, Mapping) and (
-            recorded_scope(record) in allowed or (prior_login is not None and prior_login(record))
+            (scope := recorded_scope(record)) != _INVALID_SCOPE
+            and (scope in allowed or (prior_login is not None and prior_login(record)))
         )
     except (KeyError, TypeError, ValueError):
         return False
@@ -253,13 +266,15 @@ def latest_scoped_retry_sequence(
         return None
     allowed = scopes(current)
     family = allowed[0] if len(allowed) == 2 else None
-    if family is not None and conn.execute(
-        "SELECT 1 FROM intake_legacy_aliases AS pending WHERE family_scope = ? AND done = 0 AND EXISTS ("
-        "SELECT 1 FROM intake_scoped_receipts INDEXED BY intake_receipt_retry_scope WHERE origin = ? "
-        "AND receipt_scope = pending.access_scope AND expires_at > ? "
-        "AND seq > pending.projection_cursor) LIMIT 1", (family, origin, now),
-    ).fetchone() is not None:
-        raise TimeoutError("the verified login's retained receipt index is still warming")
+    if family is not None:
+        pending = conn.execute(
+            "SELECT access_scope, projection_cursor FROM intake_legacy_aliases "
+            "WHERE family_scope = ? AND done = 0 LIMIT ?", (family, _PENDING_ALIAS_ROWS + 1),
+        ).fetchall()
+        if len(pending) > _PENDING_ALIAS_ROWS or any(
+            _live_retry_sequence(conn, origin, scope, now) > cursor for scope, cursor in pending
+        ):
+            raise TimeoutError("the verified login's retained receipt index is still warming")
     newest = max((_live_retry_sequence(conn, origin, scope, now) for scope in allowed), default=0)
     if family is not None:
         newest = max(newest, _live_retry_sequence(conn, origin, family, now, alias=True))
@@ -277,11 +292,10 @@ def _live_retry_sequence(
     if sequence is not None:
         return sequence
     # A later receipt can expire first. Skip the expired range before finding the latest live one.
-    row = conn.execute(f"""
-        SELECT MAX(seq) FROM intake_scoped_receipts INDEXED BY {expiry_index}
-        WHERE origin = ? AND {column} = ? AND expires_at > ?
-    """, (origin, scope, now)).fetchone()  # noqa: S608 - closed local schema names
-    return row[0] or 0
+    return _bounded_expiry_sequence(conn, f"""
+        SELECT seq FROM intake_scoped_receipts INDEXED BY {expiry_index}
+        WHERE {condition} AND expires_at > ? LIMIT ?
+    """, (origin, scope, now)) or 0  # noqa: S608 - closed local schema names and predicates
 
 
 def latest_retained_retry_sequence(conn: sqlite3.Connection, origin: str, now: float) -> int | None:
@@ -291,10 +305,17 @@ def latest_retained_retry_sequence(conn: sqlite3.Connection, origin: str, now: f
         if sequence is not None:
             return sequence
     if conn.execute("SELECT 1 FROM sqlite_schema WHERE name = 'intake_retry_origin'").fetchone() is not None:
-        return conn.execute("SELECT MAX(seq) FROM intake INDEXED BY intake_retry_origin "
-                            "WHERE origin = ? AND finished_at + origin_ttl > ?", (origin, now)).fetchone()[0]
-    return conn.execute("SELECT MAX(seq) FROM intake WHERE origin = ? AND finished_at + origin_ttl > ?",
-                        (origin, now)).fetchone()[0]
+        return _bounded_expiry_sequence(conn, "SELECT seq FROM intake INDEXED BY intake_retry_origin "
+                                        "WHERE origin = ? AND finished_at + origin_ttl > ? LIMIT ?", (origin, now))
+    raise TimeoutError("the retained receipt expiry index is still warming")
+
+
+def _bounded_expiry_sequence(conn: sqlite3.Connection, seek: str, parameters: tuple) -> int | None:
+    count, newest = conn.execute(f"SELECT COUNT(*), MAX(seq) FROM ({seek})",  # noqa: S608 - closed local seeks
+                                 (*parameters, _RETRY_EXPIRY_ROWS + 1)).fetchone()
+    if count > _RETRY_EXPIRY_ROWS:
+        raise TimeoutError("too many live receipts to verify the latest retry")
+    return newest
 
 
 def _recent_retry_sequence(
@@ -331,6 +352,12 @@ def _project(row: str) -> str:
     principal = f"{row}.principal"
     fields = ", ".join(f"json_extract({principal}, '$.{field}')" for field in _BINDING_FIELDS)
     scope = f"""CASE WHEN NOT json_valid({principal}) THEN '{_INVALID_SCOPE}'
+        WHEN json_type({principal}) IS NOT 'object'
+         OR json_extract({principal}, '$.audience_id') IS NOT '{OWNER_AUDIENCE}'
+         OR json_type({principal}, '$.surface') IS NOT 'text'
+         OR json_extract({principal}, '$.surface') = ''
+         OR json_type({principal}, '$.client_binding') IS NULL
+         OR json_type({principal}, '$.origin_session') IS NULL THEN '{_INVALID_SCOPE}'
         WHEN json_extract({principal}, '$.client_binding') IS NULL
          AND json_extract({principal}, '$.origin_session') IS NULL THEN '{_LEGACY_SCOPE}'
         ELSE json_array({fields}, COALESCE('{_FAMILY_PREFIX}' || json_extract({principal}, '$.receipt_family'),

@@ -8,11 +8,15 @@ The hosted OAuth connector keeps its implicit retry identity on refresh. The man
 
 Keep the existing local administrative recovery command. This phase restricts signed personal connector receipts and leaves the existing policy for receipts from unbound ingresses in place. A signed connector cannot use that legacy policy to look up an unbound receipt. An unbound request cannot read a receipt with a signed origin. Treat a partially bound personal connector as unable to release a receipt. Cloud issuer revocation and legacy owner credential separation require their own ingress proof.
 
+Recognize an unbound receipt only from a stored owner record that explicitly has no client or origin binding. Invalid records are visible only to local administration. Apply the owner-only route check before entering the signed exact lookup.
+
 Decide access before reading arguments or projecting outcomes. Use one verified scope for lists, counts, queue positions, and notice consumption. Report position only when the scope is complete and it fits the first list page. Name up to that page's limit of failures per reply and keep later failures available for the next eligible reply. Use the same verified request login in final release checks. An origin that the worker cannot independently verify is outside future pre-dispatch acceptance.
 
 Reserve request capacity before checking the issuer. Verify the current login before an exact connector lookup opens the receipt store. Read only the row's sequence, close the snapshot, and verify the login again for both present and missing rows. If either check fails, withhold the payload. Verify the same row and its binding before loading its payload.
 
 Prepare the wire response on a worker, then check the issuer and host before delivery. Record MCP diagnostics during preparation and exact REST success diagnostics after sending the body. Use one deadline for every exact refusal. Hold the same issuer slot across the lookup, so a receipt list has the same access to capacity in every phase. For a refused lookup, hold the slot until both the deadline and the last worker's exit. Bound issuer slots per login, client and service.
+
+Reserve separate bounded issuer capacity for accepting new saves and delivering their receipts. A lookup from the same login cannot take that capacity. Both paths verify current authority before releasing a receipt.
 
 For an offline login, read the session and its family in order and then verify their shared generation. Reuse the connection within each proof. If the family cannot be read, check the generation so a revoked login cannot hold a replay at the head of the queue.
 
@@ -22,7 +26,7 @@ Keep the issuer's verified family as derived receipt data. An access identifier 
 
 Lists and notices seek the current family and access identifier. When a newer receipt belongs to another login, keep the original execution claim. Index verified aliases by original identity and family in resumable batches. A retry seeks receipt metadata and verifies ownership before reading a terminal outcome. It runs the issuer check before opening the reader. If the relevant alias projection is incomplete or the read budget expires, report the earlier save as unavailable and preserve its claim.
 
-Seek a short suffix in receipt arrival order. If all those receipts expired, seek only the live expiry range and take its highest sequence. Both seeks share one read budget. A clock adjustment can change expiry order without changing receipt order.
+Seek a short suffix in receipt arrival order. If all those receipts expired, seek a bounded page from the live expiry range. Take its highest sequence only after proving it contains the full live range. Apply a bound to unfinished aliases too. If either proof runs out of room, keep the claim and report a retryable status. Both seeks share one read budget. A clock adjustment can change expiry order without changing receipt order.
 
 Build an indexed projection of receipt ownership, retries and unnamed failures. The intake row remains the source of inputs and outcomes. Maintain projection rows and counts in the transaction that inserts, changes or deletes a receipt. Backfill each sequence batch from current rows in its write transaction. Insert missing entries and commit the cursor with them. A batch does not overwrite entries that a write has already maintained. Publish projection readiness when the cursor has no remaining rows. List and count reads report unavailable until then. Once ready, use each successful settlement to seek and remove one bounded batch of aged applied receipts in a separate transaction.
 

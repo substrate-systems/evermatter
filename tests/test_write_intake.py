@@ -1631,11 +1631,15 @@ def test_only_the_owner_can_read_queued_saves(vault: Path, managers, drainer) ->
     _writer, holder = managers
     with _Hold(holder, vault):
         ref = _send(_command("remember"), vault, _remember_kwargs(vault, 9))["queued_write"]["ref"]
-    other = RequestPrincipal(audience_id="oauth:someone-else", surface="mcp", resolved=True,
-                             issuer_family="mcp-oauth:test")
+    signed = replace(local_owner_principal(surface="mcp"), client_binding=ClientBinding("https://issuer.invalid", "reader"),
+                     origin_session=OriginSessionBinding("reader-login", "1", "mcp"))
+    other = replace(signed, audience_id="oauth:someone-else")
     # A delegated session of the owner is refused too: its saves never queue, so it reads none.
-    delegated = replace(local_owner_principal(surface="mcp"), authorization_session_id="delegated-session")
+    delegated = replace(signed, authorization_session_id="delegated-session")
+    exact = {"mode": "queued-write", "ref": ref}
+    assert write_intake.authoritative_reference_request("review_memory", exact, signed)
     for caller in (other, delegated):
+        assert not write_intake.authoritative_reference_request("review_memory", exact, caller)
         with request_scope(caller):
             for arguments in ({"mode": "queued-write"}, {"mode": "queued-write", "ref": ref}):
                 with pytest.raises(OpError) as refused:
@@ -1644,6 +1648,69 @@ def test_only_the_owner_can_read_queued_saves(vault: Path, managers, drainer) ->
             assert "write_intake" not in commands.op_coordination_status(vault)
     with request_scope(local_owner_principal(surface="mcp")):
         assert commands.op_review_memory(vault, mode="queued-write", ref=ref)["queued_write"]["ref"] == ref
+
+
+def test_unreadable_ownership_is_not_a_legacy_receipt(vault: Path) -> None:
+    owner = local_owner_principal(surface="mcp")
+    records = (write_intake.principal_record(owner), {}, "invalid", {"audience_id": "owner", "surface": "mcp"})
+    keys = [f"{seq:032x}" for seq in range(len(records))]
+    with write_intake._write(vault, create=True) as database:
+        database.executemany(
+            "INSERT INTO intake (id, command, principal, arguments, state, accepted_at, updated_at, next_attempt_at) "
+            "VALUES (?, 'remember', ?, '{}', 'failed', 1, 1, 1)",
+            ((key, json.dumps(record)) for key, record in zip(keys, records, strict=True)),
+        )
+        while not write_intake_access.ensure_index(database):
+            pass
+    visible, *unreadable = map(write_intake.ref_for, keys)
+    listing = write_intake.read(vault, principal=owner)
+    assert listing["counts"]["failed"] == 1
+    assert [item["ref"] for item in listing["items"]] == [visible]
+    for ref in unreadable:
+        with pytest.raises(OpError) as refused:
+            write_intake.read(vault, ref=ref, principal=owner)
+        assert refused.value.code == "QUEUED_WRITE_NOT_FOUND"
+        assert write_intake.read(vault, ref=ref)["queued_write"]["arguments"] == {}
+
+
+def test_exact_polling_leaves_capacity_to_accept_and_release_a_new_save(vault, managers, drainer, monkeypatch):
+    _, holder = managers
+    sender = replace(local_owner_principal(surface="mcp"),
+                     client_binding=ClientBinding("https://issuer.invalid", "client-one"),
+                     origin_session=OriginSessionBinding("login-a", "1", "mcp"))
+    monkeypatch.setattr(auth_sessions, "origin_login_state_sync",
+                        lambda _who, **_kwargs: auth_sessions.OriginLogin.VALID)
+
+    def send_during_poll():
+        with write_intake.receipt_delivery() as delivery:
+            result = _send(_command("remember"), vault, _remember_kwargs(vault, 964), principal=sender)
+            assert delivery.receipt
+            assert delivery.authorized_notice(sender) is None
+        return result
+
+    async def send():
+        entered = asyncio.Event()
+        release = asyncio.Event()
+
+        async def prepare():
+            entered.set()
+            await release.wait()
+            return True
+
+        polling = asyncio.create_task(write_intake_access.bounded_reference_response(sender, prepare))
+        try:
+            await asyncio.wait_for(entered.wait(), timeout=1)
+            assert not await asyncio.to_thread(write_intake_access.can_release, sender)
+            receipt = await asyncio.to_thread(send_during_poll)
+            assert not polling.done()
+        finally:
+            release.set()
+            await polling
+        return receipt
+
+    with _Hold(holder, vault):
+        receipt = asyncio.run(send())
+        assert write_intake.read(vault, ref=receipt["queued_write"]["ref"])["queued_write"]["state"] == "queued"
 
 
 def test_personal_receipt_release_uses_the_original_verified_login(

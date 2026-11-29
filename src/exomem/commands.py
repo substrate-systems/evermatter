@@ -11486,7 +11486,7 @@ def op_review_memory(
         from .cli_ops import OpError
 
         principal = principal_module.effective_principal()
-        if write_intake.principal_record(principal) is None:
+        if not write_intake.receipt_eligible(principal):
             # Queued saves hold the owner's unpublished arguments: only a caller whose saves may queue reads them.
             raise OpError(
                 "QUEUED_WRITE_OWNER_ONLY",

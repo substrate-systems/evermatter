@@ -352,7 +352,15 @@ def _add_declaration_marker(conn: sqlite3.Connection) -> None:
 # --------------------------------------------------------------------------- identity and eligibility
 
 
-def principal_record(principal: Any) -> dict[str, Any] | None:
+def receipt_eligible(principal: RequestPrincipal | None) -> bool:
+    """Receipt access and replay require a direct owner request."""
+    from .governance.raw_protection import is_owner
+
+    return (principal is not None and is_owner(principal)
+            and principal.verified_authorization_session is None and principal.authorization_session_id is None)
+
+
+def principal_record(principal: RequestPrincipal | None) -> dict[str, Any] | None:
     """The stored form of an owner principal, or ``None`` for a caller whose authority may not be replayed.
 
     Only the owner (`raw_protection.is_owner`) is stored. A delegated authorization session can
@@ -362,11 +370,7 @@ def principal_record(principal: Any) -> dict[str, Any] | None:
     The same test gates who reads queued saves: they hold exactly these callers' arguments.
     """
     from . import auth_sessions
-    from .governance.raw_protection import is_owner
-
-    if principal is None or not is_owner(principal):
-        return None
-    if principal.verified_authorization_session is not None or principal.authorization_session_id is not None:
+    if principal is None or not receipt_eligible(principal):
         return None
     binding = principal.client_binding
     origin = principal.origin_session
@@ -1435,11 +1439,11 @@ class Admission:
     def receipt_scopes(self) -> tuple[str, ...]:
         return write_intake_access.scopes(self.principal)
 
-    def _check_receipt_access(self, *, record_delivery: bool = True) -> None:
+    def _check_receipt_access(self, *, record_delivery: bool = True, admission: bool = False) -> None:
         from .governance.principal import effective_principal
 
         try:
-            _check_release(effective_principal(), record_delivery=record_delivery)
+            _check_release(effective_principal(), record_delivery=record_delivery, admission=admission)
         except _ReceiptUnavailable:
             raise _receipt_unavailable(write=True) from None
 
@@ -1640,9 +1644,9 @@ class Admission:
         return None
 
     def _accept(self, *, reason: str, started: float) -> dict[str, Any]:
-        self._check_receipt_access()
+        self._check_receipt_access(record_delivery=False, admission=True)
         receipt = _with_store_retry(lambda: self._accept_once(reason=reason, started=started))
-        self._check_receipt_access()
+        self._check_receipt_access(admission=True)
         return receipt
 
     def _accept_once(self, *, reason: str, started: float) -> dict[str, Any]:
@@ -1900,6 +1904,7 @@ class ReceiptDelivery:
     """Shared by a transport call and its worker thread until the reply can leave."""
 
     receipt: bool = False
+    admission: bool = False
     notice: Admission | None = None
     reference_started: float | None = None
     reference_found: bool = False
@@ -1914,7 +1919,7 @@ class ReceiptDelivery:
         notice = _pending_failure_notice(self.notice) if self.notice is not None else None
         if notice is None and not self.receipt:
             return None
-        if not write_intake_access.can_release(principal):
+        if not write_intake_access.can_release(principal, admission=self.admission):
             if self.receipt:
                 from .governance.authorization_request import AuthorizationContextUnavailable
 
@@ -2193,7 +2198,7 @@ def authoritative_reference_request(command: str, arguments: Mapping[str, Any], 
     ref = arguments.get("ref")
     return (command == "review_memory" and arguments.get("mode") == MODE
             and isinstance(ref, str) and ref.startswith(REF_PREFIX) and len(ref) > len(REF_PREFIX)
-            and write_intake_access.needs_authoritative_release(principal))
+            and receipt_eligible(principal) and write_intake_access.needs_authoritative_release(principal))
 
 
 def reference_unavailable(started_at: float | None) -> _ReceiptUnavailable:
@@ -2232,13 +2237,14 @@ def _read_scope(principal: RequestPrincipal | None) -> write_intake_access.Scope
     return write_intake_access.scopes(record)
 
 
-def _check_release(principal: RequestPrincipal | None, *, record_delivery: bool = True) -> None:
-    if principal is not None and not write_intake_access.can_release(principal):
+def _check_release(principal: RequestPrincipal | None, *, record_delivery: bool = True, admission: bool = False) -> None:
+    if principal is not None and not write_intake_access.can_release(principal, admission=admission):
         raise _receipt_unavailable()
     delivery = _RECEIPT_DELIVERY.get()
     if (record_delivery and delivery is not None and principal is not None
             and write_intake_access.needs_authoritative_release(principal)):
         delivery.receipt = True
+        delivery.admission = admission
 
 
 def _counts(conn: sqlite3.Connection, scopes: write_intake_access.Scopes) -> dict[str, int]:
