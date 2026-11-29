@@ -141,3 +141,11 @@ def test_a_mention_with_no_anchor_inside_the_limit_is_left_out() -> None:
     mask = name_mentions.prose_mask(text)
     mentions = name_mentions.find_mentions(text, INDEX, mask)
     assert name_mentions.edits_for(text, text, mentions[:1], ["[[x]]"], mask, max_chars=12) == []
+
+
+def test_bare_web_addresses_are_inert_even_when_an_entity_has_the_name() -> None:
+    index = name_mentions.build_index([
+        _entry("E/Site.md", "Site", "www.example.org"),
+        _entry("E/Other site.md", "Other site", "example.net"),
+    ], max_chars=120)
+    assert _found("See www.example.org, then example.net.", index) == []

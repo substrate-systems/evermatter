@@ -1687,6 +1687,10 @@ def _unlinked_page(value: Any) -> dict[str, Any] | None:
     note, mentions, edits = value.get("note"), value.get("mentions"), value.get("edits")
     if not isinstance(note, str) or not 0 < len(note) <= _MAX_UNDECLARED_REFERENT_ORIGIN_CHARS:
         return None
+    expected_hash = value.get("expected_hash")
+    page_id = value.get("page_id")
+    if not _hash(expected_hash) or not page_ids.is_page_id(page_id):
+        return None
     if not isinstance(mentions, (list, tuple)) or not 0 < len(mentions) <= MAX_UNLINKED_MENTIONS:
         return None
     projected = [_unlinked_mention(item) for item in mentions]
@@ -1707,7 +1711,10 @@ def _unlinked_page(value: Any) -> dict[str, Any] | None:
     if operations:
         page["call"] = capabilities.active_call_route(
             "edit_memory",
-            {"path": note, "why": _UNLINKED_WHY, "operation": {"kind": "batch_replace", "edits": operations}},
+            {
+                "path": page_id, "why": _UNLINKED_WHY,
+                "operation": {"kind": "batch_replace", "edits": operations, "expected_hash": expected_hash},
+            },
         )
     return page
 

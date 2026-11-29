@@ -651,38 +651,40 @@ def unlinked_mentions(
     carries the `replace_text` edits that link them; the server links nothing. The name index is built
     from the preflight corpus's registry entries, so there is no vault walk and no model call.
 
-    `source` is the page as written, which an edit's anchor must be unique in. Gates, dismissal and the
+    `source` is the page as written. It supplies the edit's version and unique anchor. Gates, dismissal and the
     batch hold are those of `undeclared_referents`. Inside a batch scope the page's group replaces
     what the batch held for that page, and `batch_unlinked_mentions` carries it.
 
     Never raises: a fault here costs the caller an offer, never the write.
     """
-    if vault_root is None or page_state is None or corpus is None:
+    if vault_root is None or page_state is None or corpus is None or source is None:
         return None
     try:
-        from . import envelope
+        from . import envelope, page_ids
 
         active = envelope.active()
         if active.get("structural_suggestions") == "off" or active.get("proactive_capture") == "off":
             return None
         body = str(getattr(page_state, "body", "") or "")
         previous = getattr(previous_page_state, "body", None)
-        if not body.strip() or previous == body:
-            return None
         root = Path(vault_root)
         page = str(getattr(page_state, "path", "") or "")
-        return _deliver_unlinked(
-            root, page, _unlinked_group(root, page, body, previous, corpus, source)
-        )
+        if not body.strip() or previous == body:
+            return _deliver_unlinked(root, page, None)
+        group = _unlinked_group(root, page, body, previous, corpus, source)
+        if group is not None:
+            owner = page_state.identity if page_state.identity_kind == "exomem_id" else None
+            group["page_id"] = page_ids.page_id(owner, page, group["expected_hash"])
+        return _deliver_unlinked(root, page, group)
     except Exception:  # noqa: BLE001 -- an offer never breaks a commit or a block
         log.debug("unlinked-mentions advisory failed (non-fatal)", exc_info=True)
         return None
 
 
 def _unlinked_group(
-    root: Path, page: str, body: str, previous: str | None, corpus: Any, source: str | None
+    root: Path, page: str, body: str, previous: str | None, corpus: Any, source: str,
 ) -> dict[str, Any] | None:
-    """One page's offer: `{"note", "mentions", "edits"}`, or None when nothing is raised and still open."""
+    """One page's version-bound offer, or None when nothing is raised and still open."""
     from collections import Counter
 
     from . import name_mentions, vault
@@ -746,7 +748,7 @@ def _unlinked_group(
     chosen = [by_path[path] for path, _entry in offered]
     edits = name_mentions.edits_for(
         body,
-        source if source is not None else body,
+        source,
         [mention for mention, _link in chosen],
         [link[1] for _mention, link in chosen],
         mask,
@@ -761,6 +763,7 @@ def _unlinked_group(
         return None
     return {
         "note": page,
+        "expected_hash": vault.content_hash(source),
         "mentions": listed,
         "edits": [{"old": edit.old, "new": edit.new} for _at, edit in edits],
     }
@@ -842,8 +845,7 @@ def batch_unlinked_mentions(vault_root: Path) -> dict[str, Any] | None:
 def _unlinked_block(root: Path, groups: list[dict[str, Any]]) -> dict[str, Any] | None:
     """The block for these page groups, whole pages in order up to `MAX_UNLINKED_MENTIONS` Entities.
 
-    A page is carried whole or not at all: its edits were counted against one another, so a page cut
-    to fewer Entities would carry edits that no longer prove their anchors.
+    The response keeps each page's offered names with its matching edit list.
     """
     pages: list[dict[str, Any]] = []
     total = 0

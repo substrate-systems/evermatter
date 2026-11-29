@@ -47,11 +47,22 @@ An Entity SHALL be offered only when the write raised the page's count of unlink
 
 The block SHALL carry, for each page, one `edit_note` `replace_text` call with one `edits` item per Entity it lists for that page.
 Each item SHALL replace the Entity's first unlinked mention with a wikilink to the Entity that shows the name as written, and its `old_text` SHALL occur exactly once in the post-write body.
+The call SHALL bind the saved page version. The agent MAY omit any edits and keep the order of the remaining edits.
 
 #### Scenario: The ready call links the names and nothing else
 
 - **WHEN** the agent sends the block's ready call unchanged
 - **THEN** the note gains one wikilink for each listed Entity and no other change
+
+#### Scenario: The agent chooses which links to add
+
+- **WHEN** the agent drops one edit and sends the call for the same page version
+- **THEN** the note gains only the links for the kept edits
+
+#### Scenario: The note changes after an offer
+
+- **WHEN** the agent sends the ready call after another edit changes the page
+- **THEN** the call refuses without changing the page, even if each snippet still occurs once
 
 #### Scenario: A repeated name gets a unique anchor
 

@@ -23,7 +23,7 @@ from test_undeclared_referents import (
 )
 from test_vocabulary_registries import _served
 
-from exomem import capture_sweep, due_state, episode_workflow, name_mentions
+from exomem import capture_sweep, due_state, episode_workflow, name_mentions, page_ids
 from exomem.governance import principal as principal_module
 
 FAMILY = "unlinked_mentions"
@@ -153,12 +153,12 @@ def test_a_repeated_name_gets_a_unique_anchor_and_a_page_edited_in_between_refus
     for edit in edits:
         assert before_call.count(edit["old_text"]) == 1, "each anchor names one place"
 
-    # Remove the text one anchor stands on: the call must refuse as a whole.
-    _replace_text(call, note, "Marin Holt asked", "Someone asked")
+    # Keep the same anchor text, but move it from prose into inline code.
+    _replace_text(call, note, "Marin Holt asked", "`Marin Holt asked`")
     drifted = _read(vault, note)
     refused = _send(call, _ready(written))
 
-    assert "error" in refused, refused
+    assert refused.get("error", {}).get("code") == "STALE_EDIT", refused
     assert _read(vault, note) == drifted, "a refused call changes nothing, not even its first edit"
 
     # The edit that adds a mention is offered the page again, and its anchor is unique on the drifted page.
@@ -169,6 +169,33 @@ def test_a_repeated_name_gets_a_unique_anchor_and_a_page_edited_in_between_refus
     linked = _read(vault, note)
     assert linked.count(f"[[{MARIN}|Marin Holt]]") == 1
     assert linked.index(f"[[{MARIN}|") < linked.index("Later Harbour"), "the first mention is the one linked"
+
+
+def test_an_offer_can_keep_one_edit_when_another_edit_changes_a_matching_snippet(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    vault, call = _served(tmp_path, monkeypatch)
+    _as(monkeypatch, "session-a")
+    _entity(call, "concept", "Willow")
+    _entity(call, "concept", "Northern Timber", aliases=["North Willow."])
+    written = _note(
+        call, "A project note",
+        "Willow. Project opened before lunch.\n\nNorth Willow. Project opened after lunch.",
+    )
+    page = written["unlinked_mentions"]["pages"][0]
+    ready = _ready(written)
+    assert {mention["name"] for mention in page["mentions"]} == {"Willow", "North Willow."}
+    ready["args"]["edits"] = [
+        edit for edit in ready["args"]["edits"] if "Entities/Concepts/Willow|" in edit["new_text"]
+    ]
+
+    assert len(ready["args"]["edits"]) == 1
+    sent = _send(call, ready)
+
+    assert "error" not in sent, sent
+    body = _read(vault, page["note"])
+    assert "[[Knowledge Base/Entities/Concepts/Willow|Willow]]. Project opened before lunch." in body
+    assert "North Willow. Project opened after lunch." in body
 
 
 def test_an_existing_link_to_a_moved_entity_suppresses_a_second_offer(
@@ -383,10 +410,30 @@ def test_a_batch_lists_an_entity_once_for_each_page_it_commits(
     assert [page["note"].rsplit("/", 1)[-1] for page in pages] == ["first-episode-note.md", "second-episode-note.md"]
     for page in pages:
         assert [item["name"] for item in page["mentions"]] == ["Marin Holt"], "once per page, however often it is named"
-        assert page["call"]["args"]["note"] == page["note"]
+        assert page_ids.is_page_id(page["call"]["args"]["note"])
     sent = _send(call, pages[0]["call"])
     assert "error" not in sent, sent
     assert _read(vault, pages[0]["note"]).count(f"[[{MARIN}|Marin Holt]]") == 1
+
+
+def test_a_batch_drops_an_offer_for_a_page_that_changes_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    vault, call = _served(tmp_path, monkeypatch)
+    _as(monkeypatch, "session-a")
+    _entity(call, "concept", "Marin Holt")
+
+    with due_state.batch_scope(vault):
+        _note(call, "Pier review", "Marin Holt reviewed the pier.")
+        path = next(vault.rglob("Pier review.md")).relative_to(vault).as_posix()
+        tagged = call("edit_note", {
+            "note": path, "action": "set_tags", "tags": ["reviewed"], "why": "Mark the review complete.",
+        })
+        assert "error" not in tagged, tagged
+        _note(call, "Berth review", "Marin Holt reviewed the berth.")
+        held = capture_sweep.batch_unlinked_mentions(vault)
+
+    assert [page["note"].rsplit("/", 1)[-1] for page in held["pages"]] == ["Berth review.md"]
 
 
 def test_a_restricted_writer_gets_the_same_receipt_whether_a_same_name_entity_is_withheld_or_absent(

@@ -19,6 +19,8 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from linkify_it import LinkifyIt
+
 from . import entity_recurrence, markdown_regions
 
 if TYPE_CHECKING:
@@ -107,7 +109,12 @@ def prose_mask(text: str) -> tuple[Span, ...]:
     """
     from . import vault
 
-    spans = [*markdown_regions.inert_spans(text), *(m.span() for m in vault.find_body_wikilinks(text))]
+    urls = LinkifyIt().match(text) or ()
+    spans = [
+        *markdown_regions.inert_spans(text),
+        *(match.span() for match in vault.find_body_wikilinks(text)),
+        *((match.index, match.last_index) for match in urls),
+    ]
     merged: list[Span] = []
     for start, end in sorted(spans):
         if merged and start <= merged[-1][1]:
@@ -137,7 +144,7 @@ def find_mentions(text: str, index: NameIndex, mask: Sequence[Span]) -> list[Men
     def blocked(position: int) -> bool:
         start, end = words[position]
         owner = bisect_right(starts, end - 1) - 1
-        # `://` is the shape of a URL, so a bare URL is read as one word that is not prose.
+        # A scheme the link parser does not support still does not make this token prose.
         return (owner >= 0 and mask[owner][1] > start) or "://" in text[start:end]
 
     mentions: list[Mention] = []
@@ -238,36 +245,46 @@ def edits_for(
     page, frontmatter included, so the count is never lower than the body's own) by that span with the
     mention swapped for its replacement. The span grows one word at a time, within the mention's line
     and between the masked regions around it. Edits run from the last mention to the first, and each
-    is counted against the page as the edits before it left it, so no edit can find its text moved
-    or doubled by another. A span longer than `max_chars` is never used.
+    is counted against the page with every subset of the edits that run before it. This lets the
+    caller omit any of the offered edits. A span longer than `max_chars` is never used.
 
     The span must occur once at the intended position in the stored page and its title-rendered body.
     """
-    current = raw.replace("\r\n", "\n")
-    if not current.endswith(text):
+    original = raw.replace("\r\n", "\n")
+    if not original.endswith(text):
         return []  # Without the same body, its mention positions do not identify stored bytes.
-    body_start = len(current) - len(text)
-    view = shown(current[body_start:]) if shown else None
+    body_start = len(original) - len(text)
+    states = [(original, shown(text) if shown else None)]
 
     def unique(start: int, end: int) -> bool:
         old = text[start:end]
-        if not _only_at(current, old, body_start + start):
-            return False
-        if view is None:
-            return True
-        shown_start, shown_end = view.shown_range(start, end)
-        return shown_end - shown_start == len(old) and _only_at(view.text, old, shown_start)
+        for stored, view in states:
+            if not _only_at(stored, old, body_start + start):
+                return False
+            if view is not None:
+                shown_start, shown_end = view.shown_range(start, end)
+                if shown_end - shown_start != len(old) or not _only_at(view.text, old, shown_start):
+                    return False
+        return True
 
     limit = len(text)
     edits: list[tuple[int, Edit]] = []
-    for at in sorted(range(len(mentions)), key=lambda i: mentions[i].start, reverse=True):
+    order = sorted(range(len(mentions)), key=lambda i: mentions[i].start, reverse=True)
+    for position, at in enumerate(order):
         found = _anchor(text, mentions[at], replacements[at], mask, unique, limit, max_chars)
-        if found is not None:
-            edit, limit = found
-            stored = body_start + limit
-            current = current[:stored] + edit.new + current[stored + len(edit.old):]
-            view = shown(current[body_start:]) if shown else None
-            edits.append((at, edit))
+        if found is None:
+            continue
+        edit, limit = found
+        edits.append((at, edit))
+        if position + 1 < len(order):
+            # Keep the states that omit this edit and add the states that include it. The offer's
+            # five-edit cap means at most four earlier edits can contribute, giving at most 16 states.
+            start = body_start + limit
+            included = []
+            for stored, _view in states:
+                changed = stored[:start] + edit.new + stored[start + len(edit.old):]
+                included.append((changed, shown(changed[body_start:]) if shown else None))
+            states.extend(included)
     return edits
 
 
@@ -276,7 +293,7 @@ def _anchor(
     limit: int, max_chars: int,
 ) -> tuple[Edit, int] | None:
     """The shortest unique anchor in the visible prose around the mention, within the edit limit."""
-    if mention.end - mention.start > max_chars:
+    if mention.end > limit or mention.end - mention.start > max_chars:
         return None
     if unique(mention.start, mention.end):
         return Edit(text[mention.start:mention.end], replacement), mention.start
