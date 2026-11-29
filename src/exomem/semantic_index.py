@@ -560,7 +560,7 @@ def interpret_neutral_summary(
 ) -> semantic_units.SelectedStructure:
     """Interpret verified parser facts under the core registries used to build graph rows."""
     structure = _interpret_summary(
-        path, metadata, yaml.safe_load(metadata["frontmatter_yaml"]) or {},
+        path, metadata, vault.yaml_safe_load(metadata["frontmatter_yaml"]) or {},
         semantic_language_registry.core_registry(), relation_registry.core_registry(),
     )
     if source_revision is not None:
@@ -737,7 +737,7 @@ class Interpretations:
         cached = self._parents.get(key)
         if cached is not None:
             return cached
-        frontmatter = yaml.safe_load(metadata["frontmatter_yaml"]) or {}
+        frontmatter = vault.yaml_safe_load(metadata["frontmatter_yaml"]) or {}
         definitions = self.definitions(path, frontmatter)
         language = (
             definitions.snapshots["categories"].typed if definitions is not None
