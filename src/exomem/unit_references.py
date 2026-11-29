@@ -174,3 +174,31 @@ def require_kept(
             "REFERENCED_UNIT_CHANGED", f"This edit would drop a reference to {reference}.",
             "Update it with observe_memory to keep the reference, or name it in retire_units.",
         )
+
+
+def require_available_names(
+    root: Path,
+    changes: Iterable[tuple[str, semantic_units.SemanticUnitDocument | None, semantic_units.SemanticUnitDocument]],
+) -> None:
+    """Keep historical names on their earlier units, including after a move."""
+    names = {}
+    for path, before, after in changes:
+        if after.parent_ref is None:
+            continue
+        previous = before.name_counts() if before is not None else {}
+        for name in after.name_counts().keys() - previous.keys():
+            names[semantic_units._anchored_unit_ref(after.parent_ref, name)] = (path, name, after)
+    if not names or not mode.store_mode_for_reads(root):
+        return
+    with read.snapshot(root) as snapshot:
+        aliases = unit_anchors.lookup_many(snapshot.connection, names)
+    for reference, target in aliases.items():
+        path, name, after = names[reference]
+        if target.parent_path == path and unit_anchors.identity_parent(target) == after.parent_ref:
+            current = after.resolve_unit(semantic_units._anchored_unit_ref(after.parent_ref, target.anchor)).unit
+            if current is not None and after.resolve_fragment("^" + name).unit == current:
+                continue
+        raise OpError(
+            "DUPLICATE_SEMANTIC_ANCHOR", f"The name {name!r} already identifies an earlier unit of this page.",
+            "Choose a new block name for this unit.",
+        )

@@ -13,11 +13,11 @@ import hashlib
 import json
 import re
 import unicodedata
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from types import MappingProxyType
-from typing import Any, Literal
+from typing import Any, Literal, TypeVar
 from urllib.parse import quote
 
 from markdown_it import MarkdownIt
@@ -275,6 +275,13 @@ def _resolve_exact_unit(
 ) -> _ExactUnitMatch:
     matches = [index for index, (reference, _, _) in enumerate(identities)
                if reference == requested]
+    if not matches and parent_ref:
+        # Earlier releases issued the semantic fingerprint directly. Keep exact
+        # legacy reads available. Only source-bound references may start a new pin.
+        matches = [
+            index for index, (_, anchor, fingerprint) in enumerate(identities)
+            if anchor is None and fingerprint and requested == f"{parent_ref}#unit-{fingerprint}"
+        ]
     if len(matches) > 1:
         return _ExactUnitMatch("ambiguous")
     if matches:
@@ -1682,6 +1689,53 @@ def fingerprint_bound_parent(reference: str) -> str | None:
     return parent if parent and separator and _UNIT_IDENTITY_RE.fullmatch(fragment) else None
 
 
+_Unit = TypeVar("_Unit", SemanticUnit, UnitStructure)
+
+
+def without_unit_refs(units: tuple[_Unit, ...]) -> tuple[_Unit, ...]:
+    """Keep parsed unit contents when their current addresses cannot be proven."""
+    return tuple(replace(unit, unit_ref=None) if unit.unit_ref is not None else unit for unit in units)
+
+
+def source_bound_units(
+    units: tuple[_Unit, ...], source_hash: str, revision: int, *, shadowed: frozenset[str] = frozenset(),
+) -> tuple[_Unit, ...]:
+    """Keep stored parser identities while issuing an address for this page image."""
+    selected = []
+    for unit in units:
+        if unit.anchor is None:
+            unit = replace(unit, unit_ref=_source_bound_unit_ref(unit.unit_ref, unit.fingerprint, source_hash, revision))
+        elif unit.unit_ref in shadowed:
+            unit = replace(unit, unit_ref=None)
+        selected.append(unit)
+    return tuple(selected)
+
+
+def candidate_anchor_refs(path: str, metadata: Mapping[str, Any]) -> set[str]:
+    """The exact anchor keys a stored summary can issue after interpretation."""
+    try:
+        summary = metadata["structure"]
+        parent = _effective_parent_ref(metadata.get("parent_ref"), path)
+        if parent is None:
+            return set()
+        names = [row.get("anchor") for row in summary["compact"]]
+        names.extend(row["metadata"].get("id") for row in summary["rich"])
+        return {_anchored_unit_ref(parent, name) for name in names if isinstance(name, str) and name}
+    except (AttributeError, KeyError, TypeError):
+        return set()  # Interpretation handles incomplete summaries and their fallback.
+
+
+def _source_bound_unit_ref(
+    reference: str | None, fingerprint: str | None, source_hash: str, revision: int,
+) -> str | None:
+    """Bind a newly served anonymous address to the page image that issued it."""
+    if not reference or not fingerprint or not source_hash:
+        return reference
+    parent = reference.rpartition("#")[0]
+    digest = hashlib.sha256(f"{fingerprint}\0{source_hash}\0{revision}".encode()).hexdigest()
+    return f"{parent}#unit-{digest}"
+
+
 def is_unit_anchor_shaped(fragment: str) -> bool:
     """Whether `fragment` is written the way a unit is addressed, found or not.
 
@@ -1699,6 +1753,15 @@ def is_unit_anchor_shaped(fragment: str) -> bool:
 
 def _anchored_unit_ref(parent_ref: str, anchor: str) -> str:
     return f"{parent_ref}#{quote(anchor, safe='')}"
+
+
+def available_name(base: str, used: Collection[str | None]) -> str:
+    name = base
+    suffix = 2
+    while name in used:
+        name = f"{base}-{suffix}"
+        suffix += 1
+    return name
 
 
 def _parse_compact_units(

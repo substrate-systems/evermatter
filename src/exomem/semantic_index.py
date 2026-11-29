@@ -390,8 +390,9 @@ def build_parent_index_state(
 def selected_parent_index_state(
     vault_root: Path, path: Path | str, *, source: str | None = None,
     state: SemanticParentIndexState | None = None,
+    bind_references: bool = True,
 ) -> SemanticParentIndexState:
-    """Interpret one admitted parent without publishing selected facts to sidecars."""
+    """Interpret one admitted parent. A staged source can keep private parser identities."""
     from .governance import egress
 
     root = Path(vault_root)
@@ -410,12 +411,13 @@ def selected_parent_index_state(
             unit for unit in neutral.document.units
             if semantic_units.occurrence_key(unit.form, unit.span, unit.source_hash) in safe
         )
-        return replace(neutral, document=replace(neutral.document, units=units), definitions_unavailable=True)
+        selected = replace(neutral, document=replace(neutral.document, units=units), definitions_unavailable=True)
+        return _bind_selected_unit_refs(root, selected, bind=bind_references)
     language = definitions.snapshots["categories"].typed
     relations = definitions.snapshots["relations"].typed
     language_hash, relation_hash = _registry_hashes(language, relations)
     if (language_hash, relation_hash) == (neutral.language_registry_hash, neutral.relation_registry_hash):
-        return replace(neutral, definitions=definitions)
+        return _bind_selected_unit_refs(root, replace(neutral, definitions=definitions), bind=bind_references)
     document = semantic_units.parse_semantic_units(
         neutral.body,
         candidates=neutral.candidates,
@@ -424,7 +426,29 @@ def selected_parent_index_state(
         relation_registry=relations, include_legacy_relations=True, retain_unknown_relations=True,
         project=None, page_type=str(neutral.frontmatter.get("type") or "") or None,
     )
-    return replace(neutral, document=document, definitions=definitions)
+    return _bind_selected_unit_refs(
+        root, replace(neutral, document=document, definitions=definitions), bind=bind_references,
+    )
+
+
+def _bind_selected_unit_refs(
+    root: Path, state: SemanticParentIndexState, *, bind: bool,
+) -> SemanticParentIndexState:
+    from .vault_store import read, unit_anchors
+
+    if not bind or not state.document.units or not read.serves(root, state.path):
+        return state
+    refs = {unit.unit_ref for unit in state.document.units if unit.anchor and unit.unit_ref}
+    with read.snapshot(root) as snapshot:
+        meta = snapshot.page_meta(state.path)
+        if meta is None or meta.sha256 != state.parent_source_hash:
+            units = semantic_units.without_unit_refs(state.document.units)
+        else:
+            shadowed = unit_anchors.shadowed_refs(snapshot.connection, {state.path: refs})[state.path]
+            units = semantic_units.source_bound_units(
+                state.document.units, meta.sha256, meta.revision, shadowed=shadowed,
+            )
+    return replace(state, document=replace(state.document, units=units))
 
 
 def current_parent_index_state(
@@ -531,12 +555,18 @@ def _interpret_summary(
     )
 
 
-def interpret_neutral_summary(path: str, metadata: Mapping[str, Any]) -> semantic_units.SelectedStructure:
+def interpret_neutral_summary(
+    path: str, metadata: Mapping[str, Any], *, source_revision: int | None = None,
+) -> semantic_units.SelectedStructure:
     """Interpret verified parser facts under the core registries used to build graph rows."""
-    return _interpret_summary(
+    structure = _interpret_summary(
         path, metadata, yaml.safe_load(metadata["frontmatter_yaml"]) or {},
         semantic_language_registry.core_registry(), relation_registry.core_registry(),
     )
+    if source_revision is not None:
+        units = semantic_units.source_bound_units(structure.units, str(metadata["parent_source_hash"]), source_revision)
+        structure = replace(structure, units=units)
+    return structure
 
 
 #: Registry subjects one page interpretation admits together. The parser reads
@@ -610,6 +640,27 @@ class Interpretations:
         )
         self._snapshots: dict[str | None, Mapping[str, Any] | None] = {}
         self._parents: dict[tuple[str, str], SelectedParent] = {}
+        self._store_mode: bool | None = None
+        self._page_versions: dict[str, tuple[str, int] | None] = {}
+        self._shadowed: dict[str, frozenset[str]] = {}
+
+    def prefetch_page_versions(self, summaries: Mapping[str, Mapping[str, Any]]) -> None:
+        from .vault_store import mode, read, unit_anchors
+
+        if self._store_mode is None:
+            self._store_mode = mode.store_mode_for_reads(self.root)
+        if not self._store_mode:
+            return
+        unknown = tuple(path for path in summaries if path not in self._page_versions)
+        if not unknown:
+            return
+        with read.snapshot(self.root) as snapshot:
+            metas = snapshot.page_metas(unknown)
+            self._shadowed.update(unit_anchors.shadowed_refs(snapshot.connection, {
+                path: semantic_units.candidate_anchor_refs(path, summaries[path]) for path in metas
+            }))
+        self._page_versions.update(dict.fromkeys(unknown))
+        self._page_versions.update({path: (meta.sha256, meta.revision) for path, meta in metas.items()})
 
     def configuration(self) -> dict[str, Any] | None:
         """One binding read per interpretation; other definition selections keep their live reads."""
@@ -700,6 +751,18 @@ class Interpretations:
             ),
             complete=definitions is not None,
         )
+        if structure.units:
+            self.prefetch_page_versions({path: metadata})
+            if (version := self._page_versions.get(path)) is not None and version[0] == key[1]:
+                units = semantic_units.source_bound_units(
+                    structure.units, version[0], version[1], shadowed=self._shadowed[path],
+                )
+                structure = replace(structure, units=units)
+            elif self._store_mode:
+                from .vault_store import read
+
+                if read.owned_as_page(self.root, path):
+                    structure = replace(structure, units=semantic_units.without_unit_refs(structure.units))
         selected = SelectedParent(path, metadata, frontmatter, structure, definitions)
         self._parents[key] = selected
         return selected
@@ -758,6 +821,10 @@ class AdmittedParents:
         if wanted:
             self._stored.update(dict.fromkeys(wanted))
             self._stored.update(self._load(wanted))
+        self.interpretations.prefetch_page_versions({
+            path: summary for path in asked
+            if self.allowed(path) and (summary := self._stored.get(path)) is not None
+        })
 
     def admit(self, paths: Iterable[str]) -> None:
         """Decide a batch's admission without loading its structural summaries."""

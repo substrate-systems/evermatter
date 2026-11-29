@@ -48,6 +48,7 @@ from . import (
     temporal,
     trash_metadata,
     unit_edges,
+    unit_references,
     vault,
 )
 from . import (
@@ -2291,8 +2292,12 @@ def _preflight_existing(
             root, path, before_corpus, after_corpus, relationship_plan,
         )
         _check_unit_names(after.document, before.document)
-        from . import unit_references
-
+        unit_names = [(path, before.document, after.document)]
+        if relationship_plan is not None and relationship_plan.writes:
+            for rel, proposed in pages.items():
+                prior = before_corpus.pages.get(rel)
+                unit_names.append((rel, prior.document if prior is not None else None, proposed.document))
+        unit_references.require_available_names(root, unit_names)
         moved = relationship_plan.moved_unit_refs if relationship_plan is not None else ()
         unit_references.require_kept(root, path, before.document, after.document, kept=(*retire_units, *moved))
     if not validate_only:
@@ -5556,6 +5561,7 @@ def _preflight_creation(
     finally:
         measured["structural_ms"] = round((time.perf_counter() - started) * 1000.0)
     _check_unit_names(state.document)
+    unit_references.require_available_names(root, ((path, None, state.document),))
     origin_inputs = _prepare_origin_inputs(root, path, source)
     if semantic_contract.requires_semantic_unit(state):
         if draft_id is None:

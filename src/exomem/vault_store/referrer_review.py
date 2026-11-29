@@ -66,7 +66,7 @@ def create_schema(tx: Connection) -> None:
     tx.execute("""CREATE TABLE IF NOT EXISTS store_unit_referrer_reviews (
         source_path TEXT NOT NULL,
         raw_target TEXT NOT NULL,
-        kind TEXT NOT NULL CHECK (kind IN ('alias', 'detached')),
+        kind TEXT NOT NULL CHECK (kind IN ('alias', 'alias-conflict', 'detached')),
         target_path TEXT NOT NULL,
         fragment TEXT NOT NULL,
         PRIMARY KEY (source_path, raw_target)
@@ -81,7 +81,8 @@ def replace_source(tx: Connection, path: str, links: Iterable[UnitLink]) -> None
     unresolved = set()
     for link in links:
         if link.alias_source_path is not None:
-            aliases[link.raw_target] = Subject("alias", link.alias_source_path, link.fragment)
+            kind = "alias-conflict" if link.alias_conflict else "alias"
+            aliases[link.raw_target] = Subject(kind, link.alias_source_path, link.fragment)
         elif link.resolution == "missing":
             unresolved.add(link.raw_target)
     previous = {

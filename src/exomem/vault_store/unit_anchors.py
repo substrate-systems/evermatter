@@ -8,7 +8,7 @@ import os
 import time
 import uuid
 from collections import deque
-from collections.abc import Iterable
+from collections.abc import Callable, Collection, Iterable, Mapping
 from contextlib import closing
 from dataclasses import dataclass, replace
 from enum import Enum, auto
@@ -186,12 +186,17 @@ class AnchorLanding:
     identity: relationships.UnitIdentity
     require_projected: bool = True
     previous: relationships.UnitIdentity | None = None
+    legacy_ref: str | None = None
 
     @classmethod
     def proposed(
         cls, reference: str, path: str, anchor: str, parent: str | None, *, require_projected: bool,
+        semantic_fingerprint: str | None = None,
     ) -> AnchorLanding:
-        return cls(reference, relationships.UnitIdentity(uuid.uuid4().hex, path, anchor, parent), require_projected)
+        prior_parent = semantic_units.fingerprint_bound_parent(reference)
+        legacy = f"{prior_parent}#unit-{semantic_fingerprint}" if prior_parent and semantic_fingerprint else None
+        return cls(reference, relationships.UnitIdentity(uuid.uuid4().hex, path, anchor, parent),
+                   require_projected, legacy_ref=legacy)
 
 
 @dataclass(frozen=True, slots=True)
@@ -389,7 +394,7 @@ def _apply(writer: CollectionWriter, unit_ref: str, who: RequestPrincipal, now: 
             with policy.request_policy_snapshot():
                 if not egress.quick_page_visible(root, rel):
                     return Outcome.ENDED
-                prepared = _prepare(root, writer.connection, rel, unit_ref, page.body)
+                prepared = _prepare(root, writer.connection, rel, unit_ref, page.body, page.meta.revision)
             if prepared is None:
                 return Outcome.ENDED
             text, landing = prepared
@@ -408,24 +413,32 @@ def _apply(writer: CollectionWriter, unit_ref: str, who: RequestPrincipal, now: 
         return Outcome.RETRY
     except ValueError:  # The existing batch admission declined the original saver or their page.
         return Outcome.ENDED
+    except OpError as error:
+        if error.code != "DUPLICATE_SEMANTIC_ANCHOR":
+            raise
+        return Outcome.ENDED
     return Outcome.LANDED
 
 
 def _prepare(
-    root: Path, tx: Connection, rel: str, unit_ref: str, raw: bytes,
+    root: Path, tx: Connection, rel: str, unit_ref: str, raw: bytes, revision: int,
 ) -> tuple[str, AnchorLanding] | None:
     from .. import observe_memory, semantic_index
 
     text = raw.decode("utf-8")
     state = semantic_index.selected_parent_index_state(root, rel, source=text)
-    unit = state.document.resolve_unit(unit_ref).unit
+    # A queued request may use only a reference issued from these exact bytes.
+    # The legacy resolver can still read a fingerprint, which may have renumbered.
+    unit = next((unit for unit in state.document.units if unit.unit_ref == unit_ref), None)
     if unit is None or unit.anchor is not None:
         return None
-    page = observe_memory._RelationshipPage(text, state)
+    names = NameReservations(revision, lambda proposed: reserved_names(tx, state.document.parent_ref, proposed))
+    page = observe_memory._RelationshipPage(text, state, historical_names=names)
     # Existing orphan identities still own their anchor names.
     page.reserve_names(relationships.anchor_names(tx, (rel,)).get(rel, set()))
     anchor = page.anchor(unit)
-    landing = AnchorLanding.proposed(unit_ref, rel, anchor, state.parent_ref, require_projected=True)
+    landing = AnchorLanding.proposed(unit_ref, rel, anchor, state.parent_ref, require_projected=True,
+                                     semantic_fingerprint=unit.fingerprint)
     return observe_memory._splice_relationship_anchors(page), landing
 
 
@@ -445,13 +458,19 @@ def land(tx: Connection, landings: tuple[AnchorLanding, ...]) -> None:
             located[landing.identity.locator] = landing.identity
             added.append(landing.identity)
     relationships.register_identities(tx, tuple(added))
+    aliases = tuple(
+        (reference, located[landing.identity.locator].id)
+        for landing in landings
+        for reference in (landing.old_ref, landing.legacy_ref)
+        if reference is not None
+    )
     tx.executemany(
         "INSERT INTO store_unit_aliases (old_ref, unit_id) VALUES (?, ?) ON CONFLICT(old_ref) DO NOTHING",
-        ((landing.old_ref, located[landing.identity.locator].id) for landing in landings),
+        aliases,
     )
     tx.executemany(
         "DELETE FROM store_unit_anchor_requests WHERE unit_ref = ?",
-        ((landing.old_ref,) for landing in landings),
+        ((reference,) for reference, _ in aliases),
     )
 
 
@@ -471,6 +490,78 @@ def lookup_many(tx: Connection, references: Iterable[str]) -> dict[str, relation
         if tx.execute("SELECT 1 FROM sqlite_schema WHERE name = 'store_unit_aliases'").fetchone():
             raise
         return {}  # The reader can reach a stage-2 store before its owner migration has run.
+
+
+def shadowed_refs(tx: Connection, pages: Mapping[str, set[str]]) -> dict[str, frozenset[str]]:
+    """Find exact addresses that belong to an earlier occupant of a page."""
+    aliases = lookup_many(tx, (ref for refs in pages.values() for ref in refs))
+    return {
+        path: frozenset(
+            ref for ref in refs if (identity := aliases.get(ref)) is not None
+            and (identity.parent_path != path
+                 or ref != semantic_units._anchored_unit_ref(identity_parent(identity), identity.anchor))
+        )
+        for path, refs in pages.items()
+    }
+
+
+def reserved_names(tx: Connection, parent: str | None, names: Iterable[str]) -> set[str]:
+    """Test only the proposed names against their exact historical keys."""
+    if parent is None:
+        return set()
+    candidates = {semantic_units._anchored_unit_ref(parent, name): name for name in names}
+    return {candidates[reference] for reference in lookup_many(tx, candidates)}
+
+
+@dataclass(frozen=True, slots=True)
+class NameReservations:
+    revision: int
+    lookup: Callable[[Iterable[str]], set[str]]
+
+    def contains(self, name: str) -> bool:
+        return bool(self.lookup((name,)))
+
+    def allocate(self, bases: Iterable[str], used: Collection[str | None]) -> list[str]:
+        """Try the ordinary names and one batch of revision-specific replacements."""
+        taken = set(used)
+        proposed = []
+        for base in bases:
+            name = semantic_units.available_name(base, taken)
+            proposed.append(name)
+            taken.add(name)
+        if not proposed:
+            return []
+        reserved = self.lookup(proposed)
+        replacements = []
+        for index, name in enumerate(proposed):
+            if name not in reserved:
+                continue
+            replacement = semantic_units.available_name(revision_name(name, self.revision), taken)
+            proposed[index] = replacement
+            taken.add(replacement)
+            replacements.append(replacement)
+        if replacements and self.lookup(replacements):
+            raise OpError(
+                "DUPLICATE_SEMANTIC_ANCHOR", "an earlier unit already owns the proposed block name",
+                "Choose a different block name on this page.",
+            )
+        return proposed
+
+
+def revision_name(name: str, revision: int) -> str:
+    """Give a proposed generated name a stable namespace for a committed page version."""
+    digest = hashlib.sha256(f"{name}\0{revision}".encode()).hexdigest()[:12]
+    return f"{name}-{digest}"
+
+
+def name_reservations(root: Path, parent: str | None, revision: int) -> NameReservations:
+    from . import read
+
+    def lookup(names: Iterable[str]) -> set[str]:
+        with read.snapshot(root) as snapshot:
+            return reserved_names(snapshot.connection, parent, names)
+
+    return NameReservations(revision, lookup)
 
 
 def lookup(root: Path, reference: str) -> relationships.UnitIdentity | None:

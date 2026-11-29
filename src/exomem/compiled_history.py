@@ -632,7 +632,7 @@ def read(
                 root, entry["path"], source=prior["source"]
             )
             selected = semantic_index.selected_parent_index_state(
-                root, entry["path"], state=neutral
+                root, entry["path"], state=neutral, bind_references=False,
             )
             resolution = selected.document.resolve_unit(unit_ref)
             prior["unit"] = resolution.unit.to_dict() if resolution.unit is not None else None

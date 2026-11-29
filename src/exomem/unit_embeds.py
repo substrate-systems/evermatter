@@ -35,6 +35,7 @@ EXPANSION_BYTES = 256 * 1024
 
 def _choose_block(
     page, unit: semantic_units.SemanticUnit, anchor: str, physical: Counter[str], other_names: set[str],
+    historical: unit_anchors.NameReservations,
 ) -> str:
     if unit.form == "compact":
         return anchor
@@ -50,13 +51,9 @@ def _choose_block(
         )
     used = physical.keys() | other_names
     name = anchor
-    if not markdown_regions.is_block_name(name) or name in used:
+    if not markdown_regions.is_block_name(name) or name in used or historical.contains(name):
         base = "block-" + hashlib.sha256(str(unit.unit_ref).encode()).hexdigest()[:12]
-        name = base
-        suffix = 2
-        while name in used:
-            name = f"{base}-{suffix}"
-            suffix += 1
+        [name] = historical.allocate((base,), used)
     offset = unit.span.start_offset + body_offset + blocks.first_paragraph_end
     page.edits.append((offset, offset, f" ^{name}"))
     return name
@@ -78,10 +75,17 @@ def embed(
     others = {item.anchor for item in state.document.units if item is not unit and item.anchor}
     with read.snapshot(root) as snapshot:
         history = relationships.anchor_names(snapshot.connection, (home,)).get(home, set())
+        parent = state.document.parent_ref
         home_meta = snapshot.page_meta(home)
-    page = _RelationshipPage(raw, state, guard, used=physical.keys() | others | history)
-    anchor = page.anchor(unit)
-    block = _choose_block(page, unit, anchor, physical, others)
+        historical = unit_anchors.NameReservations(
+            home_meta.revision if home_meta is not None else 0,
+            lambda proposed: unit_anchors.reserved_names(snapshot.connection, parent, proposed),
+        )
+        others.update(historical.lookup(physical))
+        page = _RelationshipPage(raw, state, guard, used=physical.keys() | others | history,
+                                 historical_names=historical)
+        anchor = page.anchor(unit)
+        block = _choose_block(page, unit, anchor, physical, others, historical)
     updated = _splice_relationship_anchors(page) if page.edits else raw
 
     try:
@@ -129,6 +133,7 @@ def embed(
     if unit.anchor is None:
         landings = (unit_anchors.AnchorLanding.proposed(
             unit_ref, home, anchor, state.parent_ref, require_projected=False,
+            semantic_fingerprint=unit.fingerprint,
         ),)
     preflight = replace(preflight, store_expectations=expectations, anchor_landings=landings)
     committed = semantic_writes.commit_existing(root, preflight=preflight, history_reason=reason)
@@ -212,8 +217,12 @@ def _expand(root: Path, tx: Connection, addresses: Iterator[tuple[str, str]]) ->
     ranges = {}
     selected = {}
     found = missing = 0
+    scanned = 0
     stopped = None
-    while not stopped and (batch := list(islice(addresses, EXPANSION_LIMIT + 1))):
+    # Scan at most one shared lookup window for an authored page. Missing
+    # targets do not spend expansion slots, but their resolution takes work.
+    while not stopped and (batch := list(islice(addresses, min(EXPANSION_LIMIT + 1, read.KEYS_PER_QUERY - scanned)))):
+        scanned += len(batch)
         endpoints, available, units = _released_ranges(root, view, batch, strip_for)
         for endpoint in endpoints:
             if endpoint not in available:
@@ -228,10 +237,12 @@ def _expand(root: Path, tx: Connection, addresses: Iterator[tuple[str, str]]) ->
             ranges[endpoint] = available[endpoint]
             selected[endpoint] = units[endpoint]
             found += 1
+    if stopped is None and scanned == read.KEYS_PER_QUERY and next(addresses, None) is not None:
+        stopped = "scan_limit"
     # A missing unit never uses an expansion slot. The unfilled slots carry
     # bounded placeholders for hidden and genuinely absent targets alike.
     placeholders = EXPANSION_LIMIT - found
-    if missing > placeholders:
+    if stopped is None and missing > placeholders:
         stopped = "embed_limit"
     bodies = _slice_rows(tx, ranges)
     items = []

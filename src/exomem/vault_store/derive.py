@@ -140,12 +140,12 @@ class _FragmentLanding:
         if not paths:
             return
         rows = self.tx.execute(
-            "SELECT stored.path, stored.sha256, pages.structure_json FROM store_pages AS stored "
+            "SELECT stored.path, stored.sha256, stored.revision, pages.structure_json FROM store_pages AS stored "
             "JOIN pages ON pages.path = stored.path WHERE pages.structure_json IS NOT NULL "
             "AND stored.path IN (SELECT value FROM json_each(?))",
             (json.dumps(sorted(paths)),),
         )
-        for path, digest, raw_summary in rows:
+        for path, digest, revision, raw_summary in rows:
             try:
                 summary = json.loads(raw_summary)
                 if (
@@ -153,7 +153,7 @@ class _FragmentLanding:
                     and summary["parser_version"] == semantic_index.PARSER_VERSION
                     and summary["structural_complete"] is True
                 ):
-                    self.structures[path] = semantic_index.interpret_neutral_summary(path, summary)
+                    self.structures[path] = semantic_index.interpret_neutral_summary(path, summary, source_revision=revision)
             except (AttributeError, IndexError, KeyError, TypeError, ValueError, yaml.YAMLError):
                 continue  # An older or incomplete summary still has its committed source.
 
@@ -189,12 +189,11 @@ class _FragmentLanding:
     def with_aliases(
         self, targets: set[tuple[str, str]],
     ) -> Callable[[str, str], tuple[str, str, dict[str, str]]]:
-        """Batch the block-name lookups and then the aliases of missing fragments."""
+        """Batch block names and historical bindings for the authored addresses."""
         named = self._named_landings(targets)
         wanted: dict[str, list[tuple[str, str]]] = {}
         for canonical, fragment in targets:
-            landing = named.get((canonical, fragment)) or self(canonical, fragment)
-            if landing[2].get("fragment_resolution") != "missing":
+            if not semantic_units.is_unit_anchor_shaped(fragment):
                 continue
             rel = epistemic_graph._page_rel(canonical)
             if parent := self.parent_reference(rel):
@@ -205,16 +204,20 @@ class _FragmentLanding:
         landed = {}
         for reference, identity in aliases.items():
             path = identity.parent_path
-            if self.parent_reference(path) != unit_anchors.identity_parent(identity):
-                continue
-            destination, page, details = self(path, "^" + identity.anchor)
-            if details.get("fragment_resolution") != "unit":
-                continue
+            parent_ref = unit_anchors.identity_parent(identity)
+            target = self(path, "^" + identity.anchor) if self.parent_reference(path) == parent_ref else None
+            if target is not None and target[2].get("fragment_resolution") != "unit":
+                target = None
             for canonical, fragment in wanted[reference]:
+                direct = named.get((canonical, fragment)) or self(canonical, fragment)
+                if target is not None and direct[:2] == target[:2]:
+                    continue
+                source = epistemic_graph._page_rel(canonical)
+                destination, page, _ = target if target is not None else self(canonical, "")
                 landed[canonical, fragment] = destination, page, {
-                    "target_fragment": fragment, "fragment_resolution": "unit",
-                    "alias_anchor": identity.anchor, "alias_source_path": epistemic_graph._page_rel(canonical),
-                    "alias_parent_ref": unit_anchors.identity_parent(identity),
+                    "target_fragment": fragment, "fragment_resolution": "unit" if target is not None else "missing",
+                    "alias_anchor": identity.anchor, "alias_source_path": source, "alias_parent_ref": parent_ref,
+                    "alias_conflict": direct[2].get("fragment_resolution") in ("unit", "ambiguous"),
                 }
 
         def land(canonical: str, fragment: str) -> tuple[str, str, dict[str, str]]:

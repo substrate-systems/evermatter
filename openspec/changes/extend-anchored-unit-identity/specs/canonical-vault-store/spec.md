@@ -45,6 +45,21 @@ When the store replaces a unit's reference, by writing its anchor or moving the 
 - **WHEN** a unit that a soft reference named is anchored and then moved twice
 - **THEN** the saved reference resolves to the unit with one alias lookup
 
+#### Scenario: One of two identical units gains an anchor
+- **WHEN** a saved reference pins the first of two unanchored units with identical text
+- **THEN** the saved reference resolves to the first unit
+- **AND** a fresh reference to the second resolves to the second
+
+#### Scenario: A queued pin would reach another occurrence
+- **WHEN** a deferred anchor names the first of two identical unanchored units and a hand edit removes it
+- **THEN** the store ends the request without writing an anchor or alias
+
+#### Scenario: The old home reuses a moved name
+- **WHEN** a hand edit gives a moved unit's prior name to a different unit at its old home
+- **THEN** Evermatter resolves the prior name through its alias
+- **AND** a fresh read does not issue that address for the different unit
+- **AND** the owner sees a review item for links that still use the name
+
 ### Requirement: The store itself writes an anchor only for a named unit
 The store itself SHALL write an anchor, in the unit's own anchor form, only into a unit that carries no anchor and that becomes either end of its first stored relationship or the target of its first embed, in the governed write that adds it, or that a saved soft reference names, in a deferred write. A caller's governed write may still author anchors.
 
@@ -228,7 +243,7 @@ The importer SHALL import a changed file of a page that holds referenced units o
 - **THEN** the importer commits once, after the saves stop
 
 ### Requirement: Cross-page unit answers apply two-ended visibility
-Embed expansion, the referenced-unit refusal, the move count and review items SHALL answer a page that the caller may not see as absent and SHALL NOT count it. A reference whose alias names a unit the caller may not see SHALL answer as it would without its alias. A unit move SHALL rewrite referring pages only within `MoverView.scope` and only those it may write; any other page SHALL keep its link, resolved through the alias, and SHALL appear in an owner review item.
+Embed expansion, preflight, move counts and review items SHALL treat invisible pages as absent. A hidden alias target SHALL stay missing even after reuse of the old address. A move SHALL rewrite only writable pages within `MoverView.scope`. Other pages SHALL keep their links through the alias and appear in an owner review item.
 
 #### Scenario: An invisible home expands to nothing
 - **WHEN** a reader expands an embed whose home page the reader may not see

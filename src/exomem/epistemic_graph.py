@@ -2689,6 +2689,7 @@ class UnitLink:
     dst_key: str | None
     resolution: str
     alias_source_path: str | None = None
+    alias_conflict: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -2752,6 +2753,7 @@ def _unit_link_rows(
             resolved_page if details["target_resolution"] != "unresolved" else None,
             fragment, destination if outcome == "unit" else None, outcome,
             details.get("alias_source_path"),
+            details.get("alias_conflict") is True,
         ))
     return tuple(rows)
 
@@ -17315,24 +17317,18 @@ class GraphView:
         anchor = metadata.pop("alias_anchor")
         old_path = metadata.pop("alias_source_path")
         parent_ref = metadata.pop("alias_parent_ref")
+        metadata.pop("alias_conflict", None)
         old = self.parent(old_path)
         key = _file_key(old_path)
         outcome = "missing"
         if old is not None:
-            prior = old.structure.resolve_fragment(str(metadata["target_fragment"]))
-            if prior.index is not None:
-                unit = old.structure.units[prior.index]
-                key, outcome = _candidate_key(old_path, unit.occurrence_key, unit.form), "unit"
-            elif prior.status in {"ambiguous", "unavailable"}:
-                outcome = prior.status
-            else:
-                path = self.node_path(str(row.get("dst_key") or ""))
-                target = self.parent(path) if path is not None else None
-                if target is not None and target.structure.parent_ref == parent_ref:
-                    current = target.structure.resolve_fragment("^" + anchor)
-                    if current.index is not None:
-                        unit = target.structure.units[current.index]
-                        key, outcome = _candidate_key(path, unit.occurrence_key, unit.form), "unit"
+            path = self.node_path(str(row.get("dst_key") or ""))
+            target = self.parent(path) if path is not None else None
+            if target is not None and target.structure.parent_ref == parent_ref:
+                current = target.structure.resolve_fragment("^" + anchor)
+                if current.index is not None:
+                    unit = target.structure.units[current.index]
+                    key, outcome = _candidate_key(path, unit.occurrence_key, unit.form), "unit"
         metadata["fragment_resolution"] = outcome
         return {**row, "dst_key": key, "metadata": metadata}
 
@@ -17458,7 +17454,7 @@ class GraphView:
             if canonical and not warning:
                 destinations[address] = _page_rel(canonical)
         self.parents.prefetch(target for address in names if (target := destinations[address]) is not None)
-        misses: dict[str, list[tuple[str, str]]] = {}
+        references: dict[str, list[tuple[str, str]]] = {}
         for address, fragment in addresses:
             target = destinations[address]
             if target is None or not self.allowed(target):
@@ -17474,22 +17470,24 @@ class GraphView:
             if match.index is not None:
                 unit = parent.structure.units[match.index]
                 landed[key] = target, _candidate_key(target, unit.occurrence_key, unit.form)
-            elif match.status in {"missing", "stale"} and parent.structure.parent_ref:
+            if parent.structure.parent_ref:
                 reference = semantic_units._anchored_unit_ref(parent.structure.parent_ref, fragment.removeprefix("^"))
-                misses.setdefault(reference, []).append(key)
-        self._land_unit_link_aliases(misses, landed)
+                references.setdefault(reference, []).append(key)
+        self._land_unit_link_aliases(references, landed)
         return True
 
     def _land_unit_link_aliases(
-        self, misses: dict[str, list[tuple[str, str]]], landed: dict[tuple[str, str], tuple[str, str] | None],
+        self, references: dict[str, list[tuple[str, str]]], landed: dict[tuple[str, str], tuple[str, str] | None],
     ) -> None:
         from .vault_store import unit_anchors
 
-        aliases = unit_anchors.lookup_many(self.conn, misses)
+        aliases = unit_anchors.lookup_many(self.conn, references)
         paths = {identity.parent_path for identity in aliases.values()}
         self.parents.admit(paths)
         self.parents.prefetch(path for path in paths if self.allowed(path))
         for reference, identity in aliases.items():
+            for key in references[reference]:
+                landed[key] = None
             target = self.parent(identity.parent_path)
             if target is None or target.structure.parent_ref != unit_anchors.identity_parent(identity):
                 continue
@@ -17498,7 +17496,7 @@ class GraphView:
                 continue
             unit = target.structure.units[match.index]
             path = identity.parent_path
-            for key in misses[reference]:
+            for key in references[reference]:
                 landed[key] = path, _candidate_key(path, unit.occurrence_key, unit.form)
 
     def target_changes(self, raw_target: str) -> bool:

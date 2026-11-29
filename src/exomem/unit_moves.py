@@ -7,6 +7,7 @@ import json
 import os
 from collections.abc import Callable, Collection
 from dataclasses import replace
+from functools import partial
 from itertools import groupby
 from pathlib import Path
 
@@ -85,12 +86,16 @@ def _rename_anchor(text: str, unit: semantic_units.SemanticUnit, anchor: str) ->
 
 def _render_moved_unit(
     unit: semantic_units.SemanticUnit, taken: set[str], home: str, destination: str,
+    historical: unit_anchors.NameReservations,
 ) -> tuple[str, str, dict[str, str]]:
     from .observe_memory import _generated_anchor
 
     anchor = unit.anchor
     if anchor is None or anchor in taken:
-        anchor = _generated_anchor(unit.kind, unit.category_key, unit.content, unit.tags, unit.context, (), taken)
+        anchor = _generated_anchor(
+            unit.kind, unit.category_key, unit.content, unit.tags, unit.context, (), taken,
+            historical_names=historical,
+        )
     text = unit.span.text.rstrip("\r\n")
     if anchor != unit.anchor:
         text = _rename_anchor(text, unit, anchor)
@@ -99,21 +104,19 @@ def _render_moved_unit(
         body_at = semantic_blocks.body_offset(text)
         used = taken | {anchor} | set(unit.block_names)
         edits = []
-        for marker in markdown_regions.obsidian_blocks(text[body_at:]).names:
-            name = marker.name
-            if name in taken:
-                base = "block-" + hashlib.sha256(f"{unit.unit_ref}#{name}".encode()).hexdigest()[:12]
-                name = base
-                suffix = 2
-                while name in used:
-                    name = f"{base}-{suffix}"
-                    suffix += 1
-                token = "^" + marker.name
-                at = text.rfind(token, body_at + marker.start, body_at + marker.end)
-                edits.append((at, at + len(token), "^" + name))
-                used.add(name)
+        markers = markdown_regions.obsidian_blocks(text[body_at:]).names
+        names.update({marker.name: marker.name for marker in markers})
+        renamed = [marker for marker in markers if marker.name in taken]
+        allocated = historical.allocate((
+            "block-" + hashlib.sha256(f"{unit.unit_ref}#{marker.name}".encode()).hexdigest()[:12]
+            for marker in renamed
+        ), used)
+        for marker, name in zip(renamed, allocated, strict=True):
+            token = "^" + marker.name
+            at = text.rfind(token, body_at + marker.start, body_at + marker.end)
+            edits.append((at, at + len(token), "^" + name))
             names[marker.name] = name
-        for start, stop, replacement in reversed(edits):
+        for start, stop, replacement in sorted(edits, reverse=True):
             text = text[:start] + replacement + text[stop:]
     return _rewrite(text, names, destination, local_home=home), anchor, names
 
@@ -193,17 +196,27 @@ def move(
         destination = target.rel_path
         if home == destination:
             raise OpError("UNIT_ALREADY_HOME", "the unit already lives on the destination page")
+        destination_expect = _revision(snapshot, destination, target.raw_hash, expected_revision)
         _, destination_guard = vault.read_guarded_text(root, target.abs_path)
         state = semantic_index.selected_parent_index_state(root, destination, source=target.raw_text)
         by_page = relationships.anchor_names(snapshot.connection, (home, destination))
         taken = by_page.get(destination, set()) | {item.anchor for item in state.document.units if item.anchor}
+        assert destination_expect.revision is not None
+        historical = unit_anchors.NameReservations(
+            destination_expect.revision,
+            partial(unit_anchors.reserved_names, snapshot.connection, state.document.parent_ref),
+        )
+        candidates = set(unit.block_names)
+        if unit.anchor is not None:
+            candidates.add(unit.anchor)
+        taken.update(historical.lookup(candidates))
         taken.update(marker.name for marker in markdown_regions.obsidian_blocks(state.body).names)
         actual_body = vault.parse_frontmatter(located.raw.replace("\r\n", "\n").replace("\r", "\n"))[1]
         raw_unit = replace(unit, span=replace(unit.span, text=actual_body[unit.span.start_offset:unit.span.end_offset]))
-        rendered, anchor, names = _render_moved_unit(raw_unit, taken, home, destination)
+        rendered, anchor, names = _render_moved_unit(raw_unit, taken, home, destination, historical)
         view = mover_view(root)
         # The configured bound is calibrated against the boundary hold before release.
-        limit = int(os.environ.get("EXOMEM_UNIT_MOVE_MAX_REFERRERS", "50"))
+        limit = int(os.environ.get("EXOMEM_UNIT_MOVE_MAX_REFERRERS", "100"))
         with request_budget.bound_to(derivation.READ_WAIT_SECONDS):
             referrers = _referrers(snapshot, root, unit, home, view.scope, limit)
         _guard_nested_observation_span(actual_body, unit)
@@ -216,7 +229,9 @@ def move(
         )
         new_home = _body_text(located.raw, home_body)
         new_destination = edit.render_editable(target, target_body, target.fm_text)
-        after = semantic_index.selected_parent_index_state(root, destination, source=new_destination)
+        after = semantic_index.selected_parent_index_state(
+            root, destination, source=new_destination, bind_references=False,
+        )
         current_ref = semantic_units._anchored_unit_ref(after.document.parent_ref, anchor)
         result_unit = after.document.resolve_unit(current_ref).unit
         if result_unit is None or result_unit.form != unit.form or result_unit.kind != unit.kind:
@@ -224,7 +239,7 @@ def move(
         planned = [vault.PlannedWrite(root / destination, new_destination, guard=destination_guard)]
         expect = {
             home: _revision(snapshot, home, located.guard.expected_content_hash),
-            destination: _revision(snapshot, destination, target.raw_hash, expected_revision),
+            destination: destination_expect,
         }
         left = []
         for referrer, targets in referrers.items():
@@ -255,11 +270,15 @@ def move(
             previous = identities.get((home, unit.anchor, located.state.parent_ref)) or identities.get((home, unit.anchor, None))
         old_ref = unit.unit_ref
         assert old_ref is not None
-        first = unit_anchors.AnchorLanding.proposed(old_ref, destination, anchor, after.parent_ref, require_projected=False)
+        first = unit_anchors.AnchorLanding.proposed(
+            old_ref, destination, anchor, after.parent_ref, require_projected=False,
+            semantic_fingerprint=unit.fingerprint if unit.anchor is None else None,
+        )
         if previous is not None:
             first = replace(first, identity=replace(first.identity, id=previous.id), previous=previous)
         all_old_refs = {semantic_units._anchored_unit_ref(located.state.document.parent_ref, name) for name in names}
-        landings = (first, *(replace(first, old_ref=ref, previous=None) for ref in sorted(all_old_refs - {old_ref})))
+        landings = (first, *(replace(first, old_ref=ref, previous=None, legacy_ref=None)
+                             for ref in sorted(all_old_refs - {old_ref})))
         key = hashlib.sha256(json.dumps([old_ref, destination, target.raw_hash, anchor]).encode()).hexdigest()
         plan = StoredPlan(key, writes=tuple(planned), anchor_landings=landings, moved_unit_refs=(old_ref,))
     preflight = semantic_writes.preflight_existing(

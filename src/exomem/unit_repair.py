@@ -92,6 +92,7 @@ def resolve(
             if unit.anchor is None and unit.unit_ref:
                 landing = unit_anchors.AnchorLanding.proposed(
                     unit.unit_ref, path, name, located.state.parent_ref, require_projected=False,
+                    semantic_fingerprint=unit.fingerprint,
                 )
     probe = vault.PlannedWrite(root / path, changed, guard=guard)
     vault._validate_batch_write_access(root, (probe,))

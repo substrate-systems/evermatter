@@ -4532,9 +4532,10 @@ def _unit_referrer_findings(vault_root: Path, *, owner: bool) -> Iterator[AuditF
         for page in referrer_review.pages(vault_root, snapshot.connection, owner=owner):
             subject = page.subject
             partition = f"unit-referrers:{subject.kind}:{subject.fragment}"
-            # The referrer witness schema defines these two repair outcomes.
+            # The referrer witness schema defines these outcomes.
             action = {
                 "alias": ("still name the unit through its prior reference", "Update the referring pages to the new unit reference."),
+                "alias-conflict": ("use a prior unit name that the old page has reused", "Rename the newer block, then update the referring pages to the moved unit."),
                 "detached": ("name a unit or block name that no longer resolves", "Restore the anchor, attach it to another unit, or retire the references."),
             }[subject.kind]
             referrers = page.as_dict()

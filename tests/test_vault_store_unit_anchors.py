@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import threading
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -126,14 +127,19 @@ def test_a_saved_reference_uses_its_savers_current_authority(stored, monkeypatch
         [(saved, anchored_path, anchor)] = rows(stored, """
             SELECT a.old_ref, u.parent_path, u.anchor
             FROM store_unit_aliases AS a JOIN store_unit_ids AS u ON a.unit_id = u.id
-        """)
+            WHERE a.old_ref = ?
+        """, first.unit_ref)
         assert (saved, anchored_path) == (first.unit_ref, path)
         assert stored_body(stored, path) == original.replace(
             b"Check the tide.\r\n", f"Check the tide. ^{anchor}\r\n".encode(), 1,
         )
         with principal.library_scope():
             state = semantic_index.selected_parent_index_state(stored, path)
-            assert state.document.resolve_unit(first.unit_ref).unit.anchor is None
+            assert state.document.resolve_unit(first.unit_ref).status == "stale"
+            fresh = next(unit for unit in state.document.units if unit.anchor is None)
+            assert fresh.unit_ref != first.unit_ref and not unit_anchors.lookup(stored, fresh.unit_ref)
+            sibling = commands.read_memory_stored(stored, path=path, unit_ref=fresh.unit_ref)
+            assert sibling["status"] == "found" and sibling["unit"]["anchor"] is None
             found = commands.read_memory_stored(stored, path=path, unit_ref=first.unit_ref)
             assert found["status"] == "found", found
             assert found["unit"]["anchor"] == anchor
@@ -155,6 +161,48 @@ def test_a_saved_reference_uses_its_savers_current_authority(stored, monkeypatch
         )
         with principal.library_scope():
             assert commands.read_memory_stored(stored, path=path, unit_ref=first.unit_ref)["status"] == "stale"
+
+
+@pytest.mark.parametrize("restore_bytes", [False, True], ids=["surviving-copy", "restored-bytes"])
+def test_a_queued_reference_cannot_pin_a_later_page_version(stored, writer, monkeypatch, restore_bytes):  # noqa: F811
+    from exomem.collection_store import edit_back
+
+    path = "Knowledge Base/Notes/Switches.md"
+    line = b"- [rule] Check the switch.\n"
+    header = b"# Switches\n\n"
+    original = header + line + line
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Record both instructions.", puts=(write.PagePut(path, original),),
+    ))
+    project = projector.Projector(stored, run=lambda work: work(writer))
+    assert project.run_pass().projected == 1
+    who = principal.owner_principal()
+    with principal.library_scope():
+        first, _ = semantic_index.selected_parent_index_state(stored, path).document.units
+    inbox = unit_anchors.AnchorInbox()
+    inbox.offer((unit_anchors.AnchorRequest(first.unit_ref, who, time.time(), None),))
+    assert unit_anchors.persist(inbox, writer)
+    write.commit(writer, write.StoreChange(
+        write.Origin.OUTSIDE_EDITOR, "Remove the first instruction.", puts=(write.PagePut(path, header + line),),
+    ))
+    assert project.run_pass().projected == 1
+    expected = header + line
+    if restore_bytes:
+        expected = original
+        write.commit(writer, write.StoreChange(
+            write.Origin.OUTSIDE_EDITOR, "Restore both instructions.", puts=(write.PagePut(path, expected),),
+        ))
+        assert project.run_pass().projected == 1
+    with principal.library_scope():
+        fresh = semantic_index.selected_parent_index_state(stored, path).document.units[0]
+    assert fresh.unit_ref != first.unit_ref
+    monkeypatch.setattr(edit_back, "SETTLE_SECONDS", 0)
+    [request] = unit_anchors.pending(writer.connection, time.time())
+    unit_anchors.run(writer, request, who)
+
+    assert not unit_anchors.pending(writer.connection, time.time())
+    assert not unit_anchors.lookup(stored, first.unit_ref)
+    assert stored_body(stored, path) == expected
 
 
 def test_governed_markdown_hands_off_durable_references_outside_literal_examples(stored, writer, monkeypatch):  # noqa: F811
@@ -625,10 +673,89 @@ def test_observe_move_rewrites_visible_referrers_and_preserves_relationship_iden
     assert stored_body(served, hidden) == referrer and hidden_embed["items"][0]["unit_ref"] == result["unit_ref"]
     assert finding.path == BETA and finding.meta["referrer_kind"] == "alias"
     assert finding.meta["referring_pages"]["paths"] == [read_only, hidden]
+    with principal.library_scope():
+        retained = stored_body(served, BETA)
+        conflicting = retained + b"\n- [rule] Use the upper shelf. ^shelf\n"
+        with pytest.raises(OpError, match="DUPLICATE_SEMANTIC_ANCHOR"):
+            semantic_writes.preflight_existing(served, path=BETA, after_source=conflicting.decode(), operation="edit")
+        assert stored_body(served, BETA) == retained
+        write.commit(writer, write.StoreChange(
+            write.Origin.OUTSIDE_EDITOR, "Import an outside block name.", puts=(write.PagePut(BETA, conflicting),),
+        ))
+        [conflict] = audit._unit_referrer_findings(served, owner=True)
+        assert conflict.meta["referrer_kind"] == "alias-conflict"
+        fresh_page = commands.read_memory_stored(served, BETA, units=True)
+        assert "Use the upper shelf." in fresh_page["body"]
+        assert old not in {item["unit_ref"] for item in fresh_page["units"]}
+        saved = commands.read_memory_stored(served, BETA, unit_ref=old)
+        assert saved["parent"]["path"] == destination
+        assert saved["unit"]["content"] == "Keep the tools dry."
+        assert commands.read_memory_stored(
+            served, read_only, expand_embeds=True,
+        )["embeds"]["items"][0]["unit_ref"] == result["unit_ref"]
+        parse = semantic_index.current_parent_index_state
+        changed = False
+
+        def parse_before_another_save(root, path, **kwargs):
+            nonlocal changed
+            state = parse(root, path, **kwargs)
+            if state.path == BETA and not changed:
+                changed = True
+                write.commit(writer, write.StoreChange(
+                    write.Origin.OUTSIDE_EDITOR, "Save another line.", puts=(
+                        write.PagePut(BETA, conflicting + b"\nKeep the door clear.\n"),
+                    ),
+                ))
+            return state
+
+        with monkeypatch.context() as racing:
+            racing.setattr(semantic_index, "current_parent_index_state", parse_before_another_save)
+            racing_read = commands.read_memory_stored(served, BETA, units=True)
+        assert changed and old not in {item["unit_ref"] for item in racing_read["units"]}
     assert rows(served, """
         SELECT edge.source_unit_id, unit.parent_path, unit.anchor FROM store_relationships AS edge
         JOIN store_unit_ids AS unit ON edge.source_unit_id = unit.id WHERE edge.retired_revision IS NULL
     """) == [(stable.id, destination, anchor)]
+
+
+def test_a_new_unit_skips_the_saved_name_of_an_identical_moved_unit(served, writer):  # noqa: F811
+    home = "Knowledge Base/Notes/Observations/Dispatch.md"
+    source = (
+        b"---\ntitle: Dispatch\ntype: insight\nstatus: active\n"
+        b"exomem_id: 8d451d20-4363-428a-be40-6091b57d90f4\n---\n\n# Dispatch\n\n"
+        b"- [rule] Read the shift log. ^shift-log\n"
+    )
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Record the dispatch pages.", puts=(
+            write.PagePut(home, source),
+            write.PagePut(BETA, b"---\ntitle: Beta\n---\n\n# Beta\n\n- [rule] Check the dispatch light. ^earlier\n"),
+        ),
+    ))
+    arguments = dict(
+        path=home, category="rule", content="Check the dispatch light.", reason="Record a dispatch rule.",
+    )
+    with principal.library_scope():
+        first = commands.op_observe_memory(served, operation="validate", **arguments)
+        [(revision, digest)] = rows(served, "SELECT revision, sha256 FROM store_pages WHERE path = ?", BETA)
+        write.commit(writer, write.StoreChange(
+            write.Origin.GOVERNED, "Retain the address of the earlier identical rule.",
+            puts=(write.PagePut(BETA, stored_body(served, BETA)),),
+            expect={BETA: write.Expect(revision=revision, sha256=digest)},
+            anchor_landings=(unit_anchors.AnchorLanding.proposed(
+                first["unit_ref"], BETA, "earlier", None, require_projected=False,
+            ),),
+        ))
+        preview = commands.op_observe_memory(served, operation="validate", **arguments)
+        new = commands.op_observe_memory(
+            served, operation="add", transition_token=preview["semantic"]["transition_token"],
+            relation_disposition="reviewed_none", relation_review_hash=preview["semantic"]["relation_review_hash"],
+            relation_review_reason="The dispatch rule introduces no typed relation.", **arguments,
+        )
+        first_read = commands.read_memory_stored(served, home, unit_ref=first["unit_ref"])
+        new_read = commands.read_memory_stored(served, home, unit_ref=new["unit_ref"])
+    assert new["unit_ref"] == preview["unit_ref"] and new["unit_ref"] != first["unit_ref"]
+    assert first_read["parent"]["path"] == BETA and first_read["unit"]["anchor"] == "earlier"
+    assert new_read["parent"]["path"] == home
 
 
 def test_insert_after_an_unanchored_unit_keeps_the_placement_reference(served, writer):  # noqa: F811

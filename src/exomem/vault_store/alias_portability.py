@@ -169,7 +169,7 @@ def rewrite_before_projection(root: Path, writer, *, why: str, export_aliased: b
             "SELECT w.source_path, w.raw_target, w.fragment, l.target_path, l.dst_key, max(l.embed), count(*) "
             "FROM store_unit_referrer_reviews AS w CROSS JOIN graph_unit_links AS l INDEXED BY idx_graph_unit_links_authored "
             "ON l.source_path=w.source_path AND l.raw_target=w.raw_target "
-            "WHERE w.kind='alias' AND l.resolution='unit' "
+            "WHERE w.kind IN ('alias', 'alias-conflict') AND (l.resolution='unit' OR w.kind='alias-conflict') "
             "GROUP BY w.source_path,w.raw_target,w.fragment,l.target_path,l.dst_key "
             "ORDER BY w.source_path,w.raw_target",
         )

@@ -342,7 +342,7 @@ def observe_memory(
     if stored_page is not None and stored_page.sha256 != editable.raw_hash:
         raise ObserveMemoryError("STALE_PARENT_HASH", "the parent changed while it was read")
     current = semantic_index.selected_parent_index_state(
-        vault_root, editable.rel_path, source=editable.original_text
+        vault_root, editable.rel_path, source=editable.raw_text if stored_page is not None else editable.original_text,
     )
     language = _page_language(current)
     current_unit = None
@@ -397,11 +397,15 @@ def observe_memory(
     if current_unit is not None and proposal_mode in {"update", "remove"}:
         _guard_nested_observation_span(body, current_unit)
     reserved_anchors = set()
+    historical_names = None
     if stored_page is not None:
         with store_read.snapshot(vault_root) as snapshot:
             reserved_anchors = stored_relationships.anchor_names(
                 snapshot.connection, (editable.rel_path,),
             ).get(editable.rel_path, set())
+        historical_names = unit_anchors.name_reservations(
+            vault_root, current.document.parent_ref, stored_page.revision,
+        )
     if "^" in body and (current_unit is None or current_unit.anchor is None or op == "supersede" or id is not None):
         reserved_anchors.update(marker.name for marker in markdown_regions.obsidian_blocks(body).names)
     stored_arguments: tuple[unit_edges.Edge, ...] = ()
@@ -433,9 +437,9 @@ def observe_memory(
         }
         existing_anchors.update(reserved_anchors)
         resolved = (
-            _span_claim_target(body, str(span), current.document, existing_anchors)
+            _span_claim_target(body, str(span), current.document, existing_anchors, historical_names=historical_names)
             if span is not None
-            else _resolved_claim(body, current_unit, existing_anchors)
+            else _resolved_claim(body, current_unit, existing_anchors, historical_names=historical_names)
         )
         if op == "supersede":
             assert content is not None
@@ -500,6 +504,7 @@ def observe_memory(
                 normalized_context,
                 normalized_relations,
                 existing_anchors,
+                historical_names=historical_names,
             )
             rendered = _render_unit(
                 kind=selected_kind,
@@ -788,7 +793,8 @@ def observe_memory(
         existing_anchors.update(reserved_anchors)
         if current_unit is not None:
             existing_anchors.discard(current_unit.anchor)
-        requested_anchor = _requested_anchor(id, existing_anchors)
+        keeping_name = current_unit is not None and id == current_unit.anchor
+        requested_anchor = _requested_anchor(id, existing_anchors, historical_names=None if keeping_name else historical_names)
         target_anchor = requested_anchor or (
             current_unit.anchor
             if current_unit is not None and current_unit.anchor
@@ -799,7 +805,7 @@ def observe_memory(
                 normalized_tags,
                 normalized_context,
                 normalized_relations,
-                existing_anchors,
+                existing_anchors, historical_names=historical_names,
             )
         )
 
@@ -817,7 +823,9 @@ def observe_memory(
         if position_unit is not None:
             after_body = _insert_after_unit(body, position_unit, render(position_unit.level or 2), compact=compact)
             if position_unit.anchor is None:
-                position = _resolved_claim(body, position_unit, existing_anchors | {target_anchor})
+                position = _resolved_claim(
+                    body, position_unit, existing_anchors | {target_anchor}, historical_names=historical_names,
+                )
                 position_anchor = position.anchor
                 for start, stop, value in reversed(position.edits):
                     after_body = after_body[:start] + value + after_body[stop:]
@@ -1092,13 +1100,15 @@ def observe_memory(
             if source_unit is not None and source_unit.anchor is None and source_unit.unit_ref:
                 if alias_anchor is None:
                     taken = {item.anchor for item in current.document.units} | reserved_anchors
-                    alias_anchor = _resolved_claim(body, source_unit, taken).anchor
+                    alias_anchor = _resolved_claim(body, source_unit, taken, historical_names=historical_names).anchor
                 landings.append(unit_anchors.AnchorLanding.proposed(
                     source_unit.unit_ref, editable.rel_path, alias_anchor, current.parent_ref, require_projected=False,
+                    semantic_fingerprint=source_unit.fingerprint,
                 ))
             if position_anchor is not None and position_unit is not None and position_unit.unit_ref:
                 landings.append(unit_anchors.AnchorLanding.proposed(
                     position_unit.unit_ref, editable.rel_path, position_anchor, current.parent_ref, require_projected=False,
+                    semantic_fingerprint=position_unit.fingerprint,
                 ))
             metas = {editable.rel_path: stored_page}
             other_paths = {landing.identity.parent_path for landing in landings} - metas.keys()
@@ -1340,6 +1350,7 @@ class _ResolvedClaim:
 
 def _resolved_claim(
     body: str, unit: Any, existing_anchors: set[str | None],
+    *, historical_names: unit_anchors.NameReservations | None = None, anchor_revision: int | None = None,
 ) -> _ResolvedClaim:
     """A parsed unit as a claim target, gaining an anchor by splice when it has none."""
     category = unit.category_key or _canonical_category(unit.category or "")
@@ -1355,6 +1366,8 @@ def _resolved_claim(
             unit.context,
             (),
             existing_anchors,
+            historical_names=historical_names,
+            anchor_revision=anchor_revision,
         )
         if unit.form == "compact":
             edits = ((unit.span.end_offset, unit.span.end_offset, f" ^{anchor}"),)
@@ -1374,6 +1387,7 @@ def _resolved_claim(
 
 def _span_claim_target(
     body: str, span: str, document: Any, existing_anchors: set[str | None],
+    *, historical_names: unit_anchors.NameReservations | None = None,
 ) -> _ResolvedClaim:
     """The claim an exact span names: a unit it sits in, or the list item it converts."""
     targets = [
@@ -1399,7 +1413,7 @@ def _span_claim_target(
         )
     target = matches[0]
     if target.unit is not None:
-        return _resolved_claim(body, target.unit, existing_anchors)
+        return _resolved_claim(body, target.unit, existing_anchors, historical_names=historical_names)
     if target.refusal is not None:
         raise ObserveMemoryError("SUPERSEDE_TARGET_NOT_A_CLAIM", *_not_a_claim(target.refusal))
     if target.category is None:
@@ -1409,7 +1423,7 @@ def _span_claim_target(
             "Move the claim under a section that names a category, or pass "
             "`unit` naming the unit directly.",
         )
-    anchor, conversion = claim_conversion(target, existing_anchors)
+    anchor, conversion = claim_conversion(target, existing_anchors, historical_names=historical_names)
     return _ResolvedClaim(
         unit=None,
         anchor=anchor,
@@ -1458,6 +1472,7 @@ def _not_a_claim(refusal: semantic_units.ClaimRefusal) -> tuple[str, str]:
 
 def claim_conversion(
     target: semantic_units.ClaimTarget, existing_anchors: set[str | None],
+    *, historical_names: unit_anchors.NameReservations | None = None,
 ) -> tuple[str, tuple[int, int, str]]:
     """The anchor a convertible claim item gains and the splice that makes it a compact unit.
 
@@ -1469,6 +1484,7 @@ def claim_conversion(
     category = str(target.category)
     anchor = _generated_anchor(
         semantic_kinds.compact_kind(), category, item.text, (), None, (), existing_anchors,
+        historical_names=historical_names,
     )
     existing_anchors.add(anchor)
     return anchor, (item.start, item.end, f"{item.indent}- [{category}] {item.text} ^{anchor}")
@@ -1525,9 +1541,11 @@ class _RelationshipPage:
     raw: str
     state: semantic_index.SemanticParentIndexState
     guard: vault.PathGuard | None = None
-    anchored: dict[str, str] = _field(default_factory=dict)
+    anchored: dict[str, tuple[str, str | None]] = _field(default_factory=dict)
     edits: list[tuple[int, int, str]] = _field(default_factory=list)
     used: set[str | None] | None = None
+    historical_names: unit_anchors.NameReservations | None = None
+    anchor_revision: int | None = None
 
     def reserve_names(self, extra: set[str]) -> None:
         if self.used is None:
@@ -1536,18 +1554,36 @@ class _RelationshipPage:
                 self.used.update(marker.name for marker in markdown_regions.obsidian_blocks(self.state.body).names)
         self.used.update(extra)
 
-    def anchor(self, unit: semantic_units.SemanticUnit) -> str:
+    def anchor(self, unit: semantic_units.SemanticUnit, *, reference: str | None = None) -> str:
         if unit.anchor is not None:
             return unit.anchor
-        assert unit.unit_ref is not None
-        if unit.unit_ref not in self.anchored:
+        reference = reference or unit.unit_ref
+        assert reference is not None
+        if reference not in self.anchored:
             self.reserve_names(set())
             assert self.used is not None
-            resolved = _resolved_claim(self.state.body, unit, self.used)
+            resolved = _resolved_claim(
+                self.state.body, unit, self.used, historical_names=self.historical_names,
+                anchor_revision=self.anchor_revision,
+            )
             self.edits.extend(resolved.edits)
-            self.anchored[unit.unit_ref] = resolved.anchor
+            self.anchored[reference] = resolved.anchor, unit.fingerprint
             self.used.add(resolved.anchor)
-        return self.anchored[unit.unit_ref]
+        return self.anchored[reference][0]
+
+
+def _unchanged_staged_end(
+    current: semantic_units.SemanticUnitDocument, staged: semantic_units.SemanticUnitDocument, fragment: str,
+) -> tuple[semantic_units.SemanticUnit | None, str | None]:
+    """Carry an admitted anonymous end through an edit of a different occurrence."""
+    original = current.resolve_fragment(fragment).unit
+    if original is None or original.unit_ref is None:
+        return None, None
+    identity = original.form, original.source_hash
+    if sum((unit.form, unit.source_hash) == identity for unit in current.units) != 1:
+        return None, None
+    matches = [unit for unit in staged.units if (unit.form, unit.source_hash) == identity]
+    return (matches[0], original.unit_ref) if len(matches) == 1 else (None, None)
 
 
 def _plan_stored_relationships(
@@ -1562,7 +1598,9 @@ def _plan_stored_relationships(
     source = editable.original_text[:len(editable.original_text) - len(original_body)] + body
     primary = _RelationshipPage(source, current)
     if body != initial_body and arguments:
-        primary.state = semantic_index.selected_parent_index_state(root, source_path, source=source)
+        primary.state = semantic_index.selected_parent_index_state(
+            root, source_path, source=source, bind_references=False,
+        )
     pages = {source_path: primary}
     targets: list[tuple[str, unit_edges.End]] = []
     registry = _relationship_registry(current)
@@ -1592,20 +1630,54 @@ def _plan_stored_relationships(
                 raise _relationship_end_missing()
             locators.append((kind, locator.partition("#")[0], fragment))
         unit_paths = {path for _, path, fragment in locators if fragment is not None}
-        if unit_paths and egress.caller_restricted(root):
+        restricted = bool(unit_paths) and egress.caller_restricted(root)
+        if restricted:
             if egress.full_release_among(root, unit_paths) != unit_paths:
                 raise _relationship_end_missing()
+        for path in sorted(unit_paths - pages.keys()):
+            pages[path] = _read_relationship_page(root, path)
+        references = {
+            (path, fragment): semantic_units._anchored_unit_ref(parent, fragment.removeprefix("^"))
+            for _, path, fragment in locators
+            if fragment is not None and (parent := pages[path].state.document.parent_ref)
+        }
         anchor_names = {}
+        aliases = {}
+        metas = {}
         if unit_paths:
             with store_read.snapshot(root) as snapshot:
-                anchor_names = stored_relationships.anchor_names(snapshot.connection, unit_paths)
+                aliases = unit_anchors.lookup_many(snapshot.connection, references.values())
+                alias_paths = {target.parent_path for target in aliases.values()}
+                if restricted and egress.full_release_among(root, alias_paths) != alias_paths:
+                    raise _relationship_end_missing()
+                anchor_names = stored_relationships.anchor_names(snapshot.connection, unit_paths | alias_paths)
+                metas = snapshot.page_metas(unit_paths | alias_paths)
+            for path, names in anchor_names.items():
+                if path in pages:
+                    pages[path].reserve_names(names)
         for kind, path, fragment in locators:
             request_budget.checkpoint()
+            reference = references.get((path, fragment))
+            alias = aliases.get(reference)
+            if alias is not None:
+                path = alias.parent_path
             if path not in pages:
                 page = pages[path] = _read_relationship_page(root, path)
                 page.reserve_names(anchor_names.get(path, set()))
             page = pages[path]
-            unit = None if fragment is None else page.state.document.resolve_fragment(fragment).unit
+            if (meta := metas.get(path)) is not None:
+                # Use one batch of revisions for all new ends. Preflight checks their exact names.
+                page.anchor_revision = meta.revision
+            unit = None
+            issued = None
+            if alias is not None:
+                unit = unit_anchors.resolve(page.state.document, reference, alias).unit
+            elif fragment is not None:
+                if (path == source_path and page.state is not current and reference is not None
+                        and semantic_units.fingerprint_bound_parent(reference)):
+                    unit, issued = _unchanged_staged_end(current.document, page.state.document, fragment)
+                else:
+                    unit = page.state.document.resolve_fragment(fragment).unit
             if fragment is not None and unit is None:
                 raise _relationship_end_missing()
             definition = semantic_contract._registry_resolution(
@@ -1617,7 +1689,7 @@ def _plan_stored_relationships(
                 raise ObserveMemoryError(
                     "INVALID_SEMANTIC_RELATION", "the relation type is unavailable for these ends",
                 )
-            target_anchor = page.anchor(unit) if unit is not None else None
+            target_anchor = page.anchor(unit, reference=issued) if unit is not None else None
             targets.append((
                 definition.canonical, unit_edges.End(path, target_anchor, page.state.parent_ref),
             ))
@@ -1647,13 +1719,14 @@ def _plan_stored_relationships(
             preserved_types=registry.keys_with("replaces"),
             supersession_check=supersession_check,
         )
-        if plan is not None and writes:
+        if plan is not None and any(page.anchored for page in pages.values()):
             landings = tuple(
                 unit_anchors.AnchorLanding.proposed(
                     reference, path, anchor, page.state.parent_ref, require_projected=False,
+                    semantic_fingerprint=fingerprint,
                 )
-                for path, page in pages.items() if page.guard is not None
-                for reference, anchor in page.anchored.items()
+                for path, page in pages.items()
+                for reference, (anchor, fingerprint) in page.anchored.items()
             )
             plan = replace(plan, anchor_landings=landings)
     return semantic_units.apply_splices(body, primary.edits), plan
@@ -2355,7 +2428,9 @@ def _preserved_metadata(current: Any | None) -> tuple[tuple[str, str], ...]:
     )
 
 
-def _requested_anchor(value: str | None, existing: set[str | None]) -> str | None:
+def _requested_anchor(
+    value: str | None, existing: set[str | None], *, historical_names: unit_anchors.NameReservations | None = None,
+) -> str | None:
     if value is None:
         return None
     anchor = str(value).strip()
@@ -2366,7 +2441,7 @@ def _requested_anchor(value: str | None, existing: set[str | None]) -> str | Non
             "Use 1-64 ASCII letters, digits, or hyphens, beginning and ending "
             "alphanumeric.",
         )
-    if anchor in existing:
+    if anchor in existing or (historical_names is not None and historical_names.contains(anchor)):
         raise ObserveMemoryError(
             "DUPLICATE_SEMANTIC_ANCHOR",
             f"another semantic unit on this parent already uses anchor {anchor!r}",
@@ -2383,6 +2458,9 @@ def _generated_anchor(
     context: str | None,
     relations: tuple[tuple[str, str], ...],
     existing: set[str | None],
+    *,
+    historical_names: unit_anchors.NameReservations | None = None,
+    anchor_revision: int | None = None,
 ) -> str:
     payload = json.dumps(
         [kind, category, content, tags, context, relations],
@@ -2391,12 +2469,11 @@ def _generated_anchor(
     )
     prefix = "obs" if kind in semantic_kinds.compact_kinds() else "unit"
     base = f"{prefix}-{hashlib.sha256(payload.encode('utf-8')).hexdigest()[:12]}"
-    candidate = base
-    occurrence = 2
-    while candidate in existing:
-        candidate = f"{base}-{occurrence}"
-        occurrence += 1
-    return candidate
+    if anchor_revision is not None:
+        base = unit_anchors.revision_name(base, anchor_revision)
+    if historical_names is not None:
+        return historical_names.allocate((base,), existing)[0]
+    return semantic_units.available_name(base, existing)
 
 
 def _promoted_content(content: str, prior: semantic_units.SemanticUnit | None) -> str:
