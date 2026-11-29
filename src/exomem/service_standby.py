@@ -388,9 +388,7 @@ def _prove_store_graph(vault_root: Path) -> bool | None:
         return reason == _STORE_GRAPH_READY or _adoption.conclusive
 
 
-def prove_graph_snapshot(
-    vault_root: Path, *, prior_reads: Any = None, prime_resolver: bool = False,
-) -> bool:
+def prove_graph_snapshot(vault_root: Path, *, prior_reads: Any = None) -> bool:
     """Open the canonical graph or adopt a file snapshot and retain its proof.
 
     Adoption is what makes the promoted worker's first governed write
@@ -422,8 +420,6 @@ def prove_graph_snapshot(
     store_ready = _prove_store_graph(vault_root)
     if store_ready is not None:
         return store_ready
-    if prime_resolver:
-        _prime_file_graph_resolver(vault_root)
     # Sampled before the proof, so movement during it still earns a re-proof
     # and whole-vault debt raised during it is never retired on its account.
     stat = _graph_stat(vault_root)
@@ -543,8 +539,11 @@ def _invalidate_graph_proof() -> bool:
     return True
 
 
-def _prime_file_graph_resolver(vault_root: Path) -> None:
-    """Prime the resolver at this registry's checkpoint before the file proof."""
+def _prove_reseeded_graph_snapshot(vault_root: Path) -> bool:
+    """Read the store graph or prime the file resolver before proving its snapshot."""
+    store_ready = _prove_store_graph(vault_root)
+    if store_ready is not None:
+        return store_ready
     from . import find
 
     try:
@@ -554,10 +553,7 @@ def _prime_file_graph_resolver(vault_root: Path) -> None:
         warmup.prime_recall_resolver(vault_root)
     except Exception:  # noqa: BLE001 - an unprimed resolver only costs adoption
         log.warning("standby recall resolver prime failed", exc_info=True)
-
-
-def _prove_reseeded_graph_snapshot(vault_root: Path) -> bool:
-    return prove_graph_snapshot(vault_root, prime_resolver=True)
+    return prove_graph_snapshot(vault_root)
 
 
 def reprove_graph_snapshot_if_due(vault_root: Path) -> bool:
