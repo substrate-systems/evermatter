@@ -391,13 +391,16 @@ def test_a_sweep_its_deadline_stops_keeps_the_pages_it_extracted(
     """
     # Each read can be cached, regardless of the order the filesystem returns the pages.
     vault = tmp_path / "vault"
-    for index in range(3):
+    bodies = (
+        "Cobalt Works is an organization.",
+        "organization: Cobalt Works.",
+        "Membership: Cobalt Works.",
+    )
+    for index, body in enumerate(bodies):
         _write(
             vault,
             f"{NOTES}/note-{index}.md",
-            _page(
-                f"Note {index}", "Cobalt Works is an organization.", sources=(f"Source {index}",)
-            ),
+            _page(f"Note {index}", body, sources=(f"Source {index}",)),
         )
     _, cold = _stored_sweep(vault, None)
     entity_evidence.reset(vault)
@@ -420,7 +423,9 @@ def test_a_sweep_its_deadline_stops_keeps_the_pages_it_extracted(
     assert stopped.findings == []
     findings, warm = _stored_sweep(vault, None)
     assert warm["pages_reextracted"] == cold["pages_reextracted"] - 2
-    assert findings == _full_sweep(vault, None)
+    expected = _full_sweep(vault, None)
+    assert json.loads(expected)
+    assert findings == expected
 
 
 def test_a_stored_row_that_does_not_decode_never_changes_an_answer(tmp_path: Path) -> None:
