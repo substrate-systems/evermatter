@@ -457,6 +457,24 @@ def test_a_refused_creation_on_a_served_store_vault_creates_nothing_and_returns_
     assert "Ledger" not in served_inventory(service)
 
 
+def test_an_effective_time_the_append_would_refuse_creates_nothing_on_a_served_store_vault(service):
+    """Checked only by the append, after the create had committed, it left an empty collection and a saved reply."""
+    with pytest.raises(OpError) as error:
+        served_ledger(service, effective_at="not a date")
+
+    assert error.value.code == "EFFECTIVE_AT_INVALID"
+    assert "Ledger" not in served_inventory(service)
+
+
+def test_an_effective_time_on_a_file_vault_is_refused_before_anything_is_created(file_vault):
+    with pytest.raises(OpError) as refused:
+        commands.op_record_memory(file_vault, "append", collection="Ledger", item=ROW, why=WHY, new_collection=NEW,
+                                  effective_at="2026-03-01")
+
+    assert refused.value.code == "TIMELINE_UNAVAILABLE"
+    assert commands.op_record_memory(file_vault, "inspect")["collections"] == []
+
+
 def test_a_refused_automatic_creation_creates_nothing_and_returns_the_collection_it_would_have_created(build, vault):
     envelope.set_disposition("proactive_capture", "advisory")
 
