@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.211.4](https://github.com/substrate-systems/evermatter/compare/v0.211.3...v0.211.4) (2026-11-29)
+
+
+### Bug Fixes
+
+* **recall:** fit directly touched profiles before ancestors ([#3427](https://github.com/substrate-systems/evermatter/issues/3427)) ([df9be40](https://github.com/substrate-systems/evermatter/commit/df9be4027bf1674c006453e8337277d5f0986343))
+
 ## [0.211.3](https://github.com/substrate-systems/evermatter/compare/v0.211.2...v0.211.3) (2026-11-29)
 
 
