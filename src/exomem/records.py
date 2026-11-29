@@ -137,7 +137,7 @@ class ArtifactDelivery(TypedDict):
     platform_proof: NotRequired[ArtifactDeliveryProof]
 
 
-_HOLD_FAILURES = (OSError, ValueError, TypeError, vault.BatchWriteError)
+_HOLD_FAILURES = (OSError, ValueError, TypeError)
 
 
 @dataclass(frozen=True, slots=True)

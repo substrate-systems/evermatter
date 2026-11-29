@@ -1686,7 +1686,7 @@ def run(
             # sets a context variable, and FastMCP sets its own again per request.
             # The graceful-shutdown timeout bounds a stop: finish_responses_on_shutdown leaves
             # open streams to it, and without a timeout they would never close.
-            # Keep the existing handler. Uvicorn's default dictConfig closes it.
+            # Uvicorn's default dictConfig closes every root handler, which would stop the queued log writer.
             uvicorn_config: dict[str, object] = {
                 "reset_contextvars": True, "timeout_graceful_shutdown": 2, "log_config": None,
             }
