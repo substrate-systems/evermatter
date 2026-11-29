@@ -29,8 +29,10 @@ from test_vault_store_write_path import (  # noqa: F401
 )
 
 from exomem import (
+    commands,
     delete_directory,
     delete_file,
+    epistemic_graph,
     lexstore,
     media_capacity,
     memory_refs,
@@ -218,6 +220,23 @@ def test_an_entity_receipt_completes_before_its_name_walk(stored, writer, monkey
     with closing(connection.open_reader(connection.store_path(stored))) as reader:
         assert derivation.figures(reader)["name_changes_pending"] == 0
     assert store_rows(stored, MENTIONS) == [(21,)]
+
+
+def test_an_entity_reports_its_mention_list_pending_until_its_name_walk_ends(stored, writer, monkeypatch):  # noqa: F811
+    name_amber_in_notes(writer, 21)
+    queue_amber(writer, monkeypatch)
+    with monkeypatch.context() as patch:
+        patch.setattr(derivation, "_walk_name_mentions", lambda *_args: False)
+        derivation.drain(stored, writer)
+
+    building = commands.op_list_inbound_links(stored, target=AMBER, limit=64)["derived_mentions"]
+    assert (building["status"], len(building["mentions"])) == ("pending", 20)
+    assert building["outcome"] == epistemic_graph.NAME_MENTIONS_PENDING_OUTCOME
+
+    derivation.drain(stored, writer)
+    built = commands.op_list_inbound_links(stored, target=AMBER, limit=64)["derived_mentions"]
+    assert (built["status"], len(built["mentions"])) == ("available", 21)
+    assert "outcome" not in built
 
 
 def test_name_walk_survives_an_interrupted_step(stored, writer, monkeypatch):  # noqa: F811

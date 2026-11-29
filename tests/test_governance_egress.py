@@ -15,6 +15,8 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -3989,6 +3991,39 @@ def test_inbound_name_mention_requires_both_pages(vault: Path, withhold_entity: 
         assert restricted == _inbound(vault, "Knowledge Base/Entities/Libraries/Absent.md", _external())
     else:
         assert restricted["derived_mentions"] == {"status": "partial", "mentions": []}
+
+
+def test_a_withheld_entitys_name_walk_tells_a_restricted_reader_nothing(vault: Path) -> None:
+    """The owner hears that the visible Entity's mention list is still being built while a
+    withheld Entity's new alias walks the same name; a reader who cannot see that Entity does not."""
+    from exomem import epistemic_graph
+    from exomem.vault_store import name_mention_pass
+
+    entity = "Knowledge Base/Entities/Libraries/Flint Registry.md"
+    withheld = "Knowledge Base/Entities/Places/Quarry Office.md"
+    pages = {
+        entity: "---\ntitle: Flint Registry\ntype: entity\nentity_type: library\nstatus: active\n---\n",
+        withheld: (
+            "---\ntitle: Quarry Office\ntype: entity\nentity_type: place\nstatus: active\n"
+            "aliases: [Flint Registry]\n---\n"
+        ),
+    }
+    for path, text in pages.items():
+        (vault / path).parent.mkdir(parents=True, exist_ok=True)
+        (vault / path).write_text(text, encoding="utf-8")
+    write_scope(vault, paths="Entities/Places/**")
+    write_rule(vault, ceiling=egress.LEVEL_NONE)
+    _reset_caches()
+    index = epistemic_graph.EpistemicGraphIndex(vault)
+    index.rebuild_all()
+    # The alias walk has not finished: its row still waits in the graph's walk table.
+    with closing(sqlite3.connect(index.path)) as conn, conn:
+        name_mention_pass.store(conn, [name_mention_pass.Walk("flint registry", withheld)], ())
+
+    owner = _inbound(vault, entity, owner_principal())["derived_mentions"]
+    assert owner["status"] == "pending"
+    restricted = _inbound(vault, entity, _external())["derived_mentions"]
+    assert restricted == {"status": "partial", "mentions": []}
 
 
 def test_restricted_neighbours_keep_a_name_mention_beside_withheld_homonyms(vault: Path) -> None:

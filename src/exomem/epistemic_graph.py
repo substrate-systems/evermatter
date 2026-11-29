@@ -113,6 +113,8 @@ def _sqlite_connect_owned(
 # rebuild old rows before publishing them.
 SCHEMA_VERSION = 18
 _ENTITY_MENTION_NAMES = "entity_mention_names"
+#: What an Entity's inbound read says while name walks for its names still run.
+NAME_MENTIONS_PENDING_OUTCOME = "The mention list is still being built; it shows the mentions found so far."
 _DEPENDENCY_FORMAT = 2
 UNIT_SEED_MAX_BATCHES = 4
 #: Page cache for a private whole-vault rebuild connection, in KiB (see `_connect_retained`).
@@ -10533,7 +10535,12 @@ class EpistemicGraphIndex:
         self, path: str, *, after: str, limit: int,
         reader: Callable[[str], bool] | None,
     ) -> dict[str, Any]:
-        """Page the admitted sources of derived mentions to an Entity."""
+        """Page the admitted sources of derived mentions to an Entity.
+
+        The status is ``pending`` while a name walk for one of the Entity's names, or one that its
+        own change started, still runs or has failed: the mentions served are those found so far.
+        A restricted reader hears that only for walks that a page it may see started.
+        """
         from . import request_budget
         from .vault_store import read as store_read
 
@@ -10553,6 +10560,11 @@ class EpistemicGraphIndex:
             if view.allowed(path):
                 origin = relation_registry.NAME_MENTION_ORIGIN
                 target = _file_key(path)
+                walks = self._entity_name_walks(conn, path)
+                if pinned:
+                    view.admit(walk.path for walk in walks)
+                if any(reader is None or view.allowed(walk.path) for walk in walks):
+                    status = "pending"
                 while True:
                     request_budget.checkpoint()
                     batch = conn.execute(
@@ -10567,20 +10579,32 @@ class EpistemicGraphIndex:
                         if not view.allowed(source):
                             continue
                         if len(mentions) == limit:
-                            return {"status": status, "mentions": mentions,
-                                    "continuation": mentions[-1]["path"]}
+                            return _name_mentions_page(status, mentions, mentions[-1]["path"])
                         mentions.append({"path": source, "body_line": line, "origin": origin})
                     if len(batch) < size:
                         break
                     after = batch[-1][0]
-            return {"status": status, "mentions": mentions}
+            return _name_mentions_page(status, mentions)
         except request_budget.ReadBudgetExhausted:
             # Resume after the last admitted row; a withheld path never becomes a cursor.
-            if mentions:
-                return {"status": "partial", "mentions": mentions, "continuation": mentions[-1]["path"]}
-            return {"status": "partial", "mentions": mentions}
+            if status != "pending":
+                status = "partial"
+            return _name_mentions_page(status, mentions, mentions[-1]["path"] if mentions else None)
         finally:
             conn.close()
+
+    @staticmethod
+    def _entity_name_walks(conn: sqlite3.Connection, path: str) -> list[Any]:
+        """The name walks for the Entity's names as its graph node holds them, and those its own change started."""
+        from .vault_store import name_mention_pass
+
+        row = conn.execute(
+            "SELECT json_extract(metadata, ?) FROM graph_nodes WHERE node_key = ?",
+            (f"$.{STRUCTURAL_METADATA}.{_ENTITY_MENTION_NAMES}", _file_key(path)),
+        ).fetchone()
+        spellings = json.loads(row[0]) if row is not None and row[0] is not None else []
+        keys = sorted({entity_recurrence.identity_key(spelling) for spelling in spellings} - {""})
+        return name_mention_pass.for_paths(conn, [_page_rel(path)]) + name_mention_pass.for_keys(conn, keys)
 
     def _edges_from_snapshot(
         self,
@@ -16213,6 +16237,15 @@ def _target_kind(
 
 def _file_key(rel_path: str) -> str:
     return f"file:{_page_rel(rel_path)}"
+
+
+def _name_mentions_page(status: str, mentions: list[dict[str, Any]], continuation: str | None = None) -> dict[str, Any]:
+    page: dict[str, Any] = {"status": status, "mentions": mentions}
+    if status == "pending":
+        page["outcome"] = NAME_MENTIONS_PENDING_OUTCOME
+    if continuation is not None:
+        page["continuation"] = continuation
+    return page
 
 
 def _hash(value: str) -> str:
