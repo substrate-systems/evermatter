@@ -163,10 +163,6 @@ python:
     - "on_moved"
     - "on_call_tool"
     - "model_config"
-    # Contract key tuples read by the identifier-gate tests, not by product code.
-    - "REPLY_CONTRACT_KEYS"
-    - "TOP_LEVEL_DIAGNOSTICS"
-    - "ITEM_DIAGNOSTICS"
   # Registered with the MCP server, FastAPI or pydantic rather than called.
   ignore_decorators:
     - "@mcp_app.custom_route"

@@ -11,7 +11,7 @@ passthrough commands' docstrings, the door schemas), `SERVER_INSTRUCTIONS` and t
 nudge texts in `_hooks/exomem_retrieve_nudge.py`. Server instructions and hook texts
 resolve against every tool; a tool's own text resolves against its own schema, its leaf
 parameters (`options`/`fields` rare knobs), all tool names, the reply keys
-`agent_refusal.REPLY_CONTRACT_KEYS` holds, and — for `read_instructions` and the two
+`REPLY_CONTRACT_KEYS` below holds, and — for `read_instructions` and the two
 doors — the door operation names.
 """
 
@@ -22,9 +22,23 @@ import re
 import typing
 from typing import Any, Mapping
 
-from exomem import agent_refusal, public_surface, public_tools, read_next_action
+from exomem import public_surface, public_tools, read_next_action
 from exomem import server as server_module
 from exomem._hooks import exomem_retrieve_nudge as nudge
+
+#: The reply keys every tool reply may carry, so a description can name them. `limits` is the recall
+#: reply's not-checked list; `more` and `continuation` page a read; `retry` and `candidates` belong
+#: to a refusal's reply. Listed once so the identifier gate resolves them without a word list.
+REPLY_CONTRACT_KEYS = (
+    "user_summary",
+    "next_action",
+    "notice",
+    "limits",
+    "retry",
+    "candidates",
+    "more",
+    "continuation",
+)
 
 _BACKTICK = re.compile(r"`([^`\s]+)`")
 _SNAKE = re.compile(r"\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b")
@@ -94,7 +108,7 @@ def _tool_allowed(name: str, wire: public_tools.WireTool, commands) -> set[str]:
     allowed.update(public_tools.TOOLS)
     allowed.update(public_surface.DOORS.values())
     allowed.update(public_surface.PASSTHROUGH_COMMANDS.values())
-    allowed.update(agent_refusal.REPLY_CONTRACT_KEYS)
+    allowed.update(REPLY_CONTRACT_KEYS)
     # Door operations resolve on every surface: any agent may call them through a door.
     for ops in commands["surface"].doors.values():
         allowed.update(ops)
@@ -184,7 +198,7 @@ def test_every_agent_text_identifier_resolves():
         allowed.update(public_tools.TOOLS)
         allowed.update(public_surface.DOORS.values())
         allowed.update(public_surface.PASSTHROUGH_COMMANDS.values())
-        allowed.update(agent_refusal.REPLY_CONTRACT_KEYS)
+        allowed.update(REPLY_CONTRACT_KEYS)
         for ops in surface.doors.values():
             allowed.update(ops)
         bad += _check(_command_texts(cmd), allowed, public)
@@ -197,7 +211,7 @@ def test_every_agent_text_identifier_resolves():
         allowed.update(public_tools.TOOLS)
         allowed.update(public_surface.DOORS.values())
         allowed.update(public_surface.PASSTHROUGH_COMMANDS.values())
-        allowed.update(agent_refusal.REPLY_CONTRACT_KEYS)
+        allowed.update(REPLY_CONTRACT_KEYS)
         texts = {"<description>": description}
         for prop, spec in schema["properties"].items():
             if "description" in spec:
@@ -220,6 +234,6 @@ def test_hook_compat_templates_resolve():
 
 
 def test_reply_contract_keys_cover_reply_shape_terms():
-    keys = set(agent_refusal.REPLY_CONTRACT_KEYS)
+    keys = set(REPLY_CONTRACT_KEYS)
     for needed in ("user_summary", "next_action", "notice", "limits", "retry", "candidates", "more", "continuation"):
         assert needed in keys

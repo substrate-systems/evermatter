@@ -6,6 +6,60 @@ import pytest
 
 from exomem import recall_summary
 
+#: Known top-level keys a full reply carries under `diagnostics`.
+TOP_LEVEL_DIAGNOSTICS = frozenset(
+    {
+        "abstention",
+        "budget",
+        "current_state",
+        "diagnostics",
+        "generation",
+        "initiator",
+        "intent_resolution",
+        "missing",
+        "pointers",
+        "recent_context",
+        "request_budget",
+        "roles",
+        "served_context_evidence",
+        "timings",
+        "trigger",
+        "units",
+        "upkeep",
+        "vocabulary_delta",
+    }
+)
+
+#: Known item keys a full reply carries under `diagnostics.blocks.<name>.items`.
+ITEM_DIAGNOSTICS = frozenset(
+    {
+        "anchor",
+        "anchor_kind",
+        "applicability",
+        "carrier",
+        "cited_by_state",
+        "description_origin",
+        "due_since",
+        "evidence",
+        "fingerprint",
+        "generation",
+        "lifecycle",
+        "lifecycle_class",
+        "links",
+        "match",
+        "origins",
+        "path",
+        "provenance",
+        "reason",
+        "role",
+        "selection",
+        "source_ref",
+        "source_version",
+        "status",
+        "why",
+    }
+)
+
 
 def _packet(**overrides):
     """A served maps packet with one lead and the machinery a real one carries."""
@@ -320,7 +374,7 @@ class TestProjection:
         packet = _packet()
         recall_summary.attach(packet)
         for key in packet:
-            assert key in recall_summary.TOP_LEVEL_KEEP or key in recall_summary.TOP_LEVEL_DIAGNOSTICS, key
+            assert key in recall_summary.TOP_LEVEL_KEEP or key in TOP_LEVEL_DIAGNOSTICS, key
         full = recall_summary.project(packet, "full")
         for key in packet:
             if key == "diagnostics":
@@ -345,11 +399,11 @@ class TestProjection:
                     for item_key in item:
                         assert (
                             item_key in item_keeps[block_name]
-                            or item_key in recall_summary.ITEM_DIAGNOSTICS
+                            or item_key in ITEM_DIAGNOSTICS
                         ), f"{block_name}.{key}: {item_key}"
         for item in packet.get("relevant_due_refs") or []:
             for item_key in item:
-                assert item_key in recall_summary.DUE_ITEM_KEEP or item_key in recall_summary.ITEM_DIAGNOSTICS
+                assert item_key in recall_summary.DUE_ITEM_KEEP or item_key in ITEM_DIAGNOSTICS
 
 
 def test_skills_names_shape_built_through_skills_context():
@@ -416,7 +470,7 @@ def test_classification_pins_ambiguity_anchors_related_and_recent_context():
     )
     recall_summary.attach(packet)
     for key in packet:
-        assert key in recall_summary.TOP_LEVEL_KEEP or key in recall_summary.TOP_LEVEL_DIAGNOSTICS, key
+        assert key in recall_summary.TOP_LEVEL_KEEP or key in TOP_LEVEL_DIAGNOSTICS, key
     compact = recall_summary.project(packet)
     assert "ambiguity" in compact and "anchors" in compact and "related" in compact
     assert "recent_context" not in compact

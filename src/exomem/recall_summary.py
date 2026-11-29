@@ -111,30 +111,6 @@ TOP_LEVEL_KEEP = frozenset(
     }
 )
 
-#: Known top-level keys a full reply carries under `diagnostics`.
-TOP_LEVEL_DIAGNOSTICS = frozenset(
-    {
-        "abstention",
-        "budget",
-        "current_state",
-        "diagnostics",
-        "generation",
-        "initiator",
-        "intent_resolution",
-        "missing",
-        "pointers",
-        "recent_context",
-        "request_budget",
-        "roles",
-        "served_context_evidence",
-        "timings",
-        "trigger",
-        "units",
-        "upkeep",
-        "vocabulary_delta",
-    }
-)
-
 #: Block-level keys kept per block; every other field a full reply carries
 #: under `diagnostics.blocks.<name>.fields`.
 BLOCK_KEEP: Mapping[str, frozenset[str]] = {
@@ -190,36 +166,6 @@ DUE_ITEM_KEEP = frozenset({"id", "category"})
 #: the refs `next_action` points at: the ambiguous anchor choices, the anchor
 #: candidates and the related pages.
 _TOP_LEVEL_ITEM_LISTS = frozenset({"ambiguity", "anchors", "related"})
-
-#: Known item keys a full reply carries under `diagnostics.blocks.<name>.items`.
-ITEM_DIAGNOSTICS = frozenset(
-    {
-        "anchor",
-        "anchor_kind",
-        "applicability",
-        "carrier",
-        "cited_by_state",
-        "description_origin",
-        "due_since",
-        "evidence",
-        "fingerprint",
-        "generation",
-        "lifecycle",
-        "lifecycle_class",
-        "links",
-        "match",
-        "origins",
-        "path",
-        "provenance",
-        "reason",
-        "role",
-        "selection",
-        "source_ref",
-        "source_version",
-        "status",
-        "why",
-    }
-)
 
 
 def _join_names(titles: list[str]) -> str:

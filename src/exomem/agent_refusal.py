@@ -39,20 +39,6 @@ MAX_FIELDS = 3
 _UMBRELLA_CODE = "SEMANTIC_CONTRACT_BLOCKED"
 _BUSY_CODE = "MUTATION_BUSY"
 
-#: The reply keys every tool reply may carry, so a description can name them. `limits` is the recall
-#: reply's not-checked list; `more` and `continuation` page a read; `retry` and `candidates` belong
-#: to a refusal's reply. Listed once so the identifier gate resolves them without a word list.
-REPLY_CONTRACT_KEYS = (  # nosemgrep: ep-word-set -- the closed set of keys a tool reply may carry.
-    "user_summary",
-    "next_action",
-    "notice",
-    "limits",
-    "retry",
-    "candidates",
-    "more",
-    "continuation",
-)
-
 _NOTHING_SAVED = "Nothing was saved."
 _SAVED = "The change was saved."
 _SAVE_UNKNOWN = "Whether it was saved is not known."
