@@ -222,6 +222,30 @@ def test_title_hydration_bounds_physical_payload_before_materializing_matches(st
     assert result["next_cursor"]
 
 
+def test_oversized_enum_metadata_preserves_the_valid_prefix_and_cursor(store, monkeypatch):
+    choice = "x" * 30_000
+    fields = [f"annotation_{index}" for index in range(9)]
+    declared = manifest(CID, "Archive").replace("details: [edition]", f"details: [{', '.join(fields)}]")
+    declarations = [f"    {fields[0]}: {{type: enum, enum: &choices [{choice}]}}\n"]
+    declarations.extend(f"    {name}: {{type: enum, enum: *choices}}\n" for name in fields[1:])
+    declared = declared.removesuffix("---\n") + "".join(declarations) + "---\n"
+    store.create_collection("Knowledge Base/Records/Archive/_collection.md", declared,
+                            why="Start the catalogue", scaffold=False)
+    store.append_record(CID, item_key=KEY, item={"work_name": TITLE, "edition": "Original"},
+                        why="Catalogue an edition")
+    store.append_record(CID, item_key=OTHER,
+                        item={"work_name": TITLE, "edition": "Annotated", **dict.fromkeys(fields, choice)},
+                        why="Catalogue an annotated edition")
+    monkeypatch.setattr(title_lookup, "_LIMITS", QueryLimits(profile="records", max_state_bytes=1024 * 1024))
+
+    first = lookup(store, limit=2)
+    assert first["coverage"] == "complete", first
+    assert [row["details"] for row in first["matches"]] == [{}]
+    remainder = lookup(store, limit=2, continuation=first["next_cursor"])
+    assert remainder["coverage"] == "unavailable" and remainder["matches"] == []
+    assert remainder["diagnostics"]["code"] == "QUERY_RESULT_TOO_LARGE"
+
+
 def test_zero_hit_collection_change_withholds_first_page_and_continuation(store, monkeypatch):
     create(store, CID, "Archive")
     create(store, TWIN, "Editions")

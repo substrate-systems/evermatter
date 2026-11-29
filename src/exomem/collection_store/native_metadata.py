@@ -199,6 +199,10 @@ def snapshot_fields(conn, collection_id: str, generation: int, ordinals, *, data
     return {ordinal: ReadMetadata(ordinal) for ordinal in ordinals}
 
 
+class PageMetadataBudgetExceeded(Exception):
+    """Valid reconstruction metadata does not fit the current batch."""
+
+
 class ScalarPageMetadata:
     """Reconstruction keys and values for one bounded page in a caller's read transaction."""
 
@@ -223,7 +227,7 @@ class ScalarPageMetadata:
         # Charge the request key, dictionary entries and the fixed-size decoded epoch or temporal format.
         self._remaining -= 512 + len(collection_id.encode("utf-8"))
         if self._remaining < 0:
-            raise TypedStorageError("native page metadata exceeds the decoding budget")
+            raise PageMetadataBudgetExceeded()
 
     def load(self) -> None:
         """Resolve only collected keys through one primary-key query per metadata table."""
@@ -249,8 +253,6 @@ class ScalarPageMetadata:
         self._loaded = True
 
     def _load_formats(self):
-        from .typed_storage import TypedStorageError
-
         table = _relation("typed_value_formats", self._database)
         keys = tuple(self._format_limits)
         request = json.dumps([(*key, self._format_limits[key]) for key in keys])
@@ -277,7 +279,7 @@ class ScalarPageMetadata:
                 self._check()
                 key = keys[index]
                 if raw is None and size is not None and size <= self._format_limits[key]:
-                    raise TypedStorageError("native page metadata exceeds the decoding budget")
+                    raise PageMetadataBudgetExceeded()
                 self._formats[key] = [raw, size, None]
 
 

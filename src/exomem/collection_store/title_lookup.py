@@ -20,6 +20,7 @@ from . import (
     governance,
     index_migrations,
     native_identity,
+    native_metadata,
     native_rows,
     ownership,
     query_freshness,
@@ -234,15 +235,30 @@ def _hydrate(session, scopes, page):
     if row_budget < 2:
         raise QueryError("QUERY_COST_LIMIT")
     batch_size = physical_budget // row_budget
-    for start in range(0, len(page), batch_size):
-        yield from _hydrate_batch(session, scopes, page[start:start + batch_size], row_budget)
+    while page:
+        batch = page[:batch_size]
+        try:
+            prepared = _prepare_batch(session, scopes, batch, row_budget)
+        except native_metadata.PageMetadataBudgetExceeded:
+            prepared = None
+        if prepared is None:
+            # A later wide match must not erase the fitting prefix. Keep the same
+            # order while making the next batch small enough to decode.
+            if len(batch) == 1:
+                yield batch[0][1], None
+                return
+            batch_size = len(batch) // 2
+            continue
+        yield from _decode_batch(session, scopes, *prepared, row_budget)
+        del prepared
+        page = page[len(batch):]
 
 
-def _hydrate_batch(session, scopes, page, row_budget):
+def _prepare_batch(session, scopes, page, row_budget):
     grouped = {}
     for rank, row_id, _ in page:
         grouped.setdefault(rank, []).append(row_id)
-    metadata = native_rows.ScalarPageMetadata(
+    metadata = native_metadata.ScalarPageMetadata(
         session.connection, check=session.check, max_state_bytes=session.limits.max_state_bytes // 4,
     )
     projections = {}
@@ -275,6 +291,10 @@ def _hydrate_batch(session, scopes, page, row_budget):
         columns, _, collect, _ = projections[rank]
         collect(physical[:len(columns)])
     metadata.load()
+    return projections, physical_rows
+
+
+def _decode_batch(session, scopes, projections, physical_rows, row_budget):
     for rank, _, key, *physical in physical_rows:
         session.check()
         scope = scopes[rank]

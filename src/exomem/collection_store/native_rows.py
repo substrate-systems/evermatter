@@ -11,8 +11,7 @@ from io import BytesIO
 from ..query_engine.scalars import ScalarValueError
 from . import native_enum, native_numbers, native_temporal
 from .native_layout import MASK_BITS, Codec, NativeLayout
-from .native_metadata import FieldMetadata, WriteScope, snapshot_fields
-from .native_metadata import ScalarPageMetadata as ScalarPageMetadata
+from .native_metadata import FieldMetadata, ScalarPageMetadata, WriteScope, snapshot_fields
 from .typed_storage import _ABSENT, TypedStorageError, canonical_json
 
 # Closed escape wire: reserved prefix plus canonical JSON, disjoint from scalar frames.
