@@ -7,6 +7,6 @@
 
 ## 2. Delivery
 
-- [ ] 2.1 Review the exact patch and pass the required CI.
+- [x] 2.1 Review the exact patch and pass the required CI.
 - [ ] 2.2 Verify the published build on generated data.
 - [ ] 2.3 Sync the requirement and archive the change after verifying the required tasks.
