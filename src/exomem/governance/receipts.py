@@ -1345,26 +1345,32 @@ def _receipt_connection(
             _RECEIPT_CONNECTIONS_CONDITION.notify_all()
 
 
-def _conflicted_evidence(instance_dir: Path) -> bool:
+def _conflicted_evidence(instance_dir: Path, *, checkpoint: Callable[[], None] | None = None) -> bool:
     """Refuse to extend a chain that a sync tool has already forked.
 
     The policy walk prunes operational state, so a conflict copy in here is
     invisible to the compile-time conflict refusal — this is the only guard on
     the append path, and it uses the same filename test as that refusal.
     """
-    root = instance_dir.parent
-    return any(is_conflict_copy(path.name) for path in root.rglob("*"))
+    for path in instance_dir.parent.rglob("*"):
+        if checkpoint is not None:
+            checkpoint()
+        if is_conflict_copy(path.name):
+            return True
+    return False
 
 
 def _crash_point(_point: str) -> None:
     """Narrow test seam for write-order crash probes."""
 
 
-def _read_tail_record(instance_dir: Path) -> dict[str, Any] | None:
-    names, issues = _monthly_evidence_names(instance_dir)
+def _read_tail_record(instance_dir: Path, *, checkpoint: Callable[[], None] | None = None) -> dict[str, Any] | None:
+    names, issues = _monthly_evidence_names(instance_dir, checkpoint=checkpoint)
     if issues:
         raise ReceiptError(issues[0]["detail"])
     for name in reversed(names):
+        if checkpoint is not None:
+            checkpoint()
         tail = _read_tail_at(instance_dir, name)
         if tail is not None:
             return tail
@@ -1561,7 +1567,7 @@ def append_event(
             instance_dir = _instance_dir(vault_root, instance_id)
             _ensure_receipt_instance_directory(instance_dir)
             instance_dir = _instance_dir(vault_root, instance_id)
-            if _conflicted_evidence(instance_dir):
+            if _conflicted_evidence(instance_dir, checkpoint=check):
                 raise ReceiptError("conflicted receipt evidence must be resolved")
             (
                 durable_seq,
@@ -1576,7 +1582,7 @@ def append_event(
                 # append crashes. Reacquire if bootstrap released the lock.
                 _admit_disclosure_write(conn, check)
             eid = event_id or uuid.uuid4().hex
-            tail = _read_tail_record(instance_dir)
+            tail = _read_tail_record(instance_dir, checkpoint=check)
             actual_seq, actual_hash = (0, GENESIS_HASH) if tail is None else (tail["seq"], tail["hash"])
             if durable_seq > actual_seq or not _durable_locator_matches(
                 vault_root,

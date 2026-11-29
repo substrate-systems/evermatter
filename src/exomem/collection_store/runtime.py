@@ -1804,6 +1804,8 @@ class StoreServer:
                 return ordinary(scope)
             scope.enter_context(state_paths.resolution_scope())
             scope.enter_context(policy.request_policy_snapshot())
+            if records_query and not self.permits_records_snapshot():
+                return ordinary(scope)
             query = None
             query_scope = None
             if records_query:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import contextmanager, nullcontext
 from dataclasses import replace
@@ -39,8 +40,12 @@ class StoreAdapter:
         from ..query_engine import runtime
 
         self.deadline = runtime.current_deadline() or runtime.Deadline(runtime.PROFILES["records"]["timeout_ms"])
-        if getattr(self.writer.handle, "query_snapshot", None) is not None:
+        if self.detached_records_snapshot:
             self.writer.handle.query_deadline = self.deadline
+
+    @property
+    def detached_records_snapshot(self) -> bool:
+        return getattr(self.writer.handle, "query_snapshot", None) is not None
 
     def _deadline_scope(self):
         if self.deadline is None:
@@ -60,7 +65,7 @@ class StoreAdapter:
         return snapshot
 
     def _read(self, manifest: collections.CollectionManifest) -> record_formats.AdapterSnapshot:
-        if self.deadline is not None and getattr(self.writer.handle, "query_snapshot", None) is not None:
+        if self.deadline is not None and self.detached_records_snapshot:
             from ..query_engine import runtime
 
             self.deadline.limit_release_sql(self.writer.connection)
@@ -76,7 +81,13 @@ class StoreAdapter:
             except runtime.QueryError as error:
                 raise runtime.records_refusal(error, self.deadline) from error
         with call_spans.span("store.authorized_rows"):
-            items, snapshot, _ = self.writer._operation.authorized_rows(manifest.collection_id)
+            try:
+                items, snapshot, _ = self.writer._operation.authorized_rows(manifest.collection_id)
+            except sqlite3.Error as error:
+                if self.detached_records_snapshot and getattr(error, "sqlite_errorcode", None) == sqlite3.SQLITE_TOOBIG:
+                    # The temporary query envelope could not hold a valid stored value.
+                    raise connection.RecordsSnapshotIneligible from error
+                raise
         items.sort(key=governance.input_order(manifest))
         with call_spans.span("store.materialize", {"items": len(items)}):
             return self._snapshot(manifest, items, snapshot)

@@ -41,7 +41,7 @@ import time
 import uuid
 from collections import OrderedDict
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from contextlib import ExitStack, contextmanager, nullcontext
+from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
@@ -585,18 +585,25 @@ def _receipt_bytes(vault_root: Path, rel_path: str) -> bytes | None:
         return None
 
 
-def emit_boundary_receipt(collector: DisclosureCollector, *, admit: Callable[[], None] | None = None) -> bool:
+def emit_boundary_receipt(
+    collector: DisclosureCollector, *, admit: Callable[[], AbstractContextManager[None]] | None = None,
+) -> bool:
     """Synchronously append evidence. Report whether the disclosure receipt committed."""
     owners = _DISCLOSURE_BOUNDARY_OWNERS.get()
     if collector.sink or not owners or not owners[-1]:
         return False
+
+    def append(**event):
+        with ExitStack() as commit:
+            if admit is not None:
+                event["admit"] = lambda: commit.enter_context(admit())
+            receipts.append_event(collector.vault_root, **event)
+
     try:
         if collector.credential_redactions:
-            receipts.append_event(
-                collector.vault_root,
+            append(
                 event_type="credential_block",
                 event_id=uuid.uuid5(uuid.NAMESPACE_URL, f"credential:{collector.boundary_id}").hex,
-                **({"admit": admit} if admit is not None else {}),
                 payload={
                     "count": collector.credential_redactions,
                     "redaction_count": collector.credential_redactions,
@@ -621,12 +628,10 @@ def emit_boundary_receipt(collector: DisclosureCollector, *, admit: Callable[[],
         # refuses a probe of a withheld one. Nothing can be withheld from any
         # other caller, so it keeps the receipt-free path.
         if collector.outcomes or caller_restricted(collector.vault_root):
-            receipts.append_event(
-                collector.vault_root,
+            append(
                 event_type="disclosure",
                 event_id=collector.boundary_id,
                 payload={"outcomes": _bounded_outcomes(collector.outcomes)},
-                **({"admit": admit} if admit is not None else {}),
             )
             return True
     except (receipts.ReceiptError, OSError, sqlite3.Error) as exc:

@@ -9722,7 +9722,6 @@ def invoke_command(
         detached = ownership_scope.records_snapshot
         body_returned = False
         record_release_check = None
-        release_pin = ExitStack()
         admit_release = None
         records_proof = None
 
@@ -9731,15 +9730,17 @@ def invoke_command(
                 "QUERY_TIMEOUT", "the Records read passed its completion deadline",
             )
 
+        @contextmanager
         def admit_records_release():
             from .governance import lifecycle
 
-            detached.admit_release()
-            if records_proof is not None:
+            with detached.pin_release():
+                detached.admit_release()
                 store_governance.recheck_records_query_release(Path(injected[0]), detached, records_proof)
-            if not lifecycle.receipt_markers_absent(Path(injected[0]), request_budget.checkpoint):
-                store_governance.OperationAuthorization.refuse(store_governance._StaleQueryHistoryProjection)
-            detached.admit_release()
+                if not lifecycle.receipt_markers_absent(Path(injected[0]), request_budget.checkpoint):
+                    store_governance.OperationAuthorization.refuse(store_governance._StaleQueryHistoryProjection)
+                detached.admit_release()
+                yield
 
         try:
             try:
@@ -9763,6 +9764,8 @@ def invoke_command(
                 body_returned = True
                 if detached:
                     records_proof = store_governance.records_query_release_proof(result)
+                    if records_proof is None:
+                        raise store_connection.RecordsSnapshotIneligible
                     record_release_check = detached.release_checkpoint()
                     snapshot_scope.close()
                     if not lifecycle.receipt_markers_absent(Path(injected[0]), record_release_check):
@@ -9770,7 +9773,6 @@ def invoke_command(
                     # Authority may wait on the coordinator. Recheck contributors after that wait.
                     ownership_scope.require_release_current()
                     with request_budget.checking(record_release_check):
-                        release_pin.enter_context(detached.pin_release())
                         detached.refresh_for_release()
                 retained_report = None
                 if preview_checkpoint is not None:
@@ -9851,30 +9853,28 @@ def invoke_command(
                     raise _AuditBudgetExhausted() from None
                 raise
         finally:
-            with release_pin:
+            if detached is not None:
+                detached.release_query_reader()
+            try:
+                with (
+                    request_budget.checking(record_release_check) if record_release_check is not None else nullcontext(),
+                    call_spans.span("command.disclosure_receipt"),
+                ):
+                    if record_release_check is not None:
+                        record_release_check()
+                    appended = (emit_boundary_receipt(collector, admit=admit_release) if admit_release is not None
+                                else emit_boundary_receipt(collector))
+                    if record_release_check is not None and not appended:
+                        with admit_release() if admit_release is not None else nullcontext():
+                            record_release_check()
+            except store_governance._StaleQueryHistoryProjection:
+                collector.discard_release_outcomes()
+                raise
+            except request_budget.ReadBudgetExhausted:
                 if detached is not None:
-                    detached.release_query_reader()
-                try:
-                    with (
-                        request_budget.checking(record_release_check) if record_release_check is not None else nullcontext(),
-                        call_spans.span("command.disclosure_receipt"),
-                    ):
-                        if record_release_check is not None:
-                            record_release_check()
-                        appended = (emit_boundary_receipt(collector, admit=admit_release) if admit_release is not None
-                                    else emit_boundary_receipt(collector))
-                        if record_release_check is not None and not appended:
-                            if admit_release is not None:
-                                admit_release()
-                            record_release_check()
-                except store_governance._StaleQueryHistoryProjection:
                     collector.discard_release_outcomes()
-                    raise
-                except request_budget.ReadBudgetExhausted:
-                    if detached is not None:
-                        collector.discard_release_outcomes()
-                        raise records_release_timeout() from None
-                    raise
+                    raise records_release_timeout() from None
+                raise
         from . import call_ledger
         from .governance.egress import released_item_count
 

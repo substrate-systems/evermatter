@@ -1845,9 +1845,13 @@ def test_contended_records_infer_default_date_within_one_scan_allowance(service,
             holder.result(timeout=5)
 
 
-def test_contended_records_can_fall_back_after_a_packed_width_refusal(service, monkeypatch):
+@pytest.mark.parametrize("whole_read_needs_ordinary_reader", [False, True])
+def test_contended_records_can_fall_back_after_a_packed_width_refusal(
+    service, monkeypatch, whole_read_needs_ordinary_reader,
+):
     from concurrent.futures import ThreadPoolExecutor
 
+    from exomem.collection_store import governance
     from exomem.query_engine import packed
 
     root, server = service.root, runtime._server(service.root)
@@ -1855,6 +1859,7 @@ def test_contended_records_can_fall_back_after_a_packed_width_refusal(service, m
     expected = call(root, "record_memory", **query)
     occupied, release = threading.Event(), threading.Event()
     packed_rows = packed.rows
+    read_rows = governance.OperationAuthorization.authorized_rows
     refused = False
 
     def occupy():
@@ -1863,23 +1868,70 @@ def test_contended_records_can_fall_back_after_a_packed_width_refusal(service, m
 
     def one_overwide_packet(database, *args, **kwargs):
         nonlocal refused
-        if not refused:
+        if whole_read_needs_ordinary_reader or not refused:
             refused = True
             # SQLite can reject the packed result even though the unpacked row fits.
             database.execute("SELECT hex(zeroblob(524289))").fetchone()
         return packed_rows(database, *args, **kwargs)
+
+    def stored_row_that_exceeds_the_query_envelope(operation, collection):
+        if operation.conn.getlimit(sqlite3.SQLITE_LIMIT_LENGTH) == 1024 * 1024:
+            release.set()
+            operation.conn.execute("SELECT hex(zeroblob(524289))").fetchone()
+        return read_rows(operation, collection)
 
     with ThreadPoolExecutor(max_workers=1) as worker:
         holder = worker.submit(server.call, occupy, wake_maintenance=False)
         try:
             assert occupied.wait(5)
             monkeypatch.setattr(packed, "rows", one_overwide_packet)
+            if whole_read_needs_ordinary_reader:
+                monkeypatch.setattr(governance.OperationAuthorization, "authorized_rows",
+                                    stored_row_that_exceeds_the_query_envelope)
             actual = call(root, "record_memory", **query)
             assert refused and actual["rows"] == expected["rows"] and actual["snapshot"] == expected["snapshot"]
-            assert not holder.done()
+            assert release.is_set() == whole_read_needs_ordinary_reader
         finally:
             release.set()
             holder.result(timeout=5)
+
+
+def test_detached_records_rechecks_empty_policy_inside_the_body_snapshot(service, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from test_governance_egress import write_rule, write_scope
+
+    root, server = service.root, runtime._server(service.root)
+    query = dict(action="query", collection=CID, columns=["title"])
+    permits = server.permits_records_snapshot
+    installed, occupied, release = (threading.Event() for _ in range(3))
+
+    def occupy():
+        occupied.set()
+        assert release.wait(5)
+
+    def change_after_routing():
+        admitted = permits()
+        if admitted and not installed.is_set():
+            write_scope(root, paths="Unrelated/**")
+            write_rule(root, ceiling=0, audience=OWNER.audience_id)
+            installed.set()
+        return admitted
+
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        holder = worker.submit(server.call, occupy, wake_maintenance=False)
+        try:
+            assert occupied.wait(5)
+            with monkeypatch.context() as held:
+                held.setattr(service.manager, "_mutation_timeout_seconds", 0.25)
+                held.setattr(server, "permits_records_snapshot", change_after_routing)
+                with pytest.raises(OpError) as refused:
+                    call(root, "record_memory", **query)
+            assert installed.is_set() and refused.value.code == "COLLECTION_STORE_BUSY"
+        finally:
+            release.set()
+            holder.result(timeout=5)
+    assert call(root, "record_memory", **query)["rows"][0]["title"] == "Canonical"
 
 
 def test_a_contended_records_query_leaves_held_candidates_on_the_store_route(service, monkeypatch):
@@ -2166,7 +2218,8 @@ def test_a_records_query_passes_taken_work_before_the_store_checkout(service, mo
 @pytest.mark.parametrize("service", [sqlite_text(manifest_text().replace(
     "    count: {type: integer}\n", "    target_path: {type: string}\n",
 ))], indirect=True)
-def test_a_store_handoff_waits_for_records_receipt_admission(service, monkeypatch):
+@pytest.mark.parametrize("phase", ["prepare", "commit"])
+def test_a_store_handoff_waits_only_during_records_receipt_commit(service, monkeypatch, phase):
     from concurrent.futures import ThreadPoolExecutor
 
     from exomem.governance import receipts
@@ -2190,7 +2243,15 @@ def test_a_store_handoff_waits_for_records_receipt_admission(service, monkeypatc
         assert deliver.wait(5)
         return path
 
-    monkeypatch.setattr(receipts, "_receipt_append_target", prepare_append)
+    def commit_append(point):
+        if point == "after_jsonl_write":
+            prepared.set()
+            assert deliver.wait(5)
+
+    if phase == "prepare":
+        monkeypatch.setattr(receipts, "_receipt_append_target", prepare_append)
+    else:
+        monkeypatch.setattr(receipts, "_crash_point", commit_append)
     with ThreadPoolExecutor(max_workers=3) as worker:
         active = worker.submit(server.call, occupy, wake_maintenance=False)
         assert occupied.wait(2)
@@ -2202,12 +2263,20 @@ def test_a_store_handoff_waits_for_records_receipt_admission(service, monkeypatc
             active.result(timeout=2)
             handoff = worker.submit(manager._release_collection_store, token, deadline=time.monotonic() + 5,
                                     release=False)
-            _until(lambda: manager._store_handoff)
-            assert not handoff.done()
+            if phase == "prepare":
+                assert handoff.result(timeout=3)
+            else:
+                _until(lambda: manager._store_handoff)
+                assert not handoff.done()
         finally:
             free_store.set()
             deliver.set()
-        assert any(row["target_path"] == page for row in reading.result(timeout=5)["rows"])
+        if phase == "prepare":
+            with pytest.raises(OpError) as retired:
+                reading.result(timeout=5)
+            assert retired.value.code == "COLLECTION_STORE_BUSY"
+        else:
+            assert any(row["target_path"] == page for row in reading.result(timeout=5)["rows"])
         assert handoff.result(timeout=5)
 
 
@@ -4533,6 +4602,8 @@ def test_a_records_query_answers_from_its_rows_without_walking_the_vault_for_lin
 def test_contended_records_leave_live_link_census_to_ordinary_dispatch(service, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
 
+    from exomem.collection_store import reader
+
     root, server = service.root, runtime._server(service.root)
     reference = memory_refs.memory_ref(memory_refs.new_id())
     assert call(root, "record_memory", action="append", collection=CID, item_key=LATER,
@@ -4556,6 +4627,7 @@ def test_contended_records_leave_live_link_census_to_ordinary_dispatch(service, 
                 query = dict(action="query", collection=CID)
                 titles = call(root, "record_memory", columns=["title"], **query)
                 assert {row["title"] for row in titles["rows"]} == {"Canonical", "Linked"}
+                held.setattr(reader._Selecting, "select", live_publication)
                 with pytest.raises(OpError) as busy:
                     call(root, "record_memory", columns=["related"], **query)
             assert busy.value.code == "COLLECTION_STORE_BUSY"

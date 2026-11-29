@@ -2516,7 +2516,7 @@ def _field_is_link(spec: collections.FieldSpec) -> bool:
     governance ever transforms; every other type passes through unchanged."""
     if spec.type == "link":
         return True
-    return spec.type == "array" and spec.items is not None and spec.items.type == "link"
+    return spec.type == "array" and spec.items is not None and _field_is_link(spec.items)
 
 
 def is_profile_aggregate(aggregate: object) -> bool:
@@ -2957,6 +2957,17 @@ def query_collection(
         authorize_path=authorize_path,
         project_values=None if use_late_projection or use_staged_projection else project_values,
     )
+    if getattr(adapter, "detached_records_snapshot", False):
+        from .collection_store.connection import RecordsSnapshotIneligible
+
+        # A link can need live corpus, retired-path or prior-claim evidence. Decide
+        # before selection so a fallback cannot repeat an already charged scan.
+        link_fields = {name for name, spec in checked.schema.fields.items() if _field_is_link(spec)}
+        reads_all = (not use_staged_projection or not columns or aggregate is not None
+                     or date_column is None and (date_from is not None or date_to is not None))
+        if (any(column.type == "link" for table in checked.child_tables for column in table.columns)
+                or link_fields and (reads_all or any(name.split(".", 1)[0] in link_fields for name in columns))):
+            raise RecordsSnapshotIneligible
     query: dict[str, Any] = {
         "filters": filters or [],
         "columns": columns,

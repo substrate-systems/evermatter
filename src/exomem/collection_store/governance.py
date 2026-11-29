@@ -511,6 +511,7 @@ def recheck_records_query_release(root: Path, handle, evidence: _CanonicalInspec
                 state = evidence.query_sources
                 if (state is None or state.summary_release_basis is None
                         or not connection.records_snapshot_eligible(reader, state.collection_id)
+                        or not operation.permits_records_snapshot()
                         or operation._release_dependency() != state.summary_release_basis
                         or operation.uniform_summary_snapshot(state.collection_id) is None):
                     operation.refuse(_StaleQueryHistoryProjection)
@@ -1460,6 +1461,11 @@ class OperationAuthorization:
                 and not self.policy.grants and not self.tombstones and not self.access["excluded"]
                 and not (self.mutation and self.access["readonly"])
                 and self.context is None and not self.failed)
+
+    def permits_records_snapshot(self) -> bool:
+        """Only an unrestricted owner can use this bounded uniform read."""
+        return (not self.access_blocked and self.uniform_release()
+                and egress.unrestricted_content_access(self.root, self.who))
 
     def summary_release(self, cid: str) -> SummaryRelease | None:
         """Decide a summary collection without a row-subject state; None for an items collection.

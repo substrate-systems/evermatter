@@ -1730,6 +1730,9 @@ def query_collection(
                     # A page only consulted to resolve a link is not released by it.
                     return _authorize(root, path, policy=policy)
             else:
+                if (getattr(writer.handle, "query_snapshot", None) is not None
+                        and not writer._operation.permits_records_snapshot()):
+                    raise connection.RecordsSnapshotIneligible
                 manifest = writer._collection(collection, facade_profile=semantic_profile)[1]
                 policy = writer._operation.policy
                 authorize_path = writer._operation.allows_file
