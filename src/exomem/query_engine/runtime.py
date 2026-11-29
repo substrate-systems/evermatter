@@ -140,6 +140,8 @@ class _QueryCheckpoint(request_budget.ReadCheckpoint):
         self._query = query
         self.queued = queued
         self.disclosure_committed = False
+        self._commit_gate = threading.Lock() if queued else None
+        self._committing_disclosure = False
 
     def __call__(self) -> None:
         super().__call__()
@@ -150,6 +152,19 @@ class _QueryCheckpoint(request_budget.ReadCheckpoint):
     def result_ready(self) -> None:
         if not self.disclosure_committed:
             super().result_ready()
+
+    def begin_disclosure_commit(self) -> None:
+        if self._commit_gate is None:
+            return super().begin_disclosure_commit()
+        with self._commit_gate:
+            self()
+            self._committing_disclosure = True
+
+    def completion_requires_wait(self) -> bool:
+        if self._commit_gate is None:
+            return True
+        with self._commit_gate:
+            return self._committing_disclosure
 
 
 def current_queued_checkpoint() -> _QueryCheckpoint | None:

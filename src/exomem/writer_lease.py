@@ -9733,6 +9733,7 @@ def invoke_command(
         def admit_records_release():
             from .governance import lifecycle
 
+            detached.verify_release_writer()
             with detached.pin_release():
                 detached.admit_release()
                 store_governance.recheck_records_query_release(Path(injected[0]), detached, records_proof)

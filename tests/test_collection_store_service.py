@@ -23,7 +23,7 @@ import sqlite3
 import threading
 import time
 from contextlib import closing, contextmanager, suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -2097,6 +2097,52 @@ def test_a_queued_records_fallback_returns_the_page_when_its_receipt_commits(ser
             occupied.result(timeout=5)
 
 
+def test_a_queued_records_read_times_out_while_checkout_is_still_held(service, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from exomem.collection_store import preview
+    from exomem.query_engine import runtime as query_runtime
+
+    root, server = service.root, runtime._server(service.root)
+    query = dict(action="query", collection=CID, columns=["title"])
+    occupied, queue, entered_checkout, release_checkout = (threading.Event() for _ in range(4))
+    checkout = preview.preview_store
+
+    def occupy():
+        occupied.set()
+        assert queue.wait(5)
+
+    def ordinary_route():
+        queue.set()
+        return False
+
+    @contextmanager
+    def pause_checkout(*args, **kwargs):
+        if threading.current_thread() is server.thread and not entered_checkout.is_set():
+            entered_checkout.set()
+            assert release_checkout.wait(5)
+        with checkout(*args, **kwargs) as store:
+            yield store
+
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        holder = workers.submit(server.call, occupy, wake_maintenance=False)
+        try:
+            assert occupied.wait(2)
+            monkeypatch.setattr(preview, "preview_store", pause_checkout)
+            monkeypatch.setattr(server, "permits_records_snapshot", ordinary_route)
+            monkeypatch.setattr(query_runtime, "WALL_BACKSTOP_MS", 300)
+            monkeypatch.setitem(query_runtime.PROFILES["records"], "timeout_ms", 300)
+            reading = workers.submit(call, root, "record_memory", **query)
+            assert entered_checkout.wait(2)
+            with pytest.raises(OpError) as timeout:
+                reading.result(timeout=1)
+            assert timeout.value.code == "QUERY_TIMEOUT"
+        finally:
+            queue.set()
+            release_checkout.set()
+            holder.result(timeout=5)
+
+
 def test_a_records_query_returns_during_a_wal_checkpoint(service, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
 
@@ -2386,6 +2432,80 @@ def test_a_store_handoff_waits_only_during_records_receipt_commit(service, monke
         else:
             assert any(row["target_path"] == page for row in reading.result(timeout=5)["rows"])
         assert handoff.result(timeout=5)
+
+
+@pytest.mark.parametrize("service", [sqlite_text(manifest_text().replace(
+    "    count: {type: integer}\n", "    target_path: {type: string}\n",
+))], indirect=True)
+@pytest.mark.parametrize("change", ["retired-lease", "large-policy-tree"])
+def test_detached_records_refuses_when_final_receipt_proof_cannot_release(service, monkeypatch, change):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from exomem.governance import policy, receipts
+
+    root, manager, server = service.root, service.manager, runtime._server(service.root)
+    page = call(root, "remember", title="Receipt witness", slug="receipt-witness", suggestions=False,
+                content="# Receipt witness\n\n- [operating constraint] Keep the witness.\n")["path"]
+    assert call(root, "record_memory", action="append", collection=CID,
+                item={"title": "Witnessed row", "target_path": page}, why="record the witness")["outcome"] == "committed"
+    entered, release = threading.Event(), threading.Event()
+    prepare = receipts._receipt_append_target
+    appended = []
+    changed = []
+    coordinator_status = manager.client.status
+    original_token, original_expiry = manager._fencing_token, manager._expires_at
+    caller = threading.get_ident()
+    retired = False
+
+    def occupy():
+        entered.set()
+        assert release.wait(5)
+
+    def change_after_preparation(*args, **kwargs):
+        nonlocal retired
+        target = prepare(*args, **kwargs)
+        if threading.get_ident() != caller:
+            return target
+        changed.append(True)
+        if change == "retired-lease":
+            retired = True
+        else:
+            policy_root = policy.governance_root(root)
+            policy_root.mkdir(exist_ok=True)
+            for entry in range(257):
+                (policy_root / f"nonpolicy-{entry}").touch()
+        return target
+
+    def observe_append(point):
+        if point == "after_jsonl_write":
+            appended.append(True)
+
+    def current_lease():
+        grant = coordinator_status()
+        if retired and threading.get_ident() == caller:
+            return replace(grant, holder=None)
+        return grant
+
+    with ThreadPoolExecutor(max_workers=1) as workers, monkeypatch.context() as trial:
+        trial.setattr(receipts, "_receipt_append_target", change_after_preparation)
+        trial.setattr(receipts, "_crash_point", observe_append)
+        trial.setattr(manager.client, "status", current_lease)
+        holder = workers.submit(server.call, occupy, wake_maintenance=False)
+        try:
+            assert entered.wait(2)
+            with pytest.raises(OpError) as refused:
+                call(root, "record_memory", action="query", collection=CID, columns=["title", "target_path"])
+            assert refused.value.code in {"WRITER_FENCED", "COLLECTION_STORE_BUSY", "COLLECTION_STORE_UNAVAILABLE"}
+            assert changed
+            assert not appended
+        finally:
+            retired = False
+            if change == "retired-lease":
+                # The fixture changed the sampled reply, not the coordinator's lease.
+                with manager._lock:
+                    manager._fencing_token, manager._expires_at = original_token, original_expiry
+            release.set()
+            holder.result(timeout=5)
 
 
 @pytest.mark.parametrize("service", [sqlite_text(manifest_text().replace(

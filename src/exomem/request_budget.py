@@ -446,6 +446,14 @@ class ReadCheckpoint:
         """Check the allowance before returning the completed read."""
         self()
 
+    def begin_disclosure_commit(self) -> None:
+        """Check the allowance before appending a disclosure receipt."""
+        self()
+
+    def completion_requires_wait(self) -> bool:
+        """Whether a caller must wait for accepted work to unwind at its deadline."""
+        return True
+
 
 _Result = TypeVar("_Result")
 

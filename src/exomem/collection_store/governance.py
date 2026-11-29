@@ -504,9 +504,15 @@ def recheck_records_query_release(root: Path, handle, evidence: _CanonicalInspec
     """Prove the complete page, including metadata about rows beyond its limit."""
     try:
         with (state_paths.outside_resolution_scope(), state_paths.resolution_scope(),
-              policy.outside_request_policy_snapshot(), connection.store_reader(handle.path) as reader):
+              policy.bounded_empty_release_policy(root) as qualified, connection.store_reader(handle.path) as reader):
+            if not qualified:
+                OperationAuthorization.refuse(_StaleQueryHistoryProjection)
+            access_state = access.bounded_policy_state(root)
+            if access_state is None or access_state[1]["excluded"]:
+                OperationAuthorization.refuse(_StaleQueryHistoryProjection)
             reader.execute("BEGIN")
-            with closing(OperationAuthorization(root, reader, mutation=False, tombstones=frozenset())) as operation:
+            with closing(OperationAuthorization(root, reader, mutation=False, tombstones=frozenset(),
+                                                access_state=access_state)) as operation:
                 operation._validate_evidence_binding(handle, evidence)
                 state = evidence.query_sources
                 if (state is None or state.summary_release_basis is None
@@ -1198,14 +1204,16 @@ class OperationAuthorization:
     """One policy/time/access/authority snapshot, with grants grouped by subject."""
 
     def __init__(self, root: Path, conn: sqlite3.Connection, *, mutation: bool, cache=None,
-                 ownership_proof=None, tombstones: frozenset[str] | None = None) -> None:
+                 ownership_proof=None, tombstones: frozenset[str] | None = None,
+                 access_state: tuple[str, dict[str, list[str]], bool] | None = None) -> None:
         self.root, self.conn, self.mutation = root, conn, mutation
         self.cache = cache or ReleaseCache(conn)
         self.policy = policy.load(root)
         self.who = effective_principal()
         self.now = int(time.time())
         self.tombstones = lifecycle.tombstoned_paths(root) if tombstones is None else tombstones
-        self.access_fingerprint, self.access, self.access_blocked = access._policy_state(root)
+        self.bounded_access = access_state is not None
+        self.access_fingerprint, self.access, self.access_blocked = access_state or access._policy_state(root)
         self.context = self.who.verified_authorization_session
         self.purpose = self.who.purpose
         self.authority = None
@@ -1465,7 +1473,8 @@ class OperationAuthorization:
     def permits_records_snapshot(self) -> bool:
         """Only an unrestricted owner can use this bounded uniform read."""
         return (not self.access_blocked and self.uniform_release()
-                and access.publication_policy_exclusions(self.root) == (self.access_fingerprint, False)
+                and (self.bounded_access
+                     or access.publication_policy_exclusions(self.root) == (self.access_fingerprint, False))
                 and egress.unrestricted_content_access(self.root, self.who))
 
     def summary_release(self, cid: str) -> SummaryRelease | None:

@@ -276,7 +276,7 @@ def receipt_policy_guard(vault_root: Path, connection: sqlite3.Connection):
         _RECEIPT_POLICY_GUARD.reset(token)
 
 
-def _receipt_guard_observation(vault_root: Path) -> dict[str, object] | None:
+def _receipt_guard_observation(vault_root: Path, *, require_clear: bool = False) -> dict[str, object] | None:
     guard = _RECEIPT_POLICY_GUARD.get()
     if guard is None or guard[0] != Path(vault_root).resolve():
         return None
@@ -285,7 +285,20 @@ def _receipt_guard_observation(vault_root: Path) -> dict[str, object] | None:
     if not connection.in_transaction or version > SCHEMA_USER_VERSION:
         # An enrolled policy cannot qualify as an empty legacy policy.
         raise UnsupportedGovernanceSchema("receipt admission requires the empty legacy policy")
-    return _guard_generation_observation(connection, version)
+    return _guard_generation_observation(connection, version, require_clear=require_clear)
+
+
+def clear_legacy_policy_guard(vault_root: Path) -> dict[str, object] | None:
+    """Name a clear legacy guard without opening or interpreting active policy."""
+    if (observed := _receipt_guard_observation(vault_root, require_clear=True)) is not None:
+        return observed if observed["state"] == "clear" else None
+    if not sidecar_path(vault_root).exists():
+        return {"state": "clear", "generation": "absent", "event_ids": ()}
+    initial = _acquire_policy_read(vault_root, observe_legacy=True, deadline=_read_deadline(), require_clear=True)
+    if initial.connection is not None:
+        initial.connection.close()
+        return None
+    return initial.observation if initial.observation is not None and initial.observation["state"] == "clear" else None
 
 
 def _initial_policy_read(vault_root: Path) -> _InitialPolicyRead:
@@ -322,7 +335,7 @@ def _interrupt_at_deadline(connection: sqlite3.Connection, deadline: float | Non
 
 
 def _acquire_policy_read(
-    vault_root: Path, *, observe_legacy: bool, deadline: float | None = None,
+    vault_root: Path, *, observe_legacy: bool, deadline: float | None = None, require_clear: bool = False,
 ) -> _InitialPolicyRead:
     connection: sqlite3.Connection | None = None
     observation = None
@@ -368,7 +381,7 @@ def _acquire_policy_read(
                         connection,
                     )
                     if version != schema_v4.SCHEMA_USER_VERSION:
-                        observation = _guard_generation_observation(connection, version)
+                        observation = _guard_generation_observation(connection, version, require_clear=require_clear)
                         connection.close()
                         connection = None
         return _InitialPolicyRead(connection, observation)
@@ -1327,7 +1340,7 @@ def _guard_generation_probe_retained(
 
 
 def _guard_generation_observation(
-    conn: sqlite3.Connection, version: int
+    conn: sqlite3.Connection, version: int, *, require_clear: bool = False,
 ) -> dict[str, object]:
     if version < SCHEMA_USER_VERSION:
         return {
@@ -1341,10 +1354,14 @@ def _guard_generation_observation(
             "generation": f"unsupported:{version}",
             "event_ids": (),
         }
-    tables = {
-        str(row[0])
-        for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
-    }
+    table_rows = conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
+    if require_clear:
+        # The shipped legacy schema has a fixed, small set of tables.
+        tables = {str(row[0]) for row in table_rows.fetchmany(65)}
+        if len(tables) > 64:
+            return {"state": "blocked", "generation": "structurally-unknown", "event_ids": ()}
+    else:
+        tables = {str(row[0]) for row in table_rows}
     required_tables = (
         _V4_GUARD_TABLES
         if version == 4
@@ -1356,7 +1373,12 @@ def _guard_generation_observation(
             "generation": "structurally-unknown",
             "event_ids": (),
         }
-    pending = [
+    if require_clear and conn.execute(
+        "SELECT 1 FROM governance_operation_journals INDEXED BY governance_journals_phase "
+        "WHERE phase='pending' LIMIT 1"
+    ).fetchone() is not None:
+        return {"state": "pending", "generation": "pending", "event_ids": ()}
+    pending = [] if require_clear else [
         tuple(row)
         for row in conn.execute(
             "SELECT event_id, operation, prior_digest, prepared_digest, final_digest, "

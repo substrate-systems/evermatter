@@ -512,6 +512,7 @@ class SnapshotHandle:
         self.query_snapshot = query_snapshot
         self.query_deadline = None
         self.release_query_reader = release_query_reader
+        self.verify_release_writer = None
         self.pin_release = None
         self.admit_release = None
         self._owner_thread = threading.get_ident()

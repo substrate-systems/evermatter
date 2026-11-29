@@ -1730,8 +1730,8 @@ class StoreServer:
             if not completed and accepted_unit:
                 request.done.wait()
                 completed = True
-        if not completed and checkpoint is not None:
-            # Accepted audited reads stop at their next unit; retain ownership until they unwind.
+        if not completed and checkpoint is not None and checkpoint.completion_requires_wait():
+            # Audited reads unwind in place. A queued Records read waits only for its disclosure commit.
             with waiting():
                 request.done.wait()
             if request.error is not None:
@@ -1740,6 +1740,8 @@ class StoreServer:
             completed = True
         if not completed and read_only:
             # A read changes nothing, so a missed deadline is a retryable refusal, not an uncertain commit.
+            if checkpoint is not None:
+                checkpoint.result_ready()
             raise self.missed_read()
         if not completed:
             # Accepted work survives the wait deadline so its outcome and replay remain owned.
@@ -1852,9 +1854,12 @@ class StoreServer:
             if records_query and entry is None:
                 return ordinary(scope)
             scope.enter_context(state_paths.resolution_scope())
-            scope.enter_context(policy.request_policy_snapshot())
-            if records_query and not self.permits_records_snapshot():
-                return ordinary(scope)
+            if records_query:
+                if (not scope.enter_context(policy.bounded_empty_release_policy(self.root))
+                        or not self.permits_records_snapshot()):
+                    return ordinary(scope)
+            else:
+                scope.enter_context(policy.request_policy_snapshot())
             query = None
             query_scope = None
             if records_query:
@@ -1907,6 +1912,12 @@ class StoreServer:
                 runtime._admit(token, reads=True)
                 return current_query_writer()
 
+            def verify_release_writer():
+                if manager.config.enabled:
+                    # Take a current coordinator sample after receipt preparation, before the local pin.
+                    with request_budget.checking(deadline.admission_checkpoint()):
+                        manager.validate_fencing_token(token)
+
             @contextmanager
             def pin_query_release():
                 with request_budget.store_read_lock(manager._lock):
@@ -1921,8 +1932,7 @@ class StoreServer:
                         manager._store_condition.notify_all()
 
             def admit_query_release():
-                # The remote check already ran before contributor proof. A second
-                # wait here would let a write change a contributor after that proof.
+                # The coordinator sample precedes contributor proof. Only local continuity is checked here.
                 if not manager._lock.acquire(blocking=False):
                     raise connection.busy("writer authority could not be checked before Records release")
                 try:
@@ -1933,6 +1943,7 @@ class StoreServer:
                     manager._lock.release()
 
             if records_query:
+                snapshot.verify_release_writer = verify_release_writer
                 snapshot.pin_release = pin_query_release
                 snapshot.admit_release = admit_query_release
 

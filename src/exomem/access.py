@@ -117,15 +117,21 @@ def publication_policy_snapshot(vault_root: Path) -> PublicationPolicySnapshot |
 
 def publication_policy_exclusions(vault_root: Path) -> tuple[str, bool] | None:
     """Decide exclusions from the same bounded bytes that supply the fingerprint."""
+    state = bounded_policy_state(vault_root)
+    return None if state is None else (state[0], bool(state[1]["excluded"]))
+
+
+def bounded_policy_state(vault_root: Path) -> tuple[str, dict[str, list[str]], bool] | None:
+    """Return verified access policy at the publication byte allowance."""
     evidence = _publication_policy_evidence(vault_root)
     if evidence is None:
         return None
     snapshot, raw = evidence
     try:
-        excluded = raw is not None and bool(parse_config(raw)["excluded"])
+        config = _empty_policy() if raw is None else parse_config(raw)
     except (UnicodeError, yaml.YAMLError, TypeError):
         return None
-    return snapshot.fingerprint, excluded
+    return snapshot.fingerprint, config, False
 
 
 def _publication_policy_evidence(vault_root: Path) -> tuple[PublicationPolicySnapshot, bytes | None] | None:

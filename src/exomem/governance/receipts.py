@@ -1582,6 +1582,19 @@ def append_event(
         else None
     )
     prepare_check = _bounded_evidence_check(check) if admit is not None and check is not None else check
+
+    def admit_append(conn: sqlite3.Connection) -> None:
+        if check is not None:
+            check()
+        if admit is not None:
+            # The existing exclusive transaction reads the policy guard, including in rollback journal mode.
+            with store.receipt_policy_guard(vault_root, conn):
+                admit()
+        if check is not None and event_type == "disclosure":
+            check.begin_disclosure_commit()
+        elif admit is not None and check is not None:
+            check()
+
     with _receipt_lock(vault_root):
         with _receipt_connection(vault_root, durable=critical, check=check) as conn:
             if check is not None:
@@ -1627,6 +1640,7 @@ def append_event(
                     and int(tail["seq"]) == observed_seq + 1
                     and tail.get("prev") == observed_hash
                 ):
+                    admit_append(conn)
                     if critical and tail.get("durable") is True:
                         tail_path = Path(tail["_path"])
                         _fsync_durable_prefix(instance_dir, tail_path)
@@ -1680,15 +1694,7 @@ def append_event(
             if len(encoded) + 1 > MAX_RECORD_BYTES:
                 raise ReceiptError("receipt record exceeds the bounded tail window")
             path = _receipt_append_target(path, sequence=actual_seq + 1, bytes_to_append=len(encoded) + 1)
-            if check is not None:
-                check()
-            if admit is not None:
-                # The existing exclusive transaction is the current policy guard
-                # reader too, including when this sidecar uses a rollback journal.
-                with store.receipt_policy_guard(vault_root, conn):
-                    admit()
-                if check is not None:
-                    check()
+            admit_append(conn)
             with _open_month_fd(instance_dir, path.name, write=True, create=True) as fd:
                 output = os.fdopen(fd, "ab", closefd=False)
                 try:
