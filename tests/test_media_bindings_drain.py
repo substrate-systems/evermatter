@@ -125,7 +125,7 @@ def test_a_frontier_change_during_physical_probes_cannot_publish_zero(vault, sel
 
 
 @pytest.mark.parametrize("scenario", ["absent", "same-bytes", "different-bytes", "previous-drain", "pool-first",
-                                     "both-local"])
+                                     "both-local", "corrupt-local", "legacy-erased"])
 def test_a_page_moved_alone_from_its_withheld_original_still_counts_toward_the_drain(
     vault, selected_store, monkeypatch, scenario,  # noqa: F811
 ):
@@ -152,23 +152,34 @@ def test_a_page_moved_alone_from_its_withheld_original_still_counts_toward_the_d
     reference = _offload(vault, path)
     assert reference is not None
     assert media_store.evict(vault, path)
-    if scenario == "previous-drain":
+    if scenario == "legacy-erased":
+        with monkeypatch.context() as legacy:
+            legacy.setattr(media_bindings, "preserve_drain_cache_witnesses", lambda _conn: None)
+            assert media_store.drain_census(vault) == (1, len(content))
+    elif scenario == "previous-drain":
         assert media_store.drain_census(vault) == (1, len(content))
     original = path.relative_to(vault).as_posix()
+    moved = "Knowledge Base/Notes/Media/renamed.md"
     with monkeypatch.context() as confined:
         confined.setattr(egress, "restricted_release_filter",
                          lambda *_args, **_kwargs: lambda candidate: candidate != original)
         with principal.request_scope(principal.most_restrictive_principal(surface="mcp")):
-            move_file.move_file(vault, old_path=original + ".md", new_path="Knowledge Base/Notes/Media/renamed.md")
+            move_file.move_file(vault, old_path=original + ".md", new_path=moved)
     assert originals.original_state(vault, path).state == "missing"
     original_pool.enable(vault)
     _retained(selected_store, vault)
 
-    assert media_store.drain_census(vault) == (1, len(content))
     binding = originals.BinaryBinding(original, digest, len(content))
     recovered = io.BytesIO()
     media_store.write_stored_original(vault, reference, recovered)
     assert recovered.getvalue() == content
+    if scenario == "legacy-erased":
+        with pytest.raises(media_store.MediaStoreError, match="MEDIA_CENSUS_UNKNOWN"):
+            media_store.drain_census(vault)
+        assert media_store.drain_record(vault).blocked_by == (moved,)
+        assert media_store.recorded_versions(vault, [(binding, reference)]) == [False]
+        return
+    assert media_store.drain_census(vault) == (1, len(content))
     if scenario in ("same-bytes", "different-bytes"):
         size = len(content)
         new_digest = digest if scenario == "same-bytes" else hashlib.sha256(b"different bytes").hexdigest()
@@ -178,14 +189,17 @@ def test_a_page_moved_alone_from_its_withheld_original_still_counts_toward_the_d
             f"stored_object: {json.dumps(replacement.fields())}\n---\n",
             encoding="utf-8",
         )
-    if scenario == "both-local":
+    if scenario in ("both-local", "corrupt-local"):
         with original_pool.prepare(vault, digest, len(content), held_fs.Chunks(lambda: [recovered.getvalue()])) as staged:
             with media_store._guard(vault, "test_restore_pool_bytes"):
                 staged.publish()
+        if scenario == "corrupt-local":
+            original_pool.object_path(vault, digest).write_bytes(b"X" * len(content))
         path.write_bytes(b"a different original")
         media_processing.reconcile_media(vault, path)
+    if scenario == "both-local":
         assert media_store.drain_census(vault) == (0, 0)
-    elif scenario == "different-bytes":
+    elif scenario in ("different-bytes", "corrupt-local"):
         with pytest.raises(media_store.MediaStoreError, match="MEDIA_CENSUS_UNKNOWN"):
             media_store.drain_census(vault)
         assert media_store.drain_record(vault).blocked_by == (original,)

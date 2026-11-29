@@ -12,7 +12,7 @@ import logging
 import sqlite3
 import threading
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from itertools import islice
@@ -65,10 +65,11 @@ class Checkpoint:
 
 @dataclass(slots=True)
 class DrainSnapshot:
-    """The physical coverage of one published binding census."""
+    """Keep a published census and its temporary coverage tables on the drain's connection."""
 
+    connection: sqlite3.Connection
     checkpoint: Checkpoint | None = None
-    unrepresented: tuple[originals.BinaryBinding, ...] = ()
+    unresolved: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -835,7 +836,7 @@ def rebuild(vault: Path, *, drain: DrainSnapshot | None = None) -> bool | None:
         selected = basis(vault)
     # A separate SQLite transaction permits streaming the census without holding the
     # canonical writer. A changed generation discards it before publication.
-    with closing(ledger._connect()) as conn:
+    with (closing(ledger._connect()) if drain is None else nullcontext(drain.connection)) as conn:
         conn.execute("CREATE TEMP TABLE binding_census AS "
                      "SELECT *, CAST(NULL AS TEXT) AS policy_refs FROM media_bindings WHERE 0")
         conn.execute("CREATE INDEX temp.binding_census_companion ON binding_census(companion_rel)")
@@ -856,10 +857,9 @@ def rebuild(vault: Path, *, drain: DrainSnapshot | None = None) -> bool | None:
                 if binding is not None:
                     conn.execute("INSERT INTO binding_census VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                                  (*_binding_values(binding), binding.policy_refs))
-            _confirm_displaced(vault, conn, displaced)
+            _confirm_displaced(vault, conn, displaced, drain=drain)
             _retire_census(vault, conn, placements)
             _fill_displaced(conn)  # A retired filing that a confirmed page still names stays counted.
-            uncovered = _unrepresented_displaced(conn) if drain is not None and displaced else ()
             # An extant damaged companion cannot erase a previously acquired witness.
             # Only canonical absence proves release; a replacement binding is already in the census.
             for row in conn.execute("SELECT DISTINCT b.companion_rel FROM media_bindings b "
@@ -898,7 +898,7 @@ def rebuild(vault: Path, *, drain: DrainSnapshot | None = None) -> bool | None:
                 _record(conn, published)
                 conn.commit()
                 if drain is not None:
-                    drain.checkpoint, drain.unrepresented = published, uncovered
+                    drain.checkpoint = published
                 return True
         except (ValueError, UnicodeError, OSError, reserved_paths.ReservedPathLeafError, sqlite3.Error):
             conn.rollback()
@@ -907,7 +907,8 @@ def rebuild(vault: Path, *, drain: DrainSnapshot | None = None) -> bool | None:
 
 
 def _confirm_displaced(vault: Path, conn: sqlite3.Connection,
-                       displaced: list[tuple[originals.DisplacedReference, Binding]]) -> None:
+                       displaced: list[tuple[originals.DisplacedReference, Binding]], *,
+                       drain: DrainSnapshot | None = None) -> None:
     """Count each displaced page that the media ledger confirms, once per original; any other is unknown.
 
     Such a page holds no original beside it, and several pages may name one original. A canonical
@@ -916,9 +917,15 @@ def _confirm_displaced(vault: Path, conn: sqlite3.Connection,
     """
     if not displaced:
         return
+    from .media_allowance import BLOCKERS_SHOWN
     from .media_store import recorded_versions
 
-    if not all(recorded_versions(vault, [(error.binary, error.reference) for error, _binding in displaced])):
+    recorded = recorded_versions(vault, [(error.binary, error.reference) for error, _binding in displaced])
+    if not all(recorded):
+        if drain is not None:
+            missing = (binding.companion_rel for (_, binding), present in zip(displaced, recorded, strict=True)
+                       if not present)
+            drain.unresolved = tuple(islice(missing, BLOCKERS_SHOWN))
         raise ValueError("a page away from its original binds a version that the media ledger does not record")
     conn.executemany("INSERT INTO displaced_census VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                      ((*_binding_values(binding), binding.policy_refs) for _error, binding in displaced))
@@ -933,15 +940,18 @@ def _fill_displaced(conn: sqlite3.Connection) -> None:
                  "WHERE x.binary_rel = d.binary_rel)")
 
 
-def _unrepresented_displaced(conn: sqlite3.Connection) -> tuple[originals.BinaryBinding, ...]:
+def unrepresented_displaced(conn: sqlite3.Connection) -> Iterator[originals.BinaryBinding]:
     """Give drain the displaced originals that its one binding per filing does not cover."""
+    if not conn.execute("SELECT 1 FROM displaced_census LIMIT 1").fetchone():
+        return
     conn.execute("CREATE INDEX temp.binding_census_object ON binding_census(object_key, sha256, size)")
     rows = conn.execute(
         "SELECT DISTINCT d.binary_rel, d.sha256, d.size FROM displaced_census d WHERE NOT EXISTS "
         "(SELECT 1 FROM binding_census b WHERE b.object_key = d.object_key AND b.sha256 = d.sha256 "
         "AND b.size = d.size) ORDER BY d.binary_rel, d.sha256, d.size",
     )
-    return tuple(originals.BinaryBinding(*row) for row in rows)
+    for row in rows:
+        yield originals.BinaryBinding(*row)
 
 
 def _retire_census(vault: Path, conn: sqlite3.Connection, placements: trash_metadata.PlacementCensus) -> None:

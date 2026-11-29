@@ -29,7 +29,7 @@ from contextlib import ExitStack, closing, contextmanager, suppress
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from functools import partial
-from itertools import chain
+from itertools import chain, islice
 from pathlib import Path, PurePosixPath
 from queue import Empty, Queue
 from typing import TYPE_CHECKING, BinaryIO, Protocol, TypeVar, cast
@@ -4649,7 +4649,7 @@ def _pool_holds(vault: Path, binary: originals.BinaryBinding) -> bool:
 
 
 def _physical_drain_census(vault: Path, conn: sqlite3.Connection, *,
-                           unrepresented: tuple[originals.BinaryBinding, ...] = ()) -> None:
+                           unrepresented: Iterator[originals.BinaryBinding] | None = None) -> None:
     """Stream unique objects into temporary ledger state; absence without own recovery is unknown."""
     from contextlib import nullcontext
 
@@ -4657,7 +4657,8 @@ def _physical_drain_census(vault: Path, conn: sqlite3.Connection, *,
     from .vault_store import mode, read
 
     conn.execute("CREATE TEMP TABLE drain_census (object_key TEXT PRIMARY KEY, sha256 TEXT, size INTEGER, "
-                 "binary_rel TEXT, reference TEXT, present INTEGER NOT NULL DEFAULT 0)")
+                 "binary_rel TEXT, reference TEXT, present INTEGER NOT NULL DEFAULT 0, "
+                 "verify_local INTEGER NOT NULL DEFAULT 0)")
     if conn.execute("SELECT 1 FROM media_bindings GROUP BY object_key "
                     "HAVING MIN(sha256) != MAX(sha256) OR MIN(size) != MAX(size) LIMIT 1").fetchone():
         raise ValueError("one physical original has inconsistent bindings")
@@ -4667,22 +4668,24 @@ def _physical_drain_census(vault: Path, conn: sqlite3.Connection, *,
         "COALESCE(MIN(CASE WHEN reference IS NOT NULL THEN binary_rel END), MIN(binary_rel)), MIN(reference) "
         "FROM media_bindings GROUP BY object_key")
     blocked = []
-    if unrepresented:
+    if unrepresented is not None:
         pooled = original_pool.enabled(vault)
-        pool_rows = []
-        for binary in unrepresented:
-            if pooled and originals.may_pool(binary.path):
-                key = original_pool.object_path(vault, binary.sha256).relative_to(vault).as_posix()
-                pool_rows.append((key, binary.sha256, binary.size, binary.path))
-            elif len(blocked) < media_allowance.BLOCKERS_SHOWN and binary.path not in blocked:
-                blocked.append(binary.path)
-        # A displaced version without a filing at its own path cannot be hydrated by the drain worker.
-        # Probe its pool object and report unknown if the object is absent.
-        conn.executemany(
-            "INSERT INTO drain_census(object_key, sha256, size, binary_rel) VALUES (?, ?, ?, ?) "
-            "ON CONFLICT(object_key) DO UPDATE SET size = NULL "
-            "WHERE drain_census.sha256 != excluded.sha256 OR drain_census.size != excluded.size", pool_rows,
-        )
+        while omitted := tuple(islice(unrepresented, 256)):
+            pool_rows = []
+            for binary in omitted:
+                if pooled and originals.may_pool(binary.path):
+                    key = original_pool.object_path(vault, binary.sha256).relative_to(vault).as_posix()
+                    pool_rows.append((key, binary.sha256, binary.size, binary.path))
+                elif len(blocked) < media_allowance.BLOCKERS_SHOWN and binary.path not in blocked:
+                    blocked.append(binary.path)
+            # The drain worker needs a filing at the original path to hydrate a missing object.
+            # For an omitted object, verify its local bytes before counting it on the volume.
+            conn.executemany(
+                "INSERT INTO drain_census(object_key, sha256, size, binary_rel, verify_local) VALUES (?, ?, ?, ?, 1) "
+                "ON CONFLICT(object_key) DO UPDATE SET verify_local = 1, size = "
+                "CASE WHEN drain_census.sha256 = excluded.sha256 AND drain_census.size = excluded.size "
+                "THEN drain_census.size END", pool_rows,
+            )
         if conn.execute("SELECT 1 FROM drain_census WHERE size IS NULL LIMIT 1").fetchone():
             raise ValueError("one physical original has inconsistent bindings")
     conn.commit()
@@ -4694,7 +4697,9 @@ def _physical_drain_census(vault: Path, conn: sqlite3.Connection, *,
             updates = []
             for row in batch:
                 key = row["object_key"]
-                if owned.get(key):
+                if row["verify_local"]:
+                    present = _verified_pool_bytes(vault, row["sha256"], row["size"])
+                elif owned.get(key):
                     present = key in stored
                 elif original_pool.is_canonical_member(key):
                     if key != original_pool.object_path(vault, row["sha256"]).relative_to(vault).as_posix():
@@ -4726,6 +4731,19 @@ def _physical_drain_census(vault: Path, conn: sqlite3.Connection, *,
         raise _CompanionBlocks(blocked)
     conn.commit()
 
+
+def _verified_pool_bytes(vault: Path, digest: str, size: int) -> bool:
+    from . import original_pool
+
+    try:
+        with original_pool.open_object(vault, digest, size) as source:
+            head = _digest(source.stream, limit=size)
+            source.require_current()
+            return head == ObjectHead(size, digest)
+    except held_fs.HeldFsError as error:
+        if error.code == "MISSING":
+            return False
+        raise
 
 
 def _require_released(vault: Path, relative: str) -> None:
@@ -4768,10 +4786,12 @@ def drain_census(vault: Path, *, inventory_only: bool = False) -> tuple[int, int
     now = datetime.now(UTC)
     personal = _personal_install()
     try:
-        drain = media_bindings.DrainSnapshot()
-        if not media_bindings.rebuild(vault, drain=drain):
-            blocked = []
-            with closing(ledger._connect(readonly=True)) as conn:
+        with closing(ledger._connect()) as conn:
+            drain = media_bindings.DrainSnapshot(conn)
+            if not media_bindings.rebuild(vault, drain=drain):
+                if drain.unresolved:
+                    raise _CompanionBlocks(list(drain.unresolved))
+                blocked = []
                 for row in conn.execute("SELECT c.binary_rel, b.binary_rel AS filing FROM media_cache c "
                                         "LEFT JOIN media_bindings b ON b.object_key = c.binary_rel ORDER BY c.binary_rel"):
                     relative = row["filing"] or row["binary_rel"]
@@ -4783,10 +4803,9 @@ def drain_census(vault: Path, *, inventory_only: bool = False) -> tuple[int, int
                         blocked.append(relative)
                         if len(blocked) == media_allowance.BLOCKERS_SHOWN:
                             break
-            if blocked:
-                raise _CompanionBlocks(blocked)
-            raise ValueError("the canonical binding inventory could not complete")
-        with closing(ledger._connect()) as conn:
+                if blocked:
+                    raise _CompanionBlocks(blocked)
+                raise ValueError("the canonical binding inventory could not complete")
             with _guard(vault, "media_drain_census_start"):
                 before = media_bindings.checkpoint(conn)
                 if before != drain.checkpoint or not media_bindings.current(vault, conn):
@@ -4796,7 +4815,7 @@ def drain_census(vault: Path, *, inventory_only: bool = False) -> tuple[int, int
                 if config is None:
                     raise ValueError("the media store policy disappeared")
                 data_version = conn.execute("PRAGMA data_version").fetchone()[0] if personal else None
-            _physical_drain_census(vault, conn, unrepresented=drain.unrepresented)
+            _physical_drain_census(vault, conn, unrepresented=media_bindings.unrepresented_displaced(conn))
             count, size = conn.execute("SELECT COUNT(*), COALESCE(SUM(size), 0) "
                                        "FROM drain_census WHERE present = 0").fetchone()
             if personal:
