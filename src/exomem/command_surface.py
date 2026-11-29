@@ -945,6 +945,23 @@ def bind_vault(
     )
     # Raw transport consumes credentials before validation; tools advertise task inputs only.
     new_sig = sig.replace(parameters=visible)
+    defaults = {p.name: p.default for p in visible if p.default is not inspect.Parameter.empty}
+
+    def set_arguments(kwargs):
+        """The arguments the caller set, which the refusal spells its retry from.
+
+        FastMCP passes every default, and a default that the public tool lacks makes the retry unspellable
+        for it. A selector stays even at its default, because it names the public tool: the one egress
+        registers, and each rendering's (`read_media`'s `media`, `browse_memory`'s `mode`).
+        """
+        from .governance.egress import selector_for_command
+
+        selectors = {selector_for_command(command.name)} if command is not None else set()
+        selectors.update(rendering.selector for rendering in getattr(command, "renderings", ()) if rendering.selector)
+        return {
+            key: value for key, value in kwargs.items()
+            if key in selectors or key not in defaults or value != defaults[key]
+        }
 
     def wrapper(**kwargs):
         from .governance import authorization_request
@@ -988,7 +1005,7 @@ def bind_vault(
                     refusal,
                     None,
                     command.name,
-                    kwargs,
+                    set_arguments(kwargs),
                     (p.name for p in visible),
                     write=False,
                     default_detail=getattr(command, "response_detail", None),
@@ -1154,7 +1171,7 @@ def bind_vault(
                     refusal,
                     error,
                     command.name,
-                    kwargs,
+                    set_arguments(kwargs),
                     (p.name for p in visible),
                     write=not invocation_read_only,
                     default_detail=getattr(command, "response_detail", None),
