@@ -422,6 +422,9 @@ _READ_CHECKPOINT: ContextVar[ReadCheckpoint | None] = ContextVar(
 class ReadCheckpoint:
     """The same allowance on the caller and its accepted read batches."""
 
+    #: Whether the allowance starts only when the store thread takes the read (``take``).
+    starts_on_take = False
+
     def __init__(self, budget: RequestBudget, *, bound_disclosure: bool = False,
                  bound_store_reads: bool = False, store_sql_steps: int | None = None,
                  wait_for_store_read_slot: bool = False) -> None:
@@ -453,6 +456,9 @@ class ReadCheckpoint:
     def completion_requires_wait(self) -> bool:
         """Whether a caller must wait for accepted work to unwind at its deadline."""
         return True
+
+    def take(self) -> None:
+        """Start an allowance that ``starts_on_take``; the store thread calls this as it takes the read."""
 
 
 _Result = TypeVar("_Result")

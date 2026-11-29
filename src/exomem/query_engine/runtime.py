@@ -105,9 +105,13 @@ class Deadline:
         """Bound admission without queuing another query for coordinator capacity."""
         return _QueryCheckpoint(self, releasing=False)
 
-    def queued_checkpoint(self):
-        """Carry the request's remaining allowance into an ordinary Records read."""
-        return _QueryCheckpoint(self, releasing=False, queued=True)
+    def queued_checkpoint(self, *, from_take: bool = False):
+        """Carry the request's remaining allowance into an ordinary Records read.
+
+        With ``from_take`` the read gets its own allowance of this profile, which starts when the store
+        thread takes it; until then the queue bounds its wait as it bounds any unchecked read.
+        """
+        return _QueryCheckpoint(self, releasing=False, queued=True, from_take=from_take)
 
     def _continue_on_thread(self, elapsed_ms: float) -> Deadline:
         """Carry elapsed CPU onto this thread's clock and keep the wall and visit bounds."""
@@ -141,19 +145,29 @@ class Deadline:
 
 
 class _QueryCheckpoint(request_budget.ReadCheckpoint):
-    def __init__(self, query: Deadline, *, releasing: bool, queued: bool = False) -> None:
+    def __init__(self, query: Deadline, *, releasing: bool, queued: bool = False, from_take: bool = False) -> None:
         budget = request_budget.RequestBudget(seconds=query.wall_ms / 1000, entry=query._wall)
         super().__init__(budget, bound_disclosure=releasing or queued, bound_store_reads=True,
                          wait_for_store_read_slot=releasing)
         self._query = query
-        self._queued_cpu_ms = query.elapsed_ms() if queued else 0
+        self._queued_cpu_ms = query.elapsed_ms() if queued and not from_take else 0
         self.queued = queued
+        self.starts_on_take = from_take
         self.disclosure_committed = False
         self._commit_gate = threading.Lock() if queued else None
         self._committing_disclosure = False
         self._disclosure_cancelled = False
 
+    def take(self) -> None:
+        if self.starts_on_take:
+            # On the store thread, so the CPU clock and wall bound are the taken read's own.
+            self._query = Deadline(self._query.cpu_ms)
+            self.budget = request_budget.RequestBudget(seconds=self._query.wall_ms / 1000, entry=self._query._wall)
+            self.starts_on_take = False
+
     def __call__(self) -> None:
+        if self.starts_on_take:
+            return  # The queue bounds the wait before the take.
         super().__call__()
         query = (current_deadline() if self.queued else None) or self._query
         if threading.get_ident() == query._thread and query.elapsed_ms() >= query.cpu_ms:

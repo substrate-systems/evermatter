@@ -45,7 +45,6 @@ DRAIN_SHARE = 0.5
 #: The `_Collections/` watch (A4): stat the replica every tick; hash it only when that changes.
 WATCH_SECONDS = 1.0
 _BUSY_RETRY_SECONDS = 0.05
-# The held table has no collection index. An incomplete probe keeps the ordinary route.
 # Producer-bound runtimes by vault: the export flush and the in-service owner route find them.
 _SERVING = weakref.WeakValueDictionary()
 
@@ -1647,16 +1646,20 @@ class StoreServer:
         record_request = execution == "record"
 
         checkpoint = request_budget.current_checkpoint() if read_only else None
-        if checkpoint is not None:
-            checkpoint()
+        # An allowance that starts on take leaves the handoff and queue waits to the unchecked read's bounds.
+        starting = checkpoint is not None and checkpoint.starts_on_take
+        waiting_check = None if starting else checkpoint
+        if waiting_check is not None:
+            waiting_check()
         entry = time.monotonic()
-        accepted_unit, completion_deadline, deadline = self._deadlines(entry, checkpoint, record_request=record_request)
+        accepted_unit, completion_deadline, deadline = self._deadlines(entry, waiting_check,
+                                                                       record_request=record_request)
         # Once taken, the save owns its outcome. Only the wait to take it spends the intake budget.
         take_before = None if read_only or accepted_unit else write_intake.busy_wait_cap(initial_attempt=True)
         if take_before is not None:
             deadline = min(deadline, take_before)
         # The wait ends at the acceptance deadline, which the queue wait below shares.
-        self._await_admission(deadline, checkpoint)
+        self._await_admission(deadline, waiting_check)
         def refuse(error):
             if on_refusal is not None:
                 on_refusal(error, time.monotonic() - entry)
@@ -1719,9 +1722,11 @@ class StoreServer:
                     break
                 self._condition.wait(remaining)
         if refusal is not None:
-            if checkpoint is not None:
-                checkpoint()
+            if waiting_check is not None:
+                waiting_check()
             raise refuse(refusal)
+        if starting:
+            completion_deadline = checkpoint.budget.deadline
         # The worker owns accepted work's priority; a waiting caller must not park its bulk dependencies.
         waiting = (foreground_priority.awaiting_bulk if foreground_priority._holds_a_boundary()
                    else foreground_priority.outside_foreground)
@@ -1781,18 +1786,24 @@ class StoreServer:
         name = (f"store.read_beside@{_call_site(sys._getframe(1))}"[:call_spans.NAME_MAX_CHARS] if on_path
                 else "store.read_beside")
         with call_spans.span(name, fields), ExitStack() as bounds:
-            if records_query:
-                from ..query_engine import runtime as query_runtime
-
-                deadline = query_runtime.Deadline(query_runtime.PROFILES["records"]["timeout_ms"])
-                bounds.enter_context(query_runtime.deadline_scope(deadline))
-                bounds.enter_context(request_budget.checking(deadline.admission_checkpoint()))
+            deadline = None
             try:
+                if queue:
+                    # A read that may queue waits out a store handoff as the queue does, to the same deadline,
+                    # before a Records budget starts.
+                    checkpoint = request_budget.current_checkpoint()
+                    self._await_admission(self._deadlines(time.monotonic(), checkpoint)[2], checkpoint)
+                if records_query:
+                    from ..query_engine import runtime as query_runtime
+
+                    deadline = query_runtime.Deadline(query_runtime.PROFILES["records"]["timeout_ms"])
+                    bounds.enter_context(query_runtime.deadline_scope(deadline))
+                    bounds.enter_context(request_budget.checking(deadline.admission_checkpoint()))
                 return self._read_beside(work, initial=initial, collection=collection, progress=progress, queue=queue,
                                          records_query=records_query)
             except (request_budget.ReadBudgetExhausted, _AuditBudgetExhausted):
                 fields["refused"] = 1
-                if records_query:
+                if deadline is not None:
                     error = deadline.expired() or query_runtime.QueryError("QUERY_TIMEOUT")
                     refusal = query_runtime.records_refusal(error, deadline)
                     raise OpError(refusal.code, refusal.reason, details=refusal.details) from None
@@ -1822,13 +1833,12 @@ class StoreServer:
                     return self.call(work, wake_maintenance=False, read_only=True, initial=initial)
             from ..query_engine import runtime as query_runtime
 
-            with request_budget.checking(query_runtime.current_deadline().queued_checkpoint()):
+            # A fallback after charged row visits shares their allowance. Earlier, the store thread's take
+            # starts its own, as it did for every ordinary query, so queue wait never spends query time.
+            deadline = query_runtime.current_deadline()
+            with request_budget.checking(deadline.queued_checkpoint(from_take=not deadline.records_visits)):
                 return self.call(work, wake_maintenance=False, read_only=True, initial=initial)
 
-        if queue:
-            # A read that may queue waits out a store handoff as the queue does, to the same deadline.
-            checkpoint = request_budget.current_checkpoint()
-            self._await_admission(self._deadlines(time.monotonic(), checkpoint)[2], checkpoint)
         with ExitStack() as scope:
             scope.enter_context(state_paths.resolution_scope())
             if records_query:
@@ -2345,6 +2355,8 @@ class StoreServer:
                     self._condition.notify_all()
                     continue
                 request.taken = True
+                if request.checkpoint is not None:
+                    request.checkpoint.take()
                 self._request_active = request.execution != "record"
                 self._condition.notify_all()
                 return request

@@ -1,6 +1,6 @@
 ## Decisions
 
-Use the existing read-beside admission and open one dedicated read-only connection on the caller's thread. Pass the pinned connection to row selection. Start the Records query budget before read-beside admission and carry its wall deadline into any queued fallback. A fallback waits beyond that deadline only after starting the disclosure commit. If the receipt commits, return its page.
+Use the existing read-beside admission and open one dedicated read-only connection on the caller's thread. Pass the pinned connection to row selection. Start the Records query budget once any store handoff ends. A fallback taken before the selection charges a row queues as an ordinary store read and starts its own budget when the store thread takes it; a fallback after charged work keeps the remaining allowance. A fallback waits beyond its deadline only after starting the disclosure commit. If the receipt commits, return its page.
 
 A store snapshot and a new query session each pin their own version. A shared session keeps row selection and source proof on the same commit. Canonical page reads join that transaction. Use ordinary dispatch when a query projects links or may need them for selection or inference. Decide before scanning rows. The session keeps the connection's main database read-only and bounds its temporary work.
 
