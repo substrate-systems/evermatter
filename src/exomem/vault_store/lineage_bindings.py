@@ -23,9 +23,9 @@ class Change:
 
 def create_schema(tx: Connection) -> None:
     tx.execute("""CREATE TABLE IF NOT EXISTS lineage_bindings (
-        dependent TEXT NOT NULL,
-        claim TEXT NOT NULL,
-        target TEXT,
+        dependent TEXT NOT NULL CHECK (dependent != ''),
+        claim TEXT NOT NULL CHECK (claim != ''),
+        target TEXT CHECK (target != ''),
         born INTEGER NOT NULL,
         retired INTEGER CHECK (retired > born),
         PRIMARY KEY (dependent, claim, born)
@@ -36,6 +36,8 @@ def create_schema(tx: Connection) -> None:
         ON lineage_bindings(retired, dependent, claim, born) WHERE retired IS NOT NULL""")
     tx.execute("""CREATE INDEX IF NOT EXISTS lineage_binding_staged
         ON lineage_bindings(born, dependent, claim)""")
+    tx.execute("""CREATE INDEX IF NOT EXISTS lineage_binding_dependents
+        ON lineage_bindings(target, dependent, claim) WHERE retired IS NULL AND target IS NOT NULL""")
 
 
 _CHANGES = """WITH changes AS (

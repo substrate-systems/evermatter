@@ -21,7 +21,7 @@ def test_an_authorized_binding_change_and_pending_identity_commit_together(tmp_p
             lineage_pending.create_schema(writer)
             lineage_pending.begin_preparation(writer, first)
             lineage_pending.stage_bindings(writer, first, [lineage_bindings.Change(citation), lineage_bindings.Change(unresolved)])
-            lineage_pending.seal_preparation(writer, first)
+            assert lineage_pending.advance_preparation(writer, first)
             lineage_pending.activate(writer, first)
 
         # Model the previous result's successful publication so this scenario proves the new mutation.
@@ -38,7 +38,7 @@ def test_an_authorized_binding_change_and_pending_identity_commit_together(tmp_p
             lineage_pending.stage_bindings(writer, changed, delta)
             with pytest.raises(ValueError, match="same binding change"):
                 lineage_pending.stage_bindings(writer, changed, [lineage_bindings.Change(citation)])
-            lineage_pending.seal_preparation(writer, changed)
+            assert lineage_pending.advance_preparation(writer, changed)
 
         reader.execute("BEGIN")
         assert lineage_bindings.current(reader, ["citer"]) == (citation, unresolved)
@@ -65,7 +65,7 @@ def test_discarding_half_a_binding_batch_keeps_the_committed_claims(monkeypatch)
             lineage_pending.create_schema(conn)
             lineage_pending.begin_preparation(conn, first)
             lineage_pending.stage_bindings(conn, first, [lineage_bindings.Change(citation), lineage_bindings.Change(other)])
-            lineage_pending.seal_preparation(conn, first)
+            assert lineage_pending.advance_preparation(conn, first)
             lineage_pending.activate(conn, first)
 
         abandoned = lineage_pending.Preparation(1, "abandoned-edit")
@@ -74,7 +74,7 @@ def test_discarding_half_a_binding_batch_keeps_the_committed_claims(monkeypatch)
             lineage_pending.begin_preparation(conn, abandoned)
             lineage_pending.stage_bindings(conn, abandoned, [lineage_bindings.Change(citation, retire=True),
                                                             lineage_bindings.Change(replacement)])
-            lineage_pending.seal_preparation(conn, abandoned)
+            assert lineage_pending.advance_preparation(conn, abandoned)
         with conn:
             assert not lineage_pending.discard_preparation(conn, abandoned)
             assert lineage_bindings.current(conn, ["citer"]) == (citation, other)
@@ -85,6 +85,6 @@ def test_discarding_half_a_binding_batch_keeps_the_committed_claims(monkeypatch)
             retained = lineage_pending.Preparation(1, "retire-one-claim")
             lineage_pending.begin_preparation(conn, retained)
             lineage_pending.stage_bindings(conn, retained, [lineage_bindings.Change(other, retire=True)])
-            lineage_pending.seal_preparation(conn, retained)
+            assert lineage_pending.advance_preparation(conn, retained)
             lineage_pending.activate(conn, retained)
             assert lineage_bindings.current(conn, ["citer"]) == (citation,)

@@ -23,7 +23,7 @@ def _intent(
     lineage_pending.begin_preparation(tx, prep)
     lineage_pending.stage_members(tx, prep, [identity])
     lineage_pending.stage_work(tx, prep, work)
-    lineage_pending.seal_preparation(tx, prep)
+    assert lineage_pending.advance_preparation(tx, prep)
     return lineage_pending.activate(tx, prep)
 
 

@@ -37,15 +37,20 @@ def create_schema(tx: Connection) -> None:
         generation INTEGER PRIMARY KEY,
         fingerprint TEXT NOT NULL,
         state TEXT NOT NULL DEFAULT 'preparing'
-            CHECK (state IN ('preparing', 'sealed', 'discarding', 'complete'))
+            CHECK (state IN ('preparing', 'walking', 'sealed', 'discarding', 'complete'))
     ) STRICT""")
     tx.execute("""CREATE TABLE IF NOT EXISTS lineage_pending (
-        identity TEXT NOT NULL,
+        identity TEXT NOT NULL CHECK (identity != ''),
         generation INTEGER NOT NULL REFERENCES lineage_intents(generation),
+        walked INTEGER NOT NULL DEFAULT 0 CHECK (walked IN (0, 1)),
+        after_dependent TEXT NOT NULL DEFAULT '',
+        after_claim TEXT NOT NULL DEFAULT '',
         PRIMARY KEY (identity, generation)
     ) STRICT, WITHOUT ROWID""")
     # Bounded cleanup seeks by generation. A pinned read instead seeks by identity.
     tx.execute("CREATE INDEX IF NOT EXISTS lineage_pending_generation ON lineage_pending(generation, identity)")
+    tx.execute("""CREATE INDEX IF NOT EXISTS lineage_walk
+        ON lineage_pending(generation, identity) WHERE walked = 0""")
     tx.execute("""CREATE INDEX IF NOT EXISTS lineage_unfinished
         ON lineage_intents(generation) WHERE state = 'sealed'""")
     tx.execute("""CREATE TABLE IF NOT EXISTS lineage_intent_work (
@@ -64,7 +69,7 @@ def begin_preparation(tx: Connection, prep: Preparation) -> None:
         "SELECT generation + 1, ? FROM lineage_head WHERE generation = ?",
         (prep.fingerprint, prep.base_generation),
     )
-    _prepared(tx, prep)
+    _available_state(tx, prep)
     lineage_bindings.compact(tx, prep.base_generation, derivation.BATCH_PAGES)
 
 
@@ -80,23 +85,32 @@ def _state(conn: Connection, prep: Preparation) -> str:
     return row[0]
 
 
-def _prepared(conn: Connection, prep: Preparation) -> bool:
+def _available_state(conn: Connection, prep: Preparation) -> str:
     state = _state(conn, prep)
     if state == "discarding":
         raise PreparationChanged("The lineage preparation is being discarded. Prepare the current write again.")
-    return state == "sealed"
+    return state
+
+
+def _require_staging(tx: Connection, prep: Preparation) -> None:
+    if _available_state(tx, prep) != "preparing":
+        raise PreparationChanged("The lineage preparation is frozen for the affected-set walk.")
+
+
+def _add_members(tx: Connection, generation: int, identities: Sequence[str]) -> None:
+    tx.execute(
+        "INSERT INTO lineage_pending(identity, generation) SELECT value, ?1 FROM json_each(?2) WHERE 1 "
+        "ON CONFLICT DO NOTHING",
+        (generation, json.dumps(identities)),
+    )
 
 
 def stage_members(tx: Connection, prep: Preparation, identities: Sequence[str]) -> None:
-    """Add one slice from the affected-set walk. Replaying an unfinished slice is safe."""
+    """Stage roots whose classes or page lifecycle changed, before the walk starts."""
     if len(identities) > derivation.BATCH_PAGES:
         raise ValueError("A lineage preparation batch exceeds the store's page limit.")
-    if _prepared(tx, prep):
-        raise PreparationChanged("The lineage preparation is already sealed.")
-    tx.executemany(
-        "INSERT OR IGNORE INTO lineage_pending(identity, generation) VALUES (?, ?)",
-        ((identity, prep.generation) for identity in identities),
-    )
+    _require_staging(tx, prep)
+    _add_members(tx, prep.generation, identities)
 
 
 def stage_bindings(tx: Connection, prep: Preparation, changes: Sequence[lineage_bindings.Change]) -> None:
@@ -104,18 +118,15 @@ def stage_bindings(tx: Connection, prep: Preparation, changes: Sequence[lineage_
     keys = {(entry.binding.dependent, entry.binding.claim) for entry in changes}
     if len(changes) > derivation.BATCH_PAGES or len(keys) != len(changes):
         raise ValueError("A binding batch needs distinct claims within the store's page limit.")
-    if _prepared(tx, prep):
-        raise PreparationChanged("The lineage preparation is already sealed.")
-    changed = lineage_bindings.stage(tx, prep.generation, changes)
-    stage_members(tx, prep, sorted(changed))
+    _require_staging(tx, prep)
+    _add_members(tx, prep.generation, sorted(lineage_bindings.stage(tx, prep.generation, changes)))
 
 
 def stage_work(tx: Connection, prep: Preparation, receipts: Sequence[lineage_receipts.Receipt]) -> None:
     """Add the exact graph work required by this preparation before sealing it."""
     if len(receipts) > derivation.BATCH_PAGES:
         raise ValueError("A lineage preparation batch exceeds the store's page limit.")
-    if _prepared(tx, prep):
-        raise PreparationChanged("The lineage preparation is already sealed.")
+    _require_staging(tx, prep)
     tx.execute(
         "INSERT INTO lineage_intent_work(generation, path, revision) "
         "SELECT ?1, value->>0, value->>1 FROM json_each(?2) WHERE 1 ON CONFLICT DO NOTHING",
@@ -123,17 +134,65 @@ def stage_work(tx: Connection, prep: Preparation, receipts: Sequence[lineage_rec
     )
 
 
-def seal_preparation(tx: Connection, prep: Preparation) -> None:
-    """Seal the slot after the caller finishes the binding delta and the affected-set walk."""
-    _prepared(tx, prep)
-    tx.execute("UPDATE lineage_intents SET state = 'sealed' WHERE generation = ?", (prep.generation,))
+def advance_preparation(tx: Connection, prep: Preparation) -> bool:
+    """Freeze the input plan and walk one bounded slice. True when the slot is sealed."""
+    if not tx.in_transaction:
+        raise ValueError("The affected-set walk requires a store transaction.")
+    state = _available_state(tx, prep)
+    if state == "sealed":
+        return True
+    if state == "preparing":
+        tx.execute("UPDATE lineage_intents SET state = 'walking' WHERE generation = ?", (prep.generation,))
+    _walk_slice(tx, prep.generation)
+    sealed = tx.execute(
+        "UPDATE lineage_intents SET state = 'sealed' WHERE generation = ?1 AND NOT EXISTS ("
+        "SELECT 1 FROM lineage_pending WHERE generation = ?1 AND walked = 0)",
+        (prep.generation,),
+    ).rowcount
+    return sealed == 1
+
+
+def _walk_slice(tx: Connection, generation: int) -> None:
+    # The live binding index is the proposed view. All births and retirements are frozen by now.
+    frontier = tx.execute(
+        "SELECT pending.identity, pending.after_dependent, pending.after_claim, "
+        "CASE WHEN pending.after_dependent != '' THEN 1 ELSE EXISTS ("
+        "SELECT 1 FROM lineage_bindings AS edge INDEXED BY lineage_binding_dependents "
+        "WHERE edge.target = pending.identity AND edge.retired IS NULL) END "
+        "FROM lineage_pending AS pending WHERE pending.generation = ? AND pending.walked = 0 "
+        "ORDER BY pending.identity LIMIT ?",
+        (generation, derivation.BATCH_PAGES),
+    ).fetchall()
+    finished = [identity for identity, _, _, has_more in frontier if not has_more]
+    root = next(((identity, after, claim) for identity, after, claim, has_more in frontier if has_more), None)
+    if root is not None:
+        remaining = derivation.BATCH_PAGES - len(finished)
+        identity, after, claim = root
+        edges = tx.execute(
+            "SELECT dependent, claim FROM lineage_bindings INDEXED BY lineage_binding_dependents "
+            "WHERE target = ? AND retired IS NULL AND (dependent, claim) > (?, ?) "
+            "ORDER BY dependent, claim LIMIT ?",
+            (identity, after, claim, remaining),
+        ).fetchall()
+        _add_members(tx, generation, [dependent for dependent, _ in edges])
+        if len(edges) < remaining:
+            finished.append(identity)
+        else:
+            tx.execute(
+                "UPDATE lineage_pending SET after_dependent = ?, after_claim = ? WHERE identity = ? AND generation = ?",
+                (*edges[-1], identity, generation),
+            )
+    tx.execute(
+        "UPDATE lineage_pending SET walked = 1 WHERE generation = ? AND identity IN (SELECT value FROM json_each(?))",
+        (generation, json.dumps(finished)),
+    )
 
 
 def activate(tx: Connection, prep: Preparation) -> int:
     """Activate a sealed slot inside the canonical commit, after rechecking its input guards."""
     if not tx.in_transaction:
         raise ValueError("Lineage activation requires the canonical writer's transaction.")
-    if not _prepared(tx, prep):
+    if _available_state(tx, prep) != "sealed":
         raise PreparationChanged("The lineage preparation is incomplete. Retry when it is ready.")
     tx.execute("UPDATE lineage_head SET generation = ? WHERE singleton = 1", (prep.generation,))
     return prep.generation
