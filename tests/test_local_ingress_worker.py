@@ -1419,9 +1419,12 @@ async def test_an_ordinary_ledger_wait_cannot_delay_an_exact_refusal(
 
     from _public_call import public_call
 
-    from exomem import call_ledger, write_intake, writer_lease
+    from exomem import auth_sessions, call_ledger, write_intake, writer_lease
     from exomem.governance.authorization_transport import submit_exact_observation
 
+    # The ledger wait is under test. An instant login recheck keeps a loaded runner from spending its allowance first.
+    monkeypatch.setattr(auth_sessions, "origin_login_state_sync",
+                        lambda _who, *, require_owner=False: auth_sessions.OriginLogin.VALID)
     first_ref = write_intake.ref_for("c" * 32)
     target_ref = write_intake.ref_for("d" * 32)
     ledger_held = threading.Event()
@@ -1581,8 +1584,11 @@ async def test_a_health_access_log_does_not_delay_the_exact_receipt_cutoff(
 
     from _public_call import public_call
 
-    from exomem import logging_config, write_intake, writer_lease
+    from exomem import auth_sessions, logging_config, write_intake, writer_lease
 
+    # The access log is under test. An instant login recheck keeps a loaded runner from spending its allowance first.
+    monkeypatch.setattr(auth_sessions, "origin_login_state_sync",
+                        lambda _who, *, require_owner=False: auth_sessions.OriginLogin.VALID)
     entered, release, emitted = threading.Event(), threading.Event(), threading.Event()
     emit = logging_config._ReopeningRotatingFileHandler.emit
 
