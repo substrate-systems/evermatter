@@ -1102,7 +1102,7 @@ def test_an_acknowledgement_pending_save_gets_a_receipt_that_settles_through_the
     finally:
         release.set()
         other_process.join(10)
-    assert first and first[0]["success"] is not False
+    assert first and first[0].get("success") is not False and "error" not in first[0]
     _wait_for_state(vault, receipt["queued_write"]["ref"], "applied")
     assert (vault / page).read_text(encoding="utf-8").count("A pending claim settles once") == 1
 
