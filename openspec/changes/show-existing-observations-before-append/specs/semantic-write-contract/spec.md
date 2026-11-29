@@ -1,0 +1,88 @@
+## ADDED Requirements
+
+### Requirement: Read existing observations before adding to a populated category
+
+If the caller can read the target note's complete unit view and the requested category already contains an observation, a new append SHALL require the proof issued with that view at the current note version. The caller SHALL be able to add a distinct observation after the read.
+
+#### Scenario: Blind repeat or paraphrase
+- **WHEN** a caller adds an observation to a populated category without proof from the complete unit read
+- **THEN** the response SHALL say nothing was saved and instruct the caller to read the note's units and compare the same category before retrying
+- **AND** a hash or identifier from a write response SHALL NOT serve as the read proof
+
+#### Scenario: Preview a new append without proof
+- **WHEN** the caller previews an append that needs proof and supplies none
+- **THEN** the preview returns the same read instruction and saves nothing
+
+#### Scenario: First observation in a category
+- **WHEN** the caller adds to a category with no prior observations and supplies no proof
+- **THEN** the existing governed write checks SHALL apply without this read requirement
+
+#### Scenario: Distinct observation after a read
+- **WHEN** the caller confirms a distinct observation with the proof from the current complete unit read of the target note
+- **THEN** the writer SHALL admit it under the normal write checks
+- **AND** each prior observation SHALL keep its identity and content
+
+#### Scenario: Concurrent change after the read
+- **WHEN** the note changes after the unit read and before the append
+- **THEN** the proof from the earlier version SHALL allow no append, even if the category is now empty
+- **AND** the response SHALL instruct the caller to read the current units before retrying
+
+#### Scenario: Unit view is unavailable to the caller
+- **WHEN** the complete unit view is unavailable under read policy or current vocabulary definitions
+- **THEN** the writer SHALL apply the existing write checks without introducing a read requirement for that caller
+- **AND** withheld observations SHALL have no effect on the response
+
+#### Scenario: Queued append needs a read
+- **WHEN** a queued append reaches the read check with missing or stale proof
+- **THEN** its original receipt SHALL record a definite no-save outcome with the read instruction
+- **AND** the caller SHALL settle the original receipt before submitting a confirmed append under a new identity
+
+#### Scenario: Replay after a commit
+- **WHEN** an append already committed and the caller retries with the original mutation identity and payload within the existing replay window
+- **THEN** the existing terminal response SHALL replay without another append or a new read
+
+## MODIFIED Requirements
+
+### Requirement: Structured Semantic Unit Mutation
+The system SHALL expose `observe_memory` with `add`, `update`, `remove`, and `validate` operations for writable compiled pages. It SHALL accept parent path/reference, category, content, optional kind/tags/context, expected parent hash, and current unit reference/fingerprint where required. Update and remove SHALL require both the current expected parent hash and current unit fingerprint. Compact observation SHALL be the default authoring form. Typed `relations` SHALL be rejected unless an explicit governed non-observation kind selects rich form; remediation SHALL tell the caller to select rich form or author a canonical note-level relation.
+
+#### Scenario: Add compact observation
+- **WHEN** `observe_memory(operation="add")` receives a parent, category, and content and meets the read requirement for that category
+- **THEN** it writes one canonical compact observation under `## Observations`, returns its unit reference, and refreshes derived indexes
+
+#### Scenario: Update uses drift guards
+- **WHEN** an update supplies a stale parent hash or stale anonymous unit fingerprint
+- **THEN** the operation fails without changing Markdown or indexes
+
+#### Scenario: Validate performs no write
+- **WHEN** `observe_memory(operation="validate")` receives a proposed unit and meets any applicable read requirement
+- **THEN** it returns normalized unit and contract findings without modifying the vault or sidecars
+
+#### Scenario: Compact relation input is rejected clearly
+- **WHEN** `observe_memory` receives `relations` without an explicit non-observation governed kind
+- **THEN** it performs no write and returns remediation for rich-unit or note-level relation authoring
+
+#### Scenario: Immutable trees refuse observation mutation
+- **WHEN** `observe_memory` targets Sources, Evidence, a read-only/excluded subtree, or a path outside the governed KB
+- **THEN** it refuses with the existing write-boundary error contract
+
+### Requirement: Entity Pages Accept Unit Writes
+
+`observe_memory` SHALL accept every unit operation, including `supersede` and the assess or link operation, on a page whose
+note-type role is `entity`, with the drift guards of a compiled page. A compact `add` SHALL add one line to
+`## Observations` on the server and SHALL NOT require `expected_hash`. Role `compiled` SHALL NOT
+widen. `OBSERVE_TARGET_NOT_WRITABLE_COMPILED_PAGE` SHALL still refuse other roles and any tier that
+is not read-write.
+
+#### Scenario: A compact observation appends to an entity page
+- **WHEN** `add_observation` targets an entity page with an empty category and supplies its category and text
+- **THEN** the page gains one compact line at the end of the compact lines in `## Observations`, above canonical child headings
+- **AND** every other line of the page is unchanged
+
+#### Scenario: A rich observation with links appends to an entity page
+- **WHEN** `add_observation` targets an entity page with `kind="correction"`, links, and `as_of` and meets the read requirement for that category
+- **THEN** the write commits and the new unit carries the links and `as_of`
+
+#### Scenario: A read-only entity page still refuses
+- **WHEN** `add_observation` targets an entity page whose access tier is `readonly`
+- **THEN** it refuses with `OBSERVE_TARGET_NOT_WRITABLE_COMPILED_PAGE` and names the tier
