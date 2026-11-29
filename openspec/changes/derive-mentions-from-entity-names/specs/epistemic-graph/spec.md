@@ -2,17 +2,17 @@
 
 ### Requirement: A page derives a connection to each Entity it names without a link
 
-For each unlinked Entity name in prose, the graph SHALL derive one `mentions` edge with origin `name_mention` from the first matching unit or its page. It SHALL use the longest exact title or alias, suppress ambiguous matches and match one-word names in their NFC-normalised case. It SHALL exclude the page's own Entity and any Entity it already links. Page text SHALL remain unchanged.
+For each unlinked Entity name in prose, the graph SHALL derive one `mentions` edge with origin `name_mention` from the first matching unit or its page. It SHALL use the longest exact title or alias and match one-word names in their NFC-normalised case. An ambiguous longest match SHALL yield no edge, and no shorter match SHALL replace it. It SHALL exclude the page's own Entity and any Entity it already links. Page text SHALL remain unchanged.
 
 #### Scenario: A plain-text name becomes a labelled connection
 
 - **WHEN** a note's body names `Harbour Supply Co`, the exact title of an active Entity, without a link
-- **THEN** the graph holds one `mentions` edge from the note to that Entity with origin `name_mention`
+- **THEN** after the note derives, the graph holds one `mentions` edge from the note to that Entity with origin `name_mention`
 - **AND** the note's bytes are unchanged
 
 #### Scenario: An ambiguous or linked name derives no connection
 
-- **WHEN** a note names `Marin`, which two active Entities list as an alias, and links `Kestrel` elsewhere in its body
+- **WHEN** a note names `Marin`, which two active Entities list as an alias, and names `Kestrel`, an active Entity, in prose while it links `Kestrel` elsewhere in its body
 - **THEN** the graph holds no `name_mention` edge for either name
 
 ### Requirement: The connection follows the Entity's names
@@ -23,18 +23,29 @@ One derivation batch SHALL re-derive at most 20 such pages. It SHALL keep the re
 #### Scenario: A new Entity connects to the notes that already named it
 
 - **WHEN** two notes name `Oriel Tannery` in prose, and later an Entity titled `Oriel Tannery` is created
-- **THEN** after the create commits, both notes hold a `name_mention` edge to the new Entity
+- **THEN** once derivation has run (in store mode, once the drain has run the Entity's walk), both notes hold a `name_mention` edge to the new Entity
 
 #### Scenario: A name that becomes ambiguous loses its connection
 
 - **WHEN** a note holds a `name_mention` edge for `Marin`, and a second Entity gains the alias `Marin`
-- **THEN** after the alias commits, the note holds no `name_mention` edge for `Marin`
+- **THEN** once derivation has run, the note holds no `name_mention` edge for `Marin`
 
 #### Scenario: A large backlog is queued, not dropped
 
 - **WHEN** a new Entity's title appears in more pages than one derivation batch re-derives
 - **THEN** the batch re-derives the bound and keeps the rest as pending work that survives a restart
 - **AND** reads keep serving, and status reports the pending work until it runs
+
+### Requirement: An Entity's inbound read reports mentions that are still pending
+
+While pending or failed name work exists for one of an Entity's current names, or for a name that the Entity's own change started, the Entity's inbound read SHALL report its mention list as pending, with an outcome that says so, and SHALL serve the mentions that exist.
+A restricted reader SHALL hear that state only for work that a page it may see started.
+
+#### Scenario: The mention list says it is still being built
+
+- **WHEN** a new Entity's title appears in more pages than one derivation batch re-derives, and an agent reads the Entity's inbound links
+- **THEN** the derived mentions report the state `pending` and list the mentions that exist
+- **AND** once the pending work has run, the same read reports the state `available`
 
 ### Requirement: The connection derives with its page's other graph rows
 
@@ -43,25 +54,41 @@ File mode and store mode SHALL derive equal `name_mention` rows for the same byt
 
 #### Scenario: Both modes agree
 
-- **WHEN** the same pages and Entities are written once in file mode and once in store mode
-- **THEN** the two graphs hold the same `name_mention` edges
+- **WHEN** pages and Entities are written in store mode, and a file-mode graph is rebuilt from the same bytes
+- **THEN** the two graphs hold the same `name_mention` edges, including after an Entity title change
 
 ### Requirement: Readers label a derived mention and never count it as a link
 
-Every graph read that returns edges, inbound links or graph context SHALL carry the edge's origin.
+Edge reads, inbound links, recall connections and graph context SHALL carry each derived edge's origin.
+Find ranking, find's graph hits and referent corroboration SHALL read no edge whose origin is in `DERIVED_ORIGINS`.
 The census SHALL count `name_mention` edges on their own, outside the authored and plain-link shares.
-The `orphan_entity` audit SHALL count authored inbound links only, and SHALL report Entities that are only mentioned as their own count.
+The `orphan_entity` audit SHALL count only body and frontmatter wikilinks as inbound links, and SHALL report Entities that are only mentioned as their own count.
 
 #### Scenario: Inbound links show where a connection came from
 
 - **WHEN** an agent reads the inbound links of an Entity that one note links and another note only names
 - **THEN** both notes are listed, and the second carries origin `name_mention`
 
-### Requirement: Deriving mentions stays cheap and discloses nothing
+#### Scenario: A mention gives find no hit and a referent no corroboration
+
+- **WHEN** a note that matches a query names an Entity in prose, and the Entity's own page matches nothing in the query
+- **THEN** find returns no hit for the Entity
+- **AND** a referential question that the note answers reads no corroboration for the Entity from the mention
+
+### Requirement: Deriving mentions stays cheap
 
 The derivation SHALL read the Entity names as one input built once per pass or commit, with no model call. Deriving a page SHALL read no other page; a name walk step SHALL read only the candidate pages it checks, within its bound.
+
+#### Scenario: A page derives from its own bytes and the name index
+
+- **WHEN** a page's graph rows derive
+- **THEN** the derivation reads that page and the shared Entity name index, and no other page
+
+### Requirement: A derived mention discloses no more than a shared name
+
 A restricted reader SHALL see a `name_mention` edge only when the existing edge admission admits both ends.
 A wikilink SHALL count as linking every page it can resolve to for some reader, so a withheld page that shares the Entity's name changes no stored row.
+A restricted reader who sees an Entity and a page that names it without an edge MAY infer that another Entity shares the name, and SHALL learn nothing more.
 
 #### Scenario: A withheld homonym changes no stored row
 

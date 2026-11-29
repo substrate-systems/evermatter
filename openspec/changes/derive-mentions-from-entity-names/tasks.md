@@ -6,19 +6,30 @@ Each task names its check. Run the scoped suites while building and the full cor
 
 - [x] 1.0 Add the shared exact-name matcher and its Markdown prose boundaries. `test_name_mentions.py` and `test_markdown_regions.py` cover title and alias, longest match, ambiguous names, one-word case, Unicode and excluded text.
 - [x] 1.1 Add `name_mention` to the closed origin set in `relation_registry` and to the `mentions` entry of the core relations pack. `test_relation_registry.py` checks the registered origin, the authored-origin boundary and extension validation.
-- [x] 1.2 Give `page_graph_rows` the Entity name index from active Entity pages once per pass or commit. In store mode use the resident corpus at the exact revision. `test_vault_store_read_write.py` compares the warmed store graph against a fresh file graph after a create, rename, alias change and retirement.
+- [x] 1.2 Give `page_graph_rows` the Entity name index from active Entity pages once per pass or commit. In store mode use the resident corpus at the exact revision. `test_vault_store_read_write.py` compares the warmed store graph against a file-mode rebuild of the same bytes after a create, a title change, an alias change and a retirement.
 - [x] 1.3 Derive the `name_mention` edges and their `graph_dependencies` rows (design D1). `test_page_row_derivation.py` checks page and unit sources, own Entity, linked and ambiguous names, masked prose, and one edge per Entity. Task 1.2 connects this builder to both graph writers.
-- [x] 1.4 Re-derive affected mentions on name changes using dependencies and lexical candidates (design D3). Keep the per-batch bound of 20 and carry remaining work in durable name walks that no reader waits on. Check the workflow in "Proof" and verify that a superseding edit, an edit that keeps the names and a restart preserve pending pages, that the owner pass keeps its cursor, and that a failing walk holds back no other walk.
+- [x] 1.4 Re-derive affected mentions on name changes using dependencies and lexical candidates (design D3). Keep the per-batch bound of 20 and carry remaining work in durable name walks that no reader waits on. Check the workflow in "Proof" and verify that a superseding edit, an edit that keeps the names and a restart preserve pending pages, that the owner pass keeps its cursor, and that a walk stopped at a failing page retries alone and holds back no other walk.
 - [x] 1.5 Label the origin in edge, inbound-link and graph-context reads. Count `name_mention` on its own in the census and the audit (design D4). Check that inbound reads label linked and mentioning notes and that the census and audit show separate counts.
+- [x] 1.6 Keep derived origins out of find ranking, find's graph hits and referent corroboration, and carry the origin on recall connections (design D1, D4). `test_find_typed_graph_lane.py` checks that an Entity reached only by a mention gets no find hit and no corroboration; `test_typed_connections.py` checks the origin on served connections.
+- [x] 1.7 Report an Entity's mention list as pending while a walk for its names runs (design D3). `test_vault_store_derivation_queue.py` checks `pending` until the walk ends, then `available`; `test_governance_egress.py` checks that a withheld Entity's walk tells a restricted reader nothing.
 
 ## 2. Proof
 
 - [x] 2.1 Verify the public in-process MCP workflow in `test_retrieval_surface_safety.py`, file and store equality in `test_vault_store_read_write.py`, and both restricted edge ends and a withheld homonym of a linked Entity in `test_governance_egress.py`.
-- [ ] 2.2 Measure, before and after, a whole-vault rebuild, a store-mode create and edit, a graph-context read from a hub, and the drain-batch hold time when a new Entity's name matches about 500 pages, on generated data at the load target (20,000 pages, about 120,000 edges, one hub with 10,000 links). Report the added edges and each latency against its budget.
+- [ ] 2.2 Measure the control (main) and this change on the same instrument, on generated data at the store load target of `make-vault-store-canonical`: 20,000 pages, about 100,000 units and 120,000 edges, one hub with 10,000 links. Measure each of these against its budget:
+  - a whole-vault rebuild, reported against the control;
+  - a store-mode create and edit, each within the one-second store-thread stretch that the canonical store design sets;
+  - a restricted first read after a commit, within about one second;
+  - a graph-context read from the hub, within the latency gate's 1,000 ms graph ceiling;
+  - `neighbors_for` on the hub seed;
+  - the drain-batch hold time when a new Entity's name matches about 500 pages;
+  - the growth of the `name_mention_fts` table in rows and bytes, and the added edges.
+
+  A budget that main already breaks is reported as old debt. The change passes when it adds no regression beyond the control on the same instrument.
 
 ## 3. Precision
 
-- [ ] 3.1 Before release, on a copy of a real vault, derive the edges and sample 60, stratified by name word count. A blind judge (the strongest model the subscription covers, not the model that built the change) decides whether each mention means the Entity. Report precision with its Wilson 95% interval, per stratum and overall. Ship when the overall lower bound is at least 0.8; otherwise return to design with the failing cases.
+- [ ] 3.1 Before release, on a copy of a real vault, derive the edges and sample them in three strata by name word count: one word, two words, three or more. Draw 20 edges per stratum at random, or every edge of a stratum that has fewer. A blind judge (the strongest model the subscription covers, not the model that built the change) decides whether each mention means the Entity. Report each stratum's precision with its Wilson 95% interval. Weight each stratum by its share `w` of all derived edges. Report the weighted precision `p = Σ w·p_h` with a stratified Wilson 95% interval: the Wilson interval at the effective sample size `p(1-p) / Σ w²·p_h(1-p_h)/n_h`, or at the whole sample size when that sum is zero. Ship when the weighted lower bound is at least 0.8; otherwise return to design with the failing cases.
 
 ## 4. Delivery
 
