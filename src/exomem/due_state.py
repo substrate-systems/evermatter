@@ -2964,10 +2964,8 @@ def _apply_recurrence_delta(
     )
     rows.append(new_facts.to_dict())
     index_row["rows"] = rows
+    index_row.pop("unlinked", None)
     old_groups = set(str(group) for group in (old or {}).get("groups") or ())
-    index_row["unlinked"] = int(index_row.get("unlinked") or 0) + (
-        (not new_facts.groups) - (old is not None and not old_groups)
-    )
     group_info = dict(index_row.get("groups") or {})
     for group in sorted(set(new_facts.groups) - old_groups):
         if group not in group_info:
@@ -3584,6 +3582,14 @@ def recurrence_advisory(
     if found is None:
         return None
     binding, index_row = found
+    try:
+        review_payload = review_state_module.ReviewStateStore(vault_root).load()
+    except ValueError:
+        return None
+    # A quiet or off family leaves the write advisories, the same disposition
+    # the due-state carrier's served rows answer to.
+    if _RECURRENCE_FAMILY in _excluded_families(review_payload):
+        return None
     rows = [
         recurrence_module.RowFacts.from_dict(row)
         for row in index_row.get("rows") or ()
@@ -3601,7 +3607,21 @@ def recurrence_advisory(
     # stored facts against the values this write committed; a mismatch means
     # the delta did not apply and there is no advisory.
     from . import audit as audit_module
+    from . import find as find_module
 
+    # A link only a resolver can decide is also undecidable for this check:
+    # the borrowing reader resolves it to nothing, an empty expected set would
+    # match the stale index row, and the no-group advisory would claim the row
+    # links no page -- which is false. Same rule as the delta's own.
+    link_values = [str(value) for value in binding.link.values(values)]
+    if (
+        any(
+            audit_module._link_needs_resolver(vault_root, value)  # noqa: SLF001
+            for value in link_values
+        )
+        and find_module.borrow_query_resolver(vault_root, schedule_rebuild=False) is None
+    ):
+        return None
     resolve = audit_module._linked_page_reader(vault_root)  # noqa: SLF001
     expected = recurrence_module.row_facts(
         binding, path=str(path), key=str(key), values=values, resolve=resolve
@@ -3616,6 +3636,13 @@ def recurrence_advisory(
     pages = dict(
         (payload.get("categories") or {}).get(_RECURRENCE_FAMILY) or {}
     )
+    from .governance import egress as egress_module
+
+    # Every page the advisory names is the writer's own view: a group page this
+    # principal may not read is neither named nor ranked, and a joined group it
+    # cannot read produces no advisory at all. The release filter the write
+    # carrier's served rows already answer to.
+    keep = egress_module.release_walk_filter(Path(vault_root)) or (lambda _path: True)
     if mine.groups:
         joined = next(
             (
@@ -3628,6 +3655,8 @@ def recurrence_advisory(
             ),
             None,
         )
+        if joined is not None and not keep(joined):
+            return None
         if joined is None:
             return None
         open_set = recurrence_module.open_rows(
@@ -3665,6 +3694,8 @@ def recurrence_advisory(
     # The one group order: open count, latest open date, then path.
     ranked = []
     for group in sorted(group_info):
+        if not keep(group):
+            continue
         open_set = recurrence_module.open_rows(
             binding, [row for row in rows if group in row.groups]
         )

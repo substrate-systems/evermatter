@@ -1207,6 +1207,7 @@ def test_a_dead_group_leaves_the_index_and_the_advisory_ranking(
 
     index = (due_state_module.load(tmp_path) or {})["recurrence"][INCIDENTS_PATH]
     assert set(index["groups"]) == {page_a}, "diagnosis-b is dead and pruned"
+    assert "unlinked" not in index, "the index holds no counter nothing reads"
 
     receipt = file_incident(tmp_path, "orphan", occurred_on="2026-09-30")
     advisory = receipt.get("recurrence")
@@ -1320,3 +1321,111 @@ def test_the_family_runs_on_a_store_backed_collection(
             assert view[0]["open_count"] == 4
         finally:
             service.stop()
+
+
+# --- review fixes, round 3 ---------------------------------------------------------
+
+
+def test_an_unlinked_row_with_an_undecidable_link_gets_no_false_no_group_claim(
+    tmp_path: Path,
+) -> None:
+    """No resolver: the link cannot be decided, and 'links no page' is false."""
+    seed_vault(tmp_path)
+    page_a = _note(tmp_path, "diagnosis-a")
+    page_b = _note(tmp_path, "diagnosis-b")
+    _open_group(tmp_path, page_a, 3)
+    _open_group(tmp_path, page_b, 3)
+    orphan = file_incident(tmp_path, "the orphan", occurred_on="2026-09-20")
+    due_state_module.reconcile(tmp_path)
+    _evict_resolver(tmp_path)
+
+    receipt = _update_row(
+        tmp_path, orphan["item_key"], {"related_notes": ["diagnosis-b"]}
+    )
+
+    assert "recurrence" not in receipt, (
+        "the link is undecidable here, so neither claim may be made"
+    )
+    due_state_module.reconcile(tmp_path)  # a full pass decides it: group b
+
+    second = file_incident(tmp_path, "second orphan", occurred_on="2026-09-21")
+    due_state_module.reconcile(tmp_path)
+    _findings(tmp_path)  # keep the resolver resident for the write that follows
+    receipt = _update_row(
+        tmp_path, second["item_key"], {"related_notes": ["diagnosis-b"]}
+    )
+    advisory = receipt.get("recurrence")
+    assert advisory is not None
+    assert advisory["kind"] == "joined_group"
+    assert advisory["group_path"] == page_b
+    # diagnosis-b: three seeded rows, the healed orphan, then this row
+    assert advisory["position"] == 5
+
+
+def test_a_quiet_family_carries_no_write_advisory(tmp_path: Path) -> None:
+    """The disposition the carrier serves through is the advisory's too."""
+    from exomem.commands import op_triage_memory
+
+    seed_vault(tmp_path)
+    page = _note(tmp_path, "diagnosis-a")
+    _open_group(tmp_path, page, 3)
+    due_state_module.reconcile(tmp_path)
+    op_triage_memory(
+        tmp_path,
+        ref=review_state_module.family_ref(FAMILY),
+        action="quiet",
+        why="too_frequent: not this quarter",
+    )
+
+    receipt = file_incident(
+        tmp_path, "incident 4", occurred_on="2026-09-04", links=(page,)
+    )
+
+    assert "recurrence" not in receipt
+
+
+def test_the_advisory_never_names_a_group_page_the_writer_cannot_read(
+    tmp_path: Path,
+) -> None:
+    seed_vault(tmp_path)
+    page_a = _note(tmp_path, "diagnosis-a")
+    page_b = _note(tmp_path, "diagnosis-b")
+    _open_group(tmp_path, page_a, 3)
+    _open_group(tmp_path, page_b, 3)
+    orphan = file_incident(tmp_path, "the orphan", occurred_on="2026-09-20")
+    joined = file_incident(
+        tmp_path, "the joiner", occurred_on="2026-09-21", links=(page_a,)
+    )
+    due_state_module.reconcile(tmp_path)
+    _write_release_rules(
+        tmp_path, hidden=Path(page_a).relative_to("Knowledge Base").as_posix()
+    )
+    from exomem import structured_collections as collections
+
+    manifest = collections.load_manifest(tmp_path, tmp_path / INCIDENTS_PATH)
+    advisory = due_state_module.recurrence_advisory
+
+    with _external(tmp_path):
+        orphan_advice = advisory(
+            tmp_path, manifest,
+            path=orphan["affected_paths"][0], key=orphan["item_key"],
+            values={"occurred_on": "2026-09-20", "summary": "the orphan", "status": "open"},
+        )
+        assert orphan_advice is not None
+        assert orphan_advice["kind"] == "no_group"
+        assert "diagnosis-a" not in orphan_advice["detail"]
+        assert "diagnosis-b" in orphan_advice["detail"]
+        assert all(
+            group["path"] != page_a for group in orphan_advice["largest_groups"]
+        )
+        assert (
+            advisory(
+                tmp_path, manifest,
+                path=joined["affected_paths"][0], key=joined["item_key"],
+                values={
+                    "occurred_on": "2026-09-21", "summary": "the joiner",
+                    "status": "open", "related_notes": [page_a],
+                },
+            )
+            is None
+        ), "a joined group this writer cannot read gives no advisory"

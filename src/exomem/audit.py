@@ -6944,7 +6944,6 @@ def recurrence_index(vault_root: Path) -> dict[str, dict[str, Any]]:
         index[str(manifest.path)] = {
             "manifest_stable_hash": str(manifest.manifest_stable_hash),
             "rows": [row.to_dict() for row in rows],
-            "unlinked": sum(1 for row in rows if not row.groups),
             "groups": groups,
         }
     return index
