@@ -19,11 +19,13 @@ import yaml
 from conftest import initialize_vault_state_offline
 from test_activation_related_pages import AXIS, FINGERPRINT, _passages, _planted_vault, _random_unit, _toward_turn
 from test_context_catalogue import _built, _page, _write
+from test_episode_nudge import _as_mcp_caller
 from test_governance_egress import _external, _gov_dir, _reset_caches
 from test_working_set_withheld_twins import _withhold
 
 from exomem import (
     activation_conventions,
+    capture_sweep,
     commands,
     context_catalogue,
     context_views,
@@ -31,6 +33,7 @@ from exomem import (
     dreamer,
     embeddings,
     epistemic_graph,
+    episode_nudge,
     lexstore,
     note_types,
     profile_selection,
@@ -442,6 +445,10 @@ def test_profile_fitting_refuses_access_narrowed_at_dispatch(profiles_vault, mon
     _refresh(profiles_vault)
     monkeypatch.setattr(dreamer, "delivering", lambda: True)
     monkeypatch.setattr(dreamer, "failure", lambda: {"since": "2026-04-01T08:00:00Z"})
+    _as_mcp_caller(monkeypatch)
+    monkeypatch.setattr(capture_sweep, "_proactive_capture_permitted", lambda: True)
+    for _ in range(episode_nudge.EPISODE_NUDGE_ACTIVATIONS - 1):
+        assert episode_nudge.on_activation(profiles_vault) is None
     postfilter = egress._postfilter
 
     def narrow_access(command, packet, root, **options):
@@ -471,8 +478,12 @@ def test_profile_fitting_refuses_access_narrowed_at_dispatch(profiles_vault, mon
         {"entries": [{"registry": "domains", "key": "field-survey", "label": "Field survey"}]},
         {"status": "failed", "since": "2026-04-01T08:00:00Z"},
     )
+    assert retry["episode_due"] == {
+        "rule": episode_nudge.EPISODE_RULE,
+        "activations": episode_nudge.EPISODE_NUDGE_ACTIVATIONS,
+    }
     next_turn = _activate(profiles_vault, BOTH_TURN, session="retry-profile-activation")
-    assert "vocabulary_delta" not in next_turn and "upkeep" not in next_turn
+    assert not {"vocabulary_delta", "upkeep", "episode_due"} & next_turn.keys()
 
 
 def test_empty_profile_block_cannot_refuse_an_unrelated_turn(profiles_vault, monkeypatch) -> None:

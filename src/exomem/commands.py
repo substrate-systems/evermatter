@@ -7687,9 +7687,16 @@ def _attach_episode_advice(vault_root: Path, packet: dict[str, Any]) -> None:
     # After the guard and never cached: advice to this caller about recording
     # its conversation, not material about the vault, and it names no page.
     # Both packet modes carry it, so a mode switch never silences the nudge.
-    episode_due = episode_nudge_module.on_activation(vault_root)
-    if episode_due is not None:
-        packet["episode_due"] = episode_due
+    def attach(released: dict[str, Any]) -> None:
+        episode_due = episode_nudge_module.on_activation(vault_root)
+        if episode_due is not None:
+            released["episode_due"] = episode_due
+
+    deliveries = egress_module.profile_fit_deliveries(vault_root)
+    if deliveries is None:
+        attach(packet)
+    else:
+        deliveries.append(attach)
 
 
 class _ThreadRead(NamedTuple):

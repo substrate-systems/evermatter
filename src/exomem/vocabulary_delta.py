@@ -47,6 +47,7 @@ class Pending:
 
     block: dict[str, Any]
     claim: str
+    previous: str | None
 
 
 def size(block: Mapping[str, Any]) -> int:
@@ -199,23 +200,25 @@ def pending(vault_root: Path, *, session: str | None = None, limit: int = MAX_CH
     plane = _plane(root)
     admitted = _admitted(root, plane)
     digest = _digest(admitted)
-    held_digest, _, through = (due_state.acknowledged(SCOPE, vault_root=root, session=session) or "").partition("@")
+    previous = due_state.acknowledged(SCOPE, vault_root=root, session=session)
+    held_digest, _, through = (previous or "").partition("@")
     if held_digest == digest:
         return None
     rows = _additions(root, admitted, after=through, plane=plane)
     claim = f"{digest}@{rows[0][0] if rows else through}"
     block = _fit(rows, min(limit, MAX_CHARS)) if rows else None
     if block is not None:
-        return Pending(block, claim)
+        return Pending(block, claim, previous)
     if not rows or limit >= MAX_CHARS:
         # Nothing to say, or an entry no block could ever hold: record the digest so the next call is a compare.
-        due_state.claim(SCOPE, claim, vault_root=root, session=session)
+        due_state.claim(SCOPE, claim, previous=previous, vault_root=root, session=session)
     return None
 
 
 def deliver(owed: Pending, vault_root: Path, *, session: str | None = None) -> dict[str, Any] | None:
     """The block, only for the call that records its delivery."""
-    return owed.block if due_state.claim(SCOPE, owed.claim, vault_root=Path(vault_root), session=session) else None
+    recorded = due_state.claim(SCOPE, owed.claim, previous=owed.previous, vault_root=Path(vault_root), session=session)
+    return owed.block if recorded else None
 
 
 def _suggestions_off() -> bool:
