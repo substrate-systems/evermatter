@@ -1127,6 +1127,25 @@ def test_a_sweep_leaves_the_files_of_a_delete_and_a_move_that_the_projector_has_
     assert rows(stored, "SELECT path FROM store_pages WHERE path IN (?, ?)", ALPHA, BETA) == []
 
 
+def test_a_sweep_reads_no_facts_for_a_path_with_a_delete_that_the_projector_has_not_run(
+    stored, writer, importing, monkeypatch
+):
+    """A sweep that reads the store's facts for every path with a pending Evermatter delete, which
+    cost one read for each of 300 such paths: the queued delete already settles its file."""
+    commit(writer, deletes=(write.PageDelete(BETA), write.PageDelete(ALPHA)))
+    assert (stored / BETA).exists() and (stored / ALPHA).exists()
+    reads = []
+    real = projector.read_facts
+    monkeypatch.setattr(
+        projector, "read_facts", lambda root, rel: reads.append(rel) or real(root, rel)
+    )
+
+    report = importing.sweep()
+
+    assert (report.imported, report.held) == ([], [])
+    assert not {ALPHA, BETA} & set(reads)
+
+
 def test_a_held_delete_clears_when_the_file_comes_back_with_exomems_bytes(stored, importing):
     """An importer that leaves a deleted page held after the person restored it, so that the hold
     waits for a review that has nothing to decide, or that drops a held delete when the file comes
