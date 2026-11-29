@@ -32,7 +32,6 @@ _BACKFILL_ROWS = 256
 _RECENT_RETRY_ROWS = 16
 # An expiry range can still contain many older live duplicates. Keep its proof bounded.
 _RETRY_EXPIRY_ROWS = 256
-_PENDING_ALIAS_ROWS = 16
 # Use a small pool for authoritative checks, separate from the service's request workers.
 _ISSUER_RELEASE_SECONDS = 0.25
 _ISSUER_RELEASE_CAPACITY = 4
@@ -233,7 +232,8 @@ async def bounded_reference_response(
         async def prepare_before_cutoff():
             binding = _REFERENCE_ISSUER.set(reservation)
             try:
-                async with surface_refusal_floor():
+                # Absorb the ordinary padding request. The common cutoff floors these replies.
+                async with surface_refusal_floor(wait=False):
                     with anyio.CancelScope(deadline=deadline):
                         return await prepare()
                 return None
@@ -308,19 +308,37 @@ def latest_scoped_retry_sequence(
         return None
     allowed = scopes(current)
     family = allowed[0] if len(allowed) == 2 else None
-    if family is not None:
-        pending = conn.execute(
-            "SELECT access_scope, projection_cursor FROM intake_legacy_aliases "
-            "WHERE family_scope = ? AND done = 0 LIMIT ?", (family, _PENDING_ALIAS_ROWS + 1),
-        ).fetchall()
-        if len(pending) > _PENDING_ALIAS_ROWS or any(
-            _live_retry_sequence(conn, origin, scope, now) > cursor for scope, cursor in pending
-        ):
-            raise TimeoutError("the verified login's retained receipt index is still warming")
     newest = max((_live_retry_sequence(conn, origin, scope, now) for scope in allowed), default=0)
     if family is not None:
         newest = max(newest, _live_retry_sequence(conn, origin, family, now, alias=True))
+        _check_newer_unresolved_aliases(conn, origin, now, newest, family)
     return newest or None
+
+
+def _check_newer_unresolved_aliases(
+    conn: sqlite3.Connection, origin: str, now: float, newest: int, family: str,
+) -> None:
+    """An unresolved newer login may supersede the newest verified receipt."""
+    live = conn.execute("""
+        WITH terminal AS MATERIALIZED (
+            SELECT seq FROM intake INDEXED BY intake_retry_origin
+            WHERE origin = ? AND finished_at + origin_ttl > ? LIMIT ?
+        ), candidates AS (
+            SELECT seq FROM terminal UNION ALL
+            SELECT seq FROM intake INDEXED BY intake_open_origin
+            WHERE origin = ? AND state IN ('queued', 'applying')
+        )
+        SELECT candidates.seq, alias.access_scope, alias.family_scope
+        FROM candidates JOIN intake_scoped_receipts AS receipt USING (seq)
+        LEFT JOIN intake_legacy_aliases AS alias ON alias.access_scope = receipt.receipt_scope
+            AND alias.done = 0 AND candidates.seq > ?
+    """, (origin, now, _RETRY_EXPIRY_ROWS + 1, origin, newest)).fetchall()
+    fields = json.loads(family)[:-1]
+    if len(live) > _RETRY_EXPIRY_ROWS or any(
+        scope is not None and (mapped == family or (mapped is None and json.loads(scope)[:-1] == fields))
+        for _, scope, mapped in live
+    ):
+        raise TimeoutError("an unresolved login may have a newer retained receipt")
 
 
 def _live_retry_sequence(

@@ -869,6 +869,178 @@ async def test_signed_rest_checks_receipt_authority_at_delivery(
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("revoke_during", ["observer", "render", "boundary", "exact-boundary"])
+async def test_signed_rest_receipts_use_live_authority_and_send_before_telemetry(
+    real_worker: _RealWorker, monkeypatch: pytest.MonkeyPatch, revoke_during: str,
+) -> None:
+    import asyncio
+    import json
+    import threading
+
+    from exomem import (
+        auth_sessions,
+        latency_watch,
+        server_rest,
+        write_intake,
+        write_intake_access,
+        writer_lease,
+    )
+    from exomem.governance import connector_boundary
+    from exomem.governance.authorization_transport import submit_exact_observation
+
+    identifier = "c" * 32
+    ref = write_intake.ref_for(identifier)
+    revoked, observing, resume_observer = threading.Event(), threading.Event(), threading.Event()
+    rendered = threading.Event()
+    bodies = []
+    render, observe = server_rest.RestJSONResponse.render, latency_watch.observe
+    revalidate = auth_sessions.origin_login_state_sync
+    cache_identity = connector_boundary.cache_identity
+
+    def authority(who, *, require_owner=False):
+        if require_owner and revoked.is_set():
+            return auth_sessions.OriginLogin.NOT_VALID
+        return revalidate(who, require_owner=require_owner)
+
+    def read_receipts(_command, vault, **kwargs):
+        caller = principal_module.effective_principal()
+        with write_intake._write(vault, create=True) as database:
+            assert write_intake_access.ensure_index(database)
+            database.execute(
+                "INSERT OR IGNORE INTO intake (id, command, principal, state, accepted_at, updated_at, next_attempt_at) "
+                "VALUES (?, 'remember', ?, 'queued', 1, 1, 1)",
+                (identifier, json.dumps(write_intake.principal_record(caller))),
+            )
+        return write_intake.read(vault, ref=kwargs.get("ref"), principal=caller)
+
+    def render_list(response, content):
+        if ref in json.dumps(content):
+            rendered.set()
+        if revoke_during == "render" and rendered.is_set():
+            revoked.set()
+        return render(response, content)
+
+    def host_identity(vault, caller):
+        if revoke_during in {"boundary", "exact-boundary"} and rendered.is_set():
+            revoked.set()
+        return cache_identity(vault, caller)
+
+    def observe_list(**fields):
+        if (fields["surface"], fields["tool"]) == ("rest", "review_memory") and not observing.is_set():
+            revoked.set()
+            observing.set()
+            resume_observer.wait(4)
+        observe(**fields)
+
+    app = real_worker.app
+
+    async def watch_send(scope, receive, send):
+        async def capture(message):
+            await send(message)
+            if message["type"] == "http.response.body" and message.get("body"):
+                bodies.append((json.loads(message["body"]), bool(write_intake_access._ACTIVE_RELEASE_LOGINS)))
+
+        await app(scope, receive, capture)
+
+    real_worker.app = watch_send
+    monkeypatch.setattr(writer_lease, "invoke_command", read_receipts)
+    monkeypatch.setattr(auth_sessions, "origin_login_state_sync", authority)
+    monkeypatch.setattr(server_rest.RestJSONResponse, "render", render_list)
+    monkeypatch.setattr(connector_boundary, "cache_identity", host_identity)
+    monkeypatch.setattr(latency_watch, "observe", observe_list)
+    async with _real_doors(real_worker) as doors:
+        exact = revoke_during == "exact-boundary"
+        arguments = {"mode": "queued-write"}
+        if exact:
+            arguments["ref"] = ref
+
+        async def poll():
+            return await doors.local.post("/api/review_memory", headers={
+                "authorization": f"Bearer {real_worker.local_token}",
+            }, json=arguments)
+
+        polling = asyncio.create_task(poll())
+        try:
+            assert await asyncio.to_thread(observing.wait, 5)
+            assert bodies and rendered.is_set()
+            if not exact:
+                assert bodies[0][1], "the issuer reservation must last through the body"
+            initial = await asyncio.wait_for(asyncio.shield(polling), timeout=2)
+            if exact:
+                assert initial.json()["error"]["code"] == "QUEUED_WRITE_NOT_FOUND"
+                assert ref not in initial.text
+            elif revoke_during != "observer":
+                assert initial.json()["error"]["code"] == "AUTHORIZATION_SESSION_UNAVAILABLE"
+                assert ref not in initial.text
+            else:
+                assert initial.json()["data"]["items"][0]["ref"] == ref
+                refused = await asyncio.wait_for(poll(), timeout=2)
+                assert refused.json()["success"] is False and ref not in refused.text
+        finally:
+            resume_observer.set()
+            await polling
+            drained = threading.Event()
+            submit_exact_observation(drained.set)
+            assert await asyncio.to_thread(drained.wait, 5)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("disconnect", [False, True])
+async def test_signed_rest_marks_a_failure_notice_only_after_the_body_is_sent(
+    real_worker: _RealWorker, vault: Path, monkeypatch: pytest.MonkeyPatch, disconnect: bool,
+) -> None:
+    import json
+    from types import SimpleNamespace
+
+    from exomem import write_intake, write_intake_access, writer_lease
+
+    identifier = "c" * 32
+    attempted = []
+
+    def named_at():
+        with write_intake._store(vault, mode="read") as database:
+            return database.execute("SELECT named_at FROM intake WHERE id = ?", (identifier,)).fetchone()[0]
+
+    def save_with_notice(_command, vault, **_kwargs):
+        record = write_intake.principal_record(principal_module.effective_principal())
+        with write_intake._write(vault, create=True) as database:
+            assert write_intake_access.ensure_index(database)
+            database.execute(
+                "INSERT INTO intake (id, command, principal, state, accepted_at, updated_at, next_attempt_at) "
+                "VALUES (?, 'remember', ?, 'failed', 1, 1, 1)",
+                (identifier, json.dumps(record)),
+            )
+        admission = SimpleNamespace(drainer=write_intake.Drainer(vault), receipt_scopes=write_intake_access.scopes(record))
+        return write_intake.with_failure_notice(admission, {"user_summary": "Saved."})
+
+    app = real_worker.app
+
+    async def watch_send(scope, receive, send):
+        async def capture(message):
+            if message["type"] == "http.response.body" and b"queued_writes_failed" in message.get("body", b""):
+                attempted.append(named_at())
+                if disconnect:
+                    raise OSError("the test client disconnected")
+            await send(message)
+
+        await app(scope, receive, capture)
+
+    real_worker.app = watch_send
+    monkeypatch.setattr(writer_lease, "invoke_command", save_with_notice)
+    async with _real_doors(real_worker) as doors:
+        response = await doors.local.post("/api/remember", headers={
+            "authorization": f"Bearer {real_worker.local_token}",
+        }, json={"note_type": "insight", "title": "A synthetic save", "content": "Example content"})
+
+    assert attempted == [None], response.text
+    if disconnect:
+        assert named_at() is None
+    else:
+        assert response.json()["data"]["queued_writes_failed"] == 1
+        assert named_at() is not None
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize("exists", [True, False])
 @pytest.mark.parametrize("sink", ["authorization", "trace", "ledger", "command"])
 async def test_signed_mcp_receipt_reply_does_not_wait_for_diagnostics(

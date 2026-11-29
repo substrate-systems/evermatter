@@ -2475,28 +2475,41 @@ async def test_a_timed_out_receipt_reader_keeps_its_slot_until_its_worker_exits(
 
 @pytest.mark.anyio
 async def test_a_refused_receipt_uses_the_same_capacity_until_its_response_deadline(monkeypatch):
+    from exomem.governance import projection_timing
+
     caller = replace(local_owner_principal(surface="mcp"),
                      client_binding=ClientBinding("https://issuer.invalid", "client-one"),
                      origin_session=OriginSessionBinding("first", "2", "mcp"))
     lookup_finished = asyncio.Event()
+    release_shared_floor = asyncio.Event()
     monkeypatch.setattr(write_intake_access, "_REFERENCE_RESPONSE_SECONDS", 0.08)
     monkeypatch.setattr(auth_sessions, "origin_login_state_sync",
                         lambda _who, **_kwargs: auth_sessions.OriginLogin.VALID)
 
     async def missing():
         lookup_finished.set()
+        assert projection_timing.defer_refusal_floor(time.perf_counter())
         return None
 
     async def matching():
         return "current payload"
 
-    pending = asyncio.create_task(write_intake_access.bounded_reference_response(caller, missing))
-    await asyncio.wait_for(lookup_finished.wait(), timeout=1)
-    assert not write_intake_access.can_release(caller)
-    assert await write_intake_access.bounded_reference_response(caller, matching) is None
-    assert await pending is None
-    assert await write_intake_access.bounded_reference_response(caller, matching) == "current payload"
-    assert write_intake_access.can_release(caller)
+    async def stalled_shared_floor(_deadline):
+        await release_shared_floor.wait()
+
+    monkeypatch.setattr(projection_timing, "_wait_until", stalled_shared_floor)
+    try:
+        async with projection_timing.surface_refusal_floor():
+            pending = asyncio.create_task(write_intake_access.bounded_reference_response(caller, missing))
+            await asyncio.wait_for(lookup_finished.wait(), timeout=1)
+            assert not write_intake_access.can_release(caller)
+            assert await write_intake_access.bounded_reference_response(caller, matching) is None
+            assert await pending is None
+            assert await write_intake_access.bounded_reference_response(caller, matching) == "current payload"
+            assert write_intake_access.can_release(caller)
+    finally:
+        release_shared_floor.set()
+        await asyncio.gather(*tuple(write_intake_access._REFERENCE_TASKS), return_exceptions=True)
 
 
 def test_http_receipt_delivery_rechecks_authority_before_releasing_or_naming_a_failure(
@@ -2871,6 +2884,50 @@ def test_a_dismissed_legacy_duplicate_leaves_the_older_receipt_addressable(
     write_intake.start(vault)
     assert _send(remember, vault, arguments, principal=sender)["queued_write"]["ref"] == first_ref
     assert not _pages_titled(vault, "Queued save 17")
+
+
+def test_retry_waits_for_a_newer_unresolved_login_before_returning_the_latest_receipt(
+    vault, managers, drainer, monkeypatch,
+):
+    sender = replace(local_owner_principal(surface="mcp"), issuer_family="mcp-oauth:fixture",
+                     client_binding=ClientBinding("https://issuer.invalid", "client-one"),
+                     origin_session=OriginSessionBinding("current-access", "1", "mcp"))
+    legacy = replace(sender, origin_session=OriginSessionBinding("old-access", "1", "mcp"))
+    foreign = replace(sender, origin_session=OriginSessionBinding("other-access", "1", "mcp"))
+    monkeypatch.setattr(auth_sessions, "current_receipt_family", {sender: "family-a", foreign: "family-b"}.get)
+    monkeypatch.setattr(auth_sessions, "origin_login_state_sync",
+                        lambda _who, **_kwargs: auth_sessions.OriginLogin.VALID)
+    monkeypatch.setattr(write_intake, "_claim_head", lambda _root: 0.05)
+    monkeypatch.setattr(write_intake.Drainer, "_prepare_scope_alias", lambda _self: 60.0)
+    _, holder = managers
+    remember, arguments = _command("remember"), _remember_kwargs(vault, 18)
+    (receipt,) = _hold_and_queue(holder, vault, lambda: _send(remember, vault, arguments, principal=sender))
+    first = receipt["queued_write"]["ref"].removeprefix(write_intake.REF_PREFIX)
+    pending = write_intake.principal_record(legacy)
+    now = time.time()
+    with write_intake._write(vault) as database:
+        database.execute("UPDATE intake SET state = 'applied', finished_at = ? WHERE id = ?", (now, first))
+        database.executemany(
+            "INSERT INTO intake (id, origin, origin_ttl, command, principal, state, accepted_at, updated_at, "
+            "next_attempt_at, finished_at) SELECT ?, origin, origin_ttl, command, ?, 'failed', accepted_at, "
+            "updated_at, next_attempt_at, finished_at FROM intake WHERE id = ?",
+            [("a" * 32, json.dumps(pending), first),
+             ("b" * 32, json.dumps(write_intake.principal_record(foreign)), first)],
+        )
+    write_intake.stop(vault)
+    write_intake.start(vault)
+    with pytest.raises(OpError) as unavailable:
+        _send(remember, vault, arguments, principal=sender)
+    assert unavailable.value.code == "QUEUED_WRITE_STATUS_UNAVAILABLE"
+    assert unavailable.value.details["committed"] is None
+
+    access = write_intake.write_intake_access
+    with write_intake._write(vault) as database:
+        access.settle_legacy_alias(database, pending, "family-a", retry_at=None)
+        access.advance_legacy_alias(database, access.recorded_scope(pending))
+    retry = _send(remember, vault, arguments, principal=sender)
+    assert retry["queued_write"] == {"ref": write_intake.ref_for("a" * 32), "state": "failed"}
+    assert not _pages_titled(vault, "Queued save 18")
 
 
 def test_a_replay_that_faults_before_the_dispatcher_fails_and_the_save_behind_it_lands(

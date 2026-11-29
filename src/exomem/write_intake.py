@@ -1929,9 +1929,16 @@ class ReceiptDelivery:
 
     def authorized_notice(self, principal: RequestPrincipal) -> PendingFailureNotice | None:
         """Withhold a receipt or leave a notice unnamed when final authority fails."""
-        notice = _pending_failure_notice(self.notice) if self.notice is not None else None
-        if notice is None and not self.receipt:
-            return None
+        notice = self.pending_notice()
+        return notice if self.check_release(principal, has_notice=notice is not None) else None
+
+    def pending_notice(self) -> PendingFailureNotice | None:
+        return _pending_failure_notice(self.notice) if self.notice is not None else None
+
+    def check_release(self, principal: RequestPrincipal, *, has_notice: bool) -> bool:
+        """Check transport release after the reply and any notice have been prepared."""
+        if not has_notice and not self.receipt:
+            return False
         if self.admission:
             _check_admission_authority(principal, accepted=True)
         else:
@@ -1944,11 +1951,11 @@ class ReceiptDelivery:
                     from .governance.authorization_request import AuthorizationContextUnavailable
 
                     raise AuthorizationContextUnavailable
-                return None
+                return False
         from . import request_budget
 
         request_budget.checkpoint()
-        return notice
+        return True
 
 
 _RECEIPT_DELIVERY: contextvars.ContextVar[ReceiptDelivery | None] = contextvars.ContextVar(
@@ -2021,7 +2028,7 @@ def _pending_failure_notice(admission: Admission) -> PendingFailureNotice | None
     return None
 
 
-def _mark_failure_notice(notice: PendingFailureNotice) -> int | None:
+def mark_failure_notice(notice: PendingFailureNotice) -> int | None:
     """Name still-unnamed candidates without waiting on either store lock."""
     drainer = notice.admission.drainer
     try:
@@ -2082,10 +2089,10 @@ def with_failure_notice(admission: Admission, result: Any) -> Any:
     return render_failure_notice(notice, result)
 
 
-def render_failure_notice(notice: PendingFailureNotice, result: Any) -> Any:
+def render_failure_notice(notice: PendingFailureNotice, result: Any, *, mark_presented: bool = True) -> Any:
     if not isinstance(result, Mapping) or not isinstance(summary := result.get("user_summary"), str) or not summary:
         return result
-    count = _mark_failure_notice(notice)
+    count = mark_failure_notice(notice) if mark_presented else len(notice.rows)
     if not count:
         return result
     from . import capabilities

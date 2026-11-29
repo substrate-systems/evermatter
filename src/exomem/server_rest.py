@@ -10,8 +10,9 @@ import os
 import secrets
 import time
 import typing
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from contextlib import ExitStack, nullcontext
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -20,7 +21,8 @@ from pydantic import TypeAdapter
 from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
-from starlette.responses import JSONResponse
+from starlette.responses import JSONResponse, Response
+from starlette.types import Receive, Scope, Send
 
 from . import (
     capabilities,
@@ -84,6 +86,22 @@ class RestJSONResponse(JSONResponse):
 
     def render(self, content) -> bytes:  # noqa: ANN001
         return json.dumps(content, ensure_ascii=False, allow_nan=False, default=str).encode("utf-8")
+
+
+class _SignedRestResponse(Response):
+    """Keep the signed release scope open from the final proof through the ASGI send."""
+
+    def __init__(self, finalize: Callable[[], Awaitable[tuple[JSONResponse, Callable[[], object] | None]]]) -> None:
+        super().__init__()
+        self.finalize = finalize
+        self.receipt_scope = ExitStack()
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        with self.receipt_scope:
+            response, mark_presented = await self.finalize()
+            await response(scope, receive, send)
+        if mark_presented is not None:
+            await run_in_threadpool(mark_presented)
 
 
 _OPENAPI_TYPES = {
@@ -375,13 +393,19 @@ def register_rest_facade(
 
     def _register_rest(cmd: commands_module.Command, exposed_name: str) -> None:
         @mcp_app.custom_route(f"/api/{exposed_name}", methods=["POST"])
-        async def _served(request: Request, _cmd: commands_module.Command = cmd) -> JSONResponse:
+        async def _served(request: Request, _cmd: commands_module.Command = cmd) -> Response:
             entered = time.monotonic()
             # Everything the handler does with a restricted refusal happens inside its floor.
-            async with projection_timing.surface_refusal_floor():
-                return await _handler(request, _cmd, entered)
+            with ExitStack() as receipt_scope:
+                async with projection_timing.surface_refusal_floor():
+                    response = await _handler(request, _cmd, entered, receipt_scope)
+                if isinstance(response, _SignedRestResponse):
+                    response.receipt_scope = receipt_scope.pop_all()
+                return response
 
-        async def _handler(request: Request, _cmd: commands_module.Command, entered: float) -> JSONResponse:
+        async def _handler(
+            request: Request, _cmd: commands_module.Command, entered: float, receipt_scope: ExitStack,
+        ) -> Response:
             # On local ingress the gate in front of this route already verified
             # a local client token; nothing else is accepted there.
             local_grant = local_ingress.current_grant()
@@ -428,7 +452,16 @@ def register_rest_facade(
             outcome = "error"
             observation_deferred = False
             exact_receipt = False
-            receipt_scope = ExitStack()
+            signed = False
+            protected_delivery = False
+            send_receipt = False
+            response_errors = (
+                authorization_request.AuthorizationContextUnavailable,
+                authorization_request.AuthorizationRouteUnclassified,
+                cli_ops.OpError,
+                ValueError,
+                TypeError,
+            )
 
             def observe_after_send(response: JSONResponse, log: Callable[[float], None]) -> JSONResponse:
                 nonlocal observation_deferred
@@ -450,6 +483,9 @@ def register_rest_facade(
                 nonlocal outcome
                 outcome = "refused"
                 error = cli_ops.error_dict(exc)
+                defer = exact_receipt or protected_delivery or signed and isinstance(
+                    exc, (write_intake._ReceiptUnavailable, write_intake._ScopedRetryUnavailable),
+                )
 
                 def log_failure(duration_ms: float) -> None:
                     _log_rest_failure(
@@ -461,13 +497,13 @@ def register_rest_facade(
                         scope=log_scope,
                     )
 
-                if not exact_receipt:
+                if not defer:
                     await run_in_threadpool(log_failure, round((time.perf_counter() - t0) * 1000, 2))
                 response = RestJSONResponse(
                     cli_ops.envelope(False, error=error),
                     status_code=cli_ops.http_status_for(error["code"]),
                 )
-                return observe_after_send(response, log_failure) if exact_receipt else response
+                return observe_after_send(response, log_failure) if defer else response
 
             try:
                 try:
@@ -558,6 +594,8 @@ def register_rest_facade(
                                     candidate = None
                             response = (await run_exact_receipt_work(RestJSONResponse, cli_ops.envelope(True, data=candidate))
                                         if delivery.reference_found else None)
+                            if (await run_exact_receipt_work(boundary_view, bound))[0] != revision:
+                                return None
                             if not await run_exact_receipt_work(write_intake_access.can_release, bound):
                                 return None
                             if (await run_exact_receipt_work(boundary_view, bound))[0] != revision:
@@ -581,6 +619,7 @@ def register_rest_facade(
                         raise authorization_request.AuthorizationContextUnavailable
                     rule = authorization_request.credential_rule(_cmd.name, body)
                     bound_principal = authorization_request.enforce_credential_rule(admission, rule)
+                    signed = write_intake_access.needs_authoritative_release(bound_principal)
                     kwargs = coerce(body)
                     if not await auth_sessions.origin_session_active(bound_principal):
                         raise authorization_request.AuthorizationContextUnavailable
@@ -614,22 +653,32 @@ def register_rest_facade(
                         boundary_revision, unrestricted = await run_in_threadpool(boundary_view, bound_principal)
                         delivery = receipt_scope.enter_context(write_intake.receipt_delivery())
                         result = await run_in_threadpool(invoke_bound, bound_principal, kwargs)
-                        if not delivery.uses_bounded_issuer and not await auth_sessions.origin_session_active(bound_principal):
-                            raise authorization_request.AuthorizationContextUnavailable
-                        if delivery.needs_release:
-                            def finish_receipt():
-                                with (capabilities.active_surface(surface_descriptor),
-                                      principal_module.request_scope(bound_principal)):
-                                    notice = delivery.authorized_notice(bound_principal)
-                                    if boundary_view(bound_principal)[0] != boundary_revision:
-                                        raise authorization_request.AuthorizationContextUnavailable
-                                    return write_intake.render_failure_notice(notice, result) if notice is not None else result
+                        protected_delivery = signed and delivery.needs_release
 
-                            result = await run_in_threadpool(finish_receipt)
-                        else:
-                            final_revision, final_unrestricted = await run_in_threadpool(boundary_view, bound_principal)
-                            if final_revision != boundary_revision and (not unrestricted or not final_unrestricted):
+                        def check_boundary() -> None:
+                            final_revision, final_unrestricted = boundary_view(bound_principal)
+                            if final_revision != boundary_revision and (
+                                delivery.needs_release or not unrestricted or not final_unrestricted
+                            ):
                                 raise authorization_request.AuthorizationContextUnavailable
+
+                        async def check_origin() -> None:
+                            if not delivery.uses_bounded_issuer and not await auth_sessions.origin_session_active(bound_principal):
+                                raise authorization_request.AuthorizationContextUnavailable
+
+                        if not protected_delivery:
+                            await check_origin()
+                            if delivery.needs_release:
+                                def finish_receipt():
+                                    with (capabilities.active_surface(surface_descriptor),
+                                          principal_module.request_scope(bound_principal)):
+                                        notice = delivery.authorized_notice(bound_principal)
+                                        check_boundary()
+                                        return write_intake.render_failure_notice(notice, result) if notice is not None else result
+
+                                result = await run_in_threadpool(finish_receipt)
+                            else:
+                                await run_in_threadpool(check_boundary)
                         preview_response = None
                         if check is not None:
                             with request_budget.checking(check):
@@ -645,22 +694,78 @@ def register_rest_facade(
                     except write_intake._ReceiptCountsUnavailable:
                         result = write_intake.unavailable_coordination_status()
                         preview_response = None
+                        status_unavailable = True
                     except request_budget.ReadBudgetExhausted:
                         if check is None:
                             raise
                         from .reclassify_source import preview_warming
 
                         raise preview_warming() from None
+                    else:
+                        status_unavailable = False
                 except runtime_resources.ModelBusyError as exc:
                     return await refuse(exc, "MODEL_BUSY")
-                except (
-                    authorization_request.AuthorizationContextUnavailable,
-                    authorization_request.AuthorizationRouteUnclassified,
-                    cli_ops.OpError,
-                    ValueError,
-                    TypeError,
-                ) as exc:
+                except response_errors as exc:
                     return await refuse(exc, "OP_ERROR")
+                if protected_delivery or status_unavailable:
+                    def log_success(duration_ms: float) -> None:
+                        _log_rest_success(tool=_cmd.name, duration_ms=duration_ms)
+
+                    outcome = "abstained" if isinstance(result, dict) and result.get("abstained") else "ok"
+                    if status_unavailable:
+                        return observe_after_send(RestJSONResponse(cli_ops.envelope(True, data=result)), log_success)
+
+                    async def finalize():
+                        def prepare():
+                            response = preview_response
+                            if response is None:
+                                response = RestJSONResponse(cli_ops.envelope(True, data=result))
+                            with (capabilities.active_surface(surface_descriptor),
+                                  principal_module.request_scope(bound_principal)):
+                                notice = delivery.pending_notice()
+                                if notice is None:
+                                    return response, None, None
+                                noticed = write_intake.render_failure_notice(notice, result, mark_presented=False)
+                            if noticed is result:
+                                return response, None, None
+                            return response, RestJSONResponse(cli_ops.envelope(True, data=noticed)), notice
+
+                        def revalidate(has_notice: bool) -> bool:
+                            with (capabilities.active_surface(surface_descriptor),
+                                  principal_module.request_scope(bound_principal)):
+                                may_name = delivery.check_release(bound_principal, has_notice=has_notice)
+                                check_boundary()
+                                return may_name
+
+                        try:
+                            response, with_notice, notice = await run_in_threadpool(prepare)
+                            await run_in_threadpool(check_boundary)
+                            await check_origin()
+                            # The host snapshot can block. Recheck the signed login after taking it.
+                            may_name = (await run_in_threadpool(revalidate, notice is not None)
+                                        if notice is not None or delivery.receipt else False)
+                            if check is not None:
+                                check()
+                        except write_intake._ReceiptCountsUnavailable:
+                            response = RestJSONResponse(cli_ops.envelope(
+                                True, data=write_intake.unavailable_coordination_status(),
+                            ))
+                            return observe_after_send(response, log_success), None
+                        except request_budget.ReadBudgetExhausted:
+                            if check is None:
+                                raise
+                            from .reclassify_source import preview_warming
+
+                            return await refuse(preview_warming(), "OP_ERROR"), None
+                        except response_errors as exc:
+                            return await refuse(exc, "OP_ERROR"), None
+
+                        if may_name and with_notice is not None:
+                            return observe_after_send(with_notice, log_success), partial(write_intake.mark_failure_notice, notice)
+                        return observe_after_send(response, log_success), None
+
+                    send_receipt = observation_deferred = True
+                    return _SignedRestResponse(finalize)
                 await run_in_threadpool(
                     _log_rest_success, tool=_cmd.name, duration_ms=round((time.perf_counter() - t0) * 1000, 2),
                 )
@@ -669,7 +774,8 @@ def register_rest_facade(
                 return response
 
             finally:
-                receipt_scope.close()
+                if not send_receipt:
+                    receipt_scope.close()
                 if not observation_deferred:
                     await run_in_threadpool(
                         _observe_rest, _cmd.name, outcome=outcome, duration_ms=(time.perf_counter() - t0) * 1000,
