@@ -18,6 +18,7 @@ import threading
 import time
 import tracemalloc
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 from dataclasses import replace
 from pathlib import Path
 
@@ -479,13 +480,34 @@ def test_a_warm_intake_keeps_confirmed_failure_history_off_a_fresh_save(vault, m
     assert _send(_command("remember"), vault, _remember_kwargs(vault, 25))["path"]
 
 
-@pytest.mark.parametrize("settled", [False, True])
-def test_acceptance_keeps_a_claim_created_after_the_scout(vault, managers, drainer, monkeypatch, settled):
+@pytest.mark.parametrize("case", ["open", "settled", "signed-list", "issuer-start"])
+def test_acceptance_keeps_a_claim_created_after_the_scout(vault, managers, drainer, monkeypatch, case):
     _, holder = managers
     original_insert = write_intake.Admission._insert
     existing = "5" * 32
+    settled = case != "open"
+    sender = None
+    claim_written = False
+    if case in {"signed-list", "issuer-start"}:
+        sender = replace(local_owner_principal(surface="mcp"),
+                         client_binding=ClientBinding("https://issuer.invalid", "client-one"),
+                         origin_session=OriginSessionBinding("login-a", "1", "mcp"))
+        monkeypatch.setattr(auth_sessions, "origin_login_state_sync",
+                            lambda _who, **_kwargs: auth_sessions.OriginLogin.VALID)
+
+    if case == "issuer-start":
+        bounded_call = request_budget.bounded_blocking_call
+
+        def fail_issuer_start(*args, **kwargs):
+            if claim_written and isinstance(kwargs.get("slots"), write_intake_access._IssuerReleaseSlot):
+                raise RuntimeError("fixture issuer worker could not start")
+            return bounded_call(*args, **kwargs)
+
+        monkeypatch.setattr(request_budget, "bounded_blocking_call", fail_issuer_start)
+        monkeypatch.setattr(drainer, "has_backlog", lambda: True)
 
     def claim_before_insert(admission, reason, *, create):
+        nonlocal claim_written
         now = time.time()
         with write_intake._write(vault, create=True) as database:
             database.execute(
@@ -496,16 +518,33 @@ def test_acceptance_keeps_a_claim_created_after_the_scout(vault, managers, drain
                  json.dumps(admission.principal), "failed" if settled else "queued", now, now,
                  now + 600, now if settled else None),
             )
+        claim_written = True
         return original_insert(admission, reason, create=create)
 
     monkeypatch.setattr(write_intake.Admission, "_insert", claim_before_insert)
     ref = write_intake.ref_for(existing)
-    with _Hold(holder, vault):
+    with ExitStack() as active:
+        if case != "issuer-start":
+            active.enter_context(_Hold(holder, vault))
         command = _command("remember")
         arguments = _remember_kwargs(vault, 25)
-        retry = _send(command, vault, arguments)
-        assert retry["queued_write"]["ref"] == ref and retry["committed"] is None
-        assert retry["state"] == ("failed" if settled else "queued")
+        if case == "issuer-start":
+            with pytest.raises(OpError) as retry:
+                _send(command, vault, arguments, principal=sender)
+            assert retry.value.code == "QUEUED_WRITE_STATUS_UNAVAILABLE"
+            assert retry.value.details == {"status": "retryable", "committed": None}
+        else:
+            if case == "signed-list":
+                list_slot = write_intake_access.reserve_receipt_reader(sender)
+                assert list_slot is not None
+                active.callback(list_slot.close)
+            with write_intake.receipt_delivery() as delivery:
+                retry = _send(command, vault, arguments, principal=sender)
+                if sender is not None:
+                    assert delivery.uses_bounded_issuer
+                    assert delivery.check_release(sender, has_notice=False)
+            assert retry["queued_write"]["ref"] == ref and retry["committed"] is None
+            assert retry["state"] == ("failed" if settled else "queued")
     assert [row["ref"] for row in write_intake.read(vault)["items"]] == [ref]
     assert not _pages_titled(vault, "Queued save 25")
 

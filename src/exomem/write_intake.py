@@ -1733,24 +1733,32 @@ class Admission:
 
     def _known_answer(
         self, intake_id: str, state: str, *, checked_at: float, observed_open: str | None = None,
+        during_admission: bool = False,
     ) -> dict[str, Any] | None:
         if self.claim_only:
             if observed_open is not None or state in _OPEN_STATES or self._durable_claim(checked_at) is not None:
                 raise _receipt_unavailable(write=True)
             return None
-        self._check_receipt_access(record_delivery=False)
+        if during_admission:
+            from .governance.principal import effective_principal
+
+            _check_admission_authority(effective_principal(), accepted=True)
+        else:
+            self._check_receipt_access(record_delivery=False)
         if observed_open is None and state in _OPEN_STATES:
             observed_open = intake_id
         try:
             answer = _with_store_retry(lambda: self._stored_answer(checked_at, observed_open))
         except (_ReceiptUnavailable, _ScopedRetryUnavailable):
             raise
-        except Exception:  # noqa: BLE001 - a known save is answered from the index, never run again
+        except Exception as error:  # noqa: BLE001 - a known save never runs again
             log.warning("write intake answered a resend from its index", exc_info=True)
             if not self.principal.get("administrative_ingress"):
+                if during_admission:
+                    raise _scoped_retry_unavailable() from error
                 raise _receipt_unavailable(write=True) from None
             return _index_answer(intake_id, state)
-        if answer is not None:
+        if answer is not None and not during_admission:
             self._check_receipt_access()
         return answer
 
@@ -1872,7 +1880,14 @@ class Admission:
         finally:
             self.drainer.end_insert()
         if isinstance(receipt, _RetainedClaim):
-            retained = self._known_answer(receipt.id, receipt.state, checked_at=receipt.checked_at)
+            try:
+                retained = self._known_answer(
+                    receipt.id, receipt.state, checked_at=receipt.checked_at, during_admission=True,
+                )
+            except (_ReceiptUnavailable, _ScopedRetryUnavailable):
+                raise
+            except Exception as error:  # noqa: BLE001 - the retained claim rules out inline fallback
+                raise _scoped_retry_unavailable() from error
             if retained is None:
                 raise _scoped_retry_unavailable()
             return retained
@@ -1883,7 +1898,8 @@ class Admission:
     def _insert(self, reason: str, *, create: bool) -> tuple[dict[str, Any] | _RetainedClaim, str | None]:
         intake_id = uuid.uuid4().hex
         now = time.time()
-        with _write(self.drainer.vault_root, create=create) as conn:
+        with ExitStack() as transaction:
+            conn = transaction.enter_context(_write(self.drainer.vault_root, create=create))
             row = conn.execute(
                 f"SELECT {_RETRY_BINDING_COLUMNS} FROM intake WHERE origin = ? AND state IN (?, ?)",
                 (self.origin, *_OPEN_STATES),
@@ -1897,15 +1913,16 @@ class Admission:
             _add_retry_indexes(conn)
             try:
                 claimed = write_intake_access.latest_retained_retry_sequence(conn, self.origin, now)
+                if claimed is not None:
+                    # Read a competing terminal's payload only through the
+                    # scoped retry path, after this transaction closes.
+                    retained = conn.execute("SELECT id, state FROM intake WHERE seq = ?", (claimed,)).fetchone()
+                    transaction.close()
+                    if retained is None:
+                        raise _scoped_retry_unavailable()
+                    return _RetainedClaim(retained["id"], retained["state"], now), None
             except (OSError, sqlite3.Error) as error:
                 raise _scoped_retry_unavailable() from error
-            if claimed is not None:
-                # A receipt settled after the scout. Read its payload only
-                # through the scoped retry path, after this transaction closes.
-                retained = conn.execute("SELECT id, state FROM intake WHERE seq = ?", (claimed,)).fetchone()
-                if retained is None:
-                    raise _scoped_retry_unavailable()
-                return _RetainedClaim(retained["id"], retained["state"], now), None
             if not write_intake_access.indexed(conn):
                 if conn.execute("SELECT 1 FROM intake LIMIT 1").fetchone() is None:
                     write_intake_access.ensure_index(conn)
@@ -2575,7 +2592,11 @@ def unavailable_coordination_status() -> dict[str, Any]:
 def _check_admission_authority(principal: RequestPrincipal, *, accepted: bool) -> None:
     from .auth_sessions import OriginLogin
 
-    state = write_intake_access.admission_authority(principal)
+    try:
+        state = write_intake_access.admission_authority(principal)
+    except (OSError, RuntimeError):
+        log.warning("write intake could not run admission issuer proof", exc_info=True)
+        state = OriginLogin.UNREADABLE
     if state is OriginLogin.VALID:
         return
     if state is OriginLogin.NOT_VALID:
