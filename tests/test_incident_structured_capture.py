@@ -1058,8 +1058,8 @@ def test_each_store_variant_is_its_base_case_on_a_store_vault() -> None:
     for base in ("evaluation-of-named-candidates", "reuse-compatible-collection"):
         variant = cases[f"{base}-store"]
         assert variant["store"] is True
-        assert {k: v for k, v in variant.items() if k not in ("id", "about", "store")} == {
-            k: v for k, v in cases[base].items() if k not in ("id", "about")
+        assert {k: v for k, v in variant.items() if k not in ("id", "about", "store", "digest")} == {
+            k: v for k, v in cases[base].items() if k not in ("id", "about", "digest")
         }
 
 

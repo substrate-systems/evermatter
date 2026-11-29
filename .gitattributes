@@ -38,3 +38,6 @@ tests/fixtures/records/x3/*.md whitespace=-trailing-space
 
 # Exact-byte upstream overlay; unified-diff blank context lines are significant.
 benchmarks/memorybench/registration.patch binary
+
+# Invented bench fixtures: written for the replay set, never recorded from real data.
+benchmarks/membench/outcome/incidents/cases/** privacy-invented

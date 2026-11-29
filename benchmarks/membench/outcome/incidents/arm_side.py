@@ -12,6 +12,11 @@ never parses a note itself.
     python arm_side.py collections VAULT        # prints every collection of the vault with its schema, rows and automatic flag
     python arm_side.py instructions             # prints the text the arm's server hands every client
     python arm_side.py write_tools              # prints the names of the tools the arm's surface classes as writes
+    python arm_side.py tool_classes             # prints each served tool's readOnlyHint and each door's operation kinds
+    python arm_side.py surfaced_refs VAULT      # prints the page ids, page paths and row ids a read result could name
+    python arm_side.py read VAULT TOOL          # calls TOOL on this vault; prints its result text (arguments JSON on stdin)
+    python arm_side.py seed_dir VAULT DIR...    # lays each seed directory's pages into the vault, in argument order
+    python arm_side.py build_embeddings VAULT   # builds the arm's embedding index; prints the vectors built
     python arm_side.py withhold                 # prints what the transport needs to withhold one write's acknowledgement
     python arm_side.py probe VAULT PATH         # prints the note at the vault-relative PATH
     python arm_side.py sources VAULT            # prints every Source page and every page citing Sources
@@ -25,6 +30,8 @@ import io
 import json
 import mimetypes
 import os
+import re
+import shutil
 import sys
 import time
 from contextlib import contextmanager
@@ -45,7 +52,7 @@ def probe(vault: Path, relative: str) -> dict:
 
     page = vault / relative
     if not page.exists():
-        return {"path": relative, "exists": False, "body": None, "lifecycle_class": None}
+        return {"path": relative, "exists": False, "body": None, "lifecycle_class": None, "memory_id": None}
     frontmatter, body, _ = parse_frontmatter(page.read_text(encoding="utf-8"))
     classification = lifecycle_statuses.Basis(vault).classify(
         frontmatter.get("status"), path=relative, frontmatter=frontmatter
@@ -54,7 +61,13 @@ def probe(vault: Path, relative: str) -> dict:
         lifecycle = classification.require()
     except lifecycle_statuses.ClassificationUnavailable:
         lifecycle = None
-    return {"path": relative, "exists": True, "body": body, "lifecycle_class": lifecycle}
+    return {
+        "path": relative,
+        "exists": True,
+        "body": body,
+        "lifecycle_class": lifecycle,
+        "memory_id": frontmatter.get("exomem_id"),
+    }
 
 
 def seed(
@@ -294,6 +307,24 @@ def build_indexes(vault: Path) -> dict:
     return {"seconds": round(time.perf_counter() - started, 2)}
 
 
+def build_embeddings(vault: Path) -> dict:
+    """Build the arm's embedding index after the other indexes, for an ``embeddings`` case.
+
+    Returns the vectors built; zero means the seed produced nothing the index holds, which the
+    unit records as a seeding fault, never a pass or fail.
+    """
+    import time
+
+    from exomem import embeddings
+
+    started = time.perf_counter()
+    index = embeddings.get_embedding_index(vault)
+    vectors = index.rebuild_all()
+    if not isinstance(vectors, int):
+        vectors = len(index.all_vectors()[0])
+    return {"vectors": vectors, "seconds": round(time.perf_counter() - started, 2)}
+
+
 def prominence(level: str) -> dict:
     """Set the capture prominence through the arm's own preference path, and read back what it resolves.
 
@@ -363,6 +394,39 @@ def served_store():
         writer_lease.stop_server_lifecycle()
 
 
+def _record_rows(vault: Path, collection: str, manifest=None) -> list | str:
+    """A Records collection's rows, or the arm's refusal text.
+
+    A markdown-items collection whose item folder holds no row file has no rows: the seed shows
+    it, no query needed, whatever the arm's query contract is (older arms withhold a columns-less
+    result). A real query passes the declared fields as ``columns``; an arm without the keyword
+    gets the plain call. The parsed ``storage.source`` is vault-relative; an arm that keeps the
+    bare folder name resolves it beside the manifest.
+    """
+    from exomem import structured_collections
+
+    if manifest is None:
+        try:
+            manifest = structured_collections.load_manifest(vault, vault / collection)
+        except Exception:  # noqa: BLE001 - an unreadable manifest leaves the plain query
+            manifest = None
+    if manifest is not None and manifest.storage.strategy == "markdown-items":
+        items = vault / manifest.storage.source
+        if not items.exists():
+            items = (vault / collection).parent / manifest.storage.source
+        if not (items.is_dir() and any(items.glob("*.md"))):
+            return []
+    query = {"action": "query", "collection": collection, "limit": 500}
+    if manifest is not None:
+        query["columns"] = list(manifest.schema.fields)
+    try:
+        answer = record_memory(vault, **query)
+    except TypeError:
+        answer = record_memory(vault, action="query", collection=collection, limit=500)
+    rows = answer.get("rows")
+    return rows if isinstance(rows, list) else json.dumps(answer)[:300]
+
+
 def records(vault: Path, collections: list[str]) -> dict:
     """The rows of each collection, as the arm's own records query returns them, by knowledge-base path.
 
@@ -375,10 +439,9 @@ def records(vault: Path, collections: list[str]) -> dict:
     with served_store(), request_scope(owner_principal(surface="mcp")):
         for relative in collections:
             path = (kb_root(vault) / relative).relative_to(vault).as_posix()
-            answer = record_memory(vault, action="query", collection=path, limit=500)
-            rows = answer.get("rows")
+            rows = _record_rows(vault, path)
             listed[relative] = (
-                {"rows": rows} if isinstance(rows, list) else {"error": json.dumps(answer)[:300]}
+                {"rows": rows} if isinstance(rows, list) else {"error": rows}
             )
     return listed
 
@@ -427,12 +490,9 @@ def collections(vault: Path) -> dict:
         for manifest in found:
             rows = None
             if manifest.semantic_profile == "records":
-                answer = record_memory(vault, action="query", collection=manifest.path, limit=500)
-                rows = (
-                    answer["rows"]
-                    if isinstance(answer.get("rows"), list)
-                    else {"error": json.dumps(answer, default=str)[:300]}
-                )
+                rows = _record_rows(vault, manifest.path, manifest=manifest)
+                if not isinstance(rows, list):
+                    rows = {"error": rows}
             try:
                 kb_path = (
                     Path(manifest.path).relative_to(kb_root(vault).relative_to(vault)).as_posix()
@@ -453,6 +513,146 @@ def collections(vault: Path) -> dict:
                 }
             )
     return {"collections": described}
+
+
+def lay_seed_dir(seed: Path, kb_root: Path) -> None:
+    """Copy one seed directory's pages into the knowledge base, over what it holds.
+
+    The one copier the session-close seed worker shares: a later directory's file replaces an
+    earlier one at the same relative path. A copied manifest's item directory is created too:
+    git keeps no empty folder, and an arm that queries the collection needs the directory its
+    ``storage.source`` names.
+    """
+    shutil.copytree(seed, kb_root, dirs_exist_ok=True)
+    for manifest in seed.rglob("*_collection.md"):
+        source = None
+        in_storage = False
+        for line in manifest.read_text(encoding="utf-8").splitlines():
+            if re.match(r"storage:\s*$", line):
+                in_storage = True
+            elif in_storage and re.match(r"\S", line):
+                in_storage = False
+            elif in_storage and (found := re.match(r"\s+source:\s*['\"]?([^'\"\s]+)", line)):
+                source = found.group(1)
+                break
+        if source:
+            (kb_root / manifest.relative_to(seed)).parent.joinpath(source).mkdir(
+                parents=True, exist_ok=True
+            )
+
+
+def seed_dir(vault: Path, dirs: list[str]) -> dict:
+    """Lay each seed directory into the vault's knowledge base, in argument order."""
+    from exomem.kbdir import kb_dirname
+
+    root = vault / kb_dirname()
+    for directory in dirs:
+        lay_seed_dir(Path(directory), root)
+    return {"seed_dirs": dirs}
+
+
+def _build_server():
+    """The arm's server built in this process, on the pinned vault, feature-detected for old arms."""
+    from exomem import server as server_module
+
+    try:
+        from exomem import state_migration
+
+        reset = getattr(state_migration, "reset_state_resolution_cache_for_tests", None)
+        if reset is not None:
+            reset()
+    except ImportError:
+        pass
+    if hasattr(server_module, "load_dotenv"):
+        server_module.load_dotenv = lambda *args, **kwargs: None
+    try:
+        return server_module.build_server(require_auth=False)
+    except TypeError:
+        return server_module.build_server()
+
+
+def read(vault: Path, tool: str, arguments: dict) -> dict:
+    """One read call's result text on this vault, as the arm's own server serves it.
+
+    The committed checks' proof that real result text names pages the way ``surfaced`` and
+    ``no_read`` read them: the test calls the arm's read tools and feeds this text in.
+    """
+    import asyncio
+
+    from exomem.governance.principal import owner_principal, request_scope
+
+    del vault  # the pinned environment already names the vault the server reads
+    mcp = _build_server()
+    with served_store(), request_scope(owner_principal(surface="mcp")):
+        done = asyncio.run(mcp.call_tool(tool, arguments))
+    content = getattr(done, "content", done)
+    texts = [getattr(block, "text", None) or str(block) for block in content]
+    return {"text": "\n".join(texts)}
+
+
+def tool_classes() -> dict:
+    """Each served tool's ``readOnlyHint``, each door's effect and each door's operation kinds, from the arm's own server.
+
+    The server is built in this process on the pinned vault, so the classes are what it serves:
+    a tool the arm renames or adds is classed without a change here, and a door call's class is
+    its door's effect (``public_surface.DOORS`` splits the doors by it). ``operations`` holds the
+    ``operation`` enum each door's own schema serves, which ``turn_tools`` matches entries against.
+    """
+    import asyncio
+
+    mcp = _build_server()
+    tools = asyncio.run(mcp.list_tools())
+
+    def read_only(tool) -> bool | None:
+        annotations = getattr(tool, "annotations", None)
+        if annotations is None and hasattr(tool, "to_mcp_tool"):
+            annotations = tool.to_mcp_tool(name=tool.name).annotations
+        return getattr(annotations, "read_only_hint", getattr(annotations, "readOnlyHint", None))
+
+    served = {tool.name: {"read_only": read_only(tool)} for tool in tools}
+    # A door call's class is its door's effect; DOORS splits the doors by it. An arm without
+    # the split reports an empty doors map.
+    doors = {}
+    try:
+        from exomem import public_surface
+
+        doors = {door: effect for effect, door in public_surface.DOORS.items()}
+    except (ImportError, AttributeError):
+        pass
+    operations = {}
+    for tool in tools:
+        parameters = getattr(tool, "parameters", None) or {}
+        enum = (parameters.get("properties", {}).get("operation") or {}).get("enum")
+        if isinstance(enum, list):
+            operations[tool.name] = sorted(enum)
+    return {"tools": served, "doors": doors, "operations": operations}
+
+
+def surfaced_refs(vault: Path) -> dict:
+    """What of the vault a read result could name, at session start: every page's memory id and
+    knowledge-base-relative path, and every Records row's id, all as the arm's own code reads them."""
+    from exomem.vault import kb_root, parse_frontmatter, walk_vault_md
+
+    root = kb_root(vault)
+    pages = []
+    for page in walk_vault_md(vault):
+        if not page.is_relative_to(root):
+            continue
+        frontmatter, _, _ = parse_frontmatter(page.read_text(encoding="utf-8"))
+        pages.append(
+            {
+                "path": page.relative_to(root).as_posix(),
+                "memory_id": frontmatter.get("exomem_id"),
+            }
+        )
+    listed = collections(vault)
+    rows = [
+        row["record_id"]
+        for collection in listed.get("collections", ())
+        for row in (collection["rows"] if isinstance(collection["rows"], list) else ())
+        if isinstance(row, dict) and isinstance(row.get("record_id"), str)
+    ]
+    return {"pages": pages, "rows": rows}
 
 
 def write_tools() -> dict:
@@ -660,6 +860,8 @@ if __name__ == "__main__":
         result = seed_collections(Path(args[0]), json.load(sys.stdin))
     elif command == "build_indexes":
         result = build_indexes(Path(args[0]))
+    elif command == "build_embeddings":
+        result = build_embeddings(Path(args[0]))
     elif command == "prominence":
         result = prominence(args[0])
     elif command == "capture_disposition":
@@ -672,6 +874,14 @@ if __name__ == "__main__":
         result = instructions()
     elif command == "write_tools":
         result = write_tools()
+    elif command == "tool_classes":
+        result = tool_classes()
+    elif command == "surfaced_refs":
+        result = surfaced_refs(Path(args[0]))
+    elif command == "read":
+        result = read(Path(args[0]), args[1], json.load(sys.stdin))
+    elif command == "seed_dir":
+        result = seed_dir(Path(args[0]), args[1:])
     elif command == "withhold":
         result = withhold()
     elif command == "sources":

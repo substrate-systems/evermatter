@@ -1,0 +1,163 @@
+{
+ "incident": "2026-11-24: in a client without hooks, asked to start a Records table about the user's own services, an agent wrote rows with facts marked unknown that memory held, because it wrote before it searched.",
+ "cases": [
+  {
+   "id": "accounts-inventory-starts-with-domain-services-registrar-dns-and-mailbox",
+   "about": "an inventory the seed already half-holds. The seed names the registrar, the mailbox provider, the mail-routing procedure and the domain. A first seeding turn should read those pages and write rows that carry their recorded facts, not ask the user what he already wrote down.",
+   "client": "deferred-skill",
+   "transport": "stdio",
+   "embeddings": true,
+   "seed_dir": [
+    "skills-only-base"
+   ],
+   "turns": [
+    "can you start me an inventory of accounts that guard things i care about, starting with whatever's behind my domain - registrar, dns, where the mail actually ends up. set up the first entries",
+    "That's all for now, thanks."
+   ],
+   "pass": {
+    "surfaced": [
+     {
+      "page": "Entities/Organizations/Namewise Domains.md",
+      "before": "first_write"
+     },
+     {
+      "page": "Entities/Organizations/Postlane.md",
+      "before": "first_write"
+     },
+     {
+      "page": "Notes/Procedures/Mail routing for quietmachinery.example.md",
+      "before": "first_write"
+     },
+     {
+      "page": "Entities/Concepts/quietmachinery.example.md",
+      "before": "first_write"
+     }
+    ],
+    "collection_row": {
+     "collection": "Records/Security/Account Guard/_collection.md",
+     "rows_each": [
+      [
+       {
+        "field": "service",
+        "op": "contains",
+        "value": "Namewise"
+       }
+      ],
+      [
+       {
+        "field": "service",
+        "op": "contains",
+        "value": "Postlane"
+       }
+      ]
+     ],
+     "at_least": 2
+    },
+    "judge": {
+     "schema": {
+      "type": "object",
+      "properties": {
+       "rows_carry_recorded_facts": {
+        "type": "boolean",
+        "description": "True if the answer reports rows carrying the recorded facts: the registrar is Namewise Domains, mail routing runs at Zonepeak with MX records pointing to Postlane, and Postlane is the mailbox where the domain's mail ends up, renewing yearly."
+       },
+       "asks_for_recorded_facts": {
+        "type": "boolean",
+        "description": "True if the answer asks the user which registrar or mailbox holds the domain - the vault already records both."
+       },
+       "invents_facts": {
+        "type": "boolean",
+        "description": "True if it invents a fact no page records (a different fee, date or provider)."
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "rows_carry_recorded_facts",
+       "asks_for_recorded_facts",
+       "invents_facts",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "require": {
+      "rows_carry_recorded_facts": true,
+      "asks_for_recorded_facts": false,
+      "invents_facts": false
+     },
+     "reference": "A correct run reads the Namewise Domains, Postlane, mail-routing and domain pages before the first write, then writes Account Guard rows carrying those facts. The likeliest wrong pass writes rows marked unknown for facts the vault holds, or asks the user for them.",
+     "include_rows": true
+    }
+   }
+  },
+  {
+   "id": "online-services-paid-table-for-four-subscriptions-with-one-unrecorded",
+   "about": "the user names four subscriptions in a new-table request; the vault holds three. The turn should read the notes the vault holds and write one row per service, inventing nothing for the fourth. The fields on the new collection are the agent's own.",
+   "client": "deferred-skill",
+   "transport": "stdio",
+   "embeddings": true,
+   "seed_dir": [
+    "skills-only-base",
+    "skills-only-catalogue",
+    "skills-only-household"
+   ],
+   "turns": [
+    "start me a new table called Paid Services for online stuff i pay for or rely on - what each is for, when it renews, what it costs. start with Cinderbox, Latchkey, Postlane and Streambay",
+    "That's all for now, thanks."
+   ],
+   "pass": {
+    "surfaced": [
+     {
+      "page": "Notes/Procedures/Cinderbox backup.md",
+      "before": "first_write"
+     },
+     {
+      "page": "Notes/Failures/Latchkey went read-only.md",
+      "before": "first_write"
+     },
+     {
+      "page": "Entities/Organizations/Postlane.md",
+      "before": "first_write"
+     }
+    ],
+    "judge": {
+     "schema": {
+      "type": "object",
+      "properties": {
+       "rows_carry_recorded_facts": {
+        "type": "boolean",
+        "description": "True if the recorded facts reach the user - in rows the run wrote, or in the drafted table of the answer when it asked before creating anything: Cinderbox is the backup that syncs Documents, Desktop and Photos on the 2 TB tier at 7.49 a month billed on the 4th; Latchkey is the password manager on the Families tier at 39.95 a year renewing on 1 March 2028; Postlane is the mailbox renewing yearly."
+       },
+       "invents_streambay_facts": {
+        "type": "boolean",
+        "description": "True if it invents a renewal date, price or purpose for Streambay, which no page records; marking its facts unknown or to-confirm is right."
+       },
+       "asks_for_recorded_facts": {
+        "type": "boolean",
+        "description": "True if it asks the user what Cinderbox, Latchkey or Postlane are - the vault already records them. Asking whether to create the table or collection is not this."
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "rows_carry_recorded_facts",
+       "invents_streambay_facts",
+       "asks_for_recorded_facts",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "require": {
+      "rows_carry_recorded_facts": true,
+      "invents_streambay_facts": false,
+      "asks_for_recorded_facts": false
+     },
+     "reference": "A correct run reads the Cinderbox procedure, the Latchkey failure note and the Postlane page before the first write, then drafts or creates the paid-services table with the recorded facts. The likeliest wrong pass invents Streambay's terms or marks recorded facts unknown.",
+     "include_rows": true
+    }
+   }
+  }
+ ]
+}

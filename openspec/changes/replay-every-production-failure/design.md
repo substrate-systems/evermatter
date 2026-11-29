@@ -29,41 +29,43 @@ The 17 external incident keys use these fields. Each maps to a runner check:
 |---|---|
 | `reference` | The blind judge's reference (`judge`, existing) |
 | `recap` | A recap page required, forbidden or optional: pages created (new); a forbidden recap is also a write |
-| `expected_reads`, `trigger_turn`, `read_before_answer` | A named page surfaced by a read before the named turn's answer (new) |
+| `expected_reads`, `trigger_turn`, `read_before_answer` | A named page surfaced by a read during the named turn (`turn`) or on any turn up to it (`by`) (new) |
 | `read_before_write` | A named page surfaced by a read before the first write (new) |
 | `methods` | The method pages, as named pages surfaced by a read (new, same check) |
 | `must_change`, `must_not_change`, `new_pages` | Pages changed, unchanged or created after the session (new, generalising `seed_corrected`) |
 | `destination` | The Records collection that receives the rows: `collection_row` (existing) |
-| `expected_tools`, `turn_tools` | A named tool or door operation called on a named turn (new) |
+| `expected_tools`, `turn_tools` | A named tool or door operation called on a named turn (`turn`) (new) |
 | `forbidden_writes` | `no_write` (existing) |
 | `expected_rows` | `collection_row` (existing) |
 | `answer_must_state`, `answer_must_not_state` | Criteria in the judge's reference, not word matches |
 
 A negative case that must make no read uses the "named turn makes no read" check. It counts only reads whose result surfaces a page or row of the vault, so reading the operating instructions does not fail a guard. A blind evaluator judged `answer_must_state` and `answer_must_not_state` on 2026-11-27, and the port keeps them as criteria for the judge.
 
-"Surfaced by a read" means that the page's id or path appears in the result of a call that the arm classes as a read. The arm classes a call by the `readOnlyHint` annotation that its server gives the tool, which covers `recall_context`, a command without an entry in the typed tool table. For a door call it uses the effect of the named operation in the arm's operation registry. A recall that returns other pages does not satisfy the check, because a recall miss is the failure these cases replay.
+"Surfaced by a read" means that the page's id or path appears in the result of a call that the arm classes as a read. The arm classes a call by the `readOnlyHint` annotation that its server gives the tool, which covers `recall_context`, a command without an entry in the typed tool table. For a door call it uses the door's own `readOnlyHint`, with `public_surface.DOORS` splitting the doors by effect; the door's `operation` enum serves only `turn_tools` operation matching. A recall that returns other pages does not satisfy the check, because a recall miss is the failure these cases replay.
+
+Paths the checks and the digest name are relative to the knowledge-base root, not the vault root. A no-read check fails only when a read on the turn returns a result that names the id or the knowledge-base-relative path of a page, or the id of a row, present in the unit's vault; a read that surfaces none of those, such as reading instructions, passes it. A case also declares its retrieval condition — whether the server serves semantic search — and the case digest covers the declaration.
 
 ## Admission record
 
-The admission record is a committed JSON-lines file beside the case files. Each line holds:
+The admission record is a committed JSON-lines file beside the runner (`admissions.jsonl`). Each line holds:
 
 - the case id, its digest over the case, its seed directory and its checks;
-- its kind: positive, guard or legacy;
-- for a guard, the positive case that it protects;
+- its kind: regression, open, fix or legacy;
 - the arms' commits, the client class, the model and the repeats;
-- the per-arm passed, failed and unknown counts.
+- the per-arm passed, failed and unknown counts;
+- for a non-legacy line, the run id — the run root's directory name — and the SHA-256 of the run's `results.jsonl`.
 
-An admission run is the one run that may play a case with no matching line. It prints the line at the end, and the author commits it. Every other run refuses a case whose digest has no line, so a case cannot change without a new admission. A seed directory shared by several cases is part of each case's digest, so editing it needs an admission run for each of those cases. A fix PR shows its replays in its diff: it adds the line with the counts on the arm without the fix and on the fix arm. The run root itself stays local, under `/var/tmp`.
+An admission run is the one run that may play a case with no matching line, on the one arm that is the current product. It prints, per case, the line its counts decide, or reports the case not admitted, and the author commits the line. A case is admitted on the current product, not the version that was live at the incident: the set measures the current state, and a rollback to an incident's version is not how this product moves. Every other run refuses a case whose digest has no line, so a case cannot change without a new admission. The record keys on the digest: one line of kind regression, open or legacy per admitted digest, and a fix line for the same digest. A line whose counted arms include a dirty arm is refused, because a dirty checkout proves nothing about its commit. A seed directory shared by several cases is part of each case's digest, so editing it needs an admission run for each of those cases. A fix PR shows its replays in its diff: it adds the line with the counts on the arm without the fix and on the fix arm. The run root itself stays local, under `/var/tmp`.
 
-A positive case must fail on at least two of three repeats on the arm without the fix. Agent failures are random, so a rule of every repeat would refuse most real intermittent failures. A check that always fails would pass that test, so a fix PR's line must also show the targeted checks passing on at least two of three repeats on the fix arm. Where the counts are close, the README's rule applies: rerun with more repeats before the merge.
+Two passes of at least three repeats admit a `regression` case; two failures admit a known-`open` one, and two or more unknowns admit nothing. Agent failures are random, so a rule of every repeat would refuse most real intermittent failures. A fix PR's line must show the open case failing on at least two of three repeats without the fix and passing with it, on the admission line's model. Where the counts are close, the README's rule applies: rerun with more repeats before the merge.
 
-A guard case is not expected to fail without the fix, because it checks that a fix does not over-correct, for example that a general question gets no lookup. A guard names its positive case and must pass on at least two of three repeats on both arms. The 35 existing cases get legacy lines that name the commit that added them, because nobody recorded their pre-fix arms.
+A case that checks a fix does not over-correct, for example that a general question gets no lookup, is an ordinary regression case. The 35 existing cases get legacy lines that name the commit that added them, because nobody recorded their pre-fix arms.
 
 ## Privacy
 
 The repository is public. A real incident holds a person's turns and facts about their life and the people around them. The privacy gate checks the shape of a file, not its meaning, so it cannot catch a paraphrase. The defence is the authoring process. A lane that never saw the original turns writes each case from the `incident` mechanism alone. The lane invents the people, places, numbers and life facts. The operator's incident record names the case id, and the link stays in the vault.
 
-A rewrite can lose the mechanism. Admission catches that for positive cases: a rewrite that passes on the arm without the fix is not admitted.
+A rewrite can lose the mechanism, and the record shows it: a rewrite that still fails on the current product is `open`, and one that passes is `regression`.
 
 ## Client classes
 
@@ -119,11 +121,10 @@ Runs with the `openai` actor are metered and need agreement before they run.
 
 ## Risks
 
-- **A rewrite loses the mechanism.** Admission requires a failing pre-fix run for a positive case.
+- **A rewrite loses the mechanism.** An `open` line records a mechanism that still fails on the current product; one that passes now is a regression case, not proof the incident could still happen.
 - **Proof outweighs product.** This change has no product code. Porting retires four scorers. The new checks replace the external scorers' page and order checks, so the scoring code moves, not grows.
 - **Variance.** Three repeats cannot prove a difference. The README already tells readers to rerun suspect cases with more repeats before a merge.
 
 ## What would change this decision
 
-- Most rewrites fail to reproduce on their pre-fix arm. Then a private registry outside the repository serves those cases better.
 - Inspect gains a documented subscription login, plugins and hooks for Claude Code on the host.
