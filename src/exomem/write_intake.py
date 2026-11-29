@@ -45,7 +45,14 @@ from typing import Any, Literal
 
 from pydantic_core import to_jsonable_python
 
-from . import auth_sessions, request_budget, reserved_paths, state_paths, write_intake_access
+from . import (
+    auth_sessions,
+    cloud_cell,
+    request_budget,
+    reserved_paths,
+    state_paths,
+    write_intake_access,
+)
 from .cli_ops import OpError
 from .governance.principal import RequestPrincipal
 
@@ -415,7 +422,6 @@ def restore_principal(record: Mapping[str, Any]) -> Any:
 
 def login_state(principal: Any) -> Any:
     """The background recheck of the login behind a save, as the collection importer runs it."""
-    from . import auth_sessions, cloud_cell
     from .governance import principal as principal_module
 
     login = auth_sessions.OriginLogin.VALID
@@ -1584,7 +1590,8 @@ class Admission:
                 ).fetchone()
             if row is None:
                 # Expiry or dismissal of the latest receipt can leave an older claim for this origin.
-                row = self._latest_retained_retry(conn, now)
+                sequence = write_intake_access.latest_retained_retry_sequence(conn, self.origin, now)
+                row = conn.execute(f"SELECT {_RETRY_BINDING_COLUMNS} FROM intake WHERE seq = ?", (sequence,)).fetchone()
             if row is None:
                 return None
             scopes = self.receipt_scopes
@@ -1615,28 +1622,6 @@ class Admission:
             return _index_answer(row["id"], FAILED, committed=committed if isinstance(committed, bool) else None)
         return None
 
-    def _latest_retained_retry(self, conn: sqlite3.Connection, now: float) -> sqlite3.Row | None:
-        if not write_intake_access.indexed(conn):
-            return conn.execute(
-                f"SELECT {_RETRY_BINDING_COLUMNS} FROM intake WHERE origin = ? "
-                "AND finished_at + origin_ttl > ? ORDER BY seq DESC LIMIT 1",
-                (self.origin, now),
-            ).fetchone()
-        pivot = conn.execute(
-            "SELECT seq FROM intake WHERE origin = ? AND finished_at + origin_ttl > ? "
-            "ORDER BY finished_at + origin_ttl DESC, seq DESC LIMIT 1", (self.origin, now),
-        ).fetchone()
-        if pivot is None:
-            return None
-        # The expiry seek supplies a live floor. The arrival index avoids sorting duplicates above it.
-        return conn.execute(
-            f"SELECT {_RETRY_BINDING_COLUMNS} FROM intake_scoped_receipts AS scope_row "
-            "INDEXED BY intake_receipt_origin_sequence "
-            "JOIN intake USING (seq) WHERE scope_row.origin = ? AND scope_row.seq >= ? "
-            "AND scope_row.expires_at > ? ORDER BY scope_row.seq DESC LIMIT 1",
-            (self.origin, pivot["seq"], now),
-        ).fetchone()
-
     def _accept(self, *, reason: str, started: float) -> dict[str, Any]:
         self._check_receipt_access()
         receipt = _with_store_retry(lambda: self._accept_once(reason=reason, started=started))
@@ -1654,10 +1639,9 @@ class Admission:
                 # The first acceptance on this vault creates the store.
                 receipt, inserted = self._insert(reason, create=True)
             if inserted is not None:
-                legacy_alias = (self.principal.get("receipt_family") is None
-                                and self.principal.get("client_binding") is not None
-                                and self.principal.get("origin_session") is not None)
-                self.drainer.note_accepted(self.origin, inserted, legacy_alias=legacy_alias)
+                self.drainer.note_accepted(
+                    self.origin, inserted, legacy_alias=write_intake_access.may_need_alias(self.principal),
+                )
         finally:
             self.drainer.end_insert()
         if inserted is not None:

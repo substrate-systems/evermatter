@@ -1711,6 +1711,40 @@ def test_personal_receipt_release_uses_the_original_verified_login(
         assert write_intake.read(vault, ref=ref)["queued_write"]["ref"] == ref
 
 
+def test_legacy_alias_backfill_skips_logins_without_rotating_access_ids(vault: Path) -> None:
+    from exomem import cloud_cell, cloud_origin
+    from exomem.governance.principal import LOCAL_INGRESS_ISSUER_FAMILY
+
+    access = write_intake.write_intake_access
+    origin = cloud_origin.Origin("tenant", "cell", "app", "login", "family", "https://cell.invalid")
+    owner = local_owner_principal(surface="mcp")
+    gateway = replace(owner, issuer_family=cloud_cell.issuer_family(origin.cell_id),
+                      client_binding=origin.client_binding(), origin_session=origin.session())
+    local = replace(owner, issuer_family=LOCAL_INGRESS_ISSUER_FAMILY,
+                    client_binding=ClientBinding("http://127.0.0.1", "local-app"),
+                    origin_session=OriginSessionBinding("access", "1", "local-mcp"))
+    personal = replace(local, issuer_family="mcp-oauth:fixture",
+                       client_binding=ClientBinding("https://issuer.invalid", "personal-app"))
+    bindings = tuple(write_intake.principal_record(caller) for caller in (gateway, local, personal))
+
+    def add(database, number, binding):
+        database.execute(
+            "INSERT INTO intake (id, command, principal, state, accepted_at, updated_at, next_attempt_at) "
+            "VALUES (?, 'remember', ?, 'queued', 1, 1, 1)", (str(number), json.dumps(binding)),
+        )
+
+    with write_intake._write(vault, create=True) as database:
+        for number, binding in enumerate(bindings):
+            add(database, number, binding)
+        assert not access.ensure_index(database)
+        assert access.ensure_index(database)
+        for number, binding in enumerate(bindings, start=len(bindings)):
+            add(database, number, binding)
+        aliases = database.execute("SELECT access_scope FROM intake_legacy_aliases").fetchall()
+    assert [row[0] for row in aliases] == [access.recorded_scope(bindings[-1])]
+    assert [access.may_need_alias(binding) for binding in bindings] == [False, False, True]
+
+
 def test_oauth_refresh_keeps_the_original_receipt_and_retry_identity(vault, tmp_path, managers, drainer, monkeypatch):
     from types import SimpleNamespace
 
@@ -1807,6 +1841,14 @@ def test_oauth_refresh_keeps_the_original_receipt_and_retry_identity(vault, tmp_
         (original_expiry,) = database.execute(
             "SELECT finished_at + origin_ttl FROM intake WHERE id = ?", (current_ref.removeprefix(write_intake.REF_PREFIX),),
         ).fetchone()
+        # Many already-expired successors must not hide a live receipt from either login.
+        database.executemany(
+            "INSERT INTO intake (id, origin, origin_ttl, command, principal, state, accepted_at, updated_at, "
+            "next_attempt_at, finished_at) SELECT ?, origin, origin_ttl, command, principal, 'failed', accepted_at, "
+            "updated_at, next_attempt_at, finished_at - 86400 FROM intake WHERE id = ?",
+            ((f"{succ:032x}", ref.removeprefix(write_intake.REF_PREFIX))
+             for succ, ref in enumerate((older_ref, current_ref) * 24, start=1)),
+        )
     write_intake.stop(vault)
     write_intake.start(vault)
     assert send(refreshed, "remember", older)["queued_write"]["ref"] == older_ref

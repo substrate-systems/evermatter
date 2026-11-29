@@ -14,11 +14,13 @@ Reserve request capacity before checking the issuer. Verify the current login be
 
 Prepare the wire response and record its diagnostics on a worker, then check the issuer and host before delivery. Use one deadline for every exact refusal. Hold the same issuer slot across the lookup, so a receipt list has the same access to capacity in every phase. For a refused lookup, hold the slot until both the deadline and the last worker's exit. Bound issuer slots per login, client and service.
 
-A legacy receipt contains an access identifier without its refresh family. Resolve those identifiers from retained receipts in the drainer. Coalesce lookups by issuer, client, generation and access identifier.
+A legacy personal OAuth receipt can contain an access identifier without its refresh family. Resolve those identifiers from retained receipts in the drainer. Coalesce lookups by issuer, client, generation and access identifier. Cloud proof already binds the login across refresh. Local ingress issues no refresh token.
 
 Keep the issuer's verified family as derived receipt data. An access identifier can belong to only one family within its issuer generation. The issuer revokes that family when it tombstones one of its members. The release check still verifies the current login and family. Until the drainer resolves old identifiers, the holder of the exact access binding and local administration can still check those receipts. Treat an unresolved result after refresh like an unavailable reference. An unproved origin never releases its receipt.
 
 Lists and notices seek the current family and access identifier. When a newer receipt belongs to another login, keep the original execution claim. Index verified aliases by original identity and family in resumable batches. A retry seeks receipt metadata and verifies ownership before reading a terminal outcome. It runs the issuer check before opening the reader. If the relevant alias projection is incomplete or the read budget expires, report the earlier save as unavailable and preserve its claim.
+
+Seek a short suffix in receipt arrival order. If all those receipts expired, seek only the live expiry range and take its highest sequence. Both seeks share one read budget. A clock adjustment can change expiry order without changing receipt order.
 
 Build an indexed projection of receipt ownership, retries and unnamed failures. The intake row remains the source of inputs and outcomes. Maintain projection rows and counts in the transaction that inserts, changes or deletes a receipt. Backfill each sequence batch from current rows in its write transaction. Insert missing entries and commit the cursor with them. A batch does not overwrite entries that a write has already maintained. Publish projection readiness when the cursor has no remaining rows. List and count reads report unavailable until then.
 

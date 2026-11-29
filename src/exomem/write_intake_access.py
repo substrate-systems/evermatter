@@ -15,7 +15,7 @@ from typing import Any
 import anyio
 
 from . import auth_sessions, cloud_cell, request_budget
-from .governance.principal import RequestPrincipal
+from .governance.principal import LOCAL_INGRESS_ISSUER_FAMILY, RequestPrincipal
 
 # These paths belong to the intake's stored principal record, not user vocabulary.
 _BINDING_FIELDS = (
@@ -27,6 +27,8 @@ _INVALID_SCOPE = "invalid"
 _FAMILY_PREFIX = "family:"
 Scopes = tuple[str, ...] | None
 _BACKFILL_ROWS = 256
+# Most origins only have one receipt. Check a short arrival suffix before seeking by expiry.
+_RECENT_RETRY_ROWS = 16
 # Use a small pool for authoritative checks, separate from the service's request workers.
 _ISSUER_RELEASE_SECONDS = 0.25
 _ISSUER_RELEASE_CAPACITY = 4
@@ -253,8 +255,9 @@ def latest_scoped_retry_sequence(
     family = allowed[0] if len(allowed) == 2 else None
     if family is not None and conn.execute(
         "SELECT 1 FROM intake_legacy_aliases AS pending WHERE family_scope = ? AND done = 0 AND EXISTS ("
-        "SELECT 1 FROM intake_scoped_receipts WHERE origin = ? AND receipt_scope = pending.access_scope "
-        "AND seq > pending.projection_cursor AND expires_at > ?) LIMIT 1", (family, origin, now),
+        "SELECT 1 FROM intake_scoped_receipts INDEXED BY intake_receipt_retry_scope WHERE origin = ? "
+        "AND receipt_scope = pending.access_scope AND expires_at > ? "
+        "AND seq > pending.projection_cursor) LIMIT 1", (family, origin, now),
     ).fetchone() is not None:
         raise TimeoutError("the verified login's retained receipt index is still warming")
     newest = max((_live_retry_sequence(conn, origin, scope, now) for scope in allowed), default=0)
@@ -269,16 +272,40 @@ def _live_retry_sequence(
     column = "alias_scope" if alias else "receipt_scope"
     expiry_index = "intake_alias_retry_expiry" if alias else "intake_receipt_retry_scope"
     sequence_index = "intake_alias_retry_sequence" if alias else "intake_receipt_retry_sequence"
-    # The expiry seek supplies a live floor, then the arrival seek selects the latest live row.
+    condition = f"origin = ? AND {column} = ?"
+    sequence = _recent_retry_sequence(conn, sequence_index, condition, (origin, scope), now)
+    if sequence is not None:
+        return sequence
+    # A later receipt can expire first. Skip the expired range before finding the latest live one.
     row = conn.execute(f"""
-        SELECT seq FROM intake_scoped_receipts INDEXED BY {sequence_index}
-        WHERE origin = :origin AND {column} = :scope AND expires_at > :now AND seq >= (
-            SELECT seq FROM intake_scoped_receipts INDEXED BY {expiry_index}
-            WHERE origin = :origin AND {column} = :scope AND expires_at > :now
-            ORDER BY expires_at DESC, seq DESC LIMIT 1
-        ) ORDER BY seq DESC LIMIT 1
-    """, {"origin": origin, "scope": scope, "now": now}).fetchone()  # noqa: S608 - closed local schema names
-    return row[0] if row is not None else 0
+        SELECT MAX(seq) FROM intake_scoped_receipts INDEXED BY {expiry_index}
+        WHERE origin = ? AND {column} = ? AND expires_at > ?
+    """, (origin, scope, now)).fetchone()  # noqa: S608 - closed local schema names
+    return row[0] or 0
+
+
+def latest_retained_retry_sequence(conn: sqlite3.Connection, origin: str, now: float) -> int | None:
+    """Seek the latest live terminal for an origin before applying caller scope."""
+    if indexed(conn):
+        sequence = _recent_retry_sequence(conn, "intake_receipt_origin_sequence", "origin = ?", (origin,), now)
+        if sequence is not None:
+            return sequence
+    if conn.execute("SELECT 1 FROM sqlite_schema WHERE name = 'intake_retry_origin'").fetchone() is not None:
+        return conn.execute("SELECT MAX(seq) FROM intake INDEXED BY intake_retry_origin "
+                            "WHERE origin = ? AND finished_at + origin_ttl > ?", (origin, now)).fetchone()[0]
+    return conn.execute("SELECT MAX(seq) FROM intake WHERE origin = ? AND finished_at + origin_ttl > ?",
+                        (origin, now)).fetchone()[0]
+
+
+def _recent_retry_sequence(
+    conn: sqlite3.Connection, index: str, condition: str, parameters: tuple[str, ...], now: float,
+) -> int | None:
+    return conn.execute(f"""
+        SELECT MAX(seq) FROM (
+            SELECT seq, expires_at FROM intake_scoped_receipts INDEXED BY {index}
+            WHERE {condition} ORDER BY seq DESC LIMIT ?
+        ) WHERE expires_at > ?
+    """, (*parameters, _RECENT_RETRY_ROWS, now)).fetchone()[0]  # noqa: S608 - closed local schema and predicates
 
 
 def exact_lookup_matches(
@@ -313,10 +340,24 @@ def _project(row: str) -> str:
 
 
 def _alias_eligible(principal: str) -> str:
+    cloud = cloud_cell.ISSUER_FAMILY_PREFIX
+    # Cloud uses a stable gateway binding. The local launcher issues no refresh token.
     return (f"CASE WHEN json_valid({principal}) THEN "
             f"json_type({principal}, '$.origin_session.session_id') = 'text' "
             f"AND json_type({principal}, '$.client_binding.issuer') = 'text' "
+            f"AND COALESCE(json_extract({principal}, '$.issuer_family'), '') NOT GLOB '{cloud}*' "
+            f"AND COALESCE(json_extract({principal}, '$.issuer_family'), '') != '{LOCAL_INGRESS_ISSUER_FAMILY}' "
             f"AND json_extract({principal}, '$.receipt_family') IS NULL ELSE 0 END")
+
+
+def may_need_alias(record: Mapping[str, Any]) -> bool:
+    """Wake personal alias repair only for an old binding that may have rotated."""
+    issuer = record.get("issuer_family")
+    return (record.get("receipt_family") is None
+            and isinstance(_path_value(record, "client_binding.issuer"), str)
+            and isinstance(_path_value(record, "origin_session.session_id"), str)
+            and issuer != LOCAL_INGRESS_ISSUER_FAMILY
+            and not cloud_cell.is_cloud_issuer_family(issuer))
 
 
 def _install_scope_schema(conn: sqlite3.Connection) -> None:
