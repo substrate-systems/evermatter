@@ -422,7 +422,7 @@ def resolve(root, *, conn=None, private=False, path=None, manager=None, check=No
         if error.code == "COLLECTION_DISCOVERY_LIMIT":
             raise  # Only a request-bounded `check` read raises it, and no retry clears it.
         raise unavailable() from None
-    except (sqlite3.Error, OSError, ValueError, KeyError, TypeError, AttributeError, collections.CollectionError,
+    except (sqlite3.Error, OSError, ValueError, KeyError, TypeError, AttributeError,
             connection.CollectionStoreError, held_fs.HeldFsError, RuntimeError):
         raise unavailable() from None
 
