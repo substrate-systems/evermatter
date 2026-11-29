@@ -138,6 +138,15 @@ def from_index(monkeypatch, writer, **arguments):
         return query(writer, **arguments)
 
 
+def from_versions(monkeypatch, writer, **arguments):
+    """The reply that the versions give, as for a field whose index is not ready."""
+    with monkeypatch.context() as patched:
+        patched.setattr(timeline_index, "ready", lambda *_: None)
+        reply = query(writer, **arguments)
+    assert reply["timeline"]["source"] == "versions"
+    return reply
+
+
 def build(writer, *, batch=1):
     """Run the serving store thread's steps: seed the requested indexes, then build them batch by batch."""
     writer.seed_timeline_indexes()
@@ -549,6 +558,18 @@ def test_an_index_read_of_equal_values_seeks_those_values(typed_lamps, monkeypat
     assert searched and all("USING PRIMARY KEY" in detail for detail in searched), searched
 
 
+def test_a_ready_index_answers_a_small_selection(lamps, monkeypatch):
+    """Folding the versions of a selection near the direct bound costs far more than its index read, so a small
+    selection that ignored a ready index would answer slower than a large one."""
+    pytest.raises(OpError, from_index, monkeypatch, lamps, **QUERIES["one row"])
+    build(lamps)
+
+    reply = query(lamps, **QUERIES["one row"])
+
+    assert reply["timeline"]["source"] == "index"
+    assert reply == {**from_versions(monkeypatch, lamps, **QUERIES["one row"]), "timeline": reply["timeline"]}
+
+
 def test_a_large_selection_before_the_build_is_refused_never_answered_short(lamps, monkeypatch):
     """A warming index answered as it stands would return a partial list that reads as the whole timeline."""
     from_index_refusal = pytest.raises(OpError, from_index, monkeypatch, lamps, **QUERIES["every span"]).value
@@ -569,7 +590,7 @@ def test_writes_keep_a_built_index_current(typed_lamps, monkeypatch):
     build(typed_lamps)
 
     def agree():
-        direct = query(typed_lamps, **QUERIES["every span"])
+        direct = from_versions(monkeypatch, typed_lamps, **QUERIES["every span"])
         indexed = from_index(monkeypatch, typed_lamps, **QUERIES["every span"])
         assert {**indexed, "timeline": direct["timeline"]} == direct
         return spans(typed_lamps, direct)
@@ -623,7 +644,7 @@ def test_an_edit_costs_the_same_however_many_fields_are_indexed(typed_lamps, mon
 
     assert len(with_two) == len(with_one)
     for field in ("location", "status"):
-        direct = query(typed_lamps, timeline={"field": field})
+        direct = from_versions(monkeypatch, typed_lamps, timeline={"field": field})
         indexed = from_index(monkeypatch, typed_lamps, timeline={"field": field})
         assert {**indexed, "timeline": direct["timeline"]} == direct, field
 

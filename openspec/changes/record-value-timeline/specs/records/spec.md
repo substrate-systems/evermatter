@@ -171,7 +171,7 @@ A timeline on a field withheld from the caller SHALL be refused `QUERY_FIELD_UNK
 - **THEN** no span of that row is returned, and the totals and continuation are those of the other rows alone
 
 ### Requirement: Timeline indexes build on demand and never pass as complete
-A selection whose rows hold more versions than the documented direct bound SHALL be answered from a per-field span index. The first such query on a field SHALL start the build and SHALL be refused `TIMELINE_WARMING` with a retry hint and progress, never answered with an empty or partial list. A smaller selection SHALL be answered directly from the versions by the same rule. Writes SHALL keep a built index current. A store copy SHALL rebuild the index rather than trust a copied one.
+A selection whose rows hold more versions than the documented direct bound SHALL be answered from a per-field span index. The first such query on a field SHALL start the build and SHALL be refused `TIMELINE_WARMING` with a retry hint and progress, never answered with an empty or partial list. A smaller selection SHALL be answered at once: from the field's index when it is ready, else directly from the versions by the same rule. Writes SHALL keep a built index current. A store copy SHALL rebuild the index rather than trust a copied one.
 
 #### Scenario: The first large query warms
 - **WHEN** a caller asks for a `location` timeline on a 100,000-row collection whose `location` index has not been built

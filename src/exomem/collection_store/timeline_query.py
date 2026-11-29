@@ -1,8 +1,8 @@
 """Answer `query_records` with `timeline`: the spans of one field over the rows that `filters` select.
 
-A selection whose rows hold at most `DIRECT_BOUND` versions is folded from its versions. A larger one reads the
-field's span index, and a field whose index is not ready is refused as warming while the store builds it. Both
-paths judge a span by the (tag, key) of its value (`timeline_index.keyed`) and take the details of a page from
+A field whose span index is ready answers from it, whatever the selection. Without a ready index, a selection
+whose rows hold at most `DIRECT_BOUND` versions is folded from its versions, and a larger one is refused as
+warming while the store builds the index. Both paths judge a span by the (tag, key) of its value (`timeline_index.keyed`) and take the details of a page from
 `timeline.fold`, so they return the same spans, totals and order.
 """
 
@@ -442,7 +442,11 @@ def read(writer, readable, request: Request, *, filters=None, columns=None, desc
     shown = _Shown(request.field, links if kind == "link" else None)
     rows, every = _selection(writer, readable, filters, released, snapshot, links)
     details: dict[tuple[int, int, int], timeline.Span] = {}
-    if sum(version for _, version in rows) <= DIRECT_BOUND:
+    # A ready index is current through the last write, and it answers any selection faster than its versions fold.
+    field_key = timeline_index.ready(conn, readable, request.field)
+    if field_key is None and sum(version for _, version in rows) > DIRECT_BOUND:
+        raise _warming(writer, readable, request.field)
+    if field_key is None:
         source, entries = "versions", []
         for row_id, span, tag, key in timeline_index.folded(conn, request.field, kind, [row for row, _ in rows]):
             start_at, start_seq = span.start.order
@@ -453,9 +457,6 @@ def read(writer, readable, request: Request, *, filters=None, columns=None, desc
                       key=lambda entry: entry[:3], reverse=bool(descending))
         total, page = len(kept), kept[offset:offset + limit]
     else:
-        field_key = timeline_index.ready(conn, readable, request.field)
-        if field_key is None:
-            raise _warming(writer, readable, request.field)
         source = "index"
         window = {"lo": request.lo, "hi": request.hi, "changes": request.changes,
                   "rows": None if every else [row for row, _ in rows]}
