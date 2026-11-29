@@ -431,6 +431,19 @@ def test_embedding_a_rich_unit_changes_its_block_name_but_not_its_identity(serve
     assert changed_embed["unit_ref"] == unit.unit_ref
     assert f"Check both ends of the bridge. ^{name}".encode() in stored_body(served, home)
     assert "Check both ends of the bridge." in changed_embed["markdown"]
+    with principal.library_scope():
+        moved_text = f"Use the north gate.\n\nCheck both bridge ends. ^{name}"
+        update["content"] = moved_text
+        preview = commands.op_observe_memory(served, operation="validate", **update)["semantic"]
+        changed = commands.op_observe_memory(
+            served, operation="update", transition_token=preview["transition_token"],
+            relation_disposition="reviewed_none", relation_review_hash=preview["relation_review_hash"],
+            relation_review_reason="The bridge rule has no typed relation.", **update,
+        )
+        assert changed["mutated"]
+        reordered_embed = commands.read_memory_stored(served, BETA, expand_embeds=True)["embeds"]["items"][0]
+    assert moved_text.encode() in stored_body(served, home)
+    assert reordered_embed["unit_ref"] == unit.unit_ref
     from exomem.governance import egress
 
     with monkeypatch.context() as scoped, principal.library_scope():
@@ -506,14 +519,17 @@ def test_a_rich_unit_without_a_paragraph_needs_a_link(served, writer):  # noqa: 
     assert stored_body(served, home) == source and stored_body(served, BETA) == destination
 
 
-def test_a_second_move_rewrites_an_older_embed_to_a_physical_block(served, writer):  # noqa: F811
+@pytest.mark.parametrize("second_block", [False, True], ids=["one-block", "ambiguous-blocks"])
+def test_a_second_move_rewrites_an_older_embed_only_to_an_unambiguous_block(served, writer, second_block):  # noqa: F811
     home = "Knowledge Base/Notes/Bridge.md"
     middle = "Knowledge Base/Notes/Corridor.md"
     final = "Knowledge Base/Notes/Exit.md"
     source = (
         b"---\ntitle: Bridge\n---\n\n# Bridge\n\n"
-        b"## Claim\n- id: bridge_note\n- category: rule\n\nCheck the bridge. ^bridge-render\n"
+        b"## Claim\n- id: bridge\n- category: rule\n\nCheck the bridge. ^bridge-render\n"
     )
+    if second_block:
+        source += b"\nCheck the bolts. ^bridge\n"
     original_embed = b"# Beta\n\n![[Bridge#^bridge-render]]\n"
     write.commit(writer, write.StoreChange(
         write.Origin.GOVERNED, "Record the bridge and its embed.", puts=(
@@ -531,14 +547,18 @@ def test_a_second_move_rewrites_an_older_embed_to_a_physical_block(served, write
         )
         assert first["unchanged_referrers"] == [BETA] and stored_body(served, BETA) == original_embed
         interim = commands.read_memory_stored(served, middle, unit_ref=first["unit_ref"])
-        [physical] = interim["unit"]["block_names"]
+        [physical] = [name for name in interim["unit"]["block_names"] if name != "bridge"]
         assert physical != "bridge-render"
         access.unlink()
         second = commands.op_observe_memory(
             served, final, operation="move", unit_ref=first["unit_ref"], reason="Move the bridge rule again.",
         )
         embedded = commands.read_memory_stored(served, BETA, expand_embeds=True)["embeds"]["items"][0]
-    assert f"Exit#^{physical}]]".encode() in stored_body(served, BETA)
+    if second_block:
+        assert second["unchanged_referrers"] == [BETA]
+        assert stored_body(served, BETA) == original_embed
+    else:
+        assert f"Exit#^{physical}]]".encode() in stored_body(served, BETA)
     assert embedded["unit_ref"] == second["unit_ref"]
 
 

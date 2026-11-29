@@ -87,7 +87,7 @@ def _rename_anchor(text: str, unit: semantic_units.SemanticUnit, anchor: str) ->
 def _render_moved_unit(
     unit: semantic_units.SemanticUnit, taken: set[str], home: str, destination: str,
     historical: unit_anchors.NameReservations,
-) -> tuple[str, str, dict[str, str], tuple[str, ...]]:
+) -> tuple[str, str, dict[str, str], dict[str, str]]:
     from .observe_memory import _generated_anchor
 
     anchor = unit.anchor
@@ -100,13 +100,13 @@ def _render_moved_unit(
     if anchor != unit.anchor:
         text = _rename_anchor(text, unit, anchor)
     names = {unit.anchor: anchor} if unit.anchor is not None else {}
-    blocks = (anchor,) if unit.form == "compact" else ()
+    blocks = {unit.anchor or anchor: anchor} if unit.form == "compact" else {}
     if unit.form == "rich" and unit.block_names:
         body_at = semantic_blocks.body_offset(text)
         used = taken | {anchor} | set(unit.block_names)
         edits = []
         markers = markdown_regions.obsidian_blocks(text[body_at:]).names
-        names.update({marker.name: marker.name for marker in markers})
+        blocks.update({marker.name: marker.name for marker in markers})
         renamed = [marker for marker in markers if marker.name in taken]
         allocated = historical.allocate((
             "block-" + hashlib.sha256(f"{unit.unit_ref}#{marker.name}".encode()).hexdigest()[:12]
@@ -116,16 +116,16 @@ def _render_moved_unit(
             token = "^" + marker.name
             at = text.rfind(token, body_at + marker.start, body_at + marker.end)
             edits.append((at, at + len(token), "^" + name))
-            names[marker.name] = name
+            blocks[marker.name] = name
         for start, stop, replacement in sorted(edits, reverse=True):
             text = text[:start] + replacement + text[stop:]
-        blocks = tuple(names[marker.name] for marker in markers)
+        names.update(blocks)
     text, _ = _rewrite(text, names, destination, anchor=anchor, blocks=blocks, local_home=home)
     return text, anchor, names, blocks
 
 
 def _rewrite(
-    text: str, names: dict[str, str], destination: str, *, anchor: str, blocks: tuple[str, ...],
+    text: str, names: dict[str, str], destination: str, *, anchor: str, blocks: dict[str, str],
     targets: Collection[str] = (), local_home: str | None = None,
 ) -> tuple[str, bool]:
     complete = True
@@ -139,7 +139,7 @@ def _rewrite(
         if name in names or raw in targets:
             moved_name = names.get(name, anchor)
             if embed:
-                physical = markdown_regions.physical_block_name(moved_name, blocks)
+                physical = markdown_regions.physical_block_name(blocks.get(name, name), blocks.values())
                 if physical is None:
                     complete = False
                     return None

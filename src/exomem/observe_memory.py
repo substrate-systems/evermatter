@@ -2956,14 +2956,22 @@ def _assert_round_trip(
     preserved: tuple[tuple[str, str], ...] = (),
 ) -> None:
     relation_values = tuple((item.kind, item.target) for item in unit.relations)
+    compact = kind in semantic_kinds.compact_kinds()
+    authored_names: set[str] = set()
+    if not compact and "^" in content:
+        # A rich block name is authored syntax. The parser compares the logical body without it.
+        blocks = markdown_regions.obsidian_blocks(content)
+        content = blocks.without_names(content).strip()
+        authored_names.update(block.name for block in blocks.names)
     common_matches = bool(
         unit.kind == kind
         and unit.category_key == category
         and unit.content == content
+        and authored_names.issubset(unit.block_names)
         and unit.anchor == anchor
         and relation_values == relations
     )
-    if kind in semantic_kinds.compact_kinds():
+    if compact:
         matches = common_matches and unit.tags == tags and unit.context == context
     else:
         # Preserved rows are part of the expectation, so a reconstruction that
