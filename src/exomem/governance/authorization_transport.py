@@ -647,19 +647,21 @@ def _observe_authorization(request_id: str, phase: str, entry_ms: float, post_ms
         pass
 
 
-_EXACT_OBSERVATIONS: Queue[tuple[str, str, float, float | None]] = Queue(maxsize=64)
+_EXACT_OBSERVATIONS: Queue[Callable[[], None]] = Queue(maxsize=64)
 _EXACT_OBSERVATION_WORKER_LOCK = threading.Lock()
 _exact_observation_worker: threading.Thread | None = None
 
 
-def _start_exact_observation_worker() -> None:
+def start_exact_observation_worker() -> None:
     global _exact_observation_worker
 
     def run() -> None:
         while True:
             observation = _EXACT_OBSERVATIONS.get()
             try:
-                _observe_authorization(*observation)
+                observation()
+            except Exception:  # noqa: BLE001 - a diagnostic failure must not stop the worker
+                pass
             finally:
                 _EXACT_OBSERVATIONS.task_done()
 
@@ -673,13 +675,22 @@ def _start_exact_observation_worker() -> None:
             _exact_observation_worker = worker
 
 
+def submit_exact_observation(observation: Callable[[], None]) -> None:
+    """Queue receipt diagnostics without keeping the transport or a request worker busy."""
+    try:
+        _EXACT_OBSERVATIONS.put_nowait(observation)
+    except Full:
+        # A stalled sink may lose samples, but must never hold a receipt or the event loop.
+        pass
+
+
 class AuthorizationSessionMiddleware(Middleware):
     """Verify MCP capability context before tracing and FunctionTool validation."""
 
     def __init__(self, vault_root: Path, *, surface_descriptor=None) -> None:
         self.vault_root = Path(vault_root)
         self.surface_descriptor = surface_descriptor
-        _start_exact_observation_worker()
+        start_exact_observation_worker()
 
     async def on_call_tool(
         self,
@@ -800,7 +811,7 @@ class AuthorizationSessionMiddleware(Middleware):
                 post_started = time.perf_counter()
                 phase = "post"
                 try:
-                    if not await auth_sessions.origin_session_active(bound):
+                    if not delivery.admission and not await auth_sessions.origin_session_active(bound):
                         raise AuthorizationContextUnavailable
                     if delivery.needs_release:
                         def finish_receipt():
@@ -852,11 +863,7 @@ class AuthorizationSessionMiddleware(Middleware):
                     entry_ms = (finished - entry_started) * 1000
                 post_ms = (finished - post_started) * 1000 if post_started is not None else None
                 if exact_receipt:
-                    # A stalled sink may lose samples, but must never hold a receipt or the event loop.
-                    try:
-                        _EXACT_OBSERVATIONS.put_nowait((request_id, phase, entry_ms, post_ms))
-                    except Full:
-                        pass
+                    submit_exact_observation(partial(_observe_authorization, request_id, phase, entry_ms, post_ms))
                 else:
                     _observe_authorization(request_id, phase, entry_ms, post_ms)
 

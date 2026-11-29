@@ -2476,6 +2476,7 @@ def test_http_receipt_delivery_rechecks_authority_before_releasing_or_naming_a_f
     monkeypatch.setattr(server_module, "build_oauth", lambda **_kwargs: _proxy(authority=authority))
     monkeypatch.setattr(server_auth, "build_session_authority", lambda **_kwargs: authority)
     revalidate = authority.revalidate_login
+    validate = authority._validate_authoritatively
     unreadable = False
     withhold_next = False
     withhold_notice = False
@@ -2499,6 +2500,11 @@ def test_http_receipt_delivery_rechecks_authority_before_releasing_or_naming_a_f
             change_on_issuer_check = False
             host_revision += 1
         return result
+
+    async def validate_without_grace(bearer):
+        if unreadable:
+            raise auth_sessions.SessionStoreUnavailable("the issuer cannot read the session")
+        return await validate(bearer)
 
     monkeypatch.setattr(authority, "revalidate_login", check_login)
     monkeypatch.setattr(connector_boundary, "cache_identity", host_identity)
@@ -2584,7 +2590,9 @@ def test_http_receipt_delivery_rechecks_authority_before_releasing_or_naming_a_f
 
             with _Hold(holder, vault):
                 withhold_next = True
-                withheld = await call(writes[0])
+                with monkeypatch.context() as issuer_outage:
+                    issuer_outage.setattr(authority, "_validate_authoritatively", validate_without_grace)
+                    withheld = await call(writes[0])
                 refusal = withheld["structuredContent"]
                 assert refusal["error"]["code"] == "QUEUED_WRITE_STATUS_UNAVAILABLE"
                 assert refusal["error"]["retry"] == {"tool": "edit_note"}

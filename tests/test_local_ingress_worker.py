@@ -715,6 +715,8 @@ async def test_signed_rest_checks_receipt_authority_at_delivery(
     import json
     import threading
 
+    from anyio import to_thread
+
     from exomem import (
         auth_sessions,
         latency_watch,
@@ -771,6 +773,7 @@ async def test_signed_rest_checks_receipt_authority_at_delivery(
     release_observer = threading.Event()
     failure_log_entered = threading.Event()
     release_failure_log = threading.Event()
+    refusal_observed = threading.Event()
     failure_logged_after_send = []
     refusal_observed_after_send = []
     inc_counter, observe = metrics.inc_counter, latency_watch.observe
@@ -796,6 +799,7 @@ async def test_signed_rest_checks_receipt_authority_at_delivery(
                 release_observer.wait(3)
             elif fields["outcome"] == "refused":
                 refusal_observed_after_send.append(bool(sent_bodies))
+                refusal_observed.set()
         observe(**fields)
 
     def block_failure_log(**fields):
@@ -822,10 +826,11 @@ async def test_signed_rest_checks_receipt_authority_at_delivery(
             assert await asyncio.to_thread(observer_entered.wait, 5)
             assert counters_after_send == [True]
             assert sent_bodies[0]["data"]["queued_write"]["ref"] == ref
-            assert not polling.done()
+            assert to_thread.current_default_thread_limiter().borrowed_tokens == 0
+            response = await asyncio.wait_for(asyncio.shield(polling), timeout=2)
         finally:
             release_observer.set()
-            response = await polling
+            await polling
         assert response.json() == sent_bodies[0]
         sent_bodies.clear()
         unreadable = True
@@ -834,10 +839,12 @@ async def test_signed_rest_checks_receipt_authority_at_delivery(
             assert await asyncio.to_thread(failure_log_entered.wait, 5)
             assert failure_logged_after_send == [True]
             assert sent_bodies[0]["error"]["code"] == "QUEUED_WRITE_NOT_FOUND"
-            assert not polling.done()
+            assert to_thread.current_default_thread_limiter().borrowed_tokens == 0
+            present = await asyncio.wait_for(asyncio.shield(polling), timeout=2)
         finally:
             release_failure_log.set()
-            present = await polling
+            await polling
+        assert await asyncio.to_thread(refusal_observed.wait, 5)
         assert refusal_observed_after_send == [True]
         missing_ref = write_intake.ref_for("d" * 32)
         missing = await poll(missing_ref)

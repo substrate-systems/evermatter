@@ -278,6 +278,8 @@ def register_rest_facade(
     """Register /api routes and return whether Tier 2 is exposed."""
     rest_api_key = os.environ.get("EXOMEM_REST_API_KEY", "").strip() or None
     rest_enabled = rest_api_key is not None
+    if rest_enabled:
+        authorization_transport.start_exact_observation_worker()
     expose_tier2 = not os.environ.get("EXOMEM_DISABLE_TIER2")
     rest_commands = commands_module.product_commands_for("rest", expose_tier2=expose_tier2)
     surface_descriptor = capabilities.ActiveSurfaceDescriptor(
@@ -435,8 +437,11 @@ def register_rest_facade(
                     log(round(duration_ms, 2))
                     _observe_rest(_cmd.name, outcome=outcome, duration_ms=duration_ms, request_id=request_id)
 
+                async def submit() -> None:
+                    authorization_transport.submit_exact_observation(record)
+
                 # Send the authorized result or content-free refusal before telemetry can block.
-                response.background = BackgroundTask(record)
+                response.background = BackgroundTask(submit)
                 observation_deferred = True
                 return response
 
@@ -605,7 +610,7 @@ def register_rest_facade(
                             )
                         with write_intake.receipt_delivery() as delivery:
                             result = await run_in_threadpool(invoke_bound)
-                        if not await auth_sessions.origin_session_active(bound_principal):
+                        if not delivery.admission and not await auth_sessions.origin_session_active(bound_principal):
                             raise authorization_request.AuthorizationContextUnavailable
                         if delivery.needs_release:
                             def finish_receipt():
