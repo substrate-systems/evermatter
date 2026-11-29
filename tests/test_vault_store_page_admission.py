@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 from contextlib import closing
@@ -14,7 +15,14 @@ from test_vault_store_read_write import put, stored, writer  # noqa: F401
 from test_vault_store_readers import EXTERNAL, restrict_external
 from test_vault_store_rederive import settle_to_the_end
 
-from exomem import epistemic_graph, find, find_corpus, published_admission
+from exomem import (
+    artifact_recovery,
+    epistemic_graph,
+    find,
+    find_corpus,
+    preserve,
+    published_admission,
+)
 from exomem.collection_store import connection
 from exomem.governance import admission_memo, egress, membership, page_admission, policy
 from exomem.governance.principal import request_scope
@@ -110,6 +118,73 @@ def test_pinned_class_membership_changes_without_reparsing_the_dependent_page(
         assert membership.evaluate_snapshot(parsed, compiled, content_hash=initial.meta.sha256) == {class_scope, residual}
         assert kept() == kept() == {citer: False}
         assert misses == [citer, citer, citer]
+
+
+def test_a_held_original_cannot_release_when_its_evidence_class_becomes_pending(
+    stored, writer, monkeypatch,  # noqa: F811
+):
+    class_scope, residual, tag_scope = (
+        "01ARZ3NDEKTSV4RRFFQ69G5FAV", "01ARZ3NDEKTSV4RRFFQ69G5FB0", "01ARZ3NDEKTSV4RRFFQ69G5FB1",
+    )
+    compiled = policy.compile_documents({
+        "scopes/classes.yaml": (
+            f"governance_version: 1\nid: {class_scope}\nsensitivity: [health]\ndefault_deny: true\n"
+        ).encode(),
+        "scopes/rest.yaml": f"governance_version: 1\nid: {residual}\nresidual: true\n".encode(),
+        "scopes/tag.yaml": f"governance_version: 1\nid: {tag_scope}\ntags: [restricted]\n".encode(),
+    })
+    source = "Knowledge Base/Notes/Seed.md"
+    original = "Knowledge Base/Evidence/Records/report.bin"
+    evidence = original + ".md"
+    raw = b"synthetic example bytes"
+    digest = hashlib.sha256(raw).hexdigest()
+    physical = stored / original
+    physical.parent.mkdir(parents=True, exist_ok=True)
+    physical.write_bytes(raw)
+    sidecar = preserve._render_sidecar(
+        artifact_name=physical.name, scope="Archive", category="Records", date_iso="2026-01-01",
+        binary_sha256=digest, binary_size=len(raw), governance_artifact_path=original,
+        governance_artifact_sha256=digest, governance_artifact_size=len(raw),
+    ).encode()
+    write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "create source and evidence", puts=(
+        write.PagePut(source, b"---\ntype: note\n---\n# Seed\n"), write.PagePut(evidence, sidecar),
+    )))
+    with read.snapshot(stored) as view:
+        identities = page_lifetimes.by_path(view.connection, [source, evidence])
+        initial = view.page_meta(evidence)
+
+    prep = lineage_pending.Preparation(0, "raise-evidence-source")
+    binding = lineage_bindings.Binding(identities[evidence].identity, "source", identities[source].identity)
+    with derivation.scope(stored), writer.handle.transaction() as tx:
+        lineage_pending.begin_preparation(tx, prep)
+        lineage_pending.stage_members(tx, prep, [identities[source].identity])
+        lineage_pending.stage_bindings(tx, prep, [lineage_bindings.Change(binding)])
+        lineage_pending.stage_commit_work(tx, prep, [source])
+        assert lineage_pending.advance_preparation(tx, prep)
+
+    load_policy = policy.load
+    monkeypatch.setattr(policy, "load", lambda _root: compiled)
+    proofs = {}
+    with artifact_recovery.stage(stored, original, EXTERNAL, materialize=False, byte_proofs=proofs) as (held, descriptor):
+        expected = artifact_recovery.require_current(stored, held, EXTERNAL, byte_proofs=proofs)
+        assert descriptor["sha256"] == digest
+        with monkeypatch.context() as stopped:
+            stopped.setattr(policy, "load", load_policy)
+            stopped.setattr(derivation, "drain", lambda *_args, **_kwargs: None)
+            write.commit(writer, put(source, b"---\ntype: note\nsensitivity: [health]\n---\n# Seed\n",
+                                     lineage_preparation=prep))
+        with pytest.raises(artifact_recovery.RecoveryUnavailable):
+            artifact_recovery.require_revision(stored, EXTERNAL, held, expected, byte_proofs=proofs)
+        assert not egress.release_allows_download(stored, original, principal=EXTERNAL, artifact_copy=held)
+
+    derivation.drain(stored, writer)
+    with read.snapshot(stored) as view:
+        current = view.page_meta(evidence)
+        assert (current.revision, current.sha256) == (initial.revision, initial.sha256)
+    assert membership.evaluate_path_only(stored, original, compiled).scope_ids == {class_scope, residual}
+    with pytest.raises(artifact_recovery.RecoveryUnavailable):
+        with artifact_recovery.stage(stored, original, EXTERNAL, materialize=False):
+            pytest.fail("A restricted original was released.")
 
 
 def test_ordinary_hub_uses_facts_after_a_commit_and_during_a_registry_pass(stored, writer, monkeypatch):  # noqa: F811

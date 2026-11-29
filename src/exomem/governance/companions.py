@@ -68,10 +68,12 @@ def prove_original(vault_root: Path, path: str, *, artifact_copy: reserved_paths
                 raise
     if scope is not None and not scope[1]:
         raise reserved_paths.ReservedPathLeafError("IO_REFUSED")
-    from .. import media_store
+    from .. import media_store, request_budget
 
+    budget = request_budget.current()
     with reserved_paths.hold_generic_file(
         vault_root, path, recorded_sha256=lambda version: media_store.cached_sha256(vault_root, Path(path), version),
+        deadline=budget.deadline if budget is not None else None,
     ) as held:
         proof = replace(held, held=None)
     if scope is not None:
@@ -166,6 +168,40 @@ def _read_companion(vault_root, rel_path: str) -> reserved_paths.GenericFileSnap
         return reserved_paths.read_generic_bytes(vault_root, rel_path)
     except reserved_paths.ReservedPathLeafError as error:
         raise _companion_refusal(error) from error
+
+
+def evidence_representation(
+    root: Path, path: str, *, artifact_copy: reserved_paths.GenericFileCopy | None = None,
+) -> tuple[str, str]:
+    """The Evidence page hash for an original whose custody binding matches its bytes."""
+    path = _canonical_relative_path(path)
+    try:
+        found = originals.bound_companion(root, path)
+    except reserved_paths.ReservedPathLeafError as error:
+        raise _companion_refusal(error) from error
+    except vault.MALFORMED_FRONTMATTER_ERRORS as error:
+        raise CompanionClassificationError("descriptor_invalid") from error
+    if found is None:
+        raise CompanionClassificationError("descriptor_missing")
+    evidence, fields, raw = found
+    binding = originals.binary_binding(fields)
+    if binding is None:
+        raise CompanionClassificationError("descriptor_invalid")
+    digest = hashlib.sha256(raw).hexdigest()
+    try:
+        proof = prove_original(root, path, artifact_copy=artifact_copy)
+        identity = proof.sha256, proof.size
+    except reserved_paths.ReservedPathLeafError as error:
+        if artifact_copy is not None or error.code != "MISSING":
+            raise CompanionClassificationError("artifact_unsafe") from error
+        # A recorded original can be inventoried without fetching its bytes. Delivery rechecks a held copy.
+        state = originals.original_state(root, path, companions={evidence: raw}, strict_companion=True)
+        if (state.state != "evicted" and state.local_path is None) or state.sidecar_hash != digest:
+            raise CompanionClassificationError("artifact_unsafe") from error
+        identity = state.binary_sha256, state.binary_size
+    if identity != (binding.sha256, binding.size):
+        raise CompanionClassificationError("artifact_mismatch")
+    return evidence, digest
 
 
 def _semantics(value: object) -> dict[str, tuple[str, ...]]:

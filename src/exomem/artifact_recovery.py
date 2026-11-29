@@ -196,11 +196,15 @@ def _descriptor(path: str, metadata: dict, copied: reserved_paths.GenericFileCop
 
 
 def _admission_revision(root: Path, who, copied: reserved_paths.GenericFileCopy, *, check_access: bool = False) -> tuple:
+    from .governance import membership
+
     try:
         companion, _ = _companion(root, copied.relative_path)
         snapshot = reserved_paths.read_generic_bytes(root, companion)
         source_version = reserved_paths.require_generic_copy_source_version(copied)
         compiled = policy.load(root)
+        sensitivity = (membership.artifact_sensitivity_proof(root, copied.relative_path, artifact_copy=copied)
+                       if compiled.sensitivity_scopes else None)
         access_policy = access.publication_policy_snapshot(root) if check_access else None
         if check_access and access_policy is None:
             raise RecoveryUnavailable
@@ -213,6 +217,7 @@ def _admission_revision(root: Path, who, copied: reserved_paths.GenericFileCopy,
             hashlib.sha256(snapshot.data).hexdigest(),
             source_version,
             access_policy,
+            sensitivity,
         )
     except (
         reserved_paths.ReservedPathLeafError,
@@ -220,6 +225,7 @@ def _admission_revision(root: Path, who, copied: reserved_paths.GenericFileCopy,
         UnicodeError,
         vault.FrontmatterError,
         connector_boundary.BoundaryUnavailable,
+        membership.MembershipUnresolved,
     ) as error:
         raise RecoveryUnavailable from error
 

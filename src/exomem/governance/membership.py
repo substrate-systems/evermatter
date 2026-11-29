@@ -44,7 +44,8 @@ FRONTMATTER_INPUTS = ("type", "project", "projects", "tags", "classes", memory_r
 _MEMO: OrderedDict[tuple[str, str, int, int, bool, str, frozenset[str] | None], frozenset[str]] = OrderedDict()
 _SNAPSHOT_MEMO: OrderedDict[tuple[str, str, str, str, frozenset[str] | None], frozenset[str]] = OrderedDict()
 _PATH_MEMO: OrderedDict[
-    tuple[str, str, tuple[companions.BoundSnapshot, ...], tuple[companions.StoredOriginalProof, ...], frozenset[str] | None], MembershipOutcome
+    tuple[str, str, tuple[companions.BoundSnapshot, ...], tuple[companions.StoredOriginalProof, ...],
+          frozenset[str] | None, Current | None], MembershipOutcome
 ] = OrderedDict()
 
 
@@ -410,6 +411,24 @@ def sensitivity_proofs(root: Path, hashes: Mapping[str, str]) -> dict[str, Curre
         raise MembershipUnresolved("the store could not prove current sensitivity classes") from error
 
 
+def artifact_sensitivity_proof(
+    root: Path, path: str, *, artifact_copy: reserved_paths.GenericFileCopy | None = None,
+) -> Current:
+    """Read classes for the exact Evidence representation that proves the original's binding."""
+    from ..collection_store.connection import CollectionStoreError
+
+    try:
+        # The hash joins the Evidence read and the class read without opening a snapshot for the binary hash.
+        evidence, digest = companions.evidence_representation(root, path, artifact_copy=artifact_copy)
+        found = sensitivity_proofs(root, {evidence: digest}).get(evidence)
+    except (companions.CompanionClassificationError, CollectionStoreError, OSError,
+            ValueError, reserved_paths.ReservedPathLeafError) as error:
+        raise MembershipUnresolved("the original's Evidence page is unavailable") from error
+    if found is None:
+        raise MembershipUnresolved("the original's Evidence classes are unavailable")
+    return found
+
+
 def _evaluate_markdown_scopes(subject: MarkdownSubject, policy: Policy) -> frozenset[str]:
     if subject.frontmatter_valid:
         if not subject.identity_valid and any(
@@ -527,8 +546,7 @@ def evaluate_path_only(
     """
     if policy.empty or not policy.scopes:
         return MembershipOutcome("classified", frozenset())
-    if policy.sensitivity_scopes:
-        return MembershipOutcome("unresolved", frozenset(), "class_proof_required")
+    class_policy = bool(policy.sensitivity_scopes)
 
     dependency = None
     inherited = frozenset()
@@ -549,12 +567,16 @@ def evaluate_path_only(
     except ValueError as error:
         raise MembershipUnresolved("registry binding is unavailable") from error
 
+    assigned, class_assignment = _split_assignment(assigned, policy)
+    ordinary_inherited, class_inherited = _split_assignment(inherited, policy)
+    class_scopes = class_assignment | class_inherited
+
     def classified(scope_ids: set[str]) -> MembershipOutcome:
         return MembershipOutcome("classified", _complete(
-            policy, frozenset(scope_ids) | inherited,
+            policy, frozenset(scope_ids) | (ordinary_inherited or frozenset()),
             classified=_classified_by_registry(vault_root, rel_path, assigned, policy),
             directory=lambda: _is_directory(vault_root, rel_path),
-        ))
+        ) | class_scopes)
 
     matched: set[str] = set(assigned or ())
     undecided: list[tuple[str, Scope]] = []
@@ -589,6 +611,15 @@ def evaluate_path_only(
             undecided.append((scope_id, scope))
     if missing_metadata:
         return MembershipOutcome("unresolved", frozenset(matched), "metadata_required")
+    proof = None
+    if class_policy:
+        if not resolve_bytes:
+            return MembershipOutcome("unresolved", frozenset(matched) | class_assignment, "class_proof_required")
+        try:
+            proof = artifact_sensitivity_proof(vault_root, rel_path, artifact_copy=artifact_copy)
+        except MembershipUnresolved:
+            return MembershipOutcome("unresolved", frozenset(matched) | class_assignment, "class_proof_required")
+        class_scopes |= _sensitivity_selectors(MetadataSubject(rel_path, sensitivity=proof.classes.effective), policy)
     if undecided:
         if assigned is not None and proposed_companion is None:
             try:
@@ -612,7 +643,7 @@ def evaluate_path_only(
             if assigned is not None and error.reason == "descriptor_missing":
                 return classified(matched)
             return MembershipOutcome("unresolved", frozenset(matched), error.reason)
-        memo_key = (policy.fingerprint, rel_path, companion.identities, companion.stored_originals, assigned)
+        memo_key = (policy.fingerprint, rel_path, companion.identities, companion.stored_originals, assigned, proof)
         cached = _PATH_MEMO.get(memo_key) if proposed_companion is None and dependency is None else None
         if cached is not None:
             _PATH_MEMO.move_to_end(memo_key)

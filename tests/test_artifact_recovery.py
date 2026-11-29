@@ -29,6 +29,32 @@ def test_retained_copy_rechecks_bytes_even_with_unchanged_mtime(vault, tmp_path)
         reserved_paths.require_current_generic_copy(copied)
 
 
+def test_original_that_appears_after_a_missing_read_needs_a_new_byte_proof(vault, monkeypatch):
+    from exomem import preserve
+    from exomem.governance import companions
+
+    path = "record.bin"
+    raw = b"held original"
+    digest = hashlib.sha256(raw).hexdigest()
+    (vault / path).write_bytes(raw)
+    evidence = path + ".md"
+    page = preserve._render_sidecar(
+        artifact_name=path, scope="Archive", category="Records", date_iso="2026-01-01",
+        binary_sha256=digest, binary_size=len(raw), governance_artifact_path=path,
+        governance_artifact_sha256=digest, governance_artifact_size=len(raw),
+    ).encode()
+    (vault / evidence).write_bytes(page)
+    assert companions.evidence_representation(vault, path) == (evidence, hashlib.sha256(page).hexdigest())
+
+    def was_missing(*_args, **_kwargs):
+        raise reserved_paths.ReservedPathLeafError("MISSING")
+
+    monkeypatch.setattr(companions, "prove_original", was_missing)
+    with pytest.raises(companions.CompanionClassificationError) as refused:
+        companions.evidence_representation(vault, path)
+    assert refused.value.reason == "artifact_unsafe"
+
+
 @pytest.mark.parametrize("alias", ["hardlink", "symlink", "replaced_parent"])
 def test_retained_copy_refuses_canonical_alias_changes(vault, tmp_path, alias):
     directory = vault / "copy-records"
