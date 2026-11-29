@@ -165,7 +165,7 @@ DUE_ITEM_KEEP = frozenset({"id", "category"})
 #: compact (`relevant_due_refs` keeps its own DUE_ITEM_KEEP instead). These are
 #: the refs `next_action` points at: the ambiguous anchor choices, the anchor
 #: candidates and the related pages.
-_TOP_LEVEL_ITEM_LISTS = frozenset({"ambiguity", "anchors", "related"})
+_TOP_LEVEL_ITEM_LISTS = frozenset({"ambiguity", "anchors", "related"})  # nosemgrep: ep-word-set -- closed packet keys of the recall protocol.
 
 
 def _join_names(titles: list[str]) -> str:

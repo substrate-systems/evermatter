@@ -11,7 +11,7 @@ from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
 from math import isfinite
 from pathlib import Path
-from typing import Any, Literal, cast
+from typing import Any, Literal, cast, get_args
 from urllib.parse import quote, unquote
 
 from . import (
@@ -3000,6 +3000,10 @@ def _valid_source_versions(
     return tuple(projected) if found_manifest else None
 
 
+#: The renderings a query reply can carry: a closed protocol value of the query tools, not vocabulary.
+QueryOutputFormat = Literal["json", "markdown", "csv"]
+
+
 def project_query_result(
     result: record_formats.RecordQueryResult,
     manifest: collections.CollectionManifest,
@@ -3021,7 +3025,7 @@ def project_query_result(
         or result.returned != len(result.rows)
         or result.returned < 0
         or result.total_matched < result.returned
-        or (output_format is not None and output_format not in {"json", "markdown", "csv"})
+        or (output_format is not None and output_format not in get_args(QueryOutputFormat))
         or not isinstance(result.query, Mapping)
         or not _valid_query_descriptor(result.query, manifest)
         or result.derived is not True
