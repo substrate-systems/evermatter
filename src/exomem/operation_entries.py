@@ -425,6 +425,7 @@ RECORDS = CommandOperations(
             effect="read",
         ),
         _entry("query", READ_RECORDS, _RECORD_QUERY_FIELDS, ("collection",), effect="read"),
+        _entry("find_title", READ_RECORDS, ("title", "collection", "limit", "continuation"), ("title",), effect="read"),
         _entry(
             "history", READ_RECORDS, ("collection", *HISTORY_SELECTORS, "limit", "continuation"),
             ("collection",), effect="read",

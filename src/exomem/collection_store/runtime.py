@@ -990,6 +990,11 @@ def route_with_proof(command, vault_root, arguments, *, write=False):
     progress_review = command == "review_memory" and arguments.get("mode") == "plan-progress"
     if command not in _STORE_COMMANDS and not progress_review:
         return Routed(None)
+    if command == "record_memory" and arguments.get("action") == "find_title":
+        # This read certifies its own bounded canonical catalogue on the store thread.
+        from . import connection
+
+        return Routed(_server(root) if connection.store_path(root).is_file() else None)
     from . import ownership
 
     selector = arguments.get("collection", arguments.get("manifest_path"))
@@ -1050,6 +1055,8 @@ def titled_arguments(command, vault_root, arguments, *, write=False):
     from ..collection_profiles import PROFILES
     from . import capability
 
+    if command == "record_memory" and arguments.get("action") == "find_title":
+        return arguments  # The native catalogue resolves this read's optional collection selector.
     selector = arguments.get("collection")
     profile = next((profile.name for profile in PROFILES.values() if profile.tool == command), None)
     if profile is None or not isinstance(selector, str) or collection_refs.names_a_manifest(selector.strip()):

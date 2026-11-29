@@ -1,0 +1,179 @@
+"""Exact Records title pages release only rows already admitted collection-wide."""
+
+import shutil
+from pathlib import Path
+
+import pytest
+from test_agent_tool_surface import _call, _session
+from test_collection_store_service import _served_vault, coordinator, offline_create
+from test_collection_store_writer import CID
+from test_collection_store_writer import store as store
+from test_governance_egress import _external, _gov_dir, write_rule, write_scope
+from test_record_memory_query_route import tool
+
+from exomem import server, writer_lease
+from exomem import structured_collections as collections
+from exomem.collection_store import ownership, title_lookup
+from exomem.governance.principal import owner_principal, request_scope
+
+TWIN = "6f1c2d01-5c0f-4f8e-9a51-4a438d0b6b4a"
+TITLE = "The Glass Harbor"
+
+
+def manifest(cid, name, *, classification=""):
+    return f"""---
+type: collection
+exomem_id: {cid}
+title: {name}
+semantic_profile: records
+collection_version: 1
+schema_version: 1
+lifecycle: active
+storage:
+  strategy: sqlite
+  source: Items
+  format_version: 1
+indexes:
+  by_title:
+    keys: [{{field: work_name}}]
+title_lookup:
+  field: work_name
+  details: [edition]
+item_schema:
+  natural_key: [edition]
+  fields:
+    work_name: {{type: string, required: true{classification}}}
+    edition: {{type: string, required: true}}
+---
+"""
+
+
+def create(store, cid, name, **kwargs):
+    return store.create_collection(f"Knowledge Base/Records/{name}/_collection.md", manifest(cid, name, **kwargs),
+                                   why="Start the catalogue", scaffold=False)
+
+
+def add(store, cid, edition, title=TITLE):
+    return store.append_record(cid, item={"work_name": title, "edition": edition}, why="Catalogue a work")
+
+
+def lookup(store, *, who=None, **kwargs):
+    return tool(store, "record_memory", owner_principal(surface="mcp") if who is None else who,
+                action="find_title", title=TITLE, **kwargs)
+
+
+@pytest.fixture(autouse=True)
+def owner():
+    with request_scope(owner_principal(surface="mcp")):
+        yield
+
+
+def test_exact_namesakes_keep_provenance_and_resume_across_collections(store):
+    create(store, CID, "Archive")
+    create(store, TWIN, "Editions")
+    add(store, CID, "First")
+    add(store, CID, "Long", TITLE + " revisited")
+    add(store, TWIN, "Second")
+    first = lookup(store, limit=1)
+    assert "next_cursor" in first, first
+    second = lookup(store, limit=1, continuation=first["next_cursor"])
+    rows = first["matches"] + second["matches"]
+    assert [row["details"]["edition"] for row in rows] == ["First", "Second"]
+    assert [row["collection"]["title"] for row in rows] == ["Archive", "Editions"]
+    assert {collections.parse_record_ref(row["record_ref"])[0] for row in rows} == {CID, TWIN}
+    assert all(row["title"] == TITLE for row in rows)
+    assert first["coverage"] == second["coverage"] == "complete"
+    assert "next_cursor" not in second
+    assert lookup(store, collection="Editions")["matches"] == rows[1:]
+
+
+def test_mixed_row_admission_returns_only_covered_collections(store):
+    create(store, CID, "Archive")
+    create(store, TWIN, "Editions")
+    add(store, CID, "First")
+    held = add(store, TWIN, "Second")
+    write_scope(store.root, paths="Records/unused/**")
+    scope = _gov_dir(store.root) / "scopes" / "patterns.yaml"
+    ref = collections.record_ref(TWIN, held["item_key"])
+    scope.write_text(scope.read_text() + f'refs: ["{ref}"]\n')
+    write_rule(store.root, ceiling=0)
+
+    result = lookup(store, who=_external())
+    assert result["coverage"] == "partial"
+    assert [row["details"]["edition"] for row in result["matches"]] == ["First"]
+
+
+def test_hidden_title_is_absent_from_coverage_and_results(store):
+    create(store, CID, "Archive")
+    create(store, TWIN, "Editions", classification=", classification: location")
+    add(store, CID, "First")
+    add(store, TWIN, "Second")
+
+    result = lookup(store, who=_external())
+    assert result["coverage"] == "complete"
+    assert [row["details"]["edition"] for row in result["matches"]] == ["First"]
+
+
+def test_zero_hit_collection_change_withholds_first_page_and_continuation(store, monkeypatch):
+    create(store, CID, "Archive")
+    create(store, TWIN, "Editions")
+    add(store, CID, "First")
+    add(store, CID, "Reprint")
+    before = title_lookup.lookup
+
+    def write_before_release(writer, values, *, private):
+        payload = before(writer, values, private=private)
+        assert "next_cursor" in payload
+        assert add(store, TWIN, "Late edition")["outcome"] == "committed"
+        return payload
+
+    monkeypatch.setattr(title_lookup, "lookup", write_before_release)
+    result = lookup(store, limit=1)
+    assert result["coverage"] == "unavailable"
+    assert result["matches"] == []
+    assert "next_cursor" not in result
+
+
+def test_catalogue_overflow_refuses_before_loading_manifests(store, monkeypatch):
+    create(store, CID, "Archive")
+    create(store, TWIN, "Editions")
+    monkeypatch.setattr(collections, "_MAX_DISCOVERY_CANDIDATES", 1)
+
+    def fail_if_parsed(*args, **kwargs):
+        pytest.fail("an uncertified catalogue reached a manifest parser")
+
+    monkeypatch.setattr(ownership.collections, "parse_manifest_bytes", fail_if_parsed)
+    result = lookup(store)
+    assert result["coverage"] == "unavailable" and result["matches"] == []
+
+
+def test_public_mcp_searches_across_native_records_and_names_conflicting_arguments(tmp_path, monkeypatch):
+    root = _served_vault(tmp_path, monkeypatch, manifest(CID, "Archive"))
+    scaffold = Path(server.__file__).with_name("_scaffold") / "_Schema"
+    shutil.copytree(scaffold, root / "Knowledge Base" / "_Schema", dirs_exist_ok=True)
+    twin_manifest = tmp_path / "twin.md"
+    twin_manifest.write_text(manifest(TWIN, "Editions"))
+    monkeypatch.setattr(server, "load_dotenv", lambda *args, **kwargs: None)
+
+    async def scenario(client):
+        for collection, edition in ((CID, "First"), (TWIN, "Second")):
+            written = await _call(client, "add_record", {
+                "collection": collection, "item": {"work_name": TITLE, "edition": edition}, "why": "Catalogue a work",
+            })
+            assert "error" not in written, written
+        result = await _call(client, "query_records", {"title": TITLE})
+        assert result["coverage"] == "complete", result
+        assert {row["details"]["edition"] for row in result["matches"]} == {"First", "Second"}
+        invalid = await _call(client, "query_records", {"title": TITLE, "sort_by": "edition"})
+        assert invalid["error"]["code"] == "INVALID_ARGUMENT"
+        assert "sort_by" in invalid["error"]["message"]
+
+    with coordinator(tmp_path / "coordinator.sqlite"):
+        assert offline_create(root, tmp_path / "c.md", "Knowledge Base/Records/Archive/_collection.md",
+                              why="Start the catalogue") == 0
+        assert offline_create(root, twin_manifest, "Knowledge Base/Records/Editions/_collection.md",
+                              why="Start the catalogue") == 0
+        try:
+            _session(server.build_server(require_auth=False), scenario)
+        finally:
+            writer_lease.reset_managers_for_tests()

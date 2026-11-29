@@ -9678,9 +9678,18 @@ def invoke_command(
     from .vault_store import mode as vault_store_mode
     from .vault_store import read as vault_store_read
 
+    title_scope = nullcontext()
+    title_check = None
+    if command.name == "record_memory" and kwargs.get("action") == "find_title":
+        from .collection_store import title_lookup
+        from .query_engine import runtime as query_runtime
+
+        title_scope = query_runtime.deadline_scope(title_lookup.deadline())
+        title_check = title_lookup.check_ownership
+
     # The command's store-owned pages are decided on one store request per decision shape, dropped
     # with the command; a refused request withholds them together for the rest of it.
-    with ExitStack() as snapshot_scope, ownership.read_scope(injected[0]) as ownership_scope, \
+    with ExitStack() as snapshot_scope, title_scope, ownership.read_scope(injected[0], check=title_check) as ownership_scope, \
             disclosure_boundary(injected[0], command.name) as collector, \
             published_admission.deciding(), companions.request_byte_proofs():
         from .cli_ops import _AuditBudgetExhausted

@@ -435,6 +435,7 @@ class _CanonicalInspectionEvidence:
     inventory: bool = False
     history: _QueryHistoryState | None = None
     query_sources: _QuerySourceState | None = None
+    title_lookup: object | None = None
 
     def __reduce__(self) -> object:
         raise TypeError("canonical inspection evidence is process-local")
@@ -1461,6 +1462,44 @@ class OperationAuthorization:
         selection = self._summary_policy_release(cid, head)
         return bool(selection.uniform_rows_complete) and all(decision.level >= 6 for _s, decision in selection.held)
 
+    def admits_all_native_summary_rows(self, manifest, *, check) -> bool:
+        """Prove a native summary's committed row admission without reading any of its rows or holds."""
+        if (manifest.view_mode != "summary" or manifest.derived or manifest.storage.strategy != collections.SQLITE_STORAGE
+                or self.context is not None or self.failed or self.policy.blocked):
+            return False
+        contract = subject_factory(self.conn, manifest.collection_id, self.logical_vault_id)
+        path, _source, _layout, mode, metadata, declaration, make = contract[:7]
+        if mode != "summary" or path != manifest.path:
+            return False
+        prefix = f"exomem://{declaration.item_type}/{manifest.collection_id}/"
+        sample = make(prefix, 0, path, declaration.item_type,
+                      _json({"projects": metadata["projects"], "tags": [], "classes": []}), 1, "", "row")
+        if (self.decision(sample, session=False, mutation=False).level < egress.LEVEL_FULL
+                or lifecycle.tombstoned_below(self.tombstones, prefix) is not False):
+            return False
+
+        fixed = membership.evaluate_metadata_selectors(sample.basis.subject, self.policy)
+        varying = set()
+        for scope_id, scope in self.policy.scopes.items():
+            check()
+            # Treat row tags and classes as variable even when the current manifest omits their fields.
+            # Older committed rows can carry them, and deciding from their history would require a scan.
+            if (scope.tags or scope.classes or scope.exclude_tags or scope.exclude_classes
+                    or any(ref.startswith(prefix) for ref in (*scope.refs, *scope.exclude_refs))):
+                varying.add(scope_id)
+        if not varying:
+            return True
+
+        # Every possible match is a meet of fixed and varying decisions. Options can change that meet.
+        for scope_id in fixed | varying:
+            check()
+            if not self._scopes_released(sample.basis, (scope_id,)):
+                return False
+        if fixed - varying:
+            return True  # At least one selector matches every possible row.
+        residual = self.policy.residual_scope_id
+        return self._scopes_released(sample.basis, () if residual is None else (residual,))
+
     def _summary_policy_release(self, cid, head):
         """Share row variation, held decisions and representative admission with reporting."""
         manifest, decision = head
@@ -2078,12 +2117,14 @@ class OperationAuthorization:
             current.append((key, row_source(manifest, row), public_version))
         return current_manifest, tuple(current)
 
-    def _inspection_proof(self, handle, selections, references, *, inventory=False, history=None, query_sources=None):
+    def _inspection_proof(self, handle, selections, references, *, inventory=False, history=None, query_sources=None,
+                          title_lookup=None):
         from . import views
 
         return _CanonicalInspectionEvidence(
             self.root.resolve(), handle._inspection_identity, tuple(sorted(views.store_identity(self.conn).items())),
             self.who, self.purpose, selections, references, "", _METADATA_SEAL, inventory, history, query_sources,
+            title_lookup,
         )
 
     def validate_inspection_projection(self, payload, handle, *, writer=None):

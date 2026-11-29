@@ -341,10 +341,14 @@ def resolve(operation, manifest):
     tables = tuple(replace(table, columns=tuple(column for column in table.columns
                                                 if admits_member(selected, (table.field, column.field))))
                    for table in manifest.child_tables if table.field in selected)
+    lookup = manifest.title_lookup
+    if lookup is not None:
+        lookup = (replace(lookup, details=tuple(name for name in lookup.details if whole_value(selected.get(name))))
+                  if whole_value(selected.get(lookup.field)) else None)
     visible = replace(manifest, schema=replace(manifest.schema,
                       fields=MappingProxyType({name: spec for name, spec in manifest.schema.fields.items() if name in selected}),
                       natural_key=tuple(name for name in manifest.schema.natural_key if name in selected)),
-                      child_tables=tables)
+                      child_tables=tables, title_lookup=lookup)
     # A false refusal hides the unresolved field from recipients; accepting could disclose a private subtree.
     # The store records the scheme; a manifest parsed from its text carries the default.
     scheme = operation.conn.execute("SELECT item_key_scheme FROM collections WHERE collection_id=?",
