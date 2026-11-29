@@ -608,7 +608,6 @@ class Drained:
     cut: bool = False
     dependency_batches: int = 0
     name_lookup_work: bool = False
-    name_mention_steps: int = 0
 
 
 def drain(
@@ -906,7 +905,6 @@ def _walk_name_mentions(root: Path, writer: CollectionWriter, result: Drained) -
             result.stopped = True
         return True
     result.batches += 1
-    result.name_mention_steps += 1
     resident_catalogue.advance(root, before, after)
     find.on_store_commit(root, before, after, (), (), ())
     _signal()
