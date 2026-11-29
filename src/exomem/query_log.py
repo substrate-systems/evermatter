@@ -392,6 +392,7 @@ def log_activation_call(
     duration_ms: float | None = None,
     conversation: Mapping[str, Any] | None = None,
     spans: list[dict[str, Any]] | None = None,
+    leaf_budget: Mapping[str, object] | None = None,
 ) -> None:
     """Append one host-local row for an activate_context call. Best-effort.
 
@@ -472,7 +473,9 @@ def log_activation_call(
             "episode_due": "episode_due" in body,
             # What the call ledger records for the same call: null is unknown, never "not limited".
             "activation_result": activation_result.of_packet(packet),
-            "budget": budget.as_ledger_block() if budget is not None else None,
+            "budget": leaf_budget if leaf_budget is not None else (
+                budget.as_ledger_block() if budget is not None else None
+            ),
             "conversation": {
                 "state": str((conversation or {}).get("state") or "absent"),
                 "recent": int((conversation or {}).get("recent") or 0),

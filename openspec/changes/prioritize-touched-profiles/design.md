@@ -18,6 +18,8 @@ Reuse the fitted block's order for emission. Keep ancestor interleaving when the
 
 Record the fitting decision in the private invocation when it changes the order for a nonempty block. Recheck full-source access at the packet guard and after the command filters the reply. If access narrows, withhold the reply, continuation and compiled generation. Record served context and one-time notices only after the final check passes. The caller can retry under the current scope and receive any notice still due. A vocabulary notice claims its delivery only if its starting cursor still matches the current cursor.
 
+Keep the activation's elapsed time and budget measurement at the existing leaf boundary. Log the delivered fields from the released reply. For overlapping upkeep replies, a reply without a notice leaves an already prepared notice eligible for the same session opening. Check and record upkeep delivery under one lock.
+
 ## Cost and verification
 
 The recall load target is 20,000 pages, about 100,000 units and 120,000 edges. The activation p95 allowance is 10%. Ordering runs on the existing domain list with at most eight direct domains. The fitter and terminal guard use the existing source-access check. The change adds no query over vault data and no model call.

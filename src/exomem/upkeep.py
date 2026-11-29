@@ -29,6 +29,7 @@ import threading
 import time
 from collections import OrderedDict
 from collections.abc import Callable
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -783,7 +784,17 @@ _monotonic = time.monotonic
 _wall = time.time
 
 _DELIVERY_LOCK = threading.Lock()
-_LAST_SEEN: OrderedDict[tuple[str, ...], float] = OrderedDict()
+
+
+@dataclass
+class _SessionActivity:
+    seen: float
+    opened_from: object | None
+    token: object = field(default_factory=object)
+    notice_sent: bool = False
+
+
+_LAST_SEEN: OrderedDict[tuple[str, ...], _SessionActivity] = OrderedDict()
 _VAULT_LAST: dict[str, float] = {}
 _KEY_DAY: dict[tuple[str, ...], tuple[str, int]] = {}
 _PENDING: list[tuple[str, str, str, float]] = []
@@ -849,18 +860,10 @@ def _caller_hash(key: tuple[str, ...]) -> str:
     return hashlib.sha256("\0".join(key).encode("utf-8", "surrogatepass")).hexdigest()[:16]
 
 
-def _session_start(key: tuple[str, ...], now: float, *, record: bool = True) -> bool:
-    """Check whether this activation opens a session, and record it when released."""
+def _session_start(activity: _SessionActivity | None, now: float) -> bool:
     from . import capture_sweep
 
-    with _DELIVERY_LOCK:
-        last = _LAST_SEEN.get(key)
-        if record:
-            _LAST_SEEN[key] = now
-            _LAST_SEEN.move_to_end(key)
-            while len(_LAST_SEEN) > LEDGER_CAP:
-                _LAST_SEEN.popitem(last=False)
-    return last is None or now - last >= capture_sweep.QUIET_SECONDS
+    return activity is None or now - activity.seen >= capture_sweep.QUIET_SECONDS
 
 
 def _utc_day(wall: float) -> str:
@@ -868,26 +871,26 @@ def _utc_day(wall: float) -> str:
 
 
 def _caps_allow(key: tuple[str, ...], vault: str, now: float, wall: float) -> bool:
-    with _DELIVERY_LOCK:
-        last = _VAULT_LAST.get(vault)
-        if last is not None and now - last < VAULT_SPACING_SECONDS:
-            return False
-        day, count = _KEY_DAY.get(key, ("", 0))
-        return not (day == _utc_day(wall) and count >= PER_KEY_DAILY_CAP)
+    # The caller holds _DELIVERY_LOCK.
+    last = _VAULT_LAST.get(vault)
+    if last is not None and now - last < VAULT_SPACING_SECONDS:
+        return False
+    day, count = _KEY_DAY.get(key, ("", 0))
+    return not (day == _utc_day(wall) and count >= PER_KEY_DAILY_CAP)
 
 
 def _note_delivery(
     key: tuple[str, ...], vault: str, row: dict[str, Any], now: float, wall: float
 ) -> None:
+    # Keep the limit check and the delivery in the same critical section.
     today = _utc_day(wall)
-    with _DELIVERY_LOCK:
-        _VAULT_LAST[vault] = now
-        day, count = _KEY_DAY.get(key, ("", 0))
-        _KEY_DAY[key] = (today, count + 1 if day == today else 1)
-        if len(_KEY_DAY) > LEDGER_CAP:
-            _KEY_DAY.pop(next(iter(_KEY_DAY)))
-        _PENDING.append((str(row["id"]), str(row["fingerprint"]), _caller_hash(key), wall))
-        del _PENDING[:-PENDING_CAP]
+    _VAULT_LAST[vault] = now
+    day, count = _KEY_DAY.get(key, ("", 0))
+    _KEY_DAY[key] = (today, count + 1 if day == today else 1)
+    if len(_KEY_DAY) > LEDGER_CAP:
+        _KEY_DAY.pop(next(iter(_KEY_DAY)))
+    _PENDING.append((str(row["id"]), str(row["fingerprint"]), _caller_hash(key), wall))
+    del _PENDING[:-PENDING_CAP]
 
 
 def pending_deliveries() -> list[tuple[str, str, str, float]]:
@@ -1026,54 +1029,70 @@ def _attach(
         return
     now, wall = _monotonic(), _wall()
     vault = str(vault_root)
+    with _DELIVERY_LOCK:
+        previous = _LAST_SEEN.get(key)
+        starts = _session_start(previous, now)
+        opened_from = previous.token if previous is not None else None
+        can_deliver = starts and _caps_allow(key, vault, now, wall)
     row = None
     charge = 0
-    if after_release is not None:
-        def finish(released: dict[str, Any]) -> None:
-            _finish_packet(released, key, vault, row, charge)
-
-        after_release.append(finish)
-    if not _session_start(key, now, record=after_release is None):
-        return
-    if envelope.active().get("structural_suggestions") == "off":
-        return
     block: dict[str, Any] = {}
-    failure = dreamer.failure()
-    if failure is not None:
-        block = {"status": "failed", "since": failure.get("since")}
-    if not working_set.budget_exhausted("working_set.upkeep") and _caps_allow(
-        key, vault, now, wall
-    ):
-        chosen = _choose(vault_root, packet, key, wall, egress=egress)
-        if chosen is not None:
-            row, item = chosen
-            block["items"] = [item]
-            charge = len(item_text(item))
-            budget = packet.setdefault("budget", {})
-            budget["used_chars"] = int(budget.get("used_chars") or 0) + charge
-            if after_release is None:
-                _note_delivery(key, vault, row, now, wall)
+    if starts and envelope.active().get("structural_suggestions") != "off":
+        failure = dreamer.failure()
+        if failure is not None:
+            block = {"status": "failed", "since": failure.get("since")}
+        if can_deliver and not working_set.budget_exhausted("working_set.upkeep"):
+            chosen = _choose(vault_root, packet, key, wall, egress=egress)
+            if chosen is not None:
+                row, item = chosen
+                block["items"] = [item]
+                charge = len(item_text(item))
+                budget = packet.setdefault("budget", {})
+                budget["used_chars"] = int(budget.get("used_chars") or 0) + charge
     if block:
         packet["upkeep"] = block
 
+    def finish(released: dict[str, Any]) -> None:
+        _finish_packet(released, key, vault, opened_from, row, charge)
+
+    if after_release is None:
+        finish(packet)
+    else:
+        after_release.append(finish)
+
 
 def _finish_packet(
-    packet: dict[str, Any], key: tuple[str, ...], vault: str, row: dict[str, Any] | None, charge: int,
+    packet: dict[str, Any], key: tuple[str, ...], vault: str, opened_from: object | None,
+    row: dict[str, Any] | None, charge: int,
 ) -> None:
     from . import context_views
 
     now, wall = _monotonic(), _wall()
-    first = _session_start(key, now)
     block = packet.get("upkeep")
-    if not first:
-        packet.pop("upkeep", None)
-    elif row is not None and block and block.get("items"):
-        if _caps_allow(key, vault, now, wall):
-            _note_delivery(key, vault, row, now, wall)
-            return
-        block.pop("items")
-        if not block:
+    with _DELIVERY_LOCK:
+        activity = _LAST_SEEN.get(key)
+        if _session_start(activity, now):
+            activity = _SessionActivity(now, activity.token if activity is not None else None)
+            _LAST_SEEN[key] = activity
+        assert activity is not None
+        activity.seen = max(activity.seen, now)
+        _LAST_SEEN.move_to_end(key)
+        while len(_LAST_SEEN) > LEDGER_CAP:
+            _LAST_SEEN.popitem(last=False)
+        # Replies prepared for the same opening may finish in either order.
+        if block and (activity.opened_from is not opened_from or activity.notice_sent):
             packet.pop("upkeep", None)
+        elif block:
+            if row is not None and block.get("items"):
+                if _caps_allow(key, vault, now, wall):
+                    _note_delivery(key, vault, row, now, wall)
+                    activity.notice_sent = True
+                    return
+                block.pop("items")
+            if block:
+                activity.notice_sent = True
+            else:
+                packet.pop("upkeep", None)
     if charge:
         context_views.count_attached(packet, -charge)
 

@@ -17,6 +17,7 @@ from types import SimpleNamespace
 import pytest
 import yaml
 from conftest import initialize_vault_state_offline
+from test_activation_log import activation_log as activation_log
 from test_activation_related_pages import AXIS, FINGERPRINT, _passages, _planted_vault, _random_unit, _toward_turn
 from test_context_catalogue import _built, _page, _write
 from test_episode_nudge import _as_mcp_caller
@@ -439,7 +440,7 @@ def test_profile_fitting_refuses_a_reply_if_full_source_access_narrows(profiles_
     assert not packet["generation"].get("index_generation")
 
 
-def test_profile_fitting_refuses_access_narrowed_at_dispatch(profiles_vault, monkeypatch) -> None:
+def test_profile_fitting_refuses_access_narrowed_at_dispatch(profiles_vault, activation_log, monkeypatch) -> None:
     saved = _save_domains(profiles_vault, {"upsert": {"field-survey": {"label": "Field survey"}}})
     assert saved["saved"]
     _refresh(profiles_vault)
@@ -484,6 +485,10 @@ def test_profile_fitting_refuses_access_narrowed_at_dispatch(profiles_vault, mon
     }
     next_turn = _activate(profiles_vault, BOTH_TURN, session="retry-profile-activation")
     assert not {"vocabulary_delta", "upkeep", "episode_due"} & next_turn.keys()
+    rows = [json.loads(line) for line in activation_log.read_text().splitlines()]
+    assert [(row["outcome"], row["episode_due"]) for row in rows] == [
+        ("abstained", False), ("served", True), ("served", False),
+    ]
 
 
 def test_empty_profile_block_cannot_refuse_an_unrelated_turn(profiles_vault, monkeypatch) -> None:

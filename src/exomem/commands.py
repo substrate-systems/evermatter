@@ -7619,16 +7619,29 @@ def op_activate_context(
         raise
     finally:
         try:
-            query_log.log_activation_call(
-                vault_root, packet=packet, client=client, session=session,
-                outcome=outcome, error_code=error_code,
+            record = partial(
+                query_log.log_activation_call, vault_root, client=client, session=session,
                 duration_ms=round((time.perf_counter() - started) * 1000, 3),
                 conversation=bounded.counts if bounded is not None else None,
                 spans=[{"name": name, "ms": stage["ms"]}
                        for name, stage in observation_timings.stages.items() if "ms" in stage],
             )
+            leaf_budget = None
+
+            def observe(released: Any, failure: BaseException | None) -> None:
+                if failure is None:
+                    record(packet=released, outcome=outcome, error_code=error_code, leaf_budget=leaf_budget)
+                else:
+                    record(packet=None, outcome="error", error_code=type(failure).__name__, leaf_budget=leaf_budget)
+
+            if outcome is None and egress_module.defer_activation_observation(vault_root, observe):
+                active_budget = request_budget_module.current()
+                if active_budget is not None:
+                    leaf_budget = active_budget.as_ledger_block()
+            else:
+                observe(packet, None)
         finally:
-            # After the row, so it reads the leaf's budget; before the caller, so the request's budget names what the leaf left out.
+            # Record the leaf budget before merging its omissions back into the caller's budget.
             activation_scope.close()
             if bound_token is not None:
                 request_budget_module.reset_current(bound_token)

@@ -116,6 +116,7 @@ _PROFILE_FIT_SOURCE = object()
 class _ProfileFitRelease:
     purpose: str | None
     deliveries: list[Callable[[dict[str, Any]], None]] = field(default_factory=list)
+    observe: Callable[[Any, BaseException | None], None] | None = None
 
 
 def _profile_fit_release(vault_root: Path) -> _ProfileFitRelease | None:
@@ -127,6 +128,16 @@ def profile_fit_deliveries(vault_root: Path) -> list[Callable[[dict[str, Any]], 
     """Once-only notices wait when dispatch still has to authorize the fitted reply."""
     release = _profile_fit_release(vault_root)
     return release.deliveries if release is not None else None
+
+
+def defer_activation_observation(
+    vault_root: Path, observe: Callable[[Any, BaseException | None], None],
+) -> bool:
+    release = _profile_fit_release(vault_root)
+    if release is None:
+        return False
+    release.observe = observe
+    return True
 
 
 class SelectorCoverageError(RuntimeError):
@@ -6841,20 +6852,31 @@ def postfilter(
     reprove_aggregate: bool = False,
 ) -> Any:
     """Release a whole result under an optional request-owned allowance."""
-    with request_budget.checking(checkpoint), (
-        policy_module.outside_request_policy_snapshot() if reprove_aggregate else nullcontext()
-    ):
-        request_budget.checkpoint()
-        value = _postfilter(command_name, result, vault_root, request_kwargs=request_kwargs)
-        request_budget.checkpoint()
-        if reprove_aggregate:
-            # Filtering cannot remove a withheld page's contribution from aggregate counts.
-            with state_paths.outside_resolution_scope(), state_paths.resolution_scope():
-                refusal = owner_only_aggregate(vault_root, checkpoint=checkpoint)
+    release = _profile_fit_release(Path(vault_root)) if command_name == "activate_context" else None
+    value = None
+    failure: BaseException | None = None
+    try:
+        with request_budget.checking(checkpoint), (
+            policy_module.outside_request_policy_snapshot() if reprove_aggregate else nullcontext()
+        ):
             request_budget.checkpoint()
-            if refusal is not None:
-                return refusal
-        return value
+            value = _postfilter(command_name, result, vault_root, request_kwargs=request_kwargs)
+            request_budget.checkpoint()
+            if reprove_aggregate:
+                # Filtering cannot remove a withheld page's contribution from aggregate counts.
+                with state_paths.outside_resolution_scope(), state_paths.resolution_scope():
+                    refusal = owner_only_aggregate(vault_root, checkpoint=checkpoint)
+                request_budget.checkpoint()
+                if refusal is not None:
+                    value = refusal
+            return value
+    except BaseException as error:
+        failure = error
+        raise
+    finally:
+        if release is not None and release.observe is not None:
+            observe, release.observe = release.observe, None
+            observe(value if failure is None else None, failure)
 
 
 def _postfilter(
