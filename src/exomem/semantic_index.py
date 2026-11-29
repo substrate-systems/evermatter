@@ -413,11 +413,20 @@ def selected_parent_index_state(
         )
         selected = replace(neutral, document=replace(neutral.document, units=units), definitions_unavailable=True)
         return _bind_selected_unit_refs(root, selected, bind=bind_references)
+    return _bind_selected_unit_refs(
+        root, interpret_admitted_parent(neutral, definitions), bind=bind_references,
+    )
+
+
+def interpret_admitted_parent(
+    neutral: SemanticParentIndexState, definitions: instances.PageDefinitions,
+) -> SemanticParentIndexState:
+    """Interpret an exact parent parse with definitions its owner has already admitted."""
     language = definitions.snapshots["categories"].typed
     relations = definitions.snapshots["relations"].typed
     language_hash, relation_hash = _registry_hashes(language, relations)
     if (language_hash, relation_hash) == (neutral.language_registry_hash, neutral.relation_registry_hash):
-        return _bind_selected_unit_refs(root, replace(neutral, definitions=definitions), bind=bind_references)
+        return replace(neutral, definitions=definitions)
     document = semantic_units.parse_semantic_units(
         neutral.body,
         candidates=neutral.candidates,
@@ -426,9 +435,7 @@ def selected_parent_index_state(
         relation_registry=relations, include_legacy_relations=True, retain_unknown_relations=True,
         project=None, page_type=str(neutral.frontmatter.get("type") or "") or None,
     )
-    return _bind_selected_unit_refs(
-        root, replace(neutral, document=document, definitions=definitions), bind=bind_references,
-    )
+    return replace(neutral, document=document, definitions=definitions)
 
 
 def _bind_selected_unit_refs(
