@@ -2068,7 +2068,6 @@ def test_a_queued_records_fallback_returns_the_page_when_its_receipt_commits(ser
 
     from exomem import access, request_budget
     from exomem.governance import egress
-    from exomem.governance.authorization_request import AuthorizationContextUnavailable
     from exomem.query_engine.runtime import PROFILES, Deadline, current_queued_checkpoint
 
     root, server = service.root, runtime._server(service.root)
@@ -2101,10 +2100,10 @@ def test_a_queued_records_fallback_returns_the_page_when_its_receipt_commits(ser
         release.set()
         return False
 
-    def queue_after_using_cpu(deadline):
+    def queue_after_using_cpu(deadline, **_route):
         nonlocal caller_cpu
         caller_cpu = cpu_slice_seconds
-        return queue_checkpoint(deadline)
+        return queue_checkpoint(deadline)  # The shared allowance of a fallback after charged row visits.
 
     def emit_at_deadline(collector, **kwargs):
         nonlocal worker_cpu
@@ -2152,8 +2151,9 @@ def test_a_queued_records_fallback_returns_the_page_when_its_receipt_commits(ser
                 assert timeout.value.code == "QUERY_TIMEOUT"
                 assert not receipts
             elif cut == "receipt-free-access-change":
-                with pytest.raises(AuthorizationContextUnavailable):
+                with pytest.raises(OpError) as busy:
                     call(root, "record_memory", **query)
+                assert busy.value.code == "COLLECTION_STORE_BUSY"
                 assert not receipts
             else:
                 result = call(root, "record_memory", **query)

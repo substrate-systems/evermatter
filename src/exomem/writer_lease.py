@@ -9696,7 +9696,6 @@ def invoke_command(
     from .collection_store import preview as store_preview
     from .governance import companions, lifecycle, policy
     from .governance.authorization_request import (
-        AuthorizationContextUnavailable,
         current_records_release,
         records_snapshot_principal,
     )
@@ -9766,11 +9765,9 @@ def invoke_command(
                     current_access = access.publication_policy_snapshot(root) if empty else None
                     if (current_access is None or current_access.fingerprint != access_stamp
                             or not lifecycle.receipt_markers_absent(root, request_budget.checkpoint)):
-                        if detached is not None:
-                            request_budget.checkpoint()
-                            # A retry after the source cutoff could select a later snapshot.
-                            raise store_connection.busy("Records authority changed before the query could be released")
-                        raise AuthorizationContextUnavailable()
+                        request_budget.checkpoint()
+                        # A retry starts after this source cutoff and takes the route the new authority allows.
+                        raise store_connection.busy("Records authority changed before the query could be released")
                     if transport_release is not None:
                         transport_release.require_boundary(same_as=wire_revision)
                 yield
@@ -9797,7 +9794,8 @@ def invoke_command(
                             or not snapshot_scope.enter_context(lifecycle.marker_free_records(
                                 root, request_budget.checkpoint,
                             ))):
-                        raise AuthorizationContextUnavailable()
+                        # Authority changed after routing; a retry takes the route the new authority allows.
+                        raise store_connection.busy("Records authority changed before the query could be released")
                     snapshot_scope.enter_context(access.bind_bounded_policy(root, state))
                     queued_access = state[0]
                 if detached:

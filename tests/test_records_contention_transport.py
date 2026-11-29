@@ -383,7 +383,7 @@ async def test_records_wire_disclosure_matches_the_sidecar_commit(
                 assert "Witnessed row" not in response.text
                 assert "QUERY_TIMEOUT" in response.text
                 assert not committed_disclosures
-            elif cut == "new-hold":
+            elif cut == "new-hold" or cut.startswith("queued-"):
                 assert "Witnessed row" not in response.text
                 assert "COLLECTION_STORE_BUSY" in response.text
                 assert not committed_disclosures
