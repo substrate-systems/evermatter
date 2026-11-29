@@ -247,6 +247,70 @@ def test_class_withheld_row_does_not_change_summary_snapshot_or_inspection(store
     assert changed[0]["snapshot"] != before[0]["snapshot"]
 
 
+def test_fenced_owner_reads_a_released_summary_instead_of_the_persisted_rollup(stored, writer, monkeypatch, tmp_path):
+    import json
+
+    from test_collection_store_summary import summary_text
+    from test_collection_store_writer import CID, KEY, OTHER, manifest_path, manifest_text
+    from test_governance_egress import SCOPE_ID
+
+    from exomem.collection_store.preview import preview_store
+    from exomem.governance import egress, policy
+    from exomem.governance.principal import (
+        ClientBinding,
+        OriginSessionBinding,
+        RequestPrincipal,
+        library_scope,
+        request_scope,
+    )
+
+    cid = "e8494be0-04b0-4fd8-8bdd-9b7daa2bc366"
+    manifest = summary_text(manifest_text()).replace(CID, cid).replace("Work", "Findings")
+    path = manifest_path().replace("/Work/", "/Findings/")
+    source = "Knowledge Base/Sources/Seed.md"
+    raw = (b"---\ntype: source\nexomem_id: aa557913-9c8b-4e2a-befa-eccb78f6bc00\n"
+           b"sensitivity: [health]\n---\n# Seed\n")
+    with library_scope():
+        write.commit(writer, put(source, raw))
+        writer.create_collection(path, manifest, why="create records", scaffold=False)
+        writer.append_record(cid, item={"title": "Open"}, item_key=KEY, why="observe")
+        writer.reconcile_views()
+    (summary_path,) = writer.connection.execute(
+        "SELECT path FROM projection_state WHERE collection_id = ? AND kind = 'summary'", (cid,),
+    ).fetchone()
+    rule = f"governance_version: 1\nid: {SCOPE_ID}\nsensitivity: [health]\n"
+    compiled = policy.compile_documents({"scopes/health.yaml": rule.encode()})
+    config = tmp_path / "boundary.json"
+    config.write_text(json.dumps({"version": 1, "default_denied_scope_ids": [SCOPE_ID], "clients": []}))
+    fenced = RequestPrincipal("owner", surface="mcp", issuer_family="mcp-oauth:fixture", remote_owner=True,
+        client_binding=ClientBinding("urn:fixture:issuer", "limited"),
+        origin_session=OriginSessionBinding("fixture-session", "fixture-generation", "fixture-audience"))
+
+    def observe():
+        persisted = (stored / summary_path).read_bytes()
+        with request_scope(fenced), monkeypatch.context() as fixture, preview_store(stored, writer.handle) as bound:
+            fixture.setenv("EXOMEM_CONNECTOR_BOUNDARY_CONFIG", str(config))
+            fixture.setattr(policy, "load", lambda _root: compiled)
+            assert egress.caller_restricted(stored, principal=fenced)
+            with bound.read_snapshot():
+                assert bound._operation.field_plan(bound._operation.field_manifest(cid)).owner
+                assert bound._operation.projection_decision(summary_path).level == 0
+            page = egress.annotate_page(stored, {"path": summary_path}, principal=fenced,
+                                        snapshot_content=persisted, include_raw=True)
+            return persisted, page
+
+    persisted, visible = observe()
+    assert b"1 committed rows" in persisted
+    assert visible["frontmatter"]["metric"] == "released rows"
+    assert visible["frontmatter"]["value"] == 1
+    with library_scope():
+        writer.append_record(cid, item={"title": "Cited"}, item_key=OTHER, sources=(source,), why="observe")
+        writer.reconcile_views()
+    persisted, after = observe()
+    assert b"2 committed rows" in persisted
+    assert after == visible
+
+
 @pytest.mark.parametrize("committed", [False, True])
 def test_inherited_worker_snapshot_cannot_mix_revisions(stored, writer, committed):
     """A worker may join only the request's revision; a raced worker tells the caller to retry."""

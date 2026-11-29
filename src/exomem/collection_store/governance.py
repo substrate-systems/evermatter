@@ -2340,8 +2340,7 @@ class OperationAuthorization:
         if projection is not None and projection[2] == "history":
             return (self.manifest_subject(cid),)
         if projection is not None and projection[2] == "summary":
-            release = self.summary_release(cid)
-            return (release.manifest,) if release is not None else ()
+            return (self.manifest_subject(cid),)
         if path == manifest_path:
             if projection is not None and projection[2] != "manifest":
                 return ()
@@ -2444,7 +2443,7 @@ class OperationAuthorization:
         manifest = self.field_manifest(targets[0].collection_id)
         plan = self.field_plan(manifest)
         projection_kind = self.conn.execute("SELECT kind FROM projection_state WHERE path=?", (path,)).fetchone()
-        if not plan.owner and projection_kind == ("summary",):
+        if projection_kind == ("summary",) and (self._class_restricted or not plan.owner):
             # The stored page carries private stamps; direct reads use the canonical released overview instead.
             return Decision(0), True
         if not self.holds_every_field(manifest):

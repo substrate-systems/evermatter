@@ -6162,14 +6162,15 @@ def _annotate_page(
     policy = policy_module.load(vault_root)
     who = principal if principal is not None else effective_principal()
     held = snapshot_content.encode("utf-8") if isinstance(snapshot_content, str) else snapshot_content
-    if not content_permits(vault_root, rel_path, who, snapshot=held):
-        return None
-
     from ..collection_store.preview import released_summary
 
+    if not policy.sensitivity_scopes and not content_permits(vault_root, rel_path, who, snapshot=held):
+        return None
     is_summary, summary = released_summary(vault_root, rel_path, who, include_raw=include_raw)
     if is_summary:
         return summary
+    if policy.sensitivity_scopes and not content_permits(vault_root, rel_path, who, snapshot=held):
+        return None
 
     if _file_policy_empty(vault_root, policy, rel_path=rel_path):
         # No configured audience: the owner reads origin metadata as written.

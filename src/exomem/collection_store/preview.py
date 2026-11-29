@@ -11,7 +11,7 @@ import time
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager, nullcontext, suppress
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import cache, wraps
 from pathlib import Path
 from types import SimpleNamespace
@@ -668,10 +668,21 @@ def released_summary(vault_root, path, principal, *, include_raw=False):
             return False, None
         manifest = operation.field_manifest(row[0])
         plan = operation.field_plan(manifest)
-        if plan.owner:
+        if plan.owner and not operation._class_restricted:
             return False, None
         from .summary import released_page
 
+        if operation._class_policy:
+            # Egress defers its own path check to this one under a class policy, so every caller that reaches here is checked.
+            from ..governance import raw_protection
+
+            subject = operation.manifest_subject(row[0])
+            projected = replace(subject, basis=replace(
+                subject.basis, subject=replace(subject.basis.subject, path=path),
+            ))
+            if (operation.decision(subject).level < 6 or operation.decision(projected).level < 6
+                    or not raw_protection.permits(vault_root, path, principal)):
+                return True, None
         return True, released_page(operation, plan.manifest, path, include_raw=include_raw)
 
 
