@@ -8,10 +8,11 @@ from __future__ import annotations
 
 import asyncio
 
+import pytest
 from fastmcp import Client
 from test_upload_endpoint import _client
 
-from exomem import preserve, readiness
+from exomem import preserve, readiness, writer_lease
 from exomem.collection_store import connection
 from exomem.governance import egress
 
@@ -73,3 +74,35 @@ def test_a_busy_download_names_download_files_as_its_retry(vault, monkeypatch):
 
     assert error["code"] == "COLLECTION_STORE_BUSY"
     assert error["retry"]["tool"] == "download_files"
+
+
+@pytest.mark.parametrize(("operation", "command"), [
+    # Each operation's kind is its command's default, which the retry must keep to name the tool.
+    ("media.video", "read_media"),
+    ("files.overview", "browse_memory"),
+])
+def test_a_busy_read_at_its_default_kind_names_the_public_tool(vault, monkeypatch, operation, command):
+    page = _stored_page(vault)
+    mcp = _server(vault, monkeypatch)
+    dispatch = writer_lease.invoke_command
+
+    def store_mid_mutation(leaf, *injected, **kwargs):
+        # The store is mid-mutation before the leaf runs, so no leaf check answers first.
+        if leaf.name == command:
+            raise connection.busy("the store is mid-mutation")
+        return dispatch(leaf, *injected, **kwargs)
+
+    monkeypatch.setattr(writer_lease, "invoke_command", store_mid_mutation)
+
+    async def call():
+        async with Client(mcp) as client:
+            arguments = {"path": page} if command == "read_media" else {}
+            result = await client.call_tool(
+                "inspect_memory", {"operation": operation, "arguments": arguments}, raise_on_error=False,
+            )
+            return result.structured_content
+
+    error = asyncio.run(call())["error"]
+
+    assert error["code"] == "COLLECTION_STORE_BUSY", error
+    assert error["retry"]["tool"] == "inspect_memory"

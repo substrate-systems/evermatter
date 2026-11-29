@@ -540,25 +540,26 @@ def test_an_agent_follows_a_picture_search_hit_to_the_picture(served):
     assert shown.content[-1].type == "image"
 
 
-def test_a_surface_that_withholds_image_view_gets_no_picture_move():
-    """A Cloud cell withholds the image kind: a move that names it would invite a call that fails."""
-    from dataclasses import replace
+def test_a_cloud_cell_move_names_only_the_calls_it_serves(monkeypatch):
+    """A Cloud cell withholds the image kind and, without the upload bridge, downloads.
 
+    A move that named either would invite a call that fails.
+    """
     from exomem import capabilities, read_next_action
     from exomem.public_surface import public_surface
 
-    withheld = tuple(
-        replace(command, renderings=tuple(
-            replace(rendering, variants=tuple(v for v in rendering.variants if v.action != "image"))
-            for rendering in command.renderings
-        )) if command.name == "read_media" else command
-        for command in commands.product_commands_for("mcp")
-    )
+    monkeypatch.setenv("EXOMEM_MEDIA_ENGINES", "frames")  # the cell serves video frames, not image decoding
+    served = commands.product_commands_for("mcp", cloud=True)
     cell = capabilities.ActiveSurfaceDescriptor(
-        surface="mcp", profile="cloud", tier2_enabled=True, tool_shape="public",
-        product_commands=public_surface().listed_names(withheld), contributing_commands=withheld,
+        surface="mcp", profile="product-cloud", tier2_enabled=True, tool_shape="public",
+        product_commands=public_surface().listed_names(served), contributing_commands=served,
     )
-    hit = {"path": "Photos/a.jpg.md", "media_type": "image", "media_file": "Photos/a.jpg"}
+    photo = {"path": "Photos/a.jpg.md", "media_type": "image", "media_file": "Photos/a.jpg"}
+    clip = {"path": "Clips/b.mp4.md", "media_type": "video", "media_file": "Clips/b.mp4"}
 
     with capabilities.active_surface(cell):
-        assert read_next_action.move({"hits": [hit]}, search=True) is None
+        assert read_next_action.move({"hits": [photo]}, search=True) is None
+        move = read_next_action.move({"hits": [photo, clip]}, search=True)
+
+    assert move["args"] == {"operation": "media.video", "arguments": {"path": "Clips/b.mp4"}}
+    assert "image" not in move["say"] and "download" not in move["say"]

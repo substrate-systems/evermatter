@@ -951,14 +951,16 @@ def bind_vault(
         """The arguments the caller set, which the refusal spells its retry from.
 
         FastMCP passes every default, and a default that the public tool lacks makes the retry unspellable
-        for it. The registered selector stays: it names the public tool even at its default.
+        for it. A selector stays even at its default, because it names the public tool: the one egress
+        registers, and each rendering's (`read_media`'s `media`, `browse_memory`'s `mode`).
         """
         from .governance.egress import selector_for_command
 
-        selector = selector_for_command(command.name) if command is not None else None
+        selectors = {selector_for_command(command.name)} if command is not None else set()
+        selectors.update(rendering.selector for rendering in getattr(command, "renderings", ()) if rendering.selector)
         return {
             key: value for key, value in kwargs.items()
-            if key == selector or key not in defaults or value != defaults[key]
+            if key in selectors or key not in defaults or value != defaults[key]
         }
 
     def wrapper(**kwargs):

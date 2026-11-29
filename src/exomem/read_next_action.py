@@ -6,6 +6,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from . import activation_result, capabilities, working_set_resolve
+from .operation_entries import format_call
 
 # Protocol prose bound, reserved before activation packet caching.
 MAX_CHARS = 240
@@ -28,44 +29,49 @@ def templates(activate: str, read: str, search: str) -> dict[str, str]:
     }
 
 
-def _media_view_text() -> str:
-    """The move for a search that found pictures or videos: how to look at one, and how to hand over the file."""
-    view = capabilities.active_call_text("read_media", {"media": "image"})
-    download = capabilities.active_call_text("transfer_artifact", {"operation": "download"})
-    return (
-        f"To look at a picture or video hit, call {view} (or the video kind) with its media_file as path. "
-        f"To give the user the file, call {download} with its media_file."
-    )
+def _offered(command: str, arguments: Mapping[str, Any]) -> tuple[str, dict[str, Any]] | None:
+    """The call that carries `arguments` on the serving surface, or None when that surface does not offer it.
+
+    A move never names a call that would fail: the surface must list the spelled tool, and the
+    command's own renderings must still carry the selected kind (a Cloud cell withholds some).
+    """
+    try:
+        tool, spelled = capabilities.active_spell_call(command, arguments)
+    except ValueError:
+        return None
+    active = capabilities.current_active_surface()
+    if active is not None and not active.callable_commands.intersection((command, tool)):
+        return None
+    if active is not None and active.contributing_commands:
+        served = active.contributing_commands
+    else:
+        from .commands import PRODUCT_COMMANDS
+
+        served = PRODUCT_COMMANDS
+    for entry in served:
+        if getattr(entry, "name", None) != command:
+            continue
+        for rendering in entry.renderings:
+            if rendering.selector and arguments.get(rendering.selector) not in {
+                variant.action for variant in rendering.variants
+            }:
+                return None
+    return tool, spelled
 
 
-def _viewable(hit: object) -> tuple[str, str] | None:
-    """The `read_media` kind and stored path that show this hit, or None when this surface cannot show it.
+def _viewable(hit: object) -> tuple[str, dict[str, Any], str] | None:
+    """The spelled call that shows this hit and its media kind, or None when this surface cannot show it.
 
-    `media_type` is the hit's media kind; `read_media` takes the same closed kind names, so a kind it
-    does not carry (audio) fails to spell and gets no move.
+    `media_type` is the hit's media kind; `read_media` selects on the same closed kind names, so a
+    kind it does not carry (audio) gets no move.
     """
     if not isinstance(hit, Mapping):
         return None
     kind, path = hit.get("media_type"), hit.get("media_file")
     if not (isinstance(kind, str) and isinstance(path, str) and path):
         return None
-    try:
-        tool, _args = capabilities.active_spell_call("read_media", {"media": kind, "path": path})
-    except ValueError:
-        return None
-    active = capabilities.current_active_surface()
-    if active is None:
-        return kind, path
-    if not active.callable_commands.intersection(("read_media", tool)):
-        return None
-    if active.contributing_commands and not any(
-        variant.action == kind
-        for command in active.contributing_commands if getattr(command, "name", None) == "read_media"
-        for rendering in command.renderings for variant in rendering.variants
-    ):
-        # A Cloud cell withholds the image kind; a move must never name a call that would fail.
-        return None
-    return kind, path
+    call = _offered("read_media", {"media": kind, "path": path})
+    return None if call is None else (*call, kind)
 
 
 def _callable(command: str) -> bool:
@@ -203,13 +209,15 @@ def move(packet: Mapping[str, Any], *, search: bool = False) -> dict[str, Any] |
 
 
 def _media_view_move(packet: Mapping[str, Any]) -> dict[str, Any]:
-    """Show the first viewable hit: a complete one-tool call, with the download named in `say`."""
-    text = _media_view_text()
+    """Show the first viewable hit: a complete one-tool call; `say` adds the download where it is offered."""
+    hits = packet.get("hits", packet.get("results", packet.get("items"))) or ()
+    tool, args, kind = next(found for found in map(_viewable, hits) if found)
+    text = f"Call {tool} with these args to show this {kind}; for another hit, use its media_file as the path."
+    download = _offered("transfer_artifact", {"operation": "download", "artifacts": ["<media_file>"]})
+    if download is not None:
+        text += f" To give the user the file, call {format_call(*download)}."
     if len(text) > MAX_CHARS:
         raise ValueError("next-action prose exceeds its protocol bound")
-    hits = packet.get("hits", packet.get("results", packet.get("items"))) or ()
-    kind, path = next(found for found in map(_viewable, hits) if found)
-    tool, args = capabilities.active_spell_call("read_media", {"media": kind, "path": path})
     return {"state": "media_view", "say": text, "tool": tool, "args": args}
 
 
