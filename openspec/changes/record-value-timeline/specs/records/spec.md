@@ -114,7 +114,7 @@ On a store-backed collection, each revision that `records.history` returns SHALL
 - **THEN** the revision for Shelf B names the correction's transition and write time as its replacement, and the correction's revision names the transition it corrects
 
 ### Requirement: query_records reads one field's timeline
-`query_records` SHALL take an optional `timeline`: `field`, a declared scalar field path; an optional `value` predicate with the filter operators; optionally `at`, an instant or a date, or a window of `from`, `to` or both; and an optional `changes` flag. `filters` SHALL select rows by their current values, as without `timeline`. The `value` predicate SHALL decide a span's value exactly as the same predicate in `filters` decides a current value, an absent value included. The reply SHALL list the field's spans in pages bound to the collection snapshot.
+`query_records` SHALL take an optional `timeline`: `field`, a declared scalar field path; an optional `value` predicate with the filter operators; optionally `at`, an instant or a date, or a window of `from`, `to` or both; and an optional `changes` flag. `filters` SHALL select rows by their current values, as without `timeline`. The reply SHALL list the field's spans in pages bound to the collection snapshot.
 
 #### Scenario: One row's values over time
 - **WHEN** a caller queries with a filter on `asset_tag` equal to L-17 and `timeline` `{"field": "location"}`
@@ -123,10 +123,6 @@ On a store-backed collection, each revision that `records.history` returns SHALL
 #### Scenario: Rows that held a value on a day
 - **WHEN** a caller queries with `timeline` `{"field": "location", "value": {"op": "eq", "value": "Shelf A"}, "at": "2026-03-01"}`
 - **THEN** the reply lists each row whose `location` was Shelf A at any moment of that UTC day, and no other row
-
-#### Scenario: A value predicate reads as a filter does
-- **WHEN** a caller asks for `timeline` `{"field": "checked_on", "value": {"op": "startswith", "value": "2026-03"}}` on a date field, or `{"field": "status", "value": {"op": "ne", "value": "lent"}}`
-- **THEN** each current span in the reply belongs to a row that the same predicate in `filters` selects, a row with no `status` included, and to no other row
 
 #### Scenario: Rows that changed the field in a range
 - **WHEN** a caller queries with `timeline` `{"field": "location", "from": "2026-03-01", "to": "2026-03-31", "changes": true}`
@@ -140,6 +136,13 @@ On a store-backed collection, each revision that `records.history` returns SHALL
 - **WHEN** a timeline query also names `sort_by` or `aggregate`
 - **THEN** the query is refused `TIMELINE_ARGUMENT_INVALID` naming the argument
 
+
+### Requirement: A timeline value predicate reads as a filter does
+The `value` predicate of a timeline SHALL decide each span's value exactly as the same predicate in `filters` decides a current value, an absent value included.
+
+#### Scenario: A value predicate reads as a filter does
+- **WHEN** a caller asks for `timeline` `{"field": "checked_on", "value": {"op": "startswith", "value": "2026-03"}}` on a date field, or `{"field": "status", "value": {"op": "ne", "value": "lent"}}`
+- **THEN** each current span in the reply belongs to a row that the same predicate in `filters` selects, a row with no `status` included, and to no other row
 
 ### Requirement: Timeline spans have one total order
 
@@ -175,7 +178,7 @@ A timeline on a field withheld from the caller SHALL be refused `QUERY_FIELD_UNK
 - **THEN** no span of that row is returned, and the totals and continuation are those of the other rows alone
 
 ### Requirement: Timeline indexes build on demand and never pass as complete
-A selection whose rows hold more versions than the documented direct bound SHALL be answered from a per-field span index. The first such query on a field SHALL start the build and SHALL be refused `TIMELINE_WARMING` with a retry hint and progress, never answered with an empty or partial list. A smaller selection SHALL be answered at once: from the field's index when it is ready, else directly from the versions by the same rule. Writes SHALL keep a built index current. A store copy SHALL rebuild the index rather than trust a copied one.
+A selection whose rows hold more versions than the documented direct bound SHALL be answered from a per-field span index. The first such query on a field SHALL start the build and be refused `TIMELINE_WARMING` with a retry hint and progress, never an empty or partial list. A ready index SHALL answer every selection; without one, a smaller selection SHALL be answered from the versions. Writes SHALL keep a built index current, and a store copy SHALL rebuild it rather than trust a copied one.
 
 #### Scenario: The first large query warms
 - **WHEN** a caller asks for a `location` timeline on a 100,000-row collection whose `location` index has not been built
@@ -188,6 +191,10 @@ A selection whose rows hold more versions than the documented direct bound SHALL
 #### Scenario: A small collection answers at once
 - **WHEN** a caller asks for a timeline on a 200-row collection with no built index
 - **THEN** the reply returns the spans without a warming refusal
+
+#### Scenario: A ready index answers a small selection
+- **WHEN** a caller asks for one row's `location` timeline after the `location` index is built
+- **THEN** the reply names the index as its source and returns the spans the versions give
 
 #### Scenario: A restored copy rebuilds
 - **WHEN** a store is restored from a snapshot or replica
