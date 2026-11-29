@@ -9692,6 +9692,7 @@ def invoke_command(
             disclosure_boundary(injected[0], command.name) as collector, \
             published_admission.deciding(), companions.request_byte_proofs():
         from .cli_ops import _AuditBudgetExhausted
+        from .query_engine.runtime import current_queued_checkpoint
 
         preview_checkpoint = None
         if command.name == "manage_memory_file":
@@ -9704,7 +9705,8 @@ def invoke_command(
             request_budget.ReadCheckpoint(budget)
             if budget is not None and invocation_is_audit(command, kwargs) else None
         )
-        checkpoint = audit_checkpoint or preview_checkpoint
+        queued_checkpoint = current_queued_checkpoint()
+        checkpoint = audit_checkpoint or preview_checkpoint or queued_checkpoint
 
         def finish_ownership(check: request_budget.ReadCheckpoint | None) -> None:
             with request_budget.checking(check), call_spans.span("command.ownership_finish"):
@@ -9854,13 +9856,16 @@ def invoke_command(
                 detached.release_query_reader()
             try:
                 with (
-                    request_budget.checking(record_release_check) if record_release_check is not None else nullcontext(),
+                    request_budget.checking(record_release_check or queued_checkpoint)
+                    if record_release_check is not None or queued_checkpoint is not None else nullcontext(),
                     call_spans.span("command.disclosure_receipt"),
                 ):
                     if record_release_check is not None:
                         record_release_check()
                     appended = (emit_boundary_receipt(collector, admit=admit_release) if admit_release is not None
                                 else emit_boundary_receipt(collector))
+                    if appended and queued_checkpoint is not None:
+                        queued_checkpoint.disclosure_committed = True
                     if record_release_check is not None and not appended:
                         with admit_release() if admit_release is not None else nullcontext():
                             record_release_check()

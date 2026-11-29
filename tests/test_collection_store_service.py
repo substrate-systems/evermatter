@@ -2037,7 +2037,69 @@ def test_a_records_query_returns_during_an_active_derivation_slice(service, monk
         release.set()
 
 
+@pytest.mark.parametrize("service", [sqlite_text(manifest_text().replace(
+    "    count: {type: integer}\n", "    target_path: {type: string}\n",
+))], indirect=True)
+@pytest.mark.parametrize("cut", ["before-append", "after-receipt"])
+def test_a_queued_records_fallback_returns_the_page_when_its_receipt_commits(service, monkeypatch, cut):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from exomem.governance import egress
+    from exomem.query_engine.runtime import current_queued_checkpoint
+
+    root, server = service.root, runtime._server(service.root)
+    page = call(root, "remember", title="Receipt witness", slug="receipt-witness", suggestions=False,
+                content="# Receipt witness\n\n- [operating constraint] Keep the witness.\n")["path"]
+    assert call(root, "record_memory", action="append", collection=CID,
+                item={"title": "Witnessed row", "target_path": page}, why="record the witness")["outcome"] == "committed"
+    query = dict(action="query", collection=CID, columns=["title", "target_path"])
+    expected = call(root, "record_memory", **query)
+    entered, release = threading.Event(), threading.Event()
+    emit = egress.emit_boundary_receipt
+    receipts = []
+
+    def occupy():
+        entered.set()
+        assert release.wait(5)
+
+    def ordinary_route():
+        release.set()
+        return False
+
+    def emit_at_deadline(collector, **kwargs):
+        checkpoint = current_queued_checkpoint()
+        assert checkpoint is not None
+        if cut == "before-append":
+            checkpoint.budget.deadline = 0
+        if emit(collector, **kwargs):
+            receipts.append(True)
+            checkpoint.budget.deadline = 0
+            return True
+        return False
+
+    monkeypatch.setattr(server, "permits_records_snapshot", ordinary_route)
+    monkeypatch.setattr(egress, "emit_boundary_receipt", emit_at_deadline)
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        occupied = worker.submit(server.call, occupy, wake_maintenance=False)
+        try:
+            assert entered.wait(2)
+            if cut == "before-append":
+                with pytest.raises(OpError) as timeout:
+                    call(root, "record_memory", **query)
+                assert timeout.value.code == "QUERY_TIMEOUT"
+                assert not receipts
+            else:
+                result = call(root, "record_memory", **query)
+                assert result["rows"] == expected["rows"] and result["snapshot"] == expected["snapshot"]
+                assert receipts == [True]
+        finally:
+            release.set()
+            occupied.result(timeout=5)
+
+
 def test_a_records_query_returns_during_a_wal_checkpoint(service, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
     root, server = service.root, runtime._server(service.root)
     query = dict(action="query", collection=CID, columns=["title"])
     expected = call(root, "record_memory", **query)
@@ -2054,13 +2116,15 @@ def test_a_records_query_returns_during_a_wal_checkpoint(service, monkeypatch):
     monkeypatch.setattr(handle, "checkpoint", hold_checkpoint)
     monkeypatch.setattr(server, "_checkpointed_changes", -1)
     monkeypatch.setattr(runtime, "CHECKPOINT_WAL_PAGES", 0)
-    try:
-        server.call(lambda: None, wake_maintenance=False)
-        assert entered.wait(2)
-        result = call(root, "record_memory", **query)
-        assert result["rows"] == expected["rows"] and result["snapshot"] == expected["snapshot"]
-    finally:
-        release.set()
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        wake = worker.submit(server.call, lambda: None, wake_maintenance=False)
+        try:
+            assert entered.wait(2)
+            result = call(root, "record_memory", **query)
+            assert result["rows"] == expected["rows"] and result["snapshot"] == expected["snapshot"]
+        finally:
+            release.set()
+            wake.result(timeout=5)
 
 
 def test_records_reader_capacity_keeps_withheld_and_missing_collections_indistinguishable(service):

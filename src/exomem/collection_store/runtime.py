@@ -1736,7 +1736,8 @@ class StoreServer:
                 request.done.wait()
             if request.error is not None:
                 raise request.error
-            checkpoint()
+            checkpoint.result_ready()
+            completed = True
         if not completed and read_only:
             # A read changes nothing, so a missed deadline is a retryable refusal, not an uncertain commit.
             raise self.missed_read()
@@ -1772,6 +1773,8 @@ class StoreServer:
         # The span carries the asking site and the counts `call` records, so a read moved beside the queue
         # stays attributable; a fallback onto the store thread also records its own `store.call` span.
         fields = {"pages": getattr(work, "pages", 1), "refused": 0, "wake": 0}  # a read beside never wakes maintenance
+        from ..cli_ops import OpError, _AuditBudgetExhausted
+
         on_path = call_spans.MCP_CALL_TOKEN.get() is not None
         name = (f"store.read_beside@{_call_site(sys._getframe(1))}"[:call_spans.NAME_MAX_CHARS] if on_path
                 else "store.read_beside")
@@ -1785,11 +1788,9 @@ class StoreServer:
             try:
                 return self._read_beside(work, initial=initial, collection=collection, progress=progress, queue=queue,
                                          records_query=records_query)
-            except request_budget.ReadBudgetExhausted:
+            except (request_budget.ReadBudgetExhausted, _AuditBudgetExhausted):
                 fields["refused"] = 1
                 if records_query:
-                    from ..cli_ops import OpError
-
                     error = deadline.expired() or query_runtime.QueryError("QUERY_TIMEOUT")
                     refusal = query_runtime.records_refusal(error, deadline)
                     raise OpError(refusal.code, refusal.reason, details=refusal.details) from None
@@ -1812,7 +1813,12 @@ class StoreServer:
                 raise connection.busy("the collection changed before a fresh snapshot could be admitted")
             if not queue:
                 raise connection.busy("the store has no open writer to read beside, and this read never queues")
-            return self.call(work, wake_maintenance=False, read_only=True, initial=initial)
+            if not records_query:
+                return self.call(work, wake_maintenance=False, read_only=True, initial=initial)
+            from ..query_engine import runtime as query_runtime
+
+            with request_budget.checking(query_runtime.current_deadline().queued_checkpoint()):
+                return self.call(work, wake_maintenance=False, read_only=True, initial=initial)
 
         if queue:
             # A read that may queue waits out a store handoff as the queue does, to the same deadline.
@@ -2424,7 +2430,7 @@ class StoreServer:
                         request.checkpoint()
                     result = request.work()
                     if request.checkpoint is not None:
-                        request.checkpoint()
+                        request.checkpoint.result_ready()
                     return result
 
         try:

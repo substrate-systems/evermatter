@@ -442,6 +442,10 @@ class ReadCheckpoint:
         if self._store_sql_steps is not None:
             self._store_sql_steps -= steps
 
+    def result_ready(self) -> None:
+        """Check the allowance before returning the completed read."""
+        self()
+
 
 _Result = TypeVar("_Result")
 

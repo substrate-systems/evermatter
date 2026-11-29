@@ -104,6 +104,10 @@ class Deadline:
         """Bound admission without queuing another query for coordinator capacity."""
         return _QueryCheckpoint(self, releasing=False)
 
+    def queued_checkpoint(self):
+        """Carry the same wall deadline into an ordinary Records read."""
+        return _QueryCheckpoint(self, releasing=False, queued=True)
+
     def remaining_record_visits(self, limit: int) -> int:
         return max(0, limit - self.records_visits)
 
@@ -129,16 +133,29 @@ class Deadline:
 
 
 class _QueryCheckpoint(request_budget.ReadCheckpoint):
-    def __init__(self, query: Deadline, *, releasing: bool) -> None:
+    def __init__(self, query: Deadline, *, releasing: bool, queued: bool = False) -> None:
         budget = request_budget.RequestBudget(seconds=query.wall_ms / 1000, entry=query._wall)
-        super().__init__(budget, bound_disclosure=releasing, bound_store_reads=True, wait_for_store_read_slot=releasing)
+        super().__init__(budget, bound_disclosure=releasing or queued, bound_store_reads=True,
+                         wait_for_store_read_slot=releasing)
         self._query = query
+        self.queued = queued
+        self.disclosure_committed = False
 
     def __call__(self) -> None:
         super().__call__()
         query = self._query
         if threading.get_ident() == query._thread and query.elapsed_ms() >= query.cpu_ms:
             raise request_budget.ReadBudgetExhausted()
+
+    def result_ready(self) -> None:
+        if not self.disclosure_committed:
+            super().result_ready()
+
+
+def current_queued_checkpoint() -> _QueryCheckpoint | None:
+    """Return the receipt-aware allowance of an ordinary Records fallback."""
+    check = request_budget.current_checkpoint()
+    return check if isinstance(check, _QueryCheckpoint) and check.queued else None
 
 
 def records_refusal(error: QueryError, deadline: Deadline) -> collections.CollectionError:
