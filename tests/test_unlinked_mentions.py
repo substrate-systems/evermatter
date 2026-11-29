@@ -224,21 +224,30 @@ def test_an_existing_link_to_a_moved_entity_suppresses_a_second_offer(
     assert _offers(edited) == [("Harbour Supply Co", HARBOUR)]
 
 
+@pytest.mark.parametrize(("folds", "href", "linked"), [
+    ("0", "Concepts/Marin%20Holt.md", True),
+    ("1", "concepts/marin%20holt.md", True),
+    ("0", "concepts/marin%20holt.md", False),
+])
 def test_the_offer_keeps_existing_markdown_links_and_literal_brackets_intact(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, folds: str, href: str, linked: bool,
 ) -> None:
+    monkeypatch.setenv("EXOMEM_CASEFOLD_PATHS", folds)
     vault, call = _served(tmp_path, monkeypatch)
     _as(monkeypatch, "session-a")
     _entity(call, "concept", "Marin Holt")
     _entity(call, "organization", "Harbour Supply Co")
     _entity(call, "concept", "Harbour Gate")
-    link = "[the supervisor](../../Entities/Concepts/Marin%20Holt.md)"
+    link = f"[the supervisor](../../Entities/{href})"
     written = _note(
         call, "Pier review",
         f"See {link} for the assignment. Marin Holt met Harbour Supply Co at [Harbour Gate].",
     )
 
-    assert _offers(written) == [("Harbour Supply Co", HARBOUR)]
+    expected = [("Harbour Supply Co", HARBOUR)]
+    if not linked:
+        expected.append(("Marin Holt", MARIN))
+    assert _offers(written) == expected
     page = written["unlinked_mentions"]["pages"][0]
     assert "error" not in _send(call, page["call"])
     body = _read(vault, page["note"])

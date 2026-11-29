@@ -693,7 +693,7 @@ def _unlinked_group(
     root: Path, page: str, body: str, previous: str | None, corpus: Any, source: str,
 ) -> dict[str, Any] | None:
     """One page's version-bound offer, or None when nothing is raised and still open."""
-    from collections import Counter
+    from collections import Counter, defaultdict
 
     from . import markdown_regions, name_mentions, vault
     from .governance import egress
@@ -737,10 +737,19 @@ def _unlinked_group(
         paths = vault.title_link_candidate_paths(root, resolver, targets | {link[0] for _, link in candidates})
         visible = egress.admitted(visible, paths).__contains__
     linked = _linked_paths(root, resolver, visible, targets, raised)
-    linked.update(
+    markdown_paths = {
         posixpath.normpath(posixpath.join(posixpath.dirname(page), link.target))
         for link in markdown_regions.local_links(body) if not link.image
-    )
+    }
+    linked.update(markdown_paths & raised)
+    if markdown_paths and vault.vault_casefolds(root):
+        spellings: dict[str, list[str]] = defaultdict(list)
+        for target in markdown_paths:
+            spellings[target.casefold()].append(target)
+        linked.update(
+            path for path in raised - linked
+            if any(vault.is_casing_only_rewrite(path, target) for target in spellings.get(path.casefold(), ()))
+        )
     candidates = [(mention, link) for mention, link in candidates if mention.path not in linked]
     # Longer names first: they are the least likely to be a common word.
     candidates.sort(key=lambda item: (-item[0].words, -len(item[0].written), item[0].start))
