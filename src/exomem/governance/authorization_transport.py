@@ -719,7 +719,7 @@ class AuthorizationSessionMiddleware(Middleware):
                         await anyio.to_thread.run_sync(boundary_view) if check is not None else boundary_view()
                     )
                     if exact_receipt:
-                        # Make the last issuer call before a receipt lookup can load any stored payload.
+                        # An invalid login cannot open the receipt store.
                         if (not await anyio.to_thread.run_sync(write_intake_access.can_release, bound)
                                 or boundary_view()[0] != boundary_revision):
                             return await mcp_read_refusal(

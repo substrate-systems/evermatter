@@ -192,7 +192,7 @@ def _limit_sqlite_work(conn: sqlite3.Connection, deadline: float | None) -> None
 
 
 @contextmanager
-def _retained_retry_snapshot(vault_root: Path) -> Iterator[sqlite3.Connection]:
+def _bounded_receipt_snapshot(vault_root: Path) -> Iterator[sqlite3.Connection]:
     """Keep the retained claim and caller-scope reads within one snapshot and allowance."""
     deadline = time.monotonic() + _SCOPED_RETRY_SQL_SECONDS
     if time.monotonic() >= deadline:
@@ -1563,7 +1563,7 @@ class Admission:
 
     def _stored_answer(self, intake_id: str) -> dict[str, Any] | None:
         # A missing database leaves the indexed receipt as the only available evidence.
-        with _retained_retry_snapshot(self.drainer.vault_root) as conn:
+        with _bounded_receipt_snapshot(self.drainer.vault_root) as conn:
             now = time.time()
             row = conn.execute(
                 "SELECT * FROM intake WHERE id = ? AND origin = ? "
@@ -2248,6 +2248,15 @@ def _list_receipts(conn: sqlite3.Connection, scopes: write_intake_access.Scopes,
     return sorted(rows, key=lambda row: row["seq"])[:cap]
 
 
+def _exact_reference_sequence(vault_root: Path, intake_id: str) -> int | None:
+    """Identify the row before the release check without reading stored arguments or outcomes."""
+    try:
+        with _bounded_receipt_snapshot(vault_root) as conn:
+            return conn.execute("SELECT (SELECT seq FROM intake WHERE id = ?)", (intake_id,)).fetchone()[0]
+    except (FileNotFoundError, _ScopedRetryUnavailable):
+        return None
+
+
 def read(
     vault_root: Path, ref: str | None = None, limit: int | None = None, *, principal: RequestPrincipal | None = None,
 ) -> dict[str, Any]:
@@ -2268,19 +2277,30 @@ def read(
         if not verified_at_transport:
             _check_release(principal, record_delivery=False)
         current = principal_record(principal) if principal is not None else None
+        sequence = None
+        if signed:
+            sequence = _exact_reference_sequence(vault_root, intake_id)
+            # Present and missing references get the same current-login check. Release
+            # the metadata reader before issuer I/O and load payload only after approval.
+            if not write_intake_access.can_release(principal):
+                raise reference_unavailable(started_at)
         row, position = None, None
         try:
-            with _store(vault_root, mode="read") as conn:
-                conn.execute("BEGIN")
-                binding = conn.execute("SELECT principal FROM intake WHERE id = ?", (intake_id,)).fetchone()
+            reader = _bounded_receipt_snapshot(vault_root) if signed else _store(vault_root, mode="read")
+            with reader as conn:
+                # AUTOINCREMENT prevents a replacement row from inheriting this lookup.
+                if signed:
+                    binding = conn.execute("SELECT principal FROM intake WHERE seq = ? AND id = ?",
+                                           (sequence, intake_id)).fetchone()
+                else:
+                    conn.execute("BEGIN")
+                    binding = conn.execute("SELECT principal FROM intake WHERE id = ?", (intake_id,)).fetchone()
                 if write_intake_access.exact_lookup_matches(conn, binding, current, scopes):
                     row = conn.execute("SELECT * FROM intake WHERE id = ?", (intake_id,)).fetchone()
                     if row is not None and row["state"] in _OPEN_STATES and write_intake_access.row_matches(row, scopes):
                         position = _position(conn, row["seq"], scopes)
-        except FileNotFoundError:
-            pass
-        if not verified_at_transport:
-            _check_release(principal)
+        except (FileNotFoundError, _ScopedRetryUnavailable):
+            row = None
         if row is None:
             raise reference_unavailable(started_at if signed else None)
         view = _view(row, full=True, position=position)

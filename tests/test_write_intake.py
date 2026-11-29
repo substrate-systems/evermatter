@@ -2185,8 +2185,10 @@ def test_http_receipt_delivery_rechecks_authority_before_releasing_or_naming_a_f
     withhold_notice = False
     change_notice_boundary = False
     change_on_issuer_check = False
+    withhold_lookup = False
     host_revision = 0
     dispatched_lookups = []
+    rendered_receipts = []
     boundary_identity = connector_boundary.cache_identity
 
     def host_identity(*args, **kwargs):
@@ -2204,6 +2206,22 @@ def test_http_receipt_delivery_rechecks_authority_before_releasing_or_naming_a_f
 
     monkeypatch.setattr(authority, "revalidate_login", check_login)
     monkeypatch.setattr(connector_boundary, "cache_identity", host_identity)
+    lookup_sequence = write_intake._exact_reference_sequence
+    render_receipt = write_intake._view
+
+    def locate_receipt(*args):
+        nonlocal unreadable
+        sequence = lookup_sequence(*args)
+        if withhold_lookup:
+            unreadable = True
+        return sequence
+
+    def view_receipt(row, **kwargs):
+        rendered_receipts.append(row["id"])
+        return render_receipt(row, **kwargs)
+
+    monkeypatch.setattr(write_intake, "_exact_reference_sequence", locate_receipt)
+    monkeypatch.setattr(write_intake, "_view", view_receipt)
     load_notice = write_intake._pending_failure_notice
 
     def read_notice(admission):
@@ -2242,7 +2260,7 @@ def test_http_receipt_delivery_rechecks_authority_before_releasing_or_naming_a_f
                "why": "A source corrected the cohort steps."} for before, after in changes]
 
     async def run():
-        nonlocal unreadable, withhold_next, withhold_notice, change_notice_boundary
+        nonlocal unreadable, withhold_next, withhold_notice, change_notice_boundary, withhold_lookup
         bearer, _ = await authority.issue(
             client_id="fixture-client", scopes=["exomem:read", "exomem:write"],
             identity=auth_sessions.SessionIdentity(42, "fixture-owner"),
@@ -2287,6 +2305,18 @@ def test_http_receipt_delivery_rechecks_authority_before_releasing_or_naming_a_f
                 errors.append(refused["structuredContent"]["error"])
             assert errors[0] == errors[1] and errors[0]["code"] == "QUEUED_WRITE_NOT_FOUND"
             assert dispatched_lookups == [ref]
+            rendered_receipts.clear()
+            withhold_lookup = True
+            late_errors = []
+            for selected in (ref, write_intake.ref_for("f" * 32)):
+                unreadable = False
+                refused = await call({"mode": "queued-write", "ref": selected}, tool="review_memory")
+                assert write_intake.REF_PREFIX not in str(refused)
+                late_errors.append(refused["structuredContent"]["error"])
+            assert late_errors == errors
+            assert dispatched_lookups[1:] == [ref, write_intake.ref_for("f" * 32)]
+            assert rendered_receipts == []
+            withhold_lookup = False
             unreadable = False
             claim = claim_head(vault)
             write_intake._finish_failed(vault, claim, "MUTATION_OUTCOME_UNKNOWN",

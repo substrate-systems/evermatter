@@ -717,8 +717,10 @@ async def test_signed_rest_checks_receipt_authority_at_delivery(
     identifier = "c" * 32
     ref = write_intake.ref_for(identifier)
     unreadable = seeded = False
+    withhold_lookup = False
     dispatched = []
     revalidate = auth_sessions.origin_login_state_sync
+    lookup_sequence = write_intake._exact_reference_sequence
 
     def authority(who, *, require_owner=False):
         return (
@@ -740,8 +742,16 @@ async def test_signed_rest_checks_receipt_authority_at_delivery(
             seeded = True
         return write_intake.read(vault, ref=ref, principal=caller)
 
+    def locate_receipt(*args):
+        nonlocal unreadable
+        sequence = lookup_sequence(*args)
+        if withhold_lookup:
+            unreadable = True
+        return sequence
+
     monkeypatch.setattr(auth_sessions, "origin_login_state_sync", authority)
     monkeypatch.setattr(writer_lease, "invoke_command", completed_read)
+    monkeypatch.setattr(write_intake, "_exact_reference_sequence", locate_receipt)
     async with _real_doors(real_worker) as doors:
         async def poll(selected):
             return await doors.local.post("/api/review_memory", headers={
@@ -751,10 +761,17 @@ async def test_signed_rest_checks_receipt_authority_at_delivery(
         assert (await poll(ref)).json()["data"]["queued_write"]["ref"] == ref
         unreadable = True
         present = await poll(ref)
-        missing = await poll(write_intake.ref_for("d" * 32))
-    assert dispatched == [ref]
-    assert present.status_code == missing.status_code
-    assert present.json() == missing.json()
+        missing_ref = write_intake.ref_for("d" * 32)
+        missing = await poll(missing_ref)
+        assert dispatched == [ref]
+        withhold_lookup = True
+        for selected in (ref, missing_ref):
+            unreadable = False
+            late = await poll(selected)
+            assert late.status_code == present.status_code
+            assert late.json() == present.json()
+    assert dispatched == [ref, ref, missing_ref]
+    assert present.status_code == missing.status_code and present.json() == missing.json()
     assert present.json()["error"]["code"] == "QUEUED_WRITE_NOT_FOUND"
     assert ref not in present.text
 
