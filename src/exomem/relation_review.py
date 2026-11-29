@@ -1811,6 +1811,9 @@ def _capture_bounded_lifecycle_sidecar_guard(
 
 
 def _capture_lifecycle_trash_snapshot(root: Path) -> _LifecycleTrashSnapshot:
+    stored = _capture_stored_lifecycle_trash_snapshot(root)
+    if stored is not None:
+        return stored
     start = managed_join(trash_metadata.TRASH_SUBPATH)
     pending = [start]
     files: set[str] = set()
@@ -1872,6 +1875,101 @@ def _capture_lifecycle_trash_snapshot(root: Path) -> _LifecycleTrashSnapshot:
                     "LIFECYCLE_TRASH_UNSAFE",
                     "trash proof census contains an unsafe entry",
                 )
+    content_guards, sidecars = _read_trash_sidecars(root, files, directories, file_identities)
+    return _LifecycleTrashSnapshot(
+        frozenset(files),
+        frozenset(directories),
+        tuple(guards),
+        tuple(content_guards),
+        sidecars,
+    )
+
+
+def _capture_stored_lifecycle_trash_snapshot(root: Path) -> _LifecycleTrashSnapshot | None:
+    """The trash proof's census of a store-mode vault, read from the store; None when the store
+    does not serve the trash folder, and the caller walks the disk.
+
+    The store owns the trash folder, so a page that a trash just committed is there before the
+    projector writes its file, and the disk walk misses it: the slot of a page that was trashed
+    would then be judged stale and cleaned. The folders are the parents of the stored paths. A
+    sidecar is a binary, whose file is the truth for its bytes, so it is still read on disk, through
+    the same bounded read, and a recorded sidecar whose file is gone is a race (the file arrives
+    right after the commit). The guards bind the store, and the cleanup rechecks none of them.
+    """
+    from itertools import islice
+
+    from .vault_store import read
+
+    start = managed_join(trash_metadata.TRASH_SUBPATH)
+    if not read.serves(root, f"{start}/entry.md"):
+        return None
+    prefix = f"{start}/"
+    with read.snapshot(root) as view:
+        stored = [
+            meta.path
+            for meta in islice(view.pages(prefix), _LIFECYCLE_TRASH_MAX_FILES + 1)
+        ]
+        stored.extend(
+            meta.path
+            for meta in islice(view.binaries(prefix), _LIFECYCLE_TRASH_MAX_FILES + 1)
+        )
+    files = set(stored)
+    if len(files) > _LIFECYCLE_TRASH_MAX_FILES:
+        raise RelationReviewError(
+            "LIFECYCLE_TRASH_LIMIT",
+            "trash proof census exceeds its bounded file limit",
+        )
+    directories = {start}
+    for path in files:
+        parent = path.rpartition("/")[0]
+        while parent not in directories:
+            directories.add(parent)
+            parent = parent.rpartition("/")[0]
+    if len(directories) > _LIFECYCLE_TRASH_MAX_DIRECTORIES:
+        raise RelationReviewError(
+            "LIFECYCLE_TRASH_LIMIT",
+            "trash proof census exceeds its bounded directory limit",
+        )
+    identities: dict[str, vault.PathIdentity] = {}
+    for relative in sorted(files):
+        if not relative.endswith(".meta.json"):
+            continue
+        try:
+            info = (root / relative).lstat()
+        except OSError as error:
+            raise RelationReviewError(
+                "LIFECYCLE_TRASH_RACE",
+                "trash proof census changed during inspection",
+            ) from error
+        if stat.S_ISLNK(info.st_mode) or vault._is_reparse(info):
+            raise RelationReviewError(
+                "LIFECYCLE_TRASH_UNSAFE",
+                "trash proof census contains an unsafe entry",
+            )
+        identities[relative] = vault._identity(relative, info)
+    content_guards, sidecars = _read_trash_sidecars(root, files, directories, identities)
+    return _LifecycleTrashSnapshot(
+        frozenset(files),
+        frozenset(directories),
+        tuple(
+            vault.DirectoryCensusGuard.of_stored(
+                directory, held=True, max_entries=_LIFECYCLE_TRASH_MAX_DIRECTORY_ENTRIES
+            )
+            for directory in sorted(directories)
+        ),
+        tuple(content_guards),
+        sidecars,
+    )
+
+
+def _read_trash_sidecars(
+    root: Path,
+    files: set[str],
+    directories: set[str],
+    file_identities: Mapping[str, vault.PathIdentity],
+) -> tuple[list[vault.PathGuard], Mapping[str, tuple[_LifecycleTrashSidecar, ...]]]:
+    """The guards and the parsed content of every `.meta.json` sidecar of a trash census, each read
+    on disk within its bound; ``file_identities`` holds the identity of each of those files."""
     content_guards: list[vault.PathGuard] = []
     sidecars: dict[str, list[_LifecycleTrashSidecar]] = {}
     aggregate_sidecar_bytes = 0
@@ -1935,17 +2033,8 @@ def _capture_lifecycle_trash_snapshot(root: Path) -> _LifecycleTrashSnapshot:
                 guard,
             )
         )
-    return _LifecycleTrashSnapshot(
-        frozenset(files),
-        frozenset(directories),
-        tuple(guards),
-        tuple(content_guards),
-        MappingProxyType(
-            {
-                original: tuple(entries)
-                for original, entries in sorted(sidecars.items())
-            }
-        ),
+    return content_guards, MappingProxyType(
+        {original: tuple(entries) for original, entries in sorted(sidecars.items())}
     )
 
 
