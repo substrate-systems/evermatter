@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import contextmanager, nullcontext
 from dataclasses import replace
@@ -60,7 +61,26 @@ class StoreAdapter:
             with self._deadline_scope(), self.writer.read_collection(self.manifest) as manifest:
                 return self._read(manifest)
         except runtime.RecordVisitLimit as error:
-            raise runtime.records_refusal(error, self.deadline) from error
+            raise runtime.records_refusal(error, self.deadline, rows_fit=self.rows_fit_records_query()) from error
+
+    def rows_fit_records_query(self) -> bool | None:
+        """Whether this collection's stored rows fit one Records query's row visits, or None when unknown.
+
+        Counted as the idle route's admission counts them, so True means that route can answer.
+        """
+        from ..query_engine import runtime
+
+        if self.manifest.derived:
+            return None  # Its rows live in the derived file, whose basis can still be settling.
+        limit = runtime.PROFILES["records"]["max_row_visits"]
+        try:
+            (rows,) = self.writer.connection.execute(
+                "SELECT count(*) FROM (SELECT 1 FROM items WHERE collection_id=? LIMIT ?)",
+                (self.manifest.collection_id, limit + 1),
+            ).fetchone()
+        except sqlite3.Error:
+            return None
+        return rows <= limit
 
     def _uniform_snapshot(self, manifest: collections.CollectionManifest) -> str:
         snapshot = self.writer._operation.uniform_summary_snapshot(manifest.collection_id)
@@ -148,7 +168,8 @@ class StoreAdapter:
                     yield _Selecting(self, manifest, snapshot, admitted)
             except RecordVisitLimit as error:
                 if query_snapshot is not None:
-                    raise runtime.records_refusal(error, self.deadline) from error
+                    raise runtime.records_refusal(error, self.deadline, rows_fit=self.rows_fit_records_query()) \
+                        from error
                 raise
 
     def refuse_mutation(self, action: str) -> None:

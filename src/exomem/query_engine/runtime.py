@@ -209,13 +209,22 @@ def charge_queued_record_visits(count: int) -> None:
         deadline.charge_record_visits(count, PROFILES["records"]["max_row_visits"])
 
 
-def records_refusal(error: QueryError, deadline: Deadline) -> collections.CollectionError:
-    """The refusal of a Records query that ``error`` stopped, the same on every route it takes."""
+def records_refusal(error: QueryError, deadline: Deadline, *,
+                    rows_fit: bool | None = None) -> collections.CollectionError:
+    """The refusal of a Records query that ``error`` stopped, the same on every route it takes.
+
+    ``rows_fit`` says whether the collection's stored rows fit one query's row visits (None: unknown).
+    """
     details = {"timeout_ms": deadline.cpu_ms, "wall_ms": deadline.wall_ms}
     if isinstance(error, RecordVisitLimit):
-        # Only the routes beside a busy store refuse on row visits; the idle route reads the rest whole.
-        details["remediation"] = ("Retry once the collection store is not busy, "
-                                  "or add filters so the query reads fewer rows.")
+        # A busy store's routes visit every row whatever the filters, and charge release checks the idle
+        # route does not. Only a collection whose rows fit can answer once the store is idle.
+        details["max_row_visits"] = PROFILES["records"]["max_row_visits"]
+        details["remediation"] = (
+            "Retry once the collection store is not busy." if rows_fit
+            else "This collection holds more rows than one Records query may read." if rows_fit is False
+            else "This query needs more row visits than one Records query may make."
+        )
     return collections.CollectionError(error.code, f"the records query stopped: {error.message}", details)
 
 
