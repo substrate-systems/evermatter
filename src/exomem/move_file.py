@@ -613,11 +613,15 @@ def iter_inbound_rewrites(
             check()
         if rel == old_rel:
             continue
-        try:
-            abs_file = (vault_root / rel).resolve()
-            abs_file.relative_to(vault_root.resolve())
-        except (ValueError, OSError):
-            continue
+        if store_read.serves(vault_root, rel):
+            # A stored page has no file to resolve, and the reader asks the store for its bytes.
+            abs_file = vault_root / rel
+        else:
+            try:
+                abs_file = (vault_root / rel).resolve()
+                abs_file.relative_to(vault_root.resolve())
+            except (ValueError, OSError):
+                continue
         try:
             text, guard = reader(vault_root, abs_file)
         except (OSError, UnicodeDecodeError, PathGuardError):

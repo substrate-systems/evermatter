@@ -18,6 +18,26 @@ from .. import vault
 from . import availability, mode, ownership, read
 
 
+def stored(vault_root: Path, rel: str) -> bool:
+    """Whether the store holds a page, or a binary record, at ``rel``: its rows answer, not the disk."""
+    kind = ownership.classify(rel)
+    if kind is ownership.Ownership.NONE:
+        return False
+    with read.snapshot(vault_root) as view:
+        if kind is ownership.Ownership.PAGE:
+            return view.page_meta(rel) is not None
+        return view.binary(rel) is not None
+
+
+def _on_disk(vault_root: Path, rel: str) -> bool:
+    """Whether the disk has a file at ``rel``, for a path whose bytes the disk can hold: a binary
+    that the importer has not recorded yet, or a path that the store does not own. A page's file
+    is never the page: the projection trails the store."""
+    if ownership.classify(rel) is ownership.Ownership.PAGE:
+        return False
+    return (Path(vault_root) / rel).exists()
+
+
 def holds(vault_root: Path, rel: str) -> bool:
     """Whether the vault has a file at ``rel``, as the store sees it.
 
@@ -26,21 +46,16 @@ def holds(vault_root: Path, rel: str) -> bool:
     the store records it or the disk has it, because binary bytes are written to disk first and the
     importer records them later. A path the store does not own is the disk's.
     """
-    kind = ownership.classify(rel)
-    if kind is not ownership.Ownership.NONE:
-        with read.snapshot(vault_root) as view:
-            if kind is ownership.Ownership.PAGE:
-                return view.page_meta(rel) is not None
-            if view.binary(rel) is not None:
-                return True
-    return (Path(vault_root) / rel).exists()
+    return stored(vault_root, rel) or _on_disk(vault_root, rel)
 
 
 def resolve_existing(vault_root: Path, path: str) -> tuple[Path, str]:
     """``resolve_under_vault`` for an existing file, with the store's answer for a page.
 
     It raises the ``VaultPathError`` that the disk form raises: NOT_FOUND for an absent page and
-    for a withheld one, whose text is the same, and NOT_A_FILE for a folder.
+    for a withheld one, whose text is the same, and NOT_A_FILE for a folder. A path that the store
+    holds a page or a binary record at is a file: only a file that the store does not hold is
+    asked of the disk.
     """
     resolution = vault.resolve_under_vault(
         vault_root, path, refuse_withheld=True, return_details=True
@@ -50,9 +65,10 @@ def resolve_existing(vault_root: Path, path: str) -> tuple[Path, str]:
     withheld = vault._write_target_withheld(
         vault_root, resolution.resolved, Path(vault_root).resolve()
     )
-    if withheld or not holds(vault_root, rel):
+    in_store = not withheld and stored(vault_root, rel)
+    if withheld or not (in_store or _on_disk(vault_root, rel)):
         raise vault.VaultPathError(code="NOT_FOUND", reason=vault.missing_path_reason(rel))
-    if resolution.candidate.exists() and not resolution.candidate.is_file():
+    if not in_store and resolution.candidate.exists() and not resolution.candidate.is_file():
         raise vault.VaultPathError(code="NOT_A_FILE", reason=f"path is not a regular file: {rel}")
     return resolution.candidate, rel
 
@@ -77,8 +93,9 @@ def inbound_links(vault_root: Path, rels: Iterable[str]) -> dict[str, InboundChe
     The rows answer for every page that the store holds and every file that the importer's sweep
     reached, as of the snapshot, by the file index's own rule (``vault.store_inbound_wikilinks``),
     with line and context: a page that has no file yet counts, and a file that a queued delete has
-    not removed yet does not. A file with no rows (a note that nothing has imported or swept yet)
-    is read off the disk, and a bare ``[[name]]`` in it counts even when another page shares the
+    not removed yet does not. The walk leaves out every stored page's file unstatted. A file with
+    no rows (a note that nothing has imported or swept yet) is read off the disk, and a bare
+    ``[[name]]`` in it counts even when another page shares the
     name. Such a note outside what the store owns counts as a link; one in the Knowledge Base goes
     to ``unimported``. Each wrong count costs one ``force_orphan``. ``bound`` is every page that
     the rows name: the commit binds the same rule (``write.check``) and refuses a link from a page
@@ -97,7 +114,15 @@ def inbound_links(vault_root: Path, rels: Iterable[str]) -> dict[str, InboundChe
     unimported: dict[str, list[vault.InboundLink]] = {rel: [] for rel in targets}
     with read.snapshot(root) as view:
         links = vault.store_inbound_wikilinks(view.connection, targets)
-        candidates = {vault.relative_posix(path, root): path for path in vault.walk_vault_md(root)}
+        # The rows answer for each stored page, so the walk leaves out their files unstatted: it
+        # lists only what the store holds no page for.
+        held = view.page_paths()
+        candidates = {
+            vault.relative_posix(path, root): path
+            for path in vault.walk_vault_md(
+                root, skip=lambda child: vault.relative_posix(child, root) in held
+            )
+        }
         derived = vault.store_inbound_sources(view.connection, candidates)
     bound = {rel: frozenset(link.path for link in links[rel]) for rel in targets}
     for source, path in candidates.items():
