@@ -13,7 +13,7 @@ Most stored rows are typed. In the schema-19 rehearsal on a production store cop
 
 The query engine already uses the name `as_of`: in a typed query it is the reference time for relative date filters. This change does not reuse that name.
 
-Store schema is at 20. A release refuses a store whose schema is newer than its own (`COLLECTION_STORE_SCHEMA_NEWER`), and the managed supervisor refuses such a target before it stops the serving worker.
+Store schema is at 21. A release refuses a store whose schema is newer than its own (`COLLECTION_STORE_SCHEMA_NEWER`), and the managed supervisor refuses such a target before it stops the serving worker.
 
 Design basis:
 
@@ -93,7 +93,7 @@ Options weighed:
 - **A table that the writer creates at runtime**, as query projections do (no schema change). Rejected: an earlier release would open the store, ignore the facts and verify a chain whose hash covers them, and fail. If the hash does not cover them, authored history sits outside the chain.
 - **Store schema 22** (chosen).
 
-Migration 21 adds:
+Migration 22 adds:
 
 - `version_effective(row_id, row_version, effective_at)`: one row per version whose writer stated an effective time. Primary key `(row_id, row_version)`; foreign key to `version_identity`.
 - `timeline_points(row_id, field_path, txn_id, row_version, placement, effective_at, value_json, corrects_txn)`: one row per past point and per correction. `placement` is `current` or `past`. `value_json` holds a past point's value and is null for a current correction, whose value is the version's. `corrects_txn` names the transaction that recorded the replaced point. A correction's `effective_at` is the stated one or, when none is stated, the replaced point's. Primary key `(row_id, field_path, txn_id)`, with an index by `txn_id`.

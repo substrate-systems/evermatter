@@ -197,7 +197,7 @@ Stated effective times, past points and corrections SHALL be append-only, writte
 - **THEN** history verification from the first transaction fails at that write's transaction
 
 #### Scenario: The migration keeps history
-- **WHEN** a store at schema 22 migrates to schema 22
+- **WHEN** a store at schema 21 migrates to schema 22
 - **THEN** every row, version and transaction is unchanged, history verifies from the first transaction, and every existing point reads with basis `written`
 
 ### Requirement: Timeline arguments are limited to store-backed collections
