@@ -38,6 +38,14 @@ the decider moves it with `edit_plan_item`, and the finding clears
 when the item leaves the open state, the binding is removed, or the joined
 records are gone.
 
+A manifest may also declare a top-level `recurrence` binding: a link field,
+the page predicates a link target must satisfy (matched as `claims.match`
+matches), a date field, an enum outcome field, the settled values and a
+`settle` mode of `row` or `streak`. Rows linking the same qualifying page form
+a group, and a group at the declared threshold feeds the Epistemic Inbox's
+`recurring_outcomes` family. The runtime never links a row or edits it to
+resolve anything.
+
 The comparison itself lives in `list_review_items(queue="plan_progress")`, which
 reaches Records only as an ordinary governed reader — released manifest,
 authorized saved view, default-deny envelope — and takes counts rather than

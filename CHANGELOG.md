@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.213.0](https://github.com/substrate-systems/evermatter/compare/v0.212.0...v0.213.0) (2026-11-29)
+
+
+### Features
+
+* **cloud:** read the cluster from the operator's machine with a revocable token ([#3336](https://github.com/substrate-systems/evermatter/issues/3336)) ([0e29206](https://github.com/substrate-systems/evermatter/commit/0e29206cd68bac1460b9fb10eb6305d90a4dcb9d))
+
+
+### Bug Fixes
+
+* **cloud:** refuse an empty NetBird interface and never store an empty reader line ([#3447](https://github.com/substrate-systems/evermatter/issues/3447)) ([dd0781a](https://github.com/substrate-systems/evermatter/commit/dd0781a662baa8d4c5eaec0a0b6be8238d3e6aed))
+* **recall:** keep links to recalled passages usable after edits ([#3451](https://github.com/substrate-systems/evermatter/issues/3451)) ([4d7b2da](https://github.com/substrate-systems/evermatter/commit/4d7b2dad531f47d016ecba64e6e9b486809c3ec8))
+* **service:** keep store upgrades from waiting on an old graph ([#3446](https://github.com/substrate-systems/evermatter/issues/3446)) ([e907a73](https://github.com/substrate-systems/evermatter/commit/e907a73efb074b81e264c80a150d1ef11ea5d144))
+
 ## [0.212.0](https://github.com/substrate-systems/evermatter/compare/v0.211.3...v0.212.0) (2026-11-29)
 
 

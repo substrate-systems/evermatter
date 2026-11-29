@@ -20,6 +20,8 @@ Map evidence roles to that schema instead of adding a product taxonomy or a para
 The roles are the source-backed expectation, the context that reached the agent, committed correction evidence, retrieval and later-answer checks, and unresolved evidence or behavior.
 A vault built from the scaffold carries an optional example collection at `examples/context-learning/incident-collection.md` in its schema directory (`.exomem/schema/` in current vaults); it does not create a collection: create one only under the Records procedure in [Records and Planning](planning-records.md).
 
+When the incident collection's manifest declares `recurrence`, fill the link field it names with the page that names what went wrong (a failure note or diagnosis), so repeats of the same problem group together. When the write can reuse an existing group — the commit result names the largest open ones — prefer that page over minting a new one.
+
 Keep the record bounded and within the source's disclosure rules.
 Do not copy transcripts, private artifacts, or withheld content into a more visible incident.
 If the original delivered context is missing, record that gap. The first failed boundary remains unknown.

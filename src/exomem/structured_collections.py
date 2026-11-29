@@ -348,6 +348,7 @@ def manifest_authoring_contract(*, store: bool = False) -> dict[str, Any]:
             "item_presentation": _item_presentation_json_schema(),
             "claims": _claims_json_schema(),
             "capture": _capture_json_schema(),
+            "recurrence": {"type": "object"},
             SUBJECT_KEY: _subject_json_schema(),
             "title_lookup": _title_lookup_json_schema(),
         },
@@ -443,6 +444,19 @@ def manifest_authoring_contract(*, store: bool = False) -> dict[str, Any]:
                 "survives a rename or a move and needs no link resolver. A quoted wiki link, method: "
                 "\"[[Page title]]\", may not be served on a turn until the link resolver is warm. "
                 "Routing never depends on it"
+            ),
+        },
+        "recurrence": {
+            "keys": ["group", "occurred", "outcome", "settled", "settle", "threshold"],
+            "available_when": "semantic_profile=records",
+            "purpose": (
+                "declares that rows group by the pages one link field resolves to. group.field is a "
+                "declared link field; group.target holds frontmatter predicates matched as claims.match "
+                "matches, so a link forms a group when its page satisfies every predicate; occurred is a "
+                "declared date field, outcome a declared enum field, settled the outcome values that close "
+                "a row, and settle is row (each row settles itself) or streak (a settled row closes every "
+                "earlier row). threshold is the open-row count a finding needs, default 3. An invalid "
+                "binding is reported as unevaluated by the audit and leaves the manifest readable"
             ),
         },
         SUBJECT_KEY: {
@@ -1267,6 +1281,10 @@ class CollectionManifest:
     claim_match: Mapping[str, tuple[str, ...]] | None = None
     #: `capture.method`: the wiki link or ref of the one vault page that holds how to capture here, as authored.
     capture_method: str | None = None
+    #: `recurrence`: the authored binding that groups rows by the pages they link, raw as declared.
+    #: Validity is an evaluation verdict (`recurrence.parse_binding`), never a parse refusal, so an
+    #: invalid binding leaves the manifest readable.
+    recurrence: object = None
     #: `subject`: how the rows citing one page add up for that page, as declared; None when undeclared.
     subject: SubjectDeclaration | None = None
     #: Why the manifest's `subject` value was ignored, for a create or revise to refuse (`require_valid_subject`).
@@ -2386,6 +2404,11 @@ def _manifest_from_frontmatter(
         claims=claims,
         claim_match=claim_match,
         capture_method=capture_method,
+        recurrence=(
+            _freeze_mapping(raw_recurrence, "recurrence")
+            if isinstance(raw_recurrence := frontmatter.get("recurrence"), Mapping)
+            else raw_recurrence
+        ),
         subject=subject,
         subject_refusal=subject_refusal,
         title_lookup=title_lookup,
