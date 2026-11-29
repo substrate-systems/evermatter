@@ -491,13 +491,44 @@ def _iter_frame_dirs(kb: Path):
                 stack.append(child)
 
 
+def _stored_frame_dirs(vault_root: Path, kb: Path) -> list[Path]:
+    """The `<file>.frames/` folders below `kb` that a store-mode vault holds a frame sidecar page or
+    a recorded frame JPEG in, whether or not the projector has written the page's file yet.
+
+    Empty in file mode. A frame folder is a leaf, so a stored path's parent is the one to test.
+    """
+    from . import scene_frames
+    from .vault import VAULT_SCAN_SKIP_DIRS
+    from .vault_store import mode
+    from .vault_store import read as store_read
+
+    if not mode.store_mode_for_reads(vault_root):
+        return []
+    prefix = f"{kb.relative_to(vault_root).as_posix()}/"
+    folders: set[str] = set()
+    with store_read.snapshot(vault_root) as view:
+        stored = [*(meta.path for meta in view.pages(prefix)), *(meta.path for meta in view.binaries(prefix))]
+    for path in stored:
+        folder = path.rpartition("/")[0]
+        parts = folder.split("/")
+        if parts[-1].endswith(scene_frames.FRAMES_DIR_SUFFIX) and not VAULT_SCAN_SKIP_DIRS.intersection(parts):
+            folders.add(folder)
+    return [vault_root / folder for folder in sorted(folders)]
+
+
 def _dangling_frame_dirs(vault_root: Path) -> list[tuple[Path, Path]]:
-    """`[(frame_dir, video_path)]` for every frame dir whose parent video is gone."""
+    """`[(frame_dir, video_path)]` for every frame dir whose parent video is gone.
+
+    The walk of the disk finds a folder that holds a file; a store-mode vault adds the folders that
+    its store holds pages or JPEG records in, which have no file until the projector writes one.
+    """
     from . import scene_frames
 
     kb = kb_root(vault_root)
     out: list[tuple[Path, Path]] = []
-    for frame_dir in _iter_frame_dirs(kb):
+    walked = list(_iter_frame_dirs(kb))
+    stored = [path for path in _stored_frame_dirs(vault_root, kb) if path not in walked]
+    for frame_dir in (*walked, *stored):
         video_path = frame_dir.with_name(
             frame_dir.name[: -len(scene_frames.FRAMES_DIR_SUFFIX)]
         )

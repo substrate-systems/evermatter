@@ -10,7 +10,7 @@ import os
 import re
 import stat
 import unicodedata
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
@@ -1109,6 +1109,10 @@ def _inspect_lifecycle_identity(
     identity = _canonical_id(page_identity, code="RELATION_REVIEW_INVALID_ID")
     root = Path(vault_root).absolute()
     relative = _lifecycle_reference(identity, "").removesuffix("/")
+    current = root / relative
+    stored = _stored_lifecycle_census(root, relative, admission)
+    if stored is not None:
+        return current, *stored
     try:
         census = vault.DirectoryCensusGuard.capture(
             root,
@@ -1126,16 +1130,40 @@ def _inspect_lifecycle_identity(
             "RELATION_REVIEW_DIRECTORY_UNSAFE",
             "review directory cannot be inspected",
         ) from error
-    current = root / relative
     if census.directory_identity is None:
         return current, (), census
     raw_names = tuple(Path(entry.relative_path).name for entry in census.entries)
+    names = _lifecycle_slot_names(
+        raw_names,
+        lambda index, name: _validate_lifecycle_entry(
+            current, census.entries[index], name, admission
+        ),
+    )
+    try:
+        census.recheck(root)
+    except vault.PathGuardError as error:
+        raise RelationReviewError(
+            "RELATION_REVIEW_SWAPPED", "review directory changed during access"
+        ) from error
+    return current, names, census
+
+
+def _lifecycle_slot_names(
+    raw_names: Sequence[str], validate: Callable[[int, str], None] | None = None
+) -> tuple[str, ...]:
+    """The names of one lifecycle directory's slot and decisions, without its atomic residue.
+
+    A name that is no slot or decision, or that differs from another only in letter case, is
+    refused, and so is a directory with more decisions or residue than the bounds allow.
+    ``validate`` checks each entry's file first, for a directory on disk.
+    """
     logical: set[str] = set()
     decisions = 0
     residue = 0
     names: list[str] = []
-    for entry, name in zip(census.entries, raw_names, strict=True):
-        _validate_lifecycle_entry(current, entry, name, admission)
+    for index, name in enumerate(raw_names):
+        if validate is not None:
+            validate(index, name)
         if _LIFECYCLE_ATOMIC_RESIDUE.fullmatch(name):
             residue += 1
             continue
@@ -1168,13 +1196,49 @@ def _inspect_lifecycle_identity(
             "lifecycle review history exceeds 256 decisions; clean it up through "
             "governed review tooling",
         )
-    try:
-        census.recheck(root)
-    except vault.PathGuardError as error:
-        raise RelationReviewError(
-            "RELATION_REVIEW_SWAPPED", "review directory changed during access"
-        ) from error
-    return current, tuple(names), census
+    return tuple(names)
+
+
+def _stored_slot_names(
+    view: Any, relative: str, admission: Callable[[str], bool] | None
+) -> tuple[tuple[str, ...], bool]:
+    """The slot names of the pages stored directly below one lifecycle directory, checked as its
+    files are, and whether it holds any page at all, residue included.
+
+    A stored page has no file to check; a folder below the directory is no slot.
+    """
+    raw_names: list[str] = []
+    for child in view.children(relative):
+        if child.is_dir:
+            raise RelationReviewError("RELATION_REVIEW_UNSAFE_FILE", "review artifact is unsafe")
+        _require_artifact_admission(admission, f"{relative}/{child.name}")
+        raw_names.append(child.name)
+        if len(raw_names) > _LIFECYCLE_MAX_DIRECTORY_ENTRIES:
+            raise RelationReviewError(
+                "RELATION_REVIEW_DIRECTORY_LIMIT",
+                "lifecycle directory exceeds its bounded entry limit",
+            )
+    return _lifecycle_slot_names(raw_names), bool(raw_names)
+
+
+def _stored_lifecycle_census(
+    root: Path, relative: str, admission: Callable[[str], bool] | None
+) -> tuple[tuple[str, ...], vault.DirectoryCensusGuard] | None:
+    """The slot names and the census of a lifecycle directory that a store-mode vault serves, read
+    from the store; None when the store does not serve it, and the caller reads the disk.
+
+    The review folder is store-owned, so its files only project the store and trail a commit: a slot
+    that a write just committed is listed at once, and one that was only deleted from the store is not.
+    """
+    from .vault_store import read
+
+    if not read.serves(root, f"{relative}/prepared.json"):
+        return None
+    with read.snapshot(root) as view:
+        names, held = _stored_slot_names(view, relative, admission)
+    return names, vault.DirectoryCensusGuard.of_stored(
+        relative, held=held, max_entries=_LIFECYCLE_MAX_DIRECTORY_ENTRIES
+    )
 
 
 def _parse_lifecycle_json(raw: bytes) -> dict[str, Any]:
@@ -1350,7 +1414,7 @@ def _load_lifecycle_decision_bound(
         )
     inspected = _inspect_lifecycle_identity(root, identity, admission=admission)
     _, names, census = inspected
-    if census.directory_identity is None:
+    if not census.exists:
         return None, None
     if name not in names:
         return None, None
@@ -1400,7 +1464,7 @@ def _load_lifecycle_prepared_bound(
         return _parse_lifecycle_prepared(raw, page_identity=identity), guard
     inspected = _inspect_lifecycle_identity(root, identity, admission=admission)
     _, names, census = inspected
-    if census.directory_identity is None:
+    if not census.exists:
         return None, None
     if "prepared.json" not in names:
         return None, None
@@ -1446,9 +1510,53 @@ class _LifecycleTrashSidecar:
     guard: vault.PathGuard
 
 
+def _stored_lifecycle_identities(root: Path) -> tuple[str, ...] | None:
+    """The identities whose lifecycle directory holds a slot, listed from the store of a store-mode
+    vault; None when the store does not serve the review folder, and the caller lists the disk.
+
+    A slot that the projector has not written yet is listed, and one that a commit deleted is not,
+    as the slot's own loader reads the store before the disk.
+    """
+    from itertools import islice
+
+    from .vault_store import read
+
+    folder = managed_join(f"{'/'.join(REVIEW_FOLDER)}/lifecycle")
+    if not read.serves(root, f"{folder}/prepared.json"):
+        return None
+    identities: list[str] = []
+    with read.snapshot(root) as view:
+        children = list(islice(view.children(folder), _LIFECYCLE_MAX_IDENTITIES + 1))
+        if len(children) > _LIFECYCLE_MAX_IDENTITIES:
+            raise RelationReviewError(
+                "RELATION_REVIEW_DIRECTORY_LIMIT",
+                "review directory exceeds its bounded entry limit",
+            )
+        for child in children:
+            try:
+                identity = _canonical_id(child.name, code="RELATION_REVIEW_INVALID_ID")
+            except RelationReviewError as error:
+                raise RelationReviewError(
+                    "RELATION_REVIEW_DIRECTORY_UNSAFE",
+                    "lifecycle identity directory is unsafe",
+                ) from error
+            if not child.is_dir:
+                raise RelationReviewError(
+                    "RELATION_REVIEW_DIRECTORY_UNSAFE",
+                    "lifecycle identity directory is unsafe",
+                )
+            names, _held = _stored_slot_names(view, f"{folder}/{identity}", None)
+            if "prepared.json" in names:
+                identities.append(identity)
+    return tuple(identities)
+
+
 def list_lifecycle_prepared_identities(vault_root: Path) -> tuple[str, ...]:
     """Enumerate bounded lifecycle UUID directories, then direct-load each slot."""
     root = Path(vault_root).absolute()
+    stored = _stored_lifecycle_identities(root)
+    if stored is not None:
+        return stored
     identities: list[str] = []
     with _open_review_directory(
         root,
@@ -2387,7 +2495,7 @@ def _ensure_lifecycle_decision_capacity(
 ) -> None:
     inspected = _inspect_lifecycle_identity(root, page_identity, admission=admission)
     _, names, census = inspected
-    if census.directory_identity is None:
+    if not census.exists:
         return
     count = sum(name != "prepared.json" for name in names)
     if count >= _LIFECYCLE_MAX_DECISIONS:
@@ -3558,7 +3666,7 @@ def _attempt(
             raise RelationReviewError(
                 "DRAFT_ID_IN_USE", "draft identity is already reserved"
             ) from error
-        if lifecycle_guard.directory_identity is not None:
+        if lifecycle_guard.exists:
             raise RelationReviewError(
                 "DRAFT_ID_IN_USE", "draft identity is already reserved"
             )

@@ -431,6 +431,37 @@ def stored_stale_slot(root, writer):
     return page, reference, inspected.inspections
 
 
+def test_the_lifecycle_slot_listing_reads_the_store_and_not_the_review_files(served, writer):
+    """A slot that a commit stored and the projector has not written was left out of reconcile's
+    cleanup, and a slot file that nothing imported stood in the listing as a slot with no page."""
+    page_id = _LIFECYCLE_IDS["stale"]
+    _page, prepared_file, _, _ = _install_lifecycle_slot(
+        served, state="stale", page_id=page_id, path="Knowledge Base/Notes/Insights/late-owner.md"
+    )
+    reference = prepared_file.relative_to(served).as_posix()
+    files = {
+        path.relative_to(served).as_posix(): path.read_bytes()
+        for path in prepared_file.parent.iterdir()
+    }
+    assert relation_review.list_lifecycle_prepared_identities(served) == ()
+
+    write.commit(
+        writer,
+        write.StoreChange(
+            write.Origin.GOVERNED,
+            "test",
+            puts=tuple(write.PagePut(rel, body) for rel, body in files.items()),
+        ),
+    )
+    for rel in files:
+        (served / rel).unlink()
+
+    assert relation_review.list_lifecycle_prepared_identities(served) == (page_id,)
+    posthoc = semantic_writes.evaluate_posthoc_batch(served, operation="reconcile")
+    inspected = relation_review.inspect_lifecycle_prepared_slots(served, corpus=posthoc.corpus)
+    assert [item.prepared.reference for item in inspected.inspections] == [reference]
+
+
 def test_lifecycle_prepared_cleanup_deletes_a_stale_slot_from_the_store(served, writer):
     """A cleanup that unlinks the slot's file and leaves the stored slot for the next reconcile."""
     _page, reference, inspections = stored_stale_slot(served, writer)

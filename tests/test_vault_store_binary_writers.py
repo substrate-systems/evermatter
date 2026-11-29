@@ -694,6 +694,23 @@ def test_a_clear_killed_before_its_commit_heals_after_one_sweep_and_one_reconcil
     assert report.frame_orphans_kept == []
 
 
+def test_reconcile_finds_a_frame_folder_whose_sidecar_pages_have_no_file_yet(served, writer):
+    """Reconcile found a frame folder by its files, so sidecar pages that the projector had not
+    written stayed in the store until it did, and then went with the next run."""
+    store_frames(served, lambda work: work(writer))
+    for jpg in (served / FRAMES).iterdir():
+        jpg.unlink()
+    (served / FRAMES).rmdir()
+    importer.Importer(served, run=lambda work: work(writer)).sweep()
+    assert not (served / FRAMES).exists(), "no file may exist for this check to mean anything"
+
+    report = reconcile.reconcile(served)
+
+    assert frame_rows(served) == ([], [])
+    assert report.frame_orphans_removed == 1
+    assert report.frame_orphans_kept == []
+
+
 def test_writing_frames_off_the_store_thread_commits_them_there(stored, store_thread):
     """The refusal that a media worker's frame write met in a store-mode vault. The worker holds
     no guard across the hop: the store thread takes the boundary for the frames' commit."""
