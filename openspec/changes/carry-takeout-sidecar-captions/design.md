@@ -24,7 +24,7 @@ Facts and their sources:
 - An edit that the owner makes on the Google Photos website appears only in the sidecar, not in the file. Source: README, "EXIF Metadata".
 - An album folder can hold sidecars with no photo, because Takeout keeps the photo once, in a `Photos from <year>` folder. Source: issue 133. Decision 5 counts such a sidecar as an album entry.
 - A live photo's video has no sidecar of its own: `IMG_1976.HEIC` and `IMG_1976.MP4` share `IMG_1976.HEIC.supplemental-metadata.json`. Source: issue 123.
-- A photo and its sidecar can land in different archive parts, and each uploaded archive becomes its own stage. No source above states the first part. Task 3.2 measures it.
+- A photo and its sidecar can land in different archive parts. The folder import pairs files after extraction, within each filing stage.
 
 No source says what `photoTakenTime` holds for a file that states no time, or that `creationTime` is the upload time. The Matcher's comments tie issue 139 (cross-photo GPS and mis-dated videos) to a sidecar that matched a file of another extension (Matcher, lines 311-345). Pairing by MIME type, one to one, guards against that failure.
 
@@ -39,6 +39,16 @@ The `media-capture-metadata` spec bars a file's modification time as a date sour
 Task 3.2 measures this on an owner's own Takeout zip, read locally: it compares `photoTakenTime` and `creationTime` with the modification time of the photo's zip member and with the image's EXIF. A follow-up change decides dating on that result. That change would also need a rank among the evidence sources, a name for the source and a rule for an owner's edit in Google Photos. None of them is decided here.
 
 **What holding costs.** A photo that files now can remain undated. Its Source keeps Google's timestamps even after the stage is discarded, so a follow-up can use them without a fresh export. Re-importing still skips a photo that the vault already holds. The README reports inconsistent EXIF coverage, so task 3.2 measures the share without EXIF dates on the owner's Takeout.
+
+### Takeout acceptance
+
+The date check compared both Google fields with ZIP member modification times and EXIF capture times. The origin of both Google timestamps remains unknown.
+The ZIP comparison covers the archived member time. Comparing EXIF as an absolute time requires an offset. Separate counts for screenshots, scans, and chat images require confirmed labels.
+Both Google fields remain Source provenance. Using either as a capture date needs a separate change.
+
+The released CLI sender and cell filer processed a folder extracted from one ZIP across multiple windows. The sandbox used local transport and storage, with media extraction disabled.
+The filed Sources kept the captions and both timestamp strings. The filer distinguished corroborated album entries from unpaired sidecars. Discard receipts held only the unpaired sidecars.
+Matching the complete folder gave the same counts for direct pairs, album entries, and unpaired sidecars as the windowed import.
 
 ## Decision 1: a sidecar parser that pairs in one pass per stage
 
@@ -133,5 +143,5 @@ The load target is 10,000 tenants, and pairing runs per cell.
 
 - **An album entry is a match on available metadata.** Different photos can share a name, title, and both timestamps. The cell requires a unique matching paired sidecar. An album entry contributes no new caption or provenance. Task 3.2 counts album entries and unpaired sidecars.
 - **Undocumented format.** The pairing rule follows community tools. Task 3.2 counts each sidecar reason on a real Takeout, including duplicates and long names.
-- **The time's meaning for files without camera time** is unconfirmed. It is the reason that no time is applied (see "Held"). Task 3.2 compares `photoTakenTime` and `creationTime` with the zip member's modification time and with the image's EXIF, for screenshots, scans and chat images.
+- **The time's meaning for files without camera time** is unconfirmed. The acceptance check compared both fields with ZIP member times for these files. Category-specific comparisons require confirmed labels. Both fields remain provenance.
 - **Split archives.** The archive door takes an archive of at most 100 MiB, so a Takeout of many parts does not come through it. The owner extracts the parts into one folder, and the CLI sends that folder in windows. Each window is its own stage, and a sidecar pairs only inside its stage, so the window cut is the boundary where a pair can split. Decision 6 keeps a likely sidecar with its photo across that cut, and the two-window test proves it. A sidecar whose photo the owner did not extract into the folder, or whose name the planner does not read as a sidecar's, still files unpaired, and the view counts and lists it. Task 3.2 measures the share of unpaired sidecars on the owner's own Takeout.
