@@ -312,19 +312,18 @@ def record_store_reads(root, monkeypatch, *, page_paths=None):
             events["sidecars"].append(str(database))
         return real_connect(database, *arguments, **keywords)
 
-    def reading_checkpoint(name, real):
-        """A file-mode graph checkpoint or acknowledgement read, recorded; the read still answers."""
+    real_bounded_read = graph_sync._read_bounded_bytes
 
-        def read(*arguments, **keywords):
-            events["checkpoints"].append(name)
-            return real(*arguments, **keywords)
-
-        return read
+    def reading_graph_state(path, *arguments, **keywords):
+        """A file-mode graph artifact read (floor, checkpoint, acknowledgement, receipt, a prior copy),
+        recorded; the read still answers."""
+        events["checkpoints"].append(Path(path).name)
+        return real_bounded_read(path, *arguments, **keywords)
 
     with monkeypatch.context() as patch:
-        # The two readers that every graph_sync checkpoint and acknowledgement read passes through.
-        for name in ("checkpoint_state", "acknowledgement_state"):
-            patch.setattr(graph_sync, name, reading_checkpoint(name, getattr(graph_sync, name)))
+        # The one reader that every graph_sync artifact read passes through, whichever state reader
+        # or caller (the media worker included) asks for it.
+        patch.setattr(graph_sync, "_read_bounded_bytes", reading_graph_state)
         for owner_module, name in (
             (epistemic_graph, "graph_lag"),
             (epistemic_graph, "schedule_background_rebuild"),
