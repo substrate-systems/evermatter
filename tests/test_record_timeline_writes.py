@@ -132,6 +132,43 @@ def test_a_stated_time_on_an_edit_that_changes_nothing_records_nothing(store):
     assert points(store, key) == [("Shelf A", "2026-03-01", "stated", "current")]
 
 
+def test_a_stated_time_on_a_bulk_row_that_changes_nothing_records_nothing(store):
+    """A bulk row that restates a lamp's values with a new note dates no point, yet kept its stated time, which
+    history counts and an export to files drops."""
+    key = add_lamp(store)
+    guards = store.inspect_collection(LAMPS)["lifecycle_guards"]
+
+    reply = store.bulk_upsert_records(
+        LAMPS, rows=[{"item": {"asset_tag": "L-17", "location": "Shelf A"}, "body": "Recounted.",
+                      "effective_at": "2026-03-07"}],
+        why="stock count", expected_container_hash=guards["expected_container_hash"], source=SOURCE)
+
+    [row] = reply["rows"]
+    assert (row["item_key"], row["outcome"], row["effective_basis"]) == (key, "updated", "written")
+    assert store.connection.execute("SELECT COUNT(*) FROM version_effective").fetchone() == (1,)  # the append's
+    assert points(store, key) == [("Shelf A", "2026-03-01", "stated", "current")]
+
+
+def test_a_stated_time_on_a_revival_that_changes_nothing_records_nothing(store):
+    """Adding a retracted row back with the values it held dates no point, yet kept its stated time."""
+    # A collection with one view file per row cannot retract, so this one keeps a summary view only.
+    spares = "9d5b3c21-6e7f-4a80-8b1c-2d3e4f5a6b7c"
+    text = equipment_manifest(spares, "Spares").replace("strategy: markdown-items\n", "strategy: sqlite\n").replace(
+        "lifecycle: active\n", "lifecycle: active\nview_mode: summary\n")
+    store.create_collection("Knowledge Base/Records/Spares/_collection.md", text, why="declare", scaffold=False)
+    key = store.append_record(spares, item={"asset_tag": "L-17", "location": "Shelf A"}, why="capture",
+                              effective_at="2026-03-01")["item_key"]
+    container, version = store.current_guards(spares, key)
+    store.retract_record(spares, item_key=key, expected_container_hash=container, expected_item_version=version,
+                         why="sold")
+
+    reply = store.append_record(spares, item={"asset_tag": "L-17", "location": "Shelf A"}, why="bought back",
+                                effective_at="2026-03-07")
+
+    assert (reply["timeline"]["effective_basis"], reply["timeline"]["placements"]) == ("written", {})
+    assert store.connection.execute("SELECT COUNT(*) FROM version_effective").fetchone() == (1,)  # the append's
+
+
 def test_a_future_effective_time_is_refused_and_writes_nothing(store):
     """Intended future state recorded as fact would show a lamp on a shelf it has not reached."""
     key = add_lamp(store)

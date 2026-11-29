@@ -2988,13 +2988,12 @@ class CollectionWriter:
         """Each field an append sets is current; a revival names the fields that differ from the retracted
         version, and refuses EFFECTIVE_BEFORE_CURRENT when one would land before that field's latest point."""
         if revived is None:
-            return dict.fromkeys(values, timeline.CURRENT)
+            return timeline.changed(values, None)
         late = timeline.late_fields(self.connection, [(revived["row_id"], values, effective)]).get(0)
         if late:
             raise timeline.before_current(late)
         prior, _ = typed_storage.version_values(self.connection, revived["row_id"], revived["row_version"])
-        return {name: timeline.CURRENT for name in sorted({*values, *prior})
-                if not timeline.same(values.get(name, timeline.MISSING), prior.get(name, timeline.MISSING))}
+        return timeline.changed(values, prior)
 
     def _record_timeline(self, txn, writes):
         """Store each written row's stated time and points against the version this transaction wrote."""
@@ -3244,7 +3243,7 @@ class CollectionWriter:
                 revived = None if existing is not None else self._retracted(manifest.collection_id, key)
                 write = candidate.timeline
                 if existing is None:
-                    write.placements = self._appended_placements(values, revived, write.effective)
+                    write.place(self._appended_placements(values, revived, write.effective))
                 payload = tokens.payload_hash(manifest.schema.version, key, values, body)
                 delivery_guard = (
                     records._validate_artifact_delivery(self.root, manifest, values, delivery)

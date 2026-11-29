@@ -37,7 +37,7 @@ Each declared field of a store-backed Records row SHALL have a timeline of point
 #### Scenario: Restating a value records no point
 - **WHEN** an edit sets `location` to the value it already holds at the edit's effective time
 - **THEN** the `location` timeline gains no point
-- **AND** an edit that states a time and changes no field keeps no stated time, so its reply, its row history and an export preview read as for an edit that states none
+- **AND** an edit, a bulk upsert row or an add that revives a retracted row, that states a time and changes no field, keeps no stated time, so its reply, its row history and an export preview read as for one that states none
 
 #### Scenario: The capability needs no setup
 - **WHEN** a collection was created before this change with no new manifest setting, and its rows were written without effective times

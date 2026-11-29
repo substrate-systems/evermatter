@@ -315,6 +315,12 @@ class Write:
     def records_facts(self) -> bool:
         return self.stated or bool(self.points)
 
+    def place(self, placements: Mapping[str, str]) -> None:
+        """Record the fields this write places. A time that places no field dates nothing, so the write records no
+        fact, as one without a time does."""
+        self.placements = dict(placements)
+        self.stated = self.stated and bool(self.placements)
+
     def member(self, key: str) -> dict[str, Any]:
         """This write's entry in the event material's `timeline` member."""
         return {"key": key, "effective_at": self.effective.text if self.stated else None,
@@ -354,20 +360,29 @@ def place_update(conn, row_id: int, *, current: Mapping[str, Any], values: Mappi
     bound = latest_bounds(conn, [row_id]).get(row_id)
     timeline = (fold(*histories(conn, [row_id])[row_id], named)
                 if bound is not None and compare(effective, bound) < 0 else None)
+    placements = {}
     for name in named:
         new, held = write.values.get(name, MISSING), current.get(name, MISSING)
         points = None if timeline is None else timeline.live[name]
         if points is None or compare(effective, points[-1].effective) >= 0:
             if not same(new, held):
-                write.placements[name] = CURRENT
+                placements[name] = CURRENT
             continue
         _set(write.values, name, held)
         if not same(new, value_at(points, effective)):
-            write.placements[name] = PAST
+            placements[name] = PAST
             write.points.append(_point(name, PAST, effective.text, new, None))
-    # A time that places no field dates nothing, so the edit records no fact, as one without a time does.
-    write.stated = write.stated and bool(write.placements)
+    write.place(placements)
     return write
+
+
+def changed(values: Mapping[str, Any], prior: Mapping[str, Any] | None) -> dict[str, str]:
+    """The placements of an add or a bulk row: each field whose value differs from the version the row last held,
+    current or retracted, placed current; a new row places every field it sets."""
+    if prior is None:
+        return dict.fromkeys(values, CURRENT)
+    return {name: CURRENT for name in sorted({*values, *prior})
+            if not same(values.get(name, MISSING), prior.get(name, MISSING))}
 
 
 def _correct(conn, row_id, write, current, named):

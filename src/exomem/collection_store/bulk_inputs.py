@@ -175,7 +175,8 @@ def acquire(root, prepared, *, why, on_reject, lifetime):
         if path is not None:
             occupied[collections._portable_path_key(path)] = 1
         source_guards[resolved.path] = resolved.guard
-        prepared.timeline[key] = timeline.Write(*candidate.effective, values)
+        write = prepared.timeline[key] = timeline.Write(*candidate.effective, values)
+        write.place(timeline.changed(values, candidate.prior))
         # A retracted row is the predecessor of its revival: the write names its version, never its content.
         predecessor = before or candidate.retracted
         plans.append((key, values, effective, path, predecessor, resolved.path))
@@ -208,6 +209,7 @@ class Candidate:
     derived: bool = False
     before: dict | None = None
     retracted: dict | None = None
+    prior: dict | None = None  # the values of the version the row last held, current or retracted
     conflict: list[str] | None = None
     effective: tuple | None = None  # (Effective, stated)
 
@@ -298,9 +300,15 @@ def _current(writer, cid, candidates):
     for row in current:
         if row["natural_key"] is not None:
             holders.setdefault(row["natural_key"], []).append(row["item_key"])
+    # A revival compares its values with the retracted version's, read for every revived row at once.
+    retracted = {row["row_id"]: row["row_version"] for row in gone.values()}
+    held = {row_id: next(version.values for version in versions if version.row_version == retracted[row_id])
+            for row_id, (versions, _) in timeline.histories(writer.connection, retracted).items()}
     for candidate in candidates:
         if candidate.error is not None:
             continue
         candidate.before = by_key.get(candidate.key)
         candidate.retracted = gone.get(candidate.key)
+        candidate.prior = (json.loads(candidate.before["values_json"]) if candidate.before is not None
+                           else held.get(candidate.retracted["row_id"]) if candidate.retracted is not None else None)
         candidate.conflict = sorted(holder for holder in holders.get(candidate.natural_key, ()) if holder != candidate.key)
