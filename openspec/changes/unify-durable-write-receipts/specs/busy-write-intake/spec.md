@@ -2,7 +2,7 @@
 
 ### Requirement: An accepted save has a durable receipt before dispatch
 
-The service SHALL persist a covered save and all inputs needed to resume it before a worker can take it or the response reports it accepted. It SHALL return one pollable reference for that save. If the service cannot establish durable custody, it SHALL refuse before acceptance with the reason. Authorisation and argument refusals that the service can decide at admission SHALL remain immediate.
+The service SHALL persist a covered save and all inputs needed to resume it before a worker can take it or the response reports it accepted. It SHALL return one pollable reference for that save. A file in a Source batch SHALL stay outside acceptance until the service can retain and resume it. Authorisation and argument refusals that the service can decide at admission SHALL remain immediate.
 
 #### Scenario: The store cannot take the write
 
@@ -12,8 +12,14 @@ The service SHALL persist a covered save and all inputs needed to resume it befo
 
 #### Scenario: A write needs an original that the service cannot retain
 
-- **WHEN** a save requires input bytes that the service cannot retain and resume
-- **THEN** the service gives the specific input refusal before it issues an accepted receipt
+- **WHEN** a save has no file that the service can retain and resume
+- **THEN** the service gives the specific input refusal and issues no receipt
+
+#### Scenario: The service can keep only part of an attached Source batch
+
+- **WHEN** some attachments cannot be acquired and other attachments have durable custody
+- **THEN** the receipt covers the files in durable custody
+- **AND** the receipt keeps the other files' specific acquisition refusals
 
 ### Requirement: The same receipt resolves to one terminal outcome
 
@@ -51,7 +57,7 @@ The service SHALL settle each accepted reference as committed or failed with a r
 
 ### Requirement: Admission remains bounded under backlog
 
-The service SHALL bound accepted work by its configured open-save count and retained bytes. A save beyond either bound SHALL receive a retryable refusal before acceptance. Existing receipts keep their order and report the reason while a temporary dependency keeps them waiting.
+The service SHALL bound accepted work by its configured open-save count and retained bytes. Attachment preparations SHALL reserve capacity before writing bytes and transfer it to the receipt at acceptance. A save beyond either bound SHALL receive a retryable refusal before acceptance. Existing receipts keep their order and report the reason while a temporary dependency keeps them waiting.
 
 #### Scenario: The queue is full
 

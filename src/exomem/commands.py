@@ -9768,6 +9768,30 @@ _SAVE_SOURCE_PRESENTED_NEXT = (
 )
 
 
+def _validate_capture_file_digest(files, expected_sha256) -> None:
+    if expected_sha256 is not None:
+        source_capture.validate_sha256(expected_sha256)
+        if files and len(files) != 1:
+            raise ValueError("SOURCE_HASH_REQUIRES_ONE_FILE: expected_sha256 binds exactly one original file")
+
+
+def validate_fetched_source_admission(vault_root: Path, source_schema: Any, arguments: Mapping[str, Any]) -> None:
+    """Run Source input and destination checks that need no original bytes."""
+    from . import temporal
+
+    _checked_sensitivity(vault_root, arguments.get("sensitivity"))
+    custody_only = arguments.get("custody_only")
+    if custody_only is not None and type(custody_only) is not bool:
+        raise ValueError("INVALID_CUSTODY_ONLY: custody_only must be true or false")
+    _validate_capture_file_digest(arguments["files"], arguments.get("expected_sha256"))
+    kind = _resolve_source_kind_argument(vault_root, arguments.get("source_type"), arguments.get("source_kind"))
+    prepared = add_module.prepare_source_metadata(
+        vault_root, source_schema, content="Source original", title=arguments["title"], source_type=kind,
+        domain=arguments.get("domain"), url=arguments.get("url"), slug=arguments.get("slug"),
+    )
+    add_module.admit_source_destination(vault_root, prepared, temporal.render_date(temporal.now()))
+
+
 def op_capture_source(
     vault_root: Path,
     source_schema: object,
@@ -9855,9 +9879,7 @@ def op_capture_source(
         if source_identity is not None or adoption is not None or files and len(files) != 1:
             raise ValueError("INVALID_SOURCE_CORRECTION: correction requires one original and cannot combine with identity or adoption")
     if expected_sha256 is not None:
-        source_capture.validate_sha256(expected_sha256)
-        if files and len(files) != 1:
-            raise ValueError("SOURCE_HASH_REQUIRES_ONE_FILE: expected_sha256 binds exactly one original file")
+        _validate_capture_file_digest(files, expected_sha256)
         if not files and not metadata_only:
             source_capture.verify_sha256(expected_sha256, hashlib.sha256(content.encode("utf-8")).hexdigest())
     if files and content:

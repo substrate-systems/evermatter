@@ -10,9 +10,9 @@ Use the shipped `retain-failed-write-receipts` and `scope-queued-write-receipts`
 ## 2. Durable admission
 
 - [ ] 2.1 Submit covered replay-safe owner writes to the existing intake before dispatch. Exercise a public MCP Records append and `add_observation`. Verify ordered validation, same-reference retries, an unavailable intake, and process exit before response or during application.
-- [ ] 2.2 Route public MCP `save_source` calls with attachments through admission after input custody is proven. Verify expiry, restart, input refusal, and a competing resend with the same bytes. Verify that a refusal before admission creates no receipt and that a save already taken retains its reference when the reply deadline passes.
+- [ ] 2.2 Route public MCP `save_source` calls with attachments through admission after input custody is proven. Verify expiry, restart, mixed acquisition, and a competing resend with the same bytes. Verify that a fully refused batch creates no receipt and that a save already taken retains its reference when the reply deadline passes.
 - [ ] 2.3 Bound open work per vault. Verify expiry and removal of retained input do not let a full queue oversubscribe.
-- [ ] 2.4 Compare public admission during an occupied store, on a warm idle store, and at full backlog on the 8,000-page fixture. Verify admitted writes with owned inputs stay below one second p95. Record queue age, refusals, concurrent reads, settlement, and projection durations.
+- [ ] 2.4 Compare public admission during an occupied store, on a warm idle store, and at full backlog on the 8,000-page fixture. Include an attached Source batch near the configured byte cap. Verify admitted writes with owned inputs stay below one second p95. Record queue age, refusals, concurrent reads, settlement, and projection durations.
 
 ## 3. Caller visibility
 
@@ -22,5 +22,5 @@ Use the shipped `retain-failed-write-receipts` and `scope-queued-write-receipts`
 
 ## 4. Integration
 
-- [ ] 4.1 Exercise accepted, committed, and failed responses on the installed candidate in disposable state. Verify compatibility with saved receipts after restart and with the previous version after rollback.
+- [ ] 4.1 Exercise accepted, committed, and failed responses on the installed candidate in disposable state. Verify old canonical identities, non-attachment receipts, and old raw-handle rows with live or expired handles and with interrupted effects. With acceptance off after rollback, match a handle renewed for the first time, drop the reply, expire the handle, and retry it.
 - [ ] 4.2 Audit scope on all list and notice surfaces. Prove issuer-backed origin revocation before extending acceptance to a Cloud ingress.

@@ -790,10 +790,13 @@ def release_receipt(
 class AuthorizationSessionMiddleware(Middleware):
     """Verify MCP capability context before tracing and FunctionTool validation."""
 
-    def __init__(self, vault_root: Path, *, surface_descriptor=None) -> None:
+    def __init__(self, vault_root: Path, *, surface_descriptor=None, managed_receipts: bool = False,
+                 source_mode: write_intake.SourceIntakeMode = "off") -> None:
         self.vault_root = Path(vault_root)
         self.surface_descriptor = surface_descriptor
         start_exact_observation_worker()
+        self.managed_receipts = managed_receipts
+        self.source_mode = source_mode
 
     async def on_call_tool(
         self,
@@ -882,7 +885,9 @@ class AuthorizationSessionMiddleware(Middleware):
                 entry_ms = (time.perf_counter() - entry_started) * 1000
                 phase = "downstream"
                 receipt_read = write_intake.authoritative_receipt_read_request(context.message.name, arguments, bound)
-                delivery = scopes.enter_context(write_intake.receipt_delivery(defer_diagnostics=receipt_read))
+                delivery = scopes.enter_context(write_intake.receipt_delivery(
+                    defer_diagnostics=receipt_read, managed_receipts=self.managed_receipts, source_mode=self.source_mode,
+                ))
                 records_release = None
                 name = context.message.name
                 if (name == "query_records" and arguments.get("collection") is not None

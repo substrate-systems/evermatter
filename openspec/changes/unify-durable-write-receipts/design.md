@@ -52,6 +52,18 @@ Qualify admission under a sustained full queue as well as a single occupied stor
 
 Retain the queue and receipt formats needed to drain previously accepted saves across an upgrade or rollback. Verify restart and rollback on a disposable cell with the exact candidate.
 
+### Retain attached Source inputs
+
+Reuse the Source attachment checks and acquisition limits. Bound concurrent preparations and charge their bytes before writing them. Stream fetched originals into intake's preparation so acceptance needs no second full copy. Sync each original and its intake-owned directory before writing the receipt. Transfer the preparation's reservation with the ordered attachment manifest and exact request alias in the intake transaction. Record acquisition failures by file position. A batch with no acquired originals returns its existing failure before admission. A mixed batch can accept the files it owns and keeps the other files' refusals. Keep signed URLs and private paths out of receipt arguments. Only remove an unreferenced preparation after proving its preparer has stopped and reading the intake successfully.
+
+If retained originals already use the intake allowance, compare renewed handles in a bounded borrowed stage. Reserve intake space before copying different bytes into custody. Reclaim an accepted copy after the terminal confirms that Source storage owns every original in that preparation. Keep ambiguous or failed originals until their custody decision settles.
+
+Check the exact request alias before fetching an attachment again. Match a refreshed handle only after verifying its original bytes and the fields that affect the Source. For a failed position, require the same hashed original handle identity. Resolve concurrent exact and verified content matches in the same acceptance transaction. If a refreshed handle matches, commit its exact alias before returning the existing receipt. A batch that now acquires a formerly unavailable file has a different identity. A receipt from an older version only supports the identity that version recorded.
+
+The drainer opens the manifest through its internal claim and rebuilds a private attempt stage for the existing Source command. The public tool cannot supply a local path or a manifest. Keep a bounded outcome for every file outside the general reply size cutoff. A partial commit reports applied and failed files. An all-failed batch cannot appear committed. Replay after an interrupted batch requires durable per-file proof. When a file may have committed and its proof is missing, keep its effect unknown and require reconciliation.
+
+Qualify the reader, alias lookup and drainer with new attachment acceptance off before turning on the producer. Keep those capabilities present during an admission rollback. Preserve the old replay for existing Source rows that have raw handles but no manifest. Keep an interrupted attempt's outcome unknown unless its effect can be proved or ruled out. Qualify fetched attachments first. When adding held uploads, keep the verified hold usable until intake commits exclusive custody and reconcile an interrupted handoff. Measure borrowed acquisition separately. Measure acceptance through the reply from the point where acquisition has verified all available bytes.
+
 ## Open policy
 
 Choose when an accepted save at the head of the queue ends after a prolonged dependency outage. Keep the original inputs and distinguish proven non-commit from an unknown commit. Choose the retained-byte policy for terminal failures before setting the admission budget.
