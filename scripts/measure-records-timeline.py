@@ -1,22 +1,39 @@
 #!/usr/bin/env python3
-"""Latency of Records timeline writes and reads on an invented equipment collection (record-value-timeline 1.1).
+"""Latency of Records timeline writes, reads, index builds and imports on an invented equipment collection.
 
-Diagnosis harness, not a gate. Each run is a fresh child process with a temp vault and state root. It creates
-an invented equipment collection in the store and writes ``--rows`` rows through the real bulk upsert. The
-typed run uses a summary collection, which the store creates typed. The JSON run uses a collection with one
-view file per row, which keeps the JSON encoding. Each run reports the encoding the store holds.
+Diagnosis harness for record-value-timeline 1.1, not a gate. Each run is a fresh child process with a temp
+vault and state root. It creates an invented equipment collection in the store and writes ``--rows`` rows
+through the real bulk upsert. The typed run uses a summary collection, which the store creates typed. The
+JSON run uses a collection with one view file per row, which keeps the JSON encoding. Each run reports the
+encoding the store holds.
 
 Each row gets 5 to 20 versions, about 10 on average, each with a stated effective time. A 40-value
 `location` field changes in about half the versions. A 4-value `status` field changes in about a third of
 them and is skewed toward one value; the run reports the share of status spans that value holds.
 About 1% of rows then gain a past point and 0.5% a correction, through the real edit.
 
-The write cases time one owner edit by row id through the governed Records route: with a stated
-`effective_at` that lands current, with one that lands past, and with `corrects`. Each case records wall
-time, the invoking thread's CPU time, the SQL statement count and the outcome. The query, import and index
-cases are listed as skipped until the timeline query and its span index exist.
+Every case records wall time, the invoking thread's CPU time, the SQL statement count and the outcome:
+
+1. Edits by row id through the governed Records route: a plain edit, then one with a stated
+   `effective_at` that lands current, one that lands past, and one with `corrects`. No index exists yet.
+2. Each timeline query before its field's index is built, then that field's build: the serving store
+   thread's seed and its batches, each batch with its boundary hold, and the span tables' size in bytes.
+   `location` builds first, so the size after its build is one field's size; `status` builds second.
+   A query that reads the index records the TIMELINE_WARMING refusal as its outcome before the build.
+3. Each timeline query again after both builds. A query sample names the path that answered it,
+   `versions` (direct) or `index`, with the spans it matched.
+4. A 5,000-row `records.import` job into a new collection with one indexed field, per repeat, each batch
+   with its boundary hold.
+
+The child imports `exomem` from the interpreter's environment, and each run record names the
+``exomem_file`` it imported. To measure another tree, such as `main`, run this script with that tree's
+interpreter, from its worktree. A tree without the timeline still runs the plain edit and the import: the
+run seeds without effective times, writes no past points or corrections, imports with no index and lists
+every timeline case under ``skipped``. That gives the edit and import bounds a before and after on one
+instrument.
 
     uv run python scripts/measure-records-timeline.py --rows 5000,100000 --out records-timeline.json
+    cd ../exomem-main && uv run python ../exomem-timeline/scripts/measure-records-timeline.py --out main.json
 
 Nothing here touches a live service or a real state root.
 """
@@ -25,15 +42,18 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import importlib.util
 import json
+import math
 import random
+import resource
 import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parents[1]
 CID = "3c7e1d52-8a4b-4f6e-9d21-5b0a6c8e2f47"
 TITLE = "Equipment"
 EVIDENCE = "Knowledge Base/Sources/Invented/stock-counts.md"
@@ -42,16 +62,26 @@ FIRST_DAY = dt.date(2025, 1, 6)
 ROUND_DAYS = 7  # each round of versions takes effect a week after the one before
 #: Between the first round and the second, so an edit dated then lands past on every row that has moved.
 PAST_DAYS = (dt.timedelta(days=3), dt.timedelta(days=4))
+#: The load target's import bound is a 5,000-row import, whatever the size of the collection beside it.
+IMPORT_ROWS = 5000
+IMPORT_SOURCE = "Knowledge Base/Sources/Invented/arrivals.json"
+IMPORT_MAPPING = {"fields": {"asset_tag": "asset_tag", "location": "location", "status": "status",
+                             "checks": "checks"}}
+#: The fields whose indexes the run builds, in build order; the import collection indexes the first.
+INDEXED = ("location", "status")
+#: An instant and a day inside the seeded rounds, a month inside them, and a year that holds them all.
+AT_INSTANT, AT_DATE = "2025-03-12T12:00:00Z", "2025-03-12"
+MONTH, YEAR = ("2025-03-01", "2025-03-31"), ("2025-01-01", "2025-12-31")
 
-MANIFEST = f"""---
+MANIFEST = """---
 type: collection
-exomem_id: {CID}
-title: {TITLE}
+exomem_id: {cid}
+title: {title}
 semantic_profile: records
 collection_version: 1
 schema_version: 1
 lifecycle: active
-{{storage}}  source: Items
+{storage}  source: Items
   format_version: 1
 item_schema:
   natural_key: [asset_tag]
@@ -73,11 +103,35 @@ LOCATIONS = [f"Room {number:02d}" for number in range(40)]
 # Skewed toward one status, so a key-order read meets a low-cardinality, common value. A change never repeats
 # the value it leaves, so that value's share of spans stays well under its 70% weight; the run reports it.
 STATUSES, STATUS_WEIGHTS = ["in service", "lent", "in repair", "retired"], [70, 12, 12, 6]
+COMMON_STATUS = STATUSES[0]  # the value the weights favour
+ROOM = LOCATIONS[7]  # one location; any of the 40 holds about as many spans
 
-# The timeline query, import and index cases need the query and its span index (record-value-timeline 5.x).
-SKIPPED = ["one_row_timeline_by_natural_key", "at_instant_eq", "at_date", "range_eq", "at_instant_eq_common_status",
-           "at_instant_contains", "changes_one_month", "changes_one_year", "current_filter_with_timeline",
-           "import_5000_one_indexed_field", "index_build_one_field"]
+#: The edits and the index build that need the timeline; a tree without it skips them by these names.
+TIMELINE_EDITS = ("edit_by_id_effective_at_current", "edit_by_id_effective_at_past", "edit_by_id_corrects")
+
+
+def _manifest(cid: str, title: str, encoding: str) -> str:
+    return MANIFEST.format(cid=cid, title=title, storage=STORAGE[encoding])
+
+
+def _queries(tag: str) -> dict[str, dict]:
+    """The timeline queries of task 1.1, by case name; `tag` is the asset tag of the one-row case."""
+    room = {"op": "eq", "value": ROOM}
+    return {
+        "one_row_timeline_by_natural_key": {"filters": [{"column": "asset_tag", "op": "eq", "value": tag}],
+                                            "timeline": {"field": "location"}},
+        "at_instant_eq": {"timeline": {"field": "location", "value": room, "at": AT_INSTANT}},
+        "at_date": {"timeline": {"field": "location", "at": AT_DATE}},
+        "range_eq": {"timeline": {"field": "location", "value": room, "from": MONTH[0], "to": MONTH[1]}},
+        "at_instant_eq_common_status": {"timeline": {"field": "status", "value": {"op": "eq", "value": COMMON_STATUS},
+                                                     "at": AT_INSTANT}},
+        "at_instant_contains": {"timeline": {"field": "location", "value": {"op": "contains", "value": "7"},
+                                             "at": AT_INSTANT}},
+        "changes_one_month": {"timeline": {"field": "location", "from": MONTH[0], "to": MONTH[1], "changes": True}},
+        "changes_one_year": {"timeline": {"field": "location", "from": YEAR[0], "to": YEAR[1], "changes": True}},
+        "current_filter_with_timeline": {"filters": [{"column": "status", "op": "eq", "value": COMMON_STATUS}],
+                                         "timeline": {"field": "location", "value": room, "at": AT_INSTANT}},
+    }
 
 
 def _day(round_number: int) -> str:
@@ -91,8 +145,11 @@ def _other(rng: random.Random, values: list[str], *taken: str, weights: list[int
             return value
 
 
-def _seed(store, rows: int, rng: random.Random) -> dict[str, object]:
-    """Write every row's versions round by round, one bulk upsert per batch, and return what each row holds."""
+def _seed(store, rows: int, rng: random.Random, *, effective: bool) -> dict[str, object]:
+    """Write every row's versions round by round, one bulk upsert per batch, and return what each row holds.
+
+    Without `effective` the rounds carry no stated effective time, for a tree whose writes cannot state one.
+    """
     versions = [max(5, min(20, round(rng.triangular(5, 20, 5.5)))) for _ in range(rows)]
     held = [{"asset_tag": f"EQ-{number:06d}", "location": rng.choice(LOCATIONS),
              "status": rng.choices(STATUSES, STATUS_WEIGHTS)[0], "checks": 0} for number in range(rows)]
@@ -117,14 +174,22 @@ def _seed(store, rows: int, rng: random.Random) -> dict[str, object]:
         for start in range(0, len(due), BATCH):
             batch = due[start:start + BATCH]
             guard = store.inspect_collection(CID)["lifecycle_guards"]["expected_container_hash"]
+            stated = {"effective_at": _day(round_number)} if effective else {}
             reply = store.bulk_upsert_records(
                 CID, rows=[{"item": dict(held[number])} for number in batch],
-                why="stock count", source=EVIDENCE, expected_container_hash=guard, effective_at=_day(round_number))
+                why="stock count", source=EVIDENCE, expected_container_hash=guard, **stated)
             for number in moved.intersection(batch):
                 last_move[number] = reply["first_transition"]
     common = max(status_spans.values()) / sum(status_spans.values())
     return {"versions": sum(versions), "held": held, "first": first, "last_move": last_move,
             "common_status_span_share": round(common, 3)}
+
+
+def _arrivals(seed: int) -> list[dict]:
+    """The import's rows: new asset tags, so every row is an insert, as in the load target's import."""
+    rng = random.Random(f"{seed}-arrivals")
+    return [{"asset_tag": f"NEW-{number:06d}", "location": rng.choice(LOCATIONS),
+             "status": rng.choices(STATUSES, STATUS_WEIGHTS)[0], "checks": 0} for number in range(IMPORT_ROWS)]
 
 
 def _child(args: argparse.Namespace) -> dict[str, object]:
@@ -139,29 +204,40 @@ def _child(args: argparse.Namespace) -> dict[str, object]:
     (vault / "Knowledge Base/log.md").write_text("# Activity\n", encoding="utf-8")
     (vault / EVIDENCE).parent.mkdir(parents=True)
     (vault / EVIDENCE).write_text("---\ntype: evidence\n---\n\nInvented stock counts.\n", encoding="utf-8")
-    sys.path.insert(0, str(Path(args.src).resolve()))
+    (vault / IMPORT_SOURCE).write_text(json.dumps(_arrivals(args.seed)), encoding="utf-8")
 
     import exomem
+    from exomem import mutation_lock
     from exomem import structured_collections as collections
-    from exomem.collection_store import connection
-    from exomem.collection_store.preview import preview_store
+    from exomem.cli_ops import OpError
+    from exomem.collection_store import connection, importer, runtime
+    from exomem.collection_store.preview import _mutate, preview_store
     from exomem.collection_store.writer import CollectionWriter
     from exomem.governance.principal import library_scope, owner_principal, request_scope
     from exomem.record_memory import record_memory
 
+    # The timeline query's module is what a tree without the timeline lacks.
+    timeline = importlib.util.find_spec("exomem.collection_store.timeline_query") is not None
+    if timeline:
+        from exomem.collection_store import timeline_index
+
     rng = random.Random(args.seed)
+    timeline_cases = (*TIMELINE_EDITS, *(f"{query}/{phase}" for query in _queries("")
+                                         for phase in ("before_build", "after_build")),
+                      *(f"index_build/{field}" for field in INDEXED))
+    skipped = {} if timeline else {name: "the source tree has no timeline" for name in timeline_cases}
     result: dict[str, object] = {"rows": args.rows, "encoding": args.encoding, "seed": args.seed,
-                                 "src": str(Path(exomem.__file__).resolve().parents[1]), "cases": {},
-                                 "skipped": {name: "needs slice B: the timeline query and its span index"
-                                             for name in SKIPPED}}
+                                 "exomem_file": str(Path(exomem.__file__).resolve()),
+                                 "timeline": timeline, "cases": {}, "index_build": {}, "imports": [],
+                                 "skipped": skipped}
     store_path = tmp / "collections.sqlite"
     with connection.open_writer(store_path, lease_check=lambda: True) as handle, library_scope():
         store = CollectionWriter(vault, handle)
         with request_scope(owner_principal()):
             store.create_collection(f"Knowledge Base/Records/{TITLE}/_collection.md",
-                                    MANIFEST.replace("{storage}", STORAGE[args.encoding]), why="measure", scaffold=False)
+                                    _manifest(CID, TITLE, args.encoding), why="measure", scaffold=False)
             started = time.perf_counter()
-            seeded = _seed(store, args.rows, rng)
+            seeded = _seed(store, args.rows, rng, effective=timeline)
             result["seed_s"] = round(time.perf_counter() - started, 1)
         result["stored_encoding"] = handle.connection.execute(
             "SELECT encoding FROM collections WHERE collection_id=?", (CID,)).fetchone()[0]
@@ -171,25 +247,52 @@ def _child(args: argparse.Namespace) -> dict[str, object]:
         statements = [0]
         handle.connection.set_trace_callback(None)
 
-        def edit(number, changes, **timeline):
+        def count(_sql):
+            statements[0] += 1
+
+        def timed(call):
+            """One call's wall time, thread CPU time and store statements, and its reply or refusal."""
+            handle.connection.set_trace_callback(count)
+            statements[0] = 0
+            wall, cpu = time.perf_counter(), time.thread_time()
+            reply = error = None
+            try:
+                reply = call()
+            except (OpError, collections.CollectionError) as raised:
+                error = raised
+            finally:
+                handle.connection.set_trace_callback(None)
+            return {"wall_ms": round((time.perf_counter() - wall) * 1000, 1),
+                    "thread_cpu_ms": round((time.thread_time() - cpu) * 1000, 1),
+                    "statements": statements[0]}, reply, error
+
+        def refusal(error) -> dict[str, object]:
+            details = getattr(error, "details", None) or {}
+            return {"outcome": error.code, "message": str(error)[:200],
+                    **{key: details[key] for key in ("retry_after_ms", "progress") if key in details}}
+
+        def bounded(call):
+            """A timed call with its hold of the vault mutation boundary, as the serving store thread takes it."""
+            before = mutation_lock.last_mutation_timing()
+            sample, reply, error = timed(call)
+            timing = mutation_lock.last_mutation_timing()
+            # The same timing object means the call completed no hold: its wait and hold are unknown.
+            known = timing is not None and timing is not before
+            sample.update(refusal(error) if error is not None else {"outcome": "ok"},
+                          boundary_wait_ms=round(timing["wait_ms"], 1) if known else None,
+                          boundary_hold_ms=round(timing["hold_ms"], 1) if known else None)
+            return sample, reply
+
+        def edit(number, changes, **stated):
             with request_scope(owner_principal(surface="mcp")), preview_store(vault, handle):
                 [row] = record_memory(vault, "query", collection=CID,
                                       filters=[{"column": "asset_tag", "op": "eq",
                                                 "value": held[number]["asset_tag"]}])["rows"]
-                handle.connection.set_trace_callback(lambda _sql: statements.__setitem__(0, statements[0] + 1))
-                statements[0] = 0
-                wall, cpu = time.perf_counter(), time.thread_time()
-                try:
-                    reply = record_memory(vault, "update", collection=CID, item_id=row["id"], changes=changes,
-                                          why="measure", **timeline)
-                    outcome, detail = reply["outcome"], {"timeline": reply.get("timeline")}
-                except collections.CollectionError as error:
-                    outcome, detail = error.code, {"message": str(error)[:200]}
-                finally:
-                    handle.connection.set_trace_callback(None)
-            return {"wall_ms": round((time.perf_counter() - wall) * 1000, 1),
-                    "thread_cpu_ms": round((time.thread_time() - cpu) * 1000, 1),
-                    "statements": statements[0], "outcome": outcome, **detail}
+                sample, reply, error = timed(lambda: record_memory(
+                    vault, "update", collection=CID, item_id=row["id"], changes=changes, why="measure", **stated))
+            sample.update(refusal(error) if error is not None else
+                          {"outcome": reply["outcome"], "timeline": reply.get("timeline")})
+            return sample
 
         def new_location(number):
             """A location the row neither holds now nor held at first, so a past edit always records a point."""
@@ -198,27 +301,137 @@ def _child(args: argparse.Namespace) -> dict[str, object]:
         def past(number, offset):
             return edit(number, {"location": new_location(number)}, effective_at=(FIRST_DAY + offset).isoformat())
 
-        # About 1% of rows hold a past point and 0.5% a correction, written through the real edit.
+        # About 1% of rows hold a past point and 0.5% a correction, written through the real edit. A tree
+        # without the timeline writes neither, and still sets those rows aside, so each arm edits the same rows.
         pasts, corrections = max(1, args.rows // 100), max(1, args.rows // 200)
-        for number in moved[:pasts]:
-            past(number, PAST_DAYS[0])
-        for number in moved[pasts:pasts + corrections]:
-            edit(number, {"location": new_location(number)}, corrects=last_move[number])
+        if timeline:
+            for number in moved[:pasts]:
+                past(number, PAST_DAYS[0])
+            for number in moved[pasts:pasts + corrections]:
+                edit(number, {"location": new_location(number)}, corrects=last_move[number])
         spare = moved[pasts + corrections:]
         today = dt.datetime.now(dt.UTC).date().isoformat()
-        cases = {
-            "edit_by_id_effective_at_current": lambda number: edit(
-                number, {"location": new_location(number)}, effective_at=today),
-            "edit_by_id_effective_at_past": lambda number: past(number, PAST_DAYS[1]),
-            "edit_by_id_corrects": lambda number: edit(
-                number, {"location": new_location(number)}, corrects=last_move[number]),
-        }
-        for name, case in cases.items():
+        edits = {"edit_by_id": lambda number: edit(number, {"location": new_location(number)})}
+        if timeline:
+            edits.update({
+                "edit_by_id_effective_at_current": lambda number: edit(
+                    number, {"location": new_location(number)}, effective_at=today),
+                "edit_by_id_effective_at_past": lambda number: past(number, PAST_DAYS[1]),
+                "edit_by_id_corrects": lambda number: edit(
+                    number, {"location": new_location(number)}, corrects=last_move[number]),
+            })
+        for name, case in edits.items():
             case(spare.pop())  # warm imports and caches, as a running service has them
             result["cases"][name] = [case(spare.pop()) for _ in range(args.repeats)]
+
+        def ask(arguments):
+            with request_scope(owner_principal(surface="mcp")), preview_store(vault, handle):
+                sample, reply, error = timed(lambda: record_memory(vault, "query", collection=CID, **arguments))
+            if error is not None:
+                return {**sample, **refusal(error)}
+            return {**sample, "outcome": "ok", "source": reply["timeline"]["source"],
+                    "total_matched": reply["total_matched"], "returned": reply["returned"]}
+
+        def run(name, arguments):
+            ask(arguments)  # warm imports and caches; before a build, this is the query that asks for the index
+            result["cases"][name] = [ask(arguments) for _ in range(args.repeats)]
+
+        def span_bytes() -> dict[str, int]:
+            """The bytes of the span table and its indexes, page by page, from SQLite's own page census."""
+            return dict(handle.connection.execute(
+                "SELECT name,SUM(pgsize) FROM dbstat WHERE name IN "
+                "(SELECT name FROM sqlite_master WHERE tbl_name='field_spans') GROUP BY name ORDER BY name"))
+
+        def build(cid, field):
+            """Seed the requested index and build it batch by batch, as the serving store thread does."""
+            rows = handle.connection.execute("SELECT count(*) FROM items WHERE collection_id=?", (cid,)).fetchone()[0]
+            batches = []
+            started = time.perf_counter()
+            with preview_store(vault, handle) as writer:
+                seed, _ = bounded(lambda: _mutate(vault, writer.seed_timeline_indexes))
+                # Enough batches for every row, so an index that never readies ends the loop unready.
+                most = rows // runtime.BACKFILL_BATCH_ROWS + 1
+                while timeline_index.due(handle.connection, cid) and len(batches) < most:
+                    batch, _ = bounded(lambda: _mutate(
+                        vault, writer.backfill_derived, cid, limit=runtime.BACKFILL_BATCH_ROWS,
+                        projection=False, rollup=False, references=False))
+                    batches.append(batch)
+            build_s = round(time.perf_counter() - started, 3)
+            found = timeline_index.state(handle.connection, cid, field)
+            spans = 0 if found is None else handle.connection.execute(
+                "SELECT count(*) FROM field_spans WHERE field_key=?", (found[0],)).fetchone()[0]
+            sizes = span_bytes()
+            return {"field": field, "rows": rows, "batch_rows": runtime.BACKFILL_BATCH_ROWS,
+                    "ready": found is not None and found[3], "spans": spans, "build_s": build_s, "seed": seed,
+                    "batches": batches, "span_bytes_after": sizes, "span_bytes_after_total": sum(sizes.values())}
+
+        if timeline:
+            queries = _queries(held[rng.randrange(args.rows)]["asset_tag"])
+            for field in INDEXED:  # each field's queries before its build, then its build alone
+                for name, arguments in queries.items():
+                    if arguments["timeline"]["field"] == field:
+                        run(f"{name}/before_build", arguments)
+                result["index_build"][field] = build(CID, field)
+            for name, arguments in queries.items():
+                run(f"{name}/after_build", arguments)
+
+        for number in range(args.repeats):
+            cid = str(uuid.uuid5(uuid.UUID(CID), f"arrivals-{number}"))
+            title = f"Arrivals {number + 1}"
+            with request_scope(owner_principal()):
+                store.create_collection(f"Knowledge Base/Records/{title}/_collection.md",
+                                        _manifest(cid, title, args.encoding), why="measure", scaffold=False)
+            entry: dict[str, object] = {"collection_id": cid, "indexed_fields": [], "batches": []}
+            if timeline:
+                timeline_index.request(handle.path, cid, INDEXED[0])  # the request a large location query makes
+                index = build(cid, INDEXED[0])
+                entry["indexed_fields"] = [INDEXED[0]] if index["ready"] else []
+
+            def job(body, cid=cid):
+                with request_scope(owner_principal()), preview_store(vault, handle):
+                    return record_memory(vault, action="import", collection=cid, import_request=body)
+
+            started = job({"mode": "start", "source_ref": IMPORT_SOURCE, "format": "json-array",
+                           "mapping": IMPORT_MAPPING})
+            began = time.perf_counter()
+            for _ in range(IMPORT_ROWS + 1):  # a batch takes at least one row, so this bounds a stuck job
+
+                def one_batch():
+                    with preview_store(vault, handle):
+                        return importer.run_jobs(vault, max_batches=1)
+
+                batch, ran = bounded(one_batch)
+                if ran is None or not ran.get("batches"):
+                    break
+                entry["batches"].append(batch)
+            entry["import_s"] = round(time.perf_counter() - began, 3)
+            final = job({"mode": "status", "continuation": started["continuation"]})
+            entry["final"] = {"state": final.get("state"), "rows": final.get("rows")}
+            entry["stored_rows"] = handle.connection.execute(
+                "SELECT count(*) FROM items WHERE collection_id=?", (cid,)).fetchone()[0]
+            result["imports"].append(entry)
         result.update(seeded_versions=seeded["versions"], common_status_span_share=seeded["common_status_span_share"],
-                      past_points=pasts, corrections=corrections, store_bytes=store_path.stat().st_size)
+                      past_points=pasts if timeline else 0, corrections=corrections if timeline else 0,
+                      store_bytes=store_path.stat().st_size)
+    result["peak_rss_mib"] = round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024, 1)
     return result
+
+
+def _p99(values: list[float]) -> float | None:
+    """The nearest-rank 99th percentile, or None for no values."""
+    ordered = sorted(values)
+    return ordered[math.ceil(0.99 * len(ordered)) - 1] if ordered else None
+
+
+def _holds(batches: list[dict]) -> dict[str, object]:
+    holds = sorted(batch["boundary_hold_ms"] for batch in batches if batch["boundary_hold_ms"] is not None)
+    walls = sorted(batch["wall_ms"] for batch in batches)
+    return {"batches": len(batches), "batch_wall_ms_max": walls[-1] if walls else None,
+            "boundary_hold_ms_median": holds[len(holds) // 2] if holds else None,
+            "boundary_hold_ms_p99": _p99(holds), "boundary_hold_ms_max": holds[-1] if holds else None,
+            "untimed_holds": sum(batch["boundary_hold_ms"] is None for batch in batches),
+            "statements_per_batch_max": max((batch["statements"] for batch in batches), default=None),
+            "outcomes": sorted({batch["outcome"] for batch in batches})}
 
 
 def _summary(result: dict) -> dict[str, object]:
@@ -228,21 +441,36 @@ def _summary(result: dict) -> dict[str, object]:
         found[name] = {"wall_ms_median": walls[len(walls) // 2], "wall_ms_max": walls[-1],
                        "thread_cpu_ms_max": max(sample["thread_cpu_ms"] for sample in samples),
                        "statements_max": max(sample["statements"] for sample in samples),
-                       "outcomes": sorted({sample["outcome"] for sample in samples}),
-                       "placements": sorted({json.dumps((sample.get("timeline") or {}).get("placements"))
-                                             for sample in samples})}
+                       "outcomes": sorted({sample["outcome"] for sample in samples})}
+        if any("timeline" in sample for sample in samples):
+            found[name]["placements"] = sorted({json.dumps((sample.get("timeline") or {}).get("placements"))
+                                                for sample in samples})
+        if any("source" in sample for sample in samples):
+            found[name]["sources"] = sorted({sample["source"] for sample in samples if "source" in sample})
+            found[name]["total_matched"] = sorted({sample["total_matched"] for sample in samples
+                                                   if "total_matched" in sample})
+    for field, built in result["index_build"].items():
+        found[f"index_build/{field}"] = {
+            "build_s": built["build_s"], "ready": built["ready"], "spans": built["spans"],
+            "span_bytes_after_total": built["span_bytes_after_total"],
+            "seed_hold_ms": built["seed"]["boundary_hold_ms"],
+            **_holds(built["batches"])}
+    for number, entry in enumerate(result["imports"]):
+        found[f"import_{IMPORT_ROWS}/{number + 1}"] = {
+            "indexed_fields": entry["indexed_fields"], "import_s": entry["import_s"], "final": entry["final"],
+            "stored_rows": entry["stored_rows"], **_holds(entry["batches"])}
     return found
 
 
 def _parent(args: argparse.Namespace) -> int:
-    report: dict[str, object] = {"src": str(Path(args.src).resolve()), "repeats": args.repeats, "runs": {}}
+    report: dict[str, object] = {"python": sys.executable, "repeats": args.repeats, "runs": {}}
     for rows in (int(part) for part in args.rows.split(",")):
         for encoding in args.encodings.split(","):
             print(f"== rows {rows} {encoding} ==", file=sys.stderr, flush=True)
             with tempfile.TemporaryDirectory(prefix="exomem-timeline-measure-", ignore_cleanup_errors=True) as work:
                 completed = subprocess.run(
                     [sys.executable, __file__, "--child", "--work-dir", work, "--row-count", str(rows),
-                     "--encoding", encoding, "--src", args.src, "--repeats", str(args.repeats),
+                     "--encoding", encoding, "--repeats", str(args.repeats),
                      "--seed", str(args.seed)],
                     capture_output=True, text=True, check=False,
                 )
@@ -254,10 +482,12 @@ def _parent(args: argparse.Namespace) -> int:
             report["runs"][f"{rows}/{encoding}"] = {"summary": _summary(result), "run": result}
             Path(args.out).write_text(json.dumps(report, indent=1) + "\n", encoding="utf-8")
     for run, entry in report["runs"].items():
-        print(f"{run} stored_encoding={entry['run']['stored_encoding']} seed_s={entry['run']['seed_s']} "
-              f"versions={entry['run']['seeded_versions']} "
+        print(f"{run} exomem_file={entry['run']['exomem_file']}", file=sys.stderr)
+        print(f"{run} timeline={entry['run']['timeline']} stored_encoding={entry['run']['stored_encoding']} "
+              f"seed_s={entry['run']['seed_s']} versions={entry['run']['seeded_versions']} "
               f"common_status_span_share={entry['run']['common_status_span_share']} "
-              f"store_bytes={entry['run']['store_bytes']}", file=sys.stderr)
+              f"store_bytes={entry['run']['store_bytes']} peak_rss_mib={entry['run']['peak_rss_mib']} "
+              f"skipped={len(entry['run']['skipped'])}", file=sys.stderr)
         for name, summary in entry["summary"].items():
             print(f"{run} {name} {json.dumps(summary)}", file=sys.stderr)
     print(f"wrote {args.out}", file=sys.stderr)
@@ -270,7 +500,6 @@ def main() -> int:
     parser.add_argument("--encodings", default="json-v1,typed", help="comma-separated: json-v1, typed")
     parser.add_argument("--repeats", type=int, default=3)
     parser.add_argument("--seed", type=int, default=20260307, help="the fixture's random seed")
-    parser.add_argument("--src", default=str(REPO / "src"), help="the source tree to measure")
     parser.add_argument("--out", default="records-timeline.json")
     parser.add_argument("--child", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--work-dir", help=argparse.SUPPRESS)
