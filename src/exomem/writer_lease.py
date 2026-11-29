@@ -3904,17 +3904,23 @@ class IdempotencyStore:
             if disposition == "canonical_resume":
                 if resume_canonically_committed is None:
                     raise _mutation_outcome_unknown_error()
-                terminal_result = source_result_custody.carry_result(stored, resume_canonically_committed(stored))
-                if (
+                receipt_only_failure = (
                     isinstance(stored, _CanonicalResume)
                     and getattr(stored.evidence, "canonical_disposition", None) == "committed_failure"
-                ):
-                    # Portable proof cannot recover private cleanup details. It
-                    # still decides disposition even if graph recovery failed.
-                    if (requested_commit_observed is not None
-                            and stored.evidence.terminal_projection.get("committed") is True):
+                )
+                if requested_commit_observed is not None and receipt_only_failure:
+                    # The canonical writer's signed disposition can settle the
+                    # intake now. Its durable graph checkpoint has its own recovery.
+                    if stored.evidence.terminal_projection.get("committed") is True:
                         raise _ReceiptOnlyCleanupFailure()
                     terminal_result = _OUTCOME_UNKNOWN_TERMINAL
+                elif requested_commit_observed is not None and isinstance(stored, _CanonicalCommittedFailure):
+                    terminal_result = stored
+                else:
+                    terminal_result = source_result_custody.carry_result(stored, resume_canonically_committed(stored))
+                    if receipt_only_failure:
+                        # A graph failure cannot promote an earlier substep into success.
+                        terminal_result = _OUTCOME_UNKNOWN_TERMINAL
                 if terminal_result == _OUTCOME_UNKNOWN_TERMINAL:
                     # A v2 receipt can prove the canonical write happened,
                     # yet deliberately retains no cleanup target paths.  Do

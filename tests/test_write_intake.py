@@ -690,6 +690,10 @@ def test_cleanup_failure_preserves_the_confirmed_commit(vault, managers, drainer
                 assert _wait_for_state(vault, ref, "queued")["last_wait_reason"] == (
                     "MUTATION_COMMITTED_ACKNOWLEDGEMENT_UNCERTAIN"
                 )
+                retry = _send(command, vault, arguments, principal=sender)
+                assert retry["queued_write"]["ref"] == ref and retry["committed"] is None
+                pending = write_intake.read(vault, ref=ref, principal=sender)
+                assert "unconfirmed" in pending["user_summary"].lower()
                 with write_intake._write(vault) as connection:
                     connection.execute("UPDATE intake SET next_attempt_at = 0 WHERE id = ?", (claim.id,))
             else:
@@ -700,6 +704,13 @@ def test_cleanup_failure_preserves_the_confirmed_commit(vault, managers, drainer
         write_intake.start(vault)
         recovered = claim_head(vault)
         assert recovered.generation == claim.generation and recovered.commit_reached
+        if recovery == "signed-receipt":
+            from exomem.epistemic_graph import EpistemicGraphIndex
+
+            def fail_if_rebuilding(_index):
+                pytest.fail("intake settlement waited for a graph rebuild")
+
+            monkeypatch.setattr(EpistemicGraphIndex, "rebuild_all", fail_if_rebuilding)
         write_intake._apply(vault, recovered)
     else:
         write_intake._apply(vault, claim)

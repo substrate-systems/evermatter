@@ -104,7 +104,8 @@ _FINAL_NOTICE_SECONDS = 0.05
 _SCOPED_RETRY_SQL_SECONDS = 0.05
 _UNRESOLVED_CACHE_LIMIT = 256
 _RETRY_BINDING_COLUMNS = (
-    "intake.id, intake.seq, intake.principal, intake.state, intake.accepted_at, intake.finished_at, intake.error_code, "
+    "intake.id, intake.seq, intake.principal, intake.state, intake.accepted_at, intake.finished_at, "
+    "intake.error_code, intake.commit_reached, "
     f"{write_intake_access.retry_deadline_sql()} AS retry_deadline"
 )
 _SCOPE_BATCH_SECONDS = 0.1
@@ -2001,15 +2002,17 @@ def _position(conn: sqlite3.Connection, seq: int, scopes: write_intake_access.Sc
 
 def _receipt(row: sqlite3.Row, *, position: int | None) -> dict[str, Any]:
     ref = ref_for(row["id"])
+    waiting = row["state"] == QUEUED and not row["commit_reached"]
+    if waiting:
+        summary = ("Queued, not saved yet: Evermatter was busy, so it is holding this save durably and will "
+                   "apply it in arrival order. Do not resend it; check its outcome with the route below.")
+    else:
+        summary = "Accepted. The commit is unconfirmed. Check the receipt for its outcome."
     return {
         "success": True,
         "state": QUEUED,
-        "committed": False,
-        "user_summary": (
-            "Queued, not saved yet: Evermatter was busy, so it is holding this save durably and will "
-            "apply it in arrival order. Do not resend it; check its outcome "
-            "with the route below."
-        ),
+        "committed": False if waiting else None,
+        "user_summary": summary,
         "queued_write": {"ref": ref, "position": position, "accepted_at": _iso(row["accepted_at"])},
         "route": {"tool": "review_memory", "args": {"mode": MODE, "ref": ref}},
     }
@@ -2042,9 +2045,8 @@ def _index_answer(intake_id: str, state: str, *, committed: bool | None = None) 
     return {
         "success": True,
         "state": QUEUED,
-        "committed": False,
-        "user_summary": "Queued, not saved yet: this save is already held and will be applied in "
-        "arrival order. Do not resend it; check its outcome with the route below.",
+        "committed": None,
+        "user_summary": "Accepted. The commit is unconfirmed. Check the receipt for its outcome.",
         "queued_write": {"ref": ref},
         "route": route,
     }
@@ -2373,7 +2375,7 @@ def stored_receipt_details_admitted(root: Path, who: RequestPrincipal) -> bool:
 
 def _receipt_columns(*, full: bool, details: bool) -> str:
     columns = ("intake.id, intake.seq, intake.principal, intake.command, intake.state, intake.attempts, "
-               "intake.accepted_at, intake.error_code, intake.finished_at, "
+               "intake.accepted_at, intake.error_code, intake.finished_at, intake.commit_reached, "
                f"{write_intake_access.unresolved_effect_sql('intake')} AS unresolved_effect")
     if details:
         columns += ", intake.error"
@@ -2398,16 +2400,17 @@ def _view(
         if row["error_code"]:
             view["last_wait_reason"] = row["error_code"]
     if row["state"] == FAILED:
-        if row["unresolved_effect"]:
+        if row["unresolved_effect"] and row["error_code"] != write_intake_access.UNKNOWN_EFFECT:
             view["error"] = _unproved_replay_effect().as_public_dict()
             if local_recovery and details and row["error"]:
-                recorded = json.loads(row["error"])
-                if row["error_code"] != write_intake_access.UNKNOWN_EFFECT:
-                    view["diagnostics"] = {"recorded_refusal": recorded}
-                elif "diagnostics" in recorded:
-                    view["diagnostics"] = recorded["diagnostics"]
+                view["diagnostics"] = {"recorded_refusal": json.loads(row["error"])}
         elif details and row["error"]:
-            view["error"] = json.loads(row["error"])
+            recorded = json.loads(row["error"])
+            if row["error_code"] == write_intake_access.UNKNOWN_EFFECT:
+                diagnostics = recorded.pop("diagnostics", None)
+                if local_recovery and diagnostics is not None:
+                    view["diagnostics"] = diagnostics
+            view["error"] = recorded
         elif row["error_code"] == write_intake_access.CONFIRMED_CLEANUP:
             view["error"] = {"code": write_intake_access.COMMITTED_FAILURE_CODE, "outcome": {"committed": True}}
         else:
@@ -2727,6 +2730,8 @@ def read(
             FAILED: "The queued save failed. Check its outcome and the refusal below before sending it again.",
         }
         summary = summaries[view["state"]]
+        if view["state"] == QUEUED and row["commit_reached"]:
+            summary = "Accepted. The commit is unconfirmed."
         if view["state"] == FAILED and view.get("error", {}).get("code") == "MUTATION_OUTCOME_UNKNOWN":
             summary = "Not confirmed: the service stopped while applying this save, so it may have landed."
             summary += (" Check the page before sending it again; its arguments are below." if details
