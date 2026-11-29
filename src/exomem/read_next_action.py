@@ -52,12 +52,13 @@ def _offered(command: str, arguments: Mapping[str, Any]) -> tuple[str, dict[str,
     if not entries:
         # A default Cloud cell serves no `read_media`, though its door tool is listed for other operations.
         return None
-    for entry in entries:
-        for rendering in entry.renderings:
-            if rendering.selector and arguments.get(rendering.selector) not in {
-                variant.action for variant in rendering.variants
-            }:
-                return None
+    selecting = [rendering for entry in entries for rendering in entry.renderings if rendering.selector]
+    # A command whose reads and writes are separate renderings carries the kind in one of them.
+    if selecting and not any(
+        arguments.get(rendering.selector) in {variant.action for variant in rendering.variants}
+        for rendering in selecting
+    ):
+        return None
     return tool, spelled
 
 
