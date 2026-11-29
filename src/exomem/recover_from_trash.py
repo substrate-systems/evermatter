@@ -1404,8 +1404,20 @@ def _recover_in_store(
             RecoverError,
         )
         # Before the preflight: the commit refuses such a path after the slots have committed.
+        # A file below a folder that the store does not own travels with the folder on disk, so only
+        # an entry that the store records can cross the line.
         store_targets.refuse_crossing(
-            "recover_from_trash", (*moves.values(), *parts_moves.values(), *destinations)
+            "recover_from_trash",
+            [
+                *moves.items(),
+                *parts_moves.items(),
+                *(
+                    (entry.src, entry.dst)
+                    for entry in entries
+                    if not entry.folder
+                    and store_ownership.classify(entry.src) is not store_ownership.Ownership.NONE
+                ),
+            ],
         )
         if _restore_taken(root, trash_kind, restore_rel):
             raise _destination_exists(restore_rel)

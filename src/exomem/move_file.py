@@ -963,7 +963,15 @@ def _move_file_local(
             ends = [store_targets.relative(vault_root, path) for path in (old_path, new_path)]
         except VaultPathError as e:
             raise MoveFileError(code=e.code, reason=e.reason) from e
-        store_targets.refuse_crossing("move_file", ends)
+        # File mode's order: a reserved path and a collection's views refuse before the store judges
+        # who holds a path, so a refusal names the owner that the path belongs to.
+        for end, what in zip(ends, ("path", "destination"), strict=True):
+            if reserved_paths.classify_logical(end).blocked:
+                raise MoveFileError("RESERVED_PATH", f"{what} is reserved for its owning subsystem")
+        from .collection_store import authority as collection_authority
+
+        collection_authority.refuse_view_paths(vault_root, ends, MoveFileError)
+        store_targets.refuse_crossing("move_file", [(ends[0], ends[1])], copy_out=True)
         # A validation writes nothing, so it reads the store off the writer thread a commit needs.
         store_writer = (
             _STORE_VALIDATION if validate_only else store_availability.page_writer(vault_root)

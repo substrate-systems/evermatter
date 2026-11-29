@@ -504,7 +504,7 @@ def _delete_file_local(
     if store_writer is not None:
         # A file that the store does not own has no record to move; a schema overlay file trashed to
         # a binary is the one kind change that `_trash_in_store` has a form for.
-        store_targets.refuse_crossing("delete_file", (source_rel, moved_trash_rel))
+        store_targets.refuse_crossing("delete_file", [(source_rel, moved_trash_rel)])
         # Before validation returns, so a plan that validates is a plan that commits. The log entry
         # commits with the trash, so the catalog names the same writes that file mode's does.
         store_log = plan_log_entry(

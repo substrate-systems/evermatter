@@ -438,55 +438,91 @@ def relative(vault_root: Path, path: str) -> str:
     return resolution.relative
 
 
-#: What a path must be for the store to hold it, as the one reason that a refusal of an end
-#: outside the store gives; ``ownership.classify_by_rule`` is the rule.
-_OWNED = (
-    "the store holds only the files below the Knowledge Base folder, outside dot-named folders, "
-    "sync-conflict copies and the Records and Planning layers"
-)
-
-
 def refuse_kind_change(operation: str, source: str, destination: str) -> None:
-    """Refuse a store-mode move whose ends the store holds as different kinds of file.
+    """Refuse a store-mode move that the store has no form for, by the end to change.
 
     A page's bytes live in the store and a binary's stay on disk, so a move between the two is a
-    delete of one and a create of the other. Only a trash of a schema overlay file has that form
-    (``delete_file``, with its recovery): any other writer refuses here, before it plans anything,
-    and names the end to rename. It reads nothing: a path's owner is a rule on its name.
+    delete of one and a create of the other. The move form carries a Markdown page to a Markdown
+    page and a binary to a binary. A file that the store holds as a page without being Markdown (a
+    schema overlay file) has a store form only through a trash and its recovery (``delete_file``,
+    ``recover_from_trash``), so a move from one refuses too, to any destination. It reads nothing:
+    a path's owner is a rule on its name.
     """
     from ..cli_ops import OpError
 
     kinds = ownership.classify(source), ownership.classify(destination)
-    if kinds[0] is not kinds[1]:
-        raise OpError(
-            availability.KIND_CHANGE,
-            f"{operation} would turn {source}, which the store holds as a {kinds[0].value}, into "
-            f"{destination}, which it holds as a {kinds[1].value}: it keeps a page's bytes itself "
-            "and leaves a binary's on disk.",
-            f"Give {destination} a name of the same kind as {source}: a page is a Markdown file or "
-            "a file in the schema overlay folder, and any other file is a binary.",
+    # A page that is not Markdown is the schema overlay's: the one page that file moves do not carry.
+    text_page = kinds[0] is ownership.Ownership.PAGE and not ownership.is_markdown(source)
+    if not text_page and kinds[0] is kinds[1] and (
+        kinds[0] is ownership.Ownership.BINARY or ownership.is_markdown(destination)
+    ):
+        return
+    if text_page:
+        action = (
+            f"Trash {source} with delete_file, then recover the entry with recover_from_trash, passing a "
+            f"restore_path in the {vault.SCHEMA_OVERLAY_DIRNAME} folder or a path that is not Markdown."
         )
+    elif kinds[0] is ownership.Ownership.PAGE:
+        action = f"Give {destination} a Markdown name."
+    else:
+        action = (
+            f"Give {destination} a name that is not Markdown and not in the {vault.SCHEMA_OVERLAY_DIRNAME} folder."
+        )
+    if kinds[0] is kinds[1]:
+        what = (
+            f"{operation} cannot move {source}: the store holds it as page text that is not Markdown, "
+            "and only a trash and its recovery carry such a file."
+        )
+    else:
+        what = (
+            f"{operation} cannot move {source}, which the store holds as a {kinds[0].value}, to "
+            f"{destination}, which it holds as a {kinds[1].value}: it keeps a page's bytes itself "
+            "and leaves a binary's on disk."
+        )
+    raise OpError(availability.KIND_CHANGE, what, action)
 
 
-def refuse_crossing(operation: str, rels: Iterable[str]) -> None:
-    """Refuse a store-mode write with an end at a path that the store does not own.
+def refuse_crossing(
+    operation: str, pairs: Iterable[tuple[str, str]], *, copy_out: bool = False
+) -> None:
+    """Refuse a store-mode write that moves a file between a path that the store holds and one that
+    it does not, by the end that is outside and the action that works.
 
     The store form moves a stored page, or a binary it records, from one path that it owns to
     another. A file that it does not own has no record to carry over, and a kill after the commit
     would leave a page deleted whose file was never created, so a move across that line has no
     safe store form. The commit refuses such a path too, but only after the preflight has judged
     the write and, for a recovery, after its relation-review slots have committed, so a writer
-    refuses here first. It reads nothing: a path's owner is a rule on its name.
+    refuses here first. A writer runs its reserved-path and view-path checks before this one, as
+    file mode does. It reads nothing: a path's owner is a rule on its name.
+
+    A move out of the store cannot be made by moving the file on disk (the store would keep the
+    page and hold the delete that the sweep finds), so ``copy_out`` names the one way to put a
+    file outside: copy it, then trash the stored one. A move into the store is the person's own
+    file move, which the next import sweep adopts.
     """
     from ..cli_ops import OpError
 
-    for rel in rels:
-        if ownership.classify(rel) is ownership.Ownership.NONE:
+    for source, destination in pairs:
+        kinds = ownership.classify(source), ownership.classify(destination)
+        if kinds[0] is ownership.Ownership.NONE:
             raise OpError(
                 availability.PATH_UNOWNED,
-                f"{operation} cannot use {rel}: {_OWNED}.",
-                f"Choose a path that the store holds for {operation}, or move the file yourself in the "
-                "file system; the next import sweep adopts a file that enters the store.",
+                f"{operation} cannot use {source}: the store holds no record of that file.",
+                f"Move {source} to a path that the store holds in the file system; the next import "
+                f"sweep adopts the file there, and {operation} can use it after that.",
+            )
+        if kinds[1] is ownership.Ownership.NONE:
+            action = "Choose a destination that the store holds."
+            if copy_out:
+                action += (
+                    f" To put the file outside the store, copy it to {destination} in the file "
+                    f"system, then trash {source} with delete_file."
+                )
+            raise OpError(
+                availability.PATH_UNOWNED,
+                f"{operation} cannot move {source} to {destination}: the store does not hold {destination}.",
+                action,
             )
 
 
