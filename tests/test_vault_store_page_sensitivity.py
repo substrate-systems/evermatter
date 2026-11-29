@@ -249,7 +249,9 @@ def test_removal_recomputes_a_cycle_and_preserves_the_floor_and_mask():
     assert after["first"] == after["second"] == after["mask"] == page_sensitivity.Classes(financial, financial)
 
 
-def test_unresolved_inputs_publish_an_unknown_proof_without_hiding_a_proven_empty_page(tmp_path):
+def test_a_claim_without_a_target_adds_nothing_and_hides_no_page(tmp_path):
+    """An authored claim the writer could not resolve neither adds a class nor hides its lineage (spec: Only
+    authorized derivation bindings carry sensitivity classes)."""
     with closing(sqlite3.connect(":memory:")) as conn, conn:
         _schema(conn)
         members = ("unverified", "citer", "safe", "waiting", "wait-citer", "known")
@@ -295,8 +297,11 @@ def test_unresolved_inputs_publish_an_unknown_proof_without_hiding_a_proven_empt
         )
         assert lineage_pending.pending_members(conn, list(pages)) == {"waiting", "wait-citer"}
         known = page_sensitivity.current(conn, [(f"{identity}.md", identity) for identity in members])
+        empty = page_sensitivity.Current(page_sensitivity.Classes(frozenset(), frozenset()), intent)
         assert known == {
-            ("safe.md", "safe"): page_sensitivity.Current(page_sensitivity.Classes(frozenset(), frozenset()), intent),
+            ("unverified.md", "unverified"): empty,
+            ("citer.md", "citer"): empty,
+            ("safe.md", "safe"): empty,
             ("known.md", "known"): page_sensitivity.Current(page_sensitivity.Classes(classes, classes), intent),
         }
 
