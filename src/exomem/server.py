@@ -1287,13 +1287,16 @@ def register_adoption_mcp(mcp: FastMCP, *, vault_root: Path,
     """
     from . import adoption_run as adoption_run_module
     from .collection_store import ownership
-    from .governance import connector_boundary, egress, principal
+    from .governance import connector_boundary, egress, policy, principal
 
     def content_unavailable():
         who = principal.resolve_mcp_principal()
         # Stored run selection and inventories expose global contributors;
         # limited clients lose this handoff until runs support admitted views.
-        if not connector_boundary.unrestricted(vault_root, who):
+        # Under a class policy every restricted caller does, since selection runs before any class decision.
+        if not connector_boundary.unrestricted(vault_root, who) or (
+            policy.load(vault_root).sensitivity_scopes and egress.caller_restricted(vault_root, principal=who)
+        ):
             return egress.owner_only_aggregate(vault_root, principal=who)
         return None
 

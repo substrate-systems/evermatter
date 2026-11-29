@@ -9,14 +9,14 @@
 
 - [x] 1.1 Add the closed relation behaviour `inherits_sensitivity` and assign it in the core pack to `derived_from`, `evidenced_by`, `cites`, `refines`, `duplicates` and `supersedes`.
 - [x] 1.2 Hold `inherited_sensitivity` as a protocol-owned key in `page_fields.py`. Declare `sensitivity_mask` in the `page-fields` pack as a list pointer field with writer `classify`.
-- [ ] 1.3 Extend classify to clear a floor and to set or clear a mask, each with a reason and a revert, owner principal only. A mask names only a class the page holds now.
-- [ ] 1.4 Guard removals of own classes at the page and row write boundary when a class policy is active.
+- [x] 1.3 Extend classify to clear a floor and to set or clear a mask, each with a reason and a revert, owner principal only. A mask names only a class the page holds now.
+- [x] 1.4 Guard removals of own classes at the page and row write boundary when a class policy is active.
 
 ## 2. Carry-over at authored writes
 
 - [ ] 2.1 Add carry-over to every authored write. Reuse compiled source closure. Bind only authorized resolutions to the new page or row version.
-- [ ] 2.2 Accept `sources` on `add_record` and `edit_record`, within each tool's schema byte ceiling.
-- [ ] 2.3 Add the one-line `sources` prompt to read results that release a page with effective classes.
+- [x] 2.2 Accept `sources` on `add_record` and `edit_record`, within each tool's schema byte ceiling.
+- [x] 2.3 Add the one-line `sources` prompt to read results that release a page with effective classes.
 - [x] 2.4 Teach agents, in the scaffold references and the capture skill, to name in `sources` or `links` every page whose content a write uses.
 
 ## 3. Live inheritance
@@ -31,7 +31,7 @@
 
 ## 4. Disclosure
 
-- [ ] 4.1 Make membership subjects carry effective classes, `UNRESOLVED` when not current. List every fact released without a path (counts, rollups, aggregates, snippets, titles, link names, suggestions) and decide each for its pages. Decide binaries by their Evidence page.
+- [x] 4.1 Make membership subjects carry effective classes, `UNRESOLVED` when not current. List every fact released without a path (counts, rollups, aggregates, snippets, titles, link names, suggestions) and decide each for its pages. Decide binaries by their Evidence page.
 - [ ] 4.2 Implement indexed pending reads and atomic publication. Prove input generations and durable dependency coverage through supersession and restart.
 - [ ] 4.3 Add the `sensitivity` selector: no other selector in the same scope, refused in `exclude`, never removing the residual scope, refused on a vault without the store.
 - [x] 4.4 Casefold path selectors and exclusions.

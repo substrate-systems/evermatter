@@ -4639,6 +4639,10 @@ def op_provenance_report(
         {findings: [{path, line_number, row_text, tags}], summary:
          {key: count}}. line_number is body-relative (frontmatter excluded).
     """
+    # The summary counts every finding before any filter runs, so only the owner may receive it.
+    refusal = egress_module.owner_only_aggregate(vault_root)
+    if refusal is not None:
+        return refusal
     findings = provenance_module.scan_provenance(
         vault_root, tag=tag, key=key, value=value, path=path
     )
@@ -6764,6 +6768,10 @@ def op_list_trash(vault_root: Path, date: str | None = None) -> dict:
              trashed_at, kind, file_count, ...}], count,
              orphan_sidecars, orphan_files}.
     """
+    # Its counts and orphan lists cover pages no filter can name, so only the owner may receive them.
+    refusal = egress_module.owner_only_aggregate(vault_root)
+    if refusal is not None:
+        return refusal
     result = list_trash_module.list_trash(vault_root, date=date)
     return result.as_dict()
 
@@ -11627,6 +11635,10 @@ def op_review_memory(
     if mode == "relation-queue":
         return relation_queue_module.build_queue(vault_root, limit_pages=limit)
     if mode == "adoption":
+        # The queue's totals are built before the terminal filter, so only the owner may receive them.
+        refusal = egress_module.owner_only_aggregate(vault_root)
+        if refusal is not None:
+            return refusal
         adoption_run_id: str | None = None
         if ref and ref.startswith("exomem://adoption/run/"):
             adoption_run_id = ref.rsplit("/", 1)[-1] or None

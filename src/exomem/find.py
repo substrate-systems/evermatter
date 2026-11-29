@@ -1610,12 +1610,17 @@ def caller_admission(vault_root: Path) -> Callable[[str], bool] | None:
     `find` applies this whenever its caller hands in no predicate, so no consumer
     can rank, classify or count a page withheld from its caller.
     """
-    from .governance import egress
+    from .governance import egress, policy
     from .governance.principal import effective_principal
 
     who = effective_principal()
     if egress.unrestricted_content_access(vault_root, who):
         return None
+    if policy.load(Path(vault_root)).sensitivity_scopes:
+        # A class decides release, so a withheld page must leave the pool before ranking: its terms would
+        # otherwise move document frequency and ranks, and its hits would count. The walk filter applies the
+        # content floors and the policy together, at the cost of the catalogue's reusable floor admission.
+        return egress.restricted_release_filter(vault_root, principal=who)
     return egress.content_admission(vault_root, who)
 
 

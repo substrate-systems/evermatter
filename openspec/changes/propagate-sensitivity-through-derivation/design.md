@@ -120,6 +120,23 @@ Some facts leave without naming a path, and the postfilter cannot see them by pa
 
 The proof is behavioural. A test builds a synthetic vault with classified canaries: a direct page, a cited page, an episode `about` page, a row with a classified source, and a binary with a classified Evidence page. It runs every registered read operation under a restricted caller and fails when any canary's path, title, text or count appears in a result. The test enumerates operations from the command registry and the hand-registered MCP resources and prompts, so a new door joins it without anyone editing the test. A count is checked by comparing results with and without the canaries, not by string match.
 
+#### Path-less facts and their decisions (task 4.1)
+
+The audit traced every read operation, MCP resource and prompt that releases a fact without naming a path.
+
+| Fact | Decision |
+|---|---|
+| Search and recall candidate pool, ranks, `dimension_check` counts, link suggestions | Under a class policy the pool uses the release walk filter, which applies content floors and the policy, before ranking. |
+| Records grouping, counts and stored rollups | Row subjects are proved before decision; no uniform-release shortcut under a class policy. A fenced owner reads a released summary. |
+| Attention findings | `_decided_findings` drops a finding whose page or related pages fail before ranking; the attention envelope is recounted. |
+| Graph endpoints, inbound links, viewer map, context packs | Built from admitted pages only. |
+| Provenance report, trash list, adoption review queue | Owner only (`owner_only_aggregate`): their totals cover pages no terminal filter can name. |
+| Policy explain and simulate | A non-owner gets the missing-path refusal for any withheld page, not only a default-denied one. |
+| Adoption prompt and resources | Owner only for every restricted caller, because run selection and inventories precede the filter. |
+| Binary downloads, stored-original resource, media frames | Decided by the Evidence page's classes and rechecked at the held-byte release. |
+
+Any other operation that returns a list with a scalar total and no leaf filter would leak the total; the behavioural test of task 4.5 is the guard against a new one.
+
 ### D7. The `sensitivity` selector restricts only
 
 `sensitivity` joins `_SCOPE_SELECTOR_FIELDS` in `governance/policy.py`, with three rules:
