@@ -129,6 +129,12 @@ def test_a_commit_refuses_when_a_cited_source_changed_after_the_plan(stored, wri
                     visibility=_visibility([SOURCE]))
     inputs = tuple((item.identity, item.path, item.revision, item.generation) for item in planned.inputs)
 
+    with pytest.raises(write.StoreConflict, match="draws its classes from changed"):
+        write.commit(writer, write.StoreChange(
+            write.Origin.GOVERNED, "test", puts=(write.PagePut(NOTE, _note("Clinic visit", ["health"]).encode()),),
+            lineage_guard=("a claim rule the plan never saw", planned.guard[1]), lineage_subject=NOTE,
+            lineage_planned=True))
+
     write.commit(writer, put(SOURCE, b"---\ntype: source\nsensitivity: [health, financial]\n---\n# Clinic visit\n"))
     with pytest.raises(write.StoreConflict, match="draws its classes from changed"):
         write.commit(writer, write.StoreChange(

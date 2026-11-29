@@ -78,6 +78,7 @@ class LineagePlan:
     births: Mapping[str, tuple[tuple[str, str | None], ...]] = field(default_factory=dict)  # path: (claim, target)
     inputs: tuple[Input, ...] = ()
     pending: tuple[str, ...] = ()  # pages whose input has pending work: the write returns the retry outcome
+    guard: tuple[str, str] | None = None  # (claim-rule digest, policy fingerprint) the plan was made under
 
     @property
     def needs_preparation(self) -> bool:
@@ -218,6 +219,14 @@ def plan(
         elif identity not in proven and identity not in pending and (write.moved_from or write.path) not in queued:
             # A page with no current proof derives again when it is written, so a re-save repairs it.
             roots.append(Root(identity, walk=True))
+    # A page recovered into the graph, from the trash for instance, derives again with every page bound to it:
+    # its dependents drew on its tombstone, which the commit drops.
+    rooted = {root.identity for root in roots}
+    recovered = [src for src, dst in moves.items()
+                 if not epistemic_graph._is_graph_page(src) and epistemic_graph._is_graph_page(dst)]
+    for page in page_lifetimes.by_path(tx, recovered).values():
+        if page.identity not in rooted:
+            roots.append(Root(page.identity, walk=True))
     # The raw proof generation of every input, current or not: the commit compares the row as it stands.
     held_generations = dict(tx.execute(
         "SELECT identity, generation FROM page_sensitivity WHERE identity IN (SELECT value FROM json_each(?))",
@@ -228,8 +237,11 @@ def plan(
               held_generations.get(page.identity))
         for page in reads.values()
     )
+    from ..governance import policy
+
+    held_rule = tx.execute("SELECT claim_rule FROM lineage_head WHERE singleton = 1").fetchone()
     return LineagePlan(pages, tuple(all_changes), tuple(all_rekeys), tuple(roots), births, inputs,
-                       tuple(sorted(pending)))
+                       tuple(sorted(pending)), (held_rule[0] if held_rule else "", policy.load(root).fingerprint))
 
 
 @dataclass(frozen=True, slots=True)

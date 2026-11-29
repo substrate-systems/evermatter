@@ -25,15 +25,15 @@
 - [ ] 3.1 Add `page_sensitivity` at the next free owner version. Stage affected sets from canonical bindings and publish their deltas with the intent.
 - [ ] 3.2 Give episode `about` a graph edge with the behaviour if it has none.
 - [x] 3.3 Index `item_sources` by source ref for current row versions; join row classes at decision time.
-- [ ] 3.4 Key each entry of `admission_memo`, membership `_MEMO`, `_SNAPSHOT_MEMO`, `_PATH_MEMO`, the store-mode membership map and the collection view decisions on its page's and scope parents' generations.
+- [x] 3.4 Key each entry of `admission_memo`, membership `_MEMO`, `_SNAPSHOT_MEMO`, `_PATH_MEMO`, the store-mode membership map and the collection view decisions on its page's and scope parents' generations.
 - [ ] 3.5 Check current class scopes and exact representation availability before projected ranking or reduction.
 - [ ] 3.6 Refuse a class on a page outside the graph with `SENSITIVITY_PAGE_UNTRACKED`; list already-classified pages outside the graph in the release check.
 - [ ] 3.7 Report unresolved legacy derivation claims and withhold them from class-policy reads until owner verification.
 - [ ] 3.8 Make `write.commit` plan, carry over and stage any change that no planner planned, so every writer (importer, held-item resolution, repairs) gets the producer; the importer defers on the retryable pending code. Prove that alias repair, initialization and binary moves either change no class input or prepare.
-- [ ] 3.9 Bind each input's identity, path, revision and class generation, the lineage head, the policy revision and the claim-rule digest. Recheck them inside every commit and raise the store conflict that the batch maps.
+- [x] 3.9 Bind each input's identity, path, revision and class generation, the lineage head, the policy revision and the claim-rule digest. Recheck them inside every commit and raise the store conflict that the batch maps.
 - [ ] 3.10 Give the preparation slot a tenure and a lease that runs from the seal or last touch, never during a walk, and a named in-boundary staging budget of about 30 ms. The requester discards on refusal, the runner discards abandoned slots and advances walking slots between requests.
 - [ ] 3.11 Build carry-forward as a compare-and-set of path and revision in the transaction that runs the pending check. Count pages it leaves unresolved in status, and give maintenance a per-page re-derive.
-- [ ] 3.12 Record tombstones on delete and on a move out of the graph. Bindings inherit them; drop a tombstone once no binding names it; recovery is a root.
+- [x] 3.12 Record tombstones on delete and on a move out of the graph. Bindings inherit them; drop a tombstone once no binding names it; recovery is a root.
 - [x] 3.13 Add the claim-rule digest. A change is owner-only under a class policy; mismatched proofs read as unresolved and derive again in slices.
 - [x] 3.14 Make an authored claim without a target contribute nothing. Only legacy claims stay unresolved. Update the flow and its test.
 - [ ] 3.15 Stage a re-key without a pending member, and a quiet root without a walk; the in-commit recheck proves it quiet.

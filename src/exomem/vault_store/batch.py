@@ -521,6 +521,7 @@ def _commit(
             anchor_landings=anchor_landings,
             lineage_preparation=lineage_carry.stage(writer, root, carried.plan) if carried is not None else None,
             lineage_inputs=lineage_carry.inputs_of(carried.plan) if carried is not None else (),
+            lineage_guard=carried.plan.guard if carried is not None and carried.plan is not None else None,
             lineage_subject=next(iter(carried.plan.pages), None)
             if carried is not None and carried.plan is not None else None,
             lineage_planned=carried is not None,
@@ -528,7 +529,7 @@ def _commit(
         try:
             store_write.commit(writer, change)
         except StoreConflict as conflict:
-            lineage_moved = change.lineage_inputs and conflict.path == change.lineage_subject
+            lineage_moved = (change.lineage_inputs or change.lineage_guard) and conflict.path == change.lineage_subject
             if not lineage_moved and (conflict.path not in change.expect or conflict.path in plan.lifecycle.expect):
                 raise
             # The store changed after the check above ran: the batch is stale as a guard says it is.

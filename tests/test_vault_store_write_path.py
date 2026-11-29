@@ -1045,6 +1045,48 @@ def test_a_note_citing_a_classified_source_carries_and_then_inherits_its_classes
     assert stored_note()[1] == frozenset({"health", "financial", "identity"})
 
 
+def test_a_source_recovered_from_the_trash_passes_its_live_classes_on_again(served, writer):  # noqa: F811
+    """While trashed, the Source's tombstone keeps its classes on the note; once back, the live page does."""
+    from exomem.governance.principal import library_scope
+    from exomem.vault_store import page_lifetimes, page_sensitivity
+
+    source, trashed = "Knowledge Base/Sources/Panel.md", "Knowledge Base/_trash/Panel.md"
+    note_path = "Knowledge Base/Notes/Panel summary.md"
+    with library_scope():
+        vault_module.batch_atomic_write(
+            [planned(served, source, "---\ntype: source\nsensitivity: [health]\n---\n# Panel\n")],
+            vault_root=served, post_commit_fanout=False)
+        derivation.drain(served, writer)
+        vault_module.batch_atomic_write(
+            [planned(served, note_path, "---\ntype: note\nsources: ['[[Panel]]']\n---\n# Panel summary\n")],
+            vault_root=served, post_commit_fanout=False)
+        derivation.drain(served, writer)
+
+    def state():
+        with read.request_snapshot(served), read.snapshot(served) as view:
+            identity = page_lifetimes.by_path(view.connection, [note_path])[note_path].identity
+            proof = page_sensitivity.current(view.connection, [(note_path, identity)]).get((note_path, identity))
+            tombstones = view.connection.execute("SELECT COUNT(*) FROM page_sensitivity_tombstones").fetchone()[0]
+        return (None if proof is None else proof.classes.effective), tombstones
+
+    with library_scope():
+        write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "trash", moves=(write.PageMove(source, trashed),)))
+        derivation.drain(served, writer)
+    assert state() == (frozenset({"health"}), 1)
+
+    with library_scope():
+        write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "recover", moves=(write.PageMove(trashed, source),)))
+        derivation.drain(served, writer)
+    assert state() == (frozenset({"health"}), 0)
+
+    with library_scope():
+        classified = commands.op_classify_page(served, path=source, sensitivity=["health", "financial"],
+                                               reason="add the billing class")
+        assert classified.get("outcome", "committed") != "refused", classified
+        derivation.drain(served, writer)
+    assert state() == (frozenset({"health", "financial"}), 0)
+
+
 def test_a_note_bound_to_a_deleted_unresolved_source_resolves_once_its_claim_is_dropped(served, writer):  # noqa: F811
     """An unresolved tombstone withholds its dependents, and an authored write that drops the claim frees them."""
     from exomem.governance.principal import library_scope

@@ -298,6 +298,9 @@ class StoreChange:
     #: a refusal names. The commit refuses when any of them moved, so no carry-over uses an older class.
     lineage_inputs: tuple[tuple[str, str | None, int, int | None], ...] = ()
     lineage_subject: str | None = None
+    #: The claim-rule digest and policy fingerprint the plan read; either changing makes its claims or its
+    #: view of which sources the writer may read stale.
+    lineage_guard: tuple[str, str] | None = None
     #: Set once a planner (the store batch path, or the commit itself) has run the lineage plan for this change.
     lineage_planned: bool = False
 
@@ -993,7 +996,21 @@ def derived_room(
 
 
 def _record_tombstones(tx: Connection, change: StoreChange) -> None:
-    """Keep the classes of each page that leaves the graph for the pages bound to it, before it retires."""
+    """Keep the classes of each page that leaves the graph for the pages bound to it, before it retires.
+
+    A page that returns to the graph drops its tombstone; its plan staged it as a root, so its dependents
+    stay pending until they derive from the live page.
+    """
+    returning = [move.src for move in change.moves
+                 if not epistemic_graph._is_graph_page(move.src) and epistemic_graph._is_graph_page(move.dst)]
+    if returning and tx.execute(
+        "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'page_sensitivity_tombstones'",
+    ).fetchone():
+        tx.execute(
+            "DELETE FROM page_sensitivity_tombstones WHERE identity IN (SELECT identity FROM store_page_lifetimes "
+            "WHERE path IN (SELECT value FROM json_each(?)))",
+            (json.dumps(returning),),
+        )
     leaving = [page.rel for page in change.deletes] + [
         move.src for move in change.moves
         if epistemic_graph._is_graph_page(move.src) and not epistemic_graph._is_graph_page(move.dst)
@@ -1007,6 +1024,15 @@ def _record_tombstones(tx: Connection, change: StoreChange) -> None:
         (json.dumps(leaving),),
     )]
     page_sensitivity.record_tombstones(tx, identities)
+
+
+def _guard_current(tx, root, guard: tuple[str, str]) -> bool:
+    from pathlib import Path
+
+    from ..governance import policy
+
+    held = tx.execute("SELECT claim_rule FROM lineage_head WHERE singleton = 1").fetchone()
+    return (held[0] if held else "") == guard[0] and policy.load(Path(root)).fingerprint == guard[1]
 
 
 def commit(
@@ -1031,7 +1057,8 @@ def commit(
             "COLLECTION_STORE_BOUNDARY_REQUIRED",
             "a store commit needs the vault mutation boundary, which derived-row work does not hold",
         )
-    if not change.lineage_planned and change.lineage_preparation is None and not change.lineage_inputs:
+    if (not change.lineage_planned and change.lineage_preparation is None and not change.lineage_inputs
+            and change.lineage_guard is None):
         # Any writer that did not plan its lineage gets the same plan here, so no class change commits
         # without the work that keeps its dependents current.
         from . import lineage_carry
@@ -1052,7 +1079,8 @@ def commit(
         revision = row[1] + 1
         before = read.vault_triple(tx, row[1])
         check(tx, change.expect)
-        if change.lineage_inputs and not lineage_pending.inputs_current(tx, change.lineage_inputs):
+        if (change.lineage_inputs and not lineage_pending.inputs_current(tx, change.lineage_inputs)) or (
+                change.lineage_guard is not None and not _guard_current(tx, writer.root, change.lineage_guard)):
             raise StoreConflict(
                 change.lineage_subject or change.paths[0],
                 "a page this write draws its classes from changed after the write was planned",

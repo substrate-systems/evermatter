@@ -169,6 +169,7 @@ def prepare_unplanned(writer, change):
     return replace(
         change, puts=tuple(new_puts), files_seen=tuple(seen.values()),
         lineage_preparation=stage(writer, root, plan), lineage_inputs=inputs_of(plan),
+        lineage_guard=plan.guard if plan is not None else None,
         lineage_subject=next(iter(plan.pages), None) if plan is not None else None, lineage_planned=True,
     )
 
