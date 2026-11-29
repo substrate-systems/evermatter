@@ -5051,15 +5051,19 @@ def acknowledged(scope: str, *, vault_root: Path, session: str | None = None) ->
         return _EMISSION.get((*emission_key(vault_root, session=session), scope))
 
 
-def claim(scope: str, value: str, *, vault_root: Path, session: str | None = None) -> bool:
-    """Record `value` under `scope` for this caller; True only for the call that changed it.
+def claim(
+    scope: str, value: str, *, previous: str | None, vault_root: Path, session: str | None = None,
+) -> bool:
+    """Replace the carrier's value only while the ledger still holds what it read.
 
-    Decide and record in one step, for a carrier that hands the block over in the
-    same breath. It writes only the in-process ledger: no due-state counter moves,
-    because the delivery is not a due-state emission.
+    A late delivery cannot overwrite a claim another reply recorded after its
+    preparation. A claim changes only the in-process ledger.
     """
+    key = (*emission_key(vault_root, session=session), scope)
     with _LOCK:
-        return _remember_emission((*emission_key(vault_root, session=session), scope), value)
+        if _EMISSION.get(key) != previous:
+            return False
+        return _remember_emission(key, value)
 
 
 def would_emit(payload: dict[str, Any] | None, *, vault_root: Path | None = None) -> bool:

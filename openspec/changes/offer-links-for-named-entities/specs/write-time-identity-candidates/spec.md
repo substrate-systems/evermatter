@@ -19,9 +19,9 @@ The server SHALL NOT write the link itself.
 
 ### Requirement: Only an unambiguous, unlinked, new name is offered
 
-A name SHALL match after `entity_candidates.identity_key` normalisation, on word boundaries, taking the longest match, and never inside frontmatter, code, links, images, HTML, headings or bare URLs.
-A name that two or more writer-visible Entities answer to, the page's own Entity, and an Entity the page already links by a wikilink or a local Markdown link SHALL NOT be offered.
-An Entity SHALL be offered only when the write raised the page's count of unlinked mentions of it, compared with the pre-write state.
+Names SHALL match on word boundaries under `entity_candidates.identity_key`, longest first. Frontmatter, code, links, images, HTML, headings and bare URLs SHALL be ignored.
+The block SHALL omit names shared by writer-visible Entities, the page's own Entity and Entities already linked by wikilink or local Markdown link.
+It SHALL offer an Entity only if its unlinked mentions increased in the write.
 
 #### Scenario: An ambiguous name is not offered
 
@@ -45,10 +45,10 @@ An Entity SHALL be offered only when the write raised the page's count of unlink
 
 ### Requirement: The offer carries one ready call
 
-The block SHALL carry, for each page, one `edit_note` `replace_text` call with one `edits` item per Entity it lists for that page.
-Each item SHALL replace the Entity's first unlinked mention with a wikilink to the Entity that shows the name as written, and its `old_text` SHALL occur exactly once in the post-write body.
-The emitted wikilink SHALL parse as one link in its surrounding line and resolve to the named Entity in the writer’s view.
-The call SHALL bind the saved page version. The agent MAY omit any edits and keep the order of the remaining edits.
+Each page SHALL carry one `edit_note` `replace_text` call with one edit per offered Entity.
+The edit SHALL link the first mention as written. Its `old_text` SHALL occur once in the saved body.
+The new link SHALL parse in its line and resolve to the named Entity in the writer's view.
+The call SHALL bind the saved page version. The agent MAY omit any edits and keep their order.
 
 #### Scenario: The ready call links the names and nothing else
 

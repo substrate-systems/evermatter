@@ -11,25 +11,31 @@ from __future__ import annotations
 import base64
 import json
 import sqlite3
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 import yaml
 from conftest import initialize_vault_state_offline
+from test_activation_log import activation_log as activation_log
 from test_activation_related_pages import AXIS, FINGERPRINT, _passages, _planted_vault, _random_unit, _toward_turn
 from test_context_catalogue import _built, _page, _write
-from test_governance_egress import _external, _reset_caches
+from test_episode_nudge import _as_mcp_caller
+from test_governance_egress import _external, _gov_dir, _reset_caches
 from test_working_set_withheld_twins import _withhold
 
 from exomem import (
     activation_conventions,
+    capture_sweep,
     commands,
     context_catalogue,
     context_views,
     domain_profiles,
+    dreamer,
     embeddings,
     epistemic_graph,
+    episode_nudge,
     lexstore,
     note_types,
     profile_selection,
@@ -37,13 +43,16 @@ from exomem import (
     readiness,
     recall_policy,
     recall_space,
+    served_context,
     source_taxonomy,
     stance,
     working_set_index,
     working_set_runtime,
 )
 from exomem._hooks import exomem_retrieve_nudge as hook
-from exomem.governance import principal
+from exomem.cli_ops import OpError
+from exomem.collection_store import ownership
+from exomem.governance import egress, principal
 from exomem.writer_lease import invoke_command
 
 KB = "Knowledge Base"
@@ -380,6 +389,167 @@ def test_over_budget_keeps_the_strongest_and_lists_the_rest_to_read_on_demand(pr
     assert tight["domain_profiles"]["omitted"] == [
         {"domain": served[2], "label": served[2].title(), "ref": f"{PROFILES}/{served[2]}.md"},
     ]
+
+
+def test_a_shared_ancestor_cannot_displace_a_directly_touched_profile(profiles_vault) -> None:
+    roomy = _activate(profiles_vault, BOTH_TURN)
+    direct = [domain for domain in _served(roomy) if domain != "media"]
+    assert set(direct) == {"games", "music"}
+    _set_budgets(profiles_vault, profiles_max_chars=_cost(roomy, *direct))
+
+    tight = _activate(profiles_vault, BOTH_TURN)
+
+    assert list(_served(tight)) == direct
+    assert tight["domain_profiles"]["omitted"] == [
+        {"domain": "media", "label": "Media", "ref": f"{PROFILES}/media.md"},
+    ]
+
+
+def test_a_restricted_reader_keeps_the_inherited_profile_order(profiles_vault) -> None:
+    hidden = _page(profiles_vault, "hidden", body="- [rule] A withheld instruction. ^hidden\n")
+    _withhold(profiles_vault, hidden, ceiling=0)
+    _refresh(profiles_vault)
+    roomy = _activate(profiles_vault, BOTH_TURN, who=_external())
+    first, ancestor, second = _served(roomy)
+    assert ancestor == "media" and {first, second} == {"games", "music"}
+    _set_budgets(profiles_vault, profiles_max_chars=_cost(roomy, first, second))
+
+    tight = _activate(profiles_vault, BOTH_TURN, who=_external())
+
+    assert list(_served(tight)) == [first, ancestor]
+    assert [entry["domain"] for entry in tight["domain_profiles"]["omitted"]] == [second]
+
+
+def test_profile_fitting_refuses_a_reply_if_full_source_access_narrows(profiles_vault, monkeypatch) -> None:
+    hidden = _page(profiles_vault, "private", body="A private draft.")
+    _refresh(profiles_vault)
+    terminal_guard = egress.guard_working_set
+
+    def narrow_access(root, packet, release, **options):
+        if "domain_profiles" in packet:
+            assert set(_served(packet)) == {"games", "music", "media"}
+            _withhold(profiles_vault, hidden, ceiling=0)
+            _reset_caches()
+        return terminal_guard(root, packet, release, **options)
+
+    monkeypatch.setattr(egress, "guard_working_set", narrow_access)
+
+    packet = _activate(profiles_vault, BOTH_TURN)
+
+    assert packet["abstained"] and not packet.get("continuity")
+    assert not packet.get("domain_profiles", {}).get("profiles")
+    assert not packet["generation"].get("map_generation")
+    assert not packet["generation"].get("freshness_key")
+    assert not packet["generation"].get("index_generation")
+
+
+def test_profile_fitting_refuses_access_narrowed_at_dispatch(profiles_vault, activation_log, monkeypatch) -> None:
+    saved = _save_domains(profiles_vault, {"upsert": {"field-survey": {"label": "Field survey"}}})
+    assert saved["saved"]
+    _refresh(profiles_vault)
+    monkeypatch.setattr(dreamer, "delivering", lambda: True)
+    monkeypatch.setattr(dreamer, "failure", lambda: {"since": "2026-04-01T08:00:00Z"})
+    _as_mcp_caller(monkeypatch)
+    monkeypatch.setattr(capture_sweep, "_proactive_capture_permitted", lambda: True)
+    for _ in range(episode_nudge.EPISODE_NUDGE_ACTIVATIONS - 1):
+        assert episode_nudge.on_activation(profiles_vault) is None
+    postfilter = egress._postfilter
+
+    def narrow_access(command, packet, root, **options):
+        if command == "activate_context":
+            assert set(_served(packet)) == {"games", "music", "media"}
+            assert packet["continuity"]
+            _withhold(profiles_vault, f"{PROFILES}/music.md", ceiling=0)
+            _reset_caches()
+        return postfilter(command, packet, root, **options)
+
+    with monkeypatch.context() as change:
+        change.setattr(egress, "_postfilter", narrow_access)
+        packet = _activate(profiles_vault, BOTH_TURN, session="retry-profile-activation")
+
+    assert packet["abstained"] and not packet.get("continuity")
+    assert not packet.get("domain_profiles", {}).get("profiles")
+    assert not packet["generation"].get("map_generation")
+    assert not served_context.sidecar_path(profiles_vault).exists()
+
+    governance = _gov_dir(profiles_vault)
+    (governance / "scopes" / "patterns.yaml").unlink()
+    (governance / "rules" / "patterns-external.yaml").unlink()
+    _refresh(profiles_vault)
+    retry = _activate(profiles_vault, BOTH_TURN, session="retry-profile-activation")
+    assert set(_served(retry)) == {"games", "music", "media"}
+    assert (retry.get("vocabulary_delta"), retry.get("upkeep")) == (
+        {"entries": [{"registry": "domains", "key": "field-survey", "label": "Field survey"}]},
+        {"status": "failed", "since": "2026-04-01T08:00:00Z"},
+    )
+    assert retry["episode_due"] == {
+        "rule": episode_nudge.EPISODE_RULE,
+        "activations": episode_nudge.EPISODE_NUDGE_ACTIVATIONS,
+    }
+    next_turn = _activate(profiles_vault, BOTH_TURN, session="retry-profile-activation")
+    assert not {"vocabulary_delta", "upkeep", "episode_due"} & next_turn.keys()
+    rows = [json.loads(line) for line in activation_log.read_text().splitlines()]
+    assert [(row["outcome"], row["episode_due"]) for row in rows] == [
+        ("abstained", False), ("served", True), ("served", False),
+    ]
+
+
+def test_empty_profile_block_cannot_refuse_an_unrelated_turn(profiles_vault, monkeypatch) -> None:
+    hidden = _page(profiles_vault, "private", body="A private draft.")
+    _refresh(profiles_vault)
+    terminal_guard = egress.guard_working_set
+
+    def narrow_access(root, packet, release, **options):
+        if "domain_profiles" in packet:
+            assert packet["domain_profiles"]["state"] == "empty"
+            _withhold(profiles_vault, hidden, ceiling=0)
+            _reset_caches()
+        return terminal_guard(root, packet, release, **options)
+
+    monkeypatch.setattr(egress, "guard_working_set", narrow_access)
+
+    packet = _activate(profiles_vault, GENERAL_TURN)
+
+    assert not packet["abstained"]
+    assert packet["domain_profiles"]["state"] == "empty"
+
+
+def test_discarded_ownership_proof_does_not_record_delivery(profiles_vault, activation_log, monkeypatch) -> None:
+    _as_mcp_caller(monkeypatch)
+    monkeypatch.setattr(episode_nudge, "_clock", lambda: 10_000.0)
+    monkeypatch.setattr(capture_sweep, "_proactive_capture_permitted", lambda: True)
+    for _ in range(episode_nudge.EPISODE_NUDGE_ACTIVATIONS - 1):
+        assert episode_nudge.on_activation(profiles_vault) is None
+    postfilter = egress._postfilter
+    resolve = ownership.resolve
+    filtered = False
+
+    def after_filter(command, packet, root, **options):
+        nonlocal filtered
+        released = postfilter(command, packet, root, **options)
+        if command == "activate_context":
+            assert set(_served(released)) == {"games", "music", "media"}
+            filtered = True
+        return released
+
+    def changed_binding(root, **options):
+        proof = resolve(root, **options)
+        if filtered and root == profiles_vault:
+            return replace(proof, binding=(*proof.binding, "changed-binding"))
+        return proof
+
+    with monkeypatch.context() as change:
+        change.setattr(egress, "_postfilter", after_filter)
+        change.setattr(ownership, "resolve", changed_binding)
+        with pytest.raises(OpError, match="COLLECTION_STORE_UNAVAILABLE"):
+            _activate(profiles_vault, BOTH_TURN, session="retry-ownership")
+
+    [refused] = map(json.loads, activation_log.read_text().splitlines())
+    assert refused["outcome"] == "error" and not refused["episode_due"]
+    assert not served_context.sidecar_path(profiles_vault).exists()
+
+    retry = _activate(profiles_vault, BOTH_TURN, session="retry-ownership")
+    assert retry.get("episode_due") and retry.get("served_context_id")
 
 
 def test_a_held_profile_is_unchanged_and_spends_no_budget(profiles_vault) -> None:
