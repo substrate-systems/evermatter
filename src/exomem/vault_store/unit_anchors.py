@@ -248,12 +248,12 @@ class Outcome(Enum):
 
 
 def pending(tx: Connection, now: float) -> tuple[PendingAnchor, ...]:
-    """Take the oldest requests whose next attempt is due."""
+    """Take the earliest due attempts, with request age breaking ties."""
     return tuple(PendingAnchor(*row) for row in tx.execute("""
         SELECT unit_ref, principal_key, principal_json, attempts, expires_at
         FROM store_unit_anchor_requests
         WHERE next_attempt_at <= ?
-        ORDER BY requested_at, unit_ref, principal_key
+        ORDER BY next_attempt_at, requested_at, unit_ref, principal_key
         LIMIT ?
     """, (now, BATCH_LIMIT)))
 

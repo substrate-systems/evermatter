@@ -817,6 +817,43 @@ def test_rollback_rewrites_writable_alias_links_and_remigration_restores_identit
     assert review.meta["referrer_kind"] == "alias-conflict"
 
 
+def test_rollback_rewrites_a_plain_alias_link_when_the_matching_embed_needs_repair(vault, tmp_path, capsys):
+    from exomem import context_refs
+    from exomem.vault_store import alias_portability, unit_anchors
+
+    destination = "Knowledge Base/Notes/Compass.md"
+    authored = b"# Alpha\n\nSee [[Beta#^old]].\n\n![[Beta#^old]]\n"
+    (vault / ALPHA).write_bytes(authored)
+    (vault / BETA).write_bytes(b"# Beta\n\n- [rule] Keep the compass dry. ^old\n")
+    (vault / destination).write_bytes(b"# Compass\n\nTools and supplies.\n")
+    build_indexes(vault)
+    assert migrate_apply(vault) == 0, capsys.readouterr().err
+    capsys.readouterr()
+    identity = relationships.UnitIdentity("portable-compass", destination, "compass-rule")
+    reference = context_refs.vault_ref(BETA) + "#old"
+    with connection.open_writer(connection.store_path(vault), lease_check=lambda: True) as handle:
+        writer = CollectionWriter(vault, handle)
+        revisions = dict(writer.connection.execute("SELECT path, revision FROM store_pages"))
+        write.commit(writer, write.StoreChange(
+            write.Origin.GOVERNED, "Move the compass rule to its own page.", puts=(
+                write.PagePut(BETA, b"# Beta\n\nNavigation.\n"),
+                write.PagePut(destination, b"# Compass\n\n## Claim\n- id: compass-rule\n- category: rule\n\n"
+                              b"Keep the compass dry. ^dry\n\nStore it with navigation tools. ^tools\n"),
+            ), expect={path: write.Expect(revision=revisions[path]) for path in (BETA, destination)},
+            anchor_landings=(unit_anchors.AnchorLanding(reference, identity, require_projected=False),),
+        ))
+
+    exported = tmp_path / "alias-export"
+    assert rollback_apply(vault, exported, "--export-aliased") == 0, capsys.readouterr().err
+    receipt = json.loads(capsys.readouterr().out)
+    assert receipt["aliased_pages_rewritten"] == 1
+    assert (vault / ALPHA).read_bytes() == authored.replace(
+        b"See [[Beta#^old]]", b"See [[Knowledge Base/Notes/Compass#^compass-rule]]",
+    )
+    [remaining] = (exported / alias_portability.UNREWRITTEN_NAME).read_text().splitlines()
+    assert json.loads(remaining) == {"path": ALPHA, "target": "Beta#^old", "reason": "no writable block name"}
+
+
 def test_a_rollback_export_names_the_page_that_a_moved_page_came_from(vault, tmp_path):
     """An export that drops the source of a move cannot say where a page came from."""
     assert migrate_apply(vault) == 0

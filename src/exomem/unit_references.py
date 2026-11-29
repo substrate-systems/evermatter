@@ -76,7 +76,7 @@ class RemovedNames:
 
 
 def has_stored_references(tx: Connection, path: str) -> bool:
-    """Whether a stored page currently has unit links or incoming typed relationships."""
+    """Whether a stored page has incoming unit links or active incident relationships."""
     present = {name for (name,) in tx.execute(
         "SELECT name FROM sqlite_schema WHERE name IN ('graph_unit_links', 'store_relationships')",
     )}
@@ -87,7 +87,10 @@ def has_stored_references(tx: Connection, path: str) -> bool:
     return "store_relationships" in present and tx.execute(
         "SELECT 1 FROM store_unit_ids AS unit CROSS JOIN store_relationships AS edge "
         "ON edge.target_unit_id = unit.id AND edge.retired_revision IS NULL "
-        "WHERE unit.parent_path = ? LIMIT 1", (path,),
+        "WHERE unit.parent_path = ?1 UNION ALL "
+        "SELECT 1 FROM store_unit_ids AS unit CROSS JOIN store_relationships AS edge "
+        "ON edge.source_unit_id = unit.id AND edge.retired_revision IS NULL "
+        "WHERE unit.parent_path = ?1 LIMIT 1", (path,),
     ).fetchone() is not None
 
 
@@ -130,13 +133,19 @@ def _stored_referrer(
         if not by_id:
             return None
         referrers = tx.execute(
+            "WITH wanted(id) AS (SELECT value FROM json_each(?)) "
             "SELECT source.parent_path, edge.target_unit_id "
-            "FROM json_each(?) AS wanted CROSS JOIN store_relationships AS edge "
-            "ON edge.target_unit_id = wanted.value AND edge.retired_revision IS NULL "
-            "JOIN store_unit_ids AS source ON source.id = edge.source_unit_id",
+            "FROM wanted CROSS JOIN store_relationships AS edge "
+            "ON edge.target_unit_id = wanted.id AND edge.retired_revision IS NULL "
+            "JOIN store_unit_ids AS source ON source.id = edge.source_unit_id "
+            "UNION ALL SELECT COALESCE(target.parent_path, edge.target_page_path), edge.source_unit_id "
+            "FROM wanted CROSS JOIN store_relationships AS edge "
+            "ON edge.source_unit_id = wanted.id AND edge.retired_revision IS NULL "
+            "LEFT JOIN store_unit_ids AS target ON target.id = edge.target_unit_id "
+            "WHERE COALESCE(target.parent_path, edge.target_page_path) IS NOT NULL",
             (json.dumps(list(by_id)),),
         )
-        # One visible witness is enough. The release check deduplicates paths within each batch.
+        # One visible opposite endpoint is enough, in either relationship direction.
         while batch := referrers.fetchmany(read.KEYS_PER_QUERY):
             visible = egress.full_release_among(root, [path for path, _ in batch])
             if reference := next((by_id[key] for referrer, key in batch if referrer in visible), None):

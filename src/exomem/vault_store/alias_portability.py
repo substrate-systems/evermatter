@@ -135,16 +135,19 @@ def _target(view, path: str, key: str, fragment: str, *, embed: bool) -> tuple[s
     return None
 
 
-def _rewrite_page(raw: str, replacements: dict[str, tuple[str, str]]) -> tuple[str, Counter[str]]:
+def _rewrite_page(
+    raw: str, replacements: dict[tuple[str, bool], tuple[str, str]],
+) -> tuple[str, Counter[tuple[str, bool]]]:
     from ..unit_moves import rewrite_selected_links
 
     body = vault.parse_frontmatter(raw)[1]
-    matched: Counter[str] = Counter()
+    matched: Counter[tuple[str, bool]] = Counter()
 
-    def select(target: str, _embed: bool) -> tuple[str, str] | None:
-        if target in replacements:
-            matched[target] += 1
-        return replacements.get(target)
+    def select(target: str, embed: bool) -> tuple[str, str] | None:
+        occurrence = target, embed
+        if occurrence in replacements:
+            matched[occurrence] += 1
+        return replacements.get(occurrence)
 
     return raw[:len(raw) - len(body)] + rewrite_selected_links(body, select), matched
 
@@ -167,11 +170,11 @@ def rewrite_before_projection(root: Path, writer, *, why: str, export_aliased: b
     with read.snapshot(root, join_request=False) as snapshot:
         view = epistemic_graph.GraphView(root, snapshot.connection)
         rows = snapshot.connection.execute(
-            "SELECT w.source_path, w.raw_target, w.fragment, l.target_path, l.dst_key, max(l.embed), count(*) "
+            "SELECT w.source_path, w.raw_target, w.fragment, l.target_path, l.dst_key, l.embed, count(*) "
             "FROM store_unit_referrer_reviews AS w CROSS JOIN graph_unit_links AS l INDEXED BY idx_graph_unit_links_authored "
             "ON l.source_path=w.source_path AND l.raw_target=w.raw_target "
             "WHERE w.kind IN ('alias', 'alias-conflict') AND (l.resolution='unit' OR w.kind='alias-conflict') "
-            "GROUP BY w.source_path,w.raw_target,w.fragment,l.target_path,l.dst_key "
+            "GROUP BY w.source_path,w.raw_target,w.fragment,l.target_path,l.dst_key,l.embed "
             "ORDER BY w.source_path,w.raw_target",
         )
         targets = {}
@@ -180,14 +183,16 @@ def rewrite_before_projection(root: Path, writer, *, why: str, export_aliased: b
             counts = {}
             remaining = []
             for _, raw_target, fragment, path, key, embed, count in links:
-                target = (path, key, fragment, bool(embed))
+                is_embed = bool(embed)
+                occurrence = raw_target, is_embed
+                target = path, key, fragment, is_embed
                 if target not in targets:
-                    targets[target] = _target(view, path, key, fragment, embed=bool(embed))
-                if targets[target] is None:
-                    remaining.append({"path": rel, "target": raw_target, "reason": "no writable block name"})
+                    targets[target] = _target(view, path, key, fragment, embed=is_embed)
+                if replacement := targets[target]:
+                    replacements[occurrence] = replacement
+                    counts[occurrence] = count
                 else:
-                    replacements[raw_target] = targets[target]
-                    counts[raw_target] = count
+                    remaining.append({"path": rel, "target": raw_target, "reason": "no writable block name"})
             try:
                 if replacements:
                     if vault.in_append_only_tree(rel) is not None:
@@ -197,8 +202,8 @@ def rewrite_before_projection(root: Path, writer, *, why: str, export_aliased: b
                     raw, guard = vault.read_guarded_text(root, root / rel)
                     rewritten, matched = _rewrite_page(raw, replacements)
                     remaining.extend(
-                        {"path": rel, "target": raw_target, "reason": "some occurrences are protected"}
-                        for raw_target, count in counts.items() if matched[raw_target] < count
+                        {"path": rel, "target": occurrence[0], "reason": "some occurrences are protected"}
+                        for occurrence, count in counts.items() if matched[occurrence] < count
                     )
                     if rewritten == raw:
                         blocked.extend(remaining)
@@ -212,7 +217,7 @@ def rewrite_before_projection(root: Path, writer, *, why: str, export_aliased: b
                         revision=meta.revision, sha256=meta.sha256,
                     )))
             except (OSError, ValueError, OpError) as error:
-                remaining.extend({"path": rel, "target": raw, "reason": str(error)} for raw in replacements)
+                remaining.extend({"path": rel, "target": raw, "reason": str(error)} for raw, _ in replacements)
             blocked.extend(remaining)
     if blocked and not export_aliased:
         names = sorted({row["path"] for row in blocked})

@@ -90,12 +90,23 @@ def resolve(
                 raise OpError("REVIEW_ITEM_CHANGED", "that unit name no longer needs this repair")
             unit = located.unit
             logical = unit.form == "compact" or unit.anchor is None or prior is not None or not markdown_regions.is_block_name(name)
+            if logical and unit.anchor is not None and prior is not None:
+                raise OpError(
+                    "UNIT_REPAIR_TARGET_NAMED", "choose an unanchored unit to restore this stored identity",
+                )
             changed = _body_with_name(raw, unit, name, logical=logical)
-            if unit.anchor is None and unit.unit_ref:
+            if logical and unit.unit_ref:
                 landing = unit_anchors.AnchorLanding.proposed(
                     unit.unit_ref, path, name, located.state.parent_ref, require_projected=False,
-                    semantic_fingerprint=unit.fingerprint,
+                    semantic_fingerprint=unit.fingerprint if unit.anchor is None else None,
                 )
+                if unit.anchor is not None:
+                    # Preserve the chosen unit's old address when the repair changes its anchor.
+                    locators = {(path, unit.anchor, parent_ref), (path, unit.anchor, None)}
+                    existing = relationships.identities_at(snapshot.connection, locators)
+                    previous = existing.get((path, unit.anchor, parent_ref)) or existing.get((path, unit.anchor, None))
+                    if previous is not None:
+                        landing = replace(landing, identity=replace(landing.identity, id=previous.id), previous=previous)
     probe = vault.PlannedWrite(root / path, changed, guard=guard)
     vault._validate_batch_write_access(root, (probe,))
     if choice == "retire":

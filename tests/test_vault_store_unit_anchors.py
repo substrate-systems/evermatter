@@ -860,8 +860,54 @@ def test_same_page_supersession_is_a_hard_reference_but_a_saved_locator_is_soft(
         assert soft.unit_ref.encode() in stored_body(served, ALPHA)
 
 
+@pytest.mark.parametrize("page_target", [False, True])
+def test_page_edit_requires_retire_units_to_drop_a_stored_relationship_source(served, writer, page_target):  # noqa: F811
+    from exomem import attention, audit
+
+    home = "Knowledge Base/Notes/Observations/Lantern.md"
+    line = "- [rule] Keep the lantern dry. ^lantern\n"
+    raw = f"# Lantern\n\n{line}".encode()
+    source = relationships.UnitIdentity("lantern-unit", home, "lantern")
+    target = relationships.UnitIdentity("route-unit", BETA, "route")
+    edge = relationships.Relationship(
+        "lantern-edge", source.id, "supports", target_page_path=BETA if page_target else None,
+        target_unit_id=None if page_target else target.id,
+    )
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Record the lantern rule and its relationship.", puts=(
+            write.PagePut(home, raw), write.PagePut(BETA, b"# Beta\n\n- [rule] Check the route. ^route\n"),
+        ), relationship_change=relationships.Change(actor="owner", identities=(source, target), added=(edge,)),
+    ))
+    with principal.library_scope():
+        [unit] = semantic_index.selected_parent_index_state(served, home).document.units
+        edit = {"kind": "replace_string", "old_string": line, "new_string": "The lantern is in storage.\n"}
+        with pytest.raises(OpError, match="REFERENCED_UNIT_CHANGED"):
+            commands.op_edit_memory(served, home, "Remove the old rule.", operation=edit)
+        assert stored_body(served, home) == raw
+        preview = commands.op_edit_memory(
+            served, home, "Retire the old rule.", operation=edit, retire_units=[unit.unit_ref], validate_only=True,
+        )["semantic"]
+        commands.op_edit_memory(
+            served, home, "Retire the old rule.", operation={
+                **edit, "transition_token": preview["transition_token"],
+                "relation_disposition": "reviewed_none", "relation_review_hash": preview["relation_review_hash"],
+                "relation_review_reason": "The replacement adds no relationship.",
+            }, retire_units=[unit.unit_ref],
+        )
+        assert line.encode() not in stored_body(served, home)
+        assert rows(served, "SELECT id FROM store_relationships WHERE retired_revision IS NULL") == [(edge.id,)]
+        report = attention.attention(served, categories=[audit.RELATIONSHIP_ORPHAN], record_surfacing=False)
+        [item] = [item for item in report.items if item.path == home]
+        commands.op_maintain_memory(
+            served, mode="unit-reference-resolve", review_ref=item.ref, item_version=item.fingerprint,
+            choice="retire", why="The lantern rule no longer applies.",
+        )
+    assert rows(served, "SELECT id FROM store_relationships WHERE retired_revision IS NULL") == []
+
+
 def test_observe_move_rewrites_visible_referrers_and_preserves_relationship_identity(served, writer, monkeypatch):  # noqa: F811
-    from exomem import audit, unit_moves
+    from exomem import attention, audit, unit_moves
+    from exomem.governance import lifecycle
     from exomem.move_file import MoverView
 
     destination = "Knowledge Base/Notes/Workshop.md"
@@ -915,6 +961,16 @@ def test_observe_move_rewrites_visible_referrers_and_preserves_relationship_iden
     assert finding.path == BETA and finding.meta["referrer_kind"] == "alias"
     assert finding.meta["referring_pages"]["paths"] == [read_only, hidden]
     with principal.library_scope():
+        report = attention.attention(served, categories=[audit.RELATIONSHIP_ORPHAN], record_surfacing=False)
+        [item] = [item for item in report.items if item.path == BETA]
+        continuation = json.dumps(["alias", BETA, "^shelf", read_only])
+        args = {"mode": "item", "ref": item.ref, "continuation": continuation}
+        assert commands.op_review_memory(served, **args)["referring_pages"]["paths"] == [hidden]
+        with monkeypatch.context() as deletion:
+            deletion.setattr(lifecycle, "tombstoned_paths", lambda _root: frozenset({destination}))
+            assert not list(audit._unit_referrer_findings(served, owner=True))
+            with pytest.raises(OpError, match="REVIEW_ITEM_NOT_FOUND"):
+                commands.op_review_memory(served, **args)
         retained = stored_body(served, BETA)
         conflicting = retained + b"\n- [rule] Use the upper shelf. ^shelf\n"
         with pytest.raises(OpError, match="DUPLICATE_SEMANTIC_ANCHOR"):
@@ -1060,15 +1116,18 @@ def test_a_referrer_continuation_recounts_current_visible_paths(served, writer, 
             commands.op_review_memory(served, **args)
 
 
-def test_attach_a_detached_embed_to_another_unit_without_losing_its_reference(served, writer):  # noqa: F811
+@pytest.mark.parametrize("anchored", [False, True])
+def test_attach_a_detached_embed_to_another_unit_without_losing_its_reference(served, writer, anchored):  # noqa: F811
     from exomem import attention, audit
 
     referrer = b"# Alpha\n\n![[Beta#^chart]]\n"
-    before = b"---\ntitle: Beta\n---\n\n# Beta\n\n- [rule] Bring the chart. ^chart\n- [rule] Check the route.\n"
+    target_anchor = b" ^route" if anchored else b""
+    before = b"---\ntitle: Beta\n---\n\n# Beta\n\n- [rule] Bring the chart. ^chart\n- [rule] Check the route." + target_anchor + b"\n"
+    identity = relationships.UnitIdentity("route-unit", BETA, "route")
     write.commit(writer, write.StoreChange(
         write.Origin.GOVERNED, "Record the route.", puts=(
             write.PagePut(ALPHA, referrer), write.PagePut(BETA, before),
-        ),
+        ), relationship_change=relationships.Change(actor="owner", identities=(identity,)) if anchored else None,
     ))
     write.commit(writer, write.StoreChange(
         write.Origin.OUTSIDE_EDITOR, "Remove the first rule in the editor.",
@@ -1087,6 +1146,8 @@ def test_attach_a_detached_embed_to_another_unit_without_losing_its_reference(se
     assert stored_body(served, ALPHA) == referrer
     assert result["items"][0]["unit_ref"].endswith("#chart")
     assert result["items"][0]["unit_ref"] == retained["unit"]["unit_ref"]
+    if anchored:
+        assert unit_anchors.lookup(served, target.unit_ref) == relationships.UnitIdentity(identity.id, BETA, "chart")
 
 
 def test_retire_a_detached_reference_keeps_authored_embed_and_records_edge_retirement(served, writer):  # noqa: F811

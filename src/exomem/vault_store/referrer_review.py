@@ -138,21 +138,46 @@ def _source_page(tx: Connection, subject: Subject, after: str, limit: int, *, th
     )]
 
 
-def _one_page(root: Path, tx: Connection, subject: Subject, *, owner: bool, after: str) -> Page | None:
+def _subject_paths(tx: Connection, subjects: set[Subject]) -> dict[Subject, set[str]]:
+    """Resolve the destination shared by the witnesses for each former address."""
+    from .. import context_refs, semantic_units
+    from . import unit_anchors
+
+    paths = {subject: {subject.path} for subject in subjects if subject.kind == "detached"}
+    alias_subjects = subjects.difference(paths)
+    if not alias_subjects:
+        return paths
+    parents = dict(tx.execute(
+        "SELECT p.path, p.parent_ref FROM json_each(?) AS wanted "
+        "CROSS JOIN graph_parent_refs AS p ON p.path = wanted.value",
+        (json.dumps(sorted({subject.path for subject in alias_subjects})),),
+    ))
+    references = {
+        subject: semantic_units._anchored_unit_ref(
+            parents.get(subject.path) or context_refs.vault_ref(subject.path), subject.fragment.removeprefix("^"),
+        ) for subject in alias_subjects
+    }
+    aliases = unit_anchors.lookup_many(tx, references.values())
+    for subject, reference in references.items():
+        if identity := aliases.get(reference):
+            paths[subject] = {subject.path, identity.parent_path}
+    return paths
+
+
+def _one_page(root: Path, tx: Connection, subject: Subject, *, filter_sources: bool, after: str) -> Page | None:
     from .. import request_budget
     from ..governance import egress
     from .read import KEYS_PER_QUERY
 
-    if owner and egress.restricted_release_filter(root) is None:
+    targets = _subject_paths(tx, {subject}).get(subject)
+    if not targets or not targets <= egress.full_release_among(root, targets):
+        return None
+    if not filter_sources:
         (count,) = tx.execute(
             f"SELECT count(*) FROM (SELECT DISTINCT source_path FROM {TABLE} {_SUBJECT_WHERE})",
             (subject.kind, subject.path, subject.fragment),
         ).fetchone()
         return Page(subject, tuple(_source_page(tx, subject, after, PAGE_SIZE + 1)), count) if count else None
-    if not owner and subject.kind != "detached":
-        return None
-    if subject.path not in egress.full_release_among(root, (subject.path,)):
-        return None
 
     # Current authority can change between pages. Recount the indexed ranges under this request's release decision.
     count = 0
@@ -193,25 +218,30 @@ def _inventory_batches(tx: Connection, *, owner: bool, batch_size: int) -> Itera
 def pages(root: Path, tx: Connection, *, owner: bool, subject: Subject | None = None, after: str = "") -> Iterator[Page]:
     """Yield a bounded path window and exact visible total per current review subject."""
     from .. import request_budget
-    from ..governance import egress
+    from ..governance import egress, lifecycle
     from .read import KEYS_PER_QUERY
 
+    filter_sources = not owner or egress.restricted_release_filter(root) is not None or bool(lifecycle.tombstoned_paths(root))
     if subject is not None:
-        page = _one_page(root, tx, subject, owner=owner, after=after)
-        if page is not None:
-            yield page
+        if owner or subject.kind == "detached":
+            page = _one_page(root, tx, subject, filter_sources=filter_sources, after=after)
+            if page is not None:
+                yield page
         return
     current = None
     count = 0
     window: list[str] = []
-    needs_release = not owner or egress.restricted_release_filter(root) is not None
     for batch in _inventory_batches(tx, owner=owner, batch_size=KEYS_PER_QUERY):
         request_budget.checkpoint()
-        if needs_release:
-            visible = egress.full_release_among(root, {path for _, target, _, source in batch for path in (target, source)})
-            batch = [row for row in batch if row[1] in visible and row[3] in visible]
+        targets = _subject_paths(tx, {Subject(kind, path, fragment) for kind, path, fragment, _ in batch})
+        candidates = {path for paths in targets.values() for path in paths}
+        if filter_sources:
+            candidates.update(row[3] for row in batch)
+        visible = egress.full_release_among(root, candidates)
         for kind, path, fragment, source in batch:
             key = Subject(kind, path, fragment)
+            if key not in targets or not targets[key] <= visible or (filter_sources and source not in visible):
+                continue
             if key != current:
                 if current is not None:
                     yield Page(current, tuple(window), count)
