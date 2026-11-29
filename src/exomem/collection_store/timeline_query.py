@@ -473,6 +473,9 @@ def read(writer, readable, request: Request, *, filters=None, columns=None, desc
     current = {item["row_id"]: values for item, values in _current(writer, readable, page_rows, snapshot, links)}
     whole = _whole(writer, cid, page_rows)
     whys, sources = _provenance(writer, [(row_id, span) for row_id, span in spans if row_id in whole])
+    # A source's release depends on its path alone, so each distinct source on the page is decided once.
+    shown_sources = {ref: operation.allows_history_path(ref) for ref in sorted({ref for refs in sources.values()
+                                                                                for ref in refs})}
     rendered = []
     for row_id, span in spans:
         values = current[row_id]
@@ -489,7 +492,7 @@ def read(writer, readable, request: Request, *, filters=None, columns=None, desc
                       "effective_basis": span.start.basis, "written_at": span.start.written_at})
         if row_id in whole:
             refs = sources.get((row_id, span.start.row_version), [])
-            readable_refs = [ref for ref in refs if operation.allows_history_path(ref)]
+            readable_refs = [ref for ref in refs if shown_sources[ref]]
             found.update({"transition_id": span.start.transition_id, "why": whys.get(span.start.txn_id),
                           "sources": readable_refs,
                           **({"sources_withheld": len(refs) - len(readable_refs)} if len(refs) > len(readable_refs)

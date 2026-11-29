@@ -443,15 +443,20 @@ def test_the_index_decides_each_value_predicate_as_the_versions_do(lamps, monkey
 
 
 def test_an_index_page_reads_the_store_as_often_at_any_size(lamps, monkeypatch):
-    """A store read per span or row on the page would make a full page of a large timeline cost hundreds."""
+    """A store read per span, row or source on the page would make a full page of a large timeline cost hundreds.
+    Newest first, both pages hold a span that the count names as its source."""
+    container = lamps.current_guards(LAMPS, lamps.keys["L-19"])[0]
+    lamps.bulk_upsert_records(LAMPS, rows=[{"item": {"asset_tag": tag, "location": "Shelf K"}}
+                                           for tag in ("L-17", "L-18", "L-19")],
+                              why="count", expected_container_hash=container, source=SOURCE, effective_at="2026-03-20")
     pytest.raises(OpError, from_index, monkeypatch, lamps, timeline={"field": "location"})
     build(lamps)
     counts = []
-    for limit in (1, 6):
+    for limit in (1, 9):
         statements = []
         lamps.handle.connection.set_trace_callback(statements.append)
         try:
-            reply = from_index(monkeypatch, lamps, timeline={"field": "location"}, limit=limit)
+            reply = from_index(monkeypatch, lamps, timeline={"field": "location"}, descending=True, limit=limit)
         finally:
             lamps.handle.connection.set_trace_callback(None)
         assert (reply["timeline"]["source"], reply["returned"]) == ("index", limit)
