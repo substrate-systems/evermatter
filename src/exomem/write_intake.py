@@ -101,7 +101,9 @@ _DEFAULT_INTAKE_WAIT_SECONDS = 2.0
 _MAX_INTAKE_WAIT_SECONDS = 600.0
 _STORE_TIMEOUT_SECONDS = 5.0
 _FINAL_NOTICE_SECONDS = 0.05
-_SCOPED_RETRY_SQL_SECONDS = 0.05
+# One receipt snapshot's allowance covers the store open and its reads. A miss refuses retryably,
+# so it must leave room for a loaded host to open the store.
+_RECEIPT_SNAPSHOT_SECONDS = 0.25
 _UNRESOLVED_CACHE_LIMIT = 256
 _RETRY_BINDING_COLUMNS = (
     "intake.id, intake.seq, intake.principal, intake.state, intake.accepted_at, intake.finished_at, "
@@ -208,7 +210,7 @@ def _limit_sqlite_work(conn: sqlite3.Connection, deadline: float | None) -> None
 @contextmanager
 def _bounded_receipt_snapshot(vault_root: Path) -> Iterator[sqlite3.Connection]:
     """Keep the retained claim and caller-scope reads within one snapshot and allowance."""
-    deadline = time.monotonic() + _SCOPED_RETRY_SQL_SECONDS
+    deadline = time.monotonic() + _RECEIPT_SNAPSHOT_SECONDS
     if time.monotonic() >= deadline:
         raise _scoped_retry_unavailable()
     try:
@@ -1568,11 +1570,14 @@ class Admission:
     def receipt_scopes(self) -> tuple[str, ...]:
         return write_intake_access.scopes(self.principal)
 
-    def _check_receipt_access(self, *, record_delivery: bool = True) -> None:
+    def _check_receipt_access(self, *, before_read: bool = False) -> None:
         from .governance.principal import effective_principal
 
+        if before_read:
+            _check_login(effective_principal(), write=True)
+            return
         try:
-            _check_release(effective_principal(), record_delivery=record_delivery)
+            _check_release(effective_principal())
         except _ReceiptUnavailable:
             raise _receipt_unavailable(write=True) from None
 
@@ -1744,7 +1749,7 @@ class Admission:
 
             _check_admission_authority(effective_principal(), accepted=True)
         else:
-            self._check_receipt_access(record_delivery=False)
+            self._check_receipt_access(before_read=True)
         if observed_open is None and state in _OPEN_STATES:
             observed_open = intake_id
         try:
@@ -2024,12 +2029,12 @@ def _position(conn: sqlite3.Connection, seq: int, scopes: write_intake_access.Sc
         return conn.execute(
             "SELECT COUNT(*) FROM intake WHERE state IN (?, ?) AND seq <= ?", (*_OPEN_STATES, seq)
         ).fetchone()[0]
-    if len(scopes) != 1 or not write_intake_access.indexed(conn):
+    if not write_intake_access.indexed(conn) or not write_intake_access.complete_coverage(conn, scopes):
         return None
-    per_state = [conn.execute(
+    per_state = [sum(conn.execute(
         "SELECT COUNT(*) FROM (SELECT 1 FROM intake_scoped_receipts WHERE receipt_scope = ? AND state = ? "
-        "AND seq <= ? LIMIT ?)", (scopes[0], state, seq, _LIST_LIMIT + 1),
-    ).fetchone()[0] for state in (*_OPEN_STATES, FAILED)]
+        "AND seq <= ? LIMIT ?)", (scope, state, seq, _LIST_LIMIT + 1),
+    ).fetchone()[0] for scope in scopes) for state in (*_OPEN_STATES, FAILED)]
     return sum(per_state[:len(_OPEN_STATES)]) if sum(per_state) <= _LIST_LIMIT else None
 
 
@@ -2174,6 +2179,8 @@ class ReceiptDelivery:
     read_reservation: write_intake_access._ReferenceIssuerReservation | None = None
     counts: bool = False
     defer_diagnostics: bool = False
+    #: An exact lookup could not open the store before reading its row.
+    unchecked: bool = False
 
     @property
     def needs_release(self) -> bool:
@@ -2199,7 +2206,7 @@ class ReceiptDelivery:
             _check_admission_authority(principal, accepted=True)
         else:
             with write_intake_access.receipt_issuer_binding(self.read_reservation):
-                state = write_intake_access.read_authority(principal)
+                state = write_intake_access.release_state(principal)
             if self.counts and state is auth_sessions.OriginLogin.UNREADABLE:
                 raise _ReceiptCountsUnavailable
             if state is not auth_sessions.OriginLogin.VALID:
@@ -2259,6 +2266,7 @@ class PendingFailureNotice:
     admission: Admission
     revision: int
     rows: tuple[tuple[int, str], ...]
+    complete: bool
 
 
 def _pending_failure_notice(admission: Admission) -> PendingFailureNotice | None:
@@ -2284,7 +2292,8 @@ def _pending_failure_notice(admission: Admission) -> PendingFailureNotice | None
                 if _unnamed_failure(conn) is None:
                     drainer.no_unannounced_failures(revision)
                 return None
-        return PendingFailureNotice(admission, revision, tuple(sorted(rows)[:_LIST_LIMIT]))
+            complete = write_intake_access.complete_coverage(conn, scopes)
+        return PendingFailureNotice(admission, revision, tuple(sorted(rows)[:_LIST_LIMIT]), complete)
     except FileNotFoundError:
         drainer.no_unannounced_failures(revision)
     except Exception:  # noqa: BLE001 - the notice must never fail the save it rides on
@@ -2365,7 +2374,7 @@ def render_failure_notice(notice: PendingFailureNotice, result: Any) -> Any:
     route = capabilities.active_call_text("review_memory", {"mode": MODE})
     saves = "save" if count == 1 else "saves"
     sentence = f"{count} earlier queued {saves} failed. Check the recorded outcomes with {route} before resending."
-    coverage = _scope_coverage(notice.admission.receipt_scopes)
+    coverage = _coverage(notice.complete)
     if coverage:
         sentence += f" {coverage['older_saves']}"
     return {
@@ -2540,7 +2549,8 @@ class _ReceiptUnavailable(OpError):
 def _receipt_unavailable(*, write: bool = False) -> _ReceiptUnavailable:
     return _ReceiptUnavailable(
         "QUEUED_WRITE_NOT_FOUND", "this queued save is unavailable",
-        "Check the reference and sign in through the login that sent the save, or ask the local owner to check it.",
+        "Check the reference and retry with the same login; signing in again does not restore access. "
+        "The local owner can also check it.",
         details={"committed": None} if write else None,
     )
 
@@ -2577,34 +2587,52 @@ class _ScopedRetryUnavailable(OpError):
     """Retained retry evidence could not be proved within the scoped read allowance."""
 
 
-class _AdmissionUnavailable(_ReceiptUnavailable):
-    """The service could not complete a new save's issuer proof within its allowance."""
+class _StatusUnavailable(_ReceiptUnavailable):
+    """The service could not check the login or the store before reading any receipt row."""
 
 
 class _ReceiptCountsUnavailable(Exception):
     """The transport must replace unproved signed status with unknown counts."""
 
 
-def unavailable_coordination_status() -> dict[str, Any]:
-    return {"write_intake": {"state": "unknown"}}
+def withhold_receipt_counts(result: Any) -> dict[str, Any]:
+    """Keep a status reply but report its receipt counts as unknown after a failed release check."""
+    return {**(result if isinstance(result, Mapping) else {}), "write_intake": {"state": "unknown"}}
+
+
+def status_unavailable(*, write: bool = False, accepted: bool = True) -> _StatusUnavailable:
+    """The retryable refusal for a login or store that could not be checked before any row was read."""
+    details: dict[str, Any] = {"status": "retryable"}
+    if write:
+        details["committed"] = None if accepted else False
+    return _StatusUnavailable(
+        "QUEUED_WRITE_STATUS_UNAVAILABLE", "the service could not verify this login yet",
+        "Retry shortly using the same request.", details=details,
+    )
+
+
+def _require_login(state: auth_sessions.OriginLogin, *, write: bool, accepted: bool = True) -> None:
+    """Refuse an invalid login like a missing receipt and an unconfirmed one as retryable."""
+    if state is auth_sessions.OriginLogin.VALID:
+        return
+    if state is auth_sessions.OriginLogin.NOT_VALID:
+        raise _receipt_unavailable(write=write)
+    raise status_unavailable(write=write, accepted=accepted)
 
 
 def _check_admission_authority(principal: RequestPrincipal, *, accepted: bool) -> None:
-    from .auth_sessions import OriginLogin
-
     try:
         state = write_intake_access.admission_authority(principal)
     except (OSError, RuntimeError):
         log.warning("write intake could not run admission issuer proof", exc_info=True)
-        state = OriginLogin.UNREADABLE
-    if state is OriginLogin.VALID:
-        return
-    if state is OriginLogin.NOT_VALID:
-        raise _receipt_unavailable(write=True)
-    raise _AdmissionUnavailable(
-        "QUEUED_WRITE_STATUS_UNAVAILABLE", "the service could not verify this save's login yet",
-        "Retry shortly using the same request.", details={"status": "retryable", "committed": None if accepted else False},
-    )
+        state = auth_sessions.OriginLogin.UNREADABLE
+    _require_login(state, write=True, accepted=accepted)
+
+
+def _check_login(principal: RequestPrincipal | None, *, write: bool = False, exact: bool = False) -> None:
+    """Decide before reading any receipt row whether this login can be verified now."""
+    if principal is not None:
+        _require_login(write_intake_access.release_state(principal, exact=exact), write=write)
 
 
 def _scoped_retry_unavailable() -> _ScopedRetryUnavailable:
@@ -2652,7 +2680,7 @@ def _receipt_list_reader(
     try:
         missing = None
         with write_intake_access.receipt_issuer_binding(reserved):
-            _check_release(principal, record_delivery=False)
+            _check_login(principal)
             try:
                 with _bounded_receipt_snapshot(vault_root) as conn:
                     yield conn
@@ -2710,7 +2738,7 @@ def _exact_reference_sequence(vault_root: Path, intake_id: str) -> int | None:
     try:
         with _bounded_receipt_snapshot(vault_root) as conn:
             return conn.execute("SELECT (SELECT seq FROM intake WHERE id = ?)", (intake_id,)).fetchone()[0]
-    except (FileNotFoundError, _ScopedRetryUnavailable):
+    except FileNotFoundError:
         return None
 
 
@@ -2732,11 +2760,17 @@ def read(
         signed = principal is not None and write_intake_access.needs_authoritative_release(principal)
         verified_at_transport = signed and delivery is not None and delivery.reference_started is not None
         if not verified_at_transport:
-            _check_release(principal, record_delivery=False, exact=True)
+            _check_login(principal, exact=True)
         current = principal_record(principal) if principal is not None else None
         sequence = None
         if signed:
-            sequence = _exact_reference_sequence(vault_root, intake_id)
+            try:
+                sequence = _exact_reference_sequence(vault_root, intake_id)
+            except _ScopedRetryUnavailable:
+                # The store did not open within its allowance, so no row was read.
+                if verified_at_transport:
+                    delivery.unchecked = True
+                raise status_unavailable() from None
             # Present and missing references get the same current-login check. Release
             # the metadata reader before issuer I/O and load payload only after approval.
             if not write_intake_access.can_release(principal, exact=True):
@@ -2790,12 +2824,12 @@ def read(
         with _receipt_list_reader(vault_root, principal) as conn:
             counts = _counts(conn, scopes)
             rows = _list_receipts(conn, scopes, cap, details=details)
+            coverage = _coverage(write_intake_access.complete_coverage(conn, scopes))
     except FileNotFoundError:
-        counts, rows = {}, []
+        counts, rows, coverage = {}, [], {}
     # The listing starts at the oldest row, so a running count of open rows is each one's position.
     items = []
     position = 0
-    coverage = _scope_coverage(scopes)
     for row in rows:
         if row["state"] in _OPEN_STATES:
             position += 1
@@ -2812,8 +2846,8 @@ def read(
     }
 
 
-def _scope_coverage(scopes: write_intake_access.Scopes) -> dict[str, Any]:
-    if scopes is None or len(scopes) < 2:
+def _coverage(complete: bool) -> dict[str, Any]:
+    if complete:
         return {}
     return {"coverage": "partial", "older_saves": "Check an older save by its receipt reference."}
 
@@ -2836,8 +2870,9 @@ def status(vault_root: Path, *, principal: RequestPrincipal | None = None) -> di
                         (scope,),
                     )]
                     oldest = min((row[0] for row in rows), default=None)
+                coverage = _coverage(write_intake_access.complete_coverage(conn, scopes))
         except FileNotFoundError:
-            counts, oldest = {}, None
+            counts, oldest, coverage = {}, None, {}
     except (_ReceiptUnavailable, _ScopedRetryUnavailable):
         return {"state": "unknown"}
     except Exception:  # noqa: BLE001 - an unreadable store is a visible unknown, never zero
@@ -2849,12 +2884,16 @@ def status(vault_root: Path, *, principal: RequestPrincipal | None = None) -> di
         "applying": counts.get(APPLYING, 0),
         "failed": counts.get(FAILED, 0),
         "oldest_open_age_seconds": None if oldest is None else round(time.time() - oldest, 1),
-        **_scope_coverage(scopes),
+        **coverage,
     }
 
 
-def dismiss(vault_root: Path, intake_id: str) -> dict[str, Any]:
-    """Remove one failed save. Open or applied saves are not dismissed."""
+def dismiss(vault_root: Path, intake_id: str, *, effect_checked: bool = False) -> dict[str, Any]:
+    """Remove one failed save. Open or applied saves are not dismissed.
+
+    A save that reached or may have reached its commit needs ``effect_checked``: the local owner
+    confirms its effect was checked. The same save can then be sent again as a new save.
+    """
     if intake_id.startswith(REF_PREFIX):
         intake_id = intake_id[len(REF_PREFIX):]
     try:
@@ -2871,10 +2910,11 @@ def dismiss(vault_root: Path, intake_id: str) -> dict[str, Any]:
                     f"save {intake_id} is {row['state']}; only a failed save can be dismissed",
                     "Wait for it to be applied, or list saves with `evermatter intake list`.",
                 )
-            if row["commit_reached"] or row["error_code"] == "MUTATION_OUTCOME_UNKNOWN":
+            if not effect_checked and (row["commit_reached"] or row["error_code"] == "MUTATION_OUTCOME_UNKNOWN"):
                 raise OpError(
                     "QUEUED_WRITE_EFFECT_RETAINED", "the queued save reached or may have reached its commit boundary",
-                    "Check for the original effect before submitting a new save.",
+                    "Check for the original effect, then dismiss it with "
+                    "`evermatter intake dismiss <ref> --effect-checked` before sending it again.",
                 )
             _add_retry_indexes(conn)
             conn.execute("DELETE FROM intake WHERE id = ?", (intake_id,))

@@ -43,6 +43,8 @@ _UNRESOLVED_ORIGIN_INDEX = "intake_unresolved_receipt_origin"
 _UNRESOLVED_ORIGIN_PREDICATE = "origin IS NOT NULL AND expires_at = 1e999"
 # Use a small pool for authoritative checks, separate from the service's request workers.
 _ISSUER_RELEASE_SECONDS = 0.25
+# A check can first wait this long for an earlier check from the same login or client.
+_ISSUER_SLOT_WAIT_SECONDS = 0.25
 _ISSUER_RELEASE_CAPACITY = 4
 _ISSUER_RELEASE_CLIENT_CAPACITY = 2
 _ISSUER_ADMISSION_CAPACITY = 2
@@ -50,8 +52,10 @@ _ISSUER_RELEASE_CONDITION = threading.Condition()
 _ACTIVE_RELEASE_LOGINS: dict[tuple[tuple[str, ...], bool], _IssuerReleaseSlot] = {}
 _ACTIVE_ADMISSION_LOGINS: dict[tuple[tuple[str, ...], bool], _IssuerReleaseSlot] = {}
 _REFERENCE_TASKS: set[asyncio.Task[Any]] = set()
-# Two 50 ms snapshots, three 250 ms issuer reads, and the remaining time for the reply and host check.
+# Covers the usual exact lookup: two snapshots, three issuer reads, the reply and the host check.
+# A slower lookup refuses retryably until it can read a row, and as missing after that.
 _REFERENCE_RESPONSE_SECONDS = 0.95
+_REFERENCE_SLOT_POLL_SECONDS = 0.01
 
 
 class _IssuerReleaseSlot:
@@ -96,6 +100,8 @@ class _ReferenceIssuerReservation:
         self.slot = slot
         self._lock = threading.Lock()
         self._checking = self._closed = False
+        # Set before the lookup can read a row. A later failure must refuse identically.
+        self.rows_read = False
 
     def acquire(self, *, timeout: float) -> bool:
         if timeout != 0:
@@ -175,13 +181,17 @@ def _release_login(principal: RequestPrincipal) -> tuple[str, ...] | None:
     return client.issuer, client.client_id, *login
 
 
-def can_release(principal: RequestPrincipal, *, exact: bool = False) -> bool:
+class StatusUnavailable(Exception):
+    """The service could not check the login or the store before any receipt row was read."""
+
+
+def release_state(principal: RequestPrincipal, *, exact: bool = False) -> auth_sessions.OriginLogin:
     """Recheck a signed login without accepting stale personal connector evidence."""
-    return _issuer_state(principal, admission=False, exact=exact) is auth_sessions.OriginLogin.VALID
+    return _issuer_state(principal, admission=False, exact=exact)
 
 
-def read_authority(principal: RequestPrincipal) -> auth_sessions.OriginLogin:
-    return _issuer_state(principal, admission=False)
+def can_release(principal: RequestPrincipal, *, exact: bool = False) -> bool:
+    return release_state(principal, exact=exact) is auth_sessions.OriginLogin.VALID
 
 
 def admission_authority(principal: RequestPrincipal) -> auth_sessions.OriginLogin:
@@ -200,13 +210,15 @@ def _issuer_state(principal: RequestPrincipal, *, admission: bool, exact: bool =
     if reservation is not None and reservation.slot.login != login:
         return auth_sessions.OriginLogin.NOT_VALID
     slot = reservation if reservation is not None else _IssuerReleaseSlot(login, admission=admission, exact=exact)
-    budget = request_budget.current()
-    seconds = _ISSUER_RELEASE_SECONDS if budget is None else min(_ISSUER_RELEASE_SECONDS, budget.remaining())
+    # A reservation already belongs to this request, so only a check without one waits for a slot.
+    seconds = _ISSUER_RELEASE_SECONDS if reservation is not None else _ISSUER_SLOT_WAIT_SECONDS + _ISSUER_RELEASE_SECONDS
+    if (budget := request_budget.current()) is not None:
+        seconds = min(seconds, budget.remaining())
     deadline = time.monotonic() + seconds
     try:
         return request_budget.bounded_blocking_call(
             lambda: auth_sessions.origin_login_state_sync(principal, require_owner=True),
-            remaining=lambda: deadline - time.monotonic(), slots=slot, wait_for_slot=admission,
+            remaining=lambda: deadline - time.monotonic(), slots=slot, wait_for_slot=reservation is None,
         )
     except TimeoutError:
         return auth_sessions.OriginLogin.UNREADABLE
@@ -216,9 +228,18 @@ def reserve_receipt_reader(principal: RequestPrincipal) -> _ReferenceIssuerReser
     """Claim one slot for all proofs on an authenticated receipt read."""
     login = _release_login(principal)
     slot = _IssuerReleaseSlot(login) if login is not None else None
-    if slot is None or not slot.acquire(timeout=0):
+    seconds = _ISSUER_SLOT_WAIT_SECONDS
+    if (budget := request_budget.current()) is not None:
+        seconds = min(seconds, budget.remaining())
+    if slot is None or not slot.acquire(timeout=seconds):
         return None
     return _ReferenceIssuerReservation(slot)
+
+
+def note_rows_read() -> None:
+    """Mark the current exact lookup as past its last refusal that may differ from a missing receipt."""
+    if (reservation := _REFERENCE_ISSUER.get()) is not None:
+        reservation.rows_read = True
 
 
 @contextmanager
@@ -233,18 +254,26 @@ def receipt_issuer_binding(reservation: _ReferenceIssuerReservation | None) -> I
 async def bounded_reference_response(
     principal: RequestPrincipal, prepare: Callable[[], Awaitable[Any]], *, entered: float | None = None,
 ) -> Any:
-    """Release a prepared exact receipt, or hold all refusals to the same cutoff."""
+    """Release a prepared exact receipt, or hold all refusals to the same cutoff.
+
+    Return None to refuse the receipt as missing. Raise `StatusUnavailable` at the cutoff when the
+    login or the store could not be checked before the lookup could read a row.
+    """
     from .governance.projection_timing import surface_refusal_floor
 
     loop = asyncio.get_running_loop()
     elapsed = 0.0 if entered is None else max(0.0, time.monotonic() - entered)
     deadline = loop.time() + _REFERENCE_RESPONSE_SECONDS - elapsed
-    if loop.time() >= deadline:
-        return None
     login = _release_login(principal)
     slot = _IssuerReleaseSlot(login, exact=True) if login is not None else None
-
-    if slot is not None and slot.acquire(timeout=0):
+    # A partially bound login can never release a receipt. Any other login can retry.
+    acquired, unchecked = False, slot is not None
+    # An earlier lookup from the same login can hold the slot. Wait for it within this cutoff.
+    while slot is not None and loop.time() < deadline:
+        if acquired := slot.acquire(timeout=0):
+            break
+        await asyncio.sleep(min(_REFERENCE_SLOT_POLL_SECONDS, deadline - loop.time()))
+    if acquired:
         reservation = _ReferenceIssuerReservation(slot)
 
         async def prepare_before_cutoff():
@@ -278,16 +307,40 @@ async def bounded_reference_response(
 
         task.add_done_callback(finish)
         done, _ = await asyncio.wait({task}, timeout=max(0, deadline - loop.time()))
-        if done and not task.cancelled() and task.exception() is None and loop.time() < deadline:
-            if (response := task.result()) is not None:
+        if done and not task.cancelled() and loop.time() < deadline:
+            error = task.exception()
+            if error is None and (response := task.result()) is not None:
                 reservation.close()
                 return response
+            unchecked = isinstance(error, StatusUnavailable)
+        else:
+            unchecked = not reservation.rows_read
     await asyncio.sleep(max(0, deadline - loop.time()))
+    if unchecked:
+        raise StatusUnavailable
     return None
 
 
 def needs_authoritative_release(principal: RequestPrincipal) -> bool:
     return principal.origin_session is not None and not cloud_cell.is_cloud_issuer_family(principal.issuer_family)
+
+
+def complete_coverage(conn: sqlite3.Connection, allowed: Scopes) -> bool:
+    """Whether the scope index lists every receipt that this login can check by reference.
+
+    A refreshed login's receipts under an older access identifier stay outside the index. Seek only this
+    client binding's legacy aliases that are unresolved or resolved to the current login.
+    """
+    if allowed is None or len(allowed) < 2:
+        return True
+    family, access = allowed
+    binding = json.dumps(json.loads(access)[:-1], ensure_ascii=False, separators=(",", ":"))
+    # Every access scope of this binding starts with the binding list and a comma. "-" follows "," in byte order.
+    first, after = binding[:-1] + ",", binding[:-1] + "-"
+    return conn.execute(
+        "SELECT 1 FROM intake_legacy_aliases WHERE access_scope >= ? AND access_scope < ? AND access_scope != ? "
+        "AND (done = 0 OR family_scope = ?) LIMIT 1", (first, after, access, family),
+    ).fetchone() is None
 
 
 def row_matches(row: sqlite3.Row, allowed: Scopes, *, prior_login=None) -> bool:
