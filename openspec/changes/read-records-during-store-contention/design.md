@@ -2,7 +2,7 @@
 
 Use the existing read-beside admission and open one dedicated read-only connection on the caller's thread. Pass the pinned connection to row selection. Start the existing Records query budget after link preparation, at the same point as the ordinary route.
 
-A store snapshot and a new query session each pin their own version. A shared session keeps row selection and source proof on the same commit. In store mode, page and link reads join that same transaction. The session keeps the connection's main database read-only and bounds its temporary work.
+A store snapshot and a new query session each pin their own version. A shared session keeps row selection and source proof on the same commit. In store mode, page and link point reads join that same transaction. A query that needs the live title or identity census uses ordinary dispatch. The session keeps the connection's main database read-only and bounds its temporary work.
 
 Open the snapshot when dispatch sees competing store work, the query covers an admitted summary collection, and current owner and connector proof permit unrestricted reading. Check a bounded set of held candidates before using the snapshot. A held candidate for the collection or an incomplete check uses ordinary dispatch. An idle store also uses ordinary dispatch. Restricted reads, typed queries, old typed-v1 storage, saved views, items or derived collections, named rows, aggregates, and audit history keep that route. When query readers are full or uniform release cannot be proved, ordinary dispatch decides any refusal. Keep errors after an admitted query begins on its existing release path.
 

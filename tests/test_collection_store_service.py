@@ -4527,6 +4527,43 @@ def test_a_records_query_answers_from_its_rows_without_walking_the_vault_for_lin
     assert default["unresolved_links"] == ["related"]
 
 
+@pytest.mark.parametrize("service", [sqlite_text(manifest_text().replace(
+    "    count: {type: integer}\n", "    related: {type: array, items: {type: link}}\n",
+))], indirect=True)
+def test_contended_records_leave_live_link_census_to_ordinary_dispatch(service, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    root, server = service.root, runtime._server(service.root)
+    reference = memory_refs.memory_ref(memory_refs.new_id())
+    assert call(root, "record_memory", action="append", collection=CID, item_key=LATER,
+                item={"title": "Linked", "related": [reference]}, why="add a linked row")["outcome"] == "committed"
+    occupied, release = threading.Event(), threading.Event()
+
+    def occupy():
+        occupied.set()
+        assert release.wait(5)
+
+    def live_publication(*_args, **_kwargs):
+        raise AssertionError("a detached query cannot borrow a global corpus generation")
+
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        holder = worker.submit(server.call, occupy, wake_maintenance=False)
+        try:
+            assert occupied.wait(5)
+            with monkeypatch.context() as held:
+                held.setattr(service.manager, "_mutation_timeout_seconds", 0.25)
+                held.setattr(semantic_contract, "borrow_link_snapshot", live_publication)
+                query = dict(action="query", collection=CID)
+                titles = call(root, "record_memory", columns=["title"], **query)
+                assert {row["title"] for row in titles["rows"]} == {"Canonical", "Linked"}
+                with pytest.raises(OpError) as busy:
+                    call(root, "record_memory", columns=["related"], **query)
+            assert busy.value.code == "COLLECTION_STORE_BUSY"
+        finally:
+            release.set()
+            holder.result(timeout=5)
+
+
 def test_a_link_filter_after_a_page_write_answers_once_the_warm_its_refusal_started_is_done(service, monkeypatch):
     """A page write leaves the published link index behind the vault, and nothing else may catch it up.
 

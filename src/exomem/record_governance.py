@@ -32,7 +32,7 @@ from . import (
     vault,
 )
 from . import structured_collections as collections
-from .collection_store import capability, ownership
+from .collection_store import capability, connection, ownership
 from .collection_store.preview import (
     QUERY_RECEIPT_BOUNDARY,
     UNSERVED,
@@ -1220,6 +1220,10 @@ class _LinkProjector:
         """Borrow the published generation, once. Without one, settle the index unless this projector walks for it."""
         if self.borrow_settled:
             return
+        writer = bound_writer(self.root)
+        if writer is not None and getattr(writer.handle, "query_snapshot", None) is not None:
+            # Global link candidates can come from a later publication or a live disk walk.
+            raise connection.RecordsSnapshotIneligible
         self.borrow_settled = True
         # Lazy: `semantic_contract` imports a module that imports this one.
         from . import semantic_contract
