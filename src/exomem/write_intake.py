@@ -829,13 +829,13 @@ class Drainer:
                           "Retry with the same idempotency key once the intake is available.",
                           details={"status": "retryable", "committed": None}) from error
 
-    def enter(self, origin: str) -> tuple[str, str] | None:
+    def enter(self, origin: str, *, hold_known: bool = False) -> tuple[str, str] | None:
         """Admit one send of the save with this origin, atomically.
 
         While another send of the same save is in flight (waiting for the boundary or being
         queued), wait for it. Then return the intake id and state when the save
         is known, or mark this send in flight and return None; the caller ends that mark with
-        `end_accept`. So a resend never runs beside the send it repeats.
+        `end_accept`. A retry that found no receipt can take the mark even if the cache still names one.
         """
         from . import request_budget
 
@@ -851,7 +851,7 @@ class Drainer:
                     raise TimeoutError(f"a send of origin {origin[:12]} did not finish")
                 self._condition.wait(min(remaining, 1.0))
             known = self._known(origin)
-            if known is None:
+            if known is None or hold_known:
                 self._accepting[origin] = self._accepting.get(origin, 0) + 1
             return known
 
@@ -888,10 +888,6 @@ class Drainer:
         with self._condition:
             self._inserting -= 1
             self._condition.notify_all()
-
-    def hold(self, origin: str) -> None:
-        with self._condition:
-            self._accepting[origin] = self._accepting.get(origin, 0) + 1
 
     def end_accept(self, origin: str) -> None:
         with self._condition:
@@ -1490,46 +1486,55 @@ class Admission:
         retry_deadline = started + (wait or _STORE_TIMEOUT_SECONDS)
         retry_work_deadline = started + _STORE_TIMEOUT_SECONDS
         in_flight = False
+        after_wait = None
         try:
-            known = self.drainer.enter(self.origin)
+            known = self._enter_origin()
             in_flight = known is None
-        except TimeoutError as error:
-            # The same save is still in flight; running it now could land it twice.
-            raise OpError(
-                "MUTATION_BUSY",
-                "the same save is still being sent",
-                "Send it again in a moment with the same idempotency key.",
-                details={"status": "retryable", "committed": None},
-            ) from error
+        except OpError:
+            raise
         except Exception:  # noqa: BLE001 - an intake fault must not stop an ordinary save
             log.warning("write intake could not check a resend of a %s save", self.command.name, exc_info=True)
             known = None
         if known is not None:
+            initially_open = known[0] if known[1] in _OPEN_STATES else None
             # Before the legacy index exists, startup only cached applied terminals.
             self.drainer.prepare_retained_origins(retry_deadline, work_deadline=retry_work_deadline)
             known = self.drainer.retained_origin(self.origin) or known
-            answer = self._known_answer(*known, checked_at=checked_at)
+            answer = self._known_answer(*known, checked_at=checked_at, observed_open=initially_open)
             if answer is not None:
                 return answer
-            # Its row is gone or past its retry window: this is a new send of the save.
-            self.drainer.hold(self.origin)
+            # A disappeared receipt can admit a new save. Recheck after acquiring exclusive admission.
+            after_wait = self._enter_origin(hold_known=True)
             in_flight = True
         try:
             # A known receipt must still answer if the legacy database is temporarily unavailable.
             self.drainer.prepare_retained_origins(retry_deadline, work_deadline=retry_work_deadline)
-            retained = self.drainer.retained_origin(self.origin)
-            if retained is not None and retained != known:
-                answer = self._known_answer(*retained, checked_at=checked_at)
+            retained = self.drainer.retained_origin(self.origin) or after_wait
+            held_open = after_wait[0] if after_wait is not None and after_wait[1] in _OPEN_STATES else None
+            if retained is not None and (retained != known or held_open is not None):
+                answer = self._known_answer(*retained, checked_at=checked_at, observed_open=held_open)
                 if answer is not None:
                     return answer
-            elif retained is None and self.drainer.retry_index_may_miss(checked_at) and self._durable_claim_exists(checked_at):
-                answer = self._known_answer(None, None, checked_at=checked_at)
-                if answer is not None:
-                    return answer
+            elif retained is None and self.drainer.retry_index_may_miss(checked_at):
+                durable = self._durable_claim(checked_at)
+                if durable is not None:
+                    answer = self._known_answer(*durable, checked_at=checked_at)
+                    if answer is not None:
+                        return answer
             return self._run_in_flight(call, started, deadline)
         finally:
             if in_flight:
                 self.drainer.end_accept(self.origin)
+
+    def _enter_origin(self, *, hold_known: bool = False) -> tuple[str, str] | None:
+        try:
+            return self.drainer.enter(self.origin, hold_known=hold_known)
+        except TimeoutError as error:
+            raise OpError(
+                "MUTATION_BUSY", "the same save is still being sent",
+                "Send it again in a moment with the same idempotency key.",
+                details={"status": "retryable", "committed": None},
+            ) from error
 
     def certain_refusal(self) -> Exception | None:
         """The refusal this save is certain to get, read once and only for a save about to queue.
@@ -1614,16 +1619,18 @@ class Admission:
             _QUEUEABLE.reset(queueable)
             _WAIT_CAP.reset(token)
 
-    def _known_answer(self, intake_id: str | None, state: str | None, *, checked_at: float) -> dict[str, Any] | None:
+    def _known_answer(
+        self, intake_id: str, state: str, *, checked_at: float, observed_open: str | None = None,
+    ) -> dict[str, Any] | None:
         self._check_receipt_access(record_delivery=False)
+        if observed_open is None and state in _OPEN_STATES:
+            observed_open = intake_id
         try:
-            answer = _with_store_retry(lambda: self._stored_answer(checked_at))
+            answer = _with_store_retry(lambda: self._stored_answer(checked_at, observed_open))
         except (_ReceiptUnavailable, _ScopedRetryUnavailable):
             raise
         except Exception:  # noqa: BLE001 - a known save is answered from the index, never run again
             log.warning("write intake answered a resend from its index", exc_info=True)
-            if intake_id is None or state is None:
-                raise _scoped_retry_unavailable() from None
             if not self.principal.get("administrative_ingress"):
                 raise _receipt_unavailable(write=True) from None
             return _index_answer(intake_id, state)
@@ -1631,11 +1638,15 @@ class Admission:
             self._check_receipt_access()
         return answer
 
-    def _durable_claim_exists(self, checked_at: float) -> bool:
+    def _durable_claim(self, checked_at: float) -> tuple[str, str] | None:
         """Check retry identity before borrowing capacity to read a receipt."""
         try:
             with _bounded_receipt_snapshot(self.drainer.vault_root) as conn:
-                return self._latest_retained_sequence(conn, checked_at) is not None
+                sequence = self._latest_retained_sequence(conn, checked_at)
+                if sequence is None:
+                    return None
+                row = conn.execute("SELECT id, state FROM intake WHERE seq = ?", (sequence,)).fetchone()
+                return row["id"], row["state"]
         except (OSError, sqlite3.Error, OpError) as error:
             raise _scoped_retry_unavailable() from error
 
@@ -1649,12 +1660,18 @@ class Admission:
             return open_row["seq"]
         return write_intake_access.latest_retained_retry_sequence(conn, self.origin, now)
 
-    def _stored_answer(self, now: float) -> dict[str, Any] | None:
+    def _stored_answer(self, now: float, observed_open: str | None) -> dict[str, Any] | None:
         # A missing database leaves the indexed receipt as the only available evidence.
         with _bounded_receipt_snapshot(self.drainer.vault_root) as conn:
             # A cached claim proves that executing again is unsafe. Its terminal can
             # be stale after a dismissal, another settlement or a wall-clock rollback.
-            sequence = self._latest_retained_sequence(conn, now)
+            if observed_open is not None:
+                anchor = conn.execute("SELECT seq FROM intake WHERE id = ? AND origin = ?",
+                                      (observed_open, self.origin)).fetchone()
+                conn.execute("PRAGMA busy_timeout=0")
+            else:
+                anchor = None
+            sequence = anchor["seq"] if anchor is not None else self._latest_retained_sequence(conn, now)
             if sequence is None:
                 return None
             row = conn.execute(f"SELECT {_RETRY_BINDING_COLUMNS} FROM intake WHERE seq = ?", (sequence,)).fetchone()
@@ -1674,7 +1691,9 @@ class Admission:
                 if row["state"] in (APPLIED, FAILED) else None
         if row["state"] in _OPEN_STATES:
             return _receipt(row, position=position)
-        if row["finished_at"] is None or row["finished_at"] + (row["origin_ttl"] or 0.0) <= now:
+        if row["finished_at"] is None or (
+            row["id"] != observed_open and row["finished_at"] + (row["origin_ttl"] or 0.0) <= now
+        ):
             return None
         if row["state"] == APPLIED:
             # The original identity never committed; the queued replay did.
@@ -2043,6 +2062,12 @@ def prepare_reference_result(result: Any) -> Any:
 def preparing_reference() -> bool:
     delivery = _RECEIPT_DELIVERY.get()
     return delivery is not None and delivery.reference_started is not None
+
+
+def reserved_receipt_read() -> bool:
+    """Whether signed receipt delivery still owns its issuer slot."""
+    delivery = _RECEIPT_DELIVERY.get()
+    return delivery is not None and delivery.read_reservation is not None
 
 
 @dataclass(frozen=True)
@@ -2584,10 +2609,10 @@ def status(vault_root: Path, *, principal: RequestPrincipal | None = None) -> di
                         "SELECT MIN(accepted_at) FROM intake WHERE state IN (?, ?)", _OPEN_STATES
                     ).fetchone()[0]
                 else:
-                    rows = [row for scope in scopes for state in _OPEN_STATES for row in conn.execute(
-                        "SELECT intake.accepted_at FROM intake_scoped_receipts AS scope_row JOIN intake USING (seq) "
-                        "WHERE scope_row.receipt_scope = ? AND scope_row.state = ? ORDER BY scope_row.seq LIMIT 1",
-                        (scope, state),
+                    rows = [row for scope in scopes for row in conn.execute(
+                        "SELECT accepted_at FROM intake_scoped_receipts "
+                        "WHERE receipt_scope = ? AND state IN ('queued', 'applying') ORDER BY accepted_at LIMIT 1",
+                        (scope,),
                     )]
                     oldest = min((row[0] for row in rows), default=None)
         except FileNotFoundError:

@@ -618,6 +618,15 @@ class CallTraceMiddleware(Middleware):
                 # These trace functions enqueue after collecting the request facts.
                 record(*args, **kwargs)
                 return
+            if write_intake.reserved_receipt_read():
+                if record is _record_ledger_row:
+                    # Capture request-local ledger facts before handing off the I/O.
+                    record(*args, **kwargs, background=True)
+                else:
+                    from .governance.authorization_transport import submit_exact_observation
+
+                    submit_exact_observation(partial(record, *args, **kwargs))
+                return
             limiter = _TRACE_WORKERS.get(None)
             if limiter is None:
                 # Keep ledger and logging waits out of the normal request pool.

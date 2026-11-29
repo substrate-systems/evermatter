@@ -4,9 +4,11 @@ Use the stored intake principal and the verified request principal. Bind a perso
 
 If a retry has a recognised original identity and belongs to an older login, keep its execution claim. Withhold its reference, payload, and outcome from the new login. Asking for the reference through review and asking for a missing reference give the same result. If an index recognises a retry but the service cannot read its stored owner, withhold the result and preserve the claim. An unreadable store at startup with no known claim keeps the existing contention-path fallback. A future pre-dispatch acceptance path must establish custody before executing.
 
-Use the retained claim to prevent another execution. Select the latest eligible receipt from the current bounded snapshot. If the wall clock moves behind the cache's expiry cutoff, seek the durable retry before executing on a cache miss. Use one expiry instant for the retry identity probe and its authorized read. Name a restricted login's own receipt and omit stored details, which carry no current disclosure proof. Apply the same rule to retries, exact reads and lists. Local administration can still recover the details.
+Use the retained claim to prevent another execution. Select the latest eligible receipt from the current bounded snapshot. If the wall clock moves behind the cache's expiry cutoff, seek the durable retry before executing on a cache miss. Use one expiry instant for the retry identity probe and its authorized read. When that retry observes an open receipt, keep the claim through settlement and check its current binding. Name a restricted login's own receipt and omit stored details, which carry no current disclosure proof. Apply the same rule to retries, exact reads and lists. Local administration can still recover the details.
 
 Use a private writer identity for queue replays. Reserve the exact wire shape of retired replay keys, including after an upgrade. A replay whose commit marker is set can recover its exact writer terminal, including a retained terminal under the old key. If the writer cannot prove that outcome, keep the queued input and report an unknown effect. Expiry or loss of the terminal cannot give that replay a new execution claim.
+
+If a retry's receipt has been dismissed or has expired, acquire the original identity's admission slot before starting a new save. Recheck for a receipt after taking the slot. A competing retry can already have accepted the replacement.
 
 The hosted OAuth connector keeps its implicit retry identity on refresh. The managed local issuer provisions long-lived access credentials and has no refresh endpoint. Retain its existing implicit namespace. Qualify any future local refresh flow with a stable retry identity before enabling it.
 
@@ -27,6 +29,8 @@ Select a notice through one bounded transaction after verifying authority. Count
 Reserve separate bounded issuer capacity for accepting new saves and delivering their receipts. A lookup from the same login cannot take that capacity. A competing save can wait within its issuer allowance. A temporary refusal before custody reports no new commit. After custody, use the admission's bounded issuer proof before returning the receipt. If the issuer cannot answer within that allowance, preserve the claim and report an unknown effect.
 
 Admit a signed list or count before opening the intake store. Hold one read slot through the bounded SQLite snapshot, rendering and final wire issuer check. Apply the final check when there is no intake store. Counts report unknown if capacity or evidence is unavailable.
+
+Leave one issuer slot available to exact lookups at the service and client limits. Release a selected REST reply's slot before handing it to the socket. Queue signed MCP receipt diagnostics without keeping the reply waiting. Seek the oldest open acceptance timestamp within each authorized scope, since sequence and wall-clock order can differ.
 
 For an offline login, read the session and its family in order and then verify their shared generation. Reuse the connection within each proof. If the family cannot be read, check the generation so a revoked login cannot hold a replay at the head of the queue.
 

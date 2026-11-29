@@ -870,7 +870,7 @@ async def test_signed_rest_checks_receipt_authority_at_delivery(
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("revoke_during", [
-    "observer", "render", "boundary", "exact-boundary", "body", "lifecycle", "policy-rollback",
+    "observer", "render", "boundary", "exact-boundary", "body", "lifecycle", "policy-rollback", "send",
 ])
 async def test_signed_rest_receipts_use_live_authority_and_send_before_telemetry(
     real_worker: _RealWorker, vault: Path, monkeypatch: pytest.MonkeyPatch, revoke_during: str,
@@ -895,6 +895,7 @@ async def test_signed_rest_receipts_use_live_authority_and_send_before_telemetry
     ref = write_intake.ref_for(identifier)
     revoked, observing, resume_observer = threading.Event(), threading.Event(), threading.Event()
     rendered = threading.Event()
+    sending, resume_send = asyncio.Event(), asyncio.Event()
     detail_prepared = threading.Event()
     bodies = []
     render, observe = server_rest.RestJSONResponse.render, latency_watch.observe
@@ -944,7 +945,8 @@ async def test_signed_rest_receipts_use_live_authority_and_send_before_telemetry
         return cache_identity(vault, caller)
 
     def observe_list(**fields):
-        if (fields["surface"], fields["tool"]) == ("rest", "review_memory") and not observing.is_set():
+        if ((fields["surface"], fields["tool"]) == ("rest", "review_memory")
+                and revoke_during != "send" and not observing.is_set()):
             revoked.set()
             observing.set()
             resume_observer.wait(4)
@@ -954,6 +956,9 @@ async def test_signed_rest_receipts_use_live_authority_and_send_before_telemetry
 
     async def watch_send(scope, receive, send):
         async def capture(message):
+            if revoke_during == "send" and b'"items"' in message.get("body", b""):
+                sending.set()
+                await resume_send.wait()
             await send(message)
             if message["type"] == "http.response.body" and message.get("body"):
                 bodies.append((json.loads(message["body"]), bool(write_intake_access._ACTIVE_RELEASE_LOGINS)))
@@ -972,7 +977,7 @@ async def test_signed_rest_receipts_use_live_authority_and_send_before_telemetry
         if exact:
             arguments["ref"] = ref
 
-        async def poll():
+        async def poll(call_arguments=None):
             headers = {
                 "authorization": f"Bearer {real_worker.local_token}",
             }
@@ -984,14 +989,22 @@ async def test_signed_rest_receipts_use_live_authority_and_send_before_telemetry
                     yield packed[1:]
 
                 return await doors.local.post("/api/review_memory", headers=headers, content=body_chunks())
-            return await doors.local.post("/api/review_memory", headers=headers, json=arguments)
+            return await doors.local.post("/api/review_memory", headers=headers, json=call_arguments or arguments)
 
         polling = asyncio.create_task(poll())
         try:
+            if revoke_during == "send":
+                await asyncio.wait_for(sending.wait(), timeout=3)
+                same_login = await asyncio.wait_for(poll({**arguments, "ref": ref}), timeout=3)
+                assert same_login.json().get("data", {}).get("queued_write", {}).get("ref") == ref, same_login.text
+                assert not polling.done()
+                resume_send.set()
+                assert (await polling).json()["data"]["items"][0]["ref"] == ref
+                return
             assert await asyncio.to_thread(observing.wait, 5)
             assert bodies and rendered.is_set()
             if not exact:
-                assert bodies[0][1], "the issuer reservation must last through the body"
+                assert not bodies[0][1], "the selected body must no longer hold an issuer slot"
             initial = await asyncio.wait_for(asyncio.shield(polling), timeout=2)
             if revoke_during == "body":
                 assert initial.json()["data"]["queued_write"]["ref"] == ref
@@ -1008,6 +1021,7 @@ async def test_signed_rest_receipts_use_live_authority_and_send_before_telemetry
                 refused = await asyncio.wait_for(poll(), timeout=2)
                 assert refused.json()["success"] is False and ref not in refused.text
         finally:
+            resume_send.set()
             resume_observer.set()
             await polling
             drained = threading.Event()
@@ -1086,10 +1100,11 @@ async def test_signed_rest_reports_only_failure_notices_it_claimed(
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("exists", [True, False])
-@pytest.mark.parametrize("sink", ["authorization", "trace", "ledger", "command"])
+@pytest.mark.parametrize(("exists", "sink", "exact"), [
+    (exists, sink, True) for exists in (True, False) for sink in ("authorization", "trace", "ledger", "command")
+] + [(True, "ledger", False)])
 async def test_signed_mcp_receipt_reply_does_not_wait_for_diagnostics(
-    real_worker: _RealWorker, monkeypatch: pytest.MonkeyPatch, exists: bool, sink: str,
+    real_worker: _RealWorker, monkeypatch: pytest.MonkeyPatch, exists: bool, sink: str, exact: bool,
 ) -> None:
     import asyncio
     import json
@@ -1098,7 +1113,7 @@ async def test_signed_mcp_receipt_reply_does_not_wait_for_diagnostics(
     from _public_call import public_call
     from anyio import to_thread
 
-    from exomem import call_ledger, log_events, write_intake, writer_lease
+    from exomem import call_ledger, log_events, write_intake, write_intake_access, writer_lease
     from exomem.governance import authorization_transport
 
     identifier = "c" * 32
@@ -1110,14 +1125,16 @@ async def test_signed_mcp_receipt_reply_does_not_wait_for_diagnostics(
     phases = []
     ledger_outcomes = []
 
-    def read_receipt(_command, vault, *, ref, **_kwargs):
+    def read_receipt(_command, vault, *, ref=None, **_kwargs):
         caller = principal_module.effective_principal()
         if exists:
             with write_intake._write(vault, create=True) as database:
+                if not exact:
+                    assert write_intake_access.ensure_index(database)
                 database.execute(
                     "INSERT INTO intake (id, command, principal, state, accepted_at, updated_at, next_attempt_at) "
-                    "VALUES (?, 'remember', ?, 'applied', 1, 1, 1)",
-                    (identifier, json.dumps(write_intake.principal_record(caller))),
+                    "VALUES (?, 'remember', ?, ?, 1, 1, 1)",
+                    (identifier, json.dumps(write_intake.principal_record(caller)), "applied" if exact else "queued"),
                 )
         return write_intake.read(vault, ref=ref, principal=caller)
 
@@ -1172,7 +1189,10 @@ async def test_signed_mcp_receipt_reply_does_not_wait_for_diagnostics(
         monkeypatch.setattr(log_events, "log_event", command_event)
 
     monkeypatch.setattr(writer_lease, "invoke_command", read_receipt)
-    name, arguments = public_call("review_memory", {"mode": "queued-write", "ref": ref})
+    arguments = {"mode": "queued-write"}
+    if exact:
+        arguments["ref"] = ref
+    name, arguments = public_call("review_memory", arguments)
     request = _mcp_body(1)
     request["params"].update(name=name, arguments=arguments)
     app = real_worker.app
@@ -1196,13 +1216,81 @@ async def test_signed_mcp_receipt_reply_does_not_wait_for_diagnostics(
 
     assert response.status_code == 200, response.text
     result = response.json()["result"]["structuredContent"]
-    if exists:
+    if not exact:
+        assert result["items"][0]["ref"] == ref
+    elif exists:
         assert result["queued_write"]["ref"] == ref
     else:
         assert result["error"]["code"] == "QUEUED_WRITE_NOT_FOUND"
     assert phases == ["complete" if exists else "refused"]
     if sink == "ledger":
         assert ledger_outcomes == [("owner-local", "ok" if exists else "refused")]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("same_client", [False, True])
+async def test_slow_signed_counts_leave_capacity_for_an_unrelated_exact_receipt(
+    real_worker: _RealWorker, monkeypatch: pytest.MonkeyPatch, same_client: bool,
+) -> None:
+    import asyncio
+    import json
+    import threading
+    from queue import Queue
+
+    from exomem import server_auth, write_intake, writer_lease
+
+    authority = server_auth.build_local_session_authority()
+    identity = SessionIdentity(github_user_id=OWNER_ID, github_login="example-owner")
+    competing = []
+    for i in range(2 if same_client else 4):
+        token, _ = await authority.issue(
+            client_id="home" if same_client else f"competing-{i}",
+            scopes=list(local_ingress.LOCAL_SCOPES), identity=identity,
+        )
+        competing.append(token)
+
+    identifier = "c" * 32
+    ref = write_intake.ref_for(identifier)
+    resume_counts = threading.Event()
+    snapshots: Queue[str] = Queue()
+
+    def invoke(command, vault, **kwargs):
+        caller = principal_module.effective_principal()
+        if command.name == "coordination_status":
+            counts = write_intake.status(vault, principal=caller)
+            if counts["state"] == "unknown":
+                assert counts == {"state": "unknown"}
+            snapshots.put(counts["state"])
+            if counts["state"] == "ready":
+                resume_counts.wait(8)
+            return {"write_intake": counts}
+        with write_intake._write(vault, create=True) as database:
+            database.execute(
+                "INSERT INTO intake (id, command, principal, state, accepted_at, updated_at, next_attempt_at) "
+                "VALUES (?, 'remember', ?, 'applied', 1, 1, 1)",
+                (identifier, json.dumps(write_intake.principal_record(caller))),
+            )
+        return write_intake.read(vault, ref=kwargs["ref"], principal=caller)
+
+    monkeypatch.setattr(writer_lease, "invoke_command", invoke)
+    async with _real_doors(real_worker) as doors:
+        requests, states = [], []
+        try:
+            for token in competing:
+                requests.append(asyncio.create_task(doors.local.post("/api/coordination_status", headers={
+                    "authorization": f"Bearer {token}",
+                }, json={})))
+                states.append(await asyncio.to_thread(snapshots.get, True, 5))
+            response = await asyncio.wait_for(doors.local.post("/api/review_memory", headers={
+                "authorization": f"Bearer {real_worker.local_token}",
+            }, json={"mode": "queued-write", "ref": ref}), timeout=3)
+            assert response.json().get("data", {}).get("queued_write", {}).get("ref") == ref, response.text
+            assert states.count("ready") == len(competing) - 1
+        finally:
+            resume_counts.set()
+            count_responses = await asyncio.gather(*requests)
+
+    assert {"state": "unknown"} in [reply.json()["data"]["write_intake"] for reply in count_responses]
 
 
 @pytest.mark.anyio

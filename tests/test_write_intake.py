@@ -1745,6 +1745,29 @@ def test_signed_receipt_counts_keep_their_slot_until_final_authority(vault, monk
     assert write_intake_access.can_release(sender)
 
 
+def test_signed_status_uses_the_oldest_acceptance_time_after_a_clock_step(vault, monkeypatch):
+    from types import SimpleNamespace
+
+    sender = replace(local_owner_principal(surface="mcp"),
+                     client_binding=ClientBinding("https://issuer.invalid", "client-one"),
+                     origin_session=OriginSessionBinding("login-a", "1", "mcp"))
+    monkeypatch.setattr(auth_sessions, "origin_login_state_sync",
+                        lambda _who, **_kwargs: auth_sessions.OriginLogin.VALID)
+    now = time.time()
+    with write_intake._write(vault, create=True) as database:
+        assert write_intake_access.ensure_index(database)
+        for receipt, seconds in (("a" * 32, 10), ("b" * 32, 60)):
+            accepted_at = now - seconds
+            database.execute(
+                "INSERT INTO intake (id, command, arguments, principal, state, accepted_at, updated_at, next_attempt_at) "
+                "VALUES (?, 'remember', '{}', ?, 'queued', ?, ?, ?)",
+                (receipt, json.dumps(write_intake.principal_record(sender)), accepted_at, accepted_at, accepted_at),
+            )
+    monkeypatch.setattr(write_intake, "time", SimpleNamespace(**{**vars(time), "time": lambda: now}))
+    status = write_intake.status(vault, principal=sender)
+    assert status["queued"] == 2 and status["oldest_open_age_seconds"] == 60.0
+
+
 @pytest.mark.parametrize("clock_rollback", [False, True])
 def test_exact_polling_leaves_capacity_to_accept_and_release_a_new_save(
     vault, managers, drainer, monkeypatch, clock_rollback,
@@ -2927,11 +2950,11 @@ def test_a_dismissed_legacy_duplicate_leaves_the_older_receipt_addressable(
         else:
             read_answer = write_intake.Admission._stored_answer
 
-            def briefly_expired(admission, checked_at):
+            def briefly_expired(admission, checked_at, observed_open):
                 monkeypatch.setattr(write_intake.Admission, "_stored_answer", read_answer)
                 with monkeypatch.context() as forward:
                     forward.setattr(write_intake, "time", future)
-                    return read_answer(admission, checked_at)
+                    return read_answer(admission, checked_at, observed_open)
 
             monkeypatch.setattr(write_intake.Admission, "_stored_answer", briefly_expired)
         monkeypatch.setattr(write_intake, "time", SimpleNamespace(**{**vars(time), "time": lambda: now - 45}))
@@ -2945,6 +2968,60 @@ def test_a_dismissed_legacy_duplicate_leaves_the_older_receipt_addressable(
     write_intake.start(vault)
     assert _send(remember, vault, arguments, principal=sender)["queued_write"]["ref"] == first_ref
     assert not _pages_titled(vault, "Queued save 17")
+
+
+@pytest.mark.parametrize("cut", ["cache-refresh", "cached-proof", "durable-proof"])
+def test_a_retry_keeps_the_save_that_settles_during_a_clock_rollback(
+    vault, managers, drainer, monkeypatch, cut,
+):
+    from types import SimpleNamespace
+
+    _, holder = managers
+    claim_head = write_intake._claim_head
+    monkeypatch.setattr(write_intake, "_claim_head", lambda _root: 0.05)
+    monkeypatch.setattr(auth_sessions, "origin_login_state_sync",
+                        lambda _who, **_kwargs: auth_sessions.OriginLogin.VALID)
+    sender = replace(local_owner_principal(surface="mcp"),
+                     client_binding=ClientBinding("https://issuer.invalid", "client-one"),
+                     origin_session=OriginSessionBinding("login-a", "1", "mcp"))
+    command = _command("remember")
+    arguments = _remember_kwargs(vault, 36)
+    (receipt,) = _hold_and_queue(holder, vault, lambda: _send(command, vault, arguments, principal=sender))
+    ref = receipt["queued_write"]["ref"]
+    claim = claim_head(vault)
+    if cut == "durable-proof":
+        with drainer._condition:
+            drainer._open_origins.clear()
+        monkeypatch.setattr(drainer, "retry_index_may_miss", lambda _checked_at: True)
+    actual = write_intake.Admission._check_receipt_access
+    prepare = drainer.prepare_retained_origins
+    transitioned = False
+
+    def settle():
+        nonlocal transitioned
+        if not transitioned:
+            transitioned = True
+            rollback = time.time() - 1800
+            monkeypatch.setattr(write_intake, "time", SimpleNamespace(**{**vars(time), "time": lambda: rollback}))
+            write_intake._apply(vault, claim)
+
+    def settle_during_authority(admission, *, record_delivery=True):
+        if not record_delivery:
+            settle()
+        return actual(admission, record_delivery=record_delivery)
+
+    def settle_during_refresh(*args, **kwargs):
+        settle()
+        return prepare(*args, **kwargs)
+
+    if cut == "cache-refresh":
+        monkeypatch.setattr(drainer, "prepare_retained_origins", settle_during_refresh)
+    else:
+        monkeypatch.setattr(write_intake.Admission, "_check_receipt_access", settle_during_authority)
+    resend = _send(command, vault, arguments, principal=sender)
+    assert transitioned
+    assert resend["queued_write"] == {"ref": ref, "state": "applied"}
+    assert len(_pages_titled(vault, "Queued save 36")) == 1
 
 
 def test_dismissing_the_only_failed_receipt_allows_a_corrected_resend(vault, managers, drainer, monkeypatch):
@@ -2965,6 +3042,50 @@ def test_dismissing_the_only_failed_receipt_allows_a_corrected_resend(vault, man
         assert replacement["ref"] != ref
         _wait_for_state(vault, replacement["ref"], "applied")
     assert len(_pages_titled(vault, "Queued save 37")) == 1
+
+
+def test_two_resends_after_dismissal_take_one_new_admission(vault, managers, drainer, monkeypatch):
+    _, holder = managers
+    claim_head = write_intake._claim_head
+    monkeypatch.setattr(write_intake, "_claim_head", lambda _root: 0.05)
+    command = _command("remember")
+    arguments = _remember_kwargs(vault, 38)
+    def send():
+        return _send(command, vault, arguments)
+
+    (receipt,) = _hold_and_queue(holder, vault, send)
+    dismissed = receipt["queued_write"]["ref"]
+    claim = claim_head(vault)
+    write_intake._finish_failed(vault, claim, "STALE_ANCHOR", {"code": "STALE_ANCHOR", "committed": False})
+    write_intake.dismiss(vault, dismissed)
+    answer = write_intake.Admission._stored_answer
+    run = write_intake.Admission._run_in_flight
+    both_absent = threading.Barrier(2, timeout=5)
+    each_caller = threading.local()
+    admissions = []
+
+    def read_deleted(*args, **kwargs):
+        result = answer(*args, **kwargs)
+        if not getattr(each_caller, "observed_deletion", False):
+            assert result is None
+            each_caller.observed_deletion = True
+            both_absent.wait()
+        return result
+
+    def count_admission(*args, **kwargs):
+        admissions.append(True)
+        return run(*args, **kwargs)
+
+    monkeypatch.setattr(write_intake.Admission, "_stored_answer", read_deleted)
+    monkeypatch.setattr(write_intake.Admission, "_run_in_flight", count_admission)
+    with _Hold(holder, vault), ThreadPoolExecutor(max_workers=2) as workers:
+        pending = [workers.submit(send) for _ in range(2)]
+        refs = [result.result(timeout=8)["queued_write"]["ref"] for result in pending]
+    assert refs[0] == refs[1] and refs[0] != dismissed
+    assert admissions == [True]
+    monkeypatch.setattr(write_intake, "_claim_head", claim_head)
+    _wait_for_state(vault, refs[0], "applied")
+    assert len(_pages_titled(vault, "Queued save 38")) == 1
 
 
 def test_a_retained_retry_uses_current_content_policy(vault, managers, drainer, monkeypatch):

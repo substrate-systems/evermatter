@@ -88,7 +88,7 @@ class RestJSONResponse(JSONResponse):
 
 
 class _SignedRestResponse(Response):
-    """Keep the signed release scope open from the final proof through the ASGI send."""
+    """Hold the issuer reservation through final response selection."""
 
     def __init__(self, finalize: Callable[[], Awaitable[JSONResponse]]) -> None:
         super().__init__()
@@ -98,7 +98,7 @@ class _SignedRestResponse(Response):
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         with self.receipt_scope:
             response = await self.finalize()
-            await response(scope, receive, send)
+        await response(scope, receive, send)
 
 
 _OPENAPI_TYPES = {

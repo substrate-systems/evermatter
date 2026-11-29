@@ -38,8 +38,8 @@ _ISSUER_RELEASE_CAPACITY = 4
 _ISSUER_RELEASE_CLIENT_CAPACITY = 2
 _ISSUER_ADMISSION_CAPACITY = 2
 _ISSUER_RELEASE_CONDITION = threading.Condition()
-_ACTIVE_RELEASE_LOGINS: set[tuple[str, ...]] = set()
-_ACTIVE_ADMISSION_LOGINS: set[tuple[str, ...]] = set()
+_ACTIVE_RELEASE_LOGINS: dict[tuple[str, ...], _IssuerReleaseSlot] = {}
+_ACTIVE_ADMISSION_LOGINS: dict[tuple[str, ...], _IssuerReleaseSlot] = {}
 _REFERENCE_TASKS: set[asyncio.Task[Any]] = set()
 # Two 50 ms snapshots, three 250 ms issuer reads, and the remaining time for the reply and host check.
 _REFERENCE_RESPONSE_SECONDS = 0.95
@@ -48,26 +48,37 @@ _REFERENCE_RESPONSE_SECONDS = 0.95
 class _IssuerReleaseSlot:
     """One in-flight issuer check per login in each of the read and admission pools."""
 
-    def __init__(self, login: tuple[str, ...], *, admission: bool = False) -> None:
+    def __init__(self, login: tuple[str, ...], *, admission: bool = False,
+                 exact: bool = False, retained: bool = False) -> None:
         self.login = login
+        self.admission = admission
+        self.exact = exact
+        self.retained = retained
         self.active = _ACTIVE_ADMISSION_LOGINS if admission else _ACTIVE_RELEASE_LOGINS
         self.capacity = _ISSUER_ADMISSION_CAPACITY if admission else _ISSUER_RELEASE_CAPACITY
         self.client_capacity = 1 if admission else _ISSUER_RELEASE_CLIENT_CAPACITY
 
     def acquire(self, *, timeout: float) -> bool:
         def available():
-            return (self.login not in self.active and len(self.active) < self.capacity
-                    and sum(active[:2] == self.login[:2] for active in self.active) < self.client_capacity)
+            client_slots = [slot for login, slot in self.active.items() if login[:2] == self.login[:2]]
+            if (self.login in self.active or len(self.active) >= self.capacity
+                    or len(client_slots) >= self.client_capacity):
+                return False
+            # Keep one global slot from non-exact work and one client slot from retained list reads.
+            return (self.exact or self.admission
+                    or (sum(not slot.exact for slot in self.active.values()) < self.capacity - 1
+                        and (not self.retained or sum(slot.retained for slot in client_slots)
+                             < self.client_capacity - 1)))
 
         with _ISSUER_RELEASE_CONDITION:
             if not _ISSUER_RELEASE_CONDITION.wait_for(available, timeout=max(0, timeout)):
                 return False
-            self.active.add(self.login)
+            self.active[self.login] = self
             return True
 
     def release(self) -> None:
         with _ISSUER_RELEASE_CONDITION:
-            self.active.remove(self.login)
+            del self.active[self.login]
             _ISSUER_RELEASE_CONDITION.notify_all()
 
 
@@ -197,7 +208,7 @@ def _issuer_state(principal: RequestPrincipal, *, admission: bool) -> auth_sessi
 def reserve_receipt_reader(principal: RequestPrincipal) -> _ReferenceIssuerReservation | None:
     """Claim one slot for all proofs on an authenticated receipt read."""
     login = _release_login(principal)
-    slot = _IssuerReleaseSlot(login) if login is not None else None
+    slot = _IssuerReleaseSlot(login, retained=True) if login is not None else None
     if slot is None or not slot.acquire(timeout=0):
         return None
     return _ReferenceIssuerReservation(slot)
@@ -224,7 +235,7 @@ async def bounded_reference_response(
     if loop.time() >= deadline:
         return None
     login = _release_login(principal)
-    slot = _IssuerReleaseSlot(login) if login is not None else None
+    slot = _IssuerReleaseSlot(login, exact=True) if login is not None else None
 
     if slot is not None and slot.acquire(timeout=0):
         reservation = _ReferenceIssuerReservation(slot)
@@ -429,7 +440,7 @@ def _project(row: str) -> str:
                                          json_extract({principal}, '$.origin_session.session_id')))
         ELSE '{_INVALID_SCOPE}' END"""
     alias = f"(SELECT family_scope FROM intake_legacy_aliases WHERE access_scope = ({scope}))"
-    return (f"{row}.seq, {scope}, {alias}, {row}.origin, {row}.state, {row}.named_at, {row}.finished_at, "
+    return (f"{row}.seq, {scope}, {alias}, {row}.origin, {row}.state, {row}.named_at, {row}.accepted_at, {row}.finished_at, "
             f"{row}.finished_at + {row}.origin_ttl")
 
 
@@ -460,9 +471,11 @@ def _install_scope_schema(conn: sqlite3.Connection) -> None:
     conn.execute("CREATE TABLE intake_scope_progress (cursor INTEGER NOT NULL, ready INTEGER NOT NULL)")
     conn.execute("INSERT INTO intake_scope_progress VALUES (0, 0)")
     conn.execute("CREATE TABLE intake_scoped_receipts (seq INTEGER PRIMARY KEY, receipt_scope TEXT, alias_scope TEXT, "
-                 "origin TEXT, state TEXT NOT NULL, named_at REAL, finished_at REAL, expires_at REAL)")
+                 "origin TEXT, state TEXT NOT NULL, named_at REAL, accepted_at REAL NOT NULL, finished_at REAL, expires_at REAL)")
     conn.execute("CREATE INDEX intake_receipt_scope ON intake_scoped_receipts(receipt_scope, state, seq)")
     conn.execute("CREATE INDEX intake_receipt_scope_sequence ON intake_scoped_receipts(receipt_scope, seq)")
+    conn.execute("CREATE INDEX intake_receipt_open_age ON intake_scoped_receipts(receipt_scope, accepted_at) "
+                 "WHERE state IN ('queued', 'applying')")
     conn.execute("CREATE INDEX intake_receipt_retry_scope "
                  "ON intake_scoped_receipts(origin, receipt_scope, expires_at DESC, seq DESC)")
     conn.execute("CREATE INDEX intake_receipt_retry_sequence ON intake_scoped_receipts(origin, receipt_scope, seq DESC)")
@@ -500,10 +513,10 @@ def _install_scope_schema(conn: sqlite3.Connection) -> None:
                  "(SELECT 1 FROM intake_scoped_receipts WHERE receipt_scope = intake_legacy_aliases.access_scope "
                  "AND seq != OLD.seq); DELETE FROM intake_scoped_receipts WHERE seq = OLD.seq; END")
     conn.execute(f"CREATE TRIGGER intake_project_update AFTER UPDATE OF state, named_at, principal, origin, "
-                 f"finished_at, origin_ttl ON intake BEGIN {projection} ON CONFLICT(seq) DO UPDATE SET "
+                 f"accepted_at, finished_at, origin_ttl ON intake BEGIN {projection} ON CONFLICT(seq) DO UPDATE SET "
                  "receipt_scope=excluded.receipt_scope, origin=excluded.origin, state=excluded.state, "
                  "alias_scope=excluded.alias_scope, named_at=excluded.named_at, finished_at=excluded.finished_at, "
-                 "expires_at=excluded.expires_at; END")
+                 "accepted_at=excluded.accepted_at, expires_at=excluded.expires_at; END")
 
 
 def ensure_index(conn: sqlite3.Connection) -> bool:
