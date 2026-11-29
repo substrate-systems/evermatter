@@ -1286,10 +1286,10 @@ def enqueue_offloads(vault: Path) -> int:
             media_allowance.ALLOWANCE_REFUSAL_CODES)
         # With no allowance each refusal stays unknown whatever the census counts (`_refusal_code`).
         allowance = media_allowance.configured((originals.configuration(vault) or {}).get("allowance_bytes"))
-        usage = media_allowance.reference_usage(vault) if rows and allowance is not None else None
-    # The walk reads every companion page, so it holds no boundary: one hold around it kept every save
-    # waiting for minutes on a large vault. Each enqueue re-reads its original under a brief hold, and a
-    # census older than the walk only decides what is queued: offload admission takes its own census.
+    usage = media_allowance.advisory_reference_usage(vault) if rows and allowance is not None else None
+    # The census and the candidate walk read the vault outside the boundary. Each enqueue re-reads its
+    # original under a brief hold. The advisory census only decides what is queued: offload admission
+    # takes its own guarded census before publishing.
     # With no census taken above, an allowance refusal recorded during the walk stays refused until the
     # next scan, instead of taking a whole-vault census inside an enqueue's hold.
     queued = 0
