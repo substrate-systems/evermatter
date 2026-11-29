@@ -308,6 +308,43 @@ def test_an_entity_created_before_the_upgrade_pass_reaches_every_note_naming_it(
     assert store_rows(stored, MENTIONS) == [(2,)]
 
 
+def test_a_name_walk_whose_page_keeps_failing_holds_back_no_other_walk(stored, writer, monkeypatch):  # noqa: F811
+    """The step ran both walks in one transaction, and each failure set the same retry on both."""
+    cobalt = "Knowledge Base/Entities/Libraries/Cobalt Registry.md"
+    failing = "Knowledge Base/Notes/Cobalt 00.md"
+    name_amber_in_notes(writer, 21)
+    write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "test", puts=tuple(
+        write.PagePut(f"Knowledge Base/Notes/Cobalt {number:02}.md", b"---\ntype: insight\n---\n\nCobalt Registry replied.\n")
+        for number in range(21)
+    )))
+    with monkeypatch.context() as patch:
+        patch.setattr(derivation, "drain", lambda *_args, **_kwargs: None)
+        write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "test", puts=(
+            write.PagePut(AMBER, AMBER_TEXT),
+            write.PagePut(cobalt, AMBER_TEXT.replace(b"Amber", b"Cobalt")),
+        )))
+    with monkeypatch.context() as patch:
+        patch.setattr(derivation, "_walk_name_mentions", lambda *_args: False)
+        derivation.drain(stored, writer)
+    assert store_rows(stored, MENTIONS) == [(20,)]
+
+    real = derive._Derivation._graph_page
+
+    def graph_page(self, rel):
+        if rel == failing:
+            raise RuntimeError("the page broke")
+        return real(self, rel)
+
+    monkeypatch.setattr(derive._Derivation, "_graph_page", graph_page)
+    derivation.drain(stored, writer)
+    later = derivation._now() + timedelta(seconds=derivation.RETRY_SECONDS * 4)
+    monkeypatch.setattr(derivation, "_now", lambda: later)
+    derivation.drain(stored, writer)
+
+    assert store_rows(stored, f"{MENTIONS} AND source_path LIKE 'Knowledge Base/Notes/Name repair%'") == [(21,)]
+    assert [key for key, _phase, _after in store_rows(stored, WALKS)] == ["cobalt registry"]
+
+
 @pytest.mark.parametrize("rename_title", [False, True])
 def test_a_hub_edit_resumes_both_fragment_projections_after_an_interrupted_batch(
     served, writer, monkeypatch, tmp_path, rename_title,  # noqa: F811

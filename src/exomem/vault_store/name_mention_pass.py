@@ -112,10 +112,19 @@ def for_keys(conn: Connection, keys: Sequence[str]) -> list[Walk]:
 
 
 def due_keys(conn: Connection, now: str) -> list[str]:
-    """The keys of at most ``NAME_MENTION_BATCH`` walks whose retry time has come."""
-    return [walk.name_key for walk in _walks(
-        conn, "retry_at IS NULL OR retry_at <= ?", (now,), limit=NAME_MENTION_BATCH,
-    )]
+    """The keys of the walks that the next step runs, among those whose retry time has come.
+
+    A walk that failed before steps alone, as a failed intent derives alone, so that a page that
+    keeps failing holds back no other walk. Otherwise the step takes up to ``NAME_MENTION_BATCH``
+    walks that have not failed.
+    """
+    due = "retry_at IS NULL OR retry_at <= ?"
+    first = _walks(conn, due, (now,), limit=1)
+    if not first:
+        return []
+    if first[0].attempts:
+        return [first[0].name_key]
+    return [walk.name_key for walk in _walks(conn, f"({due}) AND attempts = 0", (now,), limit=NAME_MENTION_BATCH)]
 
 
 def schedule(conn: Connection, now: str) -> tuple[bool, str | None]:
