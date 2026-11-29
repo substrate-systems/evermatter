@@ -154,7 +154,12 @@ Every cache entry for a scope set or governance decision SHALL key on its page's
 
 ### Requirement: Projected retrieval uses the current release decision
 
-Under a policy with a `sensitivity` scope, projected retrieval SHALL check the scope against current effective classes. It SHALL exclude an item before ranking or reduction when the exact authorized representation is unavailable, while continuing to decide the remaining items.
+Under a policy with a `sensitivity` scope, projected retrieval SHALL check the scope against current effective classes. It SHALL exclude an item before ranking or reduction when the exact authorized representation is unavailable, while continuing to decide the remaining items. While projected rows carry no class generation, a vault whose policy has a `sensitivity` scope SHALL serve no projected retrieval, and its reads SHALL take the path that decides each page from its current classes.
+
+#### Scenario: Projected rows predate class generations
+
+- **WHEN** the policy has a `sensitivity` scope and projected rows carry no class generation
+- **THEN** the projected runtime reports itself unavailable, and retrieval decides each page from its current classes before ranking
 
 #### Scenario: A current class requires a variant that has not published
 
