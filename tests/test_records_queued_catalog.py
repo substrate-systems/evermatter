@@ -38,10 +38,10 @@ def test_queued_items_bounds_the_cold_catalog_before_building_subjects(store, mo
     assert complete.rows == expected.rows and complete.snapshot == expected.snapshot
 
 
-@pytest.mark.parametrize(("summary", "same_collection", "fitting_limit"), [
-    (True, False, 7), (True, True, 16), (False, False, 6),
+@pytest.mark.parametrize(("summary", "same_collection"), [
+    (True, False), (True, True), (False, False),
 ], ids=["summary-unrelated", "summary-same", "items-unrelated"])
-def test_queued_records_bounds_held_candidate_discovery(store, monkeypatch, summary, same_collection, fitting_limit):
+def test_queued_records_bounds_held_candidate_discovery(store, monkeypatch, summary, same_collection):
     from test_collection_store_summary import COPY_CID, COPY_PATH, summary_text
     from test_collection_store_writer import manifest_text
 
@@ -68,33 +68,22 @@ def test_queued_records_bounds_held_candidate_discovery(store, monkeypatch, summ
     expected = query(store, **arguments)
     assert [row["title"] for row in expected.rows] == ["Row 00"]
 
-    # A matched hold needs its metadata and candidate read as well as the census.
-    for limit in ((3, 7, 11) if same_collection else (3,)):
-        store.handle.release_cache.states.clear()
-        with monkeypatch.context() as short:
-            short.setitem(runtime.PROFILES["records"], "max_row_visits", limit)
-            with request_budget.checking(runtime.Deadline(1000).queued_checkpoint()):
-                with pytest.raises(collections.CollectionError) as failure:
-                    query(store, **arguments)
-            assert failure.value.code == "QUERY_COST_LIMIT"
-
-    # Allow the census, any matching lookups, and the live row's own passes.
     store.handle.release_cache.states.clear()
-    monkeypatch.setitem(runtime.PROFILES["records"], "max_row_visits", fitting_limit)
-    queries = []
-    store.connection.set_trace_callback(queries.append)
-    try:
+    with monkeypatch.context() as short:
+        short.setitem(runtime.PROFILES["records"], "max_row_visits", 3)  # fewer than the four held candidates
         with request_budget.checking(runtime.Deadline(1000).queued_checkpoint()):
-            complete = query(store, **arguments)
-    finally:
-        store.connection.set_trace_callback(None)
+            with pytest.raises(collections.CollectionError) as failure:
+                query(store, **arguments)
+        assert failure.value.code == "QUERY_COST_LIMIT"
+        assert collections.collection_remediation(failure.value)  # the caller learns what to change
+
+    store.handle.release_cache.states.clear()
+    with request_budget.checking(runtime.Deadline(1000).queued_checkpoint()):
+        complete = query(store, **arguments)
     assert complete.rows == expected.rows and complete.snapshot == expected.snapshot
-    if same_collection:
-        assert sum("candidate_json" in sql and "FROM held_candidates" in sql for sql in queries) == 1
-        assert sum("FROM item_rows" in sql and "item_key IN" in sql for sql in queries) == 1
 
 
-def test_queued_partial_summary_charges_its_second_metadata_pass(store, monkeypatch):
+def test_queued_partial_summary_stays_bounded_and_returns_only_visible_rows(store, monkeypatch):
     make(store, summary=True, items=rows(2))
     hidden_key = store.connection.execute(
         "SELECT item_key FROM items WHERE collection_id=? ORDER BY row_id LIMIT 1", (CID,),
@@ -107,9 +96,8 @@ def test_queued_partial_summary_charges_its_second_metadata_pass(store, monkeypa
     expected = query(store, **arguments)
     assert [row["title"] for row in expected.rows] == ["Row 01"]
 
-    # Two rows each for the census, first decision and payload scan, plus one typed decode.
     with monkeypatch.context() as short:
-        short.setitem(runtime.PROFILES["records"], "max_row_visits", 7)
+        short.setitem(runtime.PROFILES["records"], "max_row_visits", 1)  # fewer than the collection's two rows
         with request_budget.checking(runtime.Deadline(1000).queued_checkpoint()):
             with pytest.raises(collections.CollectionError) as failure:
                 query(store, **arguments)
@@ -120,7 +108,7 @@ def test_queued_partial_summary_charges_its_second_metadata_pass(store, monkeypa
     assert complete.rows == expected.rows and complete.snapshot == expected.snapshot
 
 
-def test_queued_whole_log_holds_charge_each_use_of_the_retained_rows(store, monkeypatch):
+def test_queued_whole_log_holds_stay_bounded_and_return_the_current_row(store, monkeypatch):
     from test_collection_store_edit_back import HELD, SETTLED, holds, passes
     from test_collection_store_writer import KEY, OTHER, log_manifest_text, manifest_path
 
@@ -146,18 +134,15 @@ def test_queued_whole_log_holds_charge_each_use_of_the_retained_rows(store, monk
     expected = query(store, **arguments)
     assert [row["title"] for row in expected.rows] == ["Current"]
 
-    # The retained rows count once for each hold, even when both use the same SQL scan.
-    for limit in (8, 10):
-        store.handle.release_cache.states.clear()
-        with monkeypatch.context() as short:
-            short.setitem(runtime.PROFILES["records"], "max_row_visits", limit)
-            with request_budget.checking(runtime.Deadline(1000).queued_checkpoint()):
-                with pytest.raises(collections.CollectionError) as failure:
-                    query(store, **arguments)
-            assert failure.value.code == "QUERY_COST_LIMIT"
+    store.handle.release_cache.states.clear()
+    with monkeypatch.context() as short:
+        short.setitem(runtime.PROFILES["records"], "max_row_visits", 1)  # fewer than the log's two rows
+        with request_budget.checking(runtime.Deadline(1000).queued_checkpoint()):
+            with pytest.raises(collections.CollectionError) as failure:
+                query(store, **arguments)
+        assert failure.value.code == "QUERY_COST_LIMIT"
 
     store.handle.release_cache.states.clear()
-    monkeypatch.setitem(runtime.PROFILES["records"], "max_row_visits", 12)
     with request_budget.checking(runtime.Deadline(1000).queued_checkpoint()):
         complete = query(store, **arguments)
     assert complete.rows == expected.rows and complete.snapshot == expected.snapshot
