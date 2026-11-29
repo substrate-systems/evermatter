@@ -2150,7 +2150,7 @@ def test_a_queued_records_read_that_stops_waiting_closes_disclosure_admission():
     assert checkpoint.remaining() > 0
     assert not checkpoint.completion_requires_wait()
     with pytest.raises(request_budget.ReadBudgetExhausted):
-        checkpoint.begin_disclosure_commit()
+        checkpoint.begin_receipt_append(releases_result=True)
 
 
 def test_a_queued_credential_block_cannot_append_after_the_caller_leaves(tmp_path, monkeypatch):
@@ -2175,6 +2175,42 @@ def test_a_queued_credential_block_cannot_append_after_the_caller_leaves(tmp_pat
             payload={"count": 1, "redaction_count": 1, "command": "record_memory"},
         )
     assert not receipts.event_records(root)
+
+
+def test_a_queued_records_read_does_not_wait_for_a_credential_audit(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from exomem import request_budget
+    from exomem.governance import receipts
+    from exomem.query_engine import runtime as query_runtime
+
+    check = query_runtime.Deadline(1000).queued_checkpoint()
+    committing, finish = threading.Event(), threading.Event()
+
+    def pause_commit(point):
+        if point == "before_sidecar_commit":
+            committing.set()
+            assert finish.wait(5)
+
+    def audit():
+        with request_budget.checking(check):
+            return receipts.append_event(
+                tmp_path, event_type="credential_block",
+                payload={"count": 1, "redaction_count": 1, "command": "record_memory"},
+            )
+
+    monkeypatch.setattr(receipts, "_crash_point", pause_commit)
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        recording = worker.submit(audit)
+        try:
+            assert committing.wait(5)
+            check.budget.deadline = time.monotonic()
+            assert not check.completion_requires_wait()
+        finally:
+            finish.set()
+        assert recording.result(timeout=5)["event_type"] == "credential_block"
+    assert not check.disclosure_committed
+    assert [record["event_type"] for record in receipts.event_records(tmp_path)] == ["credential_block"]
 
 
 @pytest.mark.parametrize("service", [sqlite_text(manifest_text().replace(

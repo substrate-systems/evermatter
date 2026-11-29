@@ -2511,14 +2511,6 @@ def _source_versions_for_returned_rows(
     )
 
 
-def _field_is_link(spec: collections.FieldSpec) -> bool:
-    """True for a link field or an array of links -- the only types link
-    governance ever transforms; every other type passes through unchanged."""
-    if spec.type == "link":
-        return True
-    return spec.type == "array" and spec.items is not None and _field_is_link(spec.items)
-
-
 def is_profile_aggregate(aggregate: object) -> bool:
     """Whether `aggregate` asks for a profile, which reads every column."""
     return isinstance(aggregate, str) and aggregate.strip() == "profile"
@@ -2754,10 +2746,7 @@ def _late_link_projection_safe(
     effective_date_column = date_column or (DEFAULT_DATE_COLUMN if (date_from or date_to) else None)
     if effective_date_column:
         roots.add(effective_date_column.split(".", 1)[0])
-    return not any(
-        name in fields and (_field_is_link(fields[name]) or fields[name].type == "array")
-        for name in roots
-    )
+    return not any(name in fields and fields[name].type in ("link", "array") for name in roots)
 
 
 def _late_projected_result(
@@ -2966,7 +2955,7 @@ def query_collection(
             raise RecordsSnapshotIneligible
         # A link can need live corpus, retired-path or prior-claim evidence. Decide
         # before selection so a fallback cannot repeat an already charged scan.
-        link_fields = {name for name, spec in checked.schema.fields.items() if _field_is_link(spec)}
+        link_fields = {link.path[0] for link in collections.declared_links(checked.schema)}
         reads_all = (not columns or aggregate is not None
                      or date_column is None and (date_from is not None or date_to is not None))
         if link_fields and (reads_all or any(name.split(".", 1)[0] in link_fields for name in columns)):

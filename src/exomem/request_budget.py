@@ -446,8 +446,8 @@ class ReadCheckpoint:
         """Check the allowance before returning the completed read."""
         self()
 
-    def begin_disclosure_commit(self) -> None:
-        """Check the allowance before appending a disclosure receipt."""
+    def begin_receipt_append(self, *, releases_result: bool) -> None:
+        """Check the allowance before appending a receipt at the release boundary."""
         self()
 
     def completion_requires_wait(self) -> bool:

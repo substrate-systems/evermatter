@@ -154,14 +154,15 @@ class _QueryCheckpoint(request_budget.ReadCheckpoint):
         if not self.disclosure_committed:
             super().result_ready()
 
-    def begin_disclosure_commit(self) -> None:
+    def begin_receipt_append(self, *, releases_result: bool) -> None:
         if self._commit_gate is None:
-            return super().begin_disclosure_commit()
+            return super().begin_receipt_append(releases_result=releases_result)
         with self._commit_gate:
             self()
             if self._disclosure_cancelled:
                 raise request_budget.ReadBudgetExhausted()
-            self._committing_disclosure = True
+            if releases_result:
+                self._committing_disclosure = True
 
     def completion_requires_wait(self) -> bool:
         if self._commit_gate is None:

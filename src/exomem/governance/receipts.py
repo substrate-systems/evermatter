@@ -1593,8 +1593,8 @@ def append_event(
             with store.receipt_policy_guard(vault_root, conn):
                 admit()
         if check is not None:
-            # The active read cutoff owns disclosure and credential-block appends.
-            check.begin_disclosure_commit()
+            # Both receipts share the cutoff. Only the page receipt can keep the caller waiting.
+            check.begin_receipt_append(releases_result=event_type == "disclosure")
 
     with _receipt_lock(vault_root):
         with _receipt_connection(vault_root, durable=critical, check=check) as conn:

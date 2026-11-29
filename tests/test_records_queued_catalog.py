@@ -39,7 +39,7 @@ def test_queued_items_bounds_the_cold_catalog_before_building_subjects(store, mo
 
 
 @pytest.mark.parametrize(("summary", "same_collection", "fitting_limit"), [
-    (True, False, 7), (True, True, 11), (False, False, 6),
+    (True, False, 7), (True, True, 16), (False, False, 6),
 ], ids=["summary-unrelated", "summary-same", "items-unrelated"])
 def test_queued_records_bounds_held_candidate_discovery(store, monkeypatch, summary, same_collection, fitting_limit):
     from test_collection_store_summary import COPY_CID, COPY_PATH, summary_text
@@ -51,18 +51,25 @@ def test_queued_records_bounds_held_candidate_discovery(store, monkeypatch, summ
         other = summary_text(manifest_text()).replace(CID, COPY_CID).replace("title: Work", "title: Daily")
         store.create_collection(COPY_PATH, other, why="create another collection", scaffold=False)
         held_collection = COPY_CID
+    else:
+        (key,) = store.connection.execute("SELECT item_key FROM items WHERE collection_id=?", (CID,)).fetchone()
+        container, version = store.current_guards(CID, key)
     for i in range(4):
         with pytest.raises(collections.CollectionError):
-            store.append_record(held_collection, item={"title": f"Invalid {i}", "count": "not an integer"},
-                                why="record a refused append")
+            candidate = {"title": f"Invalid {i}", "count": "not an integer"}
+            if same_collection:
+                store.update_record(CID, item_key=key, changes=candidate, why="record a refused update",
+                                    expected_container_hash=container, expected_item_version=version)
+            else:
+                store.append_record(held_collection, item=candidate, why="record a refused append")
     assert store.connection.execute("SELECT COUNT(*) FROM held_candidates").fetchone() == (4,)
 
     arguments = {"columns": ["title"], "limit": 1, "sort_by": "item_version"}
     expected = query(store, **arguments)
     assert [row["title"] for row in expected.rows] == ["Row 00"]
 
-    # Four holds exceed the first cap. Matching metadata also exceeds the second cap.
-    for limit in ((3, 7) if same_collection else (3,)):
+    # A matched hold needs its metadata and candidate read as well as the census.
+    for limit in ((3, 7, 11) if same_collection else (3,)):
         store.handle.release_cache.states.clear()
         with monkeypatch.context() as short:
             short.setitem(runtime.PROFILES["records"], "max_row_visits", limit)
@@ -74,9 +81,17 @@ def test_queued_records_bounds_held_candidate_discovery(store, monkeypatch, summ
     # Allow the census, any matching lookups, and the live row's own passes.
     store.handle.release_cache.states.clear()
     monkeypatch.setitem(runtime.PROFILES["records"], "max_row_visits", fitting_limit)
-    with request_budget.checking(runtime.Deadline(1000).queued_checkpoint()):
-        complete = query(store, **arguments)
+    queries = []
+    store.connection.set_trace_callback(queries.append)
+    try:
+        with request_budget.checking(runtime.Deadline(1000).queued_checkpoint()):
+            complete = query(store, **arguments)
+    finally:
+        store.connection.set_trace_callback(None)
     assert complete.rows == expected.rows and complete.snapshot == expected.snapshot
+    if same_collection:
+        assert sum("candidate_json" in sql and "FROM held_candidates" in sql for sql in queries) == 1
+        assert sum("FROM item_rows" in sql and "item_key IN" in sql for sql in queries) == 1
 
 
 def test_queued_partial_summary_charges_its_second_metadata_pass(store, monkeypatch):
@@ -141,7 +156,7 @@ def test_queued_whole_log_hold_charges_retained_rows_before_building_targets(sto
         assert failure.value.code == "QUERY_COST_LIMIT"
 
     store.handle.release_cache.states.clear()
-    monkeypatch.setitem(runtime.PROFILES["records"], "max_row_visits", 6)
+    monkeypatch.setitem(runtime.PROFILES["records"], "max_row_visits", 7)
     with request_budget.checking(runtime.Deadline(1000).queued_checkpoint()):
         complete = query(store, **arguments)
     assert complete.rows == expected.rows and complete.snapshot == expected.snapshot
