@@ -389,7 +389,16 @@ def test_a_sweep_its_deadline_stops_keeps_the_pages_it_extracted(
 
     After a release reset the store, each review request re-read the whole vault and lost it all.
     """
-    vault = _build(tmp_path)
+    # Each read can be cached, regardless of the order the filesystem returns the pages.
+    vault = tmp_path / "vault"
+    for index in range(3):
+        _write(
+            vault,
+            f"{NOTES}/note-{index}.md",
+            _page(
+                f"Note {index}", "Cobalt Works is an organization.", sources=(f"Source {index}",)
+            ),
+        )
     _, cold = _stored_sweep(vault, None)
     entity_evidence.reset(vault)
     budget = request_budget.RequestBudget(seconds=50)
