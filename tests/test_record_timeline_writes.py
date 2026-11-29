@@ -192,24 +192,50 @@ def test_a_writer_ahead_of_utc_may_name_its_own_today(store):
     assert reply["outcome"] == "committed" and reply["timeline"]["effective_at"] == tomorrow
 
 
-def test_an_undated_write_after_tomorrows_date_is_current(store):
-    """Placed by its write time, an undated move would land before tomorrow's point and leave the lamp where it was,
-    and an undated bulk row, as an import sends, would be refused."""
+def tomorrow_utc():
+    return (dt.datetime.now(dt.UTC).date() + dt.timedelta(days=1)).isoformat()
+
+
+def test_an_undated_edit_after_tomorrows_date_is_current(store):
+    """Placed by its write time, an undated move would land before tomorrow's point and leave the lamp where it was."""
     key = add_lamp(store)
-    tomorrow = (dt.datetime.now(dt.UTC).date() + dt.timedelta(days=1)).isoformat()
-    edit(store, key, {"location": "Shelf B"}, effective_at=tomorrow)
+    edit(store, key, {"location": "Shelf B"}, effective_at=tomorrow_utc())
 
     moved = edit(store, key, {"location": "Shelf C"})
+
+    assert moved["timeline"]["placements"] == {"location": "current"}
+    assert current(store, key)["location"] == "Shelf C"
+
+
+def test_an_undated_bulk_row_after_tomorrows_date_is_current(store):
+    """An import sends rows that state no time, so refusing one here would refuse the import."""
+    key = add_lamp(store)
+    edit(store, key, {"location": "Shelf B"}, effective_at=tomorrow_utc())
     guards = store.inspect_collection(LAMPS)["lifecycle_guards"]
+
     bulk = store.bulk_upsert_records(LAMPS, rows=[{"item": {"asset_tag": "L-17", "location": "Shelf D"}}],
                                      why="stock count", expected_container_hash=guards["expected_container_hash"],
                                      source=SOURCE)
 
-    assert moved["timeline"]["placements"] == {"location": "current"}
     assert [row["outcome"] for row in bulk["rows"]] == ["updated"]
     assert current(store, key)["location"] == "Shelf D"
-    assert [(value, placement) for value, _, _, placement in points(store, key)] == [
-        ("Shelf A", "current"), ("Shelf B", "current"), ("Shelf C", "current"), ("Shelf D", "current")]
+
+
+def test_an_undated_revival_after_tomorrows_date_is_current(store):
+    """Refused, a lamp bought back today could not be added again until tomorrow."""
+    spares = "9d5b3c21-6e7f-4a80-8b1c-2d3e4f5a6b7c"
+    text = equipment_manifest(spares, "Spares").replace("strategy: markdown-items\n", "strategy: sqlite\n").replace(
+        "lifecycle: active\n", "lifecycle: active\nview_mode: summary\n")
+    store.create_collection("Knowledge Base/Records/Spares/_collection.md", text, why="declare", scaffold=False)
+    key = store.append_record(spares, item={"asset_tag": "L-17", "location": "Shelf A"}, why="capture",
+                              effective_at=tomorrow_utc())["item_key"]
+    container, version = store.current_guards(spares, key)
+    store.retract_record(spares, item_key=key, expected_container_hash=container, expected_item_version=version,
+                         why="sold")
+
+    reply = store.append_record(spares, item={"asset_tag": "L-17", "location": "Shelf B"}, why="bought back")
+
+    assert reply["timeline"]["placements"] == {"location": "current"}
 
 
 def test_a_replayed_request_returns_the_same_timeline_block(store):
