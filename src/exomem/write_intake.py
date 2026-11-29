@@ -104,7 +104,7 @@ _FINAL_NOTICE_SECONDS = 0.05
 _SCOPED_RETRY_SQL_SECONDS = 0.05
 _UNRESOLVED_CACHE_LIMIT = 256
 _RETRY_BINDING_COLUMNS = (
-    "intake.id, intake.seq, intake.principal, intake.state, intake.accepted_at, intake.finished_at, "
+    "intake.id, intake.seq, intake.principal, intake.state, intake.accepted_at, intake.finished_at, intake.error_code, "
     f"{write_intake_access.retry_deadline_sql()} AS retry_deadline"
 )
 _SCOPE_BATCH_SECONDS = 0.1
@@ -1501,13 +1501,16 @@ def _finish_failed(
     vault_root: Path, claim: _Claim, code: str, refusal: Mapping[str, Any], rolled_back: bool = False,
 ) -> None:
     now = time.time()
+    stored_code = code
+    if code == write_intake_access.COMMITTED_FAILURE_CODE and write_intake_access.failure_commit_status(refusal) is True:
+        stored_code = write_intake_access.CONFIRMED_CLEANUP
     with _write(vault_root) as conn:
         finished = conn.execute(
             "UPDATE intake SET state = ?, owner = NULL, error_code = ?, error = ?, updated_at = ?, "
             "commit_reached = CASE WHEN ? THEN 0 ELSE commit_reached END, "
             "finished_at = ? WHERE id = ? AND state = ? AND generation = ? "
             f"RETURNING {write_intake_access.retry_deadline_sql()}",
-            (FAILED, code, _report_json(dict(refusal)), now, rolled_back, now, claim.id, APPLYING, claim.generation),
+            (FAILED, stored_code, _report_json(dict(refusal)), now, rolled_back, now, claim.id, APPLYING, claim.generation),
         ).fetchone()
     if finished is None:
         log.warning("write intake dropped a stale finish of %s", claim.id)
@@ -1801,7 +1804,9 @@ class Admission:
             outcome = json.loads(payload["outcome"]) if payload["outcome"] else {}
             return self._applied_answer(row["id"], outcome)
         if row["state"] == FAILED:
-            if row["retry_deadline"] == float("inf"):
+            if row["error_code"] == write_intake_access.CONFIRMED_CLEANUP:
+                return _index_answer(row["id"], FAILED, committed=True)
+            if row["retry_deadline"] == float("inf") or row["error_code"] == write_intake_access.COMMITTED_FAILURE_CODE:
                 return _index_answer(row["id"], FAILED)
             failure = json.loads(payload["error"]) if payload["error"] else {}
             return _index_answer(row["id"], FAILED, committed=write_intake_access.failure_commit_status(failure))
@@ -2382,8 +2387,14 @@ def _view(row: sqlite3.Row, *, full: bool, position: int | None, details: bool =
     if row["state"] == FAILED:
         if row["unresolved_effect"] and row["error_code"] != write_intake_access.UNKNOWN_EFFECT:
             view["error"] = _unproved_replay_effect().as_public_dict()
+        elif row["error_code"] == write_intake_access.CONFIRMED_CLEANUP:
+            view["error"] = {"code": write_intake_access.COMMITTED_FAILURE_CODE, "outcome": {"committed": True}}
+            if details and row["error"]:
+                view["error"] = json.loads(row["error"])
+        elif details and row["error"] and row["error_code"] != write_intake_access.COMMITTED_FAILURE_CODE:
+            view["error"] = json.loads(row["error"])
         else:
-            view["error"] = json.loads(row["error"]) if details and row["error"] else {"code": row["error_code"]}
+            view["error"] = {"code": row["error_code"]}
     if row["state"] == APPLIED:
         view["finished_at"] = _iso(row["finished_at"])
         if full and details:

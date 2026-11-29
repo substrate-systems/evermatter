@@ -4452,6 +4452,7 @@ def commit_prepared_creation_draft(
     validation already ran when ``prepared`` was built.
     """
     root = Path(vault_root).absolute()
+    page_write_error = None
     try:
         relation_disposition = normalize_relation_disposition(relation_disposition)
         identity = prepared.identity
@@ -4616,6 +4617,9 @@ def commit_prepared_creation_draft(
                         )
                     finally:
                         semantic_index.reset_parent_states(state_token)
+            except vault.BatchWriteError as error:
+                page_write_error = error
+                raise
             except vault.CreateOnlyConflict as error:
                 if error.target == destination:
                     raise RelationReviewError(
@@ -4673,8 +4677,8 @@ def commit_prepared_creation_draft(
     except RelationReviewError:
         raise
     except Exception as error:
-        if isinstance(error, vault.BatchWriteError) and error.committed:
-            # Preserve the canonical commit disposition for writer recovery.
+        if page_write_error is not None and error is page_write_error and page_write_error.committed:
+            # A prerequisite batch can commit without saving the requested page.
             raise
         raise _translate(error) from error
 

@@ -504,17 +504,55 @@ def test_acceptance_cannot_replace_a_claim_that_settled_after_the_scout(vault, m
     assert [row["ref"] for row in write_intake.read(vault)["items"]] == [write_intake.ref_for(existing)]
 
 
-@pytest.mark.parametrize("restart", [False, True])
-def test_cleanup_failure_preserves_the_confirmed_commit(vault, managers, drainer, monkeypatch, restart):
-    from exomem import vault as vault_module
+def test_activation_bookkeeping_cleanup_does_not_confirm_a_page(vault, managers, drainer, monkeypatch):
+    from exomem import activation_manifest
 
     _, holder = managers
     claim_head = write_intake._claim_head
     monkeypatch.setattr(write_intake, "_claim_head", lambda _root: 0.05)
     command = _command("remember")
-    arguments = _remember_kwargs(vault, 28)
+    arguments = _remember_kwargs(vault, 30)
     with _Hold(holder, vault):
         ref = _send(command, vault, arguments)["queued_write"]["ref"]
+
+    manifest = activation_manifest.manifest_path(vault)
+    assert not manifest.exists()
+    cleanup = vault_module._cleanup_batch_workspaces
+    faulted = []
+
+    def fail_manifest_cleanup(workspaces, **kwargs):
+        retained = cleanup(workspaces, **kwargs)
+        if manifest.exists() and not faulted:
+            faulted.append(True)
+            return True
+        return retained
+
+    monkeypatch.setattr(vault_module, "_cleanup_batch_workspaces", fail_manifest_cleanup)
+    write_intake._apply(vault, claim_head(vault))
+    assert manifest.exists() and faulted == [True]
+    failed = _wait_for_state(vault, ref, "failed")
+    assert failed["error"].get("outcome", {}).get("committed") is not True
+    assert not _pages_titled(vault, "Queued save 30")
+
+
+@pytest.mark.parametrize("restart", [False, True])
+def test_cleanup_failure_preserves_the_confirmed_commit(vault, managers, drainer, monkeypatch, restart):
+    from exomem import access
+    from exomem import vault as vault_module
+
+    _, holder = managers
+    sender = replace(
+        local_owner_principal(surface="mcp"), client_binding=ClientBinding("https://issuer.invalid", "fixture-client"),
+        origin_session=OriginSessionBinding("fixture-login", "1", "mcp"),
+    )
+    monkeypatch.setattr(auth_sessions, "origin_login_state_sync",
+                        lambda _who, **_kwargs: auth_sessions.OriginLogin.VALID)
+    claim_head = write_intake._claim_head
+    monkeypatch.setattr(write_intake, "_claim_head", lambda _root: 0.05)
+    command = _command("remember")
+    arguments = _remember_kwargs(vault, 28)
+    with _Hold(holder, vault):
+        ref = _send(command, vault, arguments, principal=sender)["queued_write"]["ref"]
 
     cleanup = vault_module._cleanup_batch_workspaces
     faulted = []
@@ -546,9 +584,16 @@ def test_cleanup_failure_preserves_the_confirmed_commit(vault, managers, drainer
     received = _wait_for_state(vault, ref, "failed")
     assert received["error"]["code"] == "BATCH_CLEANUP_INCOMPLETE"
     assert received["error"]["outcome"]["committed"] is True
-    same = _send(command, vault, arguments)
+    same = _send(command, vault, arguments, principal=sender)
     assert same["queued_write"]["ref"] == ref and same["committed"] is True
     assert same["user_summary"].startswith("Saved earlier")
+    access.access_config_path(vault).write_text("excluded: ['Notes/**']\n", encoding="utf-8")
+    opaque = write_intake.read(vault, ref=ref, principal=sender)
+    assert opaque["user_summary"].startswith("Saved:")
+    assert "arguments" not in opaque["queued_write"]
+    assert opaque["queued_write"]["error"] == {
+        "code": "BATCH_CLEANUP_INCOMPLETE", "outcome": {"committed": True},
+    }
     assert len(_pages_titled(vault, "Queued save 28")) == 1
     assert faulted == [True]
 

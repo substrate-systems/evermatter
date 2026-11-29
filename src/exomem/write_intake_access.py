@@ -34,6 +34,8 @@ _RECENT_RETRY_ROWS = 16
 # An expiry range can still contain many older live duplicates. Keep its proof bounded.
 _RETRY_EXPIRY_ROWS = 256
 UNKNOWN_EFFECT = "MUTATION_OUTCOME_UNKNOWN"
+# Private terminal code recorded only after the requested batch confirms its commit.
+CONFIRMED_CLEANUP = "BATCH_CLEANUP_COMMIT_CONFIRMED"
 RETRY_ORIGIN_INDEX = "intake_retry_origin"
 RETRY_DEADLINE_INDEX = "intake_retry_deadline"
 _SCOPED_EXPIRY_INDEX = "intake_receipt_origin_expiry"
@@ -386,14 +388,10 @@ def failure_commit_status(refusal: Mapping[str, Any] | None) -> bool | None:
 
 
 def unresolved_effect_sql(row: str = "") -> str:
-    """Interpret older commit markers using only trusted terminal metadata."""
+    """Read commit confirmation from receipt metadata before loading any stored details."""
     prefix = f"{row}." if row else ""
-    confirmed_cleanup = (
-        f"CASE WHEN {prefix}error_code IS '{COMMITTED_FAILURE_CODE}' AND json_valid({prefix}error) "
-        f"THEN json_type({prefix}error, '$.outcome.committed') IS 'true' ELSE 0 END"
-    )
     return (f"({prefix}state = 'failed' AND ({prefix}error_code IS '{UNKNOWN_EFFECT}' OR "
-            f"({prefix}commit_reached AND NOT ({confirmed_cleanup}))))")
+            f"({prefix}commit_reached AND {prefix}error_code IS NOT '{CONFIRMED_CLEANUP}')))")
 
 
 def retry_deadline_sql(row: str = "") -> str:
@@ -577,7 +575,7 @@ def _install_scope_schema(conn: sqlite3.Connection) -> None:
                  "(SELECT 1 FROM intake_scoped_receipts WHERE receipt_scope = intake_legacy_aliases.access_scope "
                  "AND seq != OLD.seq); DELETE FROM intake_scoped_receipts WHERE seq = OLD.seq; END")
     conn.execute(f"CREATE TRIGGER intake_project_update AFTER UPDATE OF state, named_at, principal, origin, "
-                 f"accepted_at, finished_at, origin_ttl, error_code, error, commit_reached ON intake "
+                 f"accepted_at, finished_at, origin_ttl, error_code, commit_reached ON intake "
                  f"BEGIN {projection} ON CONFLICT(seq) DO UPDATE SET "
                  "receipt_scope=excluded.receipt_scope, origin=excluded.origin, state=excluded.state, "
                  "alias_scope=excluded.alias_scope, named_at=excluded.named_at, finished_at=excluded.finished_at, "
