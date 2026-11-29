@@ -525,9 +525,6 @@ def recheck_records_query_release(
                         or operation.uniform_summary_snapshot(state.collection_id) is None):
                     operation.refuse(_StaleQueryHistoryProjection)
                 operation._require_query_sources(state, owner_only=True)
-            current_access = access.publication_policy_snapshot(root)
-            if current_access is None or current_access.fingerprint != access_state[0]:
-                OperationAuthorization.refuse(_StaleQueryHistoryProjection)
             return access_state[0]
     except _StaleQueryHistoryProjection:
         raise

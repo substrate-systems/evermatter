@@ -38,7 +38,8 @@ from exomem.governance import connector_boundary, receipts
 @pytest.mark.parametrize("cut", [
     "before-admission", "during-writer-check", "after-commit", "queued-access-change", "queued-oversized-access",
     "revoked-during-proof", "receipt-storage-unavailable", "compatible-appends", "connector-restricted",
-    "new-hold", "access-after-store-read", "contributor-before-cutoff", "contributor-after-cutoff", "credential-reread",
+    "new-hold", "access-after-store-read", "access-comment-at-cutoff", "access-comment-after-cutoff",
+    "contributor-before-cutoff", "contributor-after-cutoff", "credential-reread",
 ])
 async def test_records_wire_disclosure_matches_the_sidecar_commit(
     managed, service, monkeypatch, tmp_path, surface, cut,  # noqa: F811 - shared pytest fixtures
@@ -82,6 +83,8 @@ async def test_records_wire_disclosure_matches_the_sidecar_commit(
     prepared, source_fixed = threading.Event(), threading.Event()
     real_origin_check = auth_sessions.origin_session_active
     committed_disclosures, credential_audits = [], []
+    source_proof_attempts = 0
+    proving_source = False
 
     def hold_writer():
         entered.set()
@@ -98,7 +101,8 @@ async def test_records_wire_disclosure_matches_the_sidecar_commit(
             retired.set()
         still_live = (cut.startswith("queued-") or cut in {"receipt-storage-unavailable", "compatible-appends",
                       "connector-restricted", "new-hold", "access-after-store-read", "contributor-before-cutoff",
-                      "contributor-after-cutoff", "credential-reread"} or not retired.is_set())
+                      "contributor-after-cutoff", "credential-reread", "access-comment-at-cutoff",
+                      "access-comment-after-cutoff"} or not retired.is_set())
         return still_live and await real_origin_check(who)
 
     real_append = receipts.append_event
@@ -157,8 +161,23 @@ async def test_records_wire_disclosure_matches_the_sidecar_commit(
     monkeypatch.setattr(receipts, "_receipt_append_target", prepare)
     monkeypatch.setattr(service.manager, "validate_fencing_token", verify_writer)
     release_proof = governance.recheck_records_query_release
+    require_sources = governance.OperationAuthorization._require_query_sources
+
+    def edit_access_comment(root):
+        access.access_config_path(root).write_text("excluded: []\n# A comment change only\n", encoding="utf-8")
+        retired.set()
+
+    def change_after_proving_sources(operation, *args, **kwargs):
+        require_sources(operation, *args, **kwargs)
+        if proving_source and not retired.is_set():
+            edit_access_comment(root)
+
+    if cut == "access-comment-at-cutoff":
+        monkeypatch.setattr(governance.OperationAuthorization, "_require_query_sources", change_after_proving_sources)
 
     def check_source(root, handle, proof):
+        nonlocal source_proof_attempts, proving_source
+        source_proof_attempts += 1
         if cut == "credential-reread" and not retired.is_set():
             retired.set()
             governance.OperationAuthorization.refuse(governance._StaleQueryHistoryProjection)
@@ -181,11 +200,17 @@ async def test_records_wire_disclosure_matches_the_sidecar_commit(
                     "VALUES ('held-during-wire-read', ?, 'write-refusal', '{}')", (CID,),
                 )
             retired.set()
-        stamp = release_proof(root, handle, proof)
+        proving_source = True
+        try:
+            stamp = release_proof(root, handle, proof)
+        finally:
+            proving_source = False
         source_fixed.set()
         if cut == "access-after-store-read":
             access.access_config_path(root).write_text("excluded: ['Records/**']\n", encoding="utf-8")
             retired.set()
+        if cut == "access-comment-after-cutoff" and not retired.is_set():
+            edit_access_comment(root)
         if cut in {"revoked-during-proof", "connector-restricted"}:
             retired.set()
         return stamp
@@ -278,7 +303,12 @@ async def test_records_wire_disclosure_matches_the_sidecar_commit(
                     assert not committed_disclosures
                 else:
                     assert "Witnessed row" in response.text and len(committed_disclosures) <= 1
-            elif cut in {"new-hold", "access-after-store-read"}:
+            elif cut in {"access-after-store-read", "access-comment-at-cutoff", "access-comment-after-cutoff"}:
+                assert source_proof_attempts == 1
+                assert "Witnessed row" not in response.text
+                assert "COLLECTION_STORE_BUSY" in response.text
+                assert not committed_disclosures
+            elif cut == "new-hold":
                 assert "Witnessed row" not in response.text
                 assert "COLLECTION_STORE_BUSY" in response.text
                 assert not committed_disclosures

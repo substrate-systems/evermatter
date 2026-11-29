@@ -9765,9 +9765,8 @@ def invoke_command(
                     if (current_access is None or current_access.fingerprint != access_stamp
                             or not lifecycle.receipt_markers_absent(root, request_budget.checkpoint)):
                         if detached is not None:
-                            store_governance.OperationAuthorization.refuse(
-                                store_governance._StaleQueryHistoryProjection,
-                            )
+                            # A retry after the source cutoff could select a later snapshot.
+                            raise store_connection.busy("Records authority changed before the query could be released")
                         raise AuthorizationContextUnavailable()
                     if transport_release is not None:
                         transport_release.require_boundary()
