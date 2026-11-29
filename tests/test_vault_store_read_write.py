@@ -33,7 +33,15 @@ from exomem import vault as vault_module
 from exomem.cli_ops import OpError
 from exomem.collection_store import connection
 from exomem.collection_store.writer import CollectionWriter
-from exomem.vault_store import ownership, read, write
+from exomem.vault_store import (
+    derivation,
+    lineage_bindings,
+    lineage_pending,
+    ownership,
+    page_lifetimes,
+    read,
+    write,
+)
 
 LIMIT = 1 << 20
 NEW = "Knowledge Base/Notes/Gamma.md"
@@ -511,6 +519,58 @@ def test_a_new_page_at_a_moved_pages_old_path_is_never_renamed_away(stored, writ
     write.commit(writer, move(BETA, MOVED))
     write.commit(writer, put(BETA, EDITED))
     assert queue(stored) == [(BETA, "write", None), (MOVED, "write", None)]
+
+
+def test_canonical_binding_keeps_its_legacy_page_identity_through_move_reuse_and_retirement(
+    stored, writer, monkeypatch,
+):
+    original = stored_body(stored, BETA)
+    assert b"exomem_id:" not in original
+    with writer.handle.transaction() as tx:
+        page_lifetimes.create_schema(tx)
+        lineage_pending.create_schema(tx)
+    cursor = ""
+    with monkeypatch.context() as patch:
+        patch.setattr(derivation, "BATCH_PAGES", 1)
+        while True:
+            with writer.handle.transaction() as tx:
+                following = page_lifetimes.bootstrap(tx, cursor)
+            if following is None:
+                break
+            assert following > cursor
+            cursor = following
+    assert stored_body(stored, BETA) == original
+
+    with writer.handle.transaction() as tx:
+        source = page_lifetimes.by_path(tx, [BETA])[BETA]
+        citer = page_lifetimes.by_path(tx, [ALPHA])[ALPHA]
+        binding = lineage_bindings.Binding(citer.identity, "source", source.identity)
+        prep = lineage_pending.Preparation(0, "bind-source")
+        lineage_pending.begin_preparation(tx, prep)
+        lineage_pending.stage_bindings(tx, prep, [lineage_bindings.Change(binding)])
+        assert lineage_pending.advance_preparation(tx, prep)
+        lineage_pending.activate(tx, prep)
+
+    with read.snapshot(stored) as pinned:
+        assert page_lifetimes.by_identity(pinned.connection, [source.identity])[source.identity] == source
+        moved = write.commit(writer, move(BETA, MOVED))
+        replacement = write.commit(writer, put(BETA, EDITED))
+        with read.snapshot(stored, join_request=False) as fresh:
+            pages = page_lifetimes.by_path(fresh.connection, [MOVED, BETA])
+            assert (pages[MOVED].identity, pages[MOVED].revision) == (source.identity, moved.revision)
+            assert pages[BETA].identity != source.identity
+            assert pages[BETA].revision == replacement.revision
+            assert lineage_bindings.current(fresh.connection, [citer.identity]) == (binding,)
+
+        gone = write.commit(writer, write.StoreChange(
+            write.Origin.GOVERNED, "remove source", deletes=(write.PageDelete(MOVED),),
+        ))
+        with read.snapshot(stored, join_request=False) as fresh:
+            assert page_lifetimes.by_identity(fresh.connection, [source.identity, "unknown"]) == {
+                source.identity: page_lifetimes.Lifetime(source.identity, None, None, None, gone.revision),
+            }
+            assert lineage_bindings.current(fresh.connection, [citer.identity]) == (binding,)
+        assert page_lifetimes.by_identity(pinned.connection, [source.identity])[source.identity] == source
 
 
 def manifest(root):

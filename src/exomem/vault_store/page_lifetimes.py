@@ -1,0 +1,101 @@
+"""Keep a canonical page identity independent of its path and public reference."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Sequence
+from dataclasses import dataclass
+from sqlite3 import Connection
+
+from . import derivation, ownership
+
+
+@dataclass(frozen=True, slots=True)
+class Lifetime:
+    identity: str
+    path: str | None
+    revision: int | None
+    frontmatter_json: str | None
+    retired_revision: int | None
+
+
+def create_schema(tx: Connection) -> None:
+    tx.execute("""CREATE TABLE IF NOT EXISTS store_page_lifetimes (
+        identity TEXT PRIMARY KEY,
+        path TEXT UNIQUE,
+        retired_revision INTEGER CHECK (retired_revision > 0),
+        CHECK ((path IS NULL) = (retired_revision IS NOT NULL))
+    ) STRICT, WITHOUT ROWID""")
+
+
+def installed(conn: Connection) -> bool:
+    """Older owner schemas may still be serving while the owner pass is pending."""
+    return conn.execute(
+        "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'store_page_lifetimes'",
+    ).fetchone() is not None
+
+
+def _ensure(tx: Connection, paths: Sequence[str]) -> None:
+    if paths:
+        tx.execute(
+            "INSERT INTO store_page_lifetimes(identity, path) "
+            "SELECT lower(hex(randomblob(16))), page.path FROM json_each(?) AS wanted "
+            "CROSS JOIN store_pages AS page INDEXED BY store_pages_meta ON page.path = wanted.value "
+            "WHERE NOT EXISTS (SELECT 1 FROM store_page_lifetimes AS held WHERE held.path = page.path) "
+            "ON CONFLICT(path) DO NOTHING",
+            (json.dumps(paths),),
+        )
+
+
+def bootstrap(tx: Connection, after: str) -> str | None:
+    """Give one batch of existing Markdown pages identities, without editing their bytes."""
+    paths = [path for (path,) in tx.execute(
+        "SELECT path FROM store_pages INDEXED BY store_pages_meta WHERE path > ? ORDER BY path LIMIT ?",
+        (after, derivation.BATCH_PAGES),
+    )]
+    _ensure(tx, [path for path in paths if ownership.is_markdown(path)])
+    return paths[-1] if len(paths) == derivation.BATCH_PAGES else None
+
+
+def apply(
+    tx: Connection, revision: int, *, puts: Sequence[str], deletes: Sequence[str], moves: Sequence[tuple[str, str]],
+) -> None:
+    """Keep identity changes in the canonical transaction that applies these disjoint page changes."""
+    if deletes:
+        tx.execute(
+            "UPDATE store_page_lifetimes SET path = NULL, retired_revision = ? "
+            "WHERE path IN (SELECT value FROM json_each(?))",
+            (revision, json.dumps(deletes)),
+        )
+    if moves:
+        tx.execute(
+            "UPDATE store_page_lifetimes AS held SET path = wanted.value->>1 FROM json_each(?) AS wanted "
+            "WHERE held.path = wanted.value->>0",
+            (json.dumps(moves),),
+        )
+    _ensure(tx, [
+        *(path for path in puts if ownership.is_markdown(path)),
+        *(dst for src, dst in moves if ownership.is_markdown(src) or ownership.is_markdown(dst)),
+    ])
+
+
+def by_identity(conn: Connection, identities: Sequence[str]) -> dict[str, Lifetime]:
+    """Load live pages and confirmed retirements. A missing identity supplies no proof."""
+    return {page.identity: page for page in _load(conn, identities, "identity")}
+
+
+def by_path(conn: Connection, paths: Sequence[str]) -> dict[str, Lifetime]:
+    """Bind authorized paths to their current canonical identities in the same snapshot."""
+    return {page.path: page for page in _load(conn, paths, "path") if page.path is not None}
+
+
+def _load(conn: Connection, keys: Sequence[str], column: str) -> list[Lifetime]:
+    if not conn.in_transaction:
+        raise ValueError("Page lifetime reads require a pinned store snapshot.")
+    return [Lifetime(*row) for row in conn.execute(
+        "SELECT held.identity, held.path, page.revision, page.frontmatter_json, held.retired_revision "
+        f"FROM json_each(?) AS wanted CROSS JOIN store_page_lifetimes AS held ON held.{column} = wanted.value "
+        "LEFT JOIN store_pages AS page INDEXED BY store_pages_meta ON page.path = held.path "
+        "WHERE page.revision IS NOT NULL OR held.retired_revision IS NOT NULL",
+        (json.dumps(keys),),
+    )]

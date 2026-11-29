@@ -31,6 +31,7 @@ from . import (
     lineage_pending,
     mode,
     ownership,
+    page_lifetimes,
     read,
     rederive,
     relationships,
@@ -1040,6 +1041,11 @@ def commit(
         for move in change.moves:
             _move_page(tx, move, revision, audit, media_allocation=move.src in retained_moves,
                        prepared=prepared.get(move.dst))
+        if (change.puts or change.deletes or change.moves) and page_lifetimes.installed(tx):
+            page_lifetimes.apply(
+                tx, revision, puts=[put.rel for put in change.puts], deletes=[page.rel for page in change.deletes],
+                moves=[(move.src, move.dst) for move in change.moves],
+            )
         for record in change.binaries:
             _record_binary(tx, record, revision, audit)
         for binary in change.binary_deletes:
