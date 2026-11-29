@@ -11,6 +11,9 @@ TEXT_OPS = frozenset({"contains", "icontains", "startswith"})
 NULL_STATE_OPS = frozenset({"is_null", "is_missing", "is_not_null"})
 PRESENCE_OPS = frozenset({"exists", "missing"})
 
+# This query field names canonical row identity, irrespective of the authored schema.
+ITEM_KEY_FIELD = "item_key"
+
 
 @dataclass(frozen=True, slots=True)
 class Source:

@@ -117,6 +117,30 @@ Read `rows` in a standard `query_records` reply. To include an export, pass a su
 | `discard` | Discard a held candidate with a reason. |
 | `describe` / `validate` | Read the contract or validate a proposed collection without committing it. |
 
+### Find a work by its exact title
+
+Pass `title` to `query_records` to find matching rows across native Records collections that declare a title field.
+For example, `{"title":"The Glass Harbor"}` matches that exact spelling and case. Add `collection` to check one collection.
+Each match carries the title, the released details, and references to the record and its collection.
+
+`coverage` reports whether the lookup checked all visible title declarations, checked some, or could not check any.
+A collection whose rules vary by row can leave coverage partial. If the reply includes `next_cursor`, pass it as `more`
+with the same title, collection and limit to read the next page.
+
+To include a native Records collection, declare its title field and a single-field index on it in the manifest.
+The title must be a string field. Choose optional scalar details that help a reader distinguish rows with the same title.
+
+```yaml
+title_lookup:
+  field: work_name
+  details: [edition]
+indexes:
+  by_title:
+    keys: [{field: work_name}]
+```
+
+The index must be ready before the lookup can check the collection. Use the ordinary manifest revision to set up an existing collection.
+
 ## Collections in the store
 
 An admitted collection keeps its canonical declaration, rows, versions and audit

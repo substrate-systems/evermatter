@@ -208,9 +208,39 @@ def mapping_classes(mapping, manifest, fmt):
 
 def _bound_mappings(conn, manifest):
     """The ``(declared mapping, format)`` of every import job the collection has bound."""
-    bound = (json.loads(encoded)["mapping"] for (encoded,) in conn.execute(
-        "SELECT binding_json FROM import_jobs WHERE collection_id=?", (manifest.collection_id,)))
-    return [(mapping["declared"], mapping["format"]) for mapping in bound]
+    return [_import_mapping(encoded) for (encoded,) in conn.execute(
+        "SELECT binding_json FROM import_jobs WHERE collection_id=?", (manifest.collection_id,))]
+
+
+def _import_mapping(encoded):
+    mapping = json.loads(encoded)["mapping"]
+    return mapping["declared"], mapping["format"]
+
+
+def catalogue_mappings(conn, collection_ids, *, max_rows, max_bytes, check):
+    """Bound the import catalogue before loading the mappings of the selected collections."""
+    from ..query_engine.errors import QueryError
+
+    if not collection_ids:
+        return {}
+    # Older stores index jobs by status and identity. Read at most one bounded batch and take
+    # bindings only for the requested collections, so this work never grows without limit.
+    rows = conn.execute(
+        "SELECT collection_id,CASE WHEN collection_id IN (SELECT value FROM json_each(?)) "
+        "THEN binding_json END FROM import_jobs LIMIT ?",
+        (_json(collection_ids), max_rows + 1),
+    )
+    found, size = {}, 0
+    for ordinal, (cid, encoded) in enumerate(rows, start=1):
+        check()
+        if ordinal > max_rows:
+            raise QueryError("QUERY_COST_LIMIT")
+        if encoded is not None:
+            size += len(encoded.encode())
+            if size > max_bytes:
+                raise QueryError("QUERY_COST_LIMIT")
+            found.setdefault(cid, []).append(_import_mapping(encoded))
+    return found
 
 
 def location_key_fields(conn, manifest, pending=()):
@@ -228,9 +258,13 @@ def location_key_fields(conn, manifest, pending=()):
 
 def canonical_basis(conn, manifest):
     jobs = _bound_mappings(conn, manifest)
+    store_id = conn.execute("SELECT value FROM store_meta WHERE key='store_id'").fetchone()[0]
+    return _canonical_basis(manifest, jobs, store_id)
+
+
+def _canonical_basis(manifest, jobs, store_id):
     declarations = {_json([fmt, declared]) for declared, fmt in jobs}
     mappings, inferred = _mapping_authority(jobs, manifest)
-    store_id = conn.execute("SELECT value FROM store_meta WHERE key='store_id'").fetchone()[0]
     declaration = {name: _spec(spec) for name, spec in manifest.schema.fields.items()}
     digest = hashlib.sha256(b"exomem.collection-fields.v1\0" + _json([store_id, manifest.collection_id,
                                                                   declaration, sorted(mappings.items()), sorted(declarations),
@@ -288,8 +322,16 @@ class FieldPlan:
         return [(grant.id, grant.content_hash, grant.field_release) for grant in relevant]
 
 
-def resolve(operation, manifest):
-    basis, mapped, inferred = canonical_basis(operation.conn, manifest)
+@dataclass(frozen=True, slots=True)
+class CatalogueFields:
+    store_id: str
+    key_scheme: str
+    mappings: object
+
+
+def resolve(operation, manifest, *, catalogue: CatalogueFields | None = None):
+    basis, mapped, inferred = (canonical_basis(operation.conn, manifest) if catalogue is None else
+                              _canonical_basis(manifest, catalogue.mappings, catalogue.store_id))
     who = operation.who
     owner = raw_protection.is_owner(who) and raw_protection.has_unrestricted_access(operation.root, who)
     if owner:
@@ -341,16 +383,24 @@ def resolve(operation, manifest):
     tables = tuple(replace(table, columns=tuple(column for column in table.columns
                                                 if admits_member(selected, (table.field, column.field))))
                    for table in manifest.child_tables if table.field in selected)
+    lookup = manifest.title_lookup
+    if lookup is not None:
+        lookup = (replace(lookup, details=tuple(name for name in lookup.details if whole_value(selected.get(name))))
+                  if whole_value(selected.get(lookup.field)) else None)
     visible = replace(manifest, schema=replace(manifest.schema,
                       fields=MappingProxyType({name: spec for name, spec in manifest.schema.fields.items() if name in selected}),
                       natural_key=tuple(name for name in manifest.schema.natural_key if name in selected)),
-                      child_tables=tables)
+                      child_tables=tables, title_lookup=lookup)
     # A false refusal hides the unresolved field from recipients; accepting could disclose a private subtree.
     # The store records the scheme; a manifest parsed from its text carries the default.
-    scheme = operation.conn.execute("SELECT item_key_scheme FROM collections WHERE collection_id=?",
-                                    (manifest.collection_id,)).fetchone()
+    if catalogue is None:
+        scheme = operation.conn.execute("SELECT item_key_scheme FROM collections WHERE collection_id=?",
+                                        (manifest.collection_id,)).fetchone()
+        key_scheme = scheme[0] if scheme is not None else None
+    else:
+        key_scheme = catalogue.key_scheme
     key_withheld = len(visible.schema.natural_key) < len(manifest.schema.natural_key)
-    spelled = scheme is not None and scheme[0] == item_keys.ORDERED_V1 and key_withheld
+    spelled = key_scheme == item_keys.ORDERED_V1 and key_withheld
     return FieldPlan(basis, MappingProxyType(selected), visible, False, grants, item_key_withheld=spelled,
                      natural_key_withheld=key_withheld)
 

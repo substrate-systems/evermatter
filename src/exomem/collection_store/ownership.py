@@ -117,14 +117,20 @@ _PARSED: OrderedDict = OrderedDict()
 _PARSED_LOCK = threading.Lock()
 
 
-def declarations(root, conn, *, generation=1):
+def declarations(root, conn, *, generation=1, check=None):
     """Validate the complete immutable declaration namespace, also at verified ingestion boundaries."""
     sid = conn.execute("SELECT value FROM store_meta WHERE key=?", (schema.META_STORE_ID,)).fetchone()[0]
-    rows = conn.execute(
+    if check is not None:
+        check()
+        if conn.execute("SELECT 1 FROM collections ORDER BY collection_id LIMIT 1 OFFSET ?",
+                        (collections._MAX_DISCOVERY_CANDIDATES,)).fetchone() is not None:
+            raise unavailable()
+    candidates = conn.execute(
         "SELECT c.collection_id,c.manifest_path,c.source_path,c.layout,m.manifest_text,m.manifest_hash "
         "FROM collections c LEFT JOIN collection_manifests m ON m.collection_id=c.collection_id "
         "AND m.manifest_version=c.manifest_version ORDER BY c.collection_id"
-    ).fetchall()
+    )
+    rows = candidates.fetchall() if check is None else _bounded_rows(candidates, check)
     if any(text is None or tokens.manifest_hash(text) != digest for _cid, _path, _source, _layout, text, digest in rows):
         raise unavailable()
     # Every call rereads and rechecks the rows, so a re-proof still sees any change; only the parse of
@@ -139,7 +145,7 @@ def declarations(root, conn, *, generation=1):
     if cached is not None and planning_values.matches(cached[2]):
         marker, declared, _overlay = cached
     else:
-        marker, declared = _declarations(root, sid, rows, generation, planning_values)
+        marker, declared = _declarations(root, sid, rows, generation, planning_values, check=check)
         with _PARSED_LOCK:
             _PARSED[key] = (marker, declared, planning_values.dependency)
             _PARSED.move_to_end(key)
@@ -148,10 +154,28 @@ def declarations(root, conn, *, generation=1):
     return copy.deepcopy(marker), declared
 
 
-def _declarations(root, sid, rows, generation, planning_values):
+def _bounded_rows(candidates, check):
+    from ..query_engine.runtime import PROFILES
+
+    max_bytes = PROFILES["records"]["max_temp_bytes"]
+    rows, size = [], 0
+    for row in candidates:
+        check()
+        text = row[4]
+        length = len(text.encode()) if text is not None else 0
+        size += length
+        if length > collections._MAX_MANIFEST_BYTES or size > max_bytes:
+            raise unavailable()
+        rows.append(row)
+    return rows
+
+
+def _declarations(root, sid, rows, generation, planning_values, *, check=None):
     entries, declarations = [], []
     # Ownership is caller-independent; vocabulary admission can itself require this unfinished proof.
     for cid, path, source, layout, text, _digest in rows:
+        if check is not None:
+            check()
         manifest = collections.parse_manifest_bytes(root, path, text.encode(), planning_values=planning_values)
         if (manifest.collection_id, manifest.storage.source,
                 authority.store_layout(manifest.storage.strategy)) != (cid, source, layout):
@@ -165,7 +189,7 @@ def _declarations(root, sid, rows, generation, planning_values):
         "version": 2, "mode": "store", "default_authority": "file", "store_id": sid,
         "authority_epoch": 1, "collection_store_fence": {"capability": "collections-store-v1",
         "generation": generation}, "collections": entries,
-    }))
+    }), check=check)
     return marker, tuple(declarations)
 
 
@@ -192,10 +216,15 @@ def _coordinator_fence(client):
     return cached[client]
 
 
-def _canonical(root, conn, placement, recorded, *, private=False, restored=None, manager=None, status=None):
+def _canonical(root, conn, placement, recorded, *, private=False, restored=None, manager=None, status=None,
+               check=None):
+    if check is not None:
+        check()
+        if conn.execute("SELECT 1 FROM store_meta WHERE key=?", (authority.PENDING_CREATE,)).fetchone():
+            raise unavailable()
     meta = legacy_originals.metadata(conn)
     sid, instance = meta[schema.META_STORE_ID], meta[schema.META_INSTANCE_ID]
-    intent = authority.pending_create(conn)
+    intent = authority.pending_create(conn) if check is None else None
     active = False
     fence = None
     required = None
@@ -250,7 +279,8 @@ def _canonical(root, conn, placement, recorded, *, private=False, restored=None,
     if not active and not private and intent is None and not recorded and restored is None:
         # An incidental dark preview database cannot enroll a file-only vault.
         return Proof((placement, None), None)
-    marker, declared = declarations(root, conn, generation=1 if fence is None else max(1, fence.generation))
+    marker, declared = declarations(root, conn, generation=1 if fence is None else max(1, fence.generation),
+                                    check=check)
     if marker is None:
         if active or intent is not None:
             raise unavailable()
@@ -332,7 +362,7 @@ def read_snapshot(root):
         yield reader, proof
 
 
-def resolve(root, *, conn=None, private=False, path=None, manager=None):
+def resolve(root, *, conn=None, private=False, path=None, manager=None, check=None):
     """Read every declaration before any principal filter or candidate limit."""
     root = Path(root).resolve()
     try:
@@ -340,8 +370,17 @@ def resolve(root, *, conn=None, private=False, path=None, manager=None):
         path = connection.store_path(root) if path is None else Path(path)
         placement = (*placement, str(path.resolve()))
         if conn is not None:
-            return _canonical(root, conn, placement, recorded, private=private, manager=manager)
+            starts_snapshot = check is not None and not conn.in_transaction
+            if starts_snapshot:
+                conn.execute("BEGIN")
+            try:
+                return _canonical(root, conn, placement, recorded, private=private, manager=manager, check=check)
+            finally:
+                if starts_snapshot:
+                    conn.execute("ROLLBACK")
         if not path.exists():
+            if check is not None:
+                raise unavailable()
             from ..vault_portability import _checked_collection_replica_structure
             from . import replica
 
@@ -376,7 +415,8 @@ def resolve(root, *, conn=None, private=False, path=None, manager=None):
         # Ownership declarations use the unchanged metadata wire; payload reads still require the current schema.
         with connection.ownership_reader(path, reader_pool(root, path)) as reader:
             reader.execute("BEGIN")
-            return _canonical(root, reader, placement, recorded, private=private, manager=manager, status=status)
+            return _canonical(root, reader, placement, recorded, private=private, manager=manager, status=status,
+                              check=check)
     except (sqlite3.Error, OSError, ValueError, KeyError, TypeError, AttributeError, collections.CollectionError,
             connection.CollectionStoreError, held_fs.HeldFsError, RuntimeError):
         raise unavailable() from None
@@ -386,11 +426,12 @@ _READ: ContextVar[ReadScope | None] = ContextVar("collection_ownership_read", de
 
 
 class ReadScope:
-    def __init__(self, root, *, initial=None):
+    def __init__(self, root, *, initial=None, check=None):
         # A decision set's resolution scope resolves the root once; `finish` proves it again.
         self.root = state_paths.resolved_vault_path(root, expanduser=False)
         # A proof the caller made earlier skips this scope's own; `finish` still proves again and compares.
         self.initial = initial
+        self.check = check
         self.store_enrolled = False
         self.finished = False
 
@@ -408,7 +449,8 @@ class ReadScope:
             with guard:
                 self.initial = resolve(self.root, conn=None if writer is None else writer.connection,
                     private=writer is not None and not production_bound(self.root),
-                    path=writer.handle.path if writer is not None and not production_bound(self.root) else None)
+                    path=writer.handle.path if writer is not None and not production_bound(self.root) else None,
+                    check=self.check)
         return self.initial
 
     def finish(self):
@@ -427,7 +469,8 @@ class ReadScope:
             with state_paths.outside_resolution_scope(), state_paths.resolution_scope():
                 writer = bound_writer(self.root)
                 private = writer is not None and not production_bound(self.root)
-                current = resolve(self.root, private=private, path=writer.handle.path if private else None)
+                current = resolve(self.root, private=private, path=writer.handle.path if private else None,
+                                  check=self.check)
             if current.binding == self.initial.binding:
                 return
         except Exception:  # noqa: BLE001 - an unresolved final binding cannot release the earlier payload
@@ -450,12 +493,13 @@ class ReadScope:
 
 
 @contextmanager
-def read_scope(root, *, finalize=False, initial=None):
+def read_scope(root, *, finalize=False, initial=None, check=None):
     previous = _READ.get()
-    if previous is not None and previous.root == state_paths.resolved_vault_path(root, expanduser=False):
+    if (previous is not None and previous.root == state_paths.resolved_vault_path(root, expanduser=False)
+            and (check is None or previous.check is not None)):
         yield previous
         return
-    scope = ReadScope(root, initial=initial)
+    scope = ReadScope(root, initial=initial, check=check)
     token = _READ.set(scope)
     try:
         yield scope
