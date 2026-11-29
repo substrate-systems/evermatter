@@ -862,11 +862,10 @@ def dispatch(
 
                 if manifest.derived:
                     raise timeline.unavailable()
-                # The facade refused every other argument; these three can only hold their defaults here.
-                # nosemgrep: ep-word-set -- closed query_records argument names, fixed by the tool schema
-                for name in ("output_format", "include_agent_history", "expand_children"):
-                    args.pop(name, None)
-                return True, timeline_query.read(writer, manifest, timeline_query.parse(requested_timeline), **args)
+                # The facade refused every argument a timeline cannot take, so any other one holds its default.
+                companions = {name: value for name, value in args.items() if name in timeline_query.COMPANIONS}
+                return True, timeline_query.read(writer, manifest, timeline_query.parse(requested_timeline),
+                                                 **companions)
             if manifest.derived:
                 # The store holds none of a derived collection's rows, so the legacy arguments read them as a typed query.
                 from . import derived_query

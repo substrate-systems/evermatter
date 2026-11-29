@@ -654,7 +654,7 @@ def test_a_large_selection_before_the_build_is_refused_never_answered_short(lamp
 
     assert from_index_refusal.code == building.code == "TIMELINE_WARMING"
     assert 0 < building.details["progress"]["percent_built"] < 100
-    assert "retry_after_ms" in building.details["remediation"]
+    assert building.details["retry_after_ms"] > 0
 
 
 def test_writes_keep_a_built_index_current(typed_lamps, monkeypatch):
