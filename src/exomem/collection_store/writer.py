@@ -2916,6 +2916,17 @@ class CollectionWriter:
             self._publication.capture_previous(path)
         manifest_metadata, encoding, layout = self._item_write_context(manifest)
         parameters = self._item_parameters(manifest, key, values, body, path, txn, before, manifest_metadata, encoding)
+        if before is not None and not revived:
+            from ..governance import sensitivity_writes
+
+            try:
+                sensitivity_writes.require_owner_for_removal(
+                    self.root, f"row {key} of {manifest.title}",
+                    governance.subject_classes(before["governance_json"])
+                    - governance.subject_classes(parameters["governance_json"]),
+                )
+            except sensitivity_writes.SensitivityWriteRefused as error:
+                raise collections.CollectionError(error.code, str(error).split(": ", 1)[1]) from None
         version, payload, stored = parameters["row_version"], parameters["payload_hash"], parameters["values_json"]
         if before is None or revived:
             self._history_reselection(manifest.collection_id, new_row=True)

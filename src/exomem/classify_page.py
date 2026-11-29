@@ -44,15 +44,6 @@ def _held(front: Mapping[str, Any], field: str = sensitivity_classes.FIELD) -> t
     return tuple(item for item in value if isinstance(item, str)) if isinstance(value, list) else ()
 
 
-def _owner(root: Path) -> bool:
-    """The unrestricted owner: a fenced connector or any other audience cannot widen a page."""
-    from .governance import egress, raw_protection
-    from .governance.principal import effective_principal
-
-    who = effective_principal()
-    return raw_protection.is_owner(who) and not egress.caller_restricted(root, principal=who)
-
-
 def _inherited_now(root: Path, rel: str, text: str) -> frozenset[str]:
     """The classes the store proves this exact page representation inherits; none when unproven."""
     from .governance import membership
@@ -71,7 +62,7 @@ def _check_transition(root: Path, rel: str, text: str, before: Mapping[str, Any]
     Clearing a floor class and adding a mask class always need the owner. Removing an own class
     needs the owner while a policy selects by class. A mask names only a class the page holds now.
     """
-    from .governance import policy
+    from .governance import sensitivity_writes
 
     own_removed = set(_held(before)) - set(_held(after))
     floor_removed = set(_held(before, FLOOR)) - set(_held(after, FLOOR))
@@ -81,11 +72,11 @@ def _check_transition(root: Path, rel: str, text: str, before: Mapping[str, Any]
         widening.append(f"clearing {', '.join(sorted(floor_removed))} from `{FLOOR}`")
     if masked:
         widening.append(f"masking {', '.join(sorted(masked))}")
-    if own_removed and policy.load(root).sensitivity_scopes:
+    if own_removed and sensitivity_writes.class_policy_active(root):
         widening.append(f"removing own class {', '.join(sorted(own_removed))} while a policy selects by class")
-    if widening and not _owner(root):
+    if widening and not sensitivity_writes.unrestricted_owner(root):
         raise ClassifyError(
-            "SENSITIVITY_OWNER_REQUIRED",
+            sensitivity_writes.OWNER_REQUIRED,
             f"{'; '.join(widening)} on {rel} can release it to more readers, so only the owner can do it "
             "without a connector restriction. Ask the owner to run this classify, or leave the classes as they are.",
         )

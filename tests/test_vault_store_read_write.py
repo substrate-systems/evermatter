@@ -311,6 +311,40 @@ def test_fenced_owner_reads_a_released_summary_instead_of_the_persisted_rollup(s
     assert after == visible
 
 
+def test_under_a_class_policy_a_row_correction_cannot_drop_an_own_class_without_the_owner(
+    stored, writer, monkeypatch,  # noqa: F811
+):
+    """A permitted writer declassifying a row by correcting its `sensitivity` field."""
+    from test_collection_store_writer import CID, KEY, manifest_path, manifest_text
+    from test_governance_egress import SCOPE_ID
+
+    from exomem import structured_collections as collections
+    from exomem.governance import policy, sensitivity_writes
+    from exomem.governance.principal import library_scope
+
+    cid = "5b0c7f0e-2a51-4c7e-9a43-1f6f3c2b8d10"
+    manifest = manifest_text().replace(CID, cid).replace("Work", "Visits").replace(
+        "    count: {type: integer}\n", "    count: {type: integer}\n    sensitivity: {type: array, items: {type: string}}\n",
+    )
+    with library_scope():
+        writer.create_collection(manifest_path().replace("/Work/", "/Visits/"), manifest, why="create records",
+                                 scaffold=False)
+        first = writer.append_record(cid, item={"title": "Visit", "sensitivity": ["health"]}, item_key=KEY, why="log")
+        rule = f"governance_version: 1\nid: {SCOPE_ID}\nsensitivity: [health]\n"
+        compiled = policy.compile_documents({"scopes/health.yaml": rule.encode()})
+        monkeypatch.setattr(policy, "load", lambda _root: compiled)
+        # A writer who may correct the row but is not the unrestricted owner.
+        monkeypatch.setattr(sensitivity_writes, "unrestricted_owner", lambda _root: False)
+        correction = dict(item_key=KEY, expected_container_hash=first["after_container_hash"],
+                          expected_item_version=first["after_item_hash"], why="correct")
+
+        with pytest.raises(collections.CollectionError, match="SENSITIVITY_OWNER_REQUIRED"):
+            writer.update_record(cid, changes={"sensitivity": []}, **correction)
+        kept = writer.update_record(cid, changes={"title": "Visit, follow-up"}, **correction)
+
+    assert kept["before_item_hash"] == first["after_item_hash"]
+
+
 @pytest.mark.parametrize("committed", [False, True])
 def test_inherited_worker_snapshot_cannot_mix_revisions(stored, writer, committed):
     """A worker may join only the request's revision; a raced worker tells the caller to retry."""

@@ -24,6 +24,7 @@ from exomem import (
     writer_lease,
 )
 from exomem import server as server_module
+from exomem.governance import sensitivity_writes
 from exomem.vault import parse_frontmatter
 from exomem.vocabulary import registry
 
@@ -264,7 +265,7 @@ def test_a_mask_names_only_a_class_the_page_holds_and_its_clear_reverts_only_for
     cleared = classify_page.classify(vault, path=SOURCE, sensitivity_mask=[], reason="health after all")
     assert cleared["sensitivity_mask"] == []
 
-    monkeypatch.setattr(classify_page, "_owner", lambda _root: False)
+    monkeypatch.setattr(sensitivity_writes, "unrestricted_owner", lambda _root: False)
     with pytest.raises(classify_page.ClassifyError) as refused:
         classify_page.classify(vault, path=SOURCE, reason="restore", revert_record=cleared["pointer_write"])
     assert refused.value.code == "SENSITIVITY_OWNER_REQUIRED"
@@ -282,7 +283,7 @@ def test_under_a_class_policy_only_the_owner_removes_an_own_class(vault: Path, m
     compiled = policy.compile_documents({"scopes/health.yaml": rule.encode()})
     monkeypatch.setattr(policy, "load", lambda _root: compiled)
     # A writer who can see the page but is not the unrestricted owner.
-    monkeypatch.setattr(classify_page, "_owner", lambda _root: False)
+    monkeypatch.setattr(sensitivity_writes, "unrestricted_owner", lambda _root: False)
     before = (vault / SOURCE).read_bytes()
 
     with pytest.raises(classify_page.ClassifyError) as refused:
@@ -290,7 +291,43 @@ def test_under_a_class_policy_only_the_owner_removes_an_own_class(vault: Path, m
 
     assert refused.value.code == "SENSITIVITY_OWNER_REQUIRED"
     assert (vault / SOURCE).read_bytes() == before
-    classify_page.classify(vault, path=SOURCE, sensitivity=["health", "identity"], reason="adding is fine")
+
+
+@pytest.mark.usefixtures("owner_scope")
+def test_a_read_that_releases_a_classified_page_asks_the_next_write_to_name_it(vault: Path) -> None:
+    """A read that gives no cue, so an agent that writes from the page leaves it out of `sources`
+    and the new page drops its classes."""
+    plain = commands.op_read_memory(vault, path=SOURCE)
+    classify_page.classify(vault, path=SOURCE, sensitivity=["health"], reason="a lab result")
+    classified = commands.op_read_memory(vault, path=SOURCE)
+
+    assert "sources_prompt" not in plain
+    assert classified["sources_prompt"] == sensitivity_writes.SOURCES_PROMPT
+    assert "health" not in classified["sources_prompt"]
+
+
+@pytest.mark.usefixtures("owner_scope")
+def test_a_page_outside_the_graph_takes_no_new_class_and_keeps_the_one_it_has(vault: Path) -> None:
+    """A class on a page no dependent can inherit from, which reads as protected lineage that does not exist;
+    or a refusal that stops every later edit of a page that was classified before the rule."""
+    from exomem import vault as vault_module
+
+    archived = vault / "Knowledge Base/_archive/Old visit.md"
+    archived.parent.mkdir(parents=True, exist_ok=True)
+    plain = "---\ntype: note\n---\n# Old visit\n"
+    archived.write_text(plain, encoding="utf-8")
+
+    with pytest.raises(ValueError, match=sensitivity_writes.UNTRACKED):
+        vault_module.batch_atomic_write(
+            [vault_module.PlannedWrite(archived, plain.replace("type: note\n", "type: note\nsensitivity: [health]\n"))],
+            vault_root=vault,
+        )
+    assert archived.read_text(encoding="utf-8") == plain
+
+    legacy = plain.replace("type: note\n", "type: note\nsensitivity: [health]\n")
+    archived.write_text(legacy, encoding="utf-8")
+    vault_module.batch_atomic_write([vault_module.PlannedWrite(archived, legacy + "\nA note.\n")], vault_root=vault)
+    assert archived.read_text(encoding="utf-8").endswith("A note.\n")
 
 
 @pytest.mark.parametrize("field", ["sensitivity", "sensitivity_mask"])

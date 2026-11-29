@@ -157,6 +157,11 @@ def floor_of(metadata: str) -> tuple[str, ...]:
     return tuple(_metadata(metadata).get(SENSITIVITY, ()))
 
 
+def subject_classes(metadata: str) -> frozenset[str]:
+    """The sensitivity classes a row's governance metadata records: its floor and its own."""
+    return frozenset(_metadata(metadata).get(SENSITIVITY, ()))
+
+
 def inherited_changed(before: str, after: str) -> bool:
     """Whether two manifest metadata values differ in what every row inherits: its projects or its sensitivity floor."""
     old, new = _metadata(before), _metadata(after)

@@ -1,0 +1,150 @@
+"""Write-boundary rules for sensitivity classes (OpenSpec propagate-sensitivity-through-derivation, D1).
+
+While a policy selects by class, removing a class can release a page or row to more readers. Only the
+unrestricted owner may do that. A fenced connector, a guest or any other audience keeps the classes
+it found, on every surface: classify, an edit, a replacement, a revert or a row correction.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Sequence
+from itertools import islice
+from pathlib import Path
+
+from .. import sensitivity_classes
+from ..vault import parse_frontmatter
+
+OWNER_REQUIRED = "SENSITIVITY_OWNER_REQUIRED"
+UNTRACKED = "SENSITIVITY_PAGE_UNTRACKED"
+
+
+class SensitivityWriteRefused(ValueError):
+    """A sensitivity rule refused the write; the message starts with its code."""
+
+    @property
+    def code(self) -> str:
+        return str(self).split(":", 1)[0]
+
+
+def unrestricted_owner(root: Path) -> bool:
+    """The owner with nothing withheld: a fenced owner connector does not count."""
+    from . import egress, raw_protection
+    from .principal import effective_principal
+
+    who = effective_principal()
+    return raw_protection.is_owner(who) and not egress.caller_restricted(root, principal=who)
+
+
+def class_policy_active(root: Path) -> bool:
+    from . import policy
+
+    return bool(policy.load(root).sensitivity_scopes)
+
+
+def require_owner_for_removal(root: Path, subject: str, removed: Iterable[str]) -> None:
+    """Refuse when `removed` names a class and a class policy is active, unless the owner writes."""
+    lost = sorted(set(removed))
+    if lost and class_policy_active(root) and not unrestricted_owner(root):
+        raise SensitivityWriteRefused(
+            f"{OWNER_REQUIRED}: removing {', '.join(lost)} from {subject} can release it to more readers "
+            "while a policy selects by class, so only the owner can do it. Keep those classes in the write, "
+            "or ask the owner to make the change."
+        )
+
+
+def check_page_writes(root: Path, writes: Sequence[tuple[str, str]]) -> None:
+    """Check planned Markdown pages, as (path, new text), against their committed classes.
+
+    A page the graph does not index takes no new class, because no dependent would inherit it. While a
+    policy selects by class, only the owner removes an own class. A class policy needs the store, so the
+    committed bytes come from one pinned store snapshot, read in bounded batches.
+    """
+    if not writes:
+        return
+    from ..epistemic_graph import _is_graph_page
+
+    untracked = [(rel, text) for rel, text in writes if not _is_graph_page(rel) and _declared(text)]
+    guarded = class_policy_active(root) and not unrestricted_owner(root)
+    checked = writes if guarded else untracked
+    if not checked:
+        return
+    held = _committed(root, [rel for rel, _text in checked])
+    for rel, text in untracked:
+        before = held.get(rel)
+        gained = _declared(text) - (_declared(before.decode("utf-8", "replace")) if before is not None else set())
+        if gained:
+            raise SensitivityWriteRefused(
+                f"{UNTRACKED}: {rel} is in a folder the graph does not index, so {', '.join(sorted(gained))} "
+                "would reach no page that cites it. Save the page in an indexed Knowledge Base folder, "
+                "or leave it unclassified."
+            )
+    if not guarded:
+        return
+    for rel, text in writes:
+        before = held.get(rel)
+        if before is not None:
+            old = sensitivity_classes.classes_of(parse_frontmatter(before.decode("utf-8", "replace"))[0])
+            new = sensitivity_classes.classes_of(parse_frontmatter(text)[0])
+            require_owner_for_removal(root, rel, set(old) - set(new))
+
+
+def _declared(text: str) -> set[str]:
+    """A page's own and floor classes, as its frontmatter writes them."""
+    from .. import page_fields
+
+    front = parse_frontmatter(text)[0]
+    floor = front.get(page_fields.INHERITED_SENSITIVITY_FIELD)
+    return {*sensitivity_classes.classes_of(front), *(str(item) for item in (floor if isinstance(floor, list) else ()))}
+
+
+def _committed(root: Path, rels: Iterable[str]) -> dict[str, bytes]:
+    """The committed bytes of the pages the store holds; a file vault holds them on disk."""
+    from ..vault_store import mode, read
+
+    if not mode.store_mode_active(root):
+        found: dict[str, bytes] = {}
+        for rel in dict.fromkeys(rels):
+            try:
+                found[rel] = (root / rel).read_bytes()
+            except OSError:
+                continue
+        return found
+    held: dict[str, bytes] = {}
+    with read.snapshot(root) as view:
+        paths = iter(dict.fromkeys(rels))
+        while batch := list(islice(paths, read.KEYS_PER_QUERY)):
+            held.update(view.bodies(batch))
+    return held
+
+
+#: The one line a read adds when it releases a page with classes. It names no class, so it tells a reader
+#: nothing the page itself does not, and it tells the next write how to carry the classes over.
+SOURCES_PROMPT = "If a write uses this page, name it in that write's `sources`."
+
+
+def holds_classes(root: Path, rel: str, frontmatter: dict, content_hash: str | None) -> bool:
+    """Whether a released page holds any effective class: its own, its floor less its mask, or inherited ones.
+
+    Inherited classes come from the store's proof for this exact representation. A page the store cannot prove
+    counts as holding classes, because a missing prompt would let the next write drop them.
+    """
+    from .. import page_fields
+    from ..vault_store import mode
+    from . import membership
+
+    def listed(field: str) -> set[str]:
+        value = frontmatter.get(field)
+        return {item for item in value if isinstance(item, str)} if isinstance(value, list) else set()
+
+    mask = listed(sensitivity_classes.MASK_FIELD)
+    if listed(sensitivity_classes.FIELD) or listed(page_fields.INHERITED_SENSITIVITY_FIELD) - mask:
+        return True
+    if content_hash is None or not mode.store_mode_active(root):
+        # Only the store derives inherited classes; a file vault has none beyond the page's own fields.
+        return False
+    try:
+        proof = membership.sensitivity_proofs(root, {rel: content_hash}).get(rel)
+    except membership.MembershipUnresolved:
+        return True
+    return proof is None or bool(proof.classes.effective)
+

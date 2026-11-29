@@ -946,3 +946,50 @@ def test_the_rows_that_governed_commands_commit_equal_a_cold_derivation_from_the
         comparison = verify.compare_tables(store, expected)
     assert comparison.tables, "the comparison must cover tables for this check to mean anything"
     assert comparison.differences == ()
+
+
+def test_under_a_class_policy_a_plain_edit_cannot_drop_an_own_class_without_the_owner(served, writer, monkeypatch):  # noqa: F811
+    """A permitted writer declassifying a stored page through an ordinary edit instead of classify."""
+    from test_governance_egress import SCOPE_ID
+
+    from exomem.governance import policy, sensitivity_writes
+
+    classified = "---\ntype: note\nsensitivity: [health]\n---\n# Gamma\n\nA lab result.\n"
+    vault_module.batch_atomic_write([planned(served, GAMMA, classified)], vault_root=served, post_commit_fanout=False)
+    rule = f"governance_version: 1\nid: {SCOPE_ID}\nsensitivity: [health]\n"
+    compiled = policy.compile_documents({"scopes/health.yaml": rule.encode()})
+    monkeypatch.setattr(policy, "load", lambda _root: compiled)
+    # A writer who may edit the page but is not the unrestricted owner.
+    monkeypatch.setattr(sensitivity_writes, "unrestricted_owner", lambda _root: False)
+
+    with pytest.raises(ValueError, match="SENSITIVITY_OWNER_REQUIRED"):
+        vault_module.batch_atomic_write(
+            [planned(served, GAMMA, classified.replace("sensitivity: [health]\n", ""))],
+            vault_root=served, post_commit_fanout=False,
+        )
+    assert store_rows(served, "SELECT body FROM store_pages WHERE path = ?", GAMMA) == [(classified.encode(),)]
+
+    kept = classified.replace("A lab result.", "A later lab result.")
+    vault_module.batch_atomic_write([planned(served, GAMMA, kept)], vault_root=served, post_commit_fanout=False)
+    assert store_rows(served, "SELECT body FROM store_pages WHERE path = ?", GAMMA) == [(kept.encode(),)]
+
+
+def test_a_record_names_its_sources_through_the_command_and_keeps_their_class(served, writer):  # noqa: F811
+    """A `sources` argument that the tool layer accepts and then drops, so the row never inherits a class."""
+    from test_collection_store_writer import CID, manifest_path, manifest_text
+
+    from exomem.governance.principal import library_scope
+
+    cid = "3f9e1d2c-7b6a-4e5d-8c4b-2a1f0e9d8c7b"
+    source = "Knowledge Base/Sources/Lab.md"
+    raw = "---\ntype: source\nexomem_id: 0c3a6e8f-1b2d-4c5e-9f7a-6b8c0d2e4f61\nsensitivity: [health]\n---\n# Lab\n"
+    with library_scope():
+        vault_module.batch_atomic_write([planned(served, source, raw)], vault_root=served, post_commit_fanout=False)
+        writer.create_collection(manifest_path().replace("/Work/", "/Labs/"),
+                                 manifest_text().replace("Work", "Labs").replace(CID, cid),
+                                 why="create records", scaffold=False)
+        added = commands.op_record_memory(served, action="append", collection=cid, item={"title": "Panel"},
+                                          why="log the panel", sources=[source])
+
+    assert added["outcome"] == "committed", added
+    assert store_rows(served, "SELECT classes FROM row_sensitivity_floor") == [('["health"]',)]

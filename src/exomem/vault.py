@@ -7649,6 +7649,15 @@ def _validate_batch_write_access(
     writer_lease.validate_active_collection_file_paths(
         vault_root, (target for write in writes for target in (write.path, *write.ensure_directories)),
     )
+    from .governance import sensitivity_writes
+
+    # Only a page's own Markdown carries its classes; binaries and machine-local state carry none.
+    sensitivity_writes.check_page_writes(vault_root, [
+        (write.path.resolve().relative_to(vault_resolved).as_posix(), write.content)
+        for write in writes
+        if isinstance(write.content, str) and write.path.suffix.lower() == ".md"
+        and not _batch_state_target(vault_root, write.path)
+    ])
 
 
 @contextmanager
