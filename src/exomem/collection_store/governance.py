@@ -1514,7 +1514,7 @@ class OperationAuthorization:
             return Decision(0)
         return self._subject_decision(subject, session=session, mutation=mutation)
 
-    def _finish_held_decision(self, decision, targets, *, session=True, mutation=None):
+    def _finish_held_decision(self, decision, targets, *, session=True, mutation=None, check=None):
         if targets is None:
             # A hold whose item cannot be read could follow any item, so only the owner sees it.
             owner = raw_protection.is_owner(self.who) and raw_protection.has_unrestricted_access(self.root, self.who)
@@ -1522,14 +1522,26 @@ class OperationAuthorization:
         if not targets:
             return decision
         # A held whole log view is released as the log view is: only when every row it shows is.
-        return egress._meet_decisions((decision, *(self._subject_decision(target, session=session, mutation=mutation)
-                                                   for target in targets)))
+        decisions = [decision]
+        for index, target in enumerate(targets):
+            if check is not None and index % 128 == 0:
+                check()
+            decisions.append(self._subject_decision(target, session=session, mutation=mutation))
+        result = egress._meet_decisions(decisions)
+        if check is not None:
+            check()
+        return result
 
     def _queued_held_decisions(self, cid, holds, *, session=True, record_visits, candidates=None):
         """Batch only holds with a nonzero base decision. Keep their independent proof states."""
+        from .. import request_budget
+
+        deadline, limit = record_visits
         decisions = {}
         visible = []
-        for subject in holds:
+        for index, subject in enumerate(holds):
+            if index % 128 == 0:
+                request_budget.checkpoint()
             before = self.undecided
             base = self._base_decision(subject, session=session)
             decisions[subject.basis.identity] = base, before == self.undecided
@@ -1552,6 +1564,7 @@ class OperationAuthorization:
             else:
                 whole_log |= shows_log
         by_key, whole = _queued_retained_targets(self.conn, cid, self.logical_vault_id, keys, whole_log, record_visits)
+        whole_checked = False
         for subject in visible:
             view = loaded.get(subject.row_id, (None, False))
             if view is None:
@@ -1559,10 +1572,15 @@ class OperationAuthorization:
             else:
                 key, shows_log = view
                 targets = by_key.get(key, ()) if key is not None else (whole if shows_log else ())
+                if key is None and shows_log and whole:
+                    # Reusing the scan still visits every retained row for another hold's decision.
+                    if whole_checked:
+                        deadline.charge_record_visits(len(whole), limit)
+                    whole_checked = True
             identity = subject.basis.identity
             base, proved = decisions[identity]
             before = self.undecided
-            decision = self._finish_held_decision(base, targets, session=session)
+            decision = self._finish_held_decision(base, targets, session=session, check=request_budget.checkpoint)
             decisions[identity] = decision, proved and before == self.undecided
         return decisions
 

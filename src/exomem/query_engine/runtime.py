@@ -9,6 +9,7 @@ import time
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, closing, contextmanager, nullcontext
 from contextvars import ContextVar
+from copy import copy
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -105,8 +106,15 @@ class Deadline:
         return _QueryCheckpoint(self, releasing=False)
 
     def queued_checkpoint(self):
-        """Carry the same wall deadline into an ordinary Records read."""
+        """Carry the request's remaining allowance into an ordinary Records read."""
         return _QueryCheckpoint(self, releasing=False, queued=True)
+
+    def _continue_on_thread(self, elapsed_ms: float) -> Deadline:
+        """Carry elapsed CPU onto this thread's clock and keep the wall and visit bounds."""
+        continued = copy(self)
+        continued._thread = threading.get_ident()
+        continued._cpu = time.thread_time() - elapsed_ms / 1000
+        return continued
 
     def remaining_record_visits(self, limit: int) -> int:
         return max(0, limit - self.records_visits)
@@ -138,6 +146,7 @@ class _QueryCheckpoint(request_budget.ReadCheckpoint):
         super().__init__(budget, bound_disclosure=releasing or queued, bound_store_reads=True,
                          wait_for_store_read_slot=releasing)
         self._query = query
+        self._queued_cpu_ms = query.elapsed_ms() if queued else 0
         self.queued = queued
         self.disclosure_committed = False
         self._commit_gate = threading.Lock() if queued else None
@@ -146,7 +155,7 @@ class _QueryCheckpoint(request_budget.ReadCheckpoint):
 
     def __call__(self) -> None:
         super().__call__()
-        query = self._query
+        query = (current_deadline() if self.queued else None) or self._query
         if threading.get_ident() == query._thread and query.elapsed_ms() >= query.cpu_ms:
             raise request_budget.ReadBudgetExhausted()
 
@@ -173,11 +182,20 @@ class _QueryCheckpoint(request_budget.ReadCheckpoint):
                 self._disclosure_cancelled = True
             return self._committing_disclosure
 
+    def worker_deadline(self) -> Deadline:
+        return self._query._continue_on_thread(self._queued_cpu_ms)
+
 
 def current_queued_checkpoint() -> _QueryCheckpoint | None:
     """Return the receipt-aware allowance of an ordinary Records fallback."""
     check = request_budget.current_checkpoint()
     return check if isinstance(check, _QueryCheckpoint) and check.queued else None
+
+
+def queued_worker_scope():
+    """Bind the queued Records allowance to the store worker's CPU clock."""
+    check = current_queued_checkpoint()
+    return deadline_scope(check.worker_deadline()) if check is not None else nullcontext()
 
 
 def charge_queued_record_visits(count: int) -> None:

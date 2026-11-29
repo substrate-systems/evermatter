@@ -120,7 +120,7 @@ def test_queued_partial_summary_charges_its_second_metadata_pass(store, monkeypa
     assert complete.rows == expected.rows and complete.snapshot == expected.snapshot
 
 
-def test_queued_whole_log_hold_charges_retained_rows_before_building_targets(store, monkeypatch):
+def test_queued_whole_log_holds_charge_each_use_of_the_retained_rows(store, monkeypatch):
     from test_collection_store_edit_back import HELD, SETTLED, holds, passes
     from test_collection_store_writer import KEY, OTHER, log_manifest_text, manifest_path
 
@@ -134,9 +134,10 @@ def test_queued_whole_log_hold_charges_retained_rows_before_building_targets(sto
     path = store.root / receipt["affected_paths"][0]
     _, manifest, _ = store._collection(CID)
     unstamped, _ = log_view.split_frame_stamp(manifest, path.read_bytes())
-    path.write_bytes(b"A note above the log.\n" + unstamped)
-    passes(store, 0.0, SETTLED, HELD + SETTLED)
-    assert [code for _, code, _ in holds(store)] == ["VIEW_INVALID"]
+    for prefix in (b"A note above the log.\n", b"Another note above the log.\n"):
+        path.write_bytes(prefix + unstamped)
+        passes(store, 0.0, SETTLED, HELD + SETTLED)
+    assert [code for _, code, _ in holds(store)] == ["VIEW_INVALID", "VIEW_INVALID"]
     container, version = store.current_guards(CID, KEY)
     store.retract_record(CID, item_key=KEY, expected_container_hash=container, expected_item_version=version,
                          why="retire one row after the hold")
@@ -145,18 +146,18 @@ def test_queued_whole_log_hold_charges_retained_rows_before_building_targets(sto
     expected = query(store, **arguments)
     assert [row["title"] for row in expected.rows] == ["Current"]
 
-    # The catalog reads one live row, the hold census and its matching metadata.
-    # The hold then needs both retained rows.
-    store.handle.release_cache.states.clear()
-    with monkeypatch.context() as short:
-        short.setitem(runtime.PROFILES["records"], "max_row_visits", 3)
-        with request_budget.checking(runtime.Deadline(1000).queued_checkpoint()):
-            with pytest.raises(collections.CollectionError) as failure:
-                query(store, **arguments)
-        assert failure.value.code == "QUERY_COST_LIMIT"
+    # The retained rows count once for each hold, even when both use the same SQL scan.
+    for limit in (8, 10):
+        store.handle.release_cache.states.clear()
+        with monkeypatch.context() as short:
+            short.setitem(runtime.PROFILES["records"], "max_row_visits", limit)
+            with request_budget.checking(runtime.Deadline(1000).queued_checkpoint()):
+                with pytest.raises(collections.CollectionError) as failure:
+                    query(store, **arguments)
+            assert failure.value.code == "QUERY_COST_LIMIT"
 
     store.handle.release_cache.states.clear()
-    monkeypatch.setitem(runtime.PROFILES["records"], "max_row_visits", 7)
+    monkeypatch.setitem(runtime.PROFILES["records"], "max_row_visits", 12)
     with request_budget.checking(runtime.Deadline(1000).queued_checkpoint()):
         complete = query(store, **arguments)
     assert complete.rows == expected.rows and complete.snapshot == expected.snapshot

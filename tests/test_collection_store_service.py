@@ -2060,20 +2060,28 @@ def test_a_records_query_returns_during_an_active_derivation_slice(service, monk
 @pytest.mark.parametrize("service", [sqlite_text(manifest_text().replace(
     "    count: {type: integer}\n", "    target_path: {type: string}\n",
 ))], indirect=True)
-@pytest.mark.parametrize("cut", ["before-append", "after-receipt", "receipt-free-access-change", "no-detached-writer"])
+@pytest.mark.parametrize("cut", [
+    "before-append", "cpu-before-append", "after-receipt", "receipt-free-access-change", "no-detached-writer",
+])
 def test_a_queued_records_fallback_returns_the_page_when_its_receipt_commits(service, monkeypatch, cut):
     from concurrent.futures import ThreadPoolExecutor
 
-    from exomem import access
+    from exomem import access, request_budget
     from exomem.governance import egress
     from exomem.governance.authorization_request import AuthorizationContextUnavailable
-    from exomem.query_engine.runtime import current_queued_checkpoint
+    from exomem.query_engine.runtime import PROFILES, Deadline, current_queued_checkpoint
 
     root, server = service.root, runtime._server(service.root)
     thread_time = time.thread_time
+    caller = threading.current_thread()
+    cpu_slice_seconds = 0.6 * PROFILES["records"]["timeout_ms"] / 1000
+    caller_cpu = worker_cpu = 0.0
 
     def worker_clock():
-        return thread_time() + (60 if threading.current_thread() is server.thread else 0)
+        thread = threading.current_thread()
+        if thread is server.thread:
+            return thread_time() + 60 + worker_cpu
+        return thread_time() + (caller_cpu if thread is caller else 0)
     page = call(root, "remember", title="Receipt witness", slug="receipt-witness", suggestions=False,
                 content="# Receipt witness\n\n- [operating constraint] Keep the witness.\n")["path"]
     assert call(root, "record_memory", action="append", collection=CID,
@@ -2082,6 +2090,7 @@ def test_a_queued_records_fallback_returns_the_page_when_its_receipt_commits(ser
     expected = call(root, "record_memory", **query)
     entered, release = threading.Event(), threading.Event()
     emit = egress.emit_boundary_receipt
+    queue_checkpoint = Deadline.queued_checkpoint
     receipts = []
 
     def occupy():
@@ -2092,7 +2101,13 @@ def test_a_queued_records_fallback_returns_the_page_when_its_receipt_commits(ser
         release.set()
         return False
 
+    def queue_after_using_cpu(deadline):
+        nonlocal caller_cpu
+        caller_cpu = cpu_slice_seconds
+        return queue_checkpoint(deadline)
+
     def emit_at_deadline(collector, **kwargs):
+        nonlocal worker_cpu
         checkpoint = current_queued_checkpoint()
         assert checkpoint is not None
         if cut == "receipt-free-access-change":
@@ -2100,6 +2115,8 @@ def test_a_queued_records_fallback_returns_the_page_when_its_receipt_commits(ser
             return False
         if cut == "before-append":
             checkpoint.budget.deadline = 0
+        if cut == "cpu-before-append":
+            worker_cpu = cpu_slice_seconds
         if emit(collector, **kwargs):
             receipts.append(True)
             checkpoint.budget.deadline = 0
@@ -2109,22 +2126,27 @@ def test_a_queued_records_fallback_returns_the_page_when_its_receipt_commits(ser
     with monkeypatch.context() as guarded, ThreadPoolExecutor(max_workers=1) as worker:
         if cut == "no-detached-writer":
             guarded.setattr(server.runtime, "_bootstrap", True)
+            ready = server.runtime.reporting_ready
 
-            def reporting_ready(_token):
+            def reporting_ready(token):
                 if threading.current_thread() is server.thread:
                     return True
-                release.set()
-                return False
+                if threading.current_thread() is caller and request_budget.store_read_checkpoint() is not None:
+                    release.set()
+                    return False
+                return ready(token)
 
             guarded.setattr(server.runtime, "reporting_ready", reporting_ready)
         else:
             guarded.setattr(connection, "records_snapshot_eligible", ordinary_route)
+        if cut == "cpu-before-append":
+            guarded.setattr(Deadline, "queued_checkpoint", queue_after_using_cpu)
         guarded.setattr(egress, "emit_boundary_receipt", emit_at_deadline)
         guarded.setattr(time, "thread_time", worker_clock)
         occupied = worker.submit(server.call, occupy, wake_maintenance=False)
         try:
             assert entered.wait(2)
-            if cut == "before-append":
+            if cut in {"before-append", "cpu-before-append"}:
                 with pytest.raises(OpError) as timeout:
                     call(root, "record_memory", **query)
                 assert timeout.value.code == "QUERY_TIMEOUT"

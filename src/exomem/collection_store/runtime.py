@@ -2421,6 +2421,7 @@ class StoreServer:
 
     def _serve(self, request):
         from ..governance import policy
+        from ..query_engine.runtime import queued_worker_scope
         from . import ownership
         from .preview import preview_store
 
@@ -2445,7 +2446,7 @@ class StoreServer:
                     # `invoke_command` proves again and compares, so a change since routing withholds the read.
                     scope.enter_context(ownership.read_scope(self.root, initial=request.initial))
                 # Checkout and cleanup may maintain canonical state; only the accepted read is cancellable.
-                with request_budget.checking(request.checkpoint):
+                with request_budget.checking(request.checkpoint), queued_worker_scope():
                     if request.checkpoint is not None:
                         request.checkpoint()
                     result = request.work()

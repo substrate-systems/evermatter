@@ -43,7 +43,7 @@ from exomem.query_engine.runtime import current_deadline
     "revoked-during-proof", "receipt-storage-unavailable", "compatible-appends", "connector-restricted",
     "new-hold", "access-after-store-read", "access-comment-at-cutoff", "access-comment-after-cutoff",
     "contributor-before-cutoff", "contributor-after-cutoff", "credential-reread", "deadline-in-final-marker-check",
-    "brief-writer-lock",
+    "brief-writer-lock", "revoked-at-connector-check",
 ])
 async def test_records_wire_disclosure_matches_the_sidecar_commit(
     managed, service, monkeypatch, tmp_path, surface, cut,  # noqa: F811 - shared pytest fixtures
@@ -62,10 +62,12 @@ async def test_records_wire_disclosure_matches_the_sidecar_commit(
     monkeypatch.setenv("EXOMEM_REST_API_KEY", REST_KEY)
     app = _real_app(tmp_path)
     identity = auth_sessions.SessionIdentity(github_user_id=OWNER_ID, github_login="example-owner")
-    local, _ = await server_auth.build_local_session_authority().issue(
+    local_authority = server_auth.build_local_session_authority()
+    public_authority = server_auth.build_session_authority(base_url=ISSUER)
+    local, _ = await local_authority.issue(
         client_id="local-fixture", scopes=list(local_ingress.LOCAL_SCOPES), identity=identity,
     )
-    public, _ = await server_auth.build_session_authority(base_url=ISSUER).issue(
+    public, _ = await public_authority.issue(
         client_id="public-fixture", scopes=["exomem:read"], identity=identity,
     )
 
@@ -107,7 +109,8 @@ async def test_records_wire_disclosure_matches_the_sidecar_commit(
         still_live = (cut.startswith("queued-") or cut in {"receipt-storage-unavailable", "compatible-appends",
                       "connector-restricted", "new-hold", "access-after-store-read", "contributor-before-cutoff",
                       "contributor-after-cutoff", "credential-reread", "access-comment-at-cutoff",
-                      "access-comment-after-cutoff", "deadline-in-final-marker-check", "brief-writer-lock"}
+                      "access-comment-after-cutoff", "deadline-in-final-marker-check", "brief-writer-lock",
+                      "revoked-at-connector-check"}
                       or not retired.is_set())
         return still_live and await real_origin_check(who)
 
@@ -222,6 +225,22 @@ async def test_records_wire_disclosure_matches_the_sidecar_commit(
         return stamp
 
     monkeypatch.setattr(governance, "recheck_records_query_release", check_source)
+    if cut == "revoked-at-connector-check":
+        loop = asyncio.get_running_loop()
+        require_boundary = RecordsRelease.require_boundary
+        authority, bearer = (public_authority, public) if surface == "mcp" else (local_authority, local)
+
+        async def revoke():
+            assert await authority.revoke_bearer(bearer, reason="fixture logout")
+            assert await authority.validate(bearer) is None
+
+        def check_boundary_then_revoke(release):
+            require_boundary(release)
+            assert source_fixed.is_set()
+            asyncio.run_coroutine_threadsafe(revoke(), loop).result(timeout=3)
+            retired.set()
+
+        monkeypatch.setattr(RecordsRelease, "require_boundary", check_boundary_then_revoke)
     if cut == "brief-writer-lock":
         require_boundary = RecordsRelease.require_boundary
 
