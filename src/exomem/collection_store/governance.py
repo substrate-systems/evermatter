@@ -539,11 +539,16 @@ def recheck_records_query_release(
         raise
 
 
-def records_head_unchanged(handle, expected: tuple[int, str | None]) -> bool:
-    """Check whether the contributor proof needs to be refreshed after the wire authority read."""
+def records_release_unchanged(handle, evidence: _CanonicalInspectionEvidence, head: tuple[int, str | None]) -> bool:
+    """Observe the canonical head and held-candidate eligibility together after the wire wait."""
+    state = evidence.query_sources
+    if state is None:
+        return False
     try:
         with connection.store_reader(handle.path) as reader:
-            return store_chain.recorded_head(reader) == expected
+            reader.execute("BEGIN")
+            return (store_chain.recorded_head(reader) == head
+                    and connection.records_snapshot_eligible(reader, state.collection_id))
     except sqlite3.Error as error:
         connection.refuse_locked_release(error)
         raise

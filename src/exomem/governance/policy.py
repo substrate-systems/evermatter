@@ -1396,7 +1396,7 @@ def outside_request_policy_snapshot() -> Iterator[None]:
 
 
 def _empty_release_guard(vault_root: Path):
-    """Prove that this vault has neither active governance nor a pending legacy mutation."""
+    """Return a clear guard, a known governance boundary, or unavailable proof."""
     from . import authorization_custody
 
     present, unsafe = _activation_store_family_probe(vault_root)
@@ -1407,21 +1407,21 @@ def _empty_release_guard(vault_root: Path):
         authorization_custody.KEYRING_FILE_ENV, authorization_custody.CONTROL_FILE_ENV,
     )):
         if present or os.path.lexists(root):
-            return None
+            return False
         try:
             control = authorization_custody.load_authorization_custody(vault_root, now=int(time.time())).control
         except (authorization_custody.AuthorizationCustodyUnavailable, OSError, RuntimeError, ValueError):
             return None
         if control.governance_enrolled:
-            return None
+            return False
     try:
         (root / ".policy-mutation.pending.json").lstat()
     except FileNotFoundError:
         return store_module.clear_legacy_policy_guard(vault_root)
-    return None
+    return False
 
 
-def _bounded_empty_policy_tree(root: Path) -> bool:
+def _bounded_empty_policy_tree(root: Path) -> bool | None:
     """Prove emptiness without opening a policy file or sorting the workspace."""
     from .. import request_budget
 
@@ -1443,13 +1443,13 @@ def _bounded_empty_policy_tree(root: Path) -> bool:
         current = pending.pop()
         stamp = directory_stamp(current)
         if stamp is None:
-            return False
+            return None
         scanned[current] = stamp
         with os.scandir(current) as entries:
             for entry in entries:
                 request_budget.checkpoint()
                 if remaining == 0:
-                    return False
+                    return None
                 remaining -= 1
                 if current == root and entry.name in pruned:
                     continue
@@ -1463,26 +1463,30 @@ def _bounded_empty_policy_tree(root: Path) -> bool:
     for directory, stamp in scanned.items():
         request_budget.checkpoint()
         if directory_stamp(directory) != stamp:
-            return False
+            return None
     return True
 
 
 @contextmanager
-def bounded_empty_release_policy(vault_root: Path) -> Iterator[bool]:
-    """Pin only a proven empty policy for a bounded detached release."""
+def bounded_empty_release_policy(vault_root: Path) -> Iterator[bool | None]:
+    """Pin a proved empty policy. False names known governance and None means the proof failed."""
     from .. import request_budget
 
     root = governance_root(vault_root)
     request_budget.checkpoint()
     try:
         before = _empty_release_guard(vault_root)
-        admitted = (before is not None and _bounded_empty_policy_tree(root)
-                    and _empty_release_guard(vault_root) == before)
+        if before is None or before is False:
+            empty = before
+        else:
+            empty = _bounded_empty_policy_tree(root)
+            if empty and _empty_release_guard(vault_root) != before:
+                empty = None
     except (OSError, sqlite3.Error, store_module.UnsupportedGovernanceSchema):
-        admitted = False
+        empty = None
     request_budget.checkpoint()
-    if not admitted:
-        yield False
+    if empty is not True:
+        yield empty
         return
     token = _REQUEST_POLICIES.set({str(root): EMPTY_POLICY})
     try:

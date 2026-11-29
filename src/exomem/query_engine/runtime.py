@@ -445,10 +445,10 @@ class ReadSession:
                 source = self.row_source(collection_id)
                 if source is not derived_rows.STORE and not uniform:
                     raise QueryError("QUERY_UNAVAILABLE", "a derived collection's rows are released whole or not at all")
-                if not self._visit_summary_rows:
+                if not self._visit_summary_rows or self.queued_records:
                     if not uniform:
                         raise QueryError("QUERY_UNAVAILABLE")
-                    # The detached legacy scan charges its own batches and computes totals.
+                    # The bounded Records scan charges its batches and computes the total itself.
                     count, predicate = None, "1"
                 elif uniform:
                     count = self.connection.execute(

@@ -9754,24 +9754,30 @@ def invoke_command(
                     if not lifecycle.receipt_markers_absent(root, request_budget.checkpoint):
                         store_governance.OperationAuthorization.refuse(store_governance._StaleQueryHistoryProjection)
                     head, access_stamp = store_governance.recheck_records_query_release(root, detached, records_proof)
-                if transport_release is not None:
-                    # Check the live origin after the coordinator and contributor proof.
-                    transport_release.require_origin()
-                if (detached is not None and transport_release is not None
-                        and not store_governance.records_head_unchanged(detached, head)):
-                    # A compatible append may leave the selected snapshot and every contributor releasable.
-                    _head, current_stamp = store_governance.recheck_records_query_release(root, detached, records_proof)
+                for attempt in range(2):
+                    if transport_release is not None:
+                        transport_release.require_origin()
+                    with policy.bounded_empty_release_policy(root) as empty:
+                        current_access = access.publication_policy_snapshot(root) if empty else None
+                        if (current_access is None or current_access.fingerprint != access_stamp
+                                or not lifecycle.receipt_markers_absent(root, request_budget.checkpoint)):
+                            if detached is not None:
+                                store_governance.OperationAuthorization.refuse(
+                                    store_governance._StaleQueryHistoryProjection,
+                                )
+                            raise AuthorizationContextUnavailable()
+                        if transport_release is not None:
+                            transport_release.require_boundary()
+                    if (detached is None or transport_release is None
+                            or store_governance.records_release_unchanged(detached, records_proof, head)):
+                        break
+                    if attempt:
+                        store_governance.OperationAuthorization.refuse(store_governance._StaleQueryHistoryProjection)
+                    # A compatible append can preserve the page's contributors. Refresh once, then check wire
+                    # and local authority again. Keep the last local checks after any remote wait.
+                    head, current_stamp = store_governance.recheck_records_query_release(root, detached, records_proof)
                     if current_stamp != access_stamp:
                         store_governance.OperationAuthorization.refuse(store_governance._StaleQueryHistoryProjection)
-                with policy.bounded_empty_release_policy(root) as empty:
-                    current_access = access.publication_policy_snapshot(root) if empty else None
-                    if (current_access is None or current_access.fingerprint != access_stamp
-                            or not lifecycle.receipt_markers_absent(root, request_budget.checkpoint)):
-                        if detached is not None:
-                            store_governance.OperationAuthorization.refuse(store_governance._StaleQueryHistoryProjection)
-                        raise AuthorizationContextUnavailable()
-                    if transport_release is not None:
-                        transport_release.require_boundary()
                 if detached is not None:
                     detached.admit_release()
                 yield

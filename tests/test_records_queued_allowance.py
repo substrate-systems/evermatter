@@ -11,7 +11,7 @@ from exomem.query_engine import runtime as query_runtime
 
 
 @pytest.mark.parametrize(("row_visits", "whole_read", "fits"), [
-    (1, False, False), (2, False, False), (6, False, True),
+    (1, False, False), (2, False, False), (4, False, True),
     (1, True, False), (2, True, False), (6, True, True),
 ])
 def test_queued_records_refuses_before_restarting_or_exceeding_its_allowance(

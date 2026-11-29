@@ -1592,8 +1592,8 @@ def append_event(
             # The existing exclusive transaction reads the policy guard, including in rollback journal mode.
             with store.receipt_policy_guard(vault_root, conn):
                 admit()
-        if check is not None and (event_type == "disclosure" or admit is not None):
-            # A Records credential-block receipt shares the caller's final commit gate.
+        if check is not None:
+            # The active read cutoff owns disclosure and credential-block appends.
             check.begin_disclosure_commit()
 
     with _receipt_lock(vault_root):

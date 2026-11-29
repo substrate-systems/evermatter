@@ -1834,8 +1834,11 @@ class StoreServer:
             if records_query:
                 from .. import access
 
-                if not scope.enter_context(policy.bounded_empty_release_policy(self.root)):
+                empty_policy = scope.enter_context(policy.bounded_empty_release_policy(self.root))
+                if empty_policy is False:
                     return ordinary(scope)
+                if empty_policy is None:
+                    raise connection.busy("the Records release policy could not be verified within its read allowance")
                 access_state = access.bounded_policy_state(self.root)
                 if access_state is None:
                     raise connection.busy("the Records Access policy could not be verified within its read allowance")

@@ -2171,7 +2171,7 @@ def test_a_queued_credential_block_cannot_append_after_the_caller_leaves(tmp_pat
     monkeypatch.setattr(receipts, "_receipt_append_target", cancel_after_preparation)
     with request_budget.checking(check), pytest.raises(request_budget.ReadBudgetExhausted):
         receipts.append_event(
-            root, event_type="credential_block", admit=lambda: None,
+            root, event_type="credential_block",
             payload={"count": 1, "redaction_count": 1, "command": "record_memory"},
         )
     assert not receipts.event_records(root)
@@ -2208,6 +2208,37 @@ def test_a_records_snapshot_refuses_a_wide_scan_before_point_reads(service):
             active.result(timeout=5)
     ordinary = server.call(lambda: call(root, "record_memory", **query), read_only=True, wake_maintenance=False)
     assert "Wide row" in [row["title"] for row in ordinary["rows"]]
+
+
+def test_a_held_records_query_returns_busy_when_policy_emptiness_cannot_be_proved(service):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from exomem.governance import policy
+
+    root, server = service.root, runtime._server(service.root)
+    governance = policy.governance_root(root)
+    governance.mkdir(parents=True, exist_ok=True)
+    for index in range(257):
+        (governance / f"fixture-{index}.txt").touch()
+    assert policy.load(root) is policy.EMPTY_POLICY
+    entered, release = threading.Event(), threading.Event()
+
+    def occupy():
+        entered.set()
+        assert release.wait(5)
+
+    with ThreadPoolExecutor(max_workers=1) as writer:
+        active = writer.submit(server.call, occupy, wake_maintenance=False)
+        try:
+            assert entered.wait(2)
+            with pytest.raises(OpError) as refused:
+                call(root, "record_memory", action="query", collection=CID, columns=["title"])
+            assert refused.value.code == "COLLECTION_STORE_BUSY"
+            assert "release policy" in refused.value.as_public_dict()["message"]
+            assert not active.done()
+        finally:
+            release.set()
+            active.result(timeout=5)
 
 
 def test_a_held_records_query_refuses_oversized_access_before_loading_it(service, monkeypatch):
