@@ -98,19 +98,22 @@ def resolve(
                     unit.unit_ref, path, name, located.state.parent_ref, require_projected=False,
                     semantic_fingerprint=unit.fingerprint if unit.anchor is None else None,
                 )
+                bound = prior
                 if unit.anchor is not None:
-                    # Preserve the chosen unit's old address when the repair changes its anchor.
                     locators = {(path, unit.anchor, parent_ref), (path, unit.anchor, None)}
                     existing = relationships.identities_at(snapshot.connection, locators)
-                    previous = existing.get((path, unit.anchor, parent_ref)) or existing.get((path, unit.anchor, None))
-                    if previous is not None:
+                    current = existing.get((path, unit.anchor, parent_ref)) or existing.get((path, unit.anchor, None))
+                    if current is not None:
                         if prior is not None:
                             raise OpError(
                                 "UNIT_REPAIR_TARGET_NAMED", "choose a unit without a separate stored identity",
                             )
-                        landing = replace(landing, identity=replace(landing.identity, id=previous.id), previous=previous)
-                if prior is not None:
-                    landing = replace(landing, identity=prior)
+                        bound = current
+                if bound is not None:
+                    # Keep the ID and bind it to the current parent, even after a page ID backfill.
+                    identity = replace(landing.identity, id=bound.id)
+                    previous = bound if bound.locator != identity.locator else None
+                    landing = replace(landing, identity=identity, previous=previous)
     probe = vault.PlannedWrite(root / path, changed, guard=guard)
     vault._validate_batch_write_access(root, (probe,))
     if choice == "retire":

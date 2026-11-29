@@ -1170,6 +1170,41 @@ def test_attach_a_detached_embed_to_another_unit_without_losing_its_reference(se
         assert unit_anchors.lookup(served, target.unit_ref) == detached
 
 
+def test_attach_after_page_id_backfill_keeps_the_saved_unit_address(served, writer):  # noqa: F811
+    from exomem import attention, audit, memory_refs
+
+    source = relationships.UnitIdentity("guide-unit", ALPHA, "guide")
+    detached = relationships.UnitIdentity("chart-unit", BETA, "chart")
+    original = b"---\ntitle: Beta\n---\n\n# Beta\n\n- [rule] Bring the chart. ^chart\n- [rule] Check the route. ^route\n"
+    referrer = b"# Alpha\n\n- [rule] Read the guide. ^guide\n\n![[Beta#^chart]]\n"
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Record the route and guide.", puts=(
+            write.PagePut(ALPHA, referrer), write.PagePut(BETA, original),
+        ), relationship_change=relationships.Change(
+            actor="owner", identities=(source, detached),
+            added=(relationships.Relationship("guide-to-chart", source.id, "supports", detached.id),),
+        ),
+    ))
+    write.commit(writer, write.StoreChange(
+        write.Origin.OUTSIDE_EDITOR, "Remove the chart rule in the editor.",
+        puts=(write.PagePut(BETA, original.replace(b"- [rule] Bring the chart. ^chart\n", b"")),),
+    ))
+    with principal.library_scope():
+        parent = memory_refs.backfill_ids(served, dry_run=False)["assigned_refs"][BETA]
+        report = attention.attention(served, categories=[audit.RELATIONSHIP_ORPHAN], record_surfacing=False)
+        [item] = [item for item in report.items if item.path == BETA]
+        saved = parent + "#route"
+        commands.op_maintain_memory(
+            served, mode="unit-reference-resolve", review_ref=item.ref, item_version=item.fingerprint,
+            choice="attach", target_unit_ref=saved, why="The route rule owns this reference.",
+        )
+        retained = commands.read_memory_stored(served, BETA, unit_ref=saved)
+        [embed] = commands.read_memory_stored(served, ALPHA, expand_embeds=True)["embeds"]["items"]
+    assert retained["unit"]["unit_ref"] == embed["unit_ref"] == parent + "#chart"
+    assert unit_anchors.lookup(served, saved) == relationships.UnitIdentity(detached.id, BETA, "chart", parent)
+    assert rows(served, "SELECT target_unit_id FROM store_relationships WHERE retired_revision IS NULL") == [(detached.id,)]
+
+
 def test_retire_a_detached_reference_keeps_authored_embed_and_records_edge_retirement(served, writer):  # noqa: F811
     from exomem import attention, audit
 

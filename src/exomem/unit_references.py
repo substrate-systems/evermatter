@@ -76,7 +76,7 @@ class RemovedNames:
 
 
 def has_stored_references(tx: Connection, path: str) -> bool:
-    """Whether a stored page has incoming unit links or active incident relationships."""
+    """Whether a stored page currently has unit links or incoming typed relationships."""
     present = {name for (name,) in tx.execute(
         "SELECT name FROM sqlite_schema WHERE name IN ('graph_unit_links', 'store_relationships')",
     )}
@@ -87,10 +87,7 @@ def has_stored_references(tx: Connection, path: str) -> bool:
     return "store_relationships" in present and tx.execute(
         "SELECT 1 FROM store_unit_ids AS unit CROSS JOIN store_relationships AS edge "
         "ON edge.target_unit_id = unit.id AND edge.retired_revision IS NULL "
-        "WHERE unit.parent_path = ?1 UNION ALL "
-        "SELECT 1 FROM store_unit_ids AS unit CROSS JOIN store_relationships AS edge "
-        "ON edge.source_unit_id = unit.id AND edge.retired_revision IS NULL "
-        "WHERE unit.parent_path = ?1 LIMIT 1", (path,),
+        "WHERE unit.parent_path = ? LIMIT 1", (path,),
     ).fetchone() is not None
 
 
