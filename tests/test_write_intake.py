@@ -503,13 +503,9 @@ def test_acceptance_keeps_a_claim_created_after_the_scout(vault, managers, drain
     with _Hold(holder, vault):
         command = _command("remember")
         arguments = _remember_kwargs(vault, 25)
-        if settled:
-            with pytest.raises(OpError) as refused:
-                _send(command, vault, arguments)
-            assert refused.value.code == "QUEUED_WRITE_STATUS_UNAVAILABLE"
-        else:
-            retry = _send(command, vault, arguments)
-            assert retry["queued_write"]["ref"] == ref and retry["committed"] is None
+        retry = _send(command, vault, arguments)
+        assert retry["queued_write"]["ref"] == ref and retry["committed"] is None
+        assert retry["state"] == ("failed" if settled else "queued")
     assert [row["ref"] for row in write_intake.read(vault)["items"]] == [ref]
     assert not _pages_titled(vault, "Queued save 25")
 
@@ -3788,7 +3784,9 @@ def test_a_retained_retry_uses_current_content_policy(vault, managers, drainer, 
     assert failure["queued_write"]["error"] == {"code": "MUTATION_OUTCOME_UNKNOWN"}
     assert failure["queued_write"]["committed"] is None
     assert path not in json.dumps(write_intake.read(vault, principal=sender))
-    assert path in json.dumps(write_intake.read(vault, ref=failed_ref))
+    local = write_intake.read(vault, ref=failed_ref)
+    assert path not in json.dumps(local["queued_write"]["error"])
+    assert local["queued_write"]["diagnostics"]["recorded_refusal"]["message"] == path
     assert len(_pages_titled(vault, "Queued save 975")) == 1
 
 

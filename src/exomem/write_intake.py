@@ -1531,6 +1531,13 @@ def _finish_failed(
 # --------------------------------------------------------------------------- acceptance
 
 
+@dataclass(frozen=True)
+class _RetainedClaim:
+    id: str
+    state: str
+    checked_at: float
+
+
 @dataclass
 class Admission:
     """One eligible save on its way through the dispatcher."""
@@ -1864,11 +1871,16 @@ class Admission:
                 )
         finally:
             self.drainer.end_insert()
+        if isinstance(receipt, _RetainedClaim):
+            retained = self._known_answer(receipt.id, receipt.state, checked_at=receipt.checked_at)
+            if retained is None:
+                raise _scoped_retry_unavailable()
+            return retained
         if inserted is not None:
             _journal_queued(self, inserted, reason, started)
         return receipt
 
-    def _insert(self, reason: str, *, create: bool) -> tuple[dict[str, Any], str | None]:
+    def _insert(self, reason: str, *, create: bool) -> tuple[dict[str, Any] | _RetainedClaim, str | None]:
         intake_id = uuid.uuid4().hex
         now = time.time()
         with _write(self.drainer.vault_root, create=create) as conn:
@@ -1888,8 +1900,12 @@ class Admission:
             except (OSError, sqlite3.Error) as error:
                 raise _scoped_retry_unavailable() from error
             if claimed is not None:
-                # A receipt settled on another worker between the scout and this transaction.
-                raise _scoped_retry_unavailable()
+                # A receipt settled after the scout. Read its payload only
+                # through the scoped retry path, after this transaction closes.
+                retained = conn.execute("SELECT id, state FROM intake WHERE seq = ?", (claimed,)).fetchone()
+                if retained is None:
+                    raise _scoped_retry_unavailable()
+                return _RetainedClaim(retained["id"], retained["state"], now), None
             if not write_intake_access.indexed(conn):
                 if conn.execute("SELECT 1 FROM intake LIMIT 1").fetchone() is None:
                     write_intake_access.ensure_index(conn)
@@ -2409,12 +2425,9 @@ def _view(
             )
             if local_recovery and details and row["error"]:
                 recorded = json.loads(row["error"])
-                if unknown:
-                    diagnostics = recorded.pop("diagnostics", None)
-                    if diagnostics is not None:
-                        view["diagnostics"] = diagnostics
-                    view["error"] = recorded
-                else:
+                if unknown and "diagnostics" in recorded:
+                    view["diagnostics"] = recorded["diagnostics"]
+                elif recorded != view["error"]:
                     view["diagnostics"] = {"recorded_refusal": recorded}
         elif details and row["error"]:
             view["error"] = json.loads(row["error"])
@@ -2740,7 +2753,7 @@ def read(
         if view["state"] == QUEUED and row["commit_reached"]:
             summary = "Accepted. The commit is unconfirmed."
         if view["state"] == FAILED and view.get("error", {}).get("code") == "MUTATION_OUTCOME_UNKNOWN":
-            summary = "Not confirmed: the service stopped while applying this save, so it may have landed."
+            summary = "The commit is unconfirmed. The save may have landed."
             summary += (" Check the page before sending it again; its arguments are below." if details
                         else " Check the page before sending it again.")
         elif view["state"] == FAILED and row["error_code"] == write_intake_access.CONFIRMED_CLEANUP:
