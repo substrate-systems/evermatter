@@ -869,7 +869,7 @@ async def test_signed_rest_checks_receipt_authority_at_delivery(
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("revoke_during", ["observer", "render", "boundary", "exact-boundary"])
+@pytest.mark.parametrize("revoke_during", ["observer", "render", "boundary", "exact-boundary", "body"])
 async def test_signed_rest_receipts_use_live_authority_and_send_before_telemetry(
     real_worker: _RealWorker, monkeypatch: pytest.MonkeyPatch, revoke_during: str,
 ) -> None:
@@ -949,15 +949,24 @@ async def test_signed_rest_receipts_use_live_authority_and_send_before_telemetry
     monkeypatch.setattr(connector_boundary, "cache_identity", host_identity)
     monkeypatch.setattr(latency_watch, "observe", observe_list)
     async with _real_doors(real_worker) as doors:
-        exact = revoke_during == "exact-boundary"
+        exact = revoke_during in {"exact-boundary", "body"}
         arguments = {"mode": "queued-write"}
         if exact:
             arguments["ref"] = ref
 
         async def poll():
-            return await doors.local.post("/api/review_memory", headers={
+            headers = {
                 "authorization": f"Bearer {real_worker.local_token}",
-            }, json=arguments)
+            }
+            if revoke_during == "body":
+                async def body_chunks():
+                    packed = json.dumps(arguments).encode()
+                    yield packed[:1]
+                    await asyncio.sleep(write_intake_access._REFERENCE_RESPONSE_SECONDS + 0.1)
+                    yield packed[1:]
+
+                return await doors.local.post("/api/review_memory", headers=headers, content=body_chunks())
+            return await doors.local.post("/api/review_memory", headers=headers, json=arguments)
 
         polling = asyncio.create_task(poll())
         try:
@@ -966,7 +975,9 @@ async def test_signed_rest_receipts_use_live_authority_and_send_before_telemetry
             if not exact:
                 assert bodies[0][1], "the issuer reservation must last through the body"
             initial = await asyncio.wait_for(asyncio.shield(polling), timeout=2)
-            if exact:
+            if revoke_during == "body":
+                assert initial.json()["data"]["queued_write"]["ref"] == ref
+            elif exact:
                 assert initial.json()["error"]["code"] == "QUEUED_WRITE_NOT_FOUND"
                 assert ref not in initial.text
             elif revoke_during != "observer":

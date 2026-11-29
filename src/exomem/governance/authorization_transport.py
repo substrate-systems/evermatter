@@ -27,7 +27,14 @@ from fastmcp.tools import ToolResult
 from mcp.shared.message import ServerMessageMetadata, SessionMessage
 from mcp.types import jsonrpc_message_adapter
 
-from .. import auth_sessions, capabilities, request_budget, write_intake, write_intake_access
+from .. import (
+    auth_sessions,
+    capabilities,
+    request_budget,
+    state_paths,
+    write_intake,
+    write_intake_access,
+)
 from ..command_surface import (
     agent_refusal_result,
     mcp_preview_warming,
@@ -35,7 +42,7 @@ from ..command_surface import (
     mcp_request_correlation,
 )
 from ..log_events import log_event
-from . import authorization_sessions, connector_boundary
+from . import authorization_sessions, connector_boundary, policy
 from . import principal as principal_module
 from .authorization_request import (
     INVALID_CREDENTIAL,
@@ -686,7 +693,11 @@ def submit_exact_observation(observation: Callable[[], None]) -> None:
 
 def connector_release_view(root: Path, principal: principal_module.RequestPrincipal) -> tuple[tuple, bool]:
     request_budget.checkpoint()
-    view = connector_boundary.cache_identity(root, principal), connector_boundary.unrestricted(root, principal)
+    with (
+        state_paths.outside_resolution_scope(), state_paths.resolution_scope(),
+        policy.outside_request_policy_snapshot(), policy.request_policy_snapshot(),
+    ):
+        view = connector_boundary.cache_identity(root, principal), connector_boundary.unrestricted(root, principal)
     request_budget.checkpoint()
     return view
 

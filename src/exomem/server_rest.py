@@ -570,6 +570,7 @@ def register_rest_facade(
                     exact_receipt = (body is not None and not forbidden_identity_fields.intersection(body)
                                      and write_intake.authoritative_reference_request(_cmd.name, body, principal))
                     if exact_receipt:
+                        recognized = time.monotonic()
                         from .command_surface import run_exact_receipt_work
 
                         async def prepare_reference():
@@ -597,7 +598,9 @@ def register_rest_facade(
                                 return None
                             return response
 
-                        result = await write_intake_access.bounded_reference_response(principal, prepare_reference, entered=entered)
+                        result = await write_intake_access.bounded_reference_response(
+                            principal, prepare_reference, entered=recognized,
+                        )
                         if result is None:
                             raise write_intake._receipt_unavailable()
                         outcome = "ok"

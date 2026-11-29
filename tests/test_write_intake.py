@@ -2842,11 +2842,13 @@ def test_an_unknown_outcome_keeps_its_receipt_after_restart_and_the_queue_moves_
     assert "was not saved" not in noticed["user_summary"]
 
 
-@pytest.mark.parametrize("different_login", [False, True])
+@pytest.mark.parametrize(("different_login", "clock_rollback"), [(False, False), (True, False), (False, True)])
 def test_a_dismissed_legacy_duplicate_leaves_the_older_receipt_addressable(
-    vault, managers, drainer, monkeypatch, different_login,
+    vault, managers, drainer, monkeypatch, different_login, clock_rollback,
 ):
     """Legacy repeats could produce several terminal rows for one origin."""
+    from types import SimpleNamespace
+
     _writer, holder = managers
     monkeypatch.setattr(write_intake, "_claim_head", lambda _root: 0.05)
     monkeypatch.setattr(auth_sessions, "origin_login_state_sync",
@@ -2872,10 +2874,15 @@ def test_a_dismissed_legacy_duplicate_leaves_the_older_receipt_addressable(
             "FROM intake WHERE id = ?",
             (later_id, json.dumps(write_intake.principal_record(later)), now, now, now, now, first_id),
         )
-        database.execute("DROP INDEX intake_retry_deadline")
-        database.execute("DROP INDEX intake_retry_origin")
+        if clock_rollback:
+            database.execute("UPDATE intake SET finished_at = ?, origin_ttl = 30 WHERE id = ?", (now - 60, later_id))
+        else:
+            database.execute("DROP INDEX intake_retry_deadline")
+            database.execute("DROP INDEX intake_retry_origin")
 
     write_intake.start(vault)
+    if clock_rollback:
+        monkeypatch.setattr(write_intake, "time", SimpleNamespace(**{**vars(time), "time": lambda: now - 45}))
     later_ref = write_intake.ref_for(later_id)
     assert _send(remember, vault, arguments, principal=later)["queued_write"]["ref"] == later_ref
     expected = first_ref if different_login else later_ref
@@ -2886,6 +2893,31 @@ def test_a_dismissed_legacy_duplicate_leaves_the_older_receipt_addressable(
     write_intake.start(vault)
     assert _send(remember, vault, arguments, principal=sender)["queued_write"]["ref"] == first_ref
     assert not _pages_titled(vault, "Queued save 17")
+
+
+def test_a_retained_retry_uses_current_content_policy(vault, managers, drainer, monkeypatch):
+    from test_governance_egress import write_rule, write_scope
+
+    _, holder = managers
+    sender = replace(local_owner_principal(surface="mcp"),
+                     client_binding=ClientBinding("https://issuer.invalid", "client-one"),
+                     origin_session=OriginSessionBinding("fixture-login", "1", "mcp"))
+    monkeypatch.setattr(auth_sessions, "origin_login_state_sync",
+                        lambda _who, **_kwargs: auth_sessions.OriginLogin.VALID)
+    remember, arguments = _command("remember"), _remember_kwargs(vault, 975)
+    (receipt,) = _hold_and_queue(holder, vault, lambda: _send(remember, vault, arguments, principal=sender))
+    ref = receipt["queued_write"]["ref"]
+    _wait_for_state(vault, ref, "applied")
+    outcome = _send(remember, vault, arguments, principal=sender)
+    path = outcome["path"]
+    write_scope(vault, paths=path)
+    write_rule(vault, ceiling=0, audience=sender.audience_id)
+
+    withheld = _send(remember, vault, arguments, principal=sender)
+    assert withheld["queued_write"]["ref"] == ref
+    assert withheld["committed"] is True
+    assert path not in json.dumps(withheld)
+    assert len(_pages_titled(vault, "Queued save 975")) == 1
 
 
 def test_retry_waits_for_a_newer_unresolved_login_before_returning_the_latest_receipt(

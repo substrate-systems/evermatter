@@ -1583,7 +1583,7 @@ class Admission:
     def _known_answer(self, intake_id: str, state: str) -> dict[str, Any] | None:
         self._check_receipt_access(record_delivery=False)
         try:
-            answer = _with_store_retry(lambda: self._stored_answer(intake_id))
+            answer = _with_store_retry(self._stored_answer)
         except (_ReceiptUnavailable, _ScopedRetryUnavailable):
             raise
         except Exception:  # noqa: BLE001 - a known save is answered from the index, never run again
@@ -1595,25 +1595,19 @@ class Admission:
             self._check_receipt_access()
         return answer
 
-    def _stored_answer(self, intake_id: str) -> dict[str, Any] | None:
+    def _stored_answer(self) -> dict[str, Any] | None:
         # A missing database leaves the indexed receipt as the only available evidence.
         with _bounded_receipt_snapshot(self.drainer.vault_root) as conn:
             now = time.time()
+            # A cached claim proves that executing again is unsafe. Its terminal can
+            # be stale after a dismissal, another settlement or a wall-clock rollback.
             row = conn.execute(
-                f"SELECT {_RETRY_BINDING_COLUMNS} FROM intake WHERE id = ? AND origin = ? "
-                "AND (state IN ('queued', 'applying') OR finished_at + origin_ttl > ?)",
-                (intake_id, self.origin, now),
+                f"SELECT {_RETRY_BINDING_COLUMNS} FROM intake WHERE origin = ? AND state IN ('queued', 'applying')",
+                (self.origin,),
             ).fetchone()
             # The first read pins the WAL snapshot. Later statements need no lock wait.
             conn.execute("PRAGMA busy_timeout=0")
             if row is None:
-                # The partial unique index matches these two closed intake states.
-                row = conn.execute(
-                    f"SELECT {_RETRY_BINDING_COLUMNS} FROM intake WHERE origin = ? AND state IN ('queued', 'applying')",
-                    (self.origin,),
-                ).fetchone()
-            if row is None:
-                # Expiry or dismissal of the latest receipt can leave an older claim for this origin.
                 sequence = write_intake_access.latest_retained_retry_sequence(conn, self.origin, now)
                 row = conn.execute(f"SELECT {_RETRY_BINDING_COLUMNS} FROM intake WHERE seq = ?", (sequence,)).fetchone()
             if row is None:
@@ -1639,12 +1633,28 @@ class Admission:
         if row["state"] == APPLIED:
             # The original identity never committed; the queued replay did.
             outcome = json.loads(payload["outcome"]) if payload["outcome"] else {}
-            return {**outcome, "queued_write": {"ref": ref_for(row["id"]), "state": APPLIED}}
+            return self._applied_answer(row["id"], outcome)
         if row["state"] == FAILED:
             failure = json.loads(payload["error"]) if payload["error"] else {}
             committed = failure.get("committed")
             return _index_answer(row["id"], FAILED, committed=committed if isinstance(committed, bool) else None)
         return None
+
+    def _applied_answer(self, intake_id: str, outcome: Mapping[str, Any]) -> dict[str, Any]:
+        from . import access
+        from .governance import egress, principal
+
+        root, who = self.drainer.vault_root, principal.effective_principal()
+        if who.origin_session is not None:
+            exclusions = access.publication_policy_exclusions(root)
+            if (exclusions is None or exclusions[1]
+                    or not egress.unrestricted_source_access(root, purpose=who.purpose, principal=who)):
+                # Old outcomes contain display text without a current disclosure proof.
+                return _index_answer(intake_id, APPLIED)
+        result = egress.postfilter(self.command.name, outcome, root, request_kwargs=self.arguments)
+        if not isinstance(result, Mapping) or result != outcome:
+            return _index_answer(intake_id, APPLIED)
+        return {**result, "queued_write": {"ref": ref_for(intake_id), "state": APPLIED}}
 
     def _accept(self, *, reason: str, started: float) -> dict[str, Any]:
         from .governance.principal import effective_principal
