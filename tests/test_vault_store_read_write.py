@@ -121,6 +121,81 @@ def test_an_authored_record_stores_the_exact_source_incarnation_and_class_floor(
         ).fetchall() == [(1, '["health"]'), (2, '["health"]')]
 
 
+def test_records_admission_excludes_a_pending_source_before_counting_or_decoding(stored, writer, monkeypatch):
+    from test_collection_store_writer import CID, KEY, OTHER, manifest_path, manifest_text
+    from test_governance_egress import SCOPE_ID, _external
+    from test_query_engine_runtime import values
+
+    from exomem.governance import policy
+    from exomem.governance.principal import library_scope, owner_principal, request_scope
+    from exomem.query_engine import legacy, runtime, sqlite
+    from exomem.vault_store import derivation, page_sensitivity
+
+    cid = "e8494be0-04b0-4fd8-8bdd-9b7daa2bc366"
+    manifest = manifest_text().replace(CID, cid).replace("Work", "Findings")
+    path = manifest_path().replace("/Work/", "/Findings/")
+    source = "Knowledge Base/Sources/Seed.md"
+    legacy_source = "Knowledge Base/Sources/Legacy.md"
+    unresolved_key = "33333333-3333-4333-8333-333333333333"
+    raw = b"---\ntype: source\nexomem_id: aa557913-9c8b-4e2a-befa-eccb78f6bc00\n---\n# Seed\n"
+    with library_scope():
+        write.commit(writer, put(source, raw))
+        write.commit(writer, put(legacy_source, b"---\ntype: source\n---\n# Legacy\n"))
+        writer.create_collection(path, manifest, why="create records", scaffold=False)
+        writer.append_record(cid, item={"title": "Open", "count": 2}, item_key=KEY, why="observe")
+        writer.append_record(cid, item={"title": "Cited", "count": 128}, item_key=OTHER,
+                             sources=(source,), why="observe")
+        withheld = writer.append_record(cid, item={"title": "Unresolved", "count": 256}, item_key=unresolved_key,
+                                       sources=(legacy_source,), why="observe")
+        writer.update_record(cid, item_key=unresolved_key, changes={"title": "Corrected"}, why="correct finding",
+                             expected_container_hash=withheld["after_container_hash"],
+                             expected_item_version=withheld["after_item_hash"])
+    with read.snapshot(stored) as view:
+        identity = page_lifetimes.by_path(view.connection, [source])[source].identity
+
+    rule = f"governance_version: 1\nid: {SCOPE_ID}\nsensitivity: [health]\ndefault_deny: true\n"
+    candidate = policy.compile_documents({"scopes/health.yaml": rule.encode()})
+    assert not candidate.blocked
+    monkeypatch.setattr(policy, "load", lambda _root: candidate)
+    target = connection.store_path(stored)
+    external = _external()
+    owner = owner_principal(surface="library")
+    with request_scope(external), runtime.read_session(stored, target) as pinned:
+        admitted = pinned.admit(cid)
+        assert admitted.visible_count == 2
+        assert {row["title"] for row in values(admitted)} == {"Open", "Cited"}
+        prep = lineage_pending.Preparation(0, "classify-source")
+        with request_scope(owner), derivation.scope(stored), writer.handle.transaction() as tx:
+            lineage_pending.begin_preparation(tx, prep)
+            lineage_pending.stage_members(tx, prep, [identity])
+            lineage_pending.stage_commit_work(tx, prep, [source])
+            assert lineage_pending.advance_preparation(tx, prep)
+        with request_scope(owner), monkeypatch.context() as stopped:
+            stopped.setattr(derivation, "drain", lambda *_args, **_kwargs: None)
+            write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "classify source",
+                puts=(write.PagePut(source, raw.replace(b"type: source", b"type: source\nsensitivity: [health]")),),
+                lineage_preparation=prep))
+        with runtime.read_session(stored, target) as first:
+            admitted = first.admit(cid)
+            assert admitted.visible_count == 1
+            assert values(admitted) == [{"title": "Open", "count": 2}]
+            plan = legacy.normalize(columns_available=admitted.fields,
+                                    filters=[{"column": "count", "op": "gt", "value": 1}], aggregate="sum:count")
+            selection = sqlite.execute_legacy(admitted, plan, path=path, format="markdown-items")
+            assert selection.aggregate == {"sum": 2.0, "n": 1}
+        assert {row["title"] for row in values(pinned.admit(cid))} == {"Open", "Cited"}
+
+    with library_scope():
+        derivation.drain(stored, writer)
+    with read.snapshot(stored) as view:
+        proof = page_sensitivity.current(view.connection, [(source, identity)])[(source, identity)]
+        assert proof.classes.effective == {"health"}
+    with request_scope(external), runtime.read_session(stored, target) as after:
+        admitted = after.admit(cid)
+        assert admitted.visible_count == 1
+        assert values(admitted) == [{"title": "Open", "count": 2}]
+
+
 @pytest.mark.parametrize("committed", [False, True])
 def test_inherited_worker_snapshot_cannot_mix_revisions(stored, writer, committed):
     """A worker may join only the request's revision; a raced worker tells the caller to retry."""

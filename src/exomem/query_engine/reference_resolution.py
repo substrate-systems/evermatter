@@ -123,7 +123,7 @@ def _rows_released(session, lookup, wanted: list[int]) -> set[int]:
         with closing(governance.iter_subjects(session.connection, lookup.collection_id,
                                               operation.logical_vault_id, row_ids=wanted,
                                               include_held=False)) as subjects:
-            for subject in subjects:
+            for subject in operation.class_batches(subjects):
                 session.check()
                 decided.add(subject.row_id)
                 if operation.decision(subject).level >= 6:

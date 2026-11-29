@@ -23,7 +23,6 @@ from typing import Any
 from .. import access, capabilities, find_corpus, sensitivity_classes, vault
 from .. import structured_collections as collections
 from ..find_types import ParsedPage
-from ..vocabulary import registry
 from ..governance import authorization_session_authority as authority
 from ..governance import (
     authorization_session_lifecycle,
@@ -38,6 +37,8 @@ from ..governance import (
 from ..governance.decisions import Decision, decide
 from ..governance.principal import RequestPrincipal, effective_principal
 from ..planning_values import PlanningValues
+from ..vault_store import row_sensitivity
+from ..vocabulary import registry
 from . import tokens, types
 from .summary import SUMMARY
 
@@ -47,8 +48,7 @@ MAX_SUMMARY_ROW_DECISIONS = 100_000
 #: rows carry more is decided row by row instead, so a filter's cost stays within one read's budget.
 MAX_FILTER_METADATA = 1_000
 RELEASE_LIMIT = "COLLECTION_RELEASE_LIMIT"
-#: The optional key of a subject's governance metadata that holds its sensitivity classes. It is the item field
-#: and manifest key of the same name, and no membership selector reads it.
+#: The optional key of a subject's governance metadata that holds its own and collection classes.
 SENSITIVITY = sensitivity_classes.FIELD
 #: The owner's refusal on a connection whose write the host's connector boundary limits. Its words
 #: depend only on the collection's manifest, so they show the connection no hidden row.
@@ -224,6 +224,7 @@ class CanonicalGrantBasis:
         from dataclasses import asdict
 
         payload = asdict(self)
+        del payload["subject"]["sensitivity"]  # Class scope membership is live, outside the portable grant basis.
         if not self.quarantined:
             del payload["quarantined"]  # Existing non-quarantined grants retain their original fingerprints.
         return hashlib.sha256(
@@ -236,6 +237,7 @@ class CanonicalSubject:
     collection_id: str
     row_id: int | str | None
     basis: CanonicalGrantBasis
+    declared_sensitivity: frozenset[str]
 
 
 def content_available(path, identity, access_rules, access_blocked, tombstones):
@@ -260,6 +262,7 @@ class PathInputs:
     write_withheld: bool  # The write floor.
     scopes: tuple[str, ...]
     capture: frozenset[str] | None  # The membership a connector capture folder holds a write to, if one covers it.
+    sensitivity: row_sensitivity.Current | None
 
 
 def path_inputs(operation, subject, path, *, mutation) -> PathInputs:
@@ -271,11 +274,13 @@ def path_inputs(operation, subject, path, *, mutation) -> PathInputs:
     basis = subject.basis
     if path != basis.subject.path:
         subject = replace(subject, basis=replace(basis, subject=replace(basis.subject, path=path)))
+    scopes, sensitivity = operation._scope_membership(subject)
     return PathInputs(
         content_available(path, basis.identity, operation.access, operation.access_blocked, operation.tombstones),
         write_withheld(operation.access, path),
-        operation.cache.scopes(subject, operation.policy),
-        connector_boundary.capture_membership(operation.root, path, operation.policy) if mutation else None)
+        scopes,
+        connector_boundary.capture_membership(operation.root, path, operation.policy) if mutation else None,
+        sensitivity)
 
 
 def policy_path_changes(operation, cid, path) -> tuple[str, ...]:
@@ -669,7 +674,7 @@ def subject_factory(conn: sqlite3.Connection, cid: str, logical_vault_id: str):
         basis = CanonicalGrantBasis(logical_vault_id, store_identity[0], ref, row_version, payload,
                                     subject, audience, version, content_hash,
                                     name, type_version, declaration_hash, domain, bool(quarantined))
-        return CanonicalSubject(cid, row_id, basis)
+        return CanonicalSubject(cid, row_id, basis, frozenset(meta.get(SENSITIVITY, ())))
 
     return path, source_path, layout, view_mode, manifest_meta, declared, make, metadata, version, content_hash
 
@@ -1155,8 +1160,8 @@ class ReleaseCache:
         # Resolve current identity, including proposed content, never a previous grant basis.
         return next(iter(subjects(self.conn, found[0], "unbound", identity=identity)), None)
 
-    def scopes(self, subject, candidate):
-        key = (candidate.fingerprint, _bound(subject, "unbound").basis)
+    def scopes(self, subject, candidate, *, sensitivity=None):
+        key = (candidate.fingerprint, _bound(subject, "unbound").basis, sensitivity)
         if key not in self.memberships:
             self._remember(self.memberships, key, tuple(sorted(membership.evaluate_metadata(subject.basis.subject, candidate))), 65536)
         return self.memberships[key]
@@ -1171,6 +1176,9 @@ class OperationAuthorization:
         self.cache = cache or ReleaseCache(conn)
         self.policy = policy.load(root)
         self.who = effective_principal()
+        self._class_policy = bool(self.policy.sensitivity_scopes)
+        self._class_restricted = self._class_policy and egress.caller_restricted(root, principal=self.who)
+        self._row_classes: dict[row_sensitivity.RowVersion, row_sensitivity.Current | None] = {}
         self.now = int(time.time())
         self.tombstones = lifecycle.tombstoned_paths(root)
         self.access_fingerprint, self.access, self.access_blocked = access._policy_state(root)
@@ -1311,7 +1319,12 @@ class OperationAuthorization:
             subject = _bound(subject, self.logical_vault_id) if subject else None
             if getattr(self.cache, "retain_points", True):
                 self.points[identity] = subject
-        return self.membership(subject) if subject else None
+        if subject is None:
+            return None
+        try:
+            return self.membership(subject)
+        except membership.MembershipUnresolved:
+            return None
 
     def _load_grants(self):
         if self.grants_loaded:
@@ -1333,8 +1346,46 @@ class OperationAuthorization:
             self.refuse()
 
     def membership(self, subject: CanonicalSubject) -> authority.SessionMembership:
+        scopes, _ = self._scope_membership(subject)
         return authority.SessionMembership(subject.basis.identity, subject.basis.fingerprint,
-                                           self.cache.scopes(subject, self.policy))
+                                           scopes)
+
+    def class_batches(self, subjects: Iterable[CanonicalSubject]) -> Iterator[CanonicalSubject]:
+        """Load exact row class inputs for each bounded admission batch before deciding its subjects."""
+        if not self._class_policy:
+            yield from subjects
+            return
+        stream = iter(subjects)
+        previous = self._row_classes
+        try:
+            while batch := list(islice(stream, 128)):
+                keys = [(subject.row_id, subject.basis.version) for subject in batch
+                        if subject.basis.domain == "row" and isinstance(subject.row_id, int)]
+                proved = row_sensitivity.current(self.conn, keys)
+                self._row_classes = {key: proved.get(key) for key in keys}
+                yield from batch
+        finally:
+            self._row_classes = previous
+
+    def _scope_membership(self, subject: CanonicalSubject) -> tuple[tuple[str, ...], row_sensitivity.Current | None]:
+        if not self._class_policy:
+            return self.cache.scopes(subject, self.policy), None
+        classes = subject.declared_sensitivity
+        proof = None
+        if subject.basis.domain == "row" and isinstance(subject.row_id, int):
+            key = subject.row_id, subject.basis.version
+            proof = (self._row_classes[key] if key in self._row_classes
+                     else row_sensitivity.current(self.conn, (key,)).get(key))
+            if proof is None and self._class_restricted:
+                raise membership.MembershipUnresolved("Records source classes are unavailable")
+            if proof is not None:
+                classes = classes.union(proof.classes)
+        elif subject.basis.domain == "held" and self._class_restricted:
+            # A held candidate has no immutable authored version from which to prove its Source classes.
+            raise membership.MembershipUnresolved("Held Records source classes are unavailable")
+        meta = replace(subject.basis.subject, sensitivity=classes)
+        enriched = replace(subject, basis=replace(subject.basis, subject=meta))
+        return self.cache.scopes(enriched, self.policy, sensitivity=proof), proof
 
     def _decision_key(self, subject: CanonicalSubject, *, connector_identity: tuple | None = None):
         # No `mutation`: the write floor and the capture ceiling decide before the cache is read
@@ -1388,7 +1439,8 @@ class OperationAuthorization:
                                                 grant.audience, grant.ceiling)
                            for grant in active if member in grant.membership]
             return self._scopes_decision(basis, inputs.scopes, mutation=mutation, capture=inputs.capture,
-                                         key=lambda: self._decision_key(subject), granted=granted)
+                                         key=lambda: (*self._decision_key(subject), inputs.sensitivity)
+                                         if self._class_policy else self._decision_key(subject), granted=granted)
         except connector_boundary.UNDECIDED:
             # Withheld for this operation only: the input may read again on the next one.
             self.undecided += 1
@@ -1419,9 +1471,13 @@ class OperationAuthorization:
         return decision
 
     def _release_dependency(self):
-        return (self.policy.fingerprint, self.who.audience_id, self.who.resolved, self.purpose,
-                self.access_fingerprint, self.access_blocked, tuple(sorted(self.tombstones)), self.mutation,
-                connector_boundary.cache_identity(self.root, self.who, self.policy))
+        dependency = (self.policy.fingerprint, self.who.audience_id, self.who.resolved, self.purpose,
+                      self.access_fingerprint, self.access_blocked, tuple(sorted(self.tombstones)), self.mutation,
+                      connector_boundary.cache_identity(self.root, self.who, self.policy))
+        # A Source commit can change row release without touching any collection version or metadata.
+        if self._class_policy:
+            return (*dependency, self.conn.execute("SELECT revision FROM store_mode WHERE id = 1").fetchone())
+        return dependency
 
     def uniform_release(self) -> bool:
         """No row-varying policy, grant, exclusion, tombstone or session: one decision per path and audience."""
@@ -1483,7 +1539,7 @@ class OperationAuthorization:
         varying = self._summary_varying_scopes(cid, prefix)
         named = (any(identity.startswith(prefix) for identity in self.grants)
                  or any(cid in tombstone.casefold() for tombstone in self.tombstones))
-        varies = bool(varying) or named
+        varies = bool(varying) or named or self._class_policy
         derived = self.conn.execute("SELECT derived FROM collections WHERE collection_id=?", (cid,)).fetchone()[0]
         derived_rows = None
         uniform_rows_complete = None
@@ -1509,7 +1565,7 @@ class OperationAuthorization:
             if first is not None:
                 sample = next(iter(subjects(self.conn, cid, self.logical_vault_id, identity=prefix + first[0])))
                 uniform_rows_complete = self.decision(sample).level >= 6
-        elif not named and self._released_in_any_scopes(cid, prefix, varying):
+        elif not self._class_policy and not named and self._released_in_any_scopes(cid, prefix, varying):
             uniform_rows_complete = True
         return _SummaryPolicyRelease(manifest, decision, prefix, tuple(held), container,
                                      uniform_rows_complete, derived_rows)
@@ -1524,7 +1580,7 @@ class OperationAuthorization:
             released = visited = 0
             with closing(iter_subjects(self.conn, cid, self.logical_vault_id, identity=None, view_path=None,
                                        include_held=False)) as stream:
-                for subject in stream:
+                for subject in self.class_batches(stream):
                     if subject.row_id is None:
                         continue
                     visited += 1
@@ -1621,6 +1677,9 @@ class OperationAuthorization:
         one names is decided alone.
         """
         self._load_grants()
+        if self._class_policy:
+            with closing(iter_subjects(self.conn, cid, self.logical_vault_id, row_ids=row_ids)) as stream:
+                return {subject.row_id for subject in self.class_batches(stream) if self.decision(subject).level >= 6}
         contract = subject_factory(self.conn, cid, self.logical_vault_id)
         prefix = f"exomem://{contract[5].item_type}/{cid}/"
         lists = self._ref_lists()
@@ -1663,7 +1722,7 @@ class OperationAuthorization:
         or lie outside its folder, or whose rows carry more than MAX_FILTER_METADATA metadata values,
         answers None, and so does a write.
         """
-        if self.mutation:
+        if self.mutation or self._class_policy:
             return None
         self._load_grants()
         contract = subject_factory(self.conn, cid, self.logical_vault_id)
@@ -1768,8 +1827,8 @@ class OperationAuthorization:
         summary = state.summaries.get(dependency)
         if summary is None:
             undecided = self.undecided
-            summary = ({identity for identity, subject in state.subjects.items() if subject.row_id is not None
-                        and self.decision(subject, session=False).level < 6}, {})
+            summary = ({subject.basis.identity for subject in self.class_batches(state.subjects.values())
+                        if subject.row_id is not None and self.decision(subject, session=False).level < 6}, {})
             # A denial that an unreadable connector input decided would outlive the input's repair.
             if self.undecided == undecided:
                 self.cache._remember(state.summaries, dependency, summary, 16)
@@ -1939,13 +1998,13 @@ class OperationAuthorization:
             if notices:
                 decisions = []
                 connector_identity = None
-                for subject in catalog:
+                for subject in self.class_batches(catalog):
                     identity = subject.basis.identity
                     if subject.row_id is None:
                         decision = manifest_decision
                     elif identity in grant_decisions:
                         decision = grant_decisions[identity]
-                    elif not reusable:
+                    elif self._class_policy or not reusable:
                         decision = self.decision(subject)
                     elif identity in denied:
                         # Pure policy results do not include L0 access/tombstone gates.
@@ -2765,7 +2824,10 @@ class OperationAuthorization:
                 while batch := cursor.fetchmany(512):
                     check()
                     batch = [dict(zip(names, row, strict=True)) for row in batch]
-                    if not uniform:
+                    if not uniform and self._class_policy:
+                        released = self.released_rows(cid, (row["row_id"] for row in batch))
+                        batch = [row for row in batch if row["row_id"] in released]
+                    elif not uniform:
                         batch = [row for row in batch if self._summary_row_released(release, row)]
                     rows.extend(batch)
         rows.sort(key=_key_order)

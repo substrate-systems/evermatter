@@ -163,7 +163,7 @@ class _UncachedRelease(governance.ReleaseCache):
     def _remember(cache, key, value, maximum):
         return value
 
-    def scopes(self, subject, candidate):
+    def scopes(self, subject, candidate, *, sensitivity=None):
         return tuple(sorted(membership.evaluate_metadata(subject.basis.subject, candidate)))
 
 
@@ -369,7 +369,7 @@ class ReadSession:
                 else:
                     self.connection.execute("CREATE TEMP TABLE IF NOT EXISTS query_admitted(row_id INTEGER PRIMARY KEY)")
                     count, admitted = 0, []
-                    for subject in subjects:
+                    for subject in operation.class_batches(subjects):
                         self.check()
                         if operation.decision(subject).level >= 6:
                             count += 1
@@ -494,6 +494,8 @@ def _summary_released(operation, collection_id: str, *, visit_rows: bool = True)
     admission stream over the same row decisions. ``visit_rows=False`` answers False
     where only that stream could prove it.
     """
+    if operation._class_policy:
+        return False  # The bounded admission pass must prove and select each candidate once.
     try:
         if not visit_rows:
             return operation.summary_uniform(collection_id)
