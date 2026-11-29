@@ -413,6 +413,16 @@ without the required edit owner reports that limit and does not invent another h
 
 ### Updating one unit with `edit_note`
 
+Read the page with `read_page(part="units")` and use the returned `unit_ref` as
+`observation` on a store-mode vault. Keep the reference returned by the edit.
+On a file-mode vault, use the returned versioned `id`. Read the unit again if
+the write reports `STALE_UNIT_REFERENCE`.
+
+If a body edit reports `REFERENCED_UNIT_CHANGED`, edit the unit by reference
+to keep its links. If the user intends to remove it, name its exact reference
+in the body edit's `retire_units`. For a move or embed, give the operation the
+home unit's reference and the destination page. See [tools](tools.md).
+
 An update rebuilds the whole unit. `verdict`, `check_by` and `as_of` persist when you omit them, and an empty
 string clears one. The unit id always persists, and metadata rows the tool does not own carry through.
 `tags`, `context` and `links` are replace-on-omit: omitting one clears it, so resend what should stay. A link in
@@ -421,5 +431,5 @@ categorical epistemic outcome, a judgment in words and never a confidence score.
 arguments={"subject": "categories"})` lists the accepted verdicts under `verdicts`. `add_observation` sets it on
 a new unit. A belief unit's `links` are replace-on-omit too: an update that omits `assesses` drops the claim the
 belief assesses, so resend it. Recording a degree of belief in `page-types.md` gives the unit's form.
-`edit_note(action="edit_observation", observation=<unit id>)` and `action="remove_observation"` check the unit
-version and refuse a stale id with the current one.
+`edit_note(action="edit_observation", observation=<unit id>)` and `action="remove_observation"` check the
+unit version when you pass an id.

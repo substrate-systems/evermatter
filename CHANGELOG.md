@@ -5,6 +5,44 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.211.3](https://github.com/substrate-systems/evermatter/compare/v0.211.2...v0.211.3) (2026-11-29)
+
+
+### Bug Fixes
+
+* **context:** distinguish chosen workflows from search leads ([#3345](https://github.com/substrate-systems/evermatter/issues/3345)) ([572c0cb](https://github.com/substrate-systems/evermatter/commit/572c0cbf171ca7a68686fe671d7768142361c992))
+
+## [0.211.2](https://github.com/substrate-systems/evermatter/compare/v0.211.1...v0.211.2) (2026-11-28)
+
+
+### Bug Fixes
+
+* keep replaced claims out of personal recall ([#3416](https://github.com/substrate-systems/evermatter/issues/3416)) ([523dfcb](https://github.com/substrate-systems/evermatter/commit/523dfcbf22c4e6361fd158743e3286a521a8e4b6))
+
+## [0.211.1](https://github.com/substrate-systems/evermatter/compare/v0.211.0...v0.211.1) (2026-11-28)
+
+
+### Bug Fixes
+
+* **intake:** keep failed saves under their original receipt ([#3415](https://github.com/substrate-systems/evermatter/issues/3415)) ([0427c2f](https://github.com/substrate-systems/evermatter/commit/0427c2fa8f375cf9a31b381ad94cf820375377c9))
+* **recall:** keep named notes ahead of incidental matches ([#3417](https://github.com/substrate-systems/evermatter/issues/3417)) ([a286e02](https://github.com/substrate-systems/evermatter/commit/a286e023dc50f42b03122aa687fd6a7456974cc0))
+
+## [0.211.0](https://github.com/substrate-systems/evermatter/compare/v0.210.2...v0.211.0) (2026-11-28)
+
+
+### Features
+
+* **import:** keep captions from Google Photos Takeout ([#3402](https://github.com/substrate-systems/evermatter/issues/3402)) ([75f5b59](https://github.com/substrate-systems/evermatter/commit/75f5b59d66ef3b8f579a0b5521c1e0dec63deb23))
+* **store:** keep observation relationships with the vault ([#3394](https://github.com/substrate-systems/evermatter/issues/3394)) ([3ef4296](https://github.com/substrate-systems/evermatter/commit/3ef42967a2f17eec45d80b7a1403e44221cae3bc))
+
+
+### Bug Fixes
+
+* **mcp:** refuse undeclared values before queueing ([#3405](https://github.com/substrate-systems/evermatter/issues/3405)) ([2d414d0](https://github.com/substrate-systems/evermatter/commit/2d414d021e9808090ea06bab516b80ffb863ad0c))
+* **records:** return queued save receipts at the intake deadline ([#3413](https://github.com/substrate-systems/evermatter/issues/3413)) ([9f90b4d](https://github.com/substrate-systems/evermatter/commit/9f90b4d9c60ce1dccd8df0242033f281f91e6041))
+* **service:** let slow workers finish stopping during upgrades ([#3410](https://github.com/substrate-systems/evermatter/issues/3410)) ([a04b37b](https://github.com/substrate-systems/evermatter/commit/a04b37bb2b6dcdcf9726b3878347329e9fe3efb2))
+* **store:** preserve queued observation saves ([#3412](https://github.com/substrate-systems/evermatter/issues/3412)) ([95a1e04](https://github.com/substrate-systems/evermatter/commit/95a1e04828e7a4fe7aba398528e9cda1587cf2ae))
+
 ## [0.210.2](https://github.com/substrate-systems/evermatter/compare/v0.210.1...v0.210.2) (2026-11-28)
 
 

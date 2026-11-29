@@ -9,6 +9,7 @@ from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_graph_readers import (
     LAMP,
     UNIT_PAGES,
+    comparable_graph,
     record_store_reads,
     write_pages,
 )
@@ -34,6 +35,7 @@ def test_unit_neighbours_validate_the_stored_parent(vault, monkeypatch, damage):
     assert any(node["kind"] != "file" for node in expected["nodes"])
     with request_scope(EXTERNAL):
         external = commands.op_graph_context(vault, path=LAMP, depth=2)
+    expected = comparable_graph(vault, {"owner": expected, "external": external})
     assert migrate_apply(vault) == 0
     damage_every_owned_projection(vault, damage)
     find.clear_cache()
@@ -43,8 +45,7 @@ def test_unit_neighbours_validate_the_stored_parent(vault, monkeypatch, damage):
         with request_scope(EXTERNAL):
             actual_external = commands.op_graph_context(vault, path=LAMP, depth=2)
 
-    assert actual == expected
-    assert actual_external == external
+    assert comparable_graph(vault, {"owner": actual, "external": actual_external}) == expected
     assert events["page_io"] == []
     assert events["sidecars"] == []
     assert events["machinery"] == []

@@ -668,9 +668,7 @@ _DOOR_TEXT = {
              "Read-only fallback for files, schema, governance, imports, maintenance, connections, reviews, "
              "episodes, media, collections and plans."),
     "write": ("Manage memory",
-              "Operations that change memory and that no typed tool covers: files, schema, governance, imports, "
-              "repairs, connections, episodes, media, collection and plan structure. Preview with the "
-              "inspect_memory operation of the same name, when it has one."),
+              "Writes beyond the typed tools. Preview with the matching inspect_memory operation, if listed."),
 }
 
 

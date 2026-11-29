@@ -15,7 +15,7 @@ import record_fixtures
 from fastmcp import Client
 from lifecycle_fixtures import PLANNING_PATH, planning_manifest
 
-from exomem import call_ledger, writer_lease
+from exomem import call_ledger, markdown_regions, writer_lease
 from exomem import server as server_module
 
 LISTED = {
@@ -276,7 +276,11 @@ def test_dating_a_compact_observation_keeps_it_in_observations(
     text = _vault_text(vault, "Jitter policy")
     assert text.count("First wording") == 1 and "- [finding] First wording" not in text, text
     assert text.index("\n## Observations\n") < text.index("Original wording") < text.index("\n### Record\n"), text
-    assert text.rstrip().endswith("- as_of: 2026-11-25\n\nFirst wording"), text
+    record = text.split("\n### Record\n", 1)[1]
+    blocks = markdown_regions.obsidian_blocks(record)
+    [marker] = blocks.names
+    assert f"- id: {marker.name}\n" in record
+    assert blocks.without_names(record).endswith("- as_of: 2026-11-25\n\nFirst wording"), text
 
 
 def test_an_unlinked_reason_on_a_page_that_takes_no_link_review_is_ignored_and_the_reply_says_so(build, vault) -> None:

@@ -442,7 +442,7 @@ def test_concise_and_expanded_renderers_are_byte_stable_and_complete() -> None:
         "`empty_rich_unit`",
         "`create_note`",
         "`supersede_note`",
-        "`add_observation/edit_note`",
+        "`add_observation/edit_note/manage_memory`",
         "Tier 2",
         "independent obligations",
     ):

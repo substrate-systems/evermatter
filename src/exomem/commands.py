@@ -4965,6 +4965,7 @@ def op_edit(
     relation_review_hash: str | None = None,
     relation_review_reason: str | None = None,
     identity_decision: dict | None = None,
+    retire_units: list[str] | None = None,
 ) -> dict:
     """Lightweight in-place edit of a page (body, tags, a surgical snippet,
     a batch, an opinion row, or one frontmatter field).
@@ -5068,6 +5069,7 @@ def op_edit(
         relation_review_hash: Exact `relation_review_hash` returned by the
             validate-only semantic preflight.
         relation_review_reason: Audit reason for reviewed-none.
+        retire_units: Exact unit references this body edit may remove.
 
     Returns:
         Shape varies by mode (take-row -> {path, row, warnings};
@@ -5106,6 +5108,13 @@ def op_edit(
     ]
     if len(active) > 1:
         raise ValueError(f"INVALID_EDIT: one edit mode at a time; got {', '.join(active)}")
+    if retire_units is not None and (not isinstance(retire_units, list) or any(
+        not isinstance(reference, str) or not reference for reference in retire_units
+    )):
+        raise ValueError("INVALID_EDIT: retire_units must list exact unit references")
+    if retire_units and (row_key is not None or field is not None):
+        raise ValueError("INVALID_EDIT: retire_units applies to body edits")
+    retired = tuple(retire_units or ())
     try:
         if edits is not None:
             result = multi_edit_module.multi_edit(
@@ -5119,6 +5128,7 @@ def op_edit(
                 relation_disposition=relation_disposition,
                 relation_review_hash=relation_review_hash,
                 relation_review_reason=relation_review_reason,
+                retire_units=retired,
             )
         elif row_key is not None:
             if take is None:
@@ -5192,6 +5202,7 @@ def op_edit(
                 relation_disposition=relation_disposition,
                 relation_review_hash=relation_review_hash,
                 relation_review_reason=relation_review_reason,
+                retire_units=retired,
             )
     except (
         edit_module.EditError,
@@ -5237,6 +5248,7 @@ def op_replace(
     hypothesis: str | None = None,
     n: int | None = None,
     concluded: str | None = None,
+    outcome: str | None = None,
     medium: str | None = None,
     recorded: str | None = None,
     published: str | None = None,
@@ -5318,6 +5330,7 @@ def op_replace(
         "hypothesis": hypothesis,
         "n": n,
         "concluded": concluded,
+        "outcome": outcome,
         "medium": medium,
         "recorded": recorded,
         "published": published,
@@ -5851,6 +5864,7 @@ def op_note(
     hypothesis: str | None = None,
     n: int | None = None,
     concluded: str | None = None,
+    outcome: str | None = None,
     medium: str | None = None,
     recorded: str | None = None,
     published: str | None = None,
@@ -5892,8 +5906,7 @@ def op_note(
       → `Notes/Patterns/<slug>.md`
     - `experiment`: hypothesis + protocol. `domain`, `started` (YYYY-MM-DD),
       and `duration` (e.g. "30 days", "ongoing") REQUIRED. Optional
-      `hypothesis`,
-` (default 1), `concluded`.
+      `hypothesis`, `n` (default 1), `concluded`, `outcome`.
       → `Notes/Experiments/<domain>/YYYY-MM-<slug>.md`
     - `production-log`: creative artifact log. `medium` REQUIRED (e.g.
       "Posts", "Articles"). Optional `recorded`, `published`, `host`,
@@ -5953,6 +5966,9 @@ def op_note(
         hypothesis: experiment only. One-line claim being tested.
         n: experiment only. Sample size. Defaults to 1 (n-of-1).
         concluded: experiment only. YYYY-MM-DD when it ended (absent while ongoing).
+        outcome: experiment only. How it turned out, one verdict key of the verdict
+            registry (a letter-case variant is accepted and stored as the key).
+            Optional; an unknown verdict refuses and names the accepted ones.
         medium: production-log only. Subfolder, e.g. "Posts", "Articles".
         recorded: production-log only. YYYY-MM-DD of recording session.
         published: production-log only. YYYY-MM-DD of publication.
@@ -6018,6 +6034,7 @@ def op_note(
         hypothesis=hypothesis,
         n=n,
         concluded=concluded,
+        outcome=outcome,
         medium=medium,
         recorded=recorded,
         published=published,
@@ -7548,8 +7565,10 @@ def op_activate_context(
 
                         # An empty turn is the hook's session-context fetch, which it may abandon at its deadline, so it
                         # must not consume this once-only delivery: the agent's first recall with a turn receives it.
-                        if str(turn or "").strip():
-                            upkeep_module.for_packet(vault_root, packet, session=session)
+                        carry_notices = bool(str(turn or "").strip()) and _abstention_reason(packet) != activation_result_module.WITHHELD
+                        deliveries = egress_module.profile_fit_deliveries(vault_root)
+                        if carry_notices:
+                            upkeep_module.for_packet(vault_root, packet, session=session, after_release=deliveries)
                         # Also outside the cache: each resolved anchor page's sensed status.
                         sensed_model.for_packet(vault_root, packet)
                         # The citations are decided under the purpose the request declared, as its leads were.
@@ -7565,10 +7584,11 @@ def op_activate_context(
                         # Guarded material supplies relevance; the agent decides whether to raise it.
                         due_state_module.for_activation(vault_root, packet, purpose=purpose)
                         # Vocabulary added since this conversation was last told, once per admitted
-                        # digest change and counted inside the packet's own `limit_chars`. Recorded
-                        # delivered on attach, so like upkeep it waits for the agent's first recall with a turn.
-                        if str(turn or "").strip():
-                            vocabulary_delta_module.for_packet(vault_root, packet, session=session)
+                        # digest change and counted inside the packet's own `limit_chars`.
+                        if carry_notices:
+                            vocabulary_delta_module.for_packet(
+                                vault_root, packet, session=session, after_release=deliveries,
+                            )
                         # A store-mode vault serves its rows while a registry pass re-derives them,
                         # or while the rows of recent saves are still being derived: the packet says
                         # so in the words of every store-mode reader, the diagnostics name the pass,
@@ -7616,16 +7636,29 @@ def op_activate_context(
         raise
     finally:
         try:
-            query_log.log_activation_call(
-                vault_root, packet=packet, client=client, session=session,
-                outcome=outcome, error_code=error_code,
+            record = partial(
+                query_log.log_activation_call, vault_root, client=client, session=session,
                 duration_ms=round((time.perf_counter() - started) * 1000, 3),
                 conversation=bounded.counts if bounded is not None else None,
                 spans=[{"name": name, "ms": stage["ms"]}
                        for name, stage in observation_timings.stages.items() if "ms" in stage],
             )
+            leaf_budget = None
+
+            def observe(released: Any, failure: BaseException | None) -> None:
+                if failure is None:
+                    record(packet=released, outcome=outcome, error_code=error_code, leaf_budget=leaf_budget)
+                else:
+                    record(packet=None, outcome="error", error_code=type(failure).__name__, leaf_budget=leaf_budget)
+
+            if outcome is None and egress_module.defer_activation_observation(vault_root, observe):
+                active_budget = request_budget_module.current()
+                if active_budget is not None:
+                    leaf_budget = active_budget.as_ledger_block()
+            else:
+                observe(packet, None)
         finally:
-            # After the row, so it reads the leaf's budget; before the caller, so the request's budget names what the leaf left out.
+            # Record the leaf budget before merging its omissions back into the caller's budget.
             activation_scope.close()
             if bound_token is not None:
                 request_budget_module.reset_current(bound_token)
@@ -7684,9 +7717,16 @@ def _attach_episode_advice(vault_root: Path, packet: dict[str, Any]) -> None:
     # After the guard and never cached: advice to this caller about recording
     # its conversation, not material about the vault, and it names no page.
     # Both packet modes carry it, so a mode switch never silences the nudge.
-    episode_due = episode_nudge_module.on_activation(vault_root)
-    if episode_due is not None:
-        packet["episode_due"] = episode_due
+    def attach(released: dict[str, Any]) -> None:
+        episode_due = episode_nudge_module.on_activation(vault_root)
+        if episode_due is not None:
+            released["episode_due"] = episode_due
+
+    deliveries = egress_module.profile_fit_deliveries(vault_root)
+    if deliveries is None:
+        attach(packet)
+    else:
+        deliveries.append(attach)
 
 
 class _ThreadRead(NamedTuple):
@@ -8380,7 +8420,7 @@ def _op_activate_context_body(
                         vault_root, packet, egress_module.AnnotatedHits(hits=[]), purpose=purpose
                     )
             if guarded is None:
-                return _abstain(activation_result_module.WITHHELD, generation=packet["generation"])
+                return _abstain(activation_result_module.WITHHELD, carry_thread=False)
             packet = guarded
         except Exception:  # noqa: BLE001 - an unreadable map never grants disclosure
             log.warning("activation map unavailable; abstaining", exc_info=True)
@@ -8717,6 +8757,68 @@ def _with_registry_lag(vault_root: Path, view: dict) -> dict:
     return view
 
 
+def _read_unit_page(vault_root: Path, resolved_path: str, unit_ref: str, *, resolve=None, probe=False):
+    """Read a unit only from a fully released page. A probe never names a withheld target."""
+    try:
+        prepared = get_page_module.prepare_page_read(vault_root, path=resolved_path)
+    except get_page_module.GetError as e:
+        if probe and e.code == "NOT_FOUND":
+            return None
+        raise _page_read_error(vault_root, e) from e
+    _refuse_policy_tree_read(
+        prepared.resolved_relative,
+        missing_path=prepared.missing_path,
+    )
+    try:
+        page = get_page_module.get_page(vault_root, path=resolved_path, _prepared=prepared)
+    except get_page_module.GetError as e:
+        if probe and e.code == "NOT_FOUND":
+            return None
+        raise _page_read_error(vault_root, e) from e
+    # The page decision `op_get` takes, taken BEFORE any unit is resolved.
+    # A unit, its parent citation and its surrounding Markdown are the
+    # page's own contents, and whether a reference resolves is itself a
+    # fact about the page. A unit is served only from a page released in
+    # full: its span and context are offsets into the raw body, and below
+    # L6 the released body is a projection no window of which is that
+    # span. Anything less answers exactly as an absent page does.
+    released = egress_module.annotate_page(
+        vault_root,
+        page.as_dict(include_raw=False),
+        snapshot_content=page.content,
+        stable_ref=_snapshot_memory_ref(vault_root, page.path, page.frontmatter),
+    )
+    withheld_spans: tuple[tuple[int, int], ...] = ()
+    if released is not None and released.get("body") != page.body:
+        # A full release whose only change is a removed origin carrier
+        # still serves every unit outside it.
+        carriers = provenance_module.withheld_spans(page.body, owner_path=page.path)
+        if released.get("body") == provenance_module.remove_carriers(page.body, carriers):
+            withheld_spans = carriers
+    if (
+        released is None
+        or (released.get("body") != page.body and not withheld_spans)
+        or released.get("content_hash") != page.content_hash
+    ):
+        if probe:
+            return None
+        raise ValueError(
+            "NOT_FOUND: file does not exist: "
+            f"{get_page_module.missing_path_for(resolved_path)}"
+        )
+    unit = semantic_unit_read_module.read_semantic_unit(
+        vault_root,
+        page=page,
+        unit_ref=unit_ref,
+        frontmatter=released.get("frontmatter"),
+        withheld_spans=withheld_spans,
+        resolve=resolve,
+    )
+    if probe and unit.status in ("missing", "unavailable"):
+        return None
+    return page, released, unit
+
+
 def read_memory_stored(
     vault_root: Path,
     path: str,
@@ -8735,6 +8837,7 @@ def read_memory_stored(
     brief: bool = False,
     relationship_limit: int | None = None,
     relationship_after: tuple[str, str] | None = None,
+    expand_embeds: bool = False,
 ) -> dict:
     """Read a page, exact unit, exomem://map view, or topic brief.
 
@@ -8759,10 +8862,14 @@ def read_memory_stored(
         brief: Read `path` as a topic (a page or free text) and serve its brief: conclusions, sources, open questions, and changes since this principal's last read.
         relationship_limit: With an exact unit reference, list up to 50 stored relationships.
         relationship_after: The next_after value from the previous unit relationship page.
+        expand_embeds: Include the contents of up to 64 units embedded by this page.
     """
     relationships_requested = relationship_limit is not None or relationship_after is not None
     if relationships_requested and unit_ref is None:
         raise ValueError("UNIT_REFERENCE_REQUIRED: relationship pagination requires an exact unit reference")
+    if expand_embeds and (unit_ref is not None or frontmatter_only or include_raw or brief
+                         or continuation is not None or offset is not None or context_views_module.in_view_namespace(path)):
+        raise ValueError("INVALID_EMBED_READ_OPTIONS: expand_embeds requires a page body read")
     if brief:
         # A brief is a derived view over one subject, never a page: it takes none of a page's read options.
         if unit_ref is not None or frontmatter_only or include_history or links or include_raw or units or offset is not None:
@@ -8806,6 +8913,7 @@ def read_memory_stored(
                 offset=offset,
                 relationship_limit=relationship_limit,
                 relationship_after=relationship_after,
+                expand_embeds=expand_embeds,
             )
     if continuation is not None:
         return _cited_by_continuation(
@@ -8813,68 +8921,33 @@ def read_memory_stored(
             conflicting=unit_ref is not None or frontmatter_only or include_history or links or include_raw
             or offset is not None or units,
         )
-    path = page_names_module.resolve_page(vault_root, path, serve_stale=True)
     if unit_ref is not None:
         if frontmatter_only or links or include_raw or offset is not None:
             raise ValueError(
                 "INVALID_UNIT_READ_OPTIONS: unit_ref cannot be combined with "
                 "frontmatter_only, links, include_raw, or offset"
             )
-        resolved_path = _resolve_memory_identifier(vault_root, path, serve_stale=True)
-        try:
-            prepared = get_page_module.prepare_page_read(vault_root, path=resolved_path)
-        except get_page_module.GetError as e:
-            raise _page_read_error(vault_root, e) from e
-        _refuse_policy_tree_read(
-            prepared.resolved_relative,
-            missing_path=prepared.missing_path,
-        )
-        try:
-            page = get_page_module.get_page(vault_root, path=resolved_path, _prepared=prepared)
-        except get_page_module.GetError as e:
-            raise _page_read_error(vault_root, e) from e
-        # The page decision `op_get` takes, taken BEFORE any unit is resolved.
-        # A unit, its parent citation and its surrounding Markdown are the
-        # page's own contents, and whether a reference resolves is itself a
-        # fact about the page. A unit is served only from a page released in
-        # full: its span and context are offsets into the raw body, and below
-        # L6 the released body is a projection no window of which is that
-        # span. Anything less answers exactly as an absent page does.
-        released = egress_module.annotate_page(
-            vault_root,
-            page.as_dict(include_raw=False),
-            snapshot_content=page.content,
-            stable_ref=_snapshot_memory_ref(vault_root, page.path, page.frontmatter),
-        )
-        withheld_spans: tuple[tuple[int, int], ...] = ()
-        if released is not None and released.get("body") != page.body:
-            # A full release whose only change is a removed origin carrier
-            # still serves every unit outside it.
-            carriers = provenance_module.withheld_spans(page.body, owner_path=page.path)
-            if released.get("body") == provenance_module.remove_carriers(page.body, carriers):
-                withheld_spans = carriers
-        if (
-            released is None
-            or (released.get("body") != page.body and not withheld_spans)
-            or released.get("content_hash") != page.content_hash
-        ):
-            raise ValueError(
-                "NOT_FOUND: file does not exist: "
-                f"{get_page_module.missing_path_for(resolved_path)}"
+        from .vault_store import unit_anchors
+
+        alias = unit_anchors.lookup(vault_root, unit_ref)
+        selected = None
+        if alias is not None:
+            selected = _read_unit_page(
+                vault_root, alias.parent_path, unit_ref,
+                resolve=lambda document: unit_anchors.resolve(document, unit_ref, alias),
+                probe=True,
             )
-        query_log.log_get_call(
-            read_path=page.path,
-            frontmatter_only=False,
-            include_history=False,
-        )
+        if selected is None:
+            resolve = None
+            if alias is not None:
+                def resolve(_document):
+                    return unit_anchors.hidden(unit_ref)
+            path = page_names_module.resolve_page(vault_root, path, serve_stale=True)
+            resolved_path = _resolve_memory_identifier(vault_root, path, serve_stale=True)
+            selected = _read_unit_page(vault_root, resolved_path, unit_ref, resolve=resolve)
+        page, released, unit = selected
+        query_log.log_get_call(read_path=page.path, frontmatter_only=False, include_history=False)
         working_set_heat_module.note_selection(vault_root, [page.path], "read")
-        unit = semantic_unit_read_module.read_semantic_unit(
-            vault_root,
-            page=page,
-            unit_ref=unit_ref,
-            frontmatter=released.get("frontmatter"),
-            withheld_spans=withheld_spans,
-        )
         out = unit.as_dict()
         if relationships_requested and unit.status == "found" and unit.unit is not None:
             from . import unit_edges
@@ -8911,15 +8984,23 @@ def read_memory_stored(
                 continuation=history_continuation,
             )
         return out
-    result = op_get(
-        vault_root,
-        path=_source_of_part(vault_root, path),
-        frontmatter_only=frontmatter_only,
-        include_history=include_history,
-        links=links,
-        include_raw=include_raw,
-        follow_corrections=follow_corrections,
-    )
+    path = page_names_module.resolve_page(vault_root, path, serve_stale=True)
+    from .vault_store import read as store_read
+
+    with store_read.request_snapshot(vault_root) if expand_embeds else nullcontext():
+        result = op_get(
+            vault_root,
+            path=_source_of_part(vault_root, path),
+            frontmatter_only=frontmatter_only,
+            include_history=include_history,
+            links=links,
+            include_raw=include_raw,
+            follow_corrections=follow_corrections,
+        )
+        if expand_embeds and isinstance(result.get("body"), str):
+            from . import unit_embeds
+
+            result["embeds"] = unit_embeds.expand(vault_root, result["path"], result["body"])
     if not (frontmatter_only or include_raw):
         result = _window_extracted_text(vault_root, result, offset)
     elif offset is not None:
@@ -9120,6 +9201,7 @@ def op_remember(
     hypothesis: str | None = None,
     n: int | None = None,
     concluded: str | None = None,
+    outcome: str | None = None,
     medium: str | None = None,
     recorded: str | None = None,
     published: str | None = None,
@@ -9195,6 +9277,7 @@ def op_remember(
         hypothesis=hypothesis,
         n=n,
         concluded=concluded,
+        outcome=outcome,
         medium=medium,
         recorded=recorded,
         published=published,
@@ -9270,6 +9353,7 @@ def op_edit_memory(
     operation: edit_operations_module.EditOperation = None,  # type: ignore[assignment]
     validate_only: bool = False,
     identity_decision: _IdentityDecisionArgument = None,
+    retire_units: list[str] | None = None,
     **legacy: Any,
 ) -> dict:
     """Edit an existing memory page with an auditable reason.
@@ -9291,6 +9375,7 @@ def op_edit_memory(
         identity_decision: `{outcome: "distinct", candidate_fingerprint}` for an
             shared aliases/learned_aliases patch; fingerprint from refusal.
             Not needed for names only withheld pages answer to.
+        retire_units: Exact unit references this body edit may remove.
     """
     # Flat keyword arguments (`**legacy`) remain accepted from direct
     # Python/runtime callers for one compatibility release; they are
@@ -9300,6 +9385,8 @@ def op_edit_memory(
         arguments["operation"] = operation
     if identity_decision is not None:
         arguments["identity_decision"] = identity_decision
+    if retire_units is not None:
+        arguments["retire_units"] = retire_units
     if validate_only:
         arguments["validate_only"] = True
     normalized = edit_operations_module.normalize_edit_arguments(arguments)
@@ -9363,6 +9450,7 @@ def op_observe_memory(
     span: str | None = None,
     expected_fingerprint: str | None = None,
     expected_hash: str | None = None,
+    expected_revision: int | None = None,
     transition_token: str | None = None,
     relation_disposition: str | None = None,
     relation_review_hash: str | None = None,
@@ -9377,8 +9465,8 @@ def op_observe_memory(
     Validate when semantic review is required.
 
     Args:
-        path: Parent path or memory ref.
-        operation: add/update/remove/validate/supersede/assess.
+        path: Parent path or memory ref. For embed and move, give the destination page.
+        operation: add/insert/update/remove/validate/supersede/assess/embed/move.
         kind: Governed rich kind; omitted means compact observation.
         tags: Replaces on update.
         context: Replaces on update.
@@ -9388,11 +9476,13 @@ def op_observe_memory(
         as_of: Rich ISO start date; with no kind, saves in a dated block; '' clears.
         until: Rich ISO last valid date; with no kind, saves in a dated block; '' clears.
         id: Parent-unique anchor; derived on add if omitted.
-        unit_ref: Unit ref for update/remove or existing-unit preview; otherwise validate previews an add.
+        unit_ref: Exact home unit ref for embed or move, update or remove, or an existing-unit preview.
+            For insert, the new unit goes after this reference or at the end of its default section when omitted.
         unit: Unit id from a read or a write reply, for update/remove. It stands for unit_ref and both guards.
         span: Exact claim text for supersede/assess when the unit id is unknown; names the one list item it lies in.
         expected_fingerprint: Current fingerprint for update/remove and existing-unit preview.
         expected_hash: Current parent hash for update/remove.
+        expected_revision: Optional store-mode parent revision. A stale revision refuses the write.
         transition_token: From validate.
         relation_disposition: Semantic review disposition (existing page).
         relation_review_hash: Transition hash the reviewed-none covers.
@@ -9506,6 +9596,7 @@ def op_observe_memory(
             span=span,
             expected_fingerprint=expected_fingerprint,
             expected_hash=expected_hash,
+            expected_revision=expected_revision,
             transition_token=transition_token,
             relation_disposition=relation_disposition,
             relation_review_hash=relation_review_hash,
@@ -9554,6 +9645,7 @@ def op_replace_memory(
     hypothesis: str | None = None,
     n: int | None = None,
     concluded: str | None = None,
+    outcome: str | None = None,
     medium: str | None = None,
     recorded: str | None = None,
     published: str | None = None,
@@ -9617,6 +9709,7 @@ def op_replace_memory(
         hypothesis=hypothesis,
         n=n,
         concluded=concluded,
+        outcome=outcome,
         medium=medium,
         recorded=recorded,
         published=published,
@@ -11350,7 +11443,7 @@ def op_review_memory(
             apply-proposal or triage_memory. Modes: references/governance.md.
         categories: Category filter (attention, activation, audit) or upkeep family.
         limit: Result cap; vocabulary defaults to 4, other modes 25.
-        continuation: Opaque vocabulary pagination token.
+        continuation: Pagination token from vocabulary review or a unit reference review item.
         query: Topic for evolution when `path` is absent; in vocabulary mode, the
             meaning question to record.
         sources: Source paths for compilation.
@@ -11438,9 +11531,9 @@ def op_review_memory(
         )
     if family is not None:
         raise ValueError("INVALID_REVIEW_ARGUMENTS: family is only supported by vocabulary review")
-    if continuation is not None:
+    if continuation is not None and mode != "item":
         raise ValueError(
-            "INVALID_REVIEW_ARGUMENTS: continuation is only supported by vocabulary review"
+            "INVALID_REVIEW_ARGUMENTS: continuation requires a vocabulary review or a unit reference review item"
         )
     if mode == "upkeep":
         from . import upkeep as upkeep_module
@@ -11470,6 +11563,8 @@ def op_review_memory(
             raise ValueError("INVALID_REVIEW: item mode requires `ref`")
         from . import upkeep as upkeep_module
 
+        if continuation is not None:
+            return attention_module.continue_unit_referrers(vault_root, ref, continuation)
         if promotions_module.is_promotion_ref(ref):
             from . import promotion_revert as promotion_revert_module
 
@@ -13146,6 +13241,7 @@ def op_maintain_memory(
         "collections-store-export",
         "collections-cutover",
         "held-resolve",
+        "unit-reference-resolve",
     ] = "audit",
     categories: list[str] | None = None,
     dry_run: bool | None = None,
@@ -13192,6 +13288,7 @@ def op_maintain_memory(
     path: str | None = None,
     choice: str | None = None,
     item_version: str | None = None,
+    target_unit_ref: str | None = None,
 ) -> dict:
     """Maintain vault health; several modes write.
 
@@ -13253,8 +13350,9 @@ def op_maintain_memory(
         acknowledge_skipped: Adopt-local reconcile apply: acknowledge changes it cannot hold.
         cursor: The next_cursor of the previous page.
         path: held-resolve: the held item's path.
-        choice: held-resolve: keep-mine or keep-store.
-        item_version: held-resolve: the item's item_version from the held list.
+        choice: For held-resolve, choose keep-mine or keep-store. For unit-reference-resolve, choose restore, attach, or retire.
+        item_version: For held-resolve, use the item's version. For unit-reference-resolve, use the review fingerprint.
+        target_unit_ref: For unit-reference-resolve, give the exact unit to restore or attach on the same page.
     """
     _validate_vocabulary_binding(
         vocabulary_ref, vocabulary_fingerprint,
@@ -13262,6 +13360,12 @@ def op_maintain_memory(
     )
     if mode == held_operation_module.RESOLVE_MODE:
         return held_operation_module.resolve(vault_root, path, choice, item_version, why)
+    if mode == "unit-reference-resolve":
+        from . import unit_repair
+
+        return unit_repair.resolve(
+            vault_root, reference=review_ref, item_version=item_version, choice=choice, why=why, target=target_unit_ref,
+        )
     if rebuild_graph and mode != "reconcile":
         raise ValueError("INVALID_MODE: rebuild_graph is valid only for reconcile")
     if exclude_groups is not None and mode != "tag-variants":
@@ -13701,7 +13805,7 @@ def op_maintain_memory(
         "INVALID_MODE: maintain_memory mode must be audit, fix, reconcile, "
         "backfill-ids, capture-metadata, convert-originals, structured-files, curation, tag-variants, path-variants, maintenance-job, "
         "maintenance-job-cancel, collections-store, collections-store-adopt-local, "
-        "collections-store-export, collections-cutover, or held-resolve"
+        "collections-store-export, collections-cutover, held-resolve, or unit-reference-resolve"
     )
 
 
@@ -17014,20 +17118,11 @@ def _build_product_commands() -> tuple[Command, ...]:
             else None
         )
         if name == "edit_memory":
+            edit_parameters = inspect.signature(leaf).parameters
             params = tuple(
-                Param(
-                    name=param.name,
-                    type=param.type,
-                    required=True if param.name == "operation" else param.required,
-                    help=param.help,
-                    cli_positional=param.cli_positional,
-                    choices=param.choices,
-                    schema=param.schema,
-                    schema_description=param.schema_description,
-                    schema_default=param.schema_default,
-                )
+                replace(param, required=param.name == "operation" or param.required)
                 for param in params
-                if param.name in {"path", "why", "operation", "validate_only", "identity_decision"}
+                if edit_parameters[param.name].kind is not inspect.Parameter.VAR_KEYWORD
             )
         if response_detail is not None:
             response_detail_help = (

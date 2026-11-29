@@ -189,7 +189,9 @@ def state_path(vault_root: Path) -> Path:
     return state_paths.vault_state_dir(vault_root) / STATE_FILENAME
 
 
-def item_id(target_ref: str) -> str:
+def item_id(target_ref: str, *, partition: str | None = None) -> str:
+    if partition is not None:
+        target_ref = f"{target_ref}:{partition}"
     return hashlib.sha256(target_ref.encode("utf-8")).hexdigest()[:24]
 
 

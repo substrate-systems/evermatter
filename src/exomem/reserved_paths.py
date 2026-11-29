@@ -2852,6 +2852,7 @@ def _list_candidate_records(
             checkpoint()
         _require_current_generic_directory(filesystem, directory)
         def admit_name(name: str) -> bool:
+            foreground_priority.yield_in_bulk()
             if checkpoint is not None:
                 checkpoint()
             relative = f"{prefix}/{name}" if prefix else name
@@ -2890,7 +2891,7 @@ def _list_candidate_records(
             if any(name in missing and name not in opened for name in filesystem.iter_names(directory)):
                 raise ReservedPathLeafError("UNSAFE_PATH")
             observed = sorted((*observed, *found), key=lambda record: record.relative_path)
-        for record in observed:
+        for record in foreground_priority.yielding_in_bulk(observed):
             if checkpoint is not None:
                 checkpoint()
             relative = (
@@ -3253,7 +3254,7 @@ def _iter_generic_tree_held(
                     raise ReservedPathLeafError(code)
                 records = enumerated.require()
             candidates: list[tuple[held_fs.SagaRecord, str]] = []
-            for record in records:
+            for record in foreground_priority.yielding_in_bulk(records):
                 if checkpoint is not None:
                     checkpoint()
                 if any(
@@ -3280,7 +3281,8 @@ def _iter_generic_tree_held(
                 select([(record.relative_path, record.identity.kind) for record, _ in candidates])
             )
             selected_versions: dict[str, held_fs.FileVersion] = {}
-            for record, child in candidates:
+            # Bulk readers yield before taking a file handle and parser reservation.
+            for record, child in foreground_priority.yielding_in_bulk(candidates):
                 if checkpoint is not None:
                     checkpoint()
                 if chosen is not None and record.relative_path not in chosen:
@@ -3434,7 +3436,7 @@ def _iter_generic_tree_held(
                 )
                 if current_records != records:
                     raise ReservedPathLeafError("IDENTITY_CHANGED")
-                for child, version in selected_versions.items():
+                for child, version in foreground_priority.yielding_in_bulk(selected_versions.items()):
                     if checkpoint is not None:
                         checkpoint()
                     parent_path, leaf = _leaf_spelling(child)

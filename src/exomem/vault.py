@@ -68,6 +68,8 @@ from .log_events import log_event
 if TYPE_CHECKING:
     from .graph_sync import GraphSyncCheckpoint
     from .vault_store.relationships import Change as RelationshipChange
+    from .vault_store.unit_anchors import AnchorLanding
+    from .vault_store.write import Expect as StoreExpectation
 
 if os.name == "nt":  # pragma: no cover - imported only on Windows
     import msvcrt
@@ -233,6 +235,11 @@ def excluded_frontmatter_reason(field: str) -> str | None:
     return f"`{field}` is a schema-excluded frontmatter field. {remedy} Omit this field."
 
 
+def canonical_outcome(value: str) -> str:
+    """The key that an accepted `outcome` spelling stores: trimmed and casefolded."""
+    return value.strip().casefold()
+
+
 def governed_frontmatter_reason(
     field: str,
     value: Any,
@@ -273,7 +280,7 @@ def governed_frontmatter_reason(
         else semantic_language_registry.core_registry()
     ).label_keys(semantic_labels.VERDICTS)
     # An outcome takes a key only; a unit verdict also takes a label.
-    if not isinstance(value, str) or value.strip().casefold() not in keys:
+    if not isinstance(value, str) or canonical_outcome(value) not in keys:
         return (
             f"`outcome:` must be exactly one of {', '.join(keys)}. "
             f"{semantic_units.NO_CONFIDENCE_RULE}"
@@ -6384,6 +6391,8 @@ def batch_atomic_write(
     _payload_custody: _BatchPayloadCustody | None = None,
     _file_commit_witness: _BatchFileWitness | None = None,
     _relationship_change: RelationshipChange | None = None,
+    _store_expectations: Mapping[str, StoreExpectation] | None = None,
+    _anchor_landings: tuple[AnchorLanding, ...] = (),
 ) -> list[Path] | DeferredGraphCompletion:
     """Commit one batch while serializing all in-process vault writers.
 
@@ -6424,6 +6433,8 @@ def batch_atomic_write(
                     publish_originals=_publish_originals, retained_original=_retained_original,
                     file_commit_witness=_file_commit_witness,
                     relationship_change=_relationship_change,
+                    lifecycle=store_batch.Lifecycle(expect=_store_expectations) if _store_expectations else None,
+                    anchor_landings=_anchor_landings,
                 )
             except store_batch.NoStoreChange:
                 # Only files that the store does not hold (a curation run's JSON): file-mode's.
@@ -6432,6 +6443,8 @@ def batch_atomic_write(
         raise ValueError("retained import original requires its canonical store writer")
     if _relationship_change is not None:
         raise ValueError("stored relationships require the canonical store writer")
+    if _store_expectations or _anchor_landings:
+        raise ValueError("unit identity changes require the canonical store writer")
     with _BATCH_COMMIT_LOCK, ExitStack() as custody_stack:
         if defer_graph_completion and (post_commit_fanout or vault_root is None):
             raise ValueError(
