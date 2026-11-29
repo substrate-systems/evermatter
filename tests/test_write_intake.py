@@ -479,29 +479,39 @@ def test_a_warm_intake_keeps_confirmed_failure_history_off_a_fresh_save(vault, m
     assert _send(_command("remember"), vault, _remember_kwargs(vault, 25))["path"]
 
 
-def test_acceptance_cannot_replace_a_claim_that_settled_after_the_scout(vault, managers, drainer, monkeypatch):
+@pytest.mark.parametrize("settled", [False, True])
+def test_acceptance_keeps_a_claim_created_after_the_scout(vault, managers, drainer, monkeypatch, settled):
     _, holder = managers
     original_insert = write_intake.Admission._insert
     existing = "5" * 32
 
-    def settle_before_insert(admission, reason, *, create):
+    def claim_before_insert(admission, reason, *, create):
         now = time.time()
         with write_intake._write(vault, create=True) as database:
             database.execute(
                 "INSERT INTO intake (id, origin, origin_ttl, command, principal, state, accepted_at, "
                 "updated_at, next_attempt_at, finished_at, error_code, commit_reached) "
-                "VALUES (?, ?, ?, ?, ?, 'failed', ?, ?, ?, ?, 'MUTATION_OUTCOME_UNKNOWN', 1)",
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'MUTATION_OUTCOME_UNKNOWN', 1)",
                 (existing, admission.origin, admission.origin_ttl, admission.command.name,
-                 json.dumps(admission.principal), now, now, now, now),
+                 json.dumps(admission.principal), "failed" if settled else "queued", now, now,
+                 now + 600, now if settled else None),
             )
         return original_insert(admission, reason, create=create)
 
-    monkeypatch.setattr(write_intake.Admission, "_insert", settle_before_insert)
+    monkeypatch.setattr(write_intake.Admission, "_insert", claim_before_insert)
+    ref = write_intake.ref_for(existing)
     with _Hold(holder, vault):
-        with pytest.raises(OpError) as refused:
-            _send(_command("remember"), vault, _remember_kwargs(vault, 25))
-    assert refused.value.code == "QUEUED_WRITE_STATUS_UNAVAILABLE"
-    assert [row["ref"] for row in write_intake.read(vault)["items"]] == [write_intake.ref_for(existing)]
+        command = _command("remember")
+        arguments = _remember_kwargs(vault, 25)
+        if settled:
+            with pytest.raises(OpError) as refused:
+                _send(command, vault, arguments)
+            assert refused.value.code == "QUEUED_WRITE_STATUS_UNAVAILABLE"
+        else:
+            retry = _send(command, vault, arguments)
+            assert retry["queued_write"]["ref"] == ref and retry["committed"] is None
+    assert [row["ref"] for row in write_intake.read(vault)["items"]] == [ref]
+    assert not _pages_titled(vault, "Queued save 25")
 
 
 @pytest.mark.parametrize("legacy_marked", [False, True])
@@ -3763,6 +3773,8 @@ def test_a_retained_retry_uses_current_content_policy(vault, managers, drainer, 
             ("a" * 32, json.dumps(write_intake.principal_record(sender)),
              json.dumps({"code": "MUTATION_OUTCOME_UNKNOWN", "message": path})),
         )
+    current = write_intake.read(vault, ref=failed_ref, principal=sender)["queued_write"]
+    assert current["committed"] is None and path not in json.dumps(current)
     write_scope(vault, paths=path)
     write_rule(vault, ceiling=0, audience=sender.audience_id)
 
@@ -3774,6 +3786,7 @@ def test_a_retained_retry_uses_current_content_policy(vault, managers, drainer, 
     failure = write_intake.read(vault, ref=failed_ref, principal=sender)
     assert "may have landed" in failure["user_summary"]
     assert failure["queued_write"]["error"] == {"code": "MUTATION_OUTCOME_UNKNOWN"}
+    assert failure["queued_write"]["committed"] is None
     assert path not in json.dumps(write_intake.read(vault, principal=sender))
     assert path in json.dumps(write_intake.read(vault, ref=failed_ref))
     assert len(_pages_titled(vault, "Queued save 975")) == 1

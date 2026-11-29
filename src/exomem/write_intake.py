@@ -1873,7 +1873,7 @@ class Admission:
         now = time.time()
         with _write(self.drainer.vault_root, create=create) as conn:
             row = conn.execute(
-                "SELECT id, seq, principal, accepted_at FROM intake WHERE origin = ? AND state IN (?, ?)",
+                f"SELECT {_RETRY_BINDING_COLUMNS} FROM intake WHERE origin = ? AND state IN (?, ?)",
                 (self.origin, *_OPEN_STATES),
             ).fetchone()
             if row is not None:
@@ -2400,17 +2400,24 @@ def _view(
         if row["error_code"]:
             view["last_wait_reason"] = row["error_code"]
     if row["state"] == FAILED:
-        if row["unresolved_effect"] and row["error_code"] != write_intake_access.UNKNOWN_EFFECT:
-            view["error"] = _unproved_replay_effect().as_public_dict()
+        if row["unresolved_effect"]:
+            unknown = row["error_code"] == write_intake_access.UNKNOWN_EFFECT
+            view["committed"] = None
+            view["error"] = (
+                {"code": write_intake_access.UNKNOWN_EFFECT}
+                if unknown and not details else _unproved_replay_effect().as_public_dict()
+            )
             if local_recovery and details and row["error"]:
-                view["diagnostics"] = {"recorded_refusal": json.loads(row["error"])}
+                recorded = json.loads(row["error"])
+                if unknown:
+                    diagnostics = recorded.pop("diagnostics", None)
+                    if diagnostics is not None:
+                        view["diagnostics"] = diagnostics
+                    view["error"] = recorded
+                else:
+                    view["diagnostics"] = {"recorded_refusal": recorded}
         elif details and row["error"]:
-            recorded = json.loads(row["error"])
-            if row["error_code"] == write_intake_access.UNKNOWN_EFFECT:
-                diagnostics = recorded.pop("diagnostics", None)
-                if local_recovery and diagnostics is not None:
-                    view["diagnostics"] = diagnostics
-            view["error"] = recorded
+            view["error"] = json.loads(row["error"])
         elif row["error_code"] == write_intake_access.CONFIRMED_CLEANUP:
             view["error"] = {"code": write_intake_access.COMMITTED_FAILURE_CODE, "outcome": {"committed": True}}
         else:
