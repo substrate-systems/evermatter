@@ -54,14 +54,15 @@ class SessionValidationCache:
                 """
             )
 
-    def upsert(
+    def upsert_digest(
         self,
-        token: str,
+        digest: str,
         claims: Mapping[str, Any],
         *,
         validated_at: float,
         wait: bool = True,
     ) -> None:
+        """Publish a validated record without retaining its bearer in a worker."""
         timestamp = float(validated_at)
         if not math.isfinite(timestamp) or timestamp <= 0:
             raise ValueError("validated_at must be a positive finite timestamp")
@@ -71,7 +72,6 @@ class SessionValidationCache:
             sort_keys=True,
         ).encode("utf-8")
         encrypted = self._fernet.encrypt(plaintext)
-        digest = self.token_digest(token)
         if not self._lock.acquire(blocking=wait):
             return
         try:

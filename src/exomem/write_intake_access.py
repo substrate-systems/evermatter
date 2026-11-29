@@ -16,6 +16,7 @@ import anyio
 
 from . import auth_sessions, cloud_cell, request_budget
 from .governance.principal import LOCAL_INGRESS_ISSUER_FAMILY, OWNER_AUDIENCE, RequestPrincipal
+from .mutation_terminal import COMMITTED_FAILURE_CODE
 
 # These paths belong to the intake's stored principal record, not user vocabulary.
 _BINDING_FIELDS = (
@@ -370,10 +371,17 @@ def _live_retry_sequence(
     """, (origin, scope, now)) or 0  # noqa: S608 - closed local schema names and predicates
 
 
+def unresolved_effect_sql(row: str = "") -> str:
+    """Interpret older commit markers using only trusted terminal metadata."""
+    prefix = f"{row}." if row else ""
+    return (f"({prefix}state = 'failed' AND ({prefix}error_code IS '{UNKNOWN_EFFECT}' OR "
+            f"({prefix}commit_reached AND {prefix}error_code IS NOT '{COMMITTED_FAILURE_CODE}')))")
+
+
 def retry_deadline_sql(row: str = "") -> str:
     """Keep unresolved effects eligible; settled outcomes use the normal retry window."""
     prefix = f"{row}." if row else ""
-    return (f"CASE WHEN {prefix}state = 'failed' AND {prefix}error_code = '{UNKNOWN_EFFECT}' THEN 1e999 "
+    return (f"CASE WHEN {unresolved_effect_sql(row)} THEN 1e999 "
             f"ELSE {prefix}finished_at + {prefix}origin_ttl END")
 
 
@@ -523,7 +531,8 @@ def _install_scope_schema(conn: sqlite3.Connection) -> None:
                  "(SELECT 1 FROM intake_scoped_receipts WHERE receipt_scope = intake_legacy_aliases.access_scope "
                  "AND seq != OLD.seq); DELETE FROM intake_scoped_receipts WHERE seq = OLD.seq; END")
     conn.execute(f"CREATE TRIGGER intake_project_update AFTER UPDATE OF state, named_at, principal, origin, "
-                 f"accepted_at, finished_at, origin_ttl, error_code ON intake BEGIN {projection} ON CONFLICT(seq) DO UPDATE SET "
+                 f"accepted_at, finished_at, origin_ttl, error_code, commit_reached ON intake "
+                 f"BEGIN {projection} ON CONFLICT(seq) DO UPDATE SET "
                  "receipt_scope=excluded.receipt_scope, origin=excluded.origin, state=excluded.state, "
                  "alias_scope=excluded.alias_scope, named_at=excluded.named_at, finished_at=excluded.finished_at, "
                  "accepted_at=excluded.accepted_at, expires_at=excluded.expires_at; END")

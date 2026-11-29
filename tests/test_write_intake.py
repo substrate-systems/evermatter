@@ -429,6 +429,35 @@ def test_a_queued_edit_whose_page_changed_fails_visibly_with_its_arguments(
     assert write_intake.read(vault)["items"] == []
 
 
+def test_an_incomplete_first_rollback_preserves_the_execution_claim(vault, managers, drainer, monkeypatch):
+    from exomem.vault import BatchTargetSummary, BatchWriteError
+
+    _, holder = managers
+    remember = _command("remember")
+    args = _remember_kwargs(vault, 24)
+    target = "Knowledge Base/Notes/partial-commit.md"
+
+    def interrupted_batch(root, **_kwargs):
+        writer_lease.validate_active_write_fence()
+        (root / target).write_text("part of the batch remained", encoding="utf-8")
+        raise BatchWriteError("BATCH_ROLLBACK_INCOMPLETE", BatchTargetSummary(1, (target,), 0), False)
+
+    (receipt,) = _hold_and_queue(
+        holder, vault, lambda: _send(remember, vault, args), monkeypatch=monkeypatch,
+        then=lambda: monkeypatch.setattr(write_intake, "command_named",
+                                         lambda _name: replace(remember, leaf=interrupted_batch)),
+    )
+    ref = receipt["queued_write"]["ref"]
+    failed = _wait_for_state(vault, ref, "failed")
+    assert failed["error"]["code"] == "MUTATION_OUTCOME_UNKNOWN"
+    assert failed["error"]["committed"] is None
+    assert (vault / target).read_text(encoding="utf-8") == "part of the batch remained"
+    with pytest.raises(OpError) as retained:
+        write_intake.dismiss(vault, ref)
+    assert retained.value.code == "QUEUED_WRITE_EFFECT_RETAINED"
+    assert _send(remember, vault, args)["queued_write"]["ref"] == ref
+
+
 def test_the_next_save_after_a_queued_save_failed_says_so_once(vault: Path, managers, drainer, monkeypatch) -> None:
     # Without the notice, a queued save that fails later is seen only by a caller who asks. The
     # replay queued behind it, a read and a restart must not use the notice up or repeat it.
@@ -2802,13 +2831,26 @@ def test_http_receipt_delivery_rechecks_authority_before_releasing_or_naming_a_f
                 assert not retry["isError"], retry.get("structuredContent")
                 ref = retry["structuredContent"]["queued_write"]["ref"]
                 assert [item["ref"] for item in write_intake.read(vault)["items"]] == [ref]
-            with sqlite3.connect(cache.path) as cache_writer:
-                cache_writer.execute("BEGIN IMMEDIATE")
-                readable = await asyncio.wait_for(
-                    call({"mode": "queued-write", "ref": ref}, tool="review_memory"), 2,
-                )
-                assert readable["structuredContent"]["queued_write"]["ref"] == ref
-                cache_writer.rollback()
+            entered_cache, release_cache = threading.Event(), threading.Event()
+            await auth_sessions._validation_cache_io(cache.get, bearer)
+            publish = cache.upsert_digest
+
+            def held_publication(*args, **kwargs):
+                entered_cache.set()
+                assert release_cache.wait(5)
+                return publish(*args, **kwargs)
+
+            with monkeypatch.context() as slow_cache:
+                slow_cache.setattr(cache, "upsert_digest", held_publication)
+                try:
+                    readable = await asyncio.wait_for(
+                        call({"mode": "queued-write", "ref": ref}, tool="review_memory"), 2,
+                    )
+                    assert entered_cache.is_set()
+                    assert readable["structuredContent"]["queued_write"]["ref"] == ref
+                finally:
+                    release_cache.set()
+                    await auth_sessions._validation_cache_io(cache.get, bearer)
             healthy_status = await call({}, tool="coordination_status")
             assert healthy_status["structuredContent"]["write_intake"]["state"] == "ready"
             withhold_next = True
@@ -2919,8 +2961,9 @@ def test_a_commit_marker_that_cannot_be_written_commits_nothing_and_the_save_lan
     assert len(_pages_titled(vault, "Queued save 13")) == 1
 
 
+@pytest.mark.parametrize("legacy_mark", [False, True])
 def test_an_unknown_outcome_keeps_its_receipt_after_restart_and_the_queue_moves_on(
-    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch, legacy_mark: bool,
 ) -> None:
     _writer, holder = managers
     remember = _command("remember")
@@ -2954,9 +2997,14 @@ def test_an_unknown_outcome_keeps_its_receipt_after_restart_and_the_queue_moves_
 
     monkeypatch.setattr(writer_lease, "invoke_command", real_invoke)
     write_intake.stop(vault)
+    key = failed["ref"].removeprefix(write_intake.REF_PREFIX)
     with write_intake._write(vault) as database:
-        database.execute("UPDATE intake SET finished_at = accepted_at - origin_ttl - 1 WHERE id = ?",
-                         (failed["ref"].removeprefix(write_intake.REF_PREFIX),))
+        database.execute("UPDATE intake SET finished_at = accepted_at - origin_ttl - 1 WHERE id = ?", (key,))
+        if legacy_mark:
+            database.execute(
+                "UPDATE intake SET commit_reached=1, error_code='CLOUD_CELL_READ_ONLY', error=? WHERE id=?",
+                (json.dumps({"code": "CLOUD_CELL_READ_ONLY", "committed": False}), key),
+            )
         database.execute(f"DROP INDEX {write_intake_access.RETRY_DEADLINE_INDEX}")
         database.execute(f"DROP INDEX {write_intake_access.RETRY_ORIGIN_INDEX}")
     # The prior queue already settled. Do not race the lock-free notice check
@@ -2969,6 +3017,9 @@ def test_an_unknown_outcome_keeps_its_receipt_after_restart_and_the_queue_moves_
     assert resend["queued_write"]["ref"] == receipts[0]["queued_write"]["ref"]
     assert resend["queued_write"]["state"] == "failed"
     assert resend["committed"] is None
+    checked = write_intake.read(vault, ref=failed["ref"])["queued_write"]
+    assert checked["error"]["code"] == "MUTATION_OUTCOME_UNKNOWN"
+    assert checked["error"]["committed"] is None
     assert not _pages_titled(vault, "Queued save 14")
     with write_intake._store(vault, mode="read") as database:
         assert write_intake._has_retry_index(database)

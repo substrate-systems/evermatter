@@ -53,30 +53,61 @@ from .session_validation_cache import (
 
 logger = logging.getLogger(__name__)
 
+
 @dataclass
 class _ValidationCacheWorker:
     limiter: CapacityLimiter
     pending: int = 0
+    epoch: int = 0
+    publication: asyncio.Task | None = None
 
 
 _VALIDATION_CACHE_WORKER = RunVar[_ValidationCacheWorker]("exomem_validation_cache_worker")
 
 
-async def _validation_cache_io(operation: Callable, /, *args, best_effort: bool = False, **kwargs):
-    """Keep slow replica-local storage off the request loop and its usual workers."""
+def _validation_cache_worker() -> _ValidationCacheWorker:
     worker = _VALIDATION_CACHE_WORKER.get(None)
     if worker is None:
         worker = _ValidationCacheWorker(CapacityLimiter(1))
         _VALIDATION_CACHE_WORKER.set(worker)
+    return worker
+
+
+async def _validation_cache_io(
+    operation: Callable, /, *args, best_effort: bool = False, defer: bool = False, invalidate: bool = False, **kwargs,
+):
+    """Serialize replica-local work and never queue more than one optional publication."""
+    worker = _validation_cache_worker()
     if best_effort and worker.pending:
         return None  # A verified login can proceed without refreshing optional outage evidence.
+    if invalidate:
+        worker.epoch += 1
+    preceding = worker.publication
     worker.pending += 1
-    try:
-        # Keep invalidation queued even if a caller leaves after an authoritative revoke.
-        with CancelScope(shield=True):
-            return await to_thread.run_sync(partial(operation, *args, **kwargs), limiter=worker.limiter)
-    finally:
-        worker.pending -= 1
+
+    async def run():
+        try:
+            # Cache reads and invalidations must follow an already accepted publication.
+            with CancelScope(shield=True):
+                if preceding is not None:
+                    await asyncio.shield(preceding)
+                return await to_thread.run_sync(partial(operation, *args, **kwargs), limiter=worker.limiter)
+        finally:
+            worker.pending -= 1
+
+    if not defer:
+        return await run()
+
+    async def publish():
+        try:
+            await run()
+        except Exception:  # noqa: BLE001 - optional cache evidence never changes a verified bearer
+            logger.warning("event=session_validation_cache_write_failed")
+        finally:
+            worker.publication = None
+
+    worker.publication = asyncio.create_task(publish(), context=contextvars.Context())
+    return None
 
 _TOKEN_VERSION = "exo_s1"
 _ACCESS_TOKEN_VERSION = "exo_a2"
@@ -892,7 +923,7 @@ class SessionAuthority:
             collection=self.generations_collection,
         )
         if self._validation_cache is not None:
-            await _validation_cache_io(self._validation_cache.clear)
+            await _validation_cache_io(self._validation_cache.clear, invalidate=True)
         return replacement.generation
 
     @staticmethod
@@ -1386,9 +1417,11 @@ class SessionAuthority:
                 return False
         return codec.verify(bearer, record.token_digest)
 
-    async def validate(self, bearer: str) -> SessionRecord | None:
+    async def validate(self, bearer: str, *, defer_cache: bool = False) -> SessionRecord | None:
         if self._validation_cache is None:
             return await self._validate_authoritatively(bearer)
+        worker = _validation_cache_worker()
+        epoch = worker.epoch
         bearer_is_parseable = (
             self.codec.parse(bearer) is not None
             or self.access_codec.parse(bearer) is not None
@@ -1413,7 +1446,7 @@ class SessionAuthority:
             except ValueError:
                 raise error from None
             if not self._cached_record_is_eligible(bearer, record):
-                await _validation_cache_io(self._validation_cache.delete, bearer)
+                await _validation_cache_io(self._validation_cache.delete, bearer, invalidate=True)
                 raise error
             count = self._session_store_telemetry.stale_served()
             logger.warning("event=session_stale_served count=%d", count)
@@ -1422,15 +1455,16 @@ class SessionAuthority:
         if bearer_is_parseable:
             self._session_store_telemetry.remote_ok()
         if record is None:
-            await _validation_cache_io(self._validation_cache.delete, bearer)
-        else:
+            await _validation_cache_io(self._validation_cache.delete, bearer, invalidate=True)
+        elif worker.epoch == epoch:
             try:
                 await _validation_cache_io(
-                    self._validation_cache.upsert,
-                    bearer,
+                    self._validation_cache.upsert_digest,
+                    self._validation_cache.token_digest(bearer),
                     record.to_dict(),
                     validated_at=float(self.clock()),
                     best_effort=True,
+                    defer=defer_cache,
                     wait=False,
                 )
             except (OSError, sqlite3.Error, ValueError):
@@ -1450,7 +1484,7 @@ class SessionAuthority:
             collection=self.sessions_collection,
         )
         if self._validation_cache is not None:
-            await _validation_cache_io(self._validation_cache.delete_session, record.session_id)
+            await _validation_cache_io(self._validation_cache.delete_session, record.session_id, invalidate=True)
         return tombstone
 
     async def _revoke_family(self, family_id: str, *, reason: str) -> bool:
@@ -1461,7 +1495,7 @@ class SessionAuthority:
             return False
         if family.status == "revoked":
             if self._validation_cache is not None:
-                await _validation_cache_io(self._validation_cache.delete_family, family_id)
+                await _validation_cache_io(self._validation_cache.delete_family, family_id, invalidate=True)
             return True
         tombstone = replace(
             family,
@@ -1475,7 +1509,7 @@ class SessionAuthority:
             collection=self.refresh_families_collection,
         )
         if self._validation_cache is not None:
-            await _validation_cache_io(self._validation_cache.delete_family, family_id)
+            await _validation_cache_io(self._validation_cache.delete_family, family_id, invalidate=True)
         return True
 
     async def revoke_bearer(self, bearer: str, *, reason: str) -> bool:
@@ -1486,19 +1520,19 @@ class SessionAuthority:
         if parsed_refresh is not None:
             revoked = await self._revoke_family(parsed_refresh.family_id, reason=reason)
             if self._validation_cache is not None:
-                await _validation_cache_io(self._validation_cache.delete_family, parsed_refresh.family_id)
+                await _validation_cache_io(self._validation_cache.delete_family, parsed_refresh.family_id, invalidate=True)
             return revoked
         record = await self._load_session_for_bearer(bearer)
         if record is None:
             if self._validation_cache is not None:
-                await _validation_cache_io(self._validation_cache.delete, bearer)
+                await _validation_cache_io(self._validation_cache.delete, bearer, invalidate=True)
             return False
         if record.family_id is not None:
             await self._revoke_family(record.family_id, reason=reason)
         if record.status != "revoked":
             await self._write_tombstone(record, reason=reason)
         if self._validation_cache is not None:
-            await _validation_cache_io(self._validation_cache.delete, bearer)
+            await _validation_cache_io(self._validation_cache.delete, bearer, invalidate=True)
         return True
 
     async def tombstone(self, session_id: str, *, reason: str) -> bool:
@@ -1517,7 +1551,7 @@ class SessionAuthority:
             )
         if record.status == "revoked":
             if self._validation_cache is not None:
-                await _validation_cache_io(self._validation_cache.delete_session, session_id)
+                await _validation_cache_io(self._validation_cache.delete_session, session_id, invalidate=True)
             return True
         if record.family_id is not None:
             await self._revoke_family(record.family_id, reason=reason)
@@ -1601,7 +1635,7 @@ async def origin_session_active(who: Any) -> bool:
         verified = _request_verifier(origin)
         if verified is not None:
             authority, bearer = verified
-            record = await authority.validate(bearer)
+            record = await authority.validate(bearer, defer_cache=True)
             return (
                 record is not None
                 and client.issuer == authority.issuer

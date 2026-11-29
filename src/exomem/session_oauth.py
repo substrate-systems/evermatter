@@ -183,7 +183,7 @@ class ExomemSessionOAuthProxy(OAuthProxy):
         # dying server-side, the second is a client that has stopped
         # presenting one. Without this line, silence is ambiguous rather than
         # reassuring.
-        record = await self._session_authority.validate(token)
+        record = await self._session_authority.validate(token, defer_cache=True)
         if record is None:
             logger.info("event=credential_presented outcome=rejected")
             return None

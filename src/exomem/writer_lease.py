@@ -77,6 +77,9 @@ from .mutation_terminal import (
     with_fast_acknowledgement,
     with_leaf_index_observed,
 )
+from .mutation_terminal import (
+    COMMITTED_FAILURE_CODE as _COMMITTED_FAILURE_CODE,
+)
 from .privacy_log import content_private_logging_enabled
 
 _COORDINATOR_USER_AGENT = (
@@ -145,7 +148,6 @@ _EXPLICIT_RETRY_TTL_SECONDS = 24 * 60 * 60.0
 _IDEMPOTENCY_WAIT_SECONDS = 5.0
 _IDEMPOTENCY_POLL_INTERVAL_SECONDS = 0.025
 _IDEMPOTENCY_SQLITE_TIMEOUT_SECONDS = 10.0
-_COMMITTED_FAILURE_CODE = "BATCH_CLEANUP_INCOMPLETE"
 _COMMITTED_FAILURE_MESSAGE = "The batch workspace cleanup is incomplete."
 _COMMITTED_FAILURE_REMEDIATION = (
     "Do not retry the write; committed destinations are preserved. Reconcile retained "
@@ -7538,6 +7540,14 @@ class LeaseManager:
                     return capture_attempts.pending(self, mutation_subject, kwargs["reservation"])
 
             def run_source_idempotent() -> Any:
+                def record_definite_validation_refusal(error: Exception) -> None:
+                    from .records import _CANDIDATE_CONTENT_CODES
+
+                    # These fixed schema refusals arise while validating a proposed row,
+                    # before any canonical row can commit. A failed file rollback is different.
+                    if isinstance(error, OpError) and error.code in _CANDIDATE_CONTENT_CODES:
+                        intake_replay.rolled_back_error = error
+
                 return self.idempotency.run(
                         key,
                         digest,
@@ -7565,8 +7575,7 @@ class LeaseManager:
                         legacy_graph_pending_proof=legacy_graph_pending_proof,
                         reconcile_abandoned=command.name == "adoption_studio" and kwargs.get("action") in ("apply", "file"),
                         existing_only=(lambda: intake_replay.commit_reached) if intake_replay is not None else None,
-                        on_rollback=(lambda error: setattr(intake_replay, "rolled_back_error", error))
-                        if intake_replay is not None else None,
+                        on_rollback=record_definite_validation_refusal if intake_replay is not None else None,
                 )
 
             result = self._run_absorbing_capture_contention(

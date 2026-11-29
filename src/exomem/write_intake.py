@@ -102,6 +102,7 @@ _MAX_INTAKE_WAIT_SECONDS = 600.0
 _STORE_TIMEOUT_SECONDS = 5.0
 _FINAL_NOTICE_SECONDS = 0.05
 _SCOPED_RETRY_SQL_SECONDS = 0.05
+_UNRESOLVED_CACHE_LIMIT = 256
 _RETRY_BINDING_COLUMNS = (
     "intake.id, intake.seq, intake.principal, intake.state, intake.accepted_at, intake.finished_at, "
     f"{write_intake_access.retry_deadline_sql()} AS retry_deadline"
@@ -720,6 +721,8 @@ class Drainer:
         self._retry_index_upgrade = threading.Lock()
         self._open_origins: dict[str, str] = {}
         self._finished_origins: dict[str, _FinishedOrigin] = {}
+        self._unresolved_origins: dict[str, str] = {}
+        self._unresolved_missing = False
         self._terminal_coverage_from: float | None = None
         #: A resend waits for the previous send and can observe its acceptance across settlement.
         self._accepting: dict[str, _OriginFlight] = {}
@@ -870,6 +873,9 @@ class Drainer:
         intake_id = self._open_origins.get(origin)
         if intake_id is not None:
             return intake_id, QUEUED
+        unresolved = self._unresolved_origins.get(origin)
+        if unresolved is not None:
+            return unresolved, FAILED
         finished = self._finished_origins.get(origin)
         if finished is None:
             return None
@@ -885,10 +891,10 @@ class Drainer:
             return self._known(origin)
 
     def retry_index_may_miss(self, checked_at: float) -> bool:
-        """A backward clock step can revive terminals that were omitted or expired."""
+        """Durable unresolved effects and backward clock steps require an indexed lookup."""
         with self._condition:
             cutoff = self._terminal_coverage_from
-            return cutoff is not None and checked_at < cutoff
+            return self._unresolved_missing or (cutoff is not None and checked_at < cutoff)
 
     def begin_insert(self) -> None:
         with self._condition:
@@ -928,6 +934,15 @@ class Drainer:
                 flight.settled.add(intake_id)
             if origin is not None and self._open_origins.get(origin) == intake_id:
                 del self._open_origins[origin]
+            if origin is not None and expires_at == float("inf"):
+                if origin in self._unresolved_origins:
+                    self._unresolved_origins.pop(origin)
+                elif len(self._unresolved_origins) == _UNRESOLVED_CACHE_LIMIT:
+                    self._unresolved_origins.pop(next(iter(self._unresolved_origins)))
+                    self._unresolved_missing = True
+                self._unresolved_origins[origin] = intake_id
+                self._finished_origins.pop(origin, None)
+                return
             previous_count = len(self._finished_origins)
             self._finished_origins = {
                 key: value for key, value in self._finished_origins.items() if value.retained_until > now
@@ -948,12 +963,15 @@ class Drainer:
             retry_indexes_needed = False
             scope_index_needed = False
             terminal_coverage_from = None
+            unresolved_origins: list[sqlite3.Row] = []
             try:
                 with _store(self.vault_root, mode="read", deadline=deadline) as conn:
                     _limit_sqlite_work(conn, deadline)
                     retry_indexes_needed = not _has_retry_index(conn)
                     scope_index_needed = not write_intake_access.indexed(conn)
                     rows = _load_origins(conn, now, include_failures=not retry_indexes_needed)
+                    if not retry_indexes_needed:
+                        unresolved_origins = _load_recent_unresolved(conn)
                     terminal_coverage_from = now
             except FileNotFoundError:
                 if expect_store:
@@ -980,6 +998,10 @@ class Drainer:
                 self._open, self._indexed = open_count, True
                 self._open_origins, self._finished_origins = open_origins, finished_origins
                 self._terminal_coverage_from = terminal_coverage_from
+                self._unresolved_origins = {
+                    entry["origin"]: entry["id"] for entry in reversed(unresolved_origins[:_UNRESOLVED_CACHE_LIMIT])
+                }
+                self._unresolved_missing = len(unresolved_origins) > _UNRESOLVED_CACHE_LIMIT
                 self._retry_indexes_needed = retry_indexes_needed
                 self._scope_index_needed = scope_index_needed
                 self._condition.notify_all()
@@ -1155,13 +1177,21 @@ def _decoded(row: sqlite3.Row) -> tuple[dict[str, Any], dict[str, Any], dict[str
     return arguments, principal, surface
 
 
+def _unproved_replay_effect() -> OpError:
+    return OpError(
+        write_intake_access.UNKNOWN_EFFECT, "the service could not prove the queued save's commit outcome",
+        "Check the original effect before submitting a new save.",
+        details={"status": "uncertain", "committed": None},
+    )
+
+
 def _claim_head(vault_root: Path) -> _Claim | float | None:
     """Claim the oldest open save. A float is the wait until it is due; None means nothing is open.
 
     Order is strict: a save in back-off holds the saves behind it, so a later edit never
     overtakes the create it depends on. A save left applying by a live other process is
-    that process's; this drainer waits for it. A row that does not decode fails with
-    ``INTERNAL`` in the same transaction, keeps its arguments, and the claim moves on.
+    that process's; this drainer waits for it. A row that does not decode keeps its
+    arguments and the claim moves on. An earlier commit marker preserves its unresolved effect.
     """
     mine, state_dir = _owner_identity()
     now = time.time()
@@ -1185,13 +1215,15 @@ def _claim_head(vault_root: Path) -> _Claim | float | None:
                     arguments, principal, surface = _decoded(row)
                 except (TypeError, ValueError) as error:
                     log.warning("write intake save %s does not decode", row["id"], exc_info=True)
-                    conn.execute(
+                    failure = (_unproved_replay_effect().as_public_dict() if row["commit_reached"]
+                               else {"code": "INTERNAL", "message": type(error).__name__})
+                    expiry = conn.execute(
                         "UPDATE intake SET state = ?, owner = NULL, error_code = ?, error = ?, updated_at = ?, "
-                        "finished_at = ? WHERE id = ?",
-                        (FAILED, "INTERNAL", _json({"code": "INTERNAL", "message": type(error).__name__}),
-                         now, now, row["id"]),
-                    )
-                    undecodable.append((row["origin"], row["id"], row["origin_ttl"]))
+                        "finished_at = ? WHERE id = ? "
+                        f"RETURNING {write_intake_access.retry_deadline_sql()}",
+                        (FAILED, failure["code"], _json(failure), now, now, row["id"]),
+                    ).fetchone()[0]
+                    undecodable.append((row["origin"], row["id"], expiry))
                     continue
                 generation = int(row["generation"])
                 if row["state"] == APPLYING and not row["commit_reached"]:
@@ -1223,8 +1255,8 @@ def _claim_head(vault_root: Path) -> _Claim | float | None:
                 break
     except FileNotFoundError:
         return None
-    for origin, intake_id, ttl in undecodable:
-        _note_finished(vault_root, origin, intake_id, now + ttl if ttl is not None else None, state=FAILED)
+    for origin, intake_id, expiry in undecodable:
+        _note_finished(vault_root, origin, intake_id, expiry, state=FAILED)
     if undecodable:
         _note_failed(vault_root)
     return claimed
@@ -1263,13 +1295,6 @@ def _replay(vault_root: Path, claim: _Claim, *, stop: threading.Event | None = N
     """
     from . import auth_sessions, cli_ops
 
-    def unproved_effect() -> OpError:
-        return OpError(
-            write_intake_access.UNKNOWN_EFFECT, "the service could not prove the queued save's commit outcome",
-            "Check the original effect before submitting a new save.",
-            details={"status": "uncertain", "committed": None},
-        )
-
     replay = _Replay(vault_root, claim, commit_reached=claim.commit_reached, stop=stop)
     token = _REPLAY.set(replay)
     stack = ExitStack()
@@ -1284,7 +1309,7 @@ def _replay(vault_root: Path, claim: _Claim, *, stop: threading.Event | None = N
             return (QUEUED, LOGIN_UNREADABLE)
         if login is auth_sessions.OriginLogin.NOT_VALID:
             if claim.commit_reached:
-                raise unproved_effect()
+                raise _unproved_replay_effect()
             return (FAILED, LOGIN_REVOKED, {
                 "code": LOGIN_REVOKED,
                 "message": "the login that sent this save has ended, so the service did not apply it",
@@ -1332,7 +1357,7 @@ def _replay(vault_root: Path, claim: _Claim, *, stop: threading.Event | None = N
         rolled_back = not claim.commit_reached and replay.rolled_back_error is error
         if replay.commit_reached and not rolled_back and (refusal is None or refusal.get("committed") is not True):
             # A new pre-dispatch refusal cannot prove what an earlier marked attempt did.
-            unknown = unproved_effect()
+            unknown = _unproved_replay_effect()
             return (FAILED, unknown.code, unknown.as_public_dict())
         if refusal is None:
             log.warning("write intake replay of %s failed", claim.command, exc_info=True)
@@ -1730,6 +1755,8 @@ class Admission:
             outcome = json.loads(payload["outcome"]) if payload["outcome"] else {}
             return self._applied_answer(row["id"], outcome)
         if row["state"] == FAILED:
+            if row["retry_deadline"] == float("inf"):
+                return _index_answer(row["id"], FAILED)
             failure = json.loads(payload["error"]) if payload["error"] else {}
             committed = failure.get("committed")
             return _index_answer(row["id"], FAILED, committed=committed if isinstance(committed, bool) else None)
@@ -1829,10 +1856,19 @@ def _has_retry_index(conn: sqlite3.Connection) -> bool:
                         (write_intake_access.RETRY_DEADLINE_INDEX,)).fetchone() is not None
 
 
+def _load_recent_unresolved(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+    deadline = write_intake_access.retry_deadline_sql()
+    return conn.execute(
+        f"SELECT origin, id FROM intake INDEXED BY {write_intake_access.RETRY_DEADLINE_INDEX} "
+        f"WHERE {deadline} = 1e999 ORDER BY seq DESC LIMIT ?",  # noqa: S608 - fixed schema
+        (_UNRESOLVED_CACHE_LIMIT + 1,),
+    ).fetchall()
+
+
 def _load_origins(conn: sqlite3.Connection, now: float, *, include_failures: bool) -> list[sqlite3.Row]:
     deadline = write_intake_access.retry_deadline_sql()
     fields = f"seq, id, origin, state, {deadline} AS retry_deadline"
-    terminals = f"{deadline} > ? AND origin IS NOT NULL"
+    terminals = f"{deadline} > ? AND {deadline} < 1e999 AND origin IS NOT NULL"
     parameters = (*_OPEN_STATES, now)
     if not include_failures:
         # Legacy idle startup uses the state index. Its first save installs the expiry index.
@@ -2259,7 +2295,8 @@ def stored_receipt_details_admitted(root: Path, who: RequestPrincipal) -> bool:
 
 def _receipt_columns(*, full: bool, details: bool) -> str:
     columns = ("intake.id, intake.seq, intake.principal, intake.command, intake.state, intake.attempts, "
-               "intake.accepted_at, intake.error_code, intake.finished_at")
+               "intake.accepted_at, intake.error_code, intake.finished_at, "
+               f"{write_intake_access.unresolved_effect_sql('intake')} AS unresolved_effect")
     if details:
         columns += ", intake.error"
         if full:
@@ -2281,7 +2318,10 @@ def _view(row: sqlite3.Row, *, full: bool, position: int | None, details: bool =
         if row["error_code"]:
             view["last_wait_reason"] = row["error_code"]
     if row["state"] == FAILED:
-        view["error"] = json.loads(row["error"]) if details and row["error"] else {"code": row["error_code"]}
+        if row["unresolved_effect"] and row["error_code"] != write_intake_access.UNKNOWN_EFFECT:
+            view["error"] = _unproved_replay_effect().as_public_dict()
+        else:
+            view["error"] = json.loads(row["error"]) if details and row["error"] else {"code": row["error_code"]}
     if row["state"] == APPLIED:
         view["finished_at"] = _iso(row["finished_at"])
         if full and details:

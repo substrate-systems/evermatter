@@ -137,7 +137,7 @@ async def test_hosted_validation_cache_contention_does_not_delay_exact_receipt(t
                      client_binding=ClientBinding(authority.issuer, record.client_id),
                      origin_session=OriginSessionBinding(record.session_id, record.generation, authority.audience))
     entered, release, released = (threading.Event() for _ in range(3))
-    real_upsert = cache.upsert
+    real_upsert = cache.upsert_digest
 
     def upsert(*args, **kwargs):
         entered.set()
@@ -153,7 +153,7 @@ async def test_hosted_validation_cache_contention_does_not_delay_exact_receipt(t
 
     ready = threading.Event()
     holder = threading.Thread(target=hold_database)
-    monkeypatch.setattr(cache, "upsert", upsert)
+    monkeypatch.setattr(cache, "upsert_digest", upsert)
     holder.start()
     validation = None
     try:
@@ -175,6 +175,32 @@ async def test_hosted_validation_cache_contention_does_not_delay_exact_receipt(t
 
 async def _exact_payload():
     return "receipt"
+
+
+@pytest.mark.anyio
+async def test_delayed_authoritative_success_cannot_reseed_a_replaced_generation(tmp_path, monkeypatch):
+    from exomem.auth_sessions import _validation_cache_io
+
+    authority, _, cache, _ = _stale_authority(tmp_path, now=[1000.0])
+    bearer, record = await _issue(authority)
+    checked, finish = asyncio.Event(), asyncio.Event()
+    validate = authority._validate_authoritatively
+
+    async def delay_after_authority(token):
+        result = await validate(token)
+        checked.set()
+        await finish.wait()
+        return result
+
+    monkeypatch.setattr(authority, "_validate_authoritatively", delay_after_authority)
+    old_request = asyncio.create_task(authority.validate(bearer, defer_cache=True))
+    try:
+        await asyncio.wait_for(checked.wait(), 2)
+        assert await authority.replace_generation() != record.generation
+    finally:
+        finish.set()
+        assert await old_request == record
+    assert await _validation_cache_io(cache.get, bearer) is None
 
 
 @pytest.mark.anyio

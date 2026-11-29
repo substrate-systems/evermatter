@@ -27,6 +27,7 @@ from .speech_attach_schema import SPEECH_OPERATIONS
 log = logging.getLogger(__name__)
 
 ResponseDetail = Literal["compact", "full", "legacy"]
+COMMITTED_FAILURE_CODE = "BATCH_CLEANUP_INCOMPLETE"
 
 
 class _CanonicalRequestReplay(dict[str, Any]):
