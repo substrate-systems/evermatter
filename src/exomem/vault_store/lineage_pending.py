@@ -1,0 +1,134 @@
+"""Stage affected identities before a canonical write and expose them at its commit."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Sequence
+from dataclasses import dataclass
+from sqlite3 import Connection
+
+from .derivation import BATCH_PAGES
+
+
+@dataclass(frozen=True, slots=True)
+class Preparation:
+    """One normalized write on the committed binding generation it was planned against."""
+
+    base_generation: int
+    fingerprint: str
+
+    @property
+    def generation(self) -> int:
+        return self.base_generation + 1
+
+
+class PreparationChanged(RuntimeError):
+    """The canonical writer must retry because its preparation is missing or changed."""
+
+
+def create_schema(tx: Connection) -> None:
+    tx.execute("""CREATE TABLE IF NOT EXISTS lineage_head (
+        singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+        generation INTEGER NOT NULL CHECK (generation >= 0),
+        watermark INTEGER NOT NULL CHECK (watermark BETWEEN 0 AND generation)
+    ) STRICT""")
+    tx.execute("INSERT OR IGNORE INTO lineage_head VALUES (1, 0, 0)")
+    tx.execute("""CREATE TABLE IF NOT EXISTS lineage_intents (
+        generation INTEGER PRIMARY KEY,
+        fingerprint TEXT NOT NULL,
+        state TEXT NOT NULL DEFAULT 'preparing' CHECK (state IN ('preparing', 'sealed', 'discarding'))
+    ) STRICT""")
+    tx.execute("""CREATE TABLE IF NOT EXISTS lineage_pending (
+        identity TEXT NOT NULL,
+        generation INTEGER NOT NULL REFERENCES lineage_intents(generation),
+        PRIMARY KEY (identity, generation)
+    ) STRICT, WITHOUT ROWID""")
+    # Bounded cleanup seeks by generation. A pinned read instead seeks by identity.
+    tx.execute("CREATE INDEX IF NOT EXISTS lineage_pending_generation ON lineage_pending(generation, identity)")
+
+
+def begin_preparation(tx: Connection, prep: Preparation) -> None:
+    """Reserve or resume the single unpublished slot. The caller owns the transaction."""
+    tx.execute(
+        "INSERT OR IGNORE INTO lineage_intents(generation, fingerprint) "
+        "SELECT generation + 1, ? FROM lineage_head WHERE generation = ?",
+        (prep.fingerprint, prep.base_generation),
+    )
+    _prepared(tx, prep)
+
+
+def _state(conn: Connection, prep: Preparation) -> str:
+    row = conn.execute(
+        "SELECT state FROM lineage_intents AS intent "
+        "JOIN lineage_head AS head ON intent.generation = head.generation + 1 "
+        "WHERE head.generation = ? AND intent.fingerprint = ?",
+        (prep.base_generation, prep.fingerprint),
+    ).fetchone()
+    if row is None:
+        raise PreparationChanged("The lineage preparation changed. Prepare the current write again.")
+    return row[0]
+
+
+def _prepared(conn: Connection, prep: Preparation) -> bool:
+    state = _state(conn, prep)
+    if state == "discarding":
+        raise PreparationChanged("The lineage preparation is being discarded. Prepare the current write again.")
+    return state == "sealed"
+
+
+def stage_members(tx: Connection, prep: Preparation, identities: Sequence[str]) -> None:
+    """Add one slice from the affected-set walk. Replaying an unfinished slice is safe."""
+    if len(identities) > BATCH_PAGES:
+        raise ValueError("A lineage preparation batch exceeds the store's page limit.")
+    if _prepared(tx, prep):
+        raise PreparationChanged("The lineage preparation is already sealed.")
+    tx.executemany(
+        "INSERT OR IGNORE INTO lineage_pending(identity, generation) VALUES (?, ?)",
+        ((identity, prep.generation) for identity in identities),
+    )
+
+
+def seal_preparation(tx: Connection, prep: Preparation) -> None:
+    """Seal the slot after the caller finishes the binding delta and the affected-set walk."""
+    _prepared(tx, prep)
+    tx.execute("UPDATE lineage_intents SET state = 'sealed' WHERE generation = ?", (prep.generation,))
+
+
+def activate(tx: Connection, prep: Preparation) -> int:
+    """Activate a sealed slot inside the canonical commit, after rechecking its input guards."""
+    if not tx.in_transaction:
+        raise ValueError("Lineage activation requires the canonical writer's transaction.")
+    if not _prepared(tx, prep):
+        raise PreparationChanged("The lineage preparation is incomplete. Retry when it is ready.")
+    tx.execute("UPDATE lineage_head SET generation = ? WHERE singleton = 1", (prep.generation,))
+    return prep.generation
+
+
+def discard_preparation(tx: Connection, prep: Preparation) -> bool:
+    """Remove one slice of an abandoned unpublished slot. Return whether the slot is free."""
+    _state(tx, prep)
+    # Keep the slot unsealable from the first cleanup transaction until its last row is gone.
+    tx.execute("UPDATE lineage_intents SET state = 'discarding' WHERE generation = ?", (prep.generation,))
+    tx.execute(
+        "DELETE FROM lineage_pending WHERE generation = ? AND identity IN ("
+        "SELECT identity FROM lineage_pending WHERE generation = ? ORDER BY identity LIMIT ?) ",
+        (prep.generation, prep.generation, BATCH_PAGES),
+    )
+    freed = tx.execute(
+        "DELETE FROM lineage_intents WHERE generation = ? AND NOT EXISTS ("
+        "SELECT 1 FROM lineage_pending WHERE generation = ?)",
+        (prep.generation, prep.generation),
+    )
+    return freed.rowcount == 1
+
+
+def pending_members(conn: Connection, identities: Sequence[str]) -> frozenset[str]:
+    """Check unfinished membership within the caller's pinned read snapshot."""
+    rows = conn.execute(
+        "SELECT wanted.value FROM lineage_head AS head CROSS JOIN json_each(?) AS wanted "
+        "WHERE head.singleton = 1 AND head.watermark < head.generation AND EXISTS ("
+        "SELECT 1 FROM lineage_pending AS member WHERE member.identity = wanted.value "
+        "AND member.generation > head.watermark AND member.generation <= head.generation)",
+        (json.dumps(identities),),
+    )
+    return frozenset(row[0] for row in rows)
