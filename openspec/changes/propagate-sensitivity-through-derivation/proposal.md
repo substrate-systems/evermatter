@@ -19,7 +19,8 @@ This change delivers those three properties and the policy selector that uses th
   - the pages it names in `sources`;
   - the pages it names in `links` whose relation carries derivation;
   - an episode's `about` refs;
-  - the page it edits.
+  - the page it edits;
+  - every page the same write deletes or moves out of the graph.
 
   The classes go into a protocol-owned `inherited_sensitivity` field. `add_record` and `edit_record` gain `sources`; the note tools already take `sources` or `links`. Mechanical rewrites, such as link repair after a rename, keep the existing floor.
 - **Live inheritance.** A new derived store object, `page_sensitivity`, holds each page's effective and inherited classes and a generation. A class added to a Source later reaches pages with authorized derivation bindings to it.

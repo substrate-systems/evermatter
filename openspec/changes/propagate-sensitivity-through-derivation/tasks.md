@@ -29,14 +29,14 @@
 - [ ] 3.5 Check current class scopes and exact representation availability before projected ranking or reduction.
 - [ ] 3.6 Refuse a class on a page outside the graph with `SENSITIVITY_PAGE_UNTRACKED`; list already-classified pages outside the graph in the release check.
 - [ ] 3.7 Report unresolved legacy derivation claims and withhold them from class-policy reads until owner verification.
-- [ ] 3.8 Make `write.commit` decide whether a change needs a preparation, and refuse a change that needs one and carries none. Give the importer and held-item resolution the producer. Prove that alias repair, initialization and binary moves either change no class input or prepare.
+- [ ] 3.8 Make `write.commit` decide whether a change needs a preparation, and refuse a change that needs one and carries none. Give the importer and held-item resolution the producer; the importer applies carry-over and holds only on a real conflict. Prove that alias repair, initialization and binary moves either change no class input or prepare.
 - [ ] 3.9 Bind each input's identity, path, revision and class generation, the lineage head, the policy revision and the claim-rule digest. Recheck them inside every commit and raise the store conflict that the batch maps.
 - [ ] 3.10 Give the preparation slot a tenure and a lease. The requester discards on refusal, the runner discards abandoned slots and advances walking slots between requests.
 - [ ] 3.11 Build carry-forward as a compare-and-set of path and revision in the transaction that runs the pending check.
 - [ ] 3.12 Record tombstones on delete and on a move out of the graph. Bindings inherit them; drop a tombstone once no binding names it; recovery is a root.
 - [ ] 3.13 Add the claim-rule digest. A change is owner-only under a class policy; mismatched proofs read as unresolved and derive again in slices.
 - [ ] 3.14 Make an authored claim without a target contribute nothing. Only legacy claims stay unresolved. Update the flow and its test.
-- [ ] 3.15 Stage a re-key without a pending member, and a quiet root without a walk, behind the publish guard.
+- [ ] 3.15 Stage a re-key without a pending member, and a quiet root without a walk; the in-commit recheck proves it quiet.
 
 ## 4. Disclosure
 
