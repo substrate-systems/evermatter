@@ -2100,6 +2100,16 @@ class _CachedCommittedFailure(ValueError):
         return _serialize_committed_failure_payload(self._payload).decode("utf-8")
 
 
+class _ReceiptOnlyCleanupFailure(OpError):
+    """A verified requested commit whose original cleanup details were lost."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            _COMMITTED_FAILURE_CODE, _COMMITTED_FAILURE_MESSAGE, _COMMITTED_FAILURE_REMEDIATION,
+            details={"outcome": {"committed": True}},
+        )
+
+
 def _default_state_dir() -> Path:
     """Where lease state lives when the caller names nowhere else.
 
@@ -3895,6 +3905,16 @@ class IdempotencyStore:
                 if resume_canonically_committed is None:
                     raise _mutation_outcome_unknown_error()
                 terminal_result = source_result_custody.carry_result(stored, resume_canonically_committed(stored))
+                if (
+                    isinstance(stored, _CanonicalResume)
+                    and getattr(stored.evidence, "canonical_disposition", None) == "committed_failure"
+                ):
+                    # Portable proof cannot recover private cleanup details. It
+                    # still decides disposition even if graph recovery failed.
+                    if (requested_commit_observed is not None
+                            and stored.evidence.terminal_projection.get("committed") is True):
+                        raise _ReceiptOnlyCleanupFailure()
+                    terminal_result = _OUTCOME_UNKNOWN_TERMINAL
                 if terminal_result == _OUTCOME_UNKNOWN_TERMINAL:
                     # A v2 receipt can prove the canonical write happened,
                     # yet deliberately retains no cleanup target paths.  Do
@@ -7606,7 +7626,9 @@ class LeaseManager:
                         on_replay=on_replay,
                         operation_guard=operation_guard,
                         commit_observed=lambda: commit_state["observed"],
-                        requested_commit_observed=lambda: commit_state["requested"],
+                        requested_commit_observed=(
+                            (lambda: commit_state["requested"]) if intake_replay is not None else None
+                        ),
                         after_canonical_persisted=persist_graph_sync_progress,
                         after_operation_guard=finish_before_terminal_persistence,
                         after_terminal_acknowledgement=finish_after_terminal_persistence,
@@ -7644,7 +7666,8 @@ class LeaseManager:
             except Exception as error:
                 if intake_replay is not None:
                     intake_replay.requested_commit_confirmed = (
-                        commit_state["requested"] or isinstance(error, _CachedCommittedFailure)
+                        commit_state["requested"] or isinstance(error, _ReceiptOnlyCleanupFailure)
+                        or isinstance(error, _CachedCommittedFailure)
                         and self.idempotency.requested_cleanup_commit_proved(error, digest, exact_commit_evidence)
                     )
                 raise

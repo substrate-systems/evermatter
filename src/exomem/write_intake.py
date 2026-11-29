@@ -1395,7 +1395,10 @@ def _replay(vault_root: Path, claim: _Claim, *, stop: threading.Event | None = N
         if unproved_cleanup or (replay.commit_reached and not rolled_back and not commit_proved):
             # A prerequisite or pre-dispatch failure cannot prove the requested write committed.
             unknown = _unproved_replay_effect()
-            return (FAILED, unknown.code, unknown.as_public_dict())
+            public = unknown.as_public_dict()
+            if unproved_cleanup:
+                public["diagnostics"] = {"recorded_refusal": refusal}
+            return (FAILED, unknown.code, public)
         if refusal is None:
             log.warning("write intake replay of %s failed", claim.command, exc_info=True)
             refusal = {"code": "INTERNAL", "message": type(error).__name__}
@@ -2395,10 +2398,14 @@ def _view(
         if row["error_code"]:
             view["last_wait_reason"] = row["error_code"]
     if row["state"] == FAILED:
-        if row["unresolved_effect"] and row["error_code"] != write_intake_access.UNKNOWN_EFFECT:
+        if row["unresolved_effect"]:
             view["error"] = _unproved_replay_effect().as_public_dict()
             if local_recovery and details and row["error"]:
-                view["diagnostics"] = {"recorded_refusal": json.loads(row["error"])}
+                recorded = json.loads(row["error"])
+                if row["error_code"] != write_intake_access.UNKNOWN_EFFECT:
+                    view["diagnostics"] = {"recorded_refusal": recorded}
+                elif "diagnostics" in recorded:
+                    view["diagnostics"] = recorded["diagnostics"]
         elif details and row["error"]:
             view["error"] = json.loads(row["error"])
         elif row["error_code"] == write_intake_access.CONFIRMED_CLEANUP:

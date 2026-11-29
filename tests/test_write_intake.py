@@ -592,6 +592,9 @@ def test_activation_bookkeeping_cleanup_does_not_confirm_a_page(
     assert not _pages_titled(vault, "Queued save 30")
     if restart_with_legacy_terminal:
         assert failed["error"]["code"] == "MUTATION_OUTCOME_UNKNOWN"
+        assert failed["diagnostics"]["recorded_refusal"]["code"] == "BATCH_CLEANUP_INCOMPLETE"
+        remote = write_intake.read(vault, ref=ref, principal=local_owner_principal(surface="mcp"))["queued_write"]
+        assert "diagnostics" not in remote and "diagnostics" not in remote["error"]
         retried = _send(command, vault, arguments)
         assert retried["queued_write"]["ref"] == ref and retried["committed"] is None
 
@@ -643,12 +646,12 @@ def test_collection_setup_cleanup_does_not_confirm_an_append(vault, managers, dr
     assert retried["queued_write"]["ref"] == ref and retried["committed"] is None
 
 
-@pytest.mark.parametrize("restart", [False, True])
-def test_cleanup_failure_preserves_the_confirmed_commit(vault, managers, drainer, monkeypatch, restart):
+@pytest.mark.parametrize("recovery", ["live", "writer-terminal", "signed-receipt"])
+def test_cleanup_failure_preserves_the_confirmed_commit(vault, managers, drainer, monkeypatch, recovery):
     from exomem import access
     from exomem import vault as vault_module
 
-    _, holder = managers
+    writer, holder = managers
     sender = replace(
         local_owner_principal(surface="mcp"), client_binding=ClientBinding("https://issuer.invalid", "fixture-client"),
         origin_session=OriginSessionBinding("fixture-login", "1", "mcp"),
@@ -677,11 +680,22 @@ def test_cleanup_failure_preserves_the_confirmed_commit(vault, managers, drainer
 
     monkeypatch.setattr(vault_module, "_cleanup_batch_workspaces", report_cleanup_failure)
     claim = claim_head(vault)
-    if restart:
+    if recovery != "live":
         with monkeypatch.context() as crash:
-            crash.setattr(write_intake, "_finish_failed", interrupt_settlement)
-            with pytest.raises(SystemExit):
+            if recovery == "signed-receipt":
+                def fail_local_terminal(*_args, **_kwargs):
+                    raise sqlite3.OperationalError("worker lost the local terminal after signing")
+                crash.setattr(writer.idempotency, "_persist_canonically_committed", fail_local_terminal)
                 write_intake._apply(vault, claim)
+                assert _wait_for_state(vault, ref, "queued")["last_wait_reason"] == (
+                    "MUTATION_COMMITTED_ACKNOWLEDGEMENT_UNCERTAIN"
+                )
+                with write_intake._write(vault) as connection:
+                    connection.execute("UPDATE intake SET next_attempt_at = 0 WHERE id = ?", (claim.id,))
+            else:
+                crash.setattr(write_intake, "_finish_failed", interrupt_settlement)
+                with pytest.raises(SystemExit):
+                    write_intake._apply(vault, claim)
         write_intake.stop(vault)
         write_intake.start(vault)
         recovered = claim_head(vault)
