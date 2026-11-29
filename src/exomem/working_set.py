@@ -2085,7 +2085,10 @@ def read_connections(
     # Per seed, one entry per target keeps its best-ranked edge.
     ranked: dict[str, dict[str, tuple[int, int, int, Connection]]] = {}
     try:
-        neighbors = index.neighbors_for(list(seeds), keep=visible, refuse_unavailable=True, unread=unread)
+        # Recall serves the edges derived from Entity names too; ranking reads only closed registry attributes.
+        neighbors = index.neighbors_for(
+            list(seeds), keep=visible, refuse_unavailable=True, unread=unread, derived=True,
+        )
     except epistemic_graph.GraphSnapshotUnavailable:
         # The availability check passed, then the snapshot refused: the graph cannot answer, as when it is unavailable.
         return None

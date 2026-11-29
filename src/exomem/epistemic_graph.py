@@ -509,7 +509,8 @@ class GraphNeighbor:
 
     `direction` is relative to the seed: "outbound" when the seed is the edge
     source, "inbound" when the seed is the edge destination. `plain_link` says
-    the relation carries the `plain_link` behaviour.
+    the relation carries the `plain_link` behaviour. `origin` is the edge's
+    stored origin, so a reader can tell a derived edge from a written one.
     """
 
     seed_rel: str
@@ -518,6 +519,7 @@ class GraphNeighbor:
     direction: str
     plain_link: bool
     relation_label: str | None = None
+    origin: str | None = None
 
     @property
     def typed(self) -> bool:
@@ -10815,6 +10817,7 @@ class EpistemicGraphIndex:
         resolver: vault_module.WikilinkResolver | None = None,
         refuse_unavailable: bool = False,
         unread: set[str] | None = None,
+        derived: bool = False,
     ) -> list[GraphNeighbor]:
         """Typed edges touching `seeds` in both directions, batched over SQL.
 
@@ -10848,6 +10851,11 @@ class EpistemicGraphIndex:
         neighbours. `unread`, when given, receives the admitted pages whose
         selected interpretation this lookup could not read, whose edges may
         therefore be missing from the neighbours returned.
+
+        Edges derived from the Entity names (`relation_registry.DERIVED_ORIGINS`)
+        join only when `derived` is set. Find ranking, find's graph hits and
+        referent corroboration read only what pages wrote, so they keep the
+        default; a reader that serves each edge with its origin sets it.
         """
         if not seeds:
             return []
@@ -10885,17 +10893,18 @@ class EpistemicGraphIndex:
                 return []
             keys = list(seed_rel_by_key)
             key_placeholders = ",".join("?" for _ in keys)
+            written = "" if derived else f" AND NOT {derived_edge_sql('e')}"
             batches = {
                 "outbound": conn.execute(
                     f"SELECT e.source_path, e.rowid, e.src_key, n.path, {EDGE_COLUMNS} "
                     "FROM graph_edges e JOIN graph_nodes n ON n.node_key = e.dst_key "
-                    f"WHERE e.src_key IN ({key_placeholders})",
+                    f"WHERE e.src_key IN ({key_placeholders}){written}",
                     keys,
                 ).fetchall(),
                 "inbound": conn.execute(
                     f"SELECT e.source_path, e.rowid, e.dst_key, n.path, {EDGE_COLUMNS} "
                     "FROM graph_edges e JOIN graph_nodes n ON n.node_key = e.src_key "
-                    f"WHERE e.dst_key IN ({key_placeholders})",
+                    f"WHERE e.dst_key IN ({key_placeholders}){written}",
                     keys,
                 ).fetchall(),
             }
@@ -10946,6 +10955,7 @@ class EpistemicGraphIndex:
                                     if definition
                                     else None
                                 ),
+                                origin=edge.get("origin"),
                             ),
                         )
                     )

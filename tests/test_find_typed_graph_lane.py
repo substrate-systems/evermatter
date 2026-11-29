@@ -264,3 +264,26 @@ def test_vault_scope_out_of_kb_seed_still_gets_legacy_expansion(tmp_path, monkey
     assert kb_target in paths, (
         "out-of-KB seed lost its legacy wikilink expansion under typed mode"
     )
+
+
+def test_an_entity_named_only_in_prose_gives_find_and_referents_no_graph_evidence(tmp_path, monkeypatch) -> None:
+    """A mention derived from an Entity's name is not a relation a page wrote: find adds no hit for
+    it and ranks nothing by it, and a referential turn reads no corroboration from it."""
+    from exomem import referent_runtime
+
+    vault = tmp_path / "vault"
+    entity = "Knowledge Base/Entities/Libraries/Rubisco Atlas.md"
+    _w(vault, SEED, "---\ntype: insight\n---\n# Chloroplast Note\n\nPhotosynthesis needs light. The Rubisco Atlas lists its enzymes.\n")
+    _w(vault, entity, "---\ntitle: Rubisco Atlas\ntype: entity\nentity_type: library\nstatus: active\n---\n# Rubisco Atlas\n\nA reference of enzyme tables.\n")
+    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
+    find_module.clear_cache()
+    embeddings_module.clear_embedding_indexes()
+    index = epistemic_graph.EpistemicGraphIndex(vault)
+    index.rebuild_all()
+    mentions = index.inbound_name_mentions(entity, after="", limit=5, reader=None)["mentions"]
+    assert [row["path"] for row in mentions] == [SEED]
+
+    assert entity not in _paths(vault)
+    assert referent_runtime._edge_facts(
+        vault, anchors=[SEED], entity_paths=frozenset({entity}), graph=True, anchor_cap=10,
+    ) == ()
