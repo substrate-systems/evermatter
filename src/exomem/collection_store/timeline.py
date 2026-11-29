@@ -379,7 +379,11 @@ def _correct(conn, row_id, write, current, named):
     txn = next((version.txn_id for version in versions if version.transition_id == write.corrects), None)
     timeline = fold(versions, facts) if txn is not None else Timeline({}, {}, {})
     found = {name: point for name, points in timeline.live.items() for point in points if point.txn_id == txn}
-    fields = named or tuple(sorted(found))
+    # A row's first version gives every field a point, so a re-date that names no field moves the fields that
+    # version set, never the absence of one that a later write set.
+    first = versions[0].txn_id if versions else None
+    fields = named or tuple(sorted(name for name, point in found.items()
+                                   if not (point.txn_id == first and point.value is MISSING)))
     missing = [name for name in fields if name not in found]
     if not fields or missing:
         raise collections.CollectionError(

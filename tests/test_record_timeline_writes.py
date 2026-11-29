@@ -325,6 +325,23 @@ def test_a_wrong_date_is_corrected_without_new_values(store):
                                   ("Shelf B", "2026-03-09", "stated", "current")]
 
 
+def test_redating_an_add_moves_only_the_fields_it_set(store):
+    """The add gives a field it left unset a point too; re-dating that point dates the field's absence, and the
+    receipt and history name a field the add never set."""
+    added = store.append_record(LAMPS, item={"asset_tag": "L-17", "location": "Shelf A"}, why="capture",
+                                effective_at="2026-03-01")
+    key = added["item_key"]
+    edit(store, key, {"status": "lent"}, effective_at="2026-03-05", why="lent out")
+    status = points(store, key, "status")
+
+    reply = edit(store, key, {}, corrects=added["timeline"]["transition_id"], effective_at="2026-02-27",
+                 why="it arrived on 27 February")
+
+    assert reply["timeline"]["placements"] == {"asset_tag": "current", "location": "current"}
+    assert points(store, key)[0][:2] == ("Shelf A", "2026-02-27")
+    assert points(store, key, "status") == status
+
+
 def test_a_past_value_is_corrected_and_the_current_value_stays(store):
     """A corrected past value that lands in current state moves the lamp off the shelf it is on."""
     key, _ = moved_to_shelf_b(store)
