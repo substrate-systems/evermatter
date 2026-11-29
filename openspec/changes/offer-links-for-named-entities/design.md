@@ -2,7 +2,7 @@
 
 `capture_sweep.undeclared_referents` runs after a committed durable page write. It reads the written page's parsed state and the preflight corpus, lists up to 3 wikilinked names that resolve to nothing, and rides the post-batch carrier (`commands._carrying_batch_advisories`) into the compact response. The same seam builds the Entity registry index (path, title, aliases, status) from the preflight corpus's pages, once per write.
 
-The census in the proposal shows the other gap: a note names an existing Entity in prose and never links it. The agent is the semantic decider in this system. The server can still do the deterministic part, finding exact names that the vault's own Entities answer to, and hand the agent a decision that costs one call.
+When a note mentions an existing Entity in prose, the server can find exact names that the Entity answers to. It offers one call to link them. The agent decides which names to link.
 
 ## Goals / Non-Goals
 
@@ -15,7 +15,7 @@ Goals:
 Non-goals:
 
 - The server never writes a link by itself.
-- No derived connection is recorded for an unlinked name in this change. The owner chose to also keep a server-derived `mentions` connection for every exact, unambiguous match; a separate change adds it (see Follow-up).
+- A separate change adds derived `mentions` connections (see Follow-up).
 - No fuzzy matching, stemming, inflection or translation. A name the agent spells differently is not offered.
 
 ## Decisions
@@ -48,7 +48,7 @@ The index is built from the writer-visible registry only. A name that matches on
 
 ### D6. Cost
 
-The write already builds the registry index from the preflight corpus's pages for `undeclared_referents` and `entity_candidate`, once per write. The name index is built from those entries in one pass, also once per write, so no checkpoint cache is needed and there is no cold state: a write whose corpus has no registry yields no block. The scan is one dictionary lookup per word per candidate run length, bounded by the longest key in words. No vault walk, no catalogue query, no model call. A fault yields no block and never fails the write. The cost is linear in the Entities the writer can see and of the same order as the registry build it follows (measured on generated Entities: 13 ms against 53 to 63 ms at 10,000, 214 ms against 330 ms at 50,000); a cache shared across writes and keyed on the corpus checkpoint would remove both and is not part of this change.
+The write already builds the registry index from the preflight corpus's pages for `undeclared_referents` and `entity_candidate`. Building the name index adds one pass over the visible Entity names. A write whose corpus has no registry yields no block. The scan does one dictionary lookup per word per candidate run length, up to the longest key in words. The matcher needs no vault walk, catalogue query or model call. A matcher fault leaves the write successful and omits the block.
 
 ## Risks / Trade-offs
 
@@ -57,7 +57,7 @@ The write already builds the registry index from the preflight corpus's pages fo
 
 ## Follow-up
 
-- Derived `mentions` connections: the owner chose to keep a labelled connection in the store for every exact, unambiguous match, written in the same commit as the page and without editing the note's text, so that no connection is lost when the agent declines or ignores the offer. A separate change adds it on `epistemic-graph` and reuses this change's name index. It is separate because it changes how the graph is derived, which the store work also changes.
+- The `epistemic-graph` follow-up reuses this change's name index to record derived `mentions` connections for exact, unambiguous matches. It writes them in the same commit as the page and preserves the note's text. The graph then includes the connection when the agent declines or ignores the offer.
 
 ## Proof
 

@@ -20,10 +20,10 @@ Each task names its check. Run the scoped suites while building and the full cor
 
 ## 3. Measurement
 
-- [ ] 3.1 Before release, an evaluation lane writes capture cases that name existing Entities in prose (including ambiguous and unrelated same-word cases) and runs one development round on real models at one draw: the same cases with and without the block. Report the per-case difference in the share of existing-Entity names linked, with its interval, the false links committed, and the cost. Ship the block only if links rise and false links do not.
+- [ ] 3.1 Before release, an evaluation lane writes capture cases that name existing Entities in prose (including ambiguous and unrelated same-word cases) and runs one development round on real models at one draw. Use the same cases with and without the block. Record the per-case difference in the share of existing-Entity names linked, its interval, false links and cost in private evaluation evidence. Report the release decision. Ship the block only if links rise and false links do not.
 
 ## 4. Delivery
 
 - [ ] 4.1 Run the scoped suites, the full corpus, ruff, the OpenSpec strict gate and the privacy gate; obtain one independent review with C4, C6 and scale verdicts; merge and release.
-- [ ] 4.2 After install, repeat the read-only census sample of organic notes after at least seven days of use, and report the linked share against the 2026-11-25 baseline (30 of 58).
+- [ ] 4.2 After installation and at least seven days of use, repeat the read-only census of organic notes. Record the comparison with the pre-release linked share in private evidence. Report the outcome.
 - [ ] 4.3 Synchronize the delta and archive this change with `openspec archive` when every task above has evidence.

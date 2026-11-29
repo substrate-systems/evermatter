@@ -1,6 +1,6 @@
 ## Why
 
-Agents name people, organisations, products and places in the notes they write, and many of those things already have an Entity page. A read-only census of a working vault on 2026-11-25 sampled 18 notes that agents wrote in ordinary use over ten days. The notes named things that had an Entity page 58 times and linked 30 of them; 11 of the 18 notes left at least one such name as plain text. An unlinked name is no connection: the graph, recall and the Entity's inbound links do not see it, in file mode or store mode, because both derive links from the page's bytes.
+Agents sometimes mention people, organisations, products and places that already have an Entity page without linking them. The graph, recall and the Entity's inbound links derive their connections from the saved page's links.
 
 The write receipt already helps with the opposite case. `undeclared_referents` names a wikilinked name that has no page. Nothing names an existing Entity that a note mentions without a link, because that block reads wikilink markup only.
 
