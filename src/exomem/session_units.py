@@ -19,6 +19,7 @@ from . import (
     epistemic_graph,
     lifecycle_statuses,
     semantic_contract,
+    semantic_index,
     semantic_units,
     unit_corrections,
     vault,
@@ -26,6 +27,7 @@ from . import (
     working_set_currency,
 )
 from .governance import egress
+from .vault_store import read
 
 
 @dataclass(slots=True)
@@ -67,6 +69,7 @@ def admit(
     check_replacements = egress.unrestricted_source_access(root, purpose=caller.purpose)
     node_keys: dict[tuple[str, str], str] = {}
     source_hashes: dict[str, str] = {}
+    admitted_pages = {}
     for path in sorted(paths):
         source, guard = vault.read_guarded_text(root, root / path)
         guards[path] = guard
@@ -76,8 +79,18 @@ def admit(
         # Page supersession is an existing authored lifecycle signal, including legacy pages.
         if page.frontmatter.get("superseded_by"):
             continue
-        for unit in page.document.units:
-            if not unit.unit_ref or (units is not None and not units(unit)) or page.document.has_errors_in(unit):
+        if page.document.units:
+            admitted_pages[path] = page
+    stored = read.serves_many(root, admitted_pages)
+    documents = semantic_index.bind_stored_unit_refs(root, {
+        path: (page.source_hash, semantic_index.core_safe_document(page.document, page.candidates)
+               if page.definitions_unavailable else page.document)
+        for path, page in admitted_pages.items() if stored[path]
+    })
+    for path, page in admitted_pages.items():
+        document = documents.get(path, page.document)
+        for unit in document.units:
+            if not unit.unit_ref or (units is not None and not units(unit)) or document.has_errors_in(unit):
                 continue
             if check_replacements:
                 occurrence = semantic_units.occurrence_key(unit.form, unit.span, unit.source_hash)

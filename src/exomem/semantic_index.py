@@ -406,12 +406,9 @@ def selected_parent_index_state(
         definitions = instances.page_definitions(root, neutral.path, dict(neutral.frontmatter), ("categories", "relations"))
     except (ValueError, OSError):
         # Raw reads stay served; only units no hidden heading could change remain.
-        safe = semantic_units.core_safe_occurrences(neutral.candidates) if neutral.candidates else frozenset()
-        units = tuple(
-            unit for unit in neutral.document.units
-            if semantic_units.occurrence_key(unit.form, unit.span, unit.source_hash) in safe
+        selected = replace(
+            neutral, document=core_safe_document(neutral.document, neutral.candidates), definitions_unavailable=True,
         )
-        selected = replace(neutral, document=replace(neutral.document, units=units), definitions_unavailable=True)
         return _bind_selected_unit_refs(root, selected, bind=bind_references)
     language = definitions.snapshots["categories"].typed
     relations = definitions.snapshots["relations"].typed
@@ -434,21 +431,52 @@ def selected_parent_index_state(
 def _bind_selected_unit_refs(
     root: Path, state: SemanticParentIndexState, *, bind: bool,
 ) -> SemanticParentIndexState:
-    from .vault_store import read, unit_anchors
+    from .vault_store import read
 
     if not bind or not state.document.units or not read.serves(root, state.path):
         return state
-    refs = {unit.unit_ref for unit in state.document.units if unit.anchor and unit.unit_ref}
+    documents = bind_stored_unit_refs(root, {state.path: (state.parent_source_hash, state.document)})
+    return replace(state, document=documents[state.path])
+
+
+def core_safe_document(
+    document: semantic_units.SemanticUnitDocument, candidates: semantic_units.SemanticUnitCandidates | None,
+) -> semantic_units.SemanticUnitDocument:
+    """Keep only occurrences whose interpretation cannot depend on a hidden definition."""
+    safe = semantic_units.core_safe_occurrences(candidates) if candidates else frozenset()
+    units = tuple(
+        unit for unit in document.units
+        if semantic_units.occurrence_key(unit.form, unit.span, unit.source_hash) in safe
+    )
+    return replace(document, units=units)
+
+
+def bind_stored_unit_refs(
+    root: Path, pages: Mapping[str, tuple[str, semantic_units.SemanticUnitDocument]],
+) -> dict[str, semantic_units.SemanticUnitDocument]:
+    """Bind units of store-owned pages to their committed source images in one read view."""
+    from .vault_store import read, unit_anchors
+
+    if not pages:
+        return {}
     with read.snapshot(root) as snapshot:
-        meta = snapshot.page_meta(state.path)
-        if meta is None or meta.sha256 != state.parent_source_hash:
-            units = semantic_units.without_unit_refs(state.document.units)
+        metadata = snapshot.page_metas(pages)
+        shadowed = unit_anchors.shadowed_refs(snapshot.connection, {
+            path: {unit.unit_ref for unit in document.units if unit.anchor and unit.unit_ref}
+            for path, (source_hash, document) in pages.items()
+            if (meta := metadata.get(path)) is not None and meta.sha256 == source_hash
+        })
+    bound = {}
+    for path, (source_hash, document) in pages.items():
+        meta = metadata.get(path)
+        if meta is None or meta.sha256 != source_hash:
+            units = semantic_units.without_unit_refs(document.units)
         else:
-            shadowed = unit_anchors.shadowed_refs(snapshot.connection, {state.path: refs})[state.path]
             units = semantic_units.source_bound_units(
-                state.document.units, meta.sha256, meta.revision, shadowed=shadowed,
+                document.units, meta.sha256, meta.revision, shadowed=shadowed[path],
             )
-    return replace(state, document=replace(state.document, units=units))
+        bound[path] = replace(document, units=units)
+    return bound
 
 
 def current_parent_index_state(
