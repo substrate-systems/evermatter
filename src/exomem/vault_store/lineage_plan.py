@@ -188,7 +188,7 @@ def plan(
     wanted = {target for *_rest, targets, _own in drafts for target in targets}
     wanted.update(identity for _write, identity, *_rest in drafts if identity)
     wanted.update(removed_identities)
-    effective, pending, _generations = _effective(tx, root, sorted(wanted), reads)
+    effective, pending, proven = _effective(tx, root, sorted(wanted), reads)
 
     pages, all_changes, all_rekeys, roots, births = {}, [], [], [], {}
     removed_classes = frozenset().union(*(effective.get(identity, frozenset()) for identity in removed_identities))
@@ -210,6 +210,9 @@ def plan(
         if changes or class_change:
             quiet = not class_change and required <= effective.get(identity, frozenset())
             roots.append(Root(identity, walk=not quiet))
+        elif identity not in proven and identity not in pending:
+            # A page with no current proof derives again when it is written, so a re-save repairs it.
+            roots.append(Root(identity, walk=True))
     # The raw proof generation of every input, current or not: the commit compares the row as it stands.
     held_generations = dict(tx.execute(
         "SELECT identity, generation FROM page_sensitivity WHERE identity IN (SELECT value FROM json_each(?))",

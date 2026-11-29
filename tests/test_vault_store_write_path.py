@@ -1081,3 +1081,29 @@ def test_a_note_bound_to_a_deleted_unresolved_source_resolves_once_its_claim_is_
                                         post_commit_fanout=False)
         derivation.drain(served, writer)
     assert effective()[1] == frozenset({"health", "identity"})
+
+
+def test_the_release_check_lists_a_page_waiting_for_its_classes_and_a_re_save_clears_it(served, writer):  # noqa: F811
+    from exomem import doctor
+    from exomem.governance.principal import library_scope
+
+    page = "Knowledge Base/Notes/Waiting.md"
+    with library_scope():
+        vault_module.batch_atomic_write([planned(served, page, "---\ntype: note\n---\n# Waiting\n")],
+                                        vault_root=served, post_commit_fanout=False)
+        derivation.drain(served, writer)
+    # A writer that skipped the lineage plan changed a class: its proof cannot be carried forward.
+    write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "unplanned", lineage_planned=True, puts=(
+        write.PagePut(page, b"---\ntype: note\nsensitivity: [health]\n---\n# Waiting\n"),)))
+    with library_scope():
+        derivation.drain(served, writer)
+    check = doctor._check_sensitivity_lineage(served)
+    assert check.status == "warn" and check.details["stale_paths"] == [page], check
+
+    with library_scope():
+        with read.request_snapshot(served), read.snapshot(served) as view:
+            body = view.page(page).body.decode()
+        vault_module.batch_atomic_write([planned(served, page, body)], vault_root=served, post_commit_fanout=False)
+        derivation.drain(served, writer)
+    assert doctor._check_sensitivity_lineage(served).details is None or page not in (
+        doctor._check_sensitivity_lineage(served).details.get("stale_paths", []))
