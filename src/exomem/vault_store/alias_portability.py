@@ -108,7 +108,7 @@ def _restore_batch(tx: Connection, records: list[tuple[str, str, str, str, str |
         "SELECT l.source_path FROM origins "
         "CROSS JOIN graph_unit_links AS l INDEXED BY idx_graph_unit_links_target "
         "ON l.target_path=origins.path AND l.fragment IN (origins.fragment, '^' || origins.fragment) "
-        "CROSS JOIN store_pages AS source ON source.path = l.source_path WHERE l.resolution = 'missing'",
+        "CROSS JOIN store_pages AS source ON source.path = l.source_path",
         (json.dumps(targets),),
     )
 
@@ -123,14 +123,15 @@ def _target(view, path: str, key: str, fragment: str, *, embed: bool) -> tuple[s
         if epistemic_graph._candidate_key(path, unit.occurrence_key, unit.form) != key:
             continue
         candidates = (unit.anchor,) if not embed or unit.form == "compact" else unit.block_names
-        if fragment.removeprefix("^") in candidates:
-            candidates = (fragment.removeprefix("^"), *candidates)
+        valid = []
         for name in candidates:
-            if not name or (embed and not markdown_regions.is_block_name(name)):
+            if not name:
                 continue
             match = parent.structure.resolve_fragment("^" + name)
             if match.index is not None and parent.structure.units[match.index] == unit:
-                return path, "^" + name
+                valid.append(name)
+        name = markdown_regions.physical_block_name(fragment.removeprefix("^"), valid) if embed else next(iter(valid), None)
+        return (path, "^" + name) if name is not None else None
     return None
 
 
@@ -140,7 +141,7 @@ def _rewrite_page(raw: str, replacements: dict[str, tuple[str, str]]) -> tuple[s
     body = vault.parse_frontmatter(raw)[1]
     matched: Counter[str] = Counter()
 
-    def select(target: str) -> tuple[str, str] | None:
+    def select(target: str, _embed: bool) -> tuple[str, str] | None:
         if target in replacements:
             matched[target] += 1
         return replacements.get(target)

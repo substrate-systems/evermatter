@@ -11,6 +11,7 @@ from sqlite3 import Connection
 from .. import semantic_index
 
 TABLE = "store_unit_block_names"
+CONFLICTS = "store_unit_block_conflicts"
 REVIEW_PAGE_SIZE = 50
 
 
@@ -44,6 +45,12 @@ def create_schema(tx: Connection) -> None:
         form TEXT NOT NULL,
         PRIMARY KEY (path, name, occurrence_key)
     ) STRICT, WITHOUT ROWID""")
+    tx.execute("""CREATE TABLE IF NOT EXISTS store_unit_block_conflicts (
+        path TEXT NOT NULL,
+        name TEXT NOT NULL,
+        units INTEGER NOT NULL CHECK (units > 1),
+        PRIMARY KEY (path, name)
+    ) STRICT, WITHOUT ROWID""")
 
 
 def rows(path: str, raw_summary: str) -> Iterable[tuple[str, str, str, str]]:
@@ -63,15 +70,26 @@ def _insert(tx: Connection, names: Iterable[tuple[str, str, str, str]]) -> None:
 
 
 def replace_page(tx: Connection, path: str, raw_summary: str | None) -> None:
+    tx.execute("DELETE FROM store_unit_block_conflicts WHERE path = ?", (path,))
     tx.execute("DELETE FROM store_unit_block_names WHERE path = ?", (path,))
     if raw_summary is not None:
         _insert(tx, rows(path, raw_summary))
+        tx.execute(
+            "INSERT INTO store_unit_block_conflicts "
+            "SELECT path, name, count(*) FROM store_unit_block_names WHERE path = ? "
+            "GROUP BY path, name HAVING count(*) > 1",
+            (path,),
+        )
 
 
 def derive_catalogue(tx: Connection) -> None:
     """Fill the projection once, during migration, from the verified catalogue."""
     pages = tx.execute("SELECT path, structure_json FROM pages WHERE structure_json IS NOT NULL")
     _insert(tx, (entry for path, summary in pages for entry in rows(path, summary)))
+    tx.execute(
+        "INSERT INTO store_unit_block_conflicts "
+        "SELECT path, name, count(*) FROM store_unit_block_names GROUP BY path, name HAVING count(*) > 1",
+    )
 
 
 def lookup(
@@ -95,32 +113,43 @@ def lookup(
 def review_current(tx: Connection) -> bool:
     from . import rederive
 
-    return not rederive.owner_schema_behind(tx, required_version=rederive.BLOCK_NAMES_OWNER_VERSION) and not tx.execute(
+    return not rederive.owner_schema_behind(tx, required_version=rederive.BLOCK_CONFLICTS_OWNER_VERSION) and not tx.execute(
         "SELECT 1 FROM store_derivation_queue LIMIT 1",
     ).fetchone()
 
 
 def review_conflicts(tx: Connection) -> Iterator[NameConflict]:
-    """List each colliding name once, with an indexed first page of its authored links."""
-    rows = tx.execute(
-        "WITH conflicts AS ("
-        " SELECT path, name, count(*) AS units FROM store_unit_block_names"
-        " GROUP BY path, name HAVING count(*) > 1"
-        "), linked AS ("
-        " SELECT c.path, c.name, l.source_path, l.occurrence, l.line,"
-        " row_number() OVER (PARTITION BY c.path, c.name ORDER BY l.source_path, l.occurrence) AS position,"
-        " count(*) OVER (PARTITION BY c.path, c.name) AS total"
-        " FROM conflicts AS c CROSS JOIN graph_unit_links AS l INDEXED BY idx_graph_unit_links_target"
-        " ON l.target_path = c.path AND l.fragment = '^' || c.name AND l.resolution = 'ambiguous'"
-        ") SELECT c.path, c.name, c.units, l.source_path, l.occurrence, l.line, COALESCE(l.total, 0)"
-        " FROM conflicts AS c LEFT JOIN linked AS l ON l.path = c.path AND l.name = c.name AND l.position <= ?"
-        " ORDER BY c.path, c.name, l.position",
-        (REVIEW_PAGE_SIZE,),
-    )
-    for (path, name, units), group in groupby(rows, key=lambda row: row[:3]):
-        records = tuple(group)
-        links = tuple((source, occurrence, line) for _, _, _, source, occurrence, line, _ in records if source)
-        yield NameConflict(path, name, units, links, records[0][-1])
+    """Page over the stored clashes and their matched authored links."""
+    from .. import request_budget
+    from .read import KEYS_PER_QUERY
+
+    after = "", ""
+    while True:
+        request_budget.checkpoint()
+        rows = tx.execute(
+            "WITH conflicts AS ("
+            " SELECT path, name, units FROM store_unit_block_conflicts"
+            " WHERE (path, name) > (?, ?) ORDER BY path, name LIMIT ?"
+            "), linked AS ("
+            " SELECT c.path, c.name, l.source_path, l.occurrence, l.line,"
+            " row_number() OVER (PARTITION BY c.path, c.name ORDER BY l.source_path, l.occurrence) AS position,"
+            " count(*) OVER (PARTITION BY c.path, c.name) AS total"
+            " FROM conflicts AS c CROSS JOIN graph_unit_links AS l INDEXED BY idx_graph_unit_links_target"
+            " ON l.target_path = c.path AND l.fragment = '^' || c.name AND l.resolution = 'ambiguous'"
+            ") SELECT c.path, c.name, c.units, l.source_path, l.occurrence, l.line, COALESCE(l.total, 0)"
+            " FROM conflicts AS c LEFT JOIN linked AS l ON l.path = c.path AND l.name = c.name AND l.position <= ?"
+            " ORDER BY c.path, c.name, l.position",
+            (*after, KEYS_PER_QUERY, REVIEW_PAGE_SIZE),
+        )
+        count = 0
+        for (path, name, units), group in groupby(rows, key=lambda row: row[:3]):
+            records = tuple(group)
+            links = tuple((source, occurrence, line) for _, _, _, source, occurrence, line, _ in records if source)
+            yield NameConflict(path, name, units, links, records[0][-1])
+            after = path, name
+            count += 1
+        if count < KEYS_PER_QUERY:
+            return
 
 
 def _cursor(path: str, name: str, after: tuple[str, int] | None) -> str | None:
@@ -131,10 +160,9 @@ def review_link_page(tx: Connection, path: str, name: str, continuation: str) ->
     """Continue an already admitted conflict, with its exact indexed link total."""
     from ..cli_ops import OpError
 
-    (matches,) = tx.execute(
-        "SELECT count(*) FROM store_unit_block_names WHERE path = ? AND name = ?", (path, name),
-    ).fetchone()
-    if matches < 2:
+    if not tx.execute(
+        "SELECT 1 FROM store_unit_block_conflicts WHERE path = ? AND name = ?", (path, name),
+    ).fetchone():
         raise OpError("REVIEW_ITEM_CHANGED", "the block name conflict has resolved")
 
     try:

@@ -14,7 +14,9 @@ from __future__ import annotations
 
 import re
 from bisect import bisect_right
-from dataclasses import dataclass
+from collections import Counter
+from collections.abc import Iterable
+from dataclasses import dataclass, replace
 from urllib.parse import unquote, urlsplit
 
 from markdown_it import MarkdownIt
@@ -251,6 +253,9 @@ class LocalLink:
 # pay for that bookkeeping.
 _LINK_PARSER = MarkdownIt("commonmark")
 _BLOCK_PARSER = MarkdownIt("commonmark").enable("table")
+# These fixed markdown-it token kinds own inline or following block IDs.
+_INLINE_ID_BLOCKS = frozenset(("paragraph_open", "heading_open"))  # nosemgrep: ep-word-set -- parser protocol.
+_FOLLOWING_ID_BLOCKS = frozenset(("table_open", "fence", "code_block"))  # nosemgrep: ep-word-set -- parser protocol.
 
 
 @dataclass(frozen=True, slots=True)
@@ -261,9 +266,19 @@ class BlockName:
 
 
 @dataclass(frozen=True, slots=True)
+class BlockPlacement:
+    kind: str
+    level: int
+    start: int
+    end: int
+    name: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class ObsidianBlocks:
     names: tuple[BlockName, ...]
     first_paragraph_end: int | None
+    placements: tuple[BlockPlacement, ...] = ()
 
     def without_names(self, text: str) -> str:
         pieces = []
@@ -280,25 +295,34 @@ def is_block_name(value: str) -> bool:
     return bool(value) and value.isascii() and all(character.isalnum() or character == "-" for character in value)
 
 
-def obsidian_blocks(text: str) -> ObsidianBlocks:
+def physical_block_name(preferred: str, choices: Iterable[str]) -> str | None:
+    """Resolve a physical block name without guessing among several replacements."""
+    names = tuple(dict.fromkeys(name for name in choices if is_block_name(name)))
+    if preferred in names:
+        return preferred
+    return names[0] if len(names) == 1 else None
+
+
+def obsidian_blocks(text: str, *, placements: bool = False) -> ObsidianBlocks:
     """Read block IDs at CommonMark block boundaries, with exact marker offsets."""
     starts, ends = line_bounds(text)
     code = code_spans(text)
     names = []
+    blocks: list[BlockPlacement] = []
     first_paragraph = None
-    preceding: dict[int, tuple[str, int]] = {}
+    preceding: dict[int, tuple[str, int, int | None]] = {}
     for token in _BLOCK_PARSER.parse(text):
         if token.map is None or not token.block or token.type == "inline":
             continue
         begin, stop = token.map
         prior = preceding.get(token.level)
-        preceding[token.level] = token.type, stop
+        preceding[token.level] = token.type, stop, None
         if token.type == "paragraph_open" and stop == begin + 1 and prior is not None:
-            kind, end = prior
+            kind, end, previous_block = prior
             line = text[starts[begin]:ends[begin]].strip()
             name = line.removeprefix("^")
             if (
-                kind in {"table_open", "fence", "code_block"}  # nosemgrep: ep-word-set -- CommonMark mapped tokens.
+                kind in _FOLLOWING_ID_BLOCKS
                 and line.startswith("^") and is_block_name(name) and begin > end
                 and not text[starts[end]:starts[begin]].strip()
             ):
@@ -306,19 +330,70 @@ def obsidian_blocks(text: str) -> ObsidianBlocks:
                 # restores the original paragraph break.
                 marker_end = starts[stop] if stop < len(starts) else len(text)
                 names.append(BlockName(name, starts[begin - 1], marker_end))
+                if previous_block is not None:
+                    blocks[previous_block] = replace(blocks[previous_block], name=name)
                 continue
-        if token.type not in {"paragraph_open", "heading_open"}:  # nosemgrep: ep-word-set -- CommonMark inline containers.
+        if token.type not in _INLINE_ID_BLOCKS:
+            if placements and token.type in _FOLLOWING_ID_BLOCKS:
+                preceding[token.level] = token.type, stop, len(blocks)
+                blocks.append(BlockPlacement(token.type, token.level, starts[begin], ends[stop - 1]))
             continue  # These inline containers can carry a trailing marker on their own last line.
         line = text[starts[stop - 1]:ends[stop - 1]].rstrip()
         last = starts[stop - 1] + len(line)
         prefix, separator, name = line.rpartition(" ^")
         marker = starts[stop - 1] + len(prefix)
+        block_name = None
         if separator and is_block_name(name) and outside(text, marker + 1, code):
             names.append(BlockName(name, marker, last))
             last = marker
+            block_name = name
+        if placements:
+            blocks.append(BlockPlacement(token.type, token.level, starts[begin], last, block_name))
         if token.type == "paragraph_open" and first_paragraph is None:
             first_paragraph = last
-    return ObsidianBlocks(tuple(names), first_paragraph)
+    return ObsidianBlocks(tuple(names), first_paragraph, tuple(blocks))
+
+
+def retain_block_names(before: str, after: str) -> str:
+    """Carry existing names to an unchanged block or the same position in an unchanged layout."""
+    old = obsidian_blocks(before, placements=True).placements
+    new = obsidian_blocks(after, placements=True).placements
+    same_layout = tuple((block.kind, block.level) for block in old) == tuple((block.kind, block.level) for block in new)
+    used_names = {block.name for block in new if block.name is not None}
+    used_places = {index for index, block in enumerate(new) if block.name is not None}
+    old_keys = [(block.kind, before[block.start:block.end]) for block in old]
+    current: dict[tuple[str, str], list[int]] = {}
+    for index, block in enumerate(new):
+        current.setdefault((block.kind, after[block.start:block.end]), []).append(index)
+    counts = Counter(old_keys)
+    matches = {
+        index: positions[0] for index, key in enumerate(old_keys)
+        if counts[key] == 1 and len(positions := current.get(key, ())) == 1
+    }
+    edits: list[tuple[int, str]] = []
+
+    def keep(name: str, position: int) -> None:
+        if name in used_names or position in used_places:
+            return
+        target = new[position]
+        suffix = f" ^{name}"
+        if target.kind in _FOLLOWING_ID_BLOCKS:
+            # This block already carried a standalone name in the previous revision.
+            suffix = f"\n\n^{name}\n"
+        edits.append((target.end, suffix))
+        used_places.add(position)
+        used_names.add(name)
+
+    for index, position in matches.items():
+        if name := old[index].name:
+            keep(name, position)
+    if same_layout:
+        for index, block in enumerate(old):
+            if block.name and index not in matches:
+                keep(block.name, index)
+    for offset, suffix in sorted(edits, reverse=True):
+        after = after[:offset] + suffix + after[offset:]
+    return after
 
 
 def block_headings(text: str) -> tuple[tuple[int, int, str], ...]:

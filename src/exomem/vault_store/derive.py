@@ -369,7 +369,7 @@ class _Derivation:
         self.links = "inbound_links" in self.projections
         self.unit_links = "graph_unit_links" in self.projections
         self.unit_aliases = "store_unit_aliases" in self.projections
-        self.unit_names = block_names.TABLE in self.projections
+        self.unit_names = {block_names.TABLE, block_names.CONFLICTS} <= self.projections
         self.unit_referrer_review = referrer_review.TABLE in self.projections
         self.stamp_unit_links = self.unit_links and epistemic_graph.unit_links_generation_current(tx)
         # Both columns arrive together in the owner pass's DDL; a store lacking either writes neither.

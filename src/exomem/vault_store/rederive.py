@@ -61,7 +61,8 @@ UNIT_LINKS_OWNER_VERSION = 6
 UNIT_ANCHORS_OWNER_VERSION = 7
 BLOCK_NAMES_OWNER_VERSION = 8
 REFERRER_REVIEW_OWNER_VERSION = 9
-OWNER_SCHEMA_VERSION = REFERRER_REVIEW_OWNER_VERSION
+BLOCK_CONFLICTS_OWNER_VERSION = 10
+OWNER_SCHEMA_VERSION = BLOCK_CONFLICTS_OWNER_VERSION
 # A parser input change needs new rows, but no owner DDL or collection-schema barrier.
 PARSER_VERSION = "vault_store_parser_version"
 KEYS = (OVERLAY_REVISION, REGISTRY_REVISION, PASS, OWNER_SCHEMA, PARSER_VERSION)
@@ -341,7 +342,10 @@ def _create_owner_objects(tx: Connection, root: Path) -> None:
     created = dict(item for group in create_owner_schema(tx) for item in group.items())
     _record_objects(tx, created)
     # These are schema tables an earlier pass may not have created.
-    if created.keys() & {"page_admission", "prior_paths", "graph_unit_links", block_names.TABLE, referrer_review.TABLE}:
+    if created.keys() & {
+        "page_admission", "prior_paths", "graph_unit_links",
+        block_names.TABLE, block_names.CONFLICTS, referrer_review.TABLE,
+    }:
         # Earlier batches wrote no rows for a new table, so the cursor cannot skip those pages.
         tx.execute("DELETE FROM store_meta WHERE key = ?", (PASS,))
     if "inbound_links" in created:

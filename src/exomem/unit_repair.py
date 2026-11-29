@@ -51,7 +51,9 @@ def resolve(
     why: str | None, target: str | None,
 ) -> dict:
     """Perform the named repair through the current page and relationship guards."""
-    if not reference or not item_version or not why or not why.strip() or choice not in {"restore", "attach", "retire"}:
+    # The unit-reference repair contract fixes these three action names.
+    choices = {"restore", "attach", "retire"}  # nosemgrep: ep-word-set -- closed repair actions.
+    if not reference or not item_version or not why or not why.strip() or choice not in choices:
         raise OpError("UNIT_REPAIR_INVALID", "pass the review ref, fingerprint, repair choice and reason")
     if (choice == "retire") == bool(target):
         raise OpError("UNIT_REPAIR_INVALID", "restore and attach require the exact target unit reference")

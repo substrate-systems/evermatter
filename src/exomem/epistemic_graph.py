@@ -10410,7 +10410,11 @@ class EpistemicGraphIndex:
                         self.vault_root, conn, keep=keep, resolver=resolver, check=check,
                     )
                     return view.unit_links(
-                        _page_rel(path), incoming=incoming, limit=limit, after=after, bindings=bindings,
+                        _page_rel(path),
+                        incoming=incoming,
+                        limit=limit,
+                        after=after,
+                        bindings=bindings,
                     )
                 except GraphSnapshotUnavailable:
                     return UnitLinkPage()
@@ -16187,7 +16191,9 @@ def _current_unit_status(
             if not view.allowed(path) or (view.seed_keep is not None and not view.seed_keep(path)):
                 return unit_anchors.hidden(unit_ref).status, [], [], {}, False
             target = _current_page_unit(
-                view.vault_root, path, lambda document: unit_anchors.resolve(document, unit_ref, alias),
+                view.vault_root,
+                path,
+                lambda document: unit_anchors.resolve(document, unit_ref, alias),
             )
             if target.drift is not None:
                 return "stale", [], [], {}, False
@@ -17358,7 +17364,11 @@ class GraphView:
         return UnitLinkPage(links, total, next_after)
 
     def visible_unit_links(
-        self, path: str, *, incoming: bool, bindings: Mapping[str, Collection[str] | None] | None = None,
+        self,
+        path: str,
+        *,
+        incoming: bool,
+        bindings: Mapping[str, Collection[str] | None] | None = None,
     ) -> Iterator[tuple[str, UnitLink]]:
         """Stream current, selected unit links in source path and occurrence order."""
         self.parents.admit([path])
@@ -17453,7 +17463,9 @@ class GraphView:
                 continue
             if canonical and not warning:
                 destinations[address] = _page_rel(canonical)
-        self.parents.prefetch(target for address in names if (target := destinations[address]) is not None)
+        self.parents.prefetch(
+            target for address in names if (target := destinations[address]) is not None
+        )
         references: dict[str, list[tuple[str, str]]] = {}
         for address, fragment in addresses:
             target = destinations[address]
@@ -17471,13 +17483,17 @@ class GraphView:
                 unit = parent.structure.units[match.index]
                 landed[key] = target, _candidate_key(target, unit.occurrence_key, unit.form)
             if parent.structure.parent_ref:
-                reference = semantic_units._anchored_unit_ref(parent.structure.parent_ref, fragment.removeprefix("^"))
+                reference = semantic_units._anchored_unit_ref(
+                    parent.structure.parent_ref, fragment.removeprefix("^")
+                )
                 references.setdefault(reference, []).append(key)
         self._land_unit_link_aliases(references, landed)
         return True
 
     def _land_unit_link_aliases(
-        self, references: dict[str, list[tuple[str, str]]], landed: dict[tuple[str, str], tuple[str, str] | None],
+        self,
+        references: dict[str, list[tuple[str, str]]],
+        landed: dict[tuple[str, str], tuple[str, str] | None],
     ) -> None:
         from .vault_store import unit_anchors
 
@@ -17489,7 +17505,9 @@ class GraphView:
             for key in references[reference]:
                 landed[key] = None
             target = self.parent(identity.parent_path)
-            if target is None or target.structure.parent_ref != unit_anchors.identity_parent(identity):
+            if target is None or target.structure.parent_ref != unit_anchors.identity_parent(
+                identity
+            ):
                 continue
             match = target.structure.resolve_fragment("^" + identity.anchor)
             if match.index is None:

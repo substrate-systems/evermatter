@@ -87,7 +87,7 @@ def _rename_anchor(text: str, unit: semantic_units.SemanticUnit, anchor: str) ->
 def _render_moved_unit(
     unit: semantic_units.SemanticUnit, taken: set[str], home: str, destination: str,
     historical: unit_anchors.NameReservations,
-) -> tuple[str, str, dict[str, str]]:
+) -> tuple[str, str, dict[str, str], tuple[str, ...]]:
     from .observe_memory import _generated_anchor
 
     anchor = unit.anchor
@@ -100,6 +100,7 @@ def _render_moved_unit(
     if anchor != unit.anchor:
         text = _rename_anchor(text, unit, anchor)
     names = {unit.anchor: anchor} if unit.anchor is not None else {}
+    blocks = (anchor,) if unit.form == "compact" else ()
     if unit.form == "rich" and unit.block_names:
         body_at = semantic_blocks.body_offset(text)
         used = taken | {anchor} | set(unit.block_names)
@@ -118,31 +119,44 @@ def _render_moved_unit(
             names[marker.name] = name
         for start, stop, replacement in sorted(edits, reverse=True):
             text = text[:start] + replacement + text[stop:]
-    return _rewrite(text, names, destination, local_home=home), anchor, names
+        blocks = tuple(names[marker.name] for marker in markers)
+    text, _ = _rewrite(text, names, destination, anchor=anchor, blocks=blocks, local_home=home)
+    return text, anchor, names, blocks
 
 
 def _rewrite(
-    text: str, names: dict[str, str], destination: str, *,
+    text: str, names: dict[str, str], destination: str, *, anchor: str, blocks: tuple[str, ...],
     targets: Collection[str] = (), local_home: str | None = None,
-) -> str:
-    def replacement(raw: str) -> tuple[str, str] | None:
+) -> tuple[str, bool]:
+    complete = True
+
+    def replacement(raw: str, embed: bool) -> tuple[str, str] | None:
+        nonlocal complete
         address, fragment = epistemic_graph._split_target_fragment(raw)
         if raw not in targets and (local_home is None or address or not fragment):
             return None
         name = fragment.removeprefix("^")
         if name in names or raw in targets:
-            return destination, "^" + names.get(name, next(iter(names.values()), name))
+            moved_name = names.get(name, anchor)
+            if embed:
+                physical = markdown_regions.physical_block_name(moved_name, blocks)
+                if physical is None:
+                    complete = False
+                    return None
+                moved_name = physical
+            return destination, "^" + moved_name
         return None if local_home is None else (local_home, fragment)
 
-    return rewrite_selected_links(text, replacement)
+    rewritten = rewrite_selected_links(text, replacement)
+    return rewritten, complete
 
 
-def rewrite_selected_links(text: str, target: Callable[[str], tuple[str, str] | None]) -> str:
+def rewrite_selected_links(text: str, target: Callable[[str, bool], tuple[str, str] | None]) -> str:
     """Replace the selected authored addresses while preserving embed syntax and labels."""
     edits = []
     for start, end in vault.rewritable_link_ranges(text):
         raw = text[start + 2:end - 2]
-        resolved = target(raw.strip())
+        resolved = target(raw.strip(), start > 0 and text[start - 1] == "!")
         if resolved is None:
             continue
         path, fragment = resolved
@@ -213,7 +227,7 @@ def move(
         taken.update(marker.name for marker in markdown_regions.obsidian_blocks(state.body).names)
         actual_body = vault.parse_frontmatter(located.raw.replace("\r\n", "\n").replace("\r", "\n"))[1]
         raw_unit = replace(unit, span=replace(unit.span, text=actual_body[unit.span.start_offset:unit.span.end_offset]))
-        rendered, anchor, names = _render_moved_unit(raw_unit, taken, home, destination, historical)
+        rendered, anchor, names, blocks = _render_moved_unit(raw_unit, taken, home, destination, historical)
         view = mover_view(root)
         # The configured bound is calibrated against the boundary hold before release.
         limit = int(os.environ.get("EXOMEM_UNIT_MOVE_MAX_REFERRERS", "100"))
@@ -221,8 +235,9 @@ def move(
             referrers = _referrers(snapshot, root, unit, home, view.scope, limit)
         _guard_nested_observation_span(actual_body, unit)
         home_body = _remove_unit(actual_body, unit.span.start_offset, unit.span.end_offset)
-        home_body = _rewrite(home_body, names, destination, targets=referrers.pop(home, set()))
-        target_body = _rewrite(target.body, names, destination, targets=referrers.pop(destination, set()))
+        rewrite = partial(_rewrite, names=names, destination=destination, anchor=anchor, blocks=blocks)
+        home_body, home_complete = rewrite(home_body, targets=referrers.pop(home, set()))
+        target_body, destination_complete = rewrite(target.body, targets=referrers.pop(destination, set()))
         target_body = (
             _add_compact(target_body, rendered) if unit.form == "compact"
             else _append_visible_record(target_body, rendered)
@@ -241,7 +256,7 @@ def move(
             home: _revision(snapshot, home, located.guard.expected_content_hash),
             destination: destination_expect,
         }
-        left = []
+        left = [path for path, complete in ((home, home_complete), (destination, destination_complete)) if not complete]
         for referrer, targets in referrers.items():
             if vault.in_append_only_tree(referrer) is not None:
                 left.append(referrer)
@@ -249,9 +264,8 @@ def move(
             try:
                 raw, guard = vault.read_guarded_text(root, root / referrer)
                 original_body = vault.parse_frontmatter(raw)[1]
-                rewritten = raw[:len(raw) - len(original_body)] + _rewrite(
-                    original_body, names, destination, targets=targets,
-                )
+                rewritten_body, complete = rewrite(original_body, targets=targets)
+                rewritten = raw[:len(raw) - len(original_body)] + rewritten_body
                 if rewritten == raw:
                     left.append(referrer)
                     continue
@@ -260,6 +274,8 @@ def move(
             except (OSError, ValueError):
                 left.append(referrer)
                 continue
+            if not complete:
+                left.append(referrer)
             planned.append(change)
             expect[referrer] = _revision(snapshot, referrer, guard.expected_content_hash)
 

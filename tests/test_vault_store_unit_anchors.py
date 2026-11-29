@@ -376,7 +376,8 @@ def test_update_pins_an_unanchored_reference_in_the_page_commit(served, writer):
 def test_embedding_a_rich_unit_changes_its_block_name_but_not_its_identity(served, writer, monkeypatch):  # noqa: F811
     home = "Knowledge Base/Notes/Observations/Bridge.md"
     initial = (
-        b"---\ntitle: Bridge\ntype: insight\nstatus: active\n---\n\n# Bridge\n\n"
+        b"---\ntitle: Bridge\ntype: insight\nstatus: active\n"
+        b"exomem_id: 140fee0d-00d9-408e-9fcb-8e0136e8e85e\n---\n\n# Bridge\n\n"
         b"## Claim\n- id: bridge_note\n- category: rule\n\nCheck the bridge.\n\nUse the north gate.\n"
     )
     write.commit(writer, write.StoreChange(
@@ -405,6 +406,23 @@ def test_embedding_a_rich_unit_changes_its_block_name_but_not_its_identity(serve
     assert expanded == {"state": "ready", "stopped": None, "items": [
         {"status": "found", "unit_ref": unit.unit_ref, "markdown": updated.span.text},
     ]}
+    with principal.library_scope():
+        update = dict(
+            path=home, unit_ref=unit.unit_ref, category="rule",
+            content="Check both ends of the bridge.\n\nUse the north gate.",
+            reason="Clarify the linked bridge rule.",
+        )
+        preview = commands.op_observe_memory(served, operation="validate", **update)["semantic"]
+        changed = commands.op_observe_memory(
+            served, operation="update", transition_token=preview["transition_token"],
+            relation_disposition="reviewed_none", relation_review_hash=preview["relation_review_hash"],
+            relation_review_reason="The bridge rule has no typed relation.", **update,
+        )
+        assert changed["mutated"]
+        changed_embed = commands.read_memory_stored(served, BETA, expand_embeds=True)["embeds"]["items"][0]
+    assert changed_embed["unit_ref"] == unit.unit_ref
+    assert f"Check both ends of the bridge. ^{name}".encode() in stored_body(served, home)
+    assert "Check both ends of the bridge." in changed_embed["markdown"]
     from exomem.governance import egress
 
     with monkeypatch.context() as scoped, principal.library_scope():
@@ -432,6 +450,7 @@ def test_embedding_a_rich_unit_changes_its_block_name_but_not_its_identity(serve
     assert writer.connection.execute(
         "SELECT resolution FROM graph_unit_links WHERE source_path = ? AND fragment = ?", (BETA, "^" + name),
     ).fetchone() == ("ambiguous",)
+    assert rows(served, "SELECT path, name, units FROM store_unit_block_conflicts") == [(home, name, 2)]
     assert graph.unit_links(BETA).total == 0
     from exomem import attention, audit
 
@@ -477,6 +496,42 @@ def test_a_rich_unit_without_a_paragraph_needs_a_link(served, writer):  # noqa: 
             )
     assert "unit-level link" in refused.value.remediation
     assert stored_body(served, home) == source and stored_body(served, BETA) == destination
+
+
+def test_a_second_move_rewrites_an_older_embed_to_a_physical_block(served, writer):  # noqa: F811
+    home = "Knowledge Base/Notes/Bridge.md"
+    middle = "Knowledge Base/Notes/Corridor.md"
+    final = "Knowledge Base/Notes/Exit.md"
+    source = (
+        b"---\ntitle: Bridge\n---\n\n# Bridge\n\n"
+        b"## Claim\n- id: bridge_note\n- category: rule\n\nCheck the bridge. ^bridge-render\n"
+    )
+    original_embed = b"# Beta\n\n![[Bridge#^bridge-render]]\n"
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Record the bridge and its embed.", puts=(
+            write.PagePut(home, source), write.PagePut(BETA, original_embed),
+            write.PagePut(middle, b"---\ntitle: Corridor\n---\n\n# Corridor\n\n- [rule] Walk. ^bridge-render\n"),
+            write.PagePut(final, b"---\ntitle: Exit\n---\n\n# Exit\n\nUse the steps.\n"),
+        ),
+    ))
+    with principal.library_scope():
+        [unit] = semantic_index.selected_parent_index_state(served, home).document.units
+        access = served / "Knowledge Base/_access.yaml"
+        access.write_text("readonly:\n  - Notes/Beta.md\n")
+        first = commands.op_observe_memory(
+            served, middle, operation="move", unit_ref=unit.unit_ref, reason="Move the bridge rule.",
+        )
+        assert first["unchanged_referrers"] == [BETA] and stored_body(served, BETA) == original_embed
+        interim = commands.read_memory_stored(served, middle, unit_ref=first["unit_ref"])
+        [physical] = interim["unit"]["block_names"]
+        assert physical != "bridge-render"
+        access.unlink()
+        second = commands.op_observe_memory(
+            served, final, operation="move", unit_ref=first["unit_ref"], reason="Move the bridge rule again.",
+        )
+        embedded = commands.read_memory_stored(served, BETA, expand_embeds=True)["embeds"]["items"][0]
+    assert f"Exit#^{physical}]]".encode() in stored_body(served, BETA)
+    assert embedded["unit_ref"] == second["unit_ref"]
 
 
 def test_public_mcp_embeds_an_unanchored_unit_by_reference(stored, monkeypatch):  # noqa: F811

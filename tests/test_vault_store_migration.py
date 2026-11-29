@@ -788,6 +788,10 @@ def test_rollback_rewrites_writable_alias_links_and_remigration_restores_identit
                 unit_anchors.AnchorLanding(previous_name, current, require_projected=False),
             ),
         ))
+        write.commit(writer, write.StoreChange(
+            write.Origin.OUTSIDE_EDITOR, "Import the reused block name.",
+            puts=(write.PagePut(BETA, b"# Beta\n\n- [rule] Check before loading. ^old\n"),),
+        ))
     assert rollback_apply(vault, tmp_path / "refused-aliases") == 1
     assert "VAULT_STORE_ALIASED_REFERRERS" in capsys.readouterr().err
     assert mode.store_mode_active(vault) and (vault / ALPHA).read_bytes() == writable
@@ -810,6 +814,7 @@ def test_rollback_rewrites_writable_alias_links_and_remigration_restores_identit
     assert epistemic_graph.EpistemicGraphIndex(vault).unit_links(protected).links[0][1].target_path == destination
     [review] = audit._unit_referrer_findings(vault, owner=True)
     assert set(review.paths) == {protected, captured}
+    assert review.meta["referrer_kind"] == "alias-conflict"
 
 
 def test_a_rollback_export_names_the_page_that_a_moved_page_came_from(vault, tmp_path):
