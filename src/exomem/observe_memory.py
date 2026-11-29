@@ -1456,13 +1456,13 @@ def _resolved_claim(
     anchor_revision: int | None = None,
 ) -> _ResolvedClaim:
     """A parsed unit as a claim target, gaining an anchor by splice when it has none."""
-    category = unit.category_key or _canonical_category(unit.category or "")
-    kind = unit.kind if unit.form == "rich" else None
+    classification = _claim_classification(unit)
+    kind, category = classification
     anchor = unit.anchor
     edits: tuple[tuple[int, int, str], ...] = ()
     if not anchor:
         anchor = _generated_anchor(
-            *_claim_anchor_payload(unit), existing_anchors,
+            *_claim_anchor_payload(unit, classification), existing_anchors,
             historical_names=historical_names,
             anchor_revision=anchor_revision,
         )
@@ -1479,13 +1479,25 @@ def _resolved_claim(
     )
 
 
-def _claim_anchor_payload(unit: semantic_units.SemanticUnit) -> tuple:
+def _claim_classification(unit: semantic_units.SemanticUnit) -> tuple[str | None, str]:
     kind = unit.kind if unit.form == "rich" else None
     category = unit.category_key or _canonical_category(unit.category or "")
-    return kind or semantic_kinds.compact_kind(), category, unit.content, tuple(unit.tags), unit.context, ()
+    return kind, category
 
 
-def _claim_anchor_edit(body: str, unit: semantic_units.SemanticUnit, anchor: str) -> tuple[int, int, str]:
+def _claim_anchor_payload(
+    unit: semantic_units.SemanticUnit, classification: tuple[str | None, str],
+) -> tuple[str, str, str, tuple[str, ...], str | None, tuple[tuple[str, str], ...]]:
+    kind, category = classification
+    return (
+        kind or semantic_kinds.compact_kind(), category, unit.content,
+        tuple(unit.tags), unit.context, (),
+    )
+
+
+def _claim_anchor_edit(
+    body: str, unit: semantic_units.SemanticUnit, anchor: str,
+) -> tuple[int, int, str]:
     if unit.form == "compact":
         return unit.span.end_offset, unit.span.end_offset, f" ^{anchor}"
     return _rich_id_edit(body, unit, anchor)
@@ -1692,13 +1704,19 @@ class _RelationshipPage:
         """Stage new anchors against one page image and reserve their names together."""
         self.reserve_names(set())
         assert self.used is not None and self.historical_names is not None
-        bases = (_generated_anchor_base(*_claim_anchor_payload(unit), self.anchor_revision) for unit in units)
+        payloads = (_claim_anchor_payload(unit, _claim_classification(unit)) for unit in units)
+        bases = (
+            _generated_anchor_base(*payload, self.anchor_revision) for payload in payloads
+        )
         anchors = self.historical_names.allocate(bases, self.used)
         for unit, anchor in zip(units, anchors, strict=True):
             self._stage_anchor(unit, anchor, (_claim_anchor_edit(self.state.body, unit, anchor),))
         return anchors
 
-    def _stage_anchor(self, unit: semantic_units.SemanticUnit, anchor: str, edits: tuple[tuple[int, int, str], ...]) -> None:
+    def _stage_anchor(
+        self, unit: semantic_units.SemanticUnit, anchor: str,
+        edits: tuple[tuple[int, int, str], ...],
+    ) -> None:
         assert unit.unit_ref is not None and self.used is not None
         self.edits.extend(edits)
         self.anchored[unit.unit_ref] = anchor, unit.fingerprint
@@ -2604,7 +2622,9 @@ def _generated_anchor(
     historical_names: unit_anchors.NameReservations | None = None,
     anchor_revision: int | None = None,
 ) -> str:
-    base = _generated_anchor_base(kind, category, content, tags, context, relations, anchor_revision)
+    base = _generated_anchor_base(
+        kind, category, content, tags, context, relations, anchor_revision,
+    )
     if historical_names is not None:
         return historical_names.allocate((base,), existing)[0]
     return semantic_units.available_name(base, existing)
