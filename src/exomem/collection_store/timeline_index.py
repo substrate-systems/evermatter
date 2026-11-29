@@ -230,12 +230,12 @@ def listing(conn, collection_id: str, readable: Mapping[str, Any]) -> list[dict[
                 (collection_id,)) if field in readable]
 
 
-def candidates(conn, field_key: int, *, lo: int | None, hi: int | None, changes: bool,
-               narrowed: tuple[str, list] | None) -> list[tuple[int, int, int, int | None, int, str]]:
-    """(start_at, start_seq, row_id, end_at, tag, key) of the entries in a window, in one statement.
+def _window(field_key: int, *, lo: int | None, hi: int | None, changes: bool,
+            rows: list[int] | None) -> tuple[list[str], list]:
+    """The SQL conditions on the entries of a window, as `timeline_query.Request.holds` decides a span.
 
-    `narrowed` is an SQL condition on (value_tag, value_key) and its parameters, a superset of the spans a
-    value predicate keeps; the caller applies the predicate itself.
+    A span answers when it starts before the window's end and, unless only changes are asked, overlaps the
+    window or starts in it. `rows` restricts the entries to some rows; None takes every current row.
     """
     where, parameters = ["field_key=?"], [field_key]
     if changes:
@@ -248,9 +248,36 @@ def candidates(conn, field_key: int, *, lo: int | None, hi: int | None, changes:
     if hi is not None:
         where.append("start_at<?")
         parameters.append(hi)
-    if narrowed is not None:
-        where.append(narrowed[0])
-        parameters += narrowed[1]
-    return conn.execute(
+    if rows is not None:
+        where.append("row_id IN (SELECT value FROM json_each(?))")
+        parameters.append(json.dumps(rows))
+    return where, parameters
+
+
+def values(conn, field_key: int, *, lo: int | None, hi: int | None, changes: bool,
+           rows: list[int] | None) -> list[tuple[int, str]]:
+    """Each distinct (tag, key) that an entry in the window holds, in one statement."""
+    where, parameters = _window(field_key, lo=lo, hi=hi, changes=changes, rows=rows)
+    return conn.execute(f"SELECT DISTINCT value_tag,value_key FROM field_spans WHERE {' AND '.join(where)}",  # noqa: S608
+                        parameters).fetchall()
+
+
+def page(conn, field_key: int, *, lo: int | None, hi: int | None, changes: bool, rows: list[int] | None,
+         value: tuple[str, list] | None, descending: bool, offset: int,
+         limit: int) -> tuple[int, list[tuple[int, int, int, int | None, int, str]]]:
+    """How many entries answer, and the (start_at, start_seq, row_id, end_at, tag, key) of one page of them.
+
+    `value` is an SQL condition on (value_tag, value_key) and its parameters. The count and the page are
+    one statement each, so a read touches the entries in the window and returns only the page.
+    """
+    where, parameters = _window(field_key, lo=lo, hi=hi, changes=changes, rows=rows)
+    if value is not None:
+        where.append(value[0])
+        parameters += value[1]
+    condition = " AND ".join(where)
+    total = conn.execute(f"SELECT count(*) FROM field_spans WHERE {condition}", parameters).fetchone()[0]  # noqa: S608
+    order = "start_at DESC,start_seq DESC,row_id DESC" if descending else "start_at,start_seq,row_id"
+    found = conn.execute(
         "SELECT start_at,start_seq,row_id,end_at,value_tag,value_key FROM field_spans "  # noqa: S608 - fixed text
-        f"WHERE {' AND '.join(where)}", parameters).fetchall()
+        f"WHERE {condition} ORDER BY {order} LIMIT ? OFFSET ?", [*parameters, limit, offset]).fetchall()
+    return total, found

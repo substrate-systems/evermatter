@@ -144,12 +144,12 @@ Options weighed:
 Derived tables, both listed in `DERIVED_INDEX_TABLES`, so a snapshot or replica copies them empty:
 
 - `field_span_state(field_key INTEGER PRIMARY KEY, collection_id, field_path, encoding_hash, built_through, ready)`, unique on `(collection_id, field_path)`. `encoding_hash` covers the field's declared type and the scalar key format; a change resets the state to warming.
-- `field_spans(field_key, value_tag, value_key, start_at, start_seq, end_at, row_id)`, `STRICT, WITHOUT ROWID`. Primary key `(field_key, value_tag, value_key, start_at, start_seq, row_id)`, with indexes `(field_key, start_at, start_seq, row_id)` and `(row_id, field_key, start_at, start_seq)`. `value_tag` and `value_key` come from `query_engine.scalars.scalar_key`, so a timeline compares values exactly as a current filter does. `start_at` and `end_at` are UTC microseconds.
+- `field_spans(field_key, value_tag, value_key, start_at, start_seq, end_at, row_id)`, `STRICT, WITHOUT ROWID`. Primary key `(field_key, value_tag, value_key, start_at, start_seq, row_id)`, with indexes `(field_key, start_at, start_seq, row_id, end_at)` and `(row_id, field_key, start_at, start_seq)`. `end_at` in the first lets a window read decide overlap without a table seek. `value_tag` and `value_key` come from `query_engine.scalars.scalar_key`, so a timeline compares values exactly as a current filter does. `start_at` and `end_at` are UTC microseconds.
 
 How each read holds at 100,000 rows with 5 to 20 versions per row:
 
 - **A value predicate that the key order serves** (`eq`, `in`, ranges, `startswith`) with `at`, or with `from` and `to`: a range scan of the primary key over the matching values with `start_at` up to the window's end, checking `end_at`. The cost is the number of spans that ever held a matching value before the window ends. For a 40-value field that changes in half the versions, about 15,000 entries (estimate).
-- **Other predicates, or none, with `at` or a window:** one seek per selected row in the by-row index for the span alive in the window. That is at most 100,000 seeks. This is the path most at risk of the 1 s bound, and the benchmark measures it on its own.
+- **Other predicates, or none, with `at` or a window:** a range scan of the by-start index up to the window's end, with `end_at` read from the same index. The cost is the number of spans that started before the window ends. Presence, inequality and order operators are SQL conditions on `(value_tag, value_key)`. A text operator, or a link field the caller may not follow, is decided in Python once per distinct value in the window. This is the path most at risk of the 1 s bound, and the benchmark measures it on its own.
 - **`changes`:** a range scan of the by-start index over the window, plus one by-row seek per returned span for the previous value.
 - **One row, or a small selection:** the direct path below.
 
@@ -220,7 +220,7 @@ The benchmark cases come first, so the baseline runs on `main` before either del
 ## Risks / Trade-offs
 
 - **Every earlier release refuses a schema-22 store.** Back up the store with the current release before the upgrade. To go back, restore that backup, which loses later writes, or roll forward.
-- **The row path may miss 1 s at 100,000 rows.** A query with no key-order predicate costs one seek per selected row. The benchmark measures it alone. If it misses, the delivery stops and the operator chooses between a narrower contract and more index.
+- **The window scan may miss 1 s at 100,000 rows.** A query with no key-order predicate reads every span that started before the window ends. The benchmark measures it alone. If it misses, the delivery stops and the operator chooses between a narrower contract and more index.
 - **Each indexed field costs storage and write work.** The estimate is 70 to 110 MB per field at the load target. Only queried fields pay. `inspect` lists them, and the benchmark records the size and the extra cost on edits and imports.
 - **The first large query on a field warms.** The agent retries after the hint. Small selections answer at once.
 - **Mixed precision can surprise.** A date that ties a timed change on the same day becomes current and orders after it. The reply names the placement and echoes the window, and `describe` teaches the rule.

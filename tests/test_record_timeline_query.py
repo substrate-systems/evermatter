@@ -414,6 +414,34 @@ def test_the_index_answers_every_query_as_the_versions_do(lamps, monkeypatch):
         assert {**indexed, "timeline": direct[name]["timeline"]} == direct[name], name
 
 
+#: One value predicate for each way the index decides one: presence, equality, inequality and order in SQL, and a
+#: text operator in Python, once per distinct value.
+PREDICATES = {
+    "exists": {"field": "status", "value": {"op": "exists"}},
+    "missing": {"field": "status", "value": {"op": "missing"}},
+    "in": {"field": "location", "value": {"op": "in", "value": ["Shelf A", "Shelf E"]}},
+    "nin": {"field": "location", "value": {"op": "nin", "value": ["Shelf A", "Shelf C"]}},
+    "gt": {"field": "location", "value": {"op": "gt", "value": "Shelf B"}, "at": "2026-03-08"},
+    "contains": {"field": "location", "value": {"op": "contains", "value": "elf D"}},
+}
+
+
+def test_the_index_decides_each_value_predicate_as_the_versions_do(lamps, monkeypatch):
+    """The index decides a predicate in SQL and the versions in Python; a condition that differed would add or
+    drop spans. An empty status reads as absent to both."""
+    edit(lamps, lamps.keys["L-19"], {"status": ""}, effective_at="2026-03-12")
+    direct = {name: query(lamps, timeline=timeline) for name, timeline in PREDICATES.items()}
+    for field in ("location", "status"):
+        pytest.raises(OpError, from_index, monkeypatch, lamps, timeline={"field": field})
+    build(lamps)
+
+    assert [direct[name]["total_matched"] for name in PREDICATES] == [2, 3, 3, 3, 2, 1]
+    for name, timeline in PREDICATES.items():
+        indexed = from_index(monkeypatch, lamps, timeline=timeline)
+        assert indexed["timeline"]["source"] == "index", name
+        assert {**indexed, "timeline": direct[name]["timeline"]} == direct[name], name
+
+
 def test_a_large_selection_before_the_build_is_refused_never_answered_short(lamps, monkeypatch):
     """A warming index answered as it stands would return a partial list that reads as the whole timeline."""
     from_index_refusal = pytest.raises(OpError, from_index, monkeypatch, lamps, **QUERIES["every span"]).value

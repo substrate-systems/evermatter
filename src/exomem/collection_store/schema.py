@@ -1436,7 +1436,8 @@ def _add_timeline_facts(conn: sqlite3.Connection) -> None:
       row_id INTEGER NOT NULL,
       PRIMARY KEY(field_key,value_tag,value_key,start_at,start_seq,row_id)
     ) STRICT, WITHOUT ROWID""")
-    conn.execute("CREATE INDEX field_spans_by_start ON field_spans(field_key,start_at,start_seq,row_id)")
+    # end_at makes the by-start index cover a window read: a span's overlap is decided without a table seek.
+    conn.execute("CREATE INDEX field_spans_by_start ON field_spans(field_key,start_at,start_seq,row_id,end_at)")
     conn.execute("CREATE INDEX field_spans_by_row ON field_spans(row_id,field_key,start_at,start_seq)")
     for statement in _TRIGGERS_TIMELINE:
         conn.execute(statement)

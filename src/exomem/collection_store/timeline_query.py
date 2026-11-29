@@ -237,18 +237,20 @@ def _matches(tag: int, key: str, op: str | None, prepared: Any) -> bool:
     return tag == literal_tag and _ORDERED[op][1](key, literal_key)
 
 
-def _narrowed(op: str | None, prepared: Any) -> tuple[str, list] | None:
-    """An index condition that keeps every span the predicate can keep: only values that are present match it."""
-    if op in _EQUAL:
-        if not prepared:
-            return "0", []
+def _value_condition(op: str, prepared: Any) -> tuple[str, list]:
+    """`_matches` as an SQL condition on an index entry's (value_tag, value_key), for every operator but a text one."""
+    absent = [scalars.MISSING_TAG, scalars.NULL_TAG]
+    if op in ir.PRESENCE_OPS:
+        exists = "(value_tag NOT IN (?,?) AND NOT (value_tag IN (?,?) AND value_key=''))"
+        return (exists if op == "exists" else f"NOT {exists}"), [*absent, *_PRESENT_TEXT]
+    if op in _EQUAL | _UNEQUAL:
         pairs = sorted(prepared)
-        return ("(value_tag,value_key) IN (VALUES " + ",".join("(?,?)" for _ in pairs) + ")",
-                [part for pair in pairs for part in pair])
-    if op in _ORDERED:
-        tag, key = prepared
-        return f"value_tag=? AND value_key{_ORDERED[op][0]}?", [tag, key]
-    return None
+        listed = "(value_tag,value_key) IN (VALUES " + ",".join("(?,?)" for _ in pairs) + ")" if pairs else "0"
+        flat = [part for pair in pairs for part in pair]
+        # An unequal operator keeps every present value outside the list, an unkeyed one included.
+        return (listed, flat) if op in _EQUAL else (f"(value_tag NOT IN (?,?) AND NOT {listed})", [*absent, *flat])
+    tag, key = prepared
+    return f"value_tag=? AND value_key{_ORDERED[op][0]}?", [tag, key]
 
 
 class _Shown:
@@ -336,25 +338,28 @@ def _scanned(writer, manifest, filters, strings: frozenset[str]) -> list[int] | 
 
 
 def _selection(writer, manifest, filters, released: Callable[[int, str], bool], snapshot: str,
-               links) -> list[tuple[int, int]]:
-    """(row_id, row_version) of each current row the caller may read that `filters` select, by row id.
+               links) -> tuple[list[tuple[int, int]], bool]:
+    """(row_id, row_version) of each current row the caller may read that `filters` select, by row id, and
+    whether they are every current row of the collection.
 
     The rows' current values are read only where the query engine cannot select them (`_scanned`).
     """
     conn = writer.connection
 
-    def readable(where: str, parameter) -> list[tuple[int, int]]:
-        return [(row_id, version) for row_id, key, version in conn.execute(
+    def readable(where: str, parameter) -> tuple[list[tuple[int, int]], int]:
+        found = conn.execute(
             f"SELECT row_id,item_key,row_version FROM items WHERE {where} ORDER BY row_id",  # noqa: S608 - fixed
-            (parameter,)) if released(row_id, key)]
+            (parameter,)).fetchall()
+        return [(row_id, version) for row_id, key, version in found if released(row_id, key)], len(found)
 
     if not filters:
-        return readable("collection_id=?", manifest.collection_id)
+        rows, current = readable("collection_id=?", manifest.collection_id)
+        return rows, len(rows) == current
     strings = frozenset(name for name, spec in manifest.schema.fields.items() if spec.type == "string")
     scanned = _scanned(writer, manifest, filters, strings)
     if scanned is not None:
-        return readable("row_id IN (SELECT value FROM json_each(?))", json.dumps(scanned))
-    rows = readable("collection_id=?", manifest.collection_id)
+        return readable("row_id IN (SELECT value FROM json_each(?))", json.dumps(scanned))[0], False
+    rows = readable("collection_id=?", manifest.collection_id)[0]
     checks = [(predicate, predicate["column"] in strings)
               for predicate in json.loads(legacy.normalize(columns_available=(), filters=filters).filters_json)]
     versions = dict(rows)
@@ -364,7 +369,7 @@ def _selection(writer, manifest, filters, released: Callable[[int, str], bool], 
                                      snapshot, links):
             if all(match(values, predicate, as_string=as_string) for predicate, as_string in checks):
                 kept.append((item["row_id"], versions[item["row_id"]]))
-    return kept
+    return kept, False
 
 
 def _warming(writer, manifest, field: str) -> collections.CollectionError:
@@ -427,7 +432,7 @@ def read(writer, readable, request: Request, *, filters=None, columns=None, desc
     offset = record_formats._continuation_offset(continuation, readable, snapshot, identity)
     links = _links(writer, readable, request.field, filters, columns)
     shown = _Shown(request.field, links if kind == "link" else None)
-    rows = _selection(writer, readable, filters, released, snapshot, links)
+    rows, every = _selection(writer, readable, filters, released, snapshot, links)
     details: dict[tuple[int, int, int], timeline.Span] = {}
     if sum(version for _, version in rows) <= DIRECT_BOUND:
         source, entries = "versions", []
@@ -435,18 +440,29 @@ def read(writer, readable, request: Request, *, filters=None, columns=None, desc
             start_at, start_seq = span.start.order
             details[(row_id, start_at, start_seq)] = span
             entries.append((start_at, start_seq, row_id, None if span.end is None else span.end.order[0], tag, key))
+        kept = sorted((entry for entry in entries if request.holds(entry[0], entry[3])
+                       and _matches(*shown.key(entry[4], entry[5]), request.op, prepared)),
+                      key=lambda entry: entry[:3], reverse=bool(descending))
+        total, page = len(kept), kept[offset:offset + limit]
     else:
         field_key = timeline_index.ready(conn, readable, request.field)
         if field_key is None:
             raise _warming(writer, readable, request.field)
-        source, selected = "index", {row for row, _ in rows}
-        entries = [entry for entry in timeline_index.candidates(
-            conn, field_key, lo=request.lo, hi=request.hi, changes=request.changes,
-            narrowed=_narrowed(request.op, prepared)) if entry[2] in selected]
-    kept = sorted((entry for entry in entries if request.holds(entry[0], entry[3])
-                   and _matches(*shown.key(entry[4], entry[5]), request.op, prepared)),
-                  key=lambda entry: entry[:3], reverse=bool(descending))
-    page = kept[offset:offset + limit]
+        source = "index"
+        window = {"lo": request.lo, "hi": request.hi, "changes": request.changes,
+                  "rows": None if every else [row for row, _ in rows]}
+        condition = None
+        if request.op is not None and (request.op in ir.TEXT_OPS or shown.links is not None):
+            # A text operator decodes the value and a link reads as the caller may follow it, which only Python
+            # decides: it decides each distinct value in the window once, never each span or the whole field.
+            held = [pair for pair in timeline_index.values(conn, field_key, **window)
+                    if _matches(*shown.key(*pair), request.op, prepared)]
+            condition = ("(value_tag,value_key) IN (SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]') "
+                         "FROM json_each(?))", [json.dumps(held)])
+        elif request.op is not None:
+            condition = _value_condition(request.op, prepared)
+        total, page = timeline_index.page(conn, field_key, **window, value=condition, descending=bool(descending),
+                                          offset=offset, limit=limit)
     page_rows = sorted({entry[2] for entry in page})
     if source == "index":
         for row_id, span, _, _ in timeline_index.folded(conn, request.field, kind, page_rows):
@@ -484,11 +500,11 @@ def read(writer, readable, request: Request, *, filters=None, columns=None, desc
         rendered.append(found)
     rendered, _ = query_data._bounded_response_rows(rendered, overhead=1024)
     returned = len(rendered)
-    truncated = offset + returned < len(kept)
+    truncated = offset + returned < total
     result = {
         "collection_id": cid, "snapshot": snapshot,
         "timeline": {"field": request.field, "window": request.window(), "source": source},
-        "spans": rendered, "returned": returned, "total_matched": len(kept), "truncated": truncated,
+        "spans": rendered, "returned": returned, "total_matched": total, "truncated": truncated,
         "continuation": record_formats._encode_continuation(
             {"collection_id": cid, "snapshot": snapshot, "query": identity, "offset": offset + returned})
         if truncated else None,
