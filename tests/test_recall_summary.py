@@ -332,7 +332,7 @@ class TestProjection:
             relevant_due_refs=[{"id": "d1", "category": "purchase", "fingerprint": "f", "anchor": "a"}]
         )
         recall_summary.attach(packet)
-        compact = recall_summary.project(packet)
+        recall_summary.project(packet)
         item_keeps = dict.fromkeys(recall_summary._BLOCK_ITEM_LISTS, recall_summary.ITEM_KEEP)
         item_keeps["relevant_due_refs"] = recall_summary.DUE_ITEM_KEEP
         item_keeps["methods"] = recall_summary.METHOD_ITEM_KEEP
