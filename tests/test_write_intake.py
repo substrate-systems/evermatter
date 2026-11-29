@@ -2311,6 +2311,8 @@ def test_exact_polling_leaves_capacity_to_accept_and_release_a_new_save(
                         lambda _who, **_kwargs: auth_sessions.OriginLogin.VALID)
     # Check the capacity split itself: a held slot refuses at once instead of waiting for its release.
     monkeypatch.setattr(write_intake_access, "_ISSUER_SLOT_WAIT_SECONDS", 0)
+    # The held poll must outlast a whole busy save on a loaded runner; releasing it ends the poll at once.
+    monkeypatch.setattr(write_intake_access, "_REFERENCE_RESPONSE_SECONDS", 30)
     if clock_rollback:
         with write_intake._write(vault, create=True) as database:
             write_intake._add_retry_indexes(database)
