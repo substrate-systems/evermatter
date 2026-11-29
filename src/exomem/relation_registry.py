@@ -47,6 +47,9 @@ COLLECTION_LINK_ORIGIN = "collection_link"
 #: The origins that carry an edge a writer authored, as against one a reader derives from
 #: structure (`frontmatter`, `wikilink`, `semantic_block`, `semantic_unit`).
 AUTHORED_ORIGINS = frozenset({"semantic_relation", "markdown_relation"})
+#: The origins of edges that a reader derives from the vault's Entity names: the page wrote no
+#: link, so a reader of what a page links (aliases, upkeep, sensing) skips them.
+DERIVED_ORIGINS = frozenset({NAME_MENTION_ORIGIN})
 _KIND_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 #: The closed relation-behaviour set. Each member is something code does with an edge, and
 #: that code reads it through `RelationRegistry.behaviours_of` and `keys_with`. Adding a member

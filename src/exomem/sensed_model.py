@@ -338,7 +338,7 @@ class PageFacts:
     #: The graph's hash of the raw page it read: what `read_memory` hashes too.
     content_hash: str | None
     units: tuple[Unit, ...]
-    #: Pages joined to this one by a graph edge, either direction.
+    #: Pages joined to this one by an edge a page wrote, either direction (no derived mention).
     neighbours: frozenset[str]
     #: Pages an authored supersession edge joins to this one.
     supersession: frozenset[str]
@@ -398,7 +398,7 @@ def page_facts(graph: sqlite3.Connection, rel_path: str, view: Any) -> PageFacts
     for other, *edge_row in graph.execute(
         f"SELECT n.path, {epistemic_graph.EDGE_COLUMNS} FROM graph_edges e "
         "JOIN graph_nodes n ON n.node_key = e.dst_page_key "
-        "WHERE e.source_path = ? AND n.kind = 'file'",
+        f"WHERE e.source_path = ? AND n.kind = 'file' AND NOT {epistemic_graph.derived_edge_sql('e')}",
         (rel_path,),
     ):
         edge = view.edge_row(edge_row)
@@ -412,7 +412,8 @@ def page_facts(graph: sqlite3.Connection, rel_path: str, view: Any) -> PageFacts
     ).fetchone()
     if file_key is not None:
         for edge_row in graph.execute(
-            f"SELECT {epistemic_graph.EDGE_COLUMNS} FROM graph_edges e WHERE e.dst_page_key = ?",
+            f"SELECT {epistemic_graph.EDGE_COLUMNS} FROM graph_edges e WHERE e.dst_page_key = ? "
+            f"AND NOT {epistemic_graph.derived_edge_sql('e')}",
             (file_key[0],),
         ):
             edge = view.edge_row(edge_row)
@@ -423,9 +424,10 @@ def page_facts(graph: sqlite3.Connection, rel_path: str, view: Any) -> PageFacts
                     supersession.add(other)
     link_keys = {
         _link_key(raw)
-        for (raw,) in graph.execute(
-            "SELECT DISTINCT raw_target FROM graph_dependencies WHERE source_path=?", (rel_path,)
+        for key, raw in graph.execute(
+            "SELECT lookup_key, raw_target FROM graph_dependencies WHERE source_path=?", (rel_path,)
         )
+        if not epistemic_graph.is_name_mention_dependency(str(key), str(raw))
     }
     link_keys.discard("")
     return PageFacts(

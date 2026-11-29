@@ -14,7 +14,7 @@ from pathlib import Path
 import dreamer_fixture as fx
 import pytest
 
-from exomem import dreamer, dreamer_families, dreamer_store, freshness
+from exomem import dreamer, dreamer_families, dreamer_store, epistemic_graph, freshness
 
 
 @pytest.fixture(autouse=True)
@@ -66,6 +66,40 @@ def test_two_independent_newer_unit_links_make_a_candidate(tmp_path: Path) -> No
     _quiet(vault)
     assert _candidate(vault) is None
     assert _candidate(vault, state="resolved") is not None
+
+
+def test_notes_that_only_name_the_entity_open_no_upkeep(tmp_path: Path) -> None:
+    """A derived name mention is no link a page wrote: neither hydration nor profile counts it."""
+    from exomem import relation_registry
+
+    vault = tmp_path / "vault"
+    entity = f"{fx.KB}/Entities/Concepts/orbit-pump.md"
+    fx.write(vault, fx.SOURCE_ONE, fx.source("Field report one"))
+    fx.write(vault, fx.SOURCE_TWO, fx.source("Field report two"))
+    fx.write(vault, entity, fx.entity())
+    for rel, title, source, updated, prose in (
+        (fx.CAVITATION, "Pump cavitation", "field-report-one", "2026-05-01",
+         "Cavitation shows up on the Orbit Pump above 40 litres a minute."),
+        (fx.SEAL_WEAR, "Pump seal wear", "field-report-two", "2026-05-02",
+         "Seal wear on the Orbit Pump doubles after a dry start."),
+    ):
+        fx.write(vault, rel, fx.insight(title, sources=[source], updated=updated, links=prose))
+    fx.seed(vault)
+    fx.publish_graph(vault)
+    graph = epistemic_graph.EpistemicGraphIndex(vault)
+    assert [(edge["dst_key"], edge["origin"]) for rel in (fx.CAVITATION, fx.SEAL_WEAR)
+            for edge in graph.edges(source_path=rel) if edge["dst_key"] == f"file:{entity}"] == [
+        (f"file:{entity}", relation_registry.NAME_MENTION_ORIGIN),
+    ] * 2
+
+    _quiet(vault)
+
+    conn = dreamer_store.DreamerStore(vault).connect()
+    try:
+        families = {row["family"] for row in dreamer_store.DreamerStore.open_candidates(conn)}
+    finally:
+        conn.close()
+    assert families.isdisjoint({dreamer_families.HYDRATION_FAMILY, dreamer_families.PROFILE_FAMILY})
 
 
 def test_an_entity_linked_by_many_older_pages_still_hydrates(tmp_path: Path) -> None:

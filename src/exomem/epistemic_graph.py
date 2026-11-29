@@ -2486,9 +2486,14 @@ def name_mention_dependency_key(name: str) -> str:
     return f"{relation_registry.NAME_MENTION_ORIGIN}:{entity_recurrence.identity_key(name)}"
 
 
+def is_name_mention_dependency(key: str, raw_target: str) -> bool:
+    """Whether a `graph_dependencies` row records a derived name, not a link target the page wrote."""
+    return key == name_mention_dependency_key(raw_target)
+
+
 def dependency_key_matches(key: str, raw_target: str) -> bool:
     """Whether an authored target or derived name can produce this dependency key."""
-    return key == name_mention_dependency_key(raw_target) or key in _dependency_lookup_keys(raw_target)
+    return is_name_mention_dependency(key, raw_target) or key in _dependency_lookup_keys(raw_target)
 
 
 def _dependency_records(
@@ -12742,6 +12747,13 @@ def edge_columns(alias: str = "e") -> str:
 EDGE_COLUMNS = edge_columns()
 
 
+def derived_edge_sql(alias: str = "e") -> str:
+    """SQL that is true for an edge derived from the vault's Entity names, not written in its page."""
+    # The derived origins are closed, schema-checked identifiers, so they can be quoted inline.
+    origins = ", ".join(f"'{origin}'" for origin in sorted(relation_registry.DERIVED_ORIGINS))
+    return f"{alias}.origin IN ({origins})"
+
+
 def _relation_meaning(
     view: GraphView, *, anchor: str | None, registry_scope: str | None
 ) -> tuple[str, relation_registry.RelationRegistry] | None:
@@ -17966,12 +17978,15 @@ class GraphView:
             if rel_path in self.interrupted:
                 return []
             changed = False
-            for (target,) in self.conn.execute(
-                "SELECT DISTINCT raw_target FROM graph_dependencies WHERE source_path = ? "
+            for key, target in self.conn.execute(
+                "SELECT lookup_key, raw_target FROM graph_dependencies WHERE source_path = ? "
                 "ORDER BY raw_target",
                 (rel_path,),
             ):
                 self._check()
+                # A derived name is no link: the vault-wide name index, not the reader, decides it.
+                if is_name_mention_dependency(str(key), str(target)):
+                    continue
                 if self.target_changes(str(target)):
                     changed = True
                     break
@@ -18083,6 +18098,13 @@ class GraphView:
                             edge.review_evidence or {}, ensure_ascii=False, sort_keys=True,
                         ))
                     rows.append(json.loads(json.dumps(edge.as_dict(), sort_keys=True)))
+                # Name mentions come from the vault-wide name index, not from the reader's view of
+                # links, so the page's stored rows carry through, after its written edges as stored.
+                rows.extend(_edge_row_to_dict(row) for row in self.conn.execute(
+                    f"SELECT {EDGE_COLUMNS} FROM graph_edges e "
+                    f"WHERE e.source_path = ? AND {derived_edge_sql('e')} ORDER BY e.rowid",
+                    (rel_path,),
+                ))
                 if prepared is not None:
                     prepared.guard.recheck(self.vault_root)
                 self._evidence[rel_path] = evidence

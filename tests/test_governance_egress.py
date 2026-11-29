@@ -3991,6 +3991,41 @@ def test_inbound_name_mention_requires_both_pages(vault: Path, withhold_entity: 
         assert restricted["derived_mentions"] == {"status": "partial", "mentions": []}
 
 
+def test_restricted_neighbours_keep_a_name_mention_beside_withheld_homonyms(vault: Path) -> None:
+    from exomem import epistemic_graph
+
+    entity = "Knowledge Base/Entities/Libraries/Flint Registry.md"
+    chart = "Knowledge Base/Notes/Insights/Tide Chart.md"
+    note = "Knowledge Base/Notes/Insights/registry-use.md"
+    pages = {
+        entity: "---\ntitle: Flint Registry\ntype: entity\nentity_type: library\nstatus: active\n---\n",
+        chart: "---\ntype: insight\n---\n\nA chart.\n",
+        note: "---\ntype: insight\n---\n\nFlint Registry recorded this. See [[Tide Chart]].\n",
+    }
+    for rel, text in pages.items():
+        (vault / rel).parent.mkdir(parents=True, exist_ok=True)
+        (vault / rel).write_text(text, encoding="utf-8")
+    write_scope(vault)
+    write_rule(vault, ceiling=egress.LEVEL_NONE)
+    index = epistemic_graph.EpistemicGraphIndex(vault)
+
+    def neighbours() -> list[tuple[str, str | None, str]]:
+        _reset_caches()
+        index.rebuild_all()
+        with request_scope(_external()):
+            visible = egress.visible_page_filter(vault)
+            return [(n.other_rel, n.relation_type, n.direction) for n in index.neighbors_for([note], keep=visible)]
+
+    alone = neighbours()
+    assert (entity, "mentions", "outbound") in alone
+    # A withheld page that shares the Entity's name, then one that shares the linked page's name.
+    for homonym in ("Flint Registry", "Tide Chart"):
+        (vault / f"Knowledge Base/Notes/Patterns/{homonym}.md").write_text(
+            "---\ntype: pattern\n---\n\nA withheld pattern.\n", encoding="utf-8",
+        )
+        assert neighbours() == alone
+
+
 def test_inbound_mentions_keep_an_unreleased_entity_indistinguishable_from_absence(vault: Path) -> None:
     from exomem import epistemic_graph
 
