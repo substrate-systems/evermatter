@@ -20,6 +20,7 @@ from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path, PurePosixPath
 from queue import Empty, Queue
+from typing import Any
 from urllib.parse import urljoin, urlsplit
 
 from . import (

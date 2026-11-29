@@ -122,6 +122,7 @@ _RETRY_BINDING_COLUMNS = (
 # Cold attachment preparation can install the private store before the acceptance timer starts.
 _ATTACHMENT_PREPARATION_SQL_SECONDS = 0.25
 _ATTACHMENT_RECEIPT_SQL_SECONDS = 0.15
+_ATTACHMENT_RELEASE_SQL_SECONDS = 0.05
 _ATTACHMENT_RECLAIM_INTERVAL = 30.0
 _ATTACHMENT_PREPARATION_GRACE = 60.0
 _ATTACHMENT_RECLAIM_BATCH = 4
@@ -246,10 +247,10 @@ def _limit_sqlite_work(conn: sqlite3.Connection, deadline: float | None) -> None
 
 @contextmanager
 def _bounded_receipt_snapshot(
-    vault_root: Path, *, seconds: float = _RECEIPT_SNAPSHOT_SECONDS,
+    vault_root: Path, *, seconds: float | None = None,
 ) -> Iterator[sqlite3.Connection]:
     """Keep the retained claim and caller-scope reads within one snapshot and allowance."""
-    deadline = time.monotonic() + seconds
+    deadline = time.monotonic() + (_RECEIPT_SNAPSHOT_SECONDS if seconds is None else seconds)
     if time.monotonic() >= deadline:
         raise _scoped_retry_unavailable()
     try:
@@ -1979,16 +1980,7 @@ class Admission:
             outcome = _applied_result(payload) or {}
             return self._applied_answer(row["id"], outcome)
         if row["state"] == FAILED:
-            if row["error_code"] == write_intake_access.CONFIRMED_CLEANUP:
-                return _index_answer(row["id"], FAILED, committed=True)
-            if row["retry_deadline"] == float("inf"):
-                return _index_answer(row["id"], FAILED)
-            failure = json.loads(payload["error"]) if payload["error"] else {}
-            committed = write_intake_access.failure_commit_status(failure)
-            if row["error_code"] == write_intake_access.COMMITTED_FAILURE_CODE and committed is True:
-                # An older cleanup error does not prove the requested write was its batch.
-                committed = None
-            return _index_answer(row["id"], FAILED, committed=committed)
+            return _failed_answer(row, payload["error"])
         return None
 
     def _applied_answer(self, intake_id: str, outcome: Mapping[str, Any]) -> dict[str, Any]:
@@ -2095,7 +2087,8 @@ class Admission:
             self._check_receipt_access(before_read=True)
         with _bounded_receipt_snapshot(self.drainer.vault_root, seconds=_ATTACHMENT_RECEIPT_SQL_SECONDS) as conn:
             self._require_source_binding(conn, intake_id)
-            row = conn.execute("SELECT * FROM intake WHERE id = ?", (intake_id,)).fetchone()
+            row = conn.execute(f"SELECT {_RETRY_BINDING_COLUMNS}, intake.outcome, intake.error FROM intake WHERE id = ?",
+                               (intake_id,)).fetchone()
         if accepted:
             _release_admission(effective_principal())
         else:
@@ -2105,9 +2098,7 @@ class Admission:
         if row["state"] == APPLIED:
             return self._applied_answer(row["id"], _applied_result(row) or {})
         if row["state"] == FAILED:
-            failure = json.loads(row["error"]) if row["error"] else {}
-            committed = failure.get("committed")
-            return _index_answer(row["id"], FAILED, committed=committed if isinstance(committed, bool) else None)
+            return _failed_answer(row, row["error"])
         raise _scoped_retry_unavailable()
 
     def _publish_source(self, preparation, manifest, arguments, content: str, *, started: float) -> dict[str, Any]:
@@ -2309,12 +2300,12 @@ def prepare_attached_source(
 
     def discard(directory: Path) -> None:
         key = directory.name
-        deadline = time.monotonic() + _SCOPED_RETRY_SQL_SECONDS
+        deadline = time.monotonic() + _ATTACHMENT_RELEASE_SQL_SECONDS
         with _store(vault_root, mode="read", deadline=deadline) as conn:
             unclaimed = inputs.preparation_is_unclaimed(conn, key)
         if unclaimed:
             inputs.remove_preparation_files(directory)
-            deadline = time.monotonic() + _SCOPED_RETRY_SQL_SECONDS
+            deadline = time.monotonic() + _ATTACHMENT_RELEASE_SQL_SECONDS
             with _write(vault_root, deadline=deadline, work_deadline=deadline) as conn:
                 inputs.release_preparation(conn, key)
 
@@ -2347,7 +2338,7 @@ def _reclaim_source_inputs(vault_root: Path) -> None:
                     if not inputs.reclaimable_preparation(conn, key):
                         continue
                 inputs.remove_preparation_files(store / key)
-                deadline = time.monotonic() + _SCOPED_RETRY_SQL_SECONDS
+                deadline = time.monotonic() + _ATTACHMENT_RELEASE_SQL_SECONDS
                 with _write(vault_root, deadline=deadline, work_deadline=deadline) as conn:
                     inputs.release_committed_preparation(conn, key)
                     inputs.release_preparation(conn, key)
@@ -2485,6 +2476,20 @@ def _index_answer(intake_id: str, state: str, *, committed: bool | None = None) 
         "queued_write": {"ref": ref, "status": ACCEPTED},
         "route": route,
     }
+
+
+def _failed_answer(row: sqlite3.Row, error: str | None) -> dict[str, Any]:
+    """Answer a resend of a failed save from its retry binding row and stored refusal."""
+    if row["error_code"] == write_intake_access.CONFIRMED_CLEANUP:
+        return _index_answer(row["id"], FAILED, committed=True)
+    if row["retry_deadline"] == float("inf"):
+        return _index_answer(row["id"], FAILED)
+    failure = json.loads(error) if error else {}
+    committed = write_intake_access.failure_commit_status(failure)
+    if row["error_code"] == write_intake_access.COMMITTED_FAILURE_CODE and committed is True:
+        # An older cleanup error does not prove the requested write was its batch.
+        committed = None
+    return _index_answer(row["id"], FAILED, committed=committed)
 
 
 def admission(command: Any, injected: tuple[Any, ...], kwargs: Mapping[str, Any]) -> Admission | None:
