@@ -4,15 +4,19 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping, Sequence
-from itertools import chain
 from pathlib import Path
 from sqlite3 import Connection
 
 from .. import epistemic_graph, page_fields, semantic_index, sensitivity_classes, source_taxonomy
 from ..vocabulary import instances
-from . import derivation, lineage_bindings, lineage_pending, page_lifetimes, page_sensitivity
-
-_INHERITS = "inherits_sensitivity"
+from . import (
+    derivation,
+    lineage_bindings,
+    lineage_claims,
+    lineage_pending,
+    page_lifetimes,
+    page_sensitivity,
+)
 
 
 def seed_missing(
@@ -85,23 +89,12 @@ def classes_for_unbound_page(
         definitions = selection.page_definitions(state.path, dict(fields))
     except (OSError, ValueError):
         return None
-    registry = definitions.snapshots["relations"].typed
-    if any(binding.direction == "forward" and registry.has(binding.relation, _INHERITS)
-           and epistemic_graph._frontmatter_links(fields.get(field))
-           for field, binding in registry.frontmatter_fields().items()):
-        return None
+    # Older recaps wrote `about` on the page; task 3.2 replaces this source-kind branch.
     if (fields.get("source_type") == source_taxonomy.EPISODE_KIND
             and epistemic_graph._frontmatter_links(fields.get("about"))):
         return None
-
-    selected = semantic_index.interpret_admitted_parent(state, definitions)
-    authored = chain(
-        selected.document.note_relations, chain.from_iterable(unit.relations for unit in selected.document.units),
-    )
-    for relation in authored:
-        resolved = registry.resolve(relation.kind, origin="semantic_relation")
-        if relation.target and registry.has(resolved.canonical or "", _INHERITS):
-            return None
+    if lineage_claims.claims(state, definitions):
+        return None
 
     local = local_fields(root, fields)
     if local is None:
