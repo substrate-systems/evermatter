@@ -789,11 +789,14 @@ def test_edit_memory_rest_and_openapi_use_discriminated_primary_shape(
         "why",
         "operation",
         "identity_decision",
+        "retire_units",
         "response_detail",
         "validate_only",
     }
     assert set(schema["required"]) == {"path", "why", "operation"}
     assert schema["additionalProperties"] is False
+    retirement = schema["properties"]["retire_units"]
+    assert retirement["type"] == "array" and retirement["items"]["type"] == "string"
     operation = schema["properties"]["operation"]
     assert operation["discriminator"]["propertyName"] == "kind"
     branches = {
