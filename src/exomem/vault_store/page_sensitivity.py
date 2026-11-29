@@ -48,6 +48,8 @@ def create_schema(tx: Connection) -> None:
         effective TEXT CHECK (json_type(effective) = 'array'),
         inherited TEXT CHECK (json_type(inherited) = 'array'),
         generation INTEGER NOT NULL CHECK (generation >= 0),
+        -- The claim rule this proof was derived under; a proof under another rule reads as unresolved.
+        claim_rule TEXT NOT NULL DEFAULT '',
         CHECK ((effective IS NULL) = (inherited IS NULL))
     ) STRICT, WITHOUT ROWID""")
     # The last effective classes of a page that left the graph while pages still drew on it. A null set
@@ -64,8 +66,8 @@ def seed_missing(tx: Connection, results: Sequence[Result]) -> None:
         return
     assert all(result.version.path is not None for result in results)
     tx.execute(
-        "INSERT INTO page_sensitivity(path, identity, page_revision, effective, inherited, generation) "
-        "SELECT value->>0, value->>1, value->>2, value->>3, value->>4, 0 FROM json_each(?) WHERE 1 "
+        "INSERT INTO page_sensitivity(path, identity, page_revision, effective, inherited, generation, claim_rule) "
+        "SELECT value->>0, value->>1, value->>2, value->>3, value->>4, 0, (SELECT claim_rule FROM lineage_head WHERE singleton = 1) FROM json_each(?) WHERE 1 "
         "ON CONFLICT DO NOTHING",
         (json.dumps([(result.version.path, result.version.identity, result.version.revision, *_encoded(result.classes))
                      for result in results]),),
@@ -92,7 +94,8 @@ def stale(tx: Connection, paths: Sequence[str]) -> list[Stale]:
         "CROSS JOIN store_page_lifetimes AS live ON live.path = wanted.value "
         "CROSS JOIN store_pages AS page INDEXED BY store_pages_meta ON page.path = live.path "
         "CROSS JOIN page_sensitivity AS held ON held.identity = live.identity "
-        "WHERE held.effective IS NOT NULL AND (held.path != live.path OR held.page_revision != page.revision)",
+        "WHERE held.effective IS NOT NULL AND (held.path != live.path OR held.page_revision != page.revision) "
+        "AND held.claim_rule = (SELECT claim_rule FROM lineage_head WHERE singleton = 1)",
         (json.dumps(list(paths)),),
     ).fetchall()
     found = []
@@ -228,11 +231,11 @@ def _replace(tx: Connection, snapshot: int, results: Sequence[Result]) -> None:
         (json.dumps([result.version.identity for result in results if result.version.path is None]),),
     )
     tx.execute(
-        "INSERT INTO page_sensitivity(path, identity, page_revision, effective, inherited, generation) "
-        "SELECT value->>0, value->>1, value->>2, value->>3, value->>4, value->>5 FROM json_each(?) WHERE 1 "
+        "INSERT INTO page_sensitivity(path, identity, page_revision, effective, inherited, generation, claim_rule) "
+        "SELECT value->>0, value->>1, value->>2, value->>3, value->>4, value->>5, (SELECT claim_rule FROM lineage_head WHERE singleton = 1) FROM json_each(?) WHERE 1 "
         "ON CONFLICT(identity) DO UPDATE SET path = excluded.path, page_revision = excluded.page_revision, "
         "effective = excluded.effective, "
-        "inherited = excluded.inherited, generation = excluded.generation",
+        "inherited = excluded.inherited, generation = excluded.generation, claim_rule = excluded.claim_rule",
         (json.dumps(written),),
     )
 
@@ -333,7 +336,7 @@ def _rows(conn: Connection, subjects: Sequence[Subject]) -> dict[Subject, tuple[
         "CROSS JOIN store_page_lifetimes AS live ON live.identity = held.identity AND live.path = held.path "
         "CROSS JOIN store_pages AS page INDEXED BY store_pages_meta "
         "ON page.path = live.path AND page.revision = held.page_revision "
-        "WHERE EXISTS (SELECT 1 FROM lineage_head WHERE singleton = 1)",
+        "CROSS JOIN lineage_head AS head ON head.singleton = 1 AND head.claim_rule = held.claim_rule",
         (json.dumps([(path, identity) for path, identity in subjects if identity not in pending]),),
     )
     return {(path, identity): (_decoded(effective, inherited), gen) for path, identity, effective, inherited, gen in rows}

@@ -34,7 +34,7 @@
 - [ ] 3.10 Give the preparation slot a tenure and a lease that runs from the seal or last touch, never during a walk, and a named in-boundary staging budget of about 30 ms. The requester discards on refusal, the runner discards abandoned slots and advances walking slots between requests.
 - [ ] 3.11 Build carry-forward as a compare-and-set of path and revision in the transaction that runs the pending check. Count pages it leaves unresolved in status, and give maintenance a per-page re-derive.
 - [ ] 3.12 Record tombstones on delete and on a move out of the graph. Bindings inherit them; drop a tombstone once no binding names it; recovery is a root.
-- [ ] 3.13 Add the claim-rule digest. A change is owner-only under a class policy; mismatched proofs read as unresolved and derive again in slices.
+- [x] 3.13 Add the claim-rule digest. A change is owner-only under a class policy; mismatched proofs read as unresolved and derive again in slices.
 - [x] 3.14 Make an authored claim without a target contribute nothing. Only legacy claims stay unresolved. Update the flow and its test.
 - [ ] 3.15 Stage a re-key without a pending member, and a quiet root without a walk; the in-commit recheck proves it quiet.
 

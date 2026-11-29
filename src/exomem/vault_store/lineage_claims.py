@@ -8,12 +8,16 @@ store can compare a page's claims with its live bindings from the bytes alone.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import unicodedata
 from itertools import chain
 
 from .. import epistemic_graph, semantic_index
 
 INHERITS = "inherits_sensitivity"
+#: Raise when `key` normalizes a reference differently, so every proof derives again under the new keys.
+KEY_VERSION = 1
 
 
 def key(reference: str) -> str:
@@ -48,3 +52,38 @@ def claims(state: semantic_index.SemanticParentIndexState, definitions) -> froze
             found.add(key(relation.target))
     found.discard("")
     return frozenset(found)
+
+
+def rule(registry) -> dict[str, list]:
+    """What decides a page's claims under one relations snapshot: the relations with the behaviour (an
+    extension through its parent), their forward frontmatter fields and the aliases that name them."""
+    keys = registry.keys_with(INHERITS)
+    return {
+        "relations": sorted(keys),
+        "fields": sorted(field for field, binding in registry.frontmatter_fields().items()
+                         if binding.direction == "forward" and binding.relation in keys),
+        "aliases": sorted([alias, target] for alias, target in registry.aliases.items() if target in keys),
+    }
+
+
+def rule_digest(root) -> str:
+    """The claim rule of every instance this vault selects from, as one digest.
+
+    A page's definitions come from its instance, so a change in any instance's rule re-derives every
+    proof; the rule changes rarely, and only the owner may change it under a class policy.
+    """
+    from ..vocabulary import instances
+
+    selection = instances.DefinitionsSelection(root, ("relations",))
+    try:
+        document = selection.configuration()
+    except instances.AssignmentRequired:
+        document = None
+    scopes = (None,) if document is None else (None, *sorted(document["private"]))
+    parts: list[object] = [KEY_VERSION]
+    for scope in scopes:
+        try:
+            parts.append([scope, rule(selection.snapshot("relations", scope).typed)])
+        except instances.RegistryError as error:
+            parts.append([scope, type(error).__name__])
+    return hashlib.sha256(json.dumps(parts, sort_keys=True, separators=(",", ":")).encode()).hexdigest()

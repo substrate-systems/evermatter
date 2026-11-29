@@ -323,3 +323,23 @@ def test_a_malformed_pack_fails_the_build_naming_the_relation_and_the_field(
 
     with pytest.raises(RuntimeError, match=message):
         relation_registry.core_registry()
+
+
+def test_only_the_owner_changes_which_relations_pass_classes_on_under_a_class_policy(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    from types import SimpleNamespace
+
+    from exomem.governance import policy, raw_protection
+    from exomem.vocabulary import registry, registry_spec
+
+    spec = registry_spec("relations")
+    inheriting = "schema_version: 1\nextensions:\n  x.uses_source: {parent: cites, description: Uses a source}\n"
+    plain = "schema_version: 1\nextensions:\n  x.mentions: {parent: links_to, description: Mentions}\n"
+    monkeypatch.setattr(policy, "load", lambda _root: SimpleNamespace(sensitivity_scopes=("scope",)))
+    monkeypatch.setattr(raw_protection, "is_owner", lambda _who: False)
+    with pytest.raises(registry.RegistryError, match="SENSITIVITY_CLAIM_RULE_OWNER_ONLY"):
+        registry._refuse_claim_rule_change(tmp_path, spec, None, inheriting)
+    registry._refuse_claim_rule_change(tmp_path, spec, None, plain)
+    monkeypatch.setattr(raw_protection, "is_owner", lambda _who: True)
+    registry._refuse_claim_rule_change(tmp_path, spec, None, inheriting)

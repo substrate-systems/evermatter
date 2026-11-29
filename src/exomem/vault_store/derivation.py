@@ -608,6 +608,37 @@ class Drained:
     dependency_batches: int = 0
 
 
+#: The relations dependency and claim-rule digest each root last applied, so a drain recomputes only on a change.
+_CLAIM_RULES: dict[Path, tuple[tuple, str]] = {}
+
+
+def _apply_claim_rule(root: Path, writer: CollectionWriter) -> None:
+    """Adopt a changed claim rule: record it on the lineage head and queue every proof derived under another.
+
+    Proofs under another rule read as unresolved from this transaction on; the queue derives them again in
+    the drain's ordinary slices.
+    """
+    from ..vocabulary import instances
+    from . import lineage_claims
+
+    dependency = instances.DefinitionsSelection(root, ("relations",)).dependency()
+    known = _CLAIM_RULES.get(root)
+    digest = known[1] if known is not None and known[0] == dependency else lineage_claims.rule_digest(root)
+    _CLAIM_RULES[root] = (dependency, digest)
+    held = writer.connection.execute("SELECT claim_rule FROM lineage_head WHERE singleton = 1").fetchone()
+    if held is None or held[0] == digest:
+        return
+    with writer.handle.transaction(collection_free=True) as tx:
+        tx.execute("UPDATE lineage_head SET claim_rule = ? WHERE singleton = 1", (digest,))
+        if not held[0]:
+            # The first rule a store adopts: its proofs were derived under the registry it holds now.
+            tx.execute("UPDATE page_sensitivity SET claim_rule = ?", (digest,))
+            return
+        stale = [path for path, in tx.execute("SELECT path FROM page_sensitivity WHERE claim_rule != ?", (digest,))]
+        revision, = tx.execute("SELECT revision FROM store_mode WHERE id = 1").fetchone()
+        enqueue(tx, stale, [], revision, _stamp(_now()))
+
+
 def _lineage(writer: CollectionWriter) -> Runner | None:
     from . import sensitivity_job
 
@@ -640,6 +671,8 @@ def drain(
     with scope(root):
         _advance(root, writer)
         lineage = _lineage(writer) if from_revision == 0 else None
+        if lineage is not None:
+            _apply_claim_rule(root, writer)
         while not result.stopped and (deadline is None or time.monotonic() < deadline):
             if deadline is not None and time.monotonic() + next_dependency_cost >= deadline:
                 yielded = True

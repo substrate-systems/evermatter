@@ -38,8 +38,58 @@ def seed_or_carry(
     graph = [path for path in paths if epistemic_graph._is_graph_page(path)]
     for start in range(0, len(graph), derivation.BATCH_PAGES):
         batch = graph[start:start + derivation.BATCH_PAGES]
+        _restamp_batch(tx, root, batch, parsed or {}, selected)
         _carry_batch(tx, root, batch, parsed or {}, selected)
         _seed_batch(tx, root, batch, parsed or {}, selected)
+
+
+def _restamp_batch(
+    tx: Connection, root: Path, paths: Sequence[str],
+    parsed: Mapping[str, semantic_index.SemanticParentIndexState | None], selection: instances.DefinitionsSelection,
+) -> None:
+    """Move each proof derived under an older claim rule onto the current rule.
+
+    A page whose claims under the current rule all have live bindings keeps its classes. A claim the rule
+    added stays unbound, as a legacy claim does, so the page reads as unresolved until a re-save binds it.
+    A claim the rule dropped keeps its binding until the page is next written; that can only add classes.
+    """
+    rows = tx.execute(
+        "SELECT held.path, held.identity, page.sha256 FROM json_each(?) AS wanted "
+        "CROSS JOIN page_sensitivity AS held ON held.path = wanted.value "
+        "CROSS JOIN store_pages AS page INDEXED BY store_pages_meta ON page.path = held.path "
+        "CROSS JOIN lineage_head AS head ON head.singleton = 1 "
+        "WHERE held.claim_rule != head.claim_rule",
+        (json.dumps(list(paths)),),
+    ).fetchall()
+    if not rows:
+        return
+    identities = [identity for _path, identity, _sha in rows]
+    pending = lineage_pending.pending_members(tx, identities)
+    bound: dict[str, set[str]] = {identity: set() for identity in identities}
+    for binding in lineage_bindings.current(tx, identities):
+        bound[binding.dependent].add(binding.claim)
+    states = _states(tx, root, {path: sha for path, _identity, sha in rows}, parsed)
+    kept, unresolved = [], []
+    for path, identity, _sha in rows:
+        state = states.get(path)
+        if identity in pending:
+            continue
+        try:
+            definitions = None if state is None else selection.page_definitions(state.path, dict(state.frontmatter))
+        except (OSError, ValueError):
+            definitions = None
+        if definitions is None or not lineage_claims.claims(state, definitions) <= bound[identity]:
+            unresolved.append(identity)
+        else:
+            kept.append(identity)
+    rule = "(SELECT claim_rule FROM lineage_head WHERE singleton = 1)"
+    tx.execute(f"UPDATE page_sensitivity SET claim_rule = {rule} WHERE identity IN (SELECT value FROM json_each(?))",
+               (json.dumps(kept),))
+    tx.execute(
+        f"UPDATE page_sensitivity SET claim_rule = {rule}, effective = NULL, inherited = NULL "
+        "WHERE identity IN (SELECT value FROM json_each(?))",
+        (json.dumps(unresolved),),
+    )
 
 
 def _states(

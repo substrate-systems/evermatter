@@ -160,3 +160,26 @@ def test_a_preparation_left_uncommitted_holds_the_slot_only_until_its_lease_ends
         stage(other)
     now[0] += lineage_stage.LEASE_SECONDS + 1
     assert stage(other).sealed
+
+
+def test_a_new_claim_rule_reads_proofs_as_unresolved_until_derive_moves_them_onto_it(
+    stored, writer, monkeypatch,  # noqa: F811
+):
+    from exomem.vault_store import page_sensitivity
+
+    write.commit(writer, put(NOTE, b"---\ntype: note\nsensitivity: [health]\n---\n# Report\n"))
+    derivation.drain(stored, writer)
+
+    def proof():
+        with read.request_snapshot(stored), read.snapshot(stored) as view:
+            identity = page_lifetimes.by_path(view.connection, [NOTE])[NOTE].identity
+            return page_sensitivity.current(view.connection, [(NOTE, identity)]).get((NOTE, identity))
+
+    assert proof().classes.effective == frozenset({"health"})
+    monkeypatch.setattr(lineage_claims, "rule_digest", lambda _root: "another-rule")
+    monkeypatch.setattr(derivation, "_CLAIM_RULES", {})
+    with derivation.scope(stored):
+        derivation._apply_claim_rule(stored, writer)
+    assert proof() is None
+    derivation.drain(stored, writer)
+    assert proof().classes.effective == frozenset({"health"})

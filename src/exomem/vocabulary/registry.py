@@ -926,6 +926,23 @@ def _plain(value: Any) -> Any:
 # --------------------------------------------------------------------------- #
 
 
+def _refuse_claim_rule_change(root: Path, spec: RegistrySpec, previous: str | None, rendered: str) -> None:
+    """Under a class policy, only the owner changes which relations pass classes on to the pages citing them."""
+    if spec.name != "relations":
+        return
+    from ..governance import policy, principal, raw_protection
+    from ..vault_store import lineage_claims
+
+    if not policy.load(root).sensitivity_scopes or raw_protection.is_owner(principal.effective_principal()):
+        return
+    if lineage_claims.rule(_build(spec, previous).typed) != lineage_claims.rule(_build(spec, rendered).typed):
+        raise RegistryError(
+            "SENSITIVITY_CLAIM_RULE_OWNER_ONLY: only the vault owner can change which relations pass "
+            "sensitivity classes on while a policy selects by class; keep inherits_sensitivity, its "
+            "frontmatter fields and its aliases as they are."
+        )
+
+
 def commit(
     spec: RegistrySpec,
     vault_root: Path,
@@ -945,6 +962,7 @@ def commit(
     root = Path(vault_root)
     if spec.binding_revision is None and spec.instance_id == PUBLIC_INSTANCE:
         spec = instances.select(root, spec, authoring=True)
+    _refuse_claim_rule_change(root, spec, previous, rendered)
     path = spec.overlay(root)
     # Preserve the history writer's held bootstrap before binding an absent root.
     vault._create_parent_dirs_held(root, root, [])

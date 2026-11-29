@@ -31,9 +31,11 @@ def create_schema(tx: Connection) -> None:
     tx.execute("""CREATE TABLE IF NOT EXISTS lineage_head (
         singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
         generation INTEGER NOT NULL CHECK (generation >= 0),
-        watermark INTEGER NOT NULL CHECK (watermark BETWEEN 0 AND generation)
+        watermark INTEGER NOT NULL CHECK (watermark BETWEEN 0 AND generation),
+        -- The claim-rule digest current proofs were derived under (lineage_claims.rule_digest).
+        claim_rule TEXT NOT NULL DEFAULT ''
     ) STRICT""")
-    tx.execute("INSERT OR IGNORE INTO lineage_head VALUES (1, 0, 0)")
+    tx.execute("INSERT OR IGNORE INTO lineage_head(singleton, generation, watermark) VALUES (1, 0, 0)")
     tx.execute("""CREATE TABLE IF NOT EXISTS lineage_intents (
         generation INTEGER PRIMARY KEY,
         fingerprint TEXT NOT NULL,
