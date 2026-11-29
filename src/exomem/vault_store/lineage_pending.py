@@ -7,7 +7,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from sqlite3 import Connection
 
-from .derivation import BATCH_PAGES
+from . import derivation, lineage_receipts
 
 
 @dataclass(frozen=True, slots=True)
@@ -36,7 +36,8 @@ def create_schema(tx: Connection) -> None:
     tx.execute("""CREATE TABLE IF NOT EXISTS lineage_intents (
         generation INTEGER PRIMARY KEY,
         fingerprint TEXT NOT NULL,
-        state TEXT NOT NULL DEFAULT 'preparing' CHECK (state IN ('preparing', 'sealed', 'discarding'))
+        state TEXT NOT NULL DEFAULT 'preparing'
+            CHECK (state IN ('preparing', 'sealed', 'discarding', 'complete'))
     ) STRICT""")
     tx.execute("""CREATE TABLE IF NOT EXISTS lineage_pending (
         identity TEXT NOT NULL,
@@ -45,6 +46,14 @@ def create_schema(tx: Connection) -> None:
     ) STRICT, WITHOUT ROWID""")
     # Bounded cleanup seeks by generation. A pinned read instead seeks by identity.
     tx.execute("CREATE INDEX IF NOT EXISTS lineage_pending_generation ON lineage_pending(generation, identity)")
+    tx.execute("""CREATE INDEX IF NOT EXISTS lineage_unfinished
+        ON lineage_intents(generation) WHERE state = 'sealed'""")
+    tx.execute("""CREATE TABLE IF NOT EXISTS lineage_intent_work (
+        generation INTEGER NOT NULL REFERENCES lineage_intents(generation),
+        path TEXT NOT NULL,
+        revision INTEGER NOT NULL,
+        PRIMARY KEY (generation, path, revision)
+    ) STRICT, WITHOUT ROWID""")
 
 
 def begin_preparation(tx: Connection, prep: Preparation) -> None:
@@ -78,13 +87,26 @@ def _prepared(conn: Connection, prep: Preparation) -> bool:
 
 def stage_members(tx: Connection, prep: Preparation, identities: Sequence[str]) -> None:
     """Add one slice from the affected-set walk. Replaying an unfinished slice is safe."""
-    if len(identities) > BATCH_PAGES:
+    if len(identities) > derivation.BATCH_PAGES:
         raise ValueError("A lineage preparation batch exceeds the store's page limit.")
     if _prepared(tx, prep):
         raise PreparationChanged("The lineage preparation is already sealed.")
     tx.executemany(
         "INSERT OR IGNORE INTO lineage_pending(identity, generation) VALUES (?, ?)",
         ((identity, prep.generation) for identity in identities),
+    )
+
+
+def stage_work(tx: Connection, prep: Preparation, receipts: Sequence[lineage_receipts.Receipt]) -> None:
+    """Add the exact graph work required by this preparation before sealing it."""
+    if len(receipts) > derivation.BATCH_PAGES:
+        raise ValueError("A lineage preparation batch exceeds the store's page limit.")
+    if _prepared(tx, prep):
+        raise PreparationChanged("The lineage preparation is already sealed.")
+    tx.execute(
+        "INSERT INTO lineage_intent_work(generation, path, revision) "
+        "SELECT ?1, value->>0, value->>1 FROM json_each(?2) WHERE 1 ON CONFLICT DO NOTHING",
+        (prep.generation, json.dumps(receipts)),
     )
 
 
@@ -109,17 +131,74 @@ def discard_preparation(tx: Connection, prep: Preparation) -> bool:
     _state(tx, prep)
     # Keep the slot unsealable from the first cleanup transaction until its last row is gone.
     tx.execute("UPDATE lineage_intents SET state = 'discarding' WHERE generation = ?", (prep.generation,))
-    tx.execute(
+    removed = tx.execute(
         "DELETE FROM lineage_pending WHERE generation = ? AND identity IN ("
         "SELECT identity FROM lineage_pending WHERE generation = ? ORDER BY identity LIMIT ?) ",
-        (prep.generation, prep.generation, BATCH_PAGES),
-    )
+        (prep.generation, prep.generation, derivation.BATCH_PAGES),
+    ).rowcount
+    if removed < derivation.BATCH_PAGES:
+        tx.execute(
+            "DELETE FROM lineage_intent_work WHERE (generation, path, revision) IN ("
+            "SELECT generation, path, revision FROM lineage_intent_work WHERE generation = ? "
+            "ORDER BY path, revision LIMIT ?)",
+            (prep.generation, derivation.BATCH_PAGES - removed),
+        )
     freed = tx.execute(
-        "DELETE FROM lineage_intents WHERE generation = ? AND NOT EXISTS ("
-        "SELECT 1 FROM lineage_pending WHERE generation = ?)",
-        (prep.generation, prep.generation),
+        "DELETE FROM lineage_intents WHERE generation = ?1 AND NOT EXISTS ("
+        "SELECT 1 FROM lineage_pending WHERE generation = ?1) AND NOT EXISTS ("
+        "SELECT 1 FROM lineage_intent_work WHERE generation = ?1)",
+        (prep.generation,),
     )
     return freed.rowcount == 1
+
+
+def prove_work(tx: Connection, generation: int) -> bool:
+    """Consume one bounded slice of positively proved work for a committed intent."""
+    removed = tx.execute(
+        "WITH batch AS MATERIALIZED (SELECT generation, path, revision FROM lineage_intent_work "
+        "WHERE generation = ?1 AND generation <= (SELECT generation FROM lineage_head WHERE singleton = 1) "
+        "ORDER BY path, revision LIMIT ?2) "
+        "DELETE FROM lineage_intent_work WHERE (generation, path, revision) IN ("
+        "SELECT batch.generation, batch.path, batch.revision FROM batch "
+        "JOIN lineage_receipts AS receipt ON receipt.path = batch.path AND receipt.revision = batch.revision "
+        "WHERE receipt.complete = 1) RETURNING 1",
+        (generation, derivation.BATCH_PAGES),
+    ).fetchall()
+    return bool(removed)
+
+
+def ready_to_publish(conn: Connection, generation: int, snapshot: int, identities: Sequence[str]) -> bool:
+    """Verify the computation's canonical generation, work, and exact pending membership."""
+    return conn.execute(
+        "SELECT 1 FROM lineage_head AS head JOIN lineage_intents AS intent ON intent.generation = ?1 "
+        "WHERE head.singleton = 1 AND head.generation = ?2 AND intent.generation <= head.generation "
+        "AND intent.state = 'sealed' AND NOT EXISTS ("
+        "SELECT 1 FROM lineage_intent_work WHERE generation = intent.generation) AND NOT EXISTS ("
+        "SELECT 1 FROM json_each(?3) AS wanted WHERE NOT EXISTS ("
+        "SELECT 1 FROM lineage_pending AS pending WHERE pending.generation = intent.generation "
+        "AND pending.identity = wanted.value))",
+        (generation, snapshot, json.dumps(identities)),
+    ).fetchone() is not None
+
+
+def retire_published(tx: Connection, generation: int, identities: Sequence[str]) -> None:
+    """Retire verified members in the transaction that stores their effective classes."""
+    tx.execute(
+        "DELETE FROM lineage_pending WHERE generation = ? AND identity IN (SELECT value FROM json_each(?))",
+        (generation, json.dumps(identities)),
+    )
+    finished = tx.execute(
+        "UPDATE lineage_intents SET state = 'complete' WHERE generation = ?1 AND NOT EXISTS ("
+        "SELECT 1 FROM lineage_pending WHERE generation = ?1)",
+        (generation,),
+    ).rowcount
+    if finished:
+        tx.execute(
+            "UPDATE lineage_head SET watermark = COALESCE((SELECT intent.generation - 1 "
+            "FROM lineage_intents AS intent WHERE intent.state = 'sealed' "
+            "AND intent.generation > lineage_head.watermark AND intent.generation <= lineage_head.generation "
+            "ORDER BY intent.generation LIMIT 1), generation) WHERE singleton = 1",
+        )
 
 
 def pending_members(conn: Connection, identities: Sequence[str]) -> frozenset[str]:
