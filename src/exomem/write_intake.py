@@ -1573,13 +1573,8 @@ class Admission:
     def _check_receipt_access(self, *, before_read: bool = False) -> None:
         from .governance.principal import effective_principal
 
-        if before_read:
-            _check_login(effective_principal(), write=True)
-            return
-        try:
-            _check_release(effective_principal())
-        except _ReceiptUnavailable:
-            raise _receipt_unavailable(write=True) from None
+        # After the read, the stored answer already belongs to this login, so a retryable refusal reveals nothing.
+        _check_login(effective_principal(), write=True, record_delivery=not before_read)
 
     def run(self, call: Callable[[], Any]) -> Any:
         """Run the save, or queue it when the boundary stays busy.
@@ -2624,10 +2619,16 @@ def _check_admission_authority(principal: RequestPrincipal, *, accepted: bool) -
     _require_login(state, write=True, accepted=accepted)
 
 
-def _check_login(principal: RequestPrincipal | None, *, write: bool = False, exact: bool = False) -> None:
-    """Decide before reading any receipt row whether this login can be verified now."""
-    if principal is not None:
-        _require_login(write_intake_access.release_state(principal, exact=exact), write=write)
+def _check_login(
+    principal: RequestPrincipal | None, *, write: bool = False, exact: bool = False, record_delivery: bool = False,
+) -> None:
+    """Check whether this login can be verified now, and mark the reply for the transport's final check."""
+    if principal is None:
+        return
+    _require_login(write_intake_access.release_state(principal, exact=exact), write=write)
+    delivery = _RECEIPT_DELIVERY.get()
+    if record_delivery and delivery is not None and write_intake_access.needs_authoritative_release(principal):
+        delivery.receipt = True
 
 
 def _scoped_retry_unavailable() -> _ScopedRetryUnavailable:
@@ -2648,15 +2649,6 @@ def _read_scope(principal: RequestPrincipal | None) -> write_intake_access.Scope
     return scopes
 
 
-def _check_release(principal: RequestPrincipal | None, *, record_delivery: bool = True, exact: bool = False) -> None:
-    if principal is not None and not write_intake_access.can_release(principal, exact=exact):
-        raise _receipt_unavailable()
-    delivery = _RECEIPT_DELIVERY.get()
-    if (record_delivery and delivery is not None and principal is not None
-            and write_intake_access.needs_authoritative_release(principal)):
-        delivery.receipt = True
-
-
 @contextmanager
 def _receipt_list_reader(
     vault_root: Path, principal: RequestPrincipal | None, *, counts: bool = False,
@@ -2666,7 +2658,7 @@ def _receipt_list_reader(
         with _store(vault_root, mode="read") as conn:
             conn.execute("BEGIN")
             yield conn
-        _check_release(principal)
+        _check_login(principal, record_delivery=True)
         return
     reserved = write_intake_access.reserve_receipt_reader(principal)
     if reserved is None:
@@ -2682,7 +2674,8 @@ def _receipt_list_reader(
             except FileNotFoundError as error:
                 # An empty result still needs the same proof before release.
                 missing = error
-            _check_release(principal, record_delivery=False)
+            # A list names no single receipt, so an unconfirmed login stays retryable after the read too.
+            _check_login(principal)
         delivery = _RECEIPT_DELIVERY.get()
         if delivery is not None:
             delivery.receipt = True
