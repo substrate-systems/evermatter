@@ -2984,12 +2984,13 @@ class CollectionWriter:
                                        f"exomem://{types.type_for_manifest(manifest).item_type}/{manifest.collection_id}/{key}")
         return tokens.item_version(manifest.collection_id, key, version, payload)
 
-    def _appended_placements(self, values, revived, effective):
+    def _appended_placements(self, values, revived, effective, stated):
         """Each field an append sets is current; a revival names the fields that differ from the retracted
-        version, and refuses EFFECTIVE_BEFORE_CURRENT when one would land before that field's latest point."""
+        version, and refuses EFFECTIVE_BEFORE_CURRENT when a stated time would land before that field's latest
+        point."""
         if revived is None:
             return timeline.changed(values, None)
-        late = timeline.late_fields(self.connection, [(revived["row_id"], values, effective)]).get(0)
+        late = stated and timeline.late_fields(self.connection, [(revived["row_id"], values, effective)]).get(0)
         if late:
             raise timeline.before_current(late)
         prior, _ = typed_storage.version_values(self.connection, revived["row_id"], revived["row_version"])
@@ -3243,7 +3244,7 @@ class CollectionWriter:
                 revived = None if existing is not None else self._retracted(manifest.collection_id, key)
                 write = candidate.timeline
                 if existing is None:
-                    write.place(self._appended_placements(values, revived, write.effective))
+                    write.place(self._appended_placements(values, revived, write.effective, write.stated))
                 payload = tokens.payload_hash(manifest.schema.version, key, values, body)
                 delivery_guard = (
                     records._validate_artifact_delivery(self.root, manifest, values, delivery)

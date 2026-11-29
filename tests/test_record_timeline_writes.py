@@ -192,6 +192,26 @@ def test_a_writer_ahead_of_utc_may_name_its_own_today(store):
     assert reply["outcome"] == "committed" and reply["timeline"]["effective_at"] == tomorrow
 
 
+def test_an_undated_write_after_tomorrows_date_is_current(store):
+    """Placed by its write time, an undated move would land before tomorrow's point and leave the lamp where it was,
+    and an undated bulk row, as an import sends, would be refused."""
+    key = add_lamp(store)
+    tomorrow = (dt.datetime.now(dt.UTC).date() + dt.timedelta(days=1)).isoformat()
+    edit(store, key, {"location": "Shelf B"}, effective_at=tomorrow)
+
+    moved = edit(store, key, {"location": "Shelf C"})
+    guards = store.inspect_collection(LAMPS)["lifecycle_guards"]
+    bulk = store.bulk_upsert_records(LAMPS, rows=[{"item": {"asset_tag": "L-17", "location": "Shelf D"}}],
+                                     why="stock count", expected_container_hash=guards["expected_container_hash"],
+                                     source=SOURCE)
+
+    assert moved["timeline"]["placements"] == {"location": "current"}
+    assert [row["outcome"] for row in bulk["rows"]] == ["updated"]
+    assert current(store, key)["location"] == "Shelf D"
+    assert [(value, placement) for value, _, _, placement in points(store, key)] == [
+        ("Shelf A", "current"), ("Shelf B", "current"), ("Shelf C", "current"), ("Shelf D", "current")]
+
+
 def test_a_replayed_request_returns_the_same_timeline_block(store):
     """A retry after a lost reply that answers without the block, or records the move twice."""
     key = add_lamp(store)

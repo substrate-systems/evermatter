@@ -105,8 +105,10 @@ def _refuse_late(writer, candidates):
 
     Every row is checked, also when several name one stored row, so a later duplicate never hides an earlier one.
     """
+    # Only a stated time can lie before a field's latest point; a row that states none takes its write time.
     checked = [candidate for candidate in candidates
-               if candidate.error is None and (candidate.before or candidate.retracted) is not None]
+               if candidate.error is None and candidate.effective[1]
+               and (candidate.before or candidate.retracted) is not None]
     late = timeline.late_fields(writer.connection, [((candidate.before or candidate.retracted)["row_id"],
                                                      candidate.values, candidate.effective[0]) for candidate in checked])
     for position, fields in late.items():

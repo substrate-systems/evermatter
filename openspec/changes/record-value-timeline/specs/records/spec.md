@@ -27,6 +27,10 @@ An `effective_at` SHALL NOT name a time after its write. An instant SHALL be at 
 - **WHEN** an edit written at 23:30 UTC on 10 March states `effective_at` `2026-03-11`
 - **THEN** the edit commits with that effective date
 
+#### Scenario: A write that states no time stays current after such a date
+- **WHEN** a lamp's location is dated `2026-03-11` at 23:30 UTC on 10 March, and an edit, a bulk row or an import row moves it again at 23:40 UTC without `effective_at`
+- **THEN** the move is current, it orders after the dated point, and nothing is refused `EFFECTIVE_BEFORE_CURRENT`
+
 ### Requirement: Every field of a Records row keeps a timeline
 Each declared field of a store-backed Records row SHALL have a timeline of points. A point says that the field held a value from an effective time. A row's first version SHALL give every declared field a point. A later write SHALL add a point to a field only where the written value differs from the field's value at the write's effective time, or where it corrects a point. Each field's latest point SHALL hold the row's current value. No collection setting or field name SHALL change this.
 

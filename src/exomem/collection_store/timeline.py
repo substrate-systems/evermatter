@@ -357,7 +357,9 @@ def place_update(conn, row_id: int, *, current: Mapping[str, Any], values: Mappi
     if corrects is not None:
         _correct(conn, row_id, write, current, named)
         return write
-    bound = latest_bounds(conn, [row_id]).get(row_id)
+    # A write that states no time takes effect when it is written, which is never before the field's latest point:
+    # fold orders it after that point, so only a stated time can land in the past.
+    bound = latest_bounds(conn, [row_id]).get(row_id) if stated_time else None
     timeline = (fold(*histories(conn, [row_id])[row_id], named)
                 if bound is not None and compare(effective, bound) < 0 else None)
     placements = {}
