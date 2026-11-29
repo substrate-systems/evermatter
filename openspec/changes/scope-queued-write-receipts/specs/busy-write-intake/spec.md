@@ -20,7 +20,7 @@ A signed personal receipt SHALL be available only to its originating owner accou
 
 - **WHEN** a connector has cached evidence for a login that the issuer cannot confirm
 - **THEN** the connector receives no receipt reference, arguments, outcome, counts, or failure notice
-- **AND** a lookup, list, or resend that the service could not verify before reading a receipt returns a retryable refusal, not a missing reference
+- **AND** a lookup that the service could not verify before reading a receipt, or a list or resend that it could not verify, returns a retryable refusal, not a missing reference
 - **AND** a status reply marks only its intake counts unknown
 - **AND** the next eligible save can name a failure that this reply could not disclose
 
