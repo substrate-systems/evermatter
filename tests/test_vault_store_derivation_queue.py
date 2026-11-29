@@ -40,7 +40,7 @@ from exomem import (
 from exomem import vault as vault_module
 from exomem.cli_ops import OpError
 from exomem.collection_store import connection, runtime
-from exomem.vault_store import derivation, derive, projection, read, rederive, verify, write
+from exomem.vault_store import derivation, derive, mode, projection, read, rederive, verify, write
 
 SMALL = "Knowledge Base/Notes/Small.md"
 LARGE = "Knowledge Base/Notes/Large.md"
@@ -264,15 +264,27 @@ def test_an_entity_edit_that_keeps_its_names_keeps_its_walk(stored, writer, monk
     assert store_rows(stored, WALKS) == []
 
 
-def test_a_name_change_during_the_owner_pass_leaves_the_pages_to_it(stored, writer, monkeypatch):  # noqa: F811
-    name_amber_in_notes(writer, 3)
+def test_an_entity_create_during_the_owner_pass_keeps_the_pass_cursor(stored, writer, monkeypatch):  # noqa: F811
+    """An upgraded store with steady Entity edits: each one restarted the pass, which never finished."""
+    name_amber_in_notes(writer, 21)
+    monkeypatch.setattr(rederive, "BATCH_PAGES", 4)
     with writer.handle.transaction() as tx:
-        rederive.record_overlay_change(tx, revision(stored) + 1)
-        tx.execute("INSERT OR REPLACE INTO store_meta(key, value) VALUES (?, '1')", (rederive.PASS,))
+        tx.execute("UPDATE store_meta SET value = '10' WHERE key = ?", (rederive.OWNER_SCHEMA,))
+    assert rederive.settle(stored, writer) == rederive.ADVANCED
+    assert rederive.settle(stored, writer) == rederive.ADVANCED
+    cursor = store_rows(stored, "SELECT value FROM store_meta WHERE key = ?", rederive.PASS)
+    assert cursor
 
-    queue_amber(writer, monkeypatch)
+    write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "test", puts=(write.PagePut(AMBER, AMBER_TEXT),)))
+    assert store_rows(stored, "SELECT value FROM store_meta WHERE key = ?", rederive.PASS) == cursor
+
+    for _ in range(20):
+        if rederive.settle(stored, writer) in (rederive.DONE, rederive.IDLE):
+            break
+    derivation.drain(stored, writer)
     assert store_rows(stored, WALKS) == []
-    assert store_rows(stored, "SELECT value FROM store_meta WHERE key = ?", rederive.PASS) == []
+    assert store_rows(stored, MENTIONS) == [(21,)]
+    assert mode.status(stored)["registry"] == rederive.CURRENT
 
 
 @pytest.mark.parametrize("rename_title", [False, True])

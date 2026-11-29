@@ -573,7 +573,7 @@ class _Derivation:
     def resume_name_mentions(self, keys: list[str]) -> None:
         """Re-derive one bounded step of the name walks of ``keys`` and record where each stands."""
         walks = name_mention_pass.for_keys(self.tx, keys)
-        if not walks or name_mention_pass.yield_to_owner_pass(self.tx):
+        if not walks:
             return
         inputs = self._continuation_inputs()
         found, remaining, ended = name_mention_pass.advance(
@@ -592,7 +592,7 @@ class _Derivation:
         that draw on a metered Entity's room. The rest of each walk runs after every due intent."""
         entities = [rel for rel in (*self.written, *self.removed) if rel in self.dependency_revisions]
         walks = name_mention_pass.for_paths(self.tx, entities) if entities else []
-        if not walks or name_mention_pass.yield_to_owner_pass(self.tx):
+        if not walks:
             return set(), set()
         self.name_lookup_work = True
         found, remaining, ended = name_mention_pass.advance(

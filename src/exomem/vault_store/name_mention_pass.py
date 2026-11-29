@@ -424,23 +424,11 @@ def retain(conn: Connection, before: Mapping[str, frozenset[str]], after: Mappin
     if not changed:
         return
     bump_entity_generation(conn)
-    if yield_to_owner_pass(conn):
-        return
-    # A changed key starts again: its old position may have passed pages that now mention it.
+    # The owner pass keeps its cursor: the pages it has not reached derive with the current names,
+    # and the walk finds the pages it has passed. A changed key starts again: its old position may
+    # have passed pages that now mention it.
     keys = sorted({key for keys in changed.values() for key in keys})
     store(conn, restarted(for_keys(conn, keys), changed), ())
-
-
-def yield_to_owner_pass(conn: Connection) -> bool:
-    """While the owner pass is pending, drop every walk and start the pass again: it re-derives every
-    page with the current names, as no walk could while the store's index is not current. Whether it did."""
-    from . import rederive
-
-    if rederive.read(conn).state == rederive.CURRENT:
-        return False
-    conn.execute(f"DELETE FROM {TABLE}")
-    conn.execute("DELETE FROM store_meta WHERE key = ?", (rederive.PASS,))
-    return True
 
 
 def bump_entity_generation(conn: Connection) -> None:
