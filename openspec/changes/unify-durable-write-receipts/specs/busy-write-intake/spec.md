@@ -29,10 +29,10 @@ The service SHALL persist a covered save and all inputs needed to resume it befo
 
 #### Scenario: A refusal that reads vault state comes from the replay
 
-- **WHEN** a covered Source save names a sensitivity class, a Source kind or a destination that the vault decides
-- **AND** an earlier queued save is still open
-- **THEN** the service accepts the save and returns its reference without reading that vault state
-- **AND** the replay applies the save, or settles its receipt as failed with the command's own refusal
+- **WHEN** a covered Source save names a sensitivity class that the vault declares only after the save is accepted
+- **THEN** the service accepts the save and returns its reference without reading the vault's classes
+- **AND** the replay applies the save with that class
+- **AND** a class that the vault still does not declare at the replay settles the receipt as failed with the command's own refusal
 
 ### Requirement: The same receipt resolves to one terminal outcome
 
@@ -70,13 +70,13 @@ The service SHALL settle each accepted reference as committed or failed with a r
 
 ### Requirement: An acknowledgement-pending covered save names its receipt
 
-A `MUTATION_ACKNOWLEDGEMENT_PENDING` refusal of a covered save SHALL carry the `queued_write.ref` that settles with that save. This change leaves that refusal unchanged, without a reference, on stdio, the CLI, REST calls without an idempotency key, Cloud cells and delegated sessions, and when a check refuses after the write returned.
+A covered save that meets `MUTATION_ACKNOWLEDGEMENT_PENDING` SHALL get, in place of that bare refusal, the receipt of a save that settles through the earlier claim: commit unconfirmed, with its `queued_write.ref`. This change leaves that refusal unchanged, without a reference, on stdio, the CLI, REST calls without an idempotency key, Cloud cells and delegated sessions, and when a check refuses after the write returned.
 
 #### Scenario: An identical covered save is still executing
 
 - **WHEN** a covered save arrives while an earlier claim on the same identity is still executing
-- **AND** the reply is `MUTATION_ACKNOWLEDGEMENT_PENDING`
-- **THEN** the refusal carries a `queued_write.ref`
+- **AND** the service would refuse it as `MUTATION_ACKNOWLEDGEMENT_PENDING`
+- **THEN** the reply is a receipt whose commit is unconfirmed, with a `queued_write.ref`
 - **AND** checking that reference reports the outcome of the earlier claim once it settles, without running the write again
 
 ### Requirement: Admission remains bounded under backlog
@@ -98,7 +98,7 @@ Every recall reply and write reply to an owner caller whose saves may queue SHAL
 - **WHEN** a queued edit fails because its page changed
 - **AND** the login that sent it then recalls and saves twice
 - **THEN** each of those replies starts with its own outcome and names the failed edit with its reference in `unsettled_writes`
-- **AND** the block leads with a sentence such as "1 save from earlier is not saved yet: <title>. Check it before you tell the user it is saved."
+- **AND** the block leads with a sentence such as "1 save from earlier is not confirmed: <title>. Check it with the queued-write review before you tell the user it is saved."
 - **AND** after the owner dismisses the failed edit, the next reply carries no `unsettled_writes` block
 
 #### Scenario: A reply that does not arrive loses nothing
@@ -119,7 +119,7 @@ Every recall reply and write reply to an owner caller whose saves may queue SHAL
 
 #### Scenario: An unreadable intake is not reported as settled
 
-- **WHEN** the intake store cannot be read, or the issuer cannot confirm the login, during a recall or a save
+- **WHEN** the intake store cannot be read during a recall or a save, or the issuer cannot confirm the login of a caller with unsettled saves
 - **THEN** the reply marks `unsettled_writes` unknown instead of omitting it
 - **AND** it names no save
 

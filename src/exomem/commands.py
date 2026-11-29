@@ -9775,21 +9775,16 @@ def _validate_capture_file_digest(files, expected_sha256) -> None:
             raise ValueError("SOURCE_HASH_REQUIRES_ONE_FILE: expected_sha256 binds exactly one original file")
 
 
-def validate_fetched_source_admission(vault_root: Path, source_schema: Any, arguments: Mapping[str, Any]) -> None:
-    """Run Source input and destination checks that need no original bytes."""
-    from . import temporal
+def validate_fetched_source_admission(arguments: Mapping[str, Any]) -> None:
+    """Run the Source checks that need only the request.
 
-    _checked_sensitivity(vault_root, arguments.get("sensitivity"))
+    Sensitivity classes, Source kinds and the destination come from the vault, and an earlier
+    queued save can change them, so the replay checks those when it runs the command.
+    """
     custody_only = arguments.get("custody_only")
     if custody_only is not None and type(custody_only) is not bool:
         raise ValueError("INVALID_CUSTODY_ONLY: custody_only must be true or false")
     _validate_capture_file_digest(arguments["files"], arguments.get("expected_sha256"))
-    kind = _resolve_source_kind_argument(vault_root, arguments.get("source_type"), arguments.get("source_kind"))
-    prepared = add_module.prepare_source_metadata(
-        vault_root, source_schema, content="Source original", title=arguments["title"], source_type=kind,
-        domain=arguments.get("domain"), url=arguments.get("url"), slug=arguments.get("slug"),
-    )
-    add_module.admit_source_destination(vault_root, prepared, temporal.render_date(temporal.now()))
 
 
 def op_capture_source(
@@ -11476,7 +11471,7 @@ def op_review_memory(
             apply-proposal or triage_memory. Modes: references/governance.md.
         categories: Category filter (attention, activation, audit) or upkeep family.
         limit: Result cap; vocabulary defaults to 4, other modes 25.
-        continuation: Pagination token from vocabulary review or a unit reference review item.
+        continuation: Pagination token from vocabulary review, a unit reference review item or a queued-write list.
         query: Topic for evolution when `path` is absent; in vocabulary mode, the
             meaning question to record.
         sources: Source paths for compilation.
@@ -11564,9 +11559,10 @@ def op_review_memory(
         )
     if family is not None:
         raise ValueError("INVALID_REVIEW_ARGUMENTS: family is only supported by vocabulary review")
-    if continuation is not None and mode != "item":
+    if continuation is not None and mode != "item" and mode != "queued-write":
         raise ValueError(
-            "INVALID_REVIEW_ARGUMENTS: continuation requires a vocabulary review or a unit reference review item"
+            "INVALID_REVIEW_ARGUMENTS: continuation requires a vocabulary review, a unit reference review item "
+            "or a queued-write list"
         )
     if mode == "upkeep":
         from . import upkeep as upkeep_module
@@ -11621,7 +11617,7 @@ def op_review_memory(
                 "queued saves are visible to the vault owner only",
                 "Ask the owner to check the save, or read the page once it is saved.",
             )
-        return write_intake.read(vault_root, ref=ref, limit=limit, principal=principal)
+        return write_intake.read(vault_root, ref=ref, limit=limit, principal=principal, continuation=continuation)
     if mode == "procedure_approvals":
         return procedure_approval_operation_module.listing(vault_root, limit)
     if mode == held_operation_module.LIST_MODE:

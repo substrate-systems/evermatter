@@ -22,10 +22,10 @@ Use the shipped `retain-failed-write-receipts` and `scope-queued-write-receipts`
 
 ## 5. Failure visibility
 
-- [ ] 5.1 Leave refusals that read vault state to the replay on the fetched Source path. Keep the argument-only and declared value refusals immediate. Verify that a Source whose sensitivity class an earlier queued save creates is accepted and then applied.
+- [ ] 5.1 Leave refusals that read vault state to the replay on the fetched Source path. Keep the argument-only and declared value refusals immediate. Verify that a Source whose sensitivity class the vault declares only after acceptance is accepted and then applied.
 - [ ] 5.2 Replace the once-only failure notice with an `unsettled_writes` block on every recall and write reply, read from the intake on each reply. Verify own saves stay named until applied or dismissed, a reply that timed out loses nothing, another owner login sees only a count, and an unreadable intake shows unknown.
 - [ ] 5.3 List failed saves newest first with a continuation in the local intake command and the owner's queued-write review. Verify that open saves keep their queue positions, a page cut at its limit reports the total, and the continuation repeats no save.
-- [ ] 5.4 Give a covered save's `MUTATION_ACKNOWLEDGEMENT_PENDING` refusal the reference of the receipt that settles with it. Verify the reference settles to the first claim's outcome without a second write.
+- [ ] 5.4 Answer a covered save that meets `MUTATION_ACKNOWLEDGEMENT_PENDING` with the receipt of a save that settles through the earlier claim. Verify the reference settles to the first claim's outcome without a second write.
 
 ## 4. Integration
 

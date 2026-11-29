@@ -6598,7 +6598,10 @@ class LeaseManager:
                 implicit_idempotency_scope=implicit_idempotency_scope,
                 intake_replay=intake_replay is not None,
             )
-            if key is not None and intake_replay is not None and intake_replay.commit_reached:
+            if key is not None and intake_replay is not None and intake_replay.claim.replay_key is not None:
+                # Accepted while an identical claim still executed: settle through that claim's identity.
+                key = intake_replay.claim.replay_key
+            elif key is not None and intake_replay is not None and intake_replay.commit_reached:
                 if not self.idempotency.has_identity(key):
                     # Old drainer attempts hashed the same inputs in the public explicit namespace.
                     key = f"explicit:{key.partition(':')[2]}"
@@ -9261,10 +9264,14 @@ def _busy_write_intake(
         if admission is None:
             return function(command, *injected, **kwargs)
         result = admission.run(lambda: function(command, *injected, **kwargs))
+        if admission.claim_only:
+            return result
         try:
-            return write_intake.with_failure_notice(admission, result)
-        except Exception:  # noqa: BLE001 - the notice never fails the save it rides on
-            logger.warning("write intake failure notice failed for %s", getattr(command, "name", command), exc_info=True)
+            return write_intake.with_unsettled_writes(
+                admission.drainer.vault_root, result, scopes=admission.receipt_scopes,
+            )
+        except Exception:  # noqa: BLE001 - the block never fails the save it rides on
+            logger.warning("write intake unsettled saves failed for %s", getattr(command, "name", command), exc_info=True)
             return result
 
     return wrapped

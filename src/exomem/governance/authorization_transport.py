@@ -769,22 +769,24 @@ def release_receipt(
     result: Any,
     *,
     check_boundary: Callable[[], None],
-    name_notice: Callable[[write_intake.PendingFailureNotice], Any],
+    name_unsettled: Callable[[dict[str, Any] | None], Any],
     check: Callable[[], None] | None = None,
 ) -> Any:
-    """Run the final receipt release checks for both transports, then name any failure notice.
+    """Run the final receipt release checks for both transports, then add any `unsettled_writes` block.
 
-    Select the notice, check the login and the host boundary, then check the login again before naming it.
-    A failed check raises. A notice that cannot be named leaves `result` unchanged.
+    Read the block, check the login and the host boundary, then check the login again before adding it.
+    A failed check raises. A block that the login check cannot release is added as unknown.
     """
-    notice = delivery.pending_notice()
-    may_name = delivery.check_release(principal, has_notice=notice is not None)
+    unsettled = delivery.pending_unsettled()
+    may_name = delivery.check_release(principal, has_unsettled=unsettled is not None)
     check_boundary()
     if may_name:
-        may_name = delivery.check_release(principal, has_notice=notice is not None)
+        may_name = delivery.check_release(principal, has_unsettled=unsettled is not None)
     if check is not None:
         check()
-    return name_notice(notice) if may_name and notice is not None else result
+    if unsettled is None:
+        return result
+    return name_unsettled(unsettled if may_name else None)
 
 
 class AuthorizationSessionMiddleware(Middleware):
@@ -918,8 +920,8 @@ class AuthorizationSessionMiddleware(Middleware):
                                 with surface, principal_module.request_scope(bound):
                                     return release_receipt(
                                         delivery, bound, result, check_boundary=check_boundary,
-                                        name_notice=lambda notice: _rewrite_payload(
-                                            result, partial(write_intake.render_failure_notice, notice),
+                                        name_unsettled=lambda block: _rewrite_payload(
+                                            result, partial(write_intake.render_unsettled_writes, block),
                                         ),
                                     )
 
