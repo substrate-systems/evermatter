@@ -1,0 +1,66 @@
+"""The lineage plan decides, from one snapshot, what a write must carry and stage."""
+
+from __future__ import annotations
+
+from test_managed_collections_migration import coordinator_url  # noqa: F401
+from test_vault_store_migration import vault  # noqa: F401
+from test_vault_store_read_write import put, stored, writer  # noqa: F401
+
+from exomem.vault_store import derivation, lineage_claims, lineage_plan, page_lifetimes, read, write
+
+SOURCE = "Knowledge Base/Sources/Clinic visit.md"
+RENAMED = "Knowledge Base/Sources/Clinic visit 2026.md"
+NOTE = "Knowledge Base/Notes/Report.md"
+
+
+def _visibility(paths, readable=lambda _path: True):
+    by_key = {lineage_claims.key(path.removesuffix(".md").rsplit("/", 1)[-1]): path for path in paths}
+    return lineage_plan.Visibility(locate=lambda ref: by_key.get(lineage_claims.key(ref)), readable=readable)
+
+
+def _plan(stored, writes, **keywords):  # noqa: F811
+    with read.request_snapshot(stored), read.snapshot(stored) as view:
+        return lineage_plan.plan(view.connection, stored, writes, **keywords)
+
+
+def _note(source_name, floor=None, prose=""):
+    floor_line = f"inherited_sensitivity: [{', '.join(floor)}]\n" if floor else ""
+    return f"---\ntype: note\nsources: ['[[{source_name}]]']\n{floor_line}---\n# Report\n{prose}"
+
+
+def test_a_new_note_citing_a_classified_source_needs_its_class_and_an_identity(stored, writer):  # noqa: F811
+    write.commit(writer, put(SOURCE, b"---\ntype: source\nsensitivity: [health]\n---\n# Clinic visit\n"))
+    derivation.drain(stored, writer)
+    with read.request_snapshot(stored), read.snapshot(stored) as view:
+        source = page_lifetimes.by_path(view.connection, [SOURCE])[SOURCE].identity
+
+    planned = _plan(stored, [lineage_plan.PageWrite(NOTE, None, _note("Clinic visit"))],
+                    visibility=_visibility([SOURCE]))
+    assert planned.refusals() == {NOTE: frozenset({"health"})}
+    assert planned.births == {NOTE: ((lineage_claims.key("Clinic visit"), source),)}
+    assert planned.needs_preparation
+
+    carried = _plan(stored, [lineage_plan.PageWrite(NOTE, None, _note("Clinic visit", ["health"]))],
+                    visibility=_visibility([SOURCE]))
+    assert carried.refusals() == {}
+
+
+def test_a_source_the_writer_cannot_read_binds_nothing_and_adds_no_class(stored, writer):  # noqa: F811
+    write.commit(writer, put(SOURCE, b"---\ntype: source\nsensitivity: [health]\n---\n# Clinic visit\n"))
+    derivation.drain(stored, writer)
+
+    planned = _plan(stored, [lineage_plan.PageWrite(NOTE, None, _note("Clinic visit"))],
+                    visibility=_visibility([SOURCE], readable=lambda _path: False))
+    assert planned.refusals() == {}
+    assert planned.births == {NOTE: ((lineage_claims.key("Clinic visit"), None),)}
+
+
+def test_a_prose_edit_to_an_unbound_page_needs_no_preparation(stored, writer):  # noqa: F811
+    before = "---\ntype: note\n---\n# Report\n"
+    write.commit(writer, put(NOTE, before.encode()))
+    derivation.drain(stored, writer)
+
+    planned = _plan(stored, [lineage_plan.PageWrite(NOTE, before, before + "\nMore.\n")],
+                    visibility=_visibility([]))
+    assert not planned.needs_preparation
+    assert planned.refusals() == {}

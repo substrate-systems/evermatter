@@ -1,0 +1,330 @@
+"""Plan the lineage effect of one write over one pinned snapshot (propagate-sensitivity-through-derivation, D5).
+
+The plan is read-only. For each written page it gives the claims the new bytes hold, whether the write is
+mechanical, the floor classes the page requires and the binding changes. For the write as a whole it gives
+the roots to recompute, the new pages that need an identity before commit, and every input it read, so the
+commit can refuse when any of them moved. A write whose plan changes nothing needs no preparation.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from sqlite3 import Connection
+
+from .. import epistemic_graph, page_fields, pointer_write, semantic_index, sensitivity_classes
+from ..vocabulary import instances
+from . import lineage_bindings, lineage_claims, lineage_pending, page_lifetimes, page_sensitivity
+
+#: The page's own class fields: a change to any of them is never a mechanical rewrite.
+CLASS_FIELDS = frozenset({
+    sensitivity_classes.FIELD, page_fields.INHERITED_SENSITIVITY_FIELD, sensitivity_classes.MASK_FIELD,
+})
+
+
+@dataclass(frozen=True, slots=True)
+class PageWrite:
+    """One Markdown page the write puts: its committed bytes, if any, and its planned bytes."""
+
+    path: str
+    before: str | None
+    after: str
+    moved_from: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Input:
+    """A page the plan read. The commit refuses when its revision or class generation moved."""
+
+    identity: str
+    path: str | None
+    revision: int
+    generation: int | None
+
+
+@dataclass(frozen=True, slots=True)
+class PagePlan:
+    path: str
+    identity: str | None
+    claims: frozenset[str]
+    mechanical: bool
+    required: frozenset[str]
+    floor_before: frozenset[str]
+    floor_after: frozenset[str]
+    class_change: bool
+
+    @property
+    def missing(self) -> frozenset[str]:
+        """Floor classes the planned bytes lack; a mechanical write must keep its floor as it was."""
+        if self.mechanical:
+            return self.floor_before - self.floor_after
+        return (self.floor_before | self.required) - self.floor_after
+
+
+@dataclass(frozen=True, slots=True)
+class Root:
+    identity: str
+    walk: bool
+
+
+@dataclass(frozen=True)
+class LineagePlan:
+    pages: Mapping[str, PagePlan] = field(default_factory=dict)
+    changes: tuple[lineage_bindings.Change, ...] = ()
+    rekeys: tuple[lineage_bindings.Change, ...] = ()
+    roots: tuple[Root, ...] = ()
+    births: Mapping[str, tuple[tuple[str, str | None], ...]] = field(default_factory=dict)  # path: (claim, target)
+    inputs: tuple[Input, ...] = ()
+    pending: tuple[str, ...] = ()  # pages whose input has pending work: the write returns the retry outcome
+
+    @property
+    def needs_preparation(self) -> bool:
+        return bool(self.changes or self.rekeys or self.roots or self.births)
+
+    def refusals(self) -> dict[str, frozenset[str]]:
+        return {path: page.missing for path, page in self.pages.items() if page.missing}
+
+
+@dataclass(frozen=True, slots=True)
+class Visibility:
+    """How the writer resolves a reference: to a path it may read, or to nothing."""
+
+    locate: Callable[[str], str | None]
+    readable: Callable[[str], bool]
+
+
+def plan(
+    tx: Connection,
+    root: Path,
+    writes: Sequence[PageWrite],
+    *,
+    removed: Sequence[str] = (),
+    moves: Mapping[str, str] | None = None,
+    visibility: Visibility,
+    selection: instances.DefinitionsSelection | None = None,
+) -> LineagePlan:
+    """Plan a write's lineage effect in the caller's pinned snapshot.
+
+    `removed` names pages the write deletes or moves out of the graph. `moves` maps each moved page's old
+    path to its new one, so a link that follows a move names the same page.
+    """
+    if not tx.in_transaction:
+        raise ValueError("A lineage plan reads one pinned store snapshot.")
+    moves = dict(moves or {})
+    selected = selection or instances.DefinitionsSelection(root, ("categories", "relations"))
+    graph = [write for write in writes if epistemic_graph._is_graph_page(write.path)]
+    held = page_lifetimes.by_path(tx, [*(write.moved_from or write.path for write in graph), *removed])
+    reads: dict[str, page_lifetimes.Lifetime] = {
+        page.identity: page for page in held.values()
+    }
+    identity_of = {write.path: (held.get(write.moved_from or write.path) or _NONE).identity for write in graph}
+    live = _bindings(tx, [identity for identity in identity_of.values() if identity])
+
+    def same_page(old_target: str, new_target: str) -> bool:
+        old, new = _identity_for(tx, visibility, moves, old_target), _identity_for(tx, visibility, moves, new_target)
+        return old is not None and old == new
+
+    resolved: dict[str, str | None] = {}
+
+    def target_of(claim: str) -> str | None:
+        if claim not in resolved:
+            path = visibility.locate(claim)
+            resolved[claim] = None
+            if path is not None and visibility.readable(path):
+                page = page_lifetimes.by_path(tx, [moves.get(path, path)]).get(moves.get(path, path))
+                if page is not None:
+                    resolved[claim] = page.identity
+                    reads.setdefault(page.identity, page)
+        return resolved[claim]
+
+    drafts = []
+    for write in graph:
+        identity = identity_of[write.path]
+        after_state = semantic_index.current_parent_index_state(root, write.path, source=write.after)
+        after_claims = _claims(after_state, selected)
+        before_claims = frozenset()
+        before_front: Mapping[str, object] = {}
+        if write.before is not None:
+            before_state = semantic_index.current_parent_index_state(root, write.path, source=write.before)
+            before_claims = _claims(before_state, selected)
+            before_front = before_state.frontmatter
+        bound = live.get(identity, {}) if identity else {}
+        floor_before, floor_after = _floor(before_front), _floor(after_state.frontmatter)
+        class_change = _class_sets(before_front) != _class_sets(after_state.frontmatter)
+        mechanical = (
+            write.before is not None and not class_change and after_claims != before_claims
+            and _mechanical(root, write, before_front, after_state.frontmatter, moves, same_page, selected)
+        )
+        changes, rekeys, targets = [], [], set()
+        if identity is not None:
+            if mechanical:
+                for claim in after_claims - before_claims:
+                    target = _identity_for(tx, visibility, moves, claim)
+                    old = next((key for key in before_claims - after_claims if bound.get(key) == target), None)
+                    if old is not None and target is not None:
+                        rekeys.append(lineage_bindings.Change(lineage_bindings.Binding(identity, old, target), True))
+                        rekeys.append(lineage_bindings.Change(lineage_bindings.Binding(identity, claim, target)))
+                targets = {target for target in bound.values() if target}
+            else:
+                for claim in after_claims:
+                    target = bound.get(claim) if bound.get(claim) is not None else target_of(claim)
+                    if claim not in bound or bound[claim] != target:
+                        changes.append(lineage_bindings.Change(lineage_bindings.Binding(identity, claim, target)))
+                    if target is not None:
+                        targets.add(target)
+                for claim in set(bound) - after_claims:
+                    changes.append(lineage_bindings.Change(lineage_bindings.Binding(identity, claim, bound[claim]), True))
+        else:
+            bindings = tuple((claim, target_of(claim)) for claim in sorted(after_claims))
+            targets = {target for _claim, target in bindings if target is not None}
+            changes = list(bindings)
+        drafts.append((write, identity, after_claims, mechanical, floor_before, floor_after, class_change,
+                       changes, rekeys, targets))
+
+    removed_identities = [page.identity for path, page in held.items() if path in removed]
+    wanted = {target for *_rest, targets in drafts for target in targets}
+    wanted.update(identity for _write, identity, *_rest in drafts if identity)
+    wanted.update(removed_identities)
+    effective, pending, generations = _effective(tx, root, sorted(wanted), reads)
+
+    pages, all_changes, all_rekeys, roots, births = {}, [], [], [], {}
+    removed_classes = frozenset().union(*(effective.get(identity, frozenset()) for identity in removed_identities))
+    for (write, identity, claims, mechanical, floor_before, floor_after, class_change,
+         changes, rekeys, targets) in drafts:
+        required = frozenset().union(*(effective.get(target, frozenset()) for target in targets))
+        if identity is not None:
+            required |= effective.get(identity, frozenset())
+        required |= removed_classes
+        pages[write.path] = PagePlan(write.path, identity, claims, mechanical, required, floor_before, floor_after,
+                                     class_change)
+        all_rekeys.extend(rekeys)
+        if identity is None:
+            if claims:
+                births[write.path] = tuple(changes)
+            continue
+        all_changes.extend(changes)
+        if changes or class_change:
+            quiet = not class_change and required <= effective.get(identity, frozenset())
+            roots.append(Root(identity, walk=not quiet))
+    inputs = tuple(
+        Input(page.identity, page.path, page.revision if page.path is not None else page.retired_revision or 0,
+              generations.get(page.identity))
+        for page in reads.values()
+    )
+    return LineagePlan(pages, tuple(all_changes), tuple(all_rekeys), tuple(roots), births, inputs,
+                       tuple(sorted(pending)))
+
+
+@dataclass(frozen=True, slots=True)
+class _Absent:
+    identity: None = None
+
+
+_NONE = _Absent()
+
+
+def _claims(state: semantic_index.SemanticParentIndexState, selection: instances.DefinitionsSelection) -> frozenset[str]:
+    try:
+        definitions = selection.page_definitions(state.path, dict(state.frontmatter))
+    except (OSError, ValueError):
+        return frozenset()
+    return lineage_claims.claims(state, definitions)
+
+
+def _listed(front: Mapping[str, object], name: str) -> frozenset[str]:
+    value = front.get(name)
+    return frozenset(item for item in value if isinstance(item, str)) if isinstance(value, list) else frozenset()
+
+
+def _floor(front: Mapping[str, object]) -> frozenset[str]:
+    return _listed(front, page_fields.INHERITED_SENSITIVITY_FIELD)
+
+
+def _class_sets(front: Mapping[str, object]) -> tuple[frozenset[str], ...]:
+    return tuple(_listed(front, name) for name in sorted(CLASS_FIELDS))
+
+
+def _mechanical(
+    root: Path, write: PageWrite, before: Mapping[str, object], after: Mapping[str, object],
+    moves: Mapping[str, str], same_page: Callable[[str, str], bool], selection: instances.DefinitionsSelection,
+) -> bool:
+    """Whether the diff holds only pointer spans and link substitutions that name the same page."""
+    assert write.before is not None
+    try:
+        registry = selection.page_definitions(write.path, dict(after)).snapshots["relations"].typed
+    except (OSError, ValueError):
+        return False
+    claim_fields = set(registry.frontmatter_fields())
+    declared = pointer_write.Declared(
+        fields=frozenset(page_fields.pointer_fields(root)) - CLASS_FIELDS - claim_fields,
+        moves=moves, lineage=True,
+    )
+    try:
+        pointer_write.prove(root, write.path, write.before, write.after, declared, same_page=same_page)
+    except pointer_write.PointerWriteError:
+        return False
+    return True
+
+
+def _identity_for(tx: Connection, visibility: Visibility, moves: Mapping[str, str], reference: str) -> str | None:
+    """The store identity a reference names at this snapshot, following the batch's moves."""
+    path = visibility.locate(reference)
+    if path is None:
+        return None
+    arriving = {new: old for old, new in moves.items()}
+    held = arriving.get(path, path)
+    page = page_lifetimes.by_path(tx, [held]).get(held)
+    return page.identity if page is not None else None
+
+
+def _bindings(tx: Connection, identities: Sequence[str]) -> dict[str, dict[str, str | None]]:
+    bound: dict[str, dict[str, str | None]] = {identity: {} for identity in identities}
+    if identities:
+        for binding in lineage_bindings.current(tx, list(identities)):
+            bound[binding.dependent][binding.claim] = binding.target
+    return bound
+
+
+def _effective(
+    tx: Connection, root: Path, identities: Sequence[str], reads: dict[str, page_lifetimes.Lifetime],
+) -> tuple[dict[str, frozenset[str]], set[str], dict[str, int]]:
+    """Each input's effective classes, the inputs with pending work, and each proof's generation.
+
+    An input without a current proof contributes what its own bytes prove: own and floor classes, less the
+    mask. An input with pending work contributes nothing here; the write returns the retry outcome.
+    """
+    if not identities:
+        return {}, set(), {}
+    pending = set(lineage_pending.pending_members(tx, list(identities)))
+    proofs = page_sensitivity.source_proofs(tx, list(identities))
+    lives = page_lifetimes.by_identity(tx, [identity for identity in identities if identity not in reads])
+    reads.update(lives)
+    effective, generations = {}, {}
+    for identity in identities:
+        if identity in pending:
+            continue
+        proof = proofs.get(identity)
+        if proof is not None and proof.effective is not None:
+            effective[identity] = proof.effective
+            if proof.generation is not None:
+                generations[identity] = proof.generation
+            continue
+        page = reads.get(identity)
+        front = json.loads(page.frontmatter_json) if page is not None and page.frontmatter_json else {}
+        effective[identity] = _own_bytes(root, front)
+    return effective, pending, generations
+
+
+def _own_bytes(root: Path, front: Mapping[str, object]) -> frozenset[str]:
+    from .sensitivity_legacy import local_fields
+
+    local = local_fields(root, front)
+    if local is None:
+        # Classes the active registry cannot validate still count: dropping them would release the page.
+        own, floor, mask = (_listed(front, name) for name in (
+            sensitivity_classes.FIELD, page_fields.INHERITED_SENSITIVITY_FIELD, sensitivity_classes.MASK_FIELD))
+    else:
+        own, floor, mask = local
+    return own | (floor - mask)
