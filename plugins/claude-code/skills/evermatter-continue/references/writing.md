@@ -60,7 +60,9 @@ Use this loop whenever a durable conclusion should enter Evermatter.
    independently reusable clusters separately. Keep durable hypotheses with their speaker, source and
    uncertainty.
 3. Identify the provenance: which governed `Sources/` or `Evidence/` pages the conclusion draws from.
-   They become `sources` on the write. Capture external material first. A URL, a connector or message
+   They become `sources` on the write. Name every saved page whose content you use, including
+   pages you paraphrase. Pass it in `sources` or cite it with a typed relation in `links`.
+   Capture external material first. A URL, a connector or message
    id, a remote file id, a working script, an excerpt or a derivative summary is not a source citation.
    Use `save_source` or `save_evidence` for the original, then cite the returned path or ref. If the
    original cannot be recovered, remove the unsupported claim and say so; never recreate an

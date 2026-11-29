@@ -162,6 +162,13 @@
           "type": "array",
           "description": "Classes this row adds to its collection's; the item schema needs a `sensitivity` array field."
         },
+        "sources": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "description": "Source or Evidence pages this row uses; it keeps their classes."
+        },
         "options": {
           "type": "object",
           "description": "Rare knobs: delivery, item_key."
@@ -665,6 +672,13 @@
         "refresh_presentation": {
           "type": "boolean",
           "description": "Rebuild the row's Markdown view; `changes` may then be empty."
+        },
+        "sources": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "description": "Source or Evidence pages this row uses; it keeps their classes."
         },
         "options": {
           "type": "object",
