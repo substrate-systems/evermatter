@@ -10,6 +10,8 @@ Open and pin the dedicated connection without a SQLite lock wait, even before th
 
 Use the uniform release proof to name a complete summary snapshot without counting all its rows. Apply the query session's capped row count before selecting a page.
 
+Resolve the owner field plan directly from the manifest. Import history determines grants for restricted callers and the classification proof shown by inspection.
+
 Check writer ownership before and after the coordinator wait. Keep the writer available for the short release phase and let any handoff wait for that phase. Recheck contributors during filtering and return the reader slot before preparing disclosure receipts. At receipt admission, confirm local owner authority and uniform summary access in one fresh read-only transaction. Require the pinned page's policy, access, and connector proof to match. This covers the count and pagination, even for rows beyond the page. Recheck the sealed contributors by key. An append can leave these release conditions intact. The local owner proof needs no import history. Use the same proof before releasing a page without a receipt. The first canonical read fixes which commits the release sees. This proof cannot wait on the coordinator or the SQLite writer. Once the receipt commits, return its page. Preserve the existing refusal path when no page was built. Import progress keeps its existing pooled snapshot and checkout.
 
 Discard a page whose contributors changed before release. Try one fresh snapshot on the caller's thread. Share the original CPU, wall and row-visit allowances with the retry. If the fresh snapshot is unavailable or changes again, return a retryable refusal.

@@ -1831,6 +1831,7 @@ def test_a_contended_records_query_leaves_held_candidates_on_the_store_route(ser
 
 def test_a_records_query_returns_during_an_active_derivation_slice(service, monkeypatch):
     from exomem.collection_store import preview
+    from exomem.query_engine import runtime as query_runtime
     from exomem.vault_store import derivation, migrate, mode
 
     root, server = service.root, runtime._server(service.root)
@@ -1838,6 +1839,14 @@ def test_a_records_query_returns_during_an_active_derivation_slice(service, monk
     expected = call(root, "record_memory", **query)
     entered, release = threading.Event(), threading.Event()
     started = derivation.started
+    open_snapshot = query_runtime.query_snapshot
+    statements = []
+
+    @contextmanager
+    def observe_snapshot(*args, **kwargs):
+        with open_snapshot(*args, **kwargs) as snapshot:
+            snapshot.connection.set_trace_callback(statements.append)
+            yield snapshot
 
     def defer_derivation(*args, **kwargs):
         if threading.current_thread() is server.thread and not entered.is_set():
@@ -1846,6 +1855,7 @@ def test_a_records_query_returns_during_an_active_derivation_slice(service, monk
         return started(*args, **kwargs)
 
     monkeypatch.setattr(derivation, "started", defer_derivation)
+    monkeypatch.setattr(query_runtime, "query_snapshot", observe_snapshot)
 
     def stage_pending_derivation():
         with service.manager.mutation_guard(root):
@@ -1876,6 +1886,7 @@ def test_a_records_query_returns_during_an_active_derivation_slice(service, monk
             result = call(root, "record_memory", **query)
         assert result["rows"] == expected["rows"]
         assert result["snapshot"] == expected["snapshot"]
+        assert statements and all("FROM IMPORT_JOBS" not in statement.upper() for statement in statements)
     finally:
         release.set()
 

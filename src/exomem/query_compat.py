@@ -58,8 +58,11 @@ class QueryDataError(Exception):
 
 def get_field(row: Any, dotted: str) -> Any:
     """Nested access via dotted key — dicts by key, lists by integer index."""
+    name = str(dotted)
+    if isinstance(row, dict) and "." not in name:
+        return row.get(name)
     cur = row
-    for part in str(dotted).split("."):
+    for part in name.split("."):
         if isinstance(cur, dict):
             cur = cur.get(part)
         elif isinstance(cur, list):

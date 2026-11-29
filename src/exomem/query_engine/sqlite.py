@@ -84,19 +84,21 @@ def execute_legacy(admitted: AdmittedCollection, query: LegacyQuery, *, path: st
         if lead:
             key = _input_key(admitted, header)
             leading.push((key, row_id))
-        if not all(match(values, predicate, as_string=as_string) for predicate, as_string in tests):
-            continue
-        matched += 1
-        if key is None and (matched_rows is not None or not spec):
-            key = _input_key(admitted, header)
-        if matched_rows is not None:
-            matched_rows.append((key, row_id, values))
-        elif not spec:
-            if query.sort_by:
-                order = sort_key(get_field(values, query.sort_by))
-                page.push((_Descending(order) if query.descending else order, key, row_id))
-            else:
-                page.push((key, row_id))
+        for predicate, as_string in tests:
+            if not match(values, predicate, as_string=as_string):
+                break
+        else:
+            matched += 1
+            if key is None and (matched_rows is not None or not spec):
+                key = _input_key(admitted, header)
+            if matched_rows is not None:
+                matched_rows.append((key, row_id, values))
+            elif not spec:
+                if query.sort_by:
+                    order = sort_key(get_field(values, query.sort_by))
+                    page.push((_Descending(order) if query.descending else order, key, row_id))
+                else:
+                    page.push((key, row_id))
         if total % 1024 == 0:
             session.check()
 
