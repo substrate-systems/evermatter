@@ -10,7 +10,7 @@ Use a private writer identity for queue replays. Reserve the exact wire shape of
 
 If a retry's receipt has been dismissed or has expired, acquire the original identity's admission slot before starting a new save. Recheck for a receipt after taking the slot. A competing retry can already have accepted the replacement.
 
-Keep the receipt when the local operator attempts to dismiss a save whose commit effect is still unknown. The retained claim prevents an accidental resend from repeating a possible effect within its retry window.
+Keep the receipt when dismissal would discard a recorded commit boundary or unknown effect. A later pre-dispatch refusal leaves an earlier marked attempt unknown. The retained claim prevents an accidental resend from repeating a possible effect within its retry window.
 
 The hosted OAuth connector keeps its implicit retry identity on refresh. The managed local issuer provisions long-lived access credentials and has no refresh endpoint. Retain its existing implicit namespace. Qualify any future local refresh flow with a stable retry identity before enabling it.
 
@@ -32,7 +32,7 @@ Reserve separate bounded issuer capacity for accepting new saves and delivering 
 
 Admit a signed list or count before opening the intake store. Hold one read slot through the bounded SQLite snapshot, rendering and final wire issuer check. Apply the final check when there is no intake store. Counts report unknown if capacity or evidence is unavailable.
 
-Leave one issuer slot available to exact lookups at the service and client limits. Release a selected REST reply's slot before handing it to the socket. Queue signed MCP receipt diagnostics without keeping the reply waiting. Seek the oldest open acceptance timestamp within each authorized scope, since sequence and wall-clock order can differ.
+Leave one issuer slot available to exact lookups at the service and client limits, including when ordinary work for the same login is active. Keep local stale-grace cache I/O off the request loop. Release a selected REST reply's slot before handing it to the socket. Queue signed MCP receipt diagnostics without keeping the reply waiting. Seek the oldest open acceptance timestamp within each authorized scope, since sequence and wall-clock order can differ.
 
 For an offline login, read the session and its family in order and then verify their shared generation. Reuse the connection within each proof. If the family cannot be read, check the generation so a revoked login cannot hold a replay at the head of the queue.
 

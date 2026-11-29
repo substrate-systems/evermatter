@@ -13,6 +13,7 @@ import contextvars
 import hashlib
 import json
 import os
+import sqlite3
 import threading
 import time
 import tracemalloc
@@ -311,7 +312,7 @@ def test_a_resend_while_queued_returns_the_same_receipt_and_commits_once(
     assert len(_pages_titled(vault, "Queued save 2")) == 1
 
 
-@pytest.mark.parametrize("terminal", ["private", "legacy", "expired"])
+@pytest.mark.parametrize("terminal", ["private", "legacy", "expired", "blocked-before-dispatch", "unreadable-terminal"])
 def test_a_replay_after_a_stop_that_followed_the_commit_writes_nothing_new(
     vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch, terminal,
 ) -> None:
@@ -350,15 +351,36 @@ def test_a_replay_after_a_stop_that_followed_the_commit_writes_nothing_new(
     if terminal == "expired":
         now = time.time()
         monkeypatch.setattr(writer.idempotency, "clock", lambda: now + writer_lease._EXPLICIT_RETRY_TTL_SECONDS + 1)
+    if terminal == "blocked-before-dispatch":
+        def blocked(*_args, **_kwargs):
+            raise OpError("CLOUD_CELL_READ_ONLY", "the cell cannot write", details={"committed": False})
+
+        monkeypatch.setattr(writer_lease, "invoke_command", blocked)
+    if terminal == "unreadable-terminal":
+        def unreadable(*_args, **_kwargs):
+            raise sqlite3.OperationalError("writer receipt database unavailable")
+
+        monkeypatch.setattr(writer.idempotency, "has_identity", unreadable)
 
     monkeypatch.setattr(write_intake, "_finish_applied", real_finish)
     paused.clear()
-    result = _wait_for_state(vault, ref, "failed" if terminal == "expired" else "applied")
+    unknown = terminal in {"expired", "blocked-before-dispatch", "unreadable-terminal"}
+    result = _wait_for_state(vault, ref, "failed" if unknown else "applied")
     assert result["attempts"] == 2
-    if terminal == "expired":
+    if unknown:
         assert result["error"]["code"] == "MUTATION_OUTCOME_UNKNOWN"
         assert result["error"]["committed"] is None
         assert result["arguments"]["content"] == arguments["content"]
+        with pytest.raises(OpError) as retained:
+            write_intake.dismiss(vault, ref)
+        assert retained.value.code == "QUEUED_WRITE_EFFECT_RETAINED"
+    if terminal == "blocked-before-dispatch":
+        # A previous release could store the later refusal beside the earlier commit marker.
+        with write_intake._write(vault) as database:
+            database.execute("UPDATE intake SET error_code='CLOUD_CELL_READ_ONLY' WHERE id=?", (claim.id,))
+        with pytest.raises(OpError) as marked:
+            write_intake.dismiss(vault, ref)
+        assert marked.value.code == "QUEUED_WRITE_EFFECT_RETAINED"
     assert len(_pages_titled(vault, "Queued save 3")) == 1
 
 
@@ -2493,19 +2515,22 @@ def test_stalled_exact_issuer_checks_do_not_take_other_logins_or_clients_receipt
         assert all(event.wait(2) for event in exited.values())
 
 
-def test_a_stalled_retry_cannot_take_the_same_clients_exact_receipt_slot(monkeypatch):
+def test_a_stalled_retry_cannot_take_its_logins_exact_receipt_slot(monkeypatch):
     first = replace(local_owner_principal(surface="mcp"),
                     client_binding=ClientBinding("https://issuer.invalid", "client-one"),
                     origin_session=OriginSessionBinding("login-a", "1", "mcp"))
     second = replace(first, origin_session=OriginSessionBinding("login-b", "1", "mcp"))
-    third = replace(first, origin_session=OriginSessionBinding("login-c", "1", "mcp"))
     entered, finish = threading.Event(), threading.Event()
+    calls = 0
 
     def issuer(who, *, require_owner):
+        nonlocal calls
         assert require_owner
         if who == first:
-            entered.set()
-            assert finish.wait(5)
+            calls += 1
+            if calls == 1:
+                entered.set()
+                assert finish.wait(5)
         return auth_sessions.OriginLogin.VALID
 
     monkeypatch.setattr(auth_sessions, "origin_login_state_sync", issuer)
@@ -2514,7 +2539,7 @@ def test_a_stalled_retry_cannot_take_the_same_clients_exact_receipt_slot(monkeyp
         try:
             assert entered.wait(2)
             assert not write_intake_access.can_release(second)
-            assert write_intake_access.can_release(third, exact=True)
+            assert write_intake_access.can_release(first, exact=True)
         finally:
             finish.set()
         held.result(timeout=2)
@@ -2890,7 +2915,7 @@ def test_an_unknown_outcome_keeps_its_receipt_after_restart_and_the_queue_moves_
     assert "may have landed" in read["user_summary"]
     with pytest.raises(OpError) as unsafe_dismissal:
         write_intake.dismiss(vault, failed["ref"])
-    assert unsafe_dismissal.value.code == "QUEUED_WRITE_OUTCOME_UNKNOWN"
+    assert unsafe_dismissal.value.code == "QUEUED_WRITE_EFFECT_RETAINED"
     _wait_for_state(vault, receipts[1]["queued_write"]["ref"], "applied")
     assert len(_pages_titled(vault, "Queued save 15")) == 1
 

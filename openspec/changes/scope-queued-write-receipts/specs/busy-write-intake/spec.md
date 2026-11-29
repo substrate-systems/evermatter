@@ -98,7 +98,7 @@ On a matching resend of an open save or a recognised terminal within its retry w
 
 ### Requirement: A failed queued save stays visible
 
-On failure outside contention, the intake SHALL keep the original arguments and public refusal. It SHALL leave failed saves for owner review. The owner SHALL be able to list open and failed saves and dismiss failures whose effect is known. An applied save SHALL keep its compact outcome and discard its arguments.
+On failure outside contention, the intake SHALL keep the original arguments and public refusal. It SHALL leave failed saves for owner review. The owner SHALL be able to list open and failed saves and dismiss failures before a possible commit. An applied save SHALL keep its compact outcome and discard its arguments.
 
 #### Scenario: A stale edit fails visibly
 
@@ -109,7 +109,7 @@ On failure outside contention, the intake SHALL keep the original arguments and 
 
 #### Scenario: An owner tries to dismiss an unresolved effect
 
-- **WHEN** the owner asks to dismiss a queued save marked `MUTATION_OUTCOME_UNKNOWN`
+- **WHEN** the owner asks to dismiss a save with an unknown effect or a recorded commit boundary
 - **THEN** the original receipt and its retry claim remain available
 - **AND** dismissal explains that the owner should check for the original effect
 

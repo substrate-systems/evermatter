@@ -38,18 +38,19 @@ _ISSUER_RELEASE_CAPACITY = 4
 _ISSUER_RELEASE_CLIENT_CAPACITY = 2
 _ISSUER_ADMISSION_CAPACITY = 2
 _ISSUER_RELEASE_CONDITION = threading.Condition()
-_ACTIVE_RELEASE_LOGINS: dict[tuple[str, ...], _IssuerReleaseSlot] = {}
-_ACTIVE_ADMISSION_LOGINS: dict[tuple[str, ...], _IssuerReleaseSlot] = {}
+_ACTIVE_RELEASE_LOGINS: dict[tuple[tuple[str, ...], bool], _IssuerReleaseSlot] = {}
+_ACTIVE_ADMISSION_LOGINS: dict[tuple[tuple[str, ...], bool], _IssuerReleaseSlot] = {}
 _REFERENCE_TASKS: set[asyncio.Task[Any]] = set()
 # Two 50 ms snapshots, three 250 ms issuer reads, and the remaining time for the reply and host check.
 _REFERENCE_RESPONSE_SECONDS = 0.95
 
 
 class _IssuerReleaseSlot:
-    """One in-flight issuer check per login in each of the read and admission pools."""
+    """Limit each login to one check for each kind of issuer work."""
 
     def __init__(self, login: tuple[str, ...], *, admission: bool = False, exact: bool = False) -> None:
         self.login = login
+        self.key = (login, exact)
         self.admission = admission
         self.exact = exact
         self.active = _ACTIVE_ADMISSION_LOGINS if admission else _ACTIVE_RELEASE_LOGINS
@@ -58,8 +59,8 @@ class _IssuerReleaseSlot:
 
     def acquire(self, *, timeout: float) -> bool:
         def available():
-            client_slots = [slot for login, slot in self.active.items() if login[:2] == self.login[:2]]
-            if (self.login in self.active or len(self.active) >= self.capacity
+            client_slots = [slot for slot in self.active.values() if slot.login[:2] == self.login[:2]]
+            if (self.key in self.active or len(self.active) >= self.capacity
                     or len(client_slots) >= self.client_capacity):
                 return False
             # Keep one slot free from non-exact work at both limits.
@@ -70,12 +71,12 @@ class _IssuerReleaseSlot:
         with _ISSUER_RELEASE_CONDITION:
             if not _ISSUER_RELEASE_CONDITION.wait_for(available, timeout=max(0, timeout)):
                 return False
-            self.active[self.login] = self
+            self.active[self.key] = self
             return True
 
     def release(self) -> None:
         with _ISSUER_RELEASE_CONDITION:
-            del self.active[self.login]
+            del self.active[self.key]
             _ISSUER_RELEASE_CONDITION.notify_all()
 
 

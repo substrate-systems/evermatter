@@ -25,6 +25,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from dataclasses import asdict, dataclass, field, replace
 from enum import Enum
+from functools import partial
 from pathlib import Path
 from typing import Any, BinaryIO, Literal
 
@@ -34,6 +35,8 @@ else:  # pragma: no cover - branch selection is platform-specific
     import fcntl
 
 import httpx
+from anyio import CancelScope, CapacityLimiter, to_thread
+from anyio.lowlevel import RunVar
 from cryptography.fernet import Fernet, InvalidToken
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
@@ -49,6 +52,19 @@ from .session_validation_cache import (
 )
 
 logger = logging.getLogger(__name__)
+
+_VALIDATION_CACHE_WORKERS = RunVar[CapacityLimiter]("exomem_validation_cache_workers")
+
+
+async def _validation_cache_io(operation: Callable, /, *args, **kwargs):
+    """Keep slow replica-local storage off the request loop and its usual workers."""
+    limiter = _VALIDATION_CACHE_WORKERS.get(None)
+    if limiter is None:
+        limiter = CapacityLimiter(1)
+        _VALIDATION_CACHE_WORKERS.set(limiter)
+    # Keep invalidation queued even if a caller leaves after an authoritative revoke.
+    with CancelScope(shield=True):
+        return await to_thread.run_sync(partial(operation, *args, **kwargs), limiter=limiter)
 
 _TOKEN_VERSION = "exo_s1"
 _ACCESS_TOKEN_VERSION = "exo_a2"
@@ -864,7 +880,7 @@ class SessionAuthority:
             collection=self.generations_collection,
         )
         if self._validation_cache is not None:
-            self._validation_cache.clear()
+            await _validation_cache_io(self._validation_cache.clear)
         return replacement.generation
 
     @staticmethod
@@ -1374,7 +1390,7 @@ class SessionAuthority:
             self._session_store_telemetry.remote_unavailable(stale_active=stale_active)
             if not stale_active:
                 raise
-            cached = self._validation_cache.get(bearer)
+            cached = await _validation_cache_io(self._validation_cache.get, bearer)
             if cached is None:
                 raise
             age = float(self.clock()) - cached.validated_at
@@ -1385,7 +1401,7 @@ class SessionAuthority:
             except ValueError:
                 raise error from None
             if not self._cached_record_is_eligible(bearer, record):
-                self._validation_cache.delete(bearer)
+                await _validation_cache_io(self._validation_cache.delete, bearer)
                 raise error
             count = self._session_store_telemetry.stale_served()
             logger.warning("event=session_stale_served count=%d", count)
@@ -1394,10 +1410,11 @@ class SessionAuthority:
         if bearer_is_parseable:
             self._session_store_telemetry.remote_ok()
         if record is None:
-            self._validation_cache.delete(bearer)
+            await _validation_cache_io(self._validation_cache.delete, bearer)
         else:
             try:
-                self._validation_cache.upsert(
+                await _validation_cache_io(
+                    self._validation_cache.upsert,
                     bearer,
                     record.to_dict(),
                     validated_at=float(self.clock()),
@@ -1419,7 +1436,7 @@ class SessionAuthority:
             collection=self.sessions_collection,
         )
         if self._validation_cache is not None:
-            self._validation_cache.delete_session(record.session_id)
+            await _validation_cache_io(self._validation_cache.delete_session, record.session_id)
         return tombstone
 
     async def _revoke_family(self, family_id: str, *, reason: str) -> bool:
@@ -1430,7 +1447,7 @@ class SessionAuthority:
             return False
         if family.status == "revoked":
             if self._validation_cache is not None:
-                self._validation_cache.delete_family(family_id)
+                await _validation_cache_io(self._validation_cache.delete_family, family_id)
             return True
         tombstone = replace(
             family,
@@ -1444,7 +1461,7 @@ class SessionAuthority:
             collection=self.refresh_families_collection,
         )
         if self._validation_cache is not None:
-            self._validation_cache.delete_family(family_id)
+            await _validation_cache_io(self._validation_cache.delete_family, family_id)
         return True
 
     async def revoke_bearer(self, bearer: str, *, reason: str) -> bool:
@@ -1455,19 +1472,19 @@ class SessionAuthority:
         if parsed_refresh is not None:
             revoked = await self._revoke_family(parsed_refresh.family_id, reason=reason)
             if self._validation_cache is not None:
-                self._validation_cache.delete_family(parsed_refresh.family_id)
+                await _validation_cache_io(self._validation_cache.delete_family, parsed_refresh.family_id)
             return revoked
         record = await self._load_session_for_bearer(bearer)
         if record is None:
             if self._validation_cache is not None:
-                self._validation_cache.delete(bearer)
+                await _validation_cache_io(self._validation_cache.delete, bearer)
             return False
         if record.family_id is not None:
             await self._revoke_family(record.family_id, reason=reason)
         if record.status != "revoked":
             await self._write_tombstone(record, reason=reason)
         if self._validation_cache is not None:
-            self._validation_cache.delete(bearer)
+            await _validation_cache_io(self._validation_cache.delete, bearer)
         return True
 
     async def tombstone(self, session_id: str, *, reason: str) -> bool:
@@ -1486,7 +1503,7 @@ class SessionAuthority:
             )
         if record.status == "revoked":
             if self._validation_cache is not None:
-                self._validation_cache.delete_session(session_id)
+                await _validation_cache_io(self._validation_cache.delete_session, session_id)
             return True
         if record.family_id is not None:
             await self._revoke_family(record.family_id, reason=reason)
@@ -1577,7 +1594,7 @@ async def origin_session_active(who: Any) -> bool:
                 and (record.session_id, record.generation, record.audience, record.client_id)
                 == (origin.session_id, origin.generation, origin.audience, client.client_id)
             )
-        authority = _configured_authority(client, origin)
+        authority = _configured_authority(client, origin, authoritative_only=True)
         if authority is None:
             return False
         return await authority.validate_binding(

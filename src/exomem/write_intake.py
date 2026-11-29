@@ -1259,7 +1259,14 @@ def _replay(vault_root: Path, claim: _Claim, *, stop: threading.Event | None = N
     Every step from the command lookup to the dispatcher sits in one try, so any error ends
     in a recorded outcome and the row never stays applying behind the queue.
     """
-    from . import auth_sessions, cli_ops, writer_lease
+    from . import auth_sessions, cli_ops
+
+    def unproved_effect() -> OpError:
+        return OpError(
+            "MUTATION_OUTCOME_UNKNOWN", "the service could not prove the queued save's commit outcome",
+            "Check the original effect before submitting a new save.",
+            details={"status": "uncertain", "committed": None},
+        )
 
     replay = _Replay(vault_root, claim, commit_reached=claim.commit_reached, stop=stop)
     token = _REPLAY.set(replay)
@@ -1275,7 +1282,7 @@ def _replay(vault_root: Path, claim: _Claim, *, stop: threading.Event | None = N
             return (QUEUED, LOGIN_UNREADABLE)
         if login is auth_sessions.OriginLogin.NOT_VALID:
             if claim.commit_reached:
-                raise writer_lease._mutation_outcome_unknown_error()
+                raise unproved_effect()
             return (FAILED, LOGIN_REVOKED, {
                 "code": LOGIN_REVOKED,
                 "message": "the login that sent this save has ended, so the service did not apply it",
@@ -1320,6 +1327,10 @@ def _replay(vault_root: Path, claim: _Claim, *, stop: threading.Event | None = N
             # The stop ended a wait the save needed, such as episode reference re-planning: the
             # refusal proves nothing committed, so the save stays queued for the next process.
             return (QUEUED, code)
+        if replay.commit_reached and (refusal is None or refusal.get("committed") is not True):
+            # A new pre-dispatch refusal cannot prove what an earlier marked attempt did.
+            unknown = unproved_effect()
+            return (FAILED, unknown.code, unknown.as_public_dict())
         if refusal is None:
             log.warning("write intake replay of %s failed", claim.command, exc_info=True)
             refusal = {"code": "INTERNAL", "message": type(error).__name__}
@@ -2658,7 +2669,8 @@ def dismiss(vault_root: Path, intake_id: str) -> dict[str, Any]:
         intake_id = intake_id[len(REF_PREFIX):]
     try:
         with _write(vault_root) as conn:
-            row = conn.execute("SELECT state, error_code FROM intake WHERE id = ?", (intake_id,)).fetchone()
+            row = conn.execute("SELECT state, error_code, commit_reached FROM intake WHERE id = ?",
+                               (intake_id,)).fetchone()
             if row is None:
                 raise OpError(
                     "QUEUED_WRITE_NOT_FOUND", f"no queued save {intake_id}", "List saves with `evermatter intake list`."
@@ -2669,9 +2681,9 @@ def dismiss(vault_root: Path, intake_id: str) -> dict[str, Any]:
                     f"save {intake_id} is {row['state']}; only a failed save can be dismissed",
                     "Wait for it to be applied, or list saves with `evermatter intake list`.",
                 )
-            if row["error_code"] == "MUTATION_OUTCOME_UNKNOWN":
+            if row["commit_reached"] or row["error_code"] == "MUTATION_OUTCOME_UNKNOWN":
                 raise OpError(
-                    "QUEUED_WRITE_OUTCOME_UNKNOWN", "the queued save may already have committed",
+                    "QUEUED_WRITE_EFFECT_RETAINED", "the queued save reached or may have reached its commit boundary",
                     "Check for the original effect before submitting a new save.",
                 )
             _add_retry_indexes(conn)
