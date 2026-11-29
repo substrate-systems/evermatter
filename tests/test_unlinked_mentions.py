@@ -224,6 +224,45 @@ def test_an_existing_link_to_a_moved_entity_suppresses_a_second_offer(
     assert _offers(edited) == [("Harbour Supply Co", HARBOUR)]
 
 
+def test_the_offer_keeps_existing_markdown_links_and_literal_brackets_intact(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    vault, call = _served(tmp_path, monkeypatch)
+    _as(monkeypatch, "session-a")
+    _entity(call, "concept", "Marin Holt")
+    _entity(call, "organization", "Harbour Supply Co")
+    _entity(call, "concept", "Harbour Gate")
+    link = "[the supervisor](../../Entities/Concepts/Marin%20Holt.md)"
+    written = _note(
+        call, "Pier review",
+        f"See {link} for the assignment. Marin Holt met Harbour Supply Co at [Harbour Gate].",
+    )
+
+    assert _offers(written) == [("Harbour Supply Co", HARBOUR)]
+    page = written["unlinked_mentions"]["pages"][0]
+    assert "error" not in _send(call, page["call"])
+    body = _read(vault, page["note"])
+    assert link in body and "[Harbour Gate]." in body
+    assert f"[[{HARBOUR}|Harbour Supply Co]]" in body
+
+
+def test_the_offer_omits_a_path_that_resolves_to_a_different_entity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    vault, call = _served(tmp_path, monkeypatch)
+    _as(monkeypatch, "session-a")
+    _entity(call, "concept", "Harbour Gate")
+    _entity(call, "concept", "Harbour Gate.md", aliases=["North Station"])
+    _entity(call, "organization", "Harbour Supply Co")
+    written = _note(call, "Berth review", "North Station met Harbour Supply Co to check the pier.")
+
+    assert _offers(written) == [("Harbour Supply Co", HARBOUR)]
+    page = written["unlinked_mentions"]["pages"][0]
+    assert "error" not in _send(call, page["call"])
+    body = _read(vault, page["note"])
+    assert f"North Station met [[{HARBOUR}|Harbour Supply Co]]" in body
+
+
 def _quiet_the_family(call) -> None:
     quieted = call("triage_memory", {
         "ref": f"exomem://review/family/{FAMILY}", "action": "quiet", "why": "too_frequent: links are chosen by hand.",
@@ -416,8 +455,9 @@ def test_a_batch_lists_an_entity_once_for_each_page_it_commits(
     assert _read(vault, pages[0]["note"]).count(f"[[{MARIN}|Marin Holt]]") == 1
 
 
+@pytest.mark.parametrize("matcher_fails", [False, True])
 def test_a_batch_drops_an_offer_for_a_page_that_changes_again(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, matcher_fails: bool,
 ) -> None:
     vault, call = _served(tmp_path, monkeypatch)
     _as(monkeypatch, "session-a")
@@ -426,10 +466,18 @@ def test_a_batch_drops_an_offer_for_a_page_that_changes_again(
     with due_state.batch_scope(vault):
         _note(call, "Pier review", "Marin Holt reviewed the pier.")
         path = next(vault.rglob("Pier review.md")).relative_to(vault).as_posix()
-        tagged = call("edit_note", {
-            "note": path, "action": "set_tags", "tags": ["reviewed"], "why": "Mark the review complete.",
-        })
-        assert "error" not in tagged, tagged
+        if matcher_fails:
+            def unavailable(*_args, **_kwargs):
+                raise RuntimeError("Matcher unavailable.")
+
+            with monkeypatch.context() as fault:
+                fault.setattr(name_mentions, "find_mentions", unavailable)
+                saved = _replace_text(call, path, "reviewed the pier", "inspected the pier")
+        else:
+            saved = call("edit_note", {
+                "note": path, "action": "set_tags", "tags": ["reviewed"], "why": "Mark the review complete.",
+            })
+        assert "error" not in saved, saved
         _note(call, "Berth review", "Marin Holt reviewed the berth.")
         held = capture_sweep.batch_unlinked_mentions(vault)
 

@@ -20,7 +20,7 @@ The server SHALL NOT write the link itself.
 ### Requirement: Only an unambiguous, unlinked, new name is offered
 
 A name SHALL match after `entity_candidates.identity_key` normalisation, on word boundaries, taking the longest match, and never inside frontmatter, code, links, images, HTML, headings or bare URLs.
-A name that two or more writer-visible Entities answer to, the page's own Entity, and an Entity the page already links SHALL NOT be offered.
+A name that two or more writer-visible Entities answer to, the page's own Entity, and an Entity the page already links by a wikilink or a local Markdown link SHALL NOT be offered.
 An Entity SHALL be offered only when the write raised the page's count of unlinked mentions of it, compared with the pre-write state.
 
 #### Scenario: An ambiguous name is not offered
@@ -47,6 +47,7 @@ An Entity SHALL be offered only when the write raised the page's count of unlink
 
 The block SHALL carry, for each page, one `edit_note` `replace_text` call with one `edits` item per Entity it lists for that page.
 Each item SHALL replace the Entity's first unlinked mention with a wikilink to the Entity that shows the name as written, and its `old_text` SHALL occur exactly once in the post-write body.
+The emitted wikilink SHALL parse as one link in its surrounding line and resolve to the named Entity in the writer’s view.
 The call SHALL bind the saved page version. The agent MAY omit any edits and keep the order of the remaining edits.
 
 #### Scenario: The ready call links the names and nothing else

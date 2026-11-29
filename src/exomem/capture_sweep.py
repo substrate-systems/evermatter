@@ -44,6 +44,7 @@ carrier narrow capture rather than widen it -- the opposite of the point.
 from __future__ import annotations
 
 import logging
+import posixpath
 import threading
 import time
 import uuid
@@ -56,6 +57,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 from .kbdir import managed_relative, managed_root
 
 if TYPE_CHECKING:
+    from .name_mentions import Mention
     from .vault import TitleLinkView, WikilinkResolver
 
 log = logging.getLogger(__name__)
@@ -657,25 +659,31 @@ def unlinked_mentions(
 
     Never raises: a fault here costs the caller an offer, never the write.
     """
-    if vault_root is None or page_state is None or corpus is None or source is None:
+    if vault_root is None or page_state is None:
         return None
+    root = Path(vault_root)
+    page = str(getattr(page_state, "path", "") or "")
     try:
         from . import envelope, page_ids
 
+        # Any committed rewrite supersedes this page's earlier batch offer, including when its
+        # advisory fails. Keep the receipt for the write independent from advisory computation.
+        _deliver_unlinked(root, page, None)
+        if corpus is None or source is None:
+            return None
         active = envelope.active()
         if active.get("structural_suggestions") == "off" or active.get("proactive_capture") == "off":
             return None
         body = str(getattr(page_state, "body", "") or "")
         previous = getattr(previous_page_state, "body", None)
-        root = Path(vault_root)
-        page = str(getattr(page_state, "path", "") or "")
         if not body.strip() or previous == body:
-            return _deliver_unlinked(root, page, None)
+            return None
         group = _unlinked_group(root, page, body, previous, corpus, source)
         if group is not None:
             owner = page_state.identity if page_state.identity_kind == "exomem_id" else None
             group["page_id"] = page_ids.page_id(owner, page, group["expected_hash"])
-        return _deliver_unlinked(root, page, group)
+            return _deliver_unlinked(root, page, group)
+        return None
     except Exception:  # noqa: BLE001 -- an offer never breaks a commit or a block
         log.debug("unlinked-mentions advisory failed (non-fatal)", exc_info=True)
         return None
@@ -687,7 +695,7 @@ def _unlinked_group(
     """One page's version-bound offer, or None when nothing is raised and still open."""
     from collections import Counter
 
-    from . import name_mentions, vault
+    from . import markdown_regions, name_mentions, vault
     from .governance import egress
 
     body = body.replace("\r\n", "\n")
@@ -729,6 +737,10 @@ def _unlinked_group(
         paths = vault.title_link_candidate_paths(root, resolver, targets | {link[0] for _, link in candidates})
         visible = egress.admitted(visible, paths).__contains__
     linked = _linked_paths(root, resolver, visible, targets, raised)
+    linked.update(
+        posixpath.normpath(posixpath.join(posixpath.dirname(page), link.target))
+        for link in markdown_regions.local_links(body) if not link.image
+    )
     candidates = [(mention, link) for mention, link in candidates if mention.path not in linked]
     # Longer names first: they are the least likely to be a common word.
     candidates.sort(key=lambda item: (-item[0].words, -len(item[0].written), item[0].start))
@@ -745,6 +757,13 @@ def _unlinked_group(
     if not offered:
         return None
     by_path = {mention.path: (mention, link) for mention, link in candidates}
+    offered = [
+        (path, entry) for path, entry in offered
+        if _link_owner(root, resolver, visible, by_path[path][1][0]) == path
+        and _link_fits(body, by_path[path][0], by_path[path][1][1])
+    ]
+    if not offered:
+        return None
     chosen = [by_path[path] for path, _entry in offered]
     edits = name_mentions.edits_for(
         body,
@@ -792,18 +811,34 @@ def _linked_paths(
     targets: set[str], wanted: set[str],
 ) -> set[str]:
     """Which wanted pages the existing links reach under the writer's current resolver."""
-    from . import semantic_contract
-
     linked: set[str] = set()
     for target in targets:
-        state, resolved, _, _ = semantic_contract._resolve_target(root, target, resolver, visible)
-        if state == "resolved" and resolved is not None:
-            path, _, _ = resolved.partition("#")
-            if path in wanted:
-                linked.add(path)
-            if linked >= wanted:
-                break
+        path = _link_owner(root, resolver, visible, target)
+        if path is not None and path in wanted:
+            linked.add(path)
+        if linked >= wanted:
+            break
     return linked
+
+
+def _link_owner(
+    root: Path, resolver: WikilinkResolver, visible: Callable[[str], bool] | None, target: str,
+) -> str | None:
+    from . import semantic_contract, vault
+
+    state, resolved, _, _ = semantic_contract._resolve_target(root, target, resolver, visible)
+    return vault.split_wikilink_target(resolved)[0] if state == "resolved" and resolved is not None else None
+
+
+def _link_fits(body: str, mention: Mention, replacement: str) -> bool:
+    """Check that the inserted wikilink is one whole link in its original line."""
+    from . import vault
+
+    start = body.rfind("\n", 0, mention.start) + 1
+    end = body.find("\n", mention.end)
+    line = body[start:mention.start] + replacement + body[mention.end:None if end < 0 else end]
+    at = mention.start - start
+    return any(link.span() == (at, at + len(replacement)) for link in vault.find_body_wikilinks(line))
 
 
 def _link_text(root: Path, path: str, written: str) -> tuple[str, str] | None:
@@ -814,11 +849,7 @@ def _link_text(root: Path, path: str, written: str) -> tuple[str, str] | None:
     if not vault.LINK_FILENAME_REFUSED.isdisjoint(stem.rsplit("/", 1)[-1]):
         return None
     target = vault.render_wikilink_target(stem, root)
-    text = f"[[{target}|{written}]]"
-    # The link grammar decides whether the name can be an alias: a bracket or bar would end the link early.
-    if [found.group(0) for found in vault.find_body_wikilinks(text)] != [text]:
-        return None
-    return target, text
+    return target, f"[[{target}|{written}]]"
 
 
 def _deliver_unlinked(root: Path, page: str, group: dict[str, Any] | None) -> dict[str, Any] | None:
