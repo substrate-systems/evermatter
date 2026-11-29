@@ -164,6 +164,7 @@ PROJECTION_CATEGORIES: tuple[str, ...] = (
     # authored binding rather than an authored date, and it is the newest.
     "unreflected_outcomes",
     "unreflected_observations",
+    "recurring_outcomes",
     "collection_candidate",
     "artifact_role_promotion",
     "transient_state_review",
@@ -197,6 +198,7 @@ DELTA_CATEGORIES: tuple[str, ...] = (
     "question_aging",
     "unreflected_outcomes",
     "unreflected_observations",
+    "recurring_outcomes",
     "artifact_role_promotion",
     "transient_state_review",
     "ownership_review",
@@ -1017,6 +1019,50 @@ def _survivors_only(
             vault_root, finding, refs(paths)
         )
         return rebuilt
+    if component.get("family") == _RECURRENCE_FAMILY:
+        # A withheld group page is not served at all; withheld rows are dropped
+        # and the finding recomposed from the survivors, so a count this
+        # audience cannot see never leaks and the fingerprint is the one a fresh
+        # audit under this audience would produce.
+        group_path = str(component.get("group_path") or "")
+        if not group_path or not keep(group_path):
+            return None
+        from . import audit as audit_module
+
+        stored_rows = [
+            dict(row)
+            for row in component.get("rows") or ()
+            if isinstance(row, Mapping) and type(row.get("path")) is str
+        ]
+        collection_id = str(component.get("records_collection_id") or "")
+        writer = selected_writer(vault_root, collection_id)
+        survivors = [
+            row
+            for row in stored_rows
+            if (
+                writer._allows_item(collection_id, str(row.get("key") or ""))
+                if writer is not None and collection_id
+                else keep(row["path"])
+            )
+        ]
+        if len(survivors) == len(stored_rows):
+            return entry
+        if not survivors:
+            return None
+        finding = audit_module.recurrence_component(component, survivors)
+        if finding is None:
+            return None
+        paths = sorted({finding.path, *(finding.paths or [])})
+        rebuilt = _entry(vault_root, finding, refs(paths))
+        if rebuilt is None:
+            return None
+        return {
+            **entry,
+            "ref": rebuilt["ref"],
+            "item_id": rebuilt["item_id"],
+            "fingerprint": rebuilt["fingerprint"],
+            "component": rebuilt.get("component"),
+        }
     stored = [
         (str(pair[0]), str(pair[1]))
         for pair in component.get("joined") or []
@@ -1245,6 +1291,11 @@ def recompute(
         # it, and the next reconcile rebuilds the whole thing.
         "bindings": audit_module.outcome_binding_index(Path(vault_root)),
         "claims": _recompute_claims(Path(vault_root)),
+        # The row/group index the structured delta maintains between reconciles:
+        # a write may not re-read Records (see `apply_record_write_delta`), so the full
+        # pass persists what the delta needs to recompute only the groups its
+        # row leaves and joins.
+        "recurrence": audit_module.recurrence_index(Path(vault_root)),
         "role_state": role_marker,
         # Where each collection's bounded backfill scan resumes, keyed by its
         # collection id and claims signal. Carried by deltas, rebuilt only here.
@@ -2444,6 +2495,9 @@ def apply_write_deltas(
                 else {}
             ),
             "claims": current.get("claims") or {},
+            # Carried for the same reason `bindings` is: a page write learns
+            # nothing about row groups and must not drop their index.
+            "recurrence": current.get("recurrence") or {},
             "role_state": role_index,
             **_carried_backfill_cursors(current),
         }
@@ -2461,6 +2515,7 @@ def apply_write_deltas(
 #: decision -- see `_settles_at_write_time`.
 _OUTCOME_FAMILY = "unreflected_outcomes"
 _OBSERVATION_FAMILY = "unreflected_observations"
+_RECURRENCE_FAMILY = "recurring_outcomes"
 
 
 def _settles_at_write_time() -> bool:
@@ -2478,6 +2533,11 @@ def _settles_at_write_time() -> bool:
 def _observations_at_write_time() -> bool:
     """Whether structured deltas maintain the observation family."""
     return _OBSERVATION_FAMILY in STRUCTURED_DELTA_CATEGORIES
+
+
+def _recurrence_at_write_time() -> bool:
+    """Whether structured deltas maintain the recurrence family."""
+    return _RECURRENCE_FAMILY in STRUCTURED_DELTA_CATEGORIES
 
 
 def apply_observation_write_delta(
@@ -2811,6 +2871,131 @@ def _compose_outcome_entry(
     )
 
 
+def _compose_recurrence_entry(
+    vault_root: Path, component: Mapping[str, Any], rows: list[Any]
+) -> dict[str, Any] | None:
+    """One recurrence entry, through the family's own composer. No vault read beyond refs."""
+    from . import audit as audit_module
+
+    finding = audit_module.recurrence_component(component, rows)
+    if finding is None:
+        return None
+    paths = sorted({finding.path, *(finding.paths or [])})
+    return _entry(
+        vault_root, finding, review_state_module.refs_for_paths(vault_root, paths)
+    )
+
+
+def _recurrence_index(payload: Any) -> dict[str, Any]:
+    """The persisted recurrence index, or an empty one. Maintained, never authoritative."""
+    rows = (payload or {}).get("recurrence")
+    return rows if isinstance(rows, dict) else {}
+
+
+@canonical_read
+def _apply_recurrence_delta(
+    vault_root: Path,
+    current: dict[str, Any],
+    categories: dict[str, Any],
+    manifest: Any,
+    *,
+    path: str,
+    key: str,
+    values: Mapping[str, Any],
+    today: dt.date,
+    affected_paths: set[str] | None,
+) -> dict[str, Any] | None:
+    """Fold the written row's group membership into the projection.
+
+    Re-evaluates exactly the groups the row belonged to before and after the
+    write, from the persisted index: it never re-reads the collection. A missing
+    index row or a manifest hash the index predates leaves the whole family
+    untouched -- stale until reconcile, the same answer the claims census gives.
+    """
+    from . import audit as audit_module
+    from . import recurrence as recurrence_module
+
+    index = {
+        name: (dict(row) if isinstance(row, Mapping) else row)
+        for name, row in _recurrence_index(current).items()
+    }
+    index_row = index.get(str(manifest.path))
+    if (
+        not isinstance(index_row, dict)
+        or index_row.get("manifest_stable_hash") != str(manifest.manifest_stable_hash)
+    ):
+        return None
+    binding = recurrence_module.parse_binding(manifest)
+    if not isinstance(binding, recurrence_module.Binding):
+        return None
+    rows = [
+        dict(row)
+        for row in index_row.get("rows") or []
+        if isinstance(row, Mapping)
+        and not (
+            str(row.get("path") or "") == str(path) and str(row.get("key") or "") == str(key)
+        )
+    ]
+    old = next(
+        (
+            row
+            for row in index_row.get("rows") or []
+            if isinstance(row, Mapping)
+            and str(row.get("path") or "") == str(path)
+            and str(row.get("key") or "") == str(key)
+        ),
+        None,
+    )
+    # The write path borrows the resident resolver and never builds one (the
+    # projection's no-read rule). A link value only a resolver can decide is
+    # therefore undecidable here: leave the family untouched -- stale until
+    # reconcile -- rather than count the row unlinked.
+    link_values = [str(value) for value in binding.link.values(values)]
+    if link_values and any(
+        audit_module._link_needs_resolver(vault_root, value) for value in link_values
+    ):
+        from . import find as find_module
+
+        if find_module.borrow_query_resolver(vault_root, schedule_rebuild=False) is None:
+            return None
+    resolve = audit_module._linked_page_reader(vault_root)
+    new_facts = recurrence_module.row_facts(
+        binding, path=str(path), key=str(key), values=values, resolve=resolve
+    )
+    rows.append(new_facts.to_dict())
+    index_row["rows"] = rows
+    old_groups = set(str(group) for group in (old or {}).get("groups") or ())
+    index_row["unlinked"] = int(index_row.get("unlinked") or 0) + (
+        (not new_facts.groups) - (old is not None and not old_groups)
+    )
+    group_info = dict(index_row.get("groups") or {})
+    for group in sorted(set(new_facts.groups) - old_groups):
+        if group not in group_info:
+            frontmatter = audit_module._page_frontmatter(vault_root, group)
+            group_info[group] = {
+                "title": str((frontmatter or {}).get("title") or "") or Path(group).stem,
+                "ref": audit_module._page_ref(frontmatter),
+            }
+    index_row["groups"] = group_info
+    pages = dict(categories.get(_RECURRENCE_FAMILY) or {})
+    for group in sorted(old_groups | set(new_facts.groups)):
+        members = [row for row in rows if group in (row.get("groups") or ())]
+        info = group_info.get(group) or {}
+        component = recurrence_module.component_for(
+            manifest,
+            binding,
+            group,
+            group_title=str(info.get("title") or "") or Path(group).stem,
+            group_ref=info.get("ref"),
+        )
+        entry = _compose_recurrence_entry(Path(vault_root), component, members)
+        _put_outcome_entry(pages, group, group, str(manifest.path), entry, today)
+        if affected_paths is not None:
+            affected_paths.add(group)
+    categories[_RECURRENCE_FAMILY] = pages
+    return index
+
+
 def _unfiltered_snapshot(vault_root: Path, manifest: Any) -> Any | None:
     """An adapter snapshot with NO release filter, for the write path only.
 
@@ -2884,6 +3069,7 @@ def _persist_delta(
     *,
     bindings: dict[str, list[dict[str, Any]]] | None = None,
     claims: dict[str, Any] | None = None,
+    recurrence: dict[str, Any] | None = None,
     count_write: bool = True,
 ) -> dict[str, Any]:
     updated = {
@@ -2904,6 +3090,7 @@ def _persist_delta(
             )
         ),
         "claims": claims if claims is not None else current.get("claims") or {},
+        "recurrence": recurrence if recurrence is not None else current.get("recurrence") or {},
         "role_state": current.get("role_state"),
         **_carried_backfill_cursors(current),
     }
@@ -3035,6 +3222,19 @@ def apply_record_write_delta(
                 observation_pages, manifest, path, key, values, today, affected_paths
             )
             categories[_OBSERVATION_FAMILY] = observation_pages
+        recurrence = None
+        if _recurrence_at_write_time():
+            recurrence = _apply_recurrence_delta(
+                Path(vault_root),
+                current,
+                categories,
+                manifest,
+                path=path,
+                key=key,
+                values=values,
+                today=today,
+                affected_paths=affected_paths,
+            )
         if not _settles_at_write_time():
             return _persist_delta(
                 Path(vault_root),
@@ -3042,6 +3242,7 @@ def apply_record_write_delta(
                 categories,
                 today,
                 claims=claims,
+                recurrence=recurrence,
             )
         index = _bindings_index(current)
         # A summary collection declares no planning join (its manifest refuses
@@ -3126,6 +3327,7 @@ def apply_record_write_delta(
             today,
             bindings=registered,
             claims=claims,
+            recurrence=recurrence,
         )
 
 
@@ -3329,6 +3531,226 @@ def block_for_structured_write(
 
     with egress_module.disclosure_boundary(Path(vault_root), "due_state_advisory"):
         return _affected_block(vault_root, frozenset(affected_paths), today=today, payload=payload)
+
+
+def _recurrence_binding_for_write(
+    vault_root: Path, manifest: Any, payload: Any
+) -> tuple[Any, dict[str, Any]] | None:
+    """The manifest's valid binding and its index row, when the projection can speak for it."""
+    from . import recurrence as recurrence_module
+
+    index_row = _recurrence_index(payload).get(str(manifest.path))
+    if (
+        not isinstance(index_row, Mapping)
+        or index_row.get("manifest_stable_hash") != str(manifest.manifest_stable_hash)
+    ):
+        return None
+    binding = recurrence_module.parse_binding(manifest)
+    if not isinstance(binding, recurrence_module.Binding):
+        return None
+    return binding, dict(index_row)
+
+
+def recurrence_advisory(
+    vault_root: Path,
+    manifest: Any,
+    *,
+    path: str,
+    key: str,
+) -> dict[str, Any] | None:
+    """At most one recurrence advisory for a just-committed structured write.
+
+    Runs after the write's delta, so the projection already holds the row's new
+    facts; this reads the index and the category entries, never the collection.
+    Two cases (design D6): the row is an open row in a group that has a finding,
+    or it links no group page and the advisory names the largest open groups.
+    """
+    from . import recurrence as recurrence_module
+    from . import structured_collections as collections_module
+
+    payload = _load_shared(vault_root)
+    if payload is None:
+        return None
+    found = _recurrence_binding_for_write(vault_root, manifest, payload)
+    if found is None:
+        return None
+    binding, index_row = found
+    rows = [
+        recurrence_module.RowFacts.from_dict(row)
+        for row in index_row.get("rows") or ()
+        if isinstance(row, Mapping)
+    ]
+    mine = next(
+        (row for row in rows if row.path == str(path) and row.key == str(key)), None
+    )
+    if mine is None:
+        return None
+    group_info = index_row.get("groups") or {}
+    pages = dict(
+        (payload.get("categories") or {}).get(_RECURRENCE_FAMILY) or {}
+    )
+    if mine.groups:
+        joined = next(
+            (
+                group
+                for group in mine.groups
+                if any(
+                    _entry_records(entry) == str(manifest.path)
+                    for entry in _unbucket(pages.get(group))
+                )
+            ),
+            None,
+        )
+        if joined is None:
+            return None
+        open_set = recurrence_module.open_rows(
+            binding, [row for row in rows if joined in row.groups]
+        )
+        positions = {row.key: index for index, row in enumerate(open_set)}
+        if str(key) not in positions:
+            return None
+        position = positions[str(key)] + 1
+        previous = open_set[position - 2] if position > 1 else None
+        info = group_info.get(joined) or {}
+        title = str(info.get("title") or "") or Path(joined).stem
+        previous_ref = (
+            collections_module.record_ref(str(manifest.collection_id), previous.key)
+            if previous is not None
+            else None
+        )
+        detail = f"This is open row {position} in {title!r}"
+        detail += (
+            f"; the previous open row is {previous_ref}." if previous_ref else "."
+        )
+        return {
+            "kind": "joined_group",
+            "detail": detail,
+            "group": info.get("ref") or joined,
+            "group_path": joined,
+            "group_title": title,
+            "position": position,
+            "previous": previous_ref,
+        }
+    target = ", ".join(
+        f"{name}: {', '.join(str(item) for item in values_)}"
+        for name, values_ in sorted(binding.target_declared.items())
+    )
+    # The one group order: open count, latest open date, then path.
+    ranked = []
+    for group in sorted(group_info):
+        open_set = recurrence_module.open_rows(
+            binding, [row for row in rows if group in row.groups]
+        )
+        if not open_set:
+            continue
+        ranked.append(
+            {
+                "open_count": len(open_set),
+                "last_open": open_set[-1].occurred,
+                "path": group,
+            }
+        )
+    largest = [row["path"] for row in sorted(ranked, key=recurrence_module.group_order)][:3]
+    names = [
+        str((group_info.get(group) or {}).get("title") or "") or Path(group).stem
+        for group in largest
+    ]
+    collection_title = str(getattr(manifest, "title", "") or manifest.path)
+    detail = f"This row links no page matching {target}; "
+    if names:
+        detail += (
+            f"the largest open groups in {collection_title!r} are "
+            + ", ".join(repr(name) for name in names)
+            + "."
+        )
+    else:
+        detail += f"{collection_title!r} has no open groups."
+    return {
+        "kind": "no_group",
+        "detail": detail,
+        "target": dict(binding.target_declared),
+        "largest_groups": [
+            {"path": group, "ref": (group_info.get(group) or {}).get("ref"), "title": name}
+            for group, name in zip(largest, names, strict=True)
+        ],
+    }
+
+
+def recurrence_view(
+    vault_root: Path, sees: Any = None
+) -> list[dict[str, Any]]:
+    """Every recurrence group's served summary, for the recall packet.
+
+    Reads the projection only. `sees(path)` filters rows and group pages under
+    the caller's disclosure exactly as `_survivors_only` does: a withheld row
+    contributes nothing, and a recomposed group below its threshold is absent.
+    """
+    from . import audit as audit_module
+
+    keep = sees or (lambda _path: True)
+    payload = _load_shared(vault_root)
+    if payload is None:
+        return []
+    out: list[dict[str, Any]] = []
+    groups = (payload.get("categories") or {}).get(_RECURRENCE_FAMILY) or {}
+    # One lookup per collection per call: a vault with many groups pays them once.
+    writers: dict[str, Any] = {}
+    manifests: dict[str, Any] = {}
+    for group_path in sorted(groups):
+        if not keep(group_path):
+            continue
+        for entry in _unbucket(groups[group_path]):
+            component = entry.get("component")
+            if not isinstance(component, Mapping) or component.get("family") != _RECURRENCE_FAMILY:
+                continue
+            collection_id = str(component.get("records_collection_id") or "")
+            if collection_id not in writers:
+                writers[collection_id] = selected_writer(Path(vault_root), collection_id)
+            writer = writers[collection_id]
+            survivors = [
+                row
+                for row in component.get("rows") or ()
+                if isinstance(row, Mapping)
+                and type(row.get("path")) is str
+                and (
+                    writer._allows_item(collection_id, str(row.get("key") or ""))
+                    if writer is not None and collection_id
+                    else keep(str(row["path"]))
+                )
+            ]
+            finding = audit_module.recurrence_component(component, survivors)
+            if finding is None:
+                continue
+            meta = finding.meta or {}
+            match_project: tuple[str, ...] = ()
+            collection = str(component.get("records_collection") or "")
+            if collection not in manifests:
+                manifests[collection] = _load_projection_manifest(
+                    Path(vault_root), collection
+                ) or _load_manifest(Path(vault_root), collection)
+            manifest = manifests[collection]
+            if manifest is not None:
+                match_project = tuple(
+                    str(value)
+                    for value in (manifest.claim_match or {}).get("project") or ()
+                )
+            open_rows = list(meta.get("latest_open_rows") or meta.get("open_rows") or ())
+            out.append(
+                {
+                    "path": group_path,
+                    "ref": str(meta.get("group") or "") or group_path,
+                    "title": str(meta.get("group_title") or ""),
+                    "open_count": int(meta.get("open_count") or 0),
+                    "first_open": meta.get("first_open"),
+                    "last_open": meta.get("last_open"),
+                    "latest_rows": open_rows[-2:],
+                    "latest_settled": meta.get("latest_settled"),
+                    **({"regressed": True} if meta.get("regressed") else {}),
+                    "collection": collection,
+                    "match_project": match_project,
+                }
+            )
+    return out
 
 
 # --------------------------------------------------------------------------
