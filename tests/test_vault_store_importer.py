@@ -1412,3 +1412,26 @@ def test_a_commit_of_bytes_read_before_a_newer_governed_write_is_skipped(
     assert rows(stored, "SELECT COUNT(*) FROM store_held") == [(0,)]
     assert imports(stored) == []
     assert settling.import_paths([ALPHA]).settled == 0
+
+
+def test_an_outside_class_on_a_cited_source_reaches_the_note_that_cites_it(stored, writer, projecting, importing):
+    """An editor that classifies a Source commits through the same lineage work as a tool write."""
+    from exomem.vault_store import page_lifetimes, page_sensitivity
+
+    source, note = "Knowledge Base/Sources/Lab.md", f"{NOTES}/Lab summary.md"
+    commit(writer, puts=(write.PagePut(source, b"---\ntype: source\n---\n# Lab\n"),))
+    derivation.drain(stored, writer)
+    commit(writer, puts=(write.PagePut(note, b"---\ntype: note\nsources: ['[[Lab]]']\n---\n# Lab summary\n"),))
+    derivation.drain(stored, writer)
+    projecting.run_pass()
+
+    (stored / source).write_bytes(b"---\ntype: source\nsensitivity: [health]\n---\n# Lab\n")
+    with library_scope():
+        importing.import_paths([source])
+    derivation.drain(stored, writer)
+
+    with read.request_snapshot(stored), read.snapshot(stored) as view:
+        identity = page_lifetimes.by_path(view.connection, [note])[note].identity
+        proof = page_sensitivity.current(view.connection, [(note, identity)]).get((note, identity))
+    assert imports(stored, source) == [(source, "outside editor")]
+    assert proof is not None and proof.classes.effective == frozenset({"health"})

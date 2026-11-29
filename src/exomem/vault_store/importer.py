@@ -60,7 +60,7 @@ from ..cli_ops import OpError
 from ..collection_store import edit_back
 from ..collection_store import ownership as collection_ownership
 from ..media_store import DEFER, SUPPRESS
-from . import media, ownership, projector, read, relationship_files, write
+from . import lineage_carry, media, ownership, projector, read, relationship_files, write
 from .projector import HELD_DELETE, HELD_EDIT, Facts, OnDisk, Runner
 
 if TYPE_CHECKING:
@@ -1052,6 +1052,10 @@ class Importer:
 
     @staticmethod
     def _not_owned(rel: str, refusal: OpError, report: ImportReport) -> None:
+        if refusal.code == lineage_carry.LineagePending.CODE:
+            # The file's lineage work is still running; the next sweep imports it.
+            report.deferred.append(rel)
+            return
         if refusal.code != write.NOT_OWNED:
             raise refusal
         report.unjudged[rel] = refusal.code

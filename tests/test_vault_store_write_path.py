@@ -1043,3 +1043,41 @@ def test_a_note_citing_a_classified_source_carries_and_then_inherits_its_classes
                                         post_commit_fanout=False)
         derivation.drain(served, writer)
     assert stored_note()[1] == frozenset({"health", "financial", "identity"})
+
+
+def test_a_note_bound_to_a_deleted_unresolved_source_resolves_once_its_claim_is_dropped(served, writer):  # noqa: F811
+    """An unresolved tombstone withholds its dependents, and an authored write that drops the claim frees them."""
+    from exomem.governance.principal import library_scope
+    from exomem.vault_store import page_lifetimes, page_sensitivity
+
+    source, note_path = "Knowledge Base/Sources/Scan.md", "Knowledge Base/Notes/Scan summary.md"
+    cited = "---\ntype: note\nsources: ['[[Scan]]']\n---\n# Scan summary\n"
+    # A legacy Source: its claim predates bindings, so its own classes are unresolved.
+    write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "legacy", lineage_planned=True, puts=(
+        write.PagePut(source, b"---\ntype: source\nsensitivity: [health]\nsources: ['[[Elsewhere]]']\n---\n# Scan\n"),)))
+    with library_scope():
+        derivation.drain(served, writer)
+        vault_module.batch_atomic_write([planned(served, note_path, cited)], vault_root=served, post_commit_fanout=False)
+        derivation.drain(served, writer)
+    # Deleting the unresolved Source leaves an unresolved tombstone.
+    write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "remove", deletes=(write.PageDelete(source),)))
+
+    def effective():
+        with read.request_snapshot(served), read.snapshot(served) as view:
+            body = view.page(note_path).body.decode()
+            identity = page_lifetimes.by_path(view.connection, [note_path])[note_path].identity
+            proof = page_sensitivity.current(view.connection, [(note_path, identity)]).get((note_path, identity))
+        return body, None if proof is None else proof.classes.effective
+
+    with library_scope():
+        derivation.drain(served, writer)
+        body, _ = effective()
+        kept = body.replace("type: note\n", "type: note\nsensitivity: [identity]\n", 1)
+        vault_module.batch_atomic_write([planned(served, note_path, kept)], vault_root=served, post_commit_fanout=False)
+        derivation.drain(served, writer)
+        assert effective()[1] is None  # still bound to the unknown: withheld
+        dropped = kept.replace("sources: ['[[Scan]]']\n", "")
+        vault_module.batch_atomic_write([planned(served, note_path, dropped)], vault_root=served,
+                                        post_commit_fanout=False)
+        derivation.drain(served, writer)
+    assert effective()[1] == frozenset({"health", "identity"})

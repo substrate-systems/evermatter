@@ -39,7 +39,10 @@ def create_schema(tx: Connection) -> None:
         fingerprint TEXT NOT NULL,
         graph_revision INTEGER UNIQUE CHECK (graph_revision > 0),
         state TEXT NOT NULL DEFAULT 'preparing'
-            CHECK (state IN ('preparing', 'walking', 'sealed', 'discarding', 'complete'))
+            CHECK (state IN ('preparing', 'walking', 'sealed', 'discarding', 'complete')),
+        -- The store thread that holds an unpublished slot, and until when on its monotonic clock.
+        tenure TEXT NOT NULL DEFAULT '',
+        lease REAL
     ) STRICT""")
     tx.execute("""CREATE TABLE IF NOT EXISTS lineage_pending (
         identity TEXT NOT NULL CHECK (identity != ''),
@@ -83,6 +86,26 @@ def begin_preparation(tx: Connection, prep: Preparation) -> None:
     )
     _available_state(tx, prep)
     lineage_bindings.compact(tx, prep.base_generation, derivation.BATCH_PAGES)
+
+
+def touch(tx: Connection, prep: Preparation, tenure: str, until: float) -> None:
+    """Record that this store thread still wants its slot, until `until` on its own monotonic clock."""
+    tx.execute("UPDATE lineage_intents SET tenure = ?, lease = ? WHERE generation = ? AND fingerprint = ?",
+               (tenure, until, prep.generation, prep.fingerprint))
+
+
+def abandoned(conn: Connection, tenure: str, now: float) -> Preparation | None:
+    """The unpublished slot, when an earlier store thread left it or its lease ran out."""
+    row = conn.execute(
+        "SELECT head.generation, intent.fingerprint, intent.tenure, intent.lease FROM lineage_head AS head "
+        "JOIN lineage_intents AS intent ON intent.generation = head.generation + 1 WHERE head.singleton = 1",
+    ).fetchone()
+    if row is None:
+        return None
+    base, fingerprint, holder, lease = row
+    if holder != tenure or lease is None or lease < now:
+        return Preparation(base, fingerprint)
+    return None
 
 
 def _state(conn: Connection, prep: Preparation) -> str:

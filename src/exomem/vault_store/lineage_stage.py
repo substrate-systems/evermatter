@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import time
+import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
 
@@ -18,6 +19,14 @@ from .lineage_plan import LineagePlan
 
 #: The share of a request's mutation hold that staging may spend, well under the 100 ms p99 hold bar.
 BUDGET_SECONDS = 0.030
+#: How long a slot stays this write's after its last touch; a retry comes well within it.
+LEASE_SECONDS = 60.0
+#: This process's store thread. A slot that another tenure left is abandoned, whatever its lease says.
+TENURE = uuid.uuid4().hex
+
+
+class SlotBusy(RuntimeError):
+    """Another write's lineage preparation holds the single slot; retry shortly."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -57,7 +66,8 @@ def prepare(
     deadline = clock() + budget_seconds
     prep = lineage_pending.Preparation(base_generation, fingerprint(plan))
     with transaction() as tx:
-        lineage_pending.begin_preparation(tx, prep)
+        _reserve(tx, prep, clock, deadline)
+        lineage_pending.touch(tx, prep, TENURE, clock() + LEASE_SECONDS)
         state = tx.execute("SELECT state FROM lineage_intents WHERE generation = ?", (prep.generation,)).fetchone()[0]
         births = dict(lineage_pending.births(tx, prep, list(plan.births)))
         if state == "preparing":
@@ -67,7 +77,24 @@ def prepare(
     with transaction() as tx:
         while not (sealed := lineage_pending.advance_preparation(tx, prep)) and clock() < deadline:
             pass
+        # The lease runs from the requester's last touch, never from the start of a walk.
+        lineage_pending.touch(tx, prep, TENURE, clock() + LEASE_SECONDS)
     return Staged(prep, sealed, births)
+
+
+def _reserve(tx, prep: lineage_pending.Preparation, clock, deadline: float) -> None:
+    """Take or resume the slot, discarding a slot its holder abandoned; a live slot is busy."""
+    try:
+        lineage_pending.begin_preparation(tx, prep)
+        return
+    except lineage_pending.PreparationChanged:
+        stale = lineage_pending.abandoned(tx, TENURE, clock())
+        if stale is None or stale == prep:
+            raise SlotBusy("Another write is preparing its lineage.") from None
+    while not lineage_pending.discard_preparation(tx, stale):
+        if clock() >= deadline:
+            raise SlotBusy("An abandoned lineage preparation is still being cleared.")
+    lineage_pending.begin_preparation(tx, prep)
 
 
 def _stage(

@@ -400,25 +400,6 @@ def _check_held(plan: _Plan) -> None:
                 raise vault.PathGuardError(code, "guarded content changed") from conflict
 
 
-def _stage_lineage(writer: CollectionWriter, root: Path, carried: Any) -> Any:
-    """Stage the batch's lineage plan within the staging budget; an unfinished walk asks for a retry."""
-    if carried is None or carried.plan is None or not carried.plan.needs_preparation:
-        return None
-    from . import lineage_stage
-
-    plan = carried.plan
-    with read.snapshot(root) as view:
-        base, = view.connection.execute("SELECT generation FROM lineage_head WHERE singleton = 1").fetchone()
-    commit_paths = sorted({*plan.births, *(path for path, page in plan.pages.items() if page.identity is not None)})
-    staged = lineage_stage.prepare(writer.handle.transaction, plan, base_generation=base, commit_paths=commit_paths)
-    if not staged.sealed:
-        raise lineage_carry.LineagePending(
-            f"{lineage_carry.LineagePending.code}: this write changes which pages inherit classes, and that work "
-            "is still running. Retry the write in a moment; it resumes where it stopped."
-        )
-    return staged.preparation
-
-
 def _validate(
     root: Path, writes: list[vault.PlannedWrite], vocabulary_auxiliaries: Any | None, *, final: bool
 ) -> None:
@@ -538,12 +519,11 @@ def _commit(
             expect=plan.expectations(),
             relationship_change=relationship_change,
             anchor_landings=anchor_landings,
-            lineage_preparation=_stage_lineage(writer, root, carried),
-            lineage_inputs=tuple((item.identity, item.path, item.revision, item.generation)
-                                 for item in carried.plan.inputs)
-            if carried is not None and carried.plan is not None else (),
+            lineage_preparation=lineage_carry.stage(writer, root, carried.plan) if carried is not None else None,
+            lineage_inputs=lineage_carry.inputs_of(carried.plan) if carried is not None else (),
             lineage_subject=next(iter(carried.plan.pages), None)
             if carried is not None and carried.plan is not None else None,
+            lineage_planned=carried is not None,
         )
         try:
             store_write.commit(writer, change)

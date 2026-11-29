@@ -123,3 +123,27 @@ def test_a_commit_refuses_when_a_cited_source_changed_after_the_plan(stored, wri
             lineage_inputs=inputs, lineage_subject=NOTE))
     with read.request_snapshot(stored), read.snapshot(stored) as view:
         assert view.bodies([NOTE]) == {}
+
+
+def test_a_preparation_left_uncommitted_holds_the_slot_only_until_its_lease_ends(stored, writer):  # noqa: F811
+    import pytest
+
+    from exomem.vault_store import lineage_stage
+
+    write.commit(writer, put(SOURCE, b"---\ntype: source\nsensitivity: [health]\n---\n# Clinic visit\n"))
+    other = "Knowledge Base/Notes/Other.md"
+    derivation.drain(stored, writer)
+    now = [1000.0]
+
+    def stage(path):
+        planned = _plan(stored, [lineage_plan.PageWrite(path, None, _note("Clinic visit", ["health"]))],
+                        visibility=_visibility([SOURCE]))
+        with derivation.scope(stored):
+            return lineage_stage.prepare(writer.handle.transaction, planned, base_generation=0, commit_paths=[path],
+                                         budget_seconds=5, clock=lambda: now[0])
+
+    assert stage(NOTE).sealed  # never committed: the client gave up
+    with pytest.raises(lineage_stage.SlotBusy):
+        stage(other)
+    now[0] += lineage_stage.LEASE_SECONDS + 1
+    assert stage(other).sealed

@@ -224,7 +224,7 @@ The store SHALL prepare the exact affected set outside the commit transaction, w
 
 ### Requirement: Every commit decides whether it needs a preparation
 
-Every canonical commit, from any writer, SHALL decide from its bytes whether it needs a preparation, and SHALL refuse a change that needs one and carries none.
+Every canonical commit, from any writer, SHALL decide from its bytes whether it needs a preparation, and SHALL NOT commit a change that needs one without it: the commit prepares an unplanned change itself, or refuses it with a retryable outcome.
 
 #### Scenario: An outside edit classifies a cited Source
 

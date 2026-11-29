@@ -298,6 +298,8 @@ class StoreChange:
     #: a refusal names. The commit refuses when any of them moved, so no carry-over uses an older class.
     lineage_inputs: tuple[tuple[str, str | None, int, int | None], ...] = ()
     lineage_subject: str | None = None
+    #: Set once a planner (the store batch path, or the commit itself) has run the lineage plan for this change.
+    lineage_planned: bool = False
 
     @property
     def paths(self) -> tuple[str, ...]:
@@ -1029,6 +1031,12 @@ def commit(
             "COLLECTION_STORE_BOUNDARY_REQUIRED",
             "a store commit needs the vault mutation boundary, which derived-row work does not hold",
         )
+    if not change.lineage_planned and change.lineage_preparation is None and not change.lineage_inputs:
+        # Any writer that did not plan its lineage gets the same plan here, so no class change commits
+        # without the work that keeps its dependents current.
+        from . import lineage_carry
+
+        change = lineage_carry.prepare_unplanned(writer, change)
     # Close the transaction before releasing capacity, including on rollback. The
     # source lookup and admission run before the first canonical mutation. A commit writes only the
     # vault store's tables (`_require_owned`), so the collections' release cache holds across it,
