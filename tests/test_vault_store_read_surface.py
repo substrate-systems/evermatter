@@ -770,6 +770,8 @@ def test_each_registered_read_uses_the_store(vault, monkeypatch, record_property
                 violations.append("off-thread snapshot")
             if events["machinery"]:
                 violations.append("file-mode machinery")
+            if events["checkpoints"]:
+                violations.append("file-mode graph checkpoint read")
             observations.append({
                 "caller": caller, "damage": damage, "violations": violations,
                 "events": events, "file_answer": before[caller], "expected_answer": expected[caller],

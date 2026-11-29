@@ -53,6 +53,7 @@ from exomem import (
     find,
     foreground_priority,
     graph_read_publication,
+    graph_sync,
     held_fs,
     lexstore,
     memory_refs,
@@ -218,6 +219,7 @@ def record_store_reads(root, monkeypatch, *, page_paths=None):
     """
     events = {name: [] for name in (
         "page_io", "sidecars", "snapshots", "snapshot_threads", "request_threads", "machinery",
+        "checkpoints",
     )}
 
     bases = (Path(root), Path(root).resolve())
@@ -310,7 +312,19 @@ def record_store_reads(root, monkeypatch, *, page_paths=None):
             events["sidecars"].append(str(database))
         return real_connect(database, *arguments, **keywords)
 
+    def reading_checkpoint(name, real):
+        """A file-mode graph checkpoint or acknowledgement read, recorded; the read still answers."""
+
+        def read(*arguments, **keywords):
+            events["checkpoints"].append(name)
+            return real(*arguments, **keywords)
+
+        return read
+
     with monkeypatch.context() as patch:
+        # The two readers that every graph_sync checkpoint and acknowledgement read passes through.
+        for name in ("checkpoint_state", "acknowledgement_state"):
+            patch.setattr(graph_sync, name, reading_checkpoint(name, getattr(graph_sync, name)))
         for owner_module, name in (
             (epistemic_graph, "graph_lag"),
             (epistemic_graph, "schedule_background_rebuild"),
@@ -393,6 +407,7 @@ def test_each_graph_reader_answers_from_the_store_as_it_answers_in_file_mode(
         in_store_mode = answers_for_both_callers(vault)
         assert SENTINEL.decode().strip() not in json.dumps(in_store_mode, default=str)
         assert events["machinery"] == []
+        assert events["checkpoints"] == []
         # Retain this regression's original stat contract; the surface test also checks opens.
         assert not [event for event in events["page_io"] if event[0] in ("stat", "lstat")]
         assert events["sidecars"] == []
