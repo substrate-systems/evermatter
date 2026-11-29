@@ -47,8 +47,11 @@ from .mutation_timings import MutationTimings, write_timings_enabled
 from .vault_store import mode as store_mode
 from .vault_store import read as store_read
 from .vault_store import relationships as stored_relationships
+from .vault_store import unit_anchors
 
-ObserveOperation = Literal["add", "update", "remove", "validate", "supersede", "assess"]
+ObserveOperation = Literal[
+    "add", "insert", "update", "remove", "validate", "supersede", "assess", "embed", "move"
+]
 _OPERATIONS: tuple[str, ...] = get_args(ObserveOperation)
 _HEADING_RE = re.compile(r"^(#{1,6})[ \t]+(.*?)[ \t]*#*[ \t]*$")
 _FENCE_RE = re.compile(r"^ {0,3}(?P<fence>`{3,}|~{3,})(?P<info>.*)$")
@@ -136,6 +139,7 @@ def observe_memory(
     span: str | None = None,
     expected_fingerprint: str | None = None,
     expected_hash: str | None = None,
+    expected_revision: int | None = None,
     transition_token: str | None = None,
     relation_disposition: str | None = None,
     relation_review_hash: str | None = None,
@@ -156,6 +160,50 @@ def observe_memory(
             "INVALID_OBSERVE_OPERATION",
             f"operation must be one of: {', '.join(_OPERATIONS)}",
         )
+    if op in {"embed", "move"}:
+        from . import unit_embeds, unit_moves
+
+        if (
+            not unit_ref
+            or unit
+            or span
+            or validate_only
+            or any(
+                value is not None
+                for value in (
+                    category,
+                    content,
+                    kind,
+                    tags,
+                    context,
+                    relations,
+                    verdict,
+                    check_by,
+                    as_of,
+                    until,
+                    id,
+                    relation_disposition,
+                    relation_review_hash,
+                    relation_review_reason,
+                    transition_token,
+                    target_fingerprints,
+                )
+            )
+        ):
+            raise ObserveMemoryError(
+                "INVALID_OBSERVE_INPUT",
+                f"{op} requires the destination path and exact home unit reference",
+            )
+        relocate = unit_embeds.embed if op == "embed" else unit_moves.move
+        return relocate(
+            vault_root,
+            path=path,
+            unit_ref=unit_ref,
+            expected_hash=expected_hash,
+            expected_revision=expected_revision,
+            expected_fingerprint=expected_fingerprint,
+            reason=reason,
+        )
     # Only these operations have a preview entry; elsewhere the surface would queue
     # and report a preview as a write.
     if validate_only and op not in {"supersede", "assess"}:
@@ -164,6 +212,11 @@ def observe_memory(
             f"validate_only previews a supersede or assess; preview {op} as operation validate",
         )
     previewing = op == "validate" or bool(validate_only)
+    store_edges = store_mode.store_mode_for_reads(vault_root)
+    if op == "insert" and not store_edges:
+        raise ObserveMemoryError(
+            "UNIT_STORE_MODE_REQUIRED", "this operation requires a store-mode vault"
+        )
     if unit is not None and unit_ref:
         raise ObserveMemoryError(
             "INVALID_OBSERVE_INPUT",
@@ -217,7 +270,7 @@ def observe_memory(
             "UNIT_REFERENCE_REQUIRED",
             f"{op} requires the current unit_ref",
         )
-    if op in {"update", "remove"} and unit is None and (
+    if not store_edges and op in {"update", "remove"} and unit is None and (
         not expected_hash or not expected_fingerprint
     ):
         raise ObserveMemoryError(
@@ -247,7 +300,7 @@ def observe_memory(
             "remove accepts only the parent, unit reference, and drift guards",
         )
     proposal_mode = _proposal_mode(op, unit_ref=unit_ref, unit=unit)
-    if proposal_mode in {"add", "update"}:
+    if proposal_mode in {"add", "insert", "update"}:  # nosemgrep: ep-word-membership -- enum.
         # These are the closed required argument fields, spelled by the serving surface.
         missing = {}
         if category is None or not str(category).strip():
@@ -269,6 +322,12 @@ def observe_memory(
         except provenance.OriginError as error:
             raise ObserveMemoryError(error.code, error.reason) from error
 
+    alias = unit_anchors.lookup(vault_root, unit_ref) if unit_ref else None
+    alias_admitted = alias is not None and alias.parent_path in egress.full_release_among(
+        vault_root, (alias.parent_path,),
+    )
+    if alias is not None and alias_admitted:
+        path = alias.parent_path
     try:
         editable = edit.load_editable(vault_root, path, expected_hash=expected_hash)
     except edit.EditError as error:
@@ -306,8 +365,21 @@ def observe_memory(
         code = "STALE_PARENT_HASH" if error.code == "STALE_EDIT" else error.code
         raise ObserveMemoryError(code, error.reason) from error
 
+    stored_page = store_read.owned_meta(vault_root, editable.rel_path) if store_edges else None
+    if expected_revision is not None and (
+        stored_page is None
+        or type(expected_revision) is not int
+        or stored_page.revision != expected_revision
+    ):
+        raise ObserveMemoryError(
+            "STALE_PAGE_REVISION", "the parent does not have the expected revision; read it again",
+        )
+    if stored_page is not None and stored_page.sha256 != editable.raw_hash:
+        raise ObserveMemoryError("STALE_PARENT_HASH", "the parent changed while it was read")
     current = semantic_index.selected_parent_index_state(
-        vault_root, editable.rel_path, source=editable.original_text
+        vault_root,
+        editable.rel_path,
+        source=editable.raw_text if stored_page is not None else editable.original_text,
     )
     language = _page_language(current)
     current_unit = None
@@ -323,10 +395,16 @@ def observe_memory(
                 definitions_unavailable=current.definitions_unavailable,
             )
     if unit_ref:
-        resolution = current.document.resolve_unit(
-            unit_ref,
-            expected_fingerprint=expected_fingerprint,
-        )
+        if alias is None:
+            resolution = current.document.resolve_unit(
+                unit_ref, expected_fingerprint=expected_fingerprint
+            )
+        elif alias_admitted:
+            resolution = unit_anchors.resolve(
+                current.document, unit_ref, alias, expected_fingerprint=expected_fingerprint
+            )
+        else:
+            resolution = unit_anchors.hidden(unit_ref)
         if resolution.status != "found" or resolution.unit is None:
             if current.definitions_unavailable and (resolution.status == "missing" or (
                 resolution.status == "stale" and resolution.actual_fingerprint is None
@@ -337,21 +415,48 @@ def observe_memory(
                     "are unavailable",
                     "Restore admitted definitions and read the unit again.",
                 )
+            status = resolution.status
+            if (
+                store_edges
+                and status == "missing"
+                and semantic_units.fingerprint_bound_parent(unit_ref)
+            ):
+                status = "stale"
             code = {
                 "stale": "STALE_UNIT_REFERENCE",
                 "ambiguous": "AMBIGUOUS_UNIT_REFERENCE",
                 "missing": "UNIT_NOT_FOUND",
-            }.get(resolution.status, "UNIT_NOT_FOUND")
+            }.get(status, "UNIT_NOT_FOUND")
             raise ObserveMemoryError(
                 code,
-                f"unit reference is {resolution.status}; re-read the parent and retry",
+                f"unit reference is {status}; re-read the parent and retry",
             )
         current_unit = resolution.unit
+
+    position_unit = current_unit if op == "insert" else None
+    position_anchor = None
+    if position_unit is not None:
+        current_unit = None
 
     frontmatter, body, _ = vault.parse_frontmatter(editable.original_text)
     if current_unit is not None and proposal_mode in {"update", "remove"}:
         _guard_nested_observation_span(body, current_unit)
-    store_edges = store_mode.store_mode_for_reads(vault_root)
+    reserved_anchors = set()
+    historical_names = None
+    if stored_page is not None:
+        with store_read.snapshot(vault_root) as snapshot:
+            reserved_anchors = stored_relationships.anchor_names(
+                snapshot.connection, (editable.rel_path,),
+            ).get(editable.rel_path, set())
+        historical_names = unit_anchors.name_reservations(
+            vault_root, current.document.parent_ref, stored_page.revision,
+        )
+    if "^" in body and (
+        current_unit is None or current_unit.anchor is None or op == "supersede" or id is not None
+    ):
+        reserved_anchors.update(
+            marker.name for marker in markdown_regions.obsidian_blocks(body).names
+        )
     stored_arguments: tuple[unit_edges.Edge, ...] = ()
     target_anchor: str | None = None
     removed_unit = None
@@ -379,10 +484,19 @@ def observe_memory(
             for unit in current.document.units
             if unit.anchor
         }
+        existing_anchors.update(reserved_anchors)
         resolved = (
-            _span_claim_target(body, str(span), current.document, existing_anchors)
+            _span_claim_target(
+                body,
+                str(span),
+                current.document,
+                existing_anchors,
+                historical_names=historical_names,
+            )
             if span is not None
-            else _resolved_claim(body, current_unit, existing_anchors)
+            else _resolved_claim(
+                body, current_unit, existing_anchors, historical_names=historical_names
+            )
         )
         if op == "supersede":
             assert content is not None
@@ -447,6 +561,7 @@ def observe_memory(
                 normalized_context,
                 normalized_relations,
                 existing_anchors,
+                historical_names=historical_names,
             )
             rendered = _render_unit(
                 kind=selected_kind,
@@ -497,7 +612,7 @@ def observe_memory(
                 rendered = _render_unit(
                     kind=selected_kind,
                     category=normalized_category,
-                    content=normalized_content,
+                    content=_preserve_block_names(normalized_content, resolved.unit),
                     tags=normalized_tags,
                     context=normalized_context,
                     relations=normalized_relations,
@@ -558,7 +673,7 @@ def observe_memory(
                 rendered = _render_unit(
                     kind=selected_kind,
                     category=normalized_category,
-                    content=normalized_content,
+                    content=_preserve_block_names(normalized_content, resolved.unit),
                     tags=normalized_tags,
                     context=normalized_context,
                     relations=normalized_relations,
@@ -732,7 +847,13 @@ def observe_memory(
             for unit in current.document.units
             if unit.anchor and unit is not current_unit
         }
-        requested_anchor = _requested_anchor(id, existing_anchors)
+        existing_anchors.update(reserved_anchors)
+        if current_unit is not None:
+            existing_anchors.discard(current_unit.anchor)
+        keeping_name = current_unit is not None and id == current_unit.anchor
+        requested_anchor = _requested_anchor(
+            id, existing_anchors, historical_names=None if keeping_name else historical_names
+        )
         target_anchor = requested_anchor or (
             current_unit.anchor
             if current_unit is not None and current_unit.anchor
@@ -743,13 +864,18 @@ def observe_memory(
                 normalized_tags,
                 normalized_context,
                 normalized_relations,
-                existing_anchors,
+                existing_anchors, historical_names=historical_names,
             )
         )
 
         def render(heading_level: int) -> str:
+            content = (
+                normalized_content
+                if compact
+                else _preserve_block_names(normalized_content, current_unit)
+            )
             return _render_unit(
-                kind=selected_kind, category=normalized_category, content=normalized_content,
+                kind=selected_kind, category=normalized_category, content=content,
                 tags=normalized_tags, context=normalized_context, relations=normalized_relations,
                 anchor=target_anchor, verdict=normalized_verdict, check_by=normalized_check_by,
                 as_of=normalized_as_of, until=normalized_until, preserved=preserved_metadata,
@@ -757,7 +883,21 @@ def observe_memory(
             )
 
         compact = selected_kind in semantic_kinds.compact_kinds()
-        if dated_default_kind is not None:
+        if position_unit is not None:
+            after_body = _insert_after_unit(
+                body, position_unit, render(position_unit.level or 2), compact=compact
+            )
+            if position_unit.anchor is None:
+                position = _resolved_claim(
+                    body,
+                    position_unit,
+                    existing_anchors | {target_anchor},
+                    historical_names=historical_names,
+                )
+                position_anchor = position.anchor
+                for start, stop, value in reversed(position.edits):
+                    after_body = after_body[:start] + value + after_body[stop:]
+        elif dated_default_kind is not None:
             insertion_body = body if current_unit is None else _remove_unit(
                 body, current_unit.span.start_offset, current_unit.span.end_offset,
             )
@@ -864,7 +1004,16 @@ def observe_memory(
     )
     if unchanged_unit:
         after_body = body
-    if (store_edges and target_anchor is not None
+    if (
+        stored_page is not None
+        and removed_unit is not None
+        and proposal_mode == "remove"
+        and removed_unit.anchor
+    ):
+        relationship_plan = unit_edges.plan_retire(
+            vault_root, (editable.rel_path, removed_unit.anchor, current.parent_ref), reason=reason,
+        )
+    elif (store_edges and target_anchor is not None
             and (stored_arguments or replace_stored)):
         predecessor_anchor = resolved.unit.anchor if op == "supersede" and resolved.unit else None
         try:
@@ -909,12 +1058,27 @@ def observe_memory(
                     stamp=temporal.stamp(authored_day),
                     timings=timings,
                     relationship_plan=relationship_plan,
+                    retire_units=(removed_unit.unit_ref,)
+                    if removed_unit is not None and removed_unit.unit_ref
+                    else (),
                 )
         except semantic_writes.SemanticWriteError as error:
             raise ObserveMemoryError(error.code, error.reason) from error
 
+        source_unit = resolved.unit if op in {"supersede", "assess"} else current_unit
+        anchor_target = source_unit or position_unit
         access_tier = access.access_tier(vault_root, editable.rel_path)
         if access_tier != access.TIER_READ_WRITE:
+            if (
+                stored_page is not None
+                and anchor_target is not None
+                and anchor_target.anchor is None
+                and op != "remove"
+            ):
+                raise ObserveMemoryError(
+                    "UNIT_PAGE_NOT_WRITABLE",
+                    f"The unit needs an anchor in {editable.rel_path}, which cannot be edited.",
+                )
             # Same refusal code as an untyped page (compatibility), but a caller
             # cannot act on this one the way it can act on schema history: the
             # tier itself forbids the write, whatever the page's compiled type,
@@ -1009,6 +1173,56 @@ def observe_memory(
                 warnings=link_warnings,
             )
 
+        if stored_page is not None:
+            from .vault_store.write import Expect
+
+            alias_anchor = resolved.anchor if op == "supersede" else target_anchor
+            landings = (
+                list(relationship_plan.anchor_landings) if relationship_plan is not None else []
+            )
+            if source_unit is not None and source_unit.anchor is None and source_unit.unit_ref:
+                if alias_anchor is None:
+                    taken = {item.anchor for item in current.document.units} | reserved_anchors
+                    alias_anchor = _resolved_claim(
+                        body, source_unit, taken, historical_names=historical_names
+                    ).anchor
+                landings.append(
+                    unit_anchors.AnchorLanding.proposed(
+                        source_unit.unit_ref,
+                        editable.rel_path,
+                        alias_anchor,
+                        current.parent_ref,
+                        require_projected=False,
+                        semantic_fingerprint=source_unit.fingerprint,
+                    )
+                )
+            if position_anchor is not None and position_unit is not None and position_unit.unit_ref:
+                landings.append(
+                    unit_anchors.AnchorLanding.proposed(
+                        position_unit.unit_ref,
+                        editable.rel_path,
+                        position_anchor,
+                        current.parent_ref,
+                        require_projected=False,
+                        semantic_fingerprint=position_unit.fingerprint,
+                    )
+                )
+            metas = {editable.rel_path: stored_page}
+            other_paths = {landing.identity.parent_path for landing in landings} - metas.keys()
+            if other_paths:
+                with store_read.snapshot(vault_root) as snapshot:
+                    metas.update(snapshot.page_metas(other_paths))
+                if not other_paths <= metas.keys():
+                    raise _relationship_end_missing()
+            preflight = replace(
+                preflight,
+                anchor_landings=tuple(landings),
+                store_expectations={
+                    path: Expect(revision=meta.revision, sha256=meta.sha256)
+                    for path, meta in metas.items()
+                },
+            )
+
         try:
             relation_intent = f"\0{relationship_plan.digest}" if relationship_plan else ""
             log_plan = vault.plan_log_writes(
@@ -1044,10 +1258,11 @@ def observe_memory(
         except semantic_writes.SemanticWriteError as error:
             raise ObserveMemoryError(error.code, error.reason) from error
         except OpError as error:
-            if error.code == stored_relationships.ALREADY_SUPERSEDED:
-                successor = _unit_by_anchor(current.document, error.details.get("successor_anchor"))
-                if successor is not None:
-                    raise _already_superseded(successor) from error
+            if error.code != stored_relationships.ALREADY_SUPERSEDED:
+                raise
+            successor = _unit_by_anchor(current.document, error.details.get("successor_anchor"))
+            if successor is not None:
+                raise _already_superseded(successor) from error
             raise ObserveMemoryError(error.code, error.message, error.remediation) from error
         link_warnings.extend(committed.review_field_warnings())
 
@@ -1143,6 +1358,7 @@ def page_units(vault_root: Path, page: dict[str, Any]) -> Any:
     return [
         {
             "id": unit_id(unit),
+            "unit_ref": unit.unit_ref,
             "category": unit.category,
             "text": unit.content,
             "as_of": unit.as_of,
@@ -1232,7 +1448,12 @@ class _ResolvedClaim:
 
 
 def _resolved_claim(
-    body: str, unit: Any, existing_anchors: set[str | None],
+    body: str,
+    unit: Any,
+    existing_anchors: set[str | None],
+    *,
+    historical_names: unit_anchors.NameReservations | None = None,
+    anchor_revision: int | None = None,
 ) -> _ResolvedClaim:
     """A parsed unit as a claim target, gaining an anchor by splice when it has none."""
     category = unit.category_key or _canonical_category(unit.category or "")
@@ -1248,6 +1469,8 @@ def _resolved_claim(
             unit.context,
             (),
             existing_anchors,
+            historical_names=historical_names,
+            anchor_revision=anchor_revision,
         )
         if unit.form == "compact":
             edits = ((unit.span.end_offset, unit.span.end_offset, f" ^{anchor}"),)
@@ -1267,6 +1490,7 @@ def _resolved_claim(
 
 def _span_claim_target(
     body: str, span: str, document: Any, existing_anchors: set[str | None],
+    *, historical_names: unit_anchors.NameReservations | None = None,
 ) -> _ResolvedClaim:
     """The claim an exact span names: a unit it sits in, or the list item it converts."""
     targets = [
@@ -1292,7 +1516,9 @@ def _span_claim_target(
         )
     target = matches[0]
     if target.unit is not None:
-        return _resolved_claim(body, target.unit, existing_anchors)
+        return _resolved_claim(
+            body, target.unit, existing_anchors, historical_names=historical_names
+        )
     if target.refusal is not None:
         raise ObserveMemoryError("SUPERSEDE_TARGET_NOT_A_CLAIM", *_not_a_claim(target.refusal))
     if target.category is None:
@@ -1302,7 +1528,9 @@ def _span_claim_target(
             "Move the claim under a section that names a category, or pass "
             "`unit` naming the unit directly.",
         )
-    anchor, conversion = claim_conversion(target, existing_anchors)
+    anchor, conversion = claim_conversion(
+        target, existing_anchors, historical_names=historical_names
+    )
     return _ResolvedClaim(
         unit=None,
         anchor=anchor,
@@ -1351,6 +1579,7 @@ def _not_a_claim(refusal: semantic_units.ClaimRefusal) -> tuple[str, str]:
 
 def claim_conversion(
     target: semantic_units.ClaimTarget, existing_anchors: set[str | None],
+    *, historical_names: unit_anchors.NameReservations | None = None,
 ) -> tuple[str, tuple[int, int, str]]:
     """The anchor a convertible claim item gains and the splice that makes it a compact unit.
 
@@ -1362,6 +1591,7 @@ def claim_conversion(
     category = str(target.category)
     anchor = _generated_anchor(
         semantic_kinds.compact_kind(), category, item.text, (), None, (), existing_anchors,
+        historical_names=historical_names,
     )
     existing_anchors.add(anchor)
     return anchor, (item.start, item.end, f"{item.indent}- [{category}] {item.text} ^{anchor}")
@@ -1418,22 +1648,60 @@ class _RelationshipPage:
     raw: str
     state: semantic_index.SemanticParentIndexState
     guard: vault.PathGuard | None = None
-    anchored: dict[str, str] = _field(default_factory=dict)
+    anchored: dict[str, tuple[str, str | None]] = _field(default_factory=dict)
     edits: list[tuple[int, int, str]] = _field(default_factory=list)
     used: set[str | None] | None = None
+    historical_names: unit_anchors.NameReservations | None = None
+    anchor_revision: int | None = None
 
-    def anchor(self, unit: semantic_units.SemanticUnit) -> str:
+    def reserve_names(self, extra: set[str]) -> None:
+        if self.used is None:
+            self.used = {unit.anchor for unit in self.state.document.units}
+            if "^" in self.state.body:
+                self.used.update(
+                    marker.name
+                    for marker in markdown_regions.obsidian_blocks(self.state.body).names
+                )
+        self.used.update(extra)
+
+    def anchor(
+        self,
+        unit: semantic_units.SemanticUnit,
+        *,
+        before: semantic_units.SemanticUnit | None = None,
+    ) -> str:
         if unit.anchor is not None:
             return unit.anchor
-        assert unit.unit_ref is not None
-        if unit.unit_ref not in self.anchored:
-            if self.used is None:
-                self.used = {item.anchor for item in self.state.document.units if item.anchor}
-            resolved = _resolved_claim(self.state.body, unit, self.used)
+        binding = before if before is not None else unit
+        reference = binding.unit_ref
+        assert reference is not None
+        if reference not in self.anchored:
+            self.reserve_names(set())
+            assert self.used is not None
+            resolved = _resolved_claim(
+                self.state.body, unit, self.used, historical_names=self.historical_names,
+                anchor_revision=self.anchor_revision,
+            )
             self.edits.extend(resolved.edits)
-            self.anchored[unit.unit_ref] = resolved.anchor
+            self.anchored[reference] = resolved.anchor, binding.fingerprint
             self.used.add(resolved.anchor)
-        return self.anchored[unit.unit_ref]
+        return self.anchored[reference][0]
+
+
+def _unchanged_staged_end(
+    current: semantic_units.SemanticUnitDocument,
+    staged: semantic_units.SemanticUnitDocument,
+    fragment: str,
+) -> tuple[semantic_units.SemanticUnit | None, semantic_units.SemanticUnit | None]:
+    """Carry an admitted anonymous end through an edit of a different occurrence."""
+    original = current.resolve_fragment(fragment).unit
+    if original is None or original.unit_ref is None:
+        return None, None
+    identity = original.form, original.source_hash
+    if sum((unit.form, unit.source_hash) == identity for unit in current.units) != 1:
+        return None, None
+    matches = [unit for unit in staged.units if (unit.form, unit.source_hash) == identity]
+    return (matches[0], original) if len(matches) == 1 else (None, None)
 
 
 def _plan_stored_relationships(
@@ -1448,7 +1716,9 @@ def _plan_stored_relationships(
     source = editable.original_text[:len(editable.original_text) - len(original_body)] + body
     primary = _RelationshipPage(source, current)
     if body != initial_body and arguments:
-        primary.state = semantic_index.selected_parent_index_state(root, source_path, source=source)
+        primary.state = semantic_index.selected_parent_index_state(
+            root, source_path, source=source, bind_references=False,
+        )
     pages = {source_path: primary}
     targets: list[tuple[str, unit_edges.End]] = []
     registry = _relationship_registry(current)
@@ -1478,15 +1748,58 @@ def _plan_stored_relationships(
                 raise _relationship_end_missing()
             locators.append((kind, locator.partition("#")[0], fragment))
         unit_paths = {path for _, path, fragment in locators if fragment is not None}
-        if unit_paths and egress.caller_restricted(root):
+        restricted = bool(unit_paths) and egress.caller_restricted(root)
+        if restricted:
             if egress.full_release_among(root, unit_paths) != unit_paths:
                 raise _relationship_end_missing()
+        for path in sorted(unit_paths - pages.keys()):
+            pages[path] = _read_relationship_page(root, path)
+        references = {
+            (path, fragment): semantic_units._anchored_unit_ref(parent, fragment.removeprefix("^"))
+            for _, path, fragment in locators
+            if fragment is not None and (parent := pages[path].state.document.parent_ref)
+        }
+        anchor_names = {}
+        aliases = {}
+        metas = {}
+        if unit_paths:
+            with store_read.snapshot(root) as snapshot:
+                aliases = unit_anchors.lookup_many(snapshot.connection, references.values())
+                alias_paths = {target.parent_path for target in aliases.values()}
+                if restricted and egress.full_release_among(root, alias_paths) != alias_paths:
+                    raise _relationship_end_missing()
+                anchor_names = stored_relationships.anchor_names(
+                    snapshot.connection, unit_paths | alias_paths
+                )
+                metas = snapshot.page_metas(unit_paths | alias_paths)
+            for path, names in anchor_names.items():
+                if path in pages:
+                    pages[path].reserve_names(names)
         for kind, path, fragment in locators:
             request_budget.checkpoint()
+            reference = references.get((path, fragment)) if fragment is not None else None
+            alias = aliases.get(reference)
+            if alias is not None:
+                path = alias.parent_path
             if path not in pages:
-                pages[path] = _read_relationship_page(root, path)
+                page = pages[path] = _read_relationship_page(root, path)
+                page.reserve_names(anchor_names.get(path, set()))
             page = pages[path]
-            unit = None if fragment is None else page.state.document.resolve_fragment(fragment).unit
+            if (meta := metas.get(path)) is not None:
+                # Use one batch of revisions for all new ends. Preflight checks their exact names.
+                page.anchor_revision = meta.revision
+            unit = None
+            target_before = None
+            if alias is not None:
+                unit = unit_anchors.resolve(page.state.document, reference, alias).unit
+            elif fragment is not None:
+                if (path == source_path and page.state is not current and reference is not None
+                        and semantic_units.fingerprint_bound_parent(reference)):
+                    unit, target_before = _unchanged_staged_end(
+                        current.document, page.state.document, fragment
+                    )
+                else:
+                    unit = page.state.document.resolve_fragment(fragment).unit
             if fragment is not None and unit is None:
                 raise _relationship_end_missing()
             definition = semantic_contract._registry_resolution(
@@ -1498,7 +1811,7 @@ def _plan_stored_relationships(
                 raise ObserveMemoryError(
                     "INVALID_SEMANTIC_RELATION", "the relation type is unavailable for these ends",
                 )
-            target_anchor = page.anchor(unit) if unit is not None else None
+            target_anchor = page.anchor(unit, before=target_before) if unit is not None else None
             targets.append((
                 definition.canonical, unit_edges.End(path, target_anchor, page.state.parent_ref),
             ))
@@ -1528,6 +1841,16 @@ def _plan_stored_relationships(
             preserved_types=registry.keys_with("replaces"),
             supersession_check=supersession_check,
         )
+        if plan is not None and any(page.anchored for page in pages.values()):
+            landings = tuple(
+                unit_anchors.AnchorLanding.proposed(
+                    reference, path, anchor, page.state.parent_ref, require_projected=False,
+                    semantic_fingerprint=fingerprint,
+                )
+                for path, page in pages.items()
+                for reference, (anchor, fingerprint) in page.anchored.items()
+            )
+            plan = replace(plan, anchor_landings=landings)
     return semantic_units.apply_splices(body, primary.edits), plan
 
 
@@ -1925,6 +2248,8 @@ def _core_kinds_remediation() -> str:
 
 def _proposal_mode(op: str, *, unit_ref: str | None, unit: str | None) -> str:
     """The operation as the write handles it: a preview that names a unit previews an update."""
+    if op == "insert":
+        return "add"
     return "update" if op == "validate" and (unit_ref or unit) else op
 
 
@@ -2225,7 +2550,12 @@ def _preserved_metadata(current: Any | None) -> tuple[tuple[str, str], ...]:
     )
 
 
-def _requested_anchor(value: str | None, existing: set[str | None]) -> str | None:
+def _requested_anchor(
+    value: str | None,
+    existing: set[str | None],
+    *,
+    historical_names: unit_anchors.NameReservations | None = None,
+) -> str | None:
     if value is None:
         return None
     anchor = str(value).strip()
@@ -2236,7 +2566,7 @@ def _requested_anchor(value: str | None, existing: set[str | None]) -> str | Non
             "Use 1-64 ASCII letters, digits, or hyphens, beginning and ending "
             "alphanumeric.",
         )
-    if anchor in existing:
+    if anchor in existing or (historical_names is not None and historical_names.contains(anchor)):
         raise ObserveMemoryError(
             "DUPLICATE_SEMANTIC_ANCHOR",
             f"another semantic unit on this parent already uses anchor {anchor!r}",
@@ -2253,6 +2583,9 @@ def _generated_anchor(
     context: str | None,
     relations: tuple[tuple[str, str], ...],
     existing: set[str | None],
+    *,
+    historical_names: unit_anchors.NameReservations | None = None,
+    anchor_revision: int | None = None,
 ) -> str:
     payload = json.dumps(
         [kind, category, content, tags, context, relations],
@@ -2261,12 +2594,37 @@ def _generated_anchor(
     )
     prefix = "obs" if kind in semantic_kinds.compact_kinds() else "unit"
     base = f"{prefix}-{hashlib.sha256(payload.encode('utf-8')).hexdigest()[:12]}"
-    candidate = base
-    occurrence = 2
-    while candidate in existing:
-        candidate = f"{base}-{occurrence}"
-        occurrence += 1
-    return candidate
+    if anchor_revision is not None:
+        base = unit_anchors.revision_name(base, anchor_revision)
+    if historical_names is not None:
+        return historical_names.allocate((base,), existing)[0]
+    return semantic_units.available_name(base, existing)
+
+
+def _preserve_block_names(content: str, prior: semantic_units.SemanticUnit | None) -> str:
+    """Keep existing Obsidian block names when the unit body is rendered again."""
+    if prior is None:
+        return content
+    if prior.form == "rich":
+        if not prior.block_names:
+            return content
+        previous = prior.span.text[semantic_blocks.body_offset(prior.span.text):]
+        if content == prior.content:
+            return previous
+        return markdown_regions.retain_block_names(previous, content)
+    if not prior.anchor:
+        return content
+    blocks = markdown_regions.obsidian_blocks(content)
+    if any(block.name == prior.anchor for block in blocks.names):
+        return content
+    offset = blocks.first_paragraph_end
+    if offset is None:
+        raise ObserveMemoryError(
+            "UNIT_EMBED_NO_PARAGRAPH",
+            "the promoted unit needs a paragraph for its existing block ID",
+            "Include a paragraph in the promoted unit's content.",
+        )
+    return content[:offset] + f" ^{prior.anchor}" + content[offset:]
 
 
 def _render_unit(
@@ -2363,6 +2721,23 @@ def _insert_observation(body: str, point: int, rendered: str) -> str:
     separator = "" if before.endswith("\n\n") else "\n" if before.endswith("\n") else "\n\n"
     tail = "\n" if not after else "\n\n"
     return before + separator + rendered + tail + after
+
+
+def _insert_after_unit(
+    body: str, position: semantic_units.SemanticUnit, rendered: str, *, compact: bool,
+) -> str:
+    """Insert at the named unit without changing the meaning of the surrounding Markdown."""
+    end = position.span.end_offset
+    outline = markdown_regions.block_headings(body)
+    next_heading = next((start for start, _, _ in outline if start >= end), len(body))
+    if (compact and position.form == "rich") or (not compact and body[end:next_heading].strip()):
+        raise ObserveMemoryError(
+            "UNIT_INSERT_POSITION_INVALID",
+            "that position would change the surrounding Markdown units",
+            "Choose a unit with the same form or omit the reference "
+            "to insert at the end of its section.",
+        )
+    return _insert_observation(body, end, rendered)
 
 
 def _end_placement_notice(preview: bool) -> str:
@@ -2581,14 +2956,22 @@ def _assert_round_trip(
     preserved: tuple[tuple[str, str], ...] = (),
 ) -> None:
     relation_values = tuple((item.kind, item.target) for item in unit.relations)
+    compact = kind in semantic_kinds.compact_kinds()
+    authored_names: set[str] = set()
+    if not compact and "^" in content:
+        # A rich block name is authored syntax. The parser compares the logical body without it.
+        blocks = markdown_regions.obsidian_blocks(content)
+        content = blocks.without_names(content).strip()
+        authored_names.update(block.name for block in blocks.names)
     common_matches = bool(
         unit.kind == kind
         and unit.category_key == category
         and unit.content == content
+        and authored_names.issubset(unit.block_names)
         and unit.anchor == anchor
         and relation_values == relations
     )
-    if kind in semantic_kinds.compact_kinds():
+    if compact:
         matches = common_matches and unit.tags == tags and unit.context == context
     else:
         # Preserved rows are part of the expectation, so a reconstruction that

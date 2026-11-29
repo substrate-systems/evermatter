@@ -17,6 +17,7 @@ import time
 import weakref
 from collections import deque
 from collections.abc import Callable, Iterator
+from concurrent.futures import Future
 from contextlib import AbstractContextManager, ExitStack, closing, contextmanager, suppress
 from functools import wraps
 from pathlib import Path
@@ -1357,6 +1358,26 @@ def _server(root):
         return server
 
 
+def offer_unit_anchors(root, requests) -> int:
+    """Use an existing store thread only. Return the count that did not fit."""
+    server = _SERVERS.get(root) or _SERVERS.get(Path(root).resolve())
+    if server is None:
+        return len(requests)
+    dropped = server._anchor_inbox.offer(requests)
+    if dropped < len(requests):
+        server._anchor_wake.set()
+        _wake_anchor_tick(server)
+    return dropped
+
+
+def _wake_anchor_tick(server) -> None:
+    if server._condition.acquire(blocking=False):
+        try:
+            server._condition.notify()
+        finally:
+            server._condition.release()
+
+
 def on_store_thread(vault_root) -> bool:
     """Whether this thread is the store thread of ``vault_root``, which derives what its commits owe
     before it takes a request, one slice at a time (``StoreServer._derive_owed``). A plain dict read."""
@@ -1429,7 +1450,8 @@ def _call_site(frame):
 class _Call:
     """One request handed to the store thread, run in a copy of the caller's context."""
 
-    def __init__(self, work, *, wake_maintenance=True, read_only=False, initial=None, execution="store"):
+    def __init__(self, work, *, wake_maintenance=True, read_only=False, initial=None, execution="store",
+                 take_before=None):
         import contextvars
 
         self.context = contextvars.copy_context()
@@ -1439,6 +1461,7 @@ class _Call:
         self.checkpoint = request_budget.current_checkpoint() if read_only else None
         self.initial = initial  # the caller's ownership proof, which only a read-only request may carry
         self.execution = execution
+        self.take_before = take_before
         self.client = None
         self.thread = threading.get_ident()  # the caller, which keeps any boundary it holds while it waits here
         self.taken = False
@@ -1466,7 +1489,14 @@ class StoreServer:
     """
 
     def __init__(self, root, manager):
+        from ..vault_store.unit_anchors import AnchorInbox, record_dropped
+
         self.root, self.manager = root, manager
+        self._anchor_inbox = AnchorInbox()
+        record_dropped(root, 0)
+        self._anchor_wake = threading.Event()
+        self._anchor_batch = deque()
+        self._anchor_check = None
         self.session = self.runtime = None
         self.refusal = ("COLLECTION_STORE_UNAVAILABLE", "the collection store is opening")
         self._stack = self._scope = None
@@ -1476,7 +1506,7 @@ class StoreServer:
         # When each maintenance tick is next due; between two requests the most overdue one runs.
         self._ticks = {
             "create": 0.0, "import": 0.0, "backfill": 0.0, "views": 0.0, "derived": 0.0,
-            "registry": 0.0,
+            "registry": 0.0, "anchors": 0.0,
         }
         self._served_at = 0.0  # when the store thread last finished a request
         self._slice_ended = 0.0  # when the store thread last finished a slice of derivation
@@ -1595,6 +1625,7 @@ class StoreServer:
             checkpoint()
 
     def _call(self, work, *, wake_maintenance, read_only, extend, on_refusal, initial, execution="store"):
+        from .. import write_intake
         from ..cli_ops import OpError
 
         # nosemgrep: ep-word-membership -- These execution modes form the internal request protocol, not caller values.
@@ -1607,6 +1638,10 @@ class StoreServer:
             checkpoint()
         entry = time.monotonic()
         accepted_unit, completion_deadline, deadline = self._deadlines(entry, checkpoint, record_request=record_request)
+        # Once taken, the save owns its outcome. Only the wait to take it spends the intake budget.
+        take_before = None if read_only or accepted_unit else write_intake.busy_wait_cap(initial_attempt=True)
+        if take_before is not None:
+            deadline = min(deadline, take_before)
         # The wait ends at the acceptance deadline, which the queue wait below shares.
         self._await_admission(deadline, checkpoint)
         def refuse(error):
@@ -1616,7 +1651,7 @@ class StoreServer:
 
         refusal = None
         request = _Call(work, wake_maintenance=wake_maintenance, read_only=read_only, initial=initial,
-                        execution=execution)
+                        execution=execution, take_before=take_before)
         if record_request:
             from .. import runtime_resources
             from ..governance.principal import effective_principal
@@ -1625,7 +1660,9 @@ class StoreServer:
             request.client = (who.issuer_family, who.audience_id, who.client_binding)
             maximum = max(1, runtime_resources.resolve_policy().sync_workers // 2)
         with self._condition:
-            if record_request and (len(self._record_requests) >= maximum
+            if take_before is not None and time.monotonic() >= take_before:
+                refusal = self._busy_refusal("the collection store did not take this request within the intake wait")
+            elif record_request and (len(self._record_requests) >= maximum
                     or any(active.client == request.client for active in self._record_requests)):
                 # One client cannot occupy every acquisition worker; plain reads and writes bypass this pool.
                 refusal = self._busy_refusal("original input acquisition is busy; retry this request shortly")
@@ -1643,8 +1680,10 @@ class StoreServer:
         with foreground_priority.foreground(), foreground_priority.awaiting_bulk(), self._condition, \
                 call_spans.span("store.queue_wait"):
             while not request.taken:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0 and not self._closed and extend is not None:
+                now = time.monotonic()
+                remaining = deadline - now
+                intake_expired = take_before is not None and now >= take_before
+                if remaining <= 0 and not intake_expired and not self._closed and extend is not None:
                     # Work the store has not taken never ran, so waiting longer cannot repeat it.
                     try:
                         later = extend(completion_deadline)
@@ -1655,15 +1694,15 @@ class StoreServer:
                             self._record_requests.discard(request)
                         raise
                     if later is not None and later > deadline:
-                        deadline = later
+                        deadline = min(later, take_before) if take_before is not None else later
                         continue
                 if remaining <= 0 or self._closed:
                     if request in self._requests:
                         self._requests.remove(request)
                         self._record_requests.discard(request)
                     # Built here, where the queue is stable; journaled below, off the lock the store thread takes.
-                    refusal = self._busy_refusal(
-                        "the collection store did not take this request within the mutation timeout")
+                    wait_name = "intake wait" if intake_expired else "mutation timeout"
+                    refusal = self._busy_refusal(f"the collection store did not take this request within the {wait_name}")
                     break
                 self._condition.wait(remaining)
         if refusal is not None:
@@ -1828,6 +1867,9 @@ class StoreServer:
                 self._derive_owed()
                 if self._view_work_due(now):
                     self._ticks["views"] = min(self._ticks["views"], now)
+                if self._anchor_wake.is_set():
+                    self._anchor_wake.clear()
+                    self._ticks["anchors"] = min(self._ticks["anchors"], now)
                 name = self._next_tick(now)
                 request = self._take(self._idle_wait(name, now))
                 if request is not None:
@@ -2092,12 +2134,17 @@ class StoreServer:
         with self._condition:
             if not self._requests and timeout > 0:
                 self._condition.wait(timeout)
-            if not self._requests:
-                return None
-            request = self._requests.popleft()
-            request.taken = True
-            self._condition.notify_all()
-            return request
+            while self._requests:
+                request = self._requests.popleft()
+                # The worker can win the lock before the waiting caller wakes at its deadline.
+                if request.take_before is not None and time.monotonic() >= request.take_before:
+                    self._record_requests.discard(request)
+                    self._condition.notify_all()
+                    continue
+                request.taken = True
+                self._condition.notify_all()
+                return request
+            return None
 
     def _view_work_due(self, now):
         if now < self._view_retry_at:
@@ -2434,6 +2481,75 @@ class StoreServer:
         return {"advanced": 0.0, "done": 0.0,
                 "mismatched": IMPORT_RETRY_SECONDS}.get(outcome, IMPORT_IDLE_SECONDS)
 
+    def _anchors_tick(self):
+        """Retain hand-offs and run one bounded unit of authority or page work."""
+        from ..governance import principal
+        from ..vault_store import mode as store_mode
+        from ..vault_store import projector, unit_anchors
+        from .preview import preview_store
+
+        if self.runtime is None:
+            return IMPORT_RETRY_SECONDS
+        try:
+            if not store_mode.store_mode_for_reads(self.root):
+                return IMPORT_RETRY_SECONDS
+            if self._anchor_check is not None and self._anchor_check[1].done():
+                request, check = self._anchor_check
+                checked, authority = check.result()
+                if time.monotonic() - checked > self.manager._mutation_timeout_seconds:
+                    authority = unit_anchors.Outcome.RETRY
+                with principal.library_scope(), preview_store(self.root, self.runtime) as writer:
+                    unit_anchors.run(writer, request, authority)
+                self._anchor_check = None
+                return 0.0
+            if self._anchor_inbox.pending():
+                with (principal.library_scope(), preview_store(self.root, self.runtime) as writer,
+                      projector._holding_boundary(self.root, "retain-unit-anchors")):
+                    unit_anchors.persist(self._anchor_inbox, writer)
+            if self._anchor_check is not None:
+                return IMPORT_IDLE_SECONDS
+            if not self._anchor_batch:
+                with connection.store_reader(self.runtime.path, self.runtime.reader_pool()) as reader:
+                    self._anchor_batch.extend(unit_anchors.pending(reader, time.time()))
+                    if not self._anchor_batch:
+                        (due,) = reader.execute(
+                            "SELECT min(next_attempt_at) FROM store_unit_anchor_requests"
+                        ).fetchone()
+                        return IMPORT_RETRY_SECONDS if due is None else max(0.0, due - time.time())
+            request = self._anchor_batch.popleft()
+            if request.expires_at is not None and request.expires_at <= time.time():
+                with principal.library_scope(), preview_store(self.root, self.runtime) as writer:
+                    unit_anchors.run(writer, request, unit_anchors.Outcome.EXPIRED)
+                return 0.0
+            check = self._start_anchor_check(request)
+            self._anchor_check = request, check
+            return IMPORT_IDLE_SECONDS
+        except projector.BoundaryBusy:
+            return IMPORT_IDLE_SECONDS
+        except Exception:  # noqa: BLE001 - this step never loses a request on a failed commit
+            self._anchor_check = None
+            logger.debug("unit anchor request could not advance", exc_info=True)
+            return IMPORT_RETRY_SECONDS
+
+    def _start_anchor_check(self, request):
+        """Use one verifier without retaining any store checkout or vault boundary."""
+        from ..vault_store import unit_anchors
+
+        result = Future()
+
+        def verify():
+            try:
+                authority = unit_anchors.origin_authority(request)
+            except Exception:  # noqa: BLE001 - loss of the authority service is retryable
+                logger.debug("unit anchor authority could not be checked", exc_info=True)
+                authority = unit_anchors.Outcome.RETRY
+            result.set_result((time.monotonic(), authority))
+            self._anchor_wake.set()
+            _wake_anchor_tick(self)
+
+        threading.Thread(target=verify, name="exomem-unit-anchor-authority", daemon=True).start()
+        return result
+
     def _registry_tick(self):
         """Derive a store-mode vault's pages again after a commit changed its registries or policy.
 
@@ -2750,6 +2866,9 @@ class StoreServer:
         return found
 
     def _close(self):
+        from ..vault_store.unit_anchors import record_dropped
+
+        record_dropped(self.root, self._anchor_inbox.close())
         with self._condition:
             self._closed = True
             for request in self._requests:

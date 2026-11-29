@@ -3112,8 +3112,11 @@ def test_every_mixed_selector_uses_one_complete_receipt_registry() -> None:
         },
         ("observe_memory", "operation"): {
             "add": False,
+            "insert": False,
             "update": False,
             "remove": False,
+            "embed": False,
+            "move": False,
             "validate": True,
             # A claim correction writes unless it carries `validate_only`, which makes it its preview.
             "supersede": False,
@@ -3148,6 +3151,7 @@ def test_every_mixed_selector_uses_one_complete_receipt_registry() -> None:
             "collections-cutover": True,
             # Resolving a held item writes the store: keep-mine or keep-store.
             "held-resolve": False,
+            "unit-reference-resolve": False,
         },
     }
     product = {command.name: command for command in commands.PRODUCT_COMMANDS}

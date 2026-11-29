@@ -40,6 +40,7 @@ from . import (
     provenance,
     semantic_writes,
     temporal,
+    unit_fold,
     vault,
 )
 from .curation import CurationError
@@ -115,7 +116,7 @@ def _page_row(value: Any, where: str) -> dict[str, Any]:
 
 
 def _manifest(value: Any, where: str) -> dict[str, Any]:
-    if not isinstance(value, Mapping) or set(value) != _MANIFEST_FIELDS:
+    if not isinstance(value, Mapping) or set(value).difference(("unit_effects",)) != _MANIFEST_FIELDS:
         raise fold_leaf.invalid(where, "is not a sealed duplicate-fold manifest")
     pages = value["pages"]
     if not isinstance(pages, list) or len(pages) < 2:
@@ -125,6 +126,8 @@ def _manifest(value: Any, where: str) -> dict[str, Any]:
     copy = curation.normalize_target_path(value["copy"], field=where, allow_fold=True)
     if [rows[0]["path"], rows[1]["path"]] != [canonical, copy]:
         raise fold_leaf.invalid(where, "does not list its canonical page and copy first")
+    if "unit_effects" in value:
+        unit_fold.validate(value["unit_effects"], canonical, copy, where)
     if not originals.is_sha256(value["payload"]):
         raise fold_leaf.invalid(where, "has an invalid payload hash")
     curation._require_string(value["lane"], f"{where}.lane")  # noqa: SLF001
@@ -169,6 +172,7 @@ class Projection:
 
     texts: dict[str, str] = field(default_factory=dict)
     chains: dict[str, list[str]] = field(default_factory=dict)
+    units: unit_fold.Projection = field(default_factory=unit_fold.Projection)
 
 
 def _current(vault_root: Path, path: str, projection: Projection, expected: str | None) -> tuple[str, list[str]]:
@@ -423,6 +427,9 @@ def prepare(vault_root: Path, args: Mapping[str, Any], projection: Projection) -
     canonical_text, canonical_chain = _current(vault_root, canonical_path, projection, args["canonical"]["expected_hash"])
     copy_text, copy_chain = _current(vault_root, copy_path, projection, args["copy"]["expected_hash"])
     kept, retired = _pair(vault_root, (canonical_path, canonical_text), (copy_path, copy_text), code="CURATION_STEP_INVALID")
+    unit_effects = unit_fold.prepare(
+        vault_root, canonical_path, canonical_text, copy_path, copy_text, projection.units, reason=args["why"],
+    )
     now = temporal.now()
     artifact = None
     if retired.artifact_path is not None and kept.artifact_path is not None:
@@ -469,6 +476,8 @@ def prepare(vault_root: Path, args: Mapping[str, Any], projection: Projection) -
         "artifact": artifact,
         "merged": merged,
     }
+    if unit_effects is not None:
+        manifest["unit_effects"] = unit_effects
     return {
         "path": canonical_path,
         "before_hash": pages[0]["before"],
@@ -651,10 +660,31 @@ def _write_pages(vault_root: Path, manifest: Mapping[str, Any], *, undo: bool) -
         writes.append(vault.PlannedWrite(vault_root / row["path"], updated, guard=guard, expected_hash=actual))
     if not writes:
         return 0
+    batch_writer = None
+    if effect := manifest.get("unit_effects"):
+        from .vault_store import read
+        from .vault_store.write import Expect
+
+        # The two endpoints are guarded even when their page content needs no rewrite.
+        subjects = manifest["pages"][:2]
+        with read.snapshot(vault_root) as snapshot:
+            metas = snapshot.page_metas(row["path"] for row in subjects)
+            expectations = {}
+            for row in subjects:
+                meta = metas.get(row["path"])
+                if meta is None or meta.sha256 != row[start]:
+                    raise fold_leaf.refuse("CURATION_BINDING_STALE", f"{row['path']!r} changed before the fold")
+                expectations[row["path"]] = Expect(revision=meta.revision, sha256=meta.sha256)
+        relationship_change = unit_fold.change(effect, undo=undo)
+
+        def batch_writer(planned, **kwargs):
+            return vault.batch_atomic_write(
+                planned, **kwargs, _relationship_change=relationship_change, _store_expectations=expectations,
+            )
     intents: list[object] = []
     try:
         committed = preserve.commit_media_sidecar_writes(
-            vault_root, tuple(writes), post_commit_fanout=False, publication_intents_out=intents
+            vault_root, tuple(writes), post_commit_fanout=False, publication_intents_out=intents, batch_writer=batch_writer,
         )
     except vault.ContentHashMismatchError as error:
         raise fold_leaf.refuse("CURATION_BINDING_STALE", "a page changed while the fold wrote it") from error

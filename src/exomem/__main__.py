@@ -2744,6 +2744,7 @@ def _store_mode_main(argv: list[str]) -> int:
     migrate_step.add_argument("--dry-run", action="store_true", help="run the read-only preflight; writes nothing")
     migrate_step.add_argument("--apply", action="store_true", help="migrate")
     migrate.add_argument("--why", help="reason recorded in the audit trail (required with --apply)")
+    migrate.add_argument("--aliases-from", type=Path, help="restore unit-aliases.jsonl from an earlier rollback export")
     rollback = subcommands.add_parser(
         "rollback",
         help="return this vault to file mode, exporting the audit trail first; run apply with the "
@@ -2757,6 +2758,9 @@ def _store_mode_main(argv: list[str]) -> int:
     rollback.add_argument(
         "--export-held", action="store_true",
         help="keep each unimported edit in the export, then restore the store's version of its file",
+    )
+    rollback.add_argument(
+        "--export-aliased", action="store_true", help="export alias links that cannot be rewritten",
     )
     release = subcommands.add_parser(
         "release",
@@ -2806,6 +2810,9 @@ def _store_mode_main(argv: list[str]) -> int:
     if args.command == "rollback" and applying and args.export_to is None:
         print("store-mode rollback: --apply needs --export-to", file=sys.stderr)
         return 2
+    if args.command == "migrate" and args.aliases_from is not None and not applying:
+        print("store-mode migrate: --aliases-from needs --apply", file=sys.stderr)
+        return 2
     if args.command == "release" and applying and not (args.claim or "").strip():
         print(
             "store-mode release: --apply needs --claim, the id that a refusal or --dry-run names",
@@ -2828,7 +2835,10 @@ def _store_mode_main(argv: list[str]) -> int:
             if args.command == "status":
                 result = store_mode.status(root)
             elif args.command == "migrate":
-                result = store_migrate.apply_route(root, why=args.why) if applying else store_migrate.dry_run(root)
+                result = (
+                    store_migrate.apply_route(root, why=args.why, aliases_from=args.aliases_from)
+                    if applying else store_migrate.dry_run(root)
+                )
             elif args.command == "release":
                 result = (
                     store_release.apply_route(root, claim=args.claim, why=args.why)
@@ -2839,7 +2849,8 @@ def _store_mode_main(argv: list[str]) -> int:
                 result = relayout.render(relayout.plan(root), full=args.full)
             elif applying:
                 result = store_rollback.apply_route(
-                    root, export_to=args.export_to, why=args.why, export_held=args.export_held
+                    root, export_to=args.export_to, why=args.why,
+                    export_held=args.export_held, export_aliased=args.export_aliased,
                 )
             else:
                 result = store_rollback.dry_run(root)

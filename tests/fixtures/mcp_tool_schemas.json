@@ -501,19 +501,30 @@
         },
         "observation": {
           "type": "string",
-          "description": "edit_observation, remove_observation: the unit id."
+          "description": "Unit reference or versioned id for edit or remove."
+        },
+        "expected_revision": {
+          "type": "integer",
+          "description": "Store revision for a unit edit."
+        },
+        "retire_units": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "description": "Unit references a body edit may remove."
         },
         "unit": {
           "type": "string",
-          "description": "supersede_observation, assess_observation, link_observation: the claim's unit id or anchor."
+          "description": "The claim's unit id or anchor."
         },
         "span": {
           "type": "string",
-          "description": "supersede_observation, assess_observation, link_observation: the claim's exact text when its unit id is unknown."
+          "description": "The claim's exact text when its id is unknown."
         },
         "verdict": {
           "type": "string",
-          "description": "assess_observation, edit_observation: a governed verdict such as confirmed, qualified, or refuted."
+          "description": "Verdict in words, such as refuted."
         },
         "check_by": {
           "type": "string",
@@ -521,7 +532,7 @@
         },
         "kind": {
           "type": "string",
-          "description": "supersede_observation, assess_observation, link_observation, edit_observation: a governed rich kind; required to promote a compact observation."
+          "description": "Rich kind. Required to promote a compact observation."
         },
         "as_of": {
           "type": "string",
@@ -818,7 +829,7 @@
     }
   },
   "manage_memory": {
-    "description": "Operations that change memory and that no typed tool covers: files, schema, governance, imports, repairs, connections, episodes, media, collection and plan structure. Preview with the inspect_memory operation of the same name, when it has one.",
+    "description": "Writes beyond the typed tools. Preview with the matching inspect_memory operation, if listed.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -861,6 +872,9 @@
             "review.decide_vocabulary",
             "review.question",
             "connections.create_entity",
+            "observations.insert",
+            "observations.embed",
+            "observations.move",
             "files.create",
             "files.append",
             "files.move",
@@ -911,6 +925,7 @@
             "maintenance.path_variants",
             "maintenance.cancel_job",
             "maintenance.held_resolve",
+            "maintenance.unit_reference_resolve",
             "maintenance.structured_files",
             "maintenance.tag_variants",
             "maintenance.adopt_local",
@@ -1107,7 +1122,7 @@
     }
   },
   "read_page": {
-    "description": "Read a page. Unit ids change after edits; keep authored '- id:' anchors.",
+    "description": "Read a page, its units or history.",
     "inputSchema": {
       "properties": {
         "page": {
@@ -1122,7 +1137,7 @@
             "brief"
           ],
           "type": "string",
-          "description": "text (default), history, units: observations with ids, or brief: a topic's brief."
+          "description": "Text by default. Get unit IDs or a topic brief."
         },
         "more": {
           "type": "string",
@@ -1130,7 +1145,7 @@
         },
         "options": {
           "type": "object",
-          "description": "Options include links, frontmatter_only, include_raw, unit_ref, offset, relationship_limit and relationship_after."
+          "description": "links, frontmatter_only, include_raw, unit_ref, offset, expand_embeds, relationship_limit, relationship_after."
         }
       },
       "required": [
