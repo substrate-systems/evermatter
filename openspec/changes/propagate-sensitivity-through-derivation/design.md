@@ -77,7 +77,7 @@ Rejected:
 - **Caches.** Every cache that holds a scope set or a decision keys each entry on its own page's generation and the generations of its scope parents (parts, frames): `admission_memo`, membership `_MEMO`, `_SNAPSHOT_MEMO` and `_PATH_MEMO`, the store-mode membership map (`make-vault-store-canonical` D13) and the collection view decisions (D14). Read the generations in the existing request batch. Keep the membership map header independent of page generations.
 - **Catalog.** Projected rows carry their page's generation. Before ranking or aggregation, projected retrieval checks the current sensitivity scopes and verifies that the exact representation they authorize exists. If that representation is absent, it withholds that item until republish and continues with the other items.
 - **Owner reads.** An unrestricted owner does not wait for sensitivity derivation. D5 reuses the existing caller test, including connector restrictions.
-- **Version.** Unit links use owner version 6. Check `vault_store/rederive.py` at integration and assign `page_sensitivity` the next free owner version.
+- **Version.** Unit links use owner version 6. Anchored units and related objects use versions 7 to 10. Check `vault_store/rederive.py` at integration and assign `page_sensitivity` the next free owner version.
 - **Pages outside the graph.** The graph indexes only Knowledge Base Markdown outside the scan-excluded folders (`epistemic_graph._is_graph_page`). A class on a page outside the graph would reach no dependent. Capture, classify and a plain edit refuse it with `SENSITIVITY_PAGE_UNTRACKED`. The release check lists already-classified pages outside the graph.
 
 Rejected: inheritance in `page_admission`. That row's currency proof is the page's own sha256, which a source's class change does not move.
@@ -155,6 +155,7 @@ Page bytes stay unchanged. The store derives `page_sensitivity` in slices. It re
 ## Proof
 
 - Task 0.1: the spread measurement.
+  - The spread check supports keeping D1's transitive rule for current authored links. The class-specific tests still cover episode `about` references and edges without current pages.
 - The behavioural egress test from D6.
 - Scoped tests for carry-over, removal, mask, the watermark and the residual rule.
 - Compare the real mutation hold and restricted first read before and after a hub raise. Use 20,000 pages, about 120,000 edges and 10,000 bound dependents. Include unaffected reads, a fenced owner, preparation saturation and a stalled intent with completed work behind it. Use the store's task 2.9 hold bar and D13 first-read target. Record preparation time separately.
