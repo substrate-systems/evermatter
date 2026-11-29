@@ -13,6 +13,7 @@ import time
 import typing
 from collections.abc import Awaitable, Callable
 from contextlib import ExitStack, nullcontext
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -578,34 +579,26 @@ def register_rest_facade(
                         recognized = time.monotonic()
                         from .command_surface import run_exact_receipt_work
 
-                        async def prepare_reference():
+                        async def verify_reference():
                             admission = await run_exact_receipt_work(verify_entry)
                             rule = authorization_request.credential_rule(_cmd.name, body)
-                            bound = authorization_request.enforce_credential_rule(admission, rule)
-                            arguments = coerce(body)
-                            if not write_intake.authoritative_reference_request(_cmd.name, arguments, bound):
-                                return None
-                            revision, _ = await run_exact_receipt_work(boundary_view, bound)
-                            if not await run_exact_receipt_work(write_intake_access.can_release, bound):
-                                return None
-                            if (await run_exact_receipt_work(boundary_view, bound))[0] != revision:
-                                return None
-                            with write_intake.receipt_delivery(verified_reference_started=t0) as delivery:
-                                try:
-                                    candidate = await run_exact_receipt_work(invoke_bound, bound, arguments)
-                                except write_intake._ReceiptUnavailable:
-                                    candidate = None
-                            response = (await run_exact_receipt_work(RestJSONResponse, cli_ops.envelope(True, data=candidate))
-                                        if delivery.reference_found else None)
-                            if (await run_exact_receipt_work(boundary_view, bound, delivery.stored_details))[0] != revision:
-                                return None
-                            if not await run_exact_receipt_work(write_intake_access.can_release, bound):
-                                return None
-                            return response
+                            return authorization_request.enforce_credential_rule(admission, rule), coerce(body)
 
-                        result = await write_intake_access.bounded_reference_response(
-                            principal, prepare_reference, entered=recognized,
-                        )
+                        async def render_reference(candidate):
+                            return await run_exact_receipt_work(RestJSONResponse, cli_ops.envelope(True, data=candidate))
+
+                        async def prepare_reference():
+                            return await authorization_transport.prepare_exact_receipt(
+                                _cmd.name, verify_reference, boundary_view,
+                                partial(run_exact_receipt_work, invoke_bound), started=t0, render=render_reference,
+                            )
+
+                        try:
+                            result = await write_intake_access.bounded_reference_response(
+                                principal, prepare_reference, entered=recognized,
+                            )
+                        except write_intake_access.StatusUnavailable:
+                            raise write_intake.status_unavailable() from None
                         if result is None:
                             raise write_intake._receipt_unavailable()
                         outcome = "ok"
@@ -686,9 +679,10 @@ def register_rest_facade(
                                 def finish_receipt():
                                     with (capabilities.active_surface(surface_descriptor),
                                           principal_module.request_scope(bound_principal)):
-                                        notice = delivery.authorized_notice(bound_principal)
-                                        check_boundary()
-                                        return write_intake.render_failure_notice(notice, result) if notice is not None else result
+                                        return authorization_transport.release_receipt(
+                                            delivery, bound_principal, result, check_boundary=check_boundary,
+                                            name_notice=lambda notice: write_intake.render_failure_notice(notice, result),
+                                        )
 
                                 result = await run_in_threadpool(finish_receipt)
                             else:
@@ -706,7 +700,7 @@ def register_rest_facade(
                             preview_response = RestJSONResponse(cli_ops.envelope(True, data=result))
                             check()
                     except write_intake._ReceiptCountsUnavailable:
-                        result = write_intake.unavailable_coordination_status()
+                        result = write_intake.withhold_receipt_counts(result)
                         preview_response = None
                         status_unavailable = True
                     except request_budget.ReadBudgetExhausted:
@@ -730,39 +724,30 @@ def register_rest_facade(
                         return observe_after_send(RestJSONResponse(cli_ops.envelope(True, data=result)), log_success)
 
                     async def finalize():
-                        def prepare():
-                            response = preview_response
-                            if response is None:
-                                response = RestJSONResponse(cli_ops.envelope(True, data=result))
-                            with (capabilities.active_surface(surface_descriptor),
-                                  principal_module.request_scope(bound_principal)):
-                                notice = delivery.pending_notice()
-                            return response, notice
+                        def release(response):
+                            def name_notice(notice):
+                                # Count only rows won by this bounded transaction.
+                                noticed = write_intake.render_failure_notice(notice, result)
+                                return response if noticed is result else RestJSONResponse(
+                                    cli_ops.envelope(True, data=noticed),
+                                )
 
-                        def release(response, notice):
                             with (capabilities.active_surface(surface_descriptor),
                                   principal_module.request_scope(bound_principal)):
-                                may_name = delivery.check_release(bound_principal, has_notice=notice is not None)
-                                check_boundary()
-                                if may_name:
-                                    may_name = delivery.check_release(bound_principal, has_notice=notice is not None)
-                                if check is not None:
-                                    check()
-                                if may_name and notice is not None:
-                                    # Count only rows won by this bounded transaction.
-                                    noticed = write_intake.render_failure_notice(notice, result)
-                                    if noticed is not result:
-                                        return RestJSONResponse(cli_ops.envelope(True, data=noticed))
-                            return response
+                                return authorization_transport.release_receipt(
+                                    delivery, bound_principal, response, check_boundary=check_boundary,
+                                    name_notice=name_notice, check=check,
+                                )
 
                         try:
-                            response, notice = await run_in_threadpool(prepare)
-                            await run_in_threadpool(check_boundary)
+                            response = preview_response
+                            if response is None:
+                                response = await run_in_threadpool(RestJSONResponse, cli_ops.envelope(True, data=result))
                             await check_origin()
-                            response = await run_in_threadpool(release, response, notice)
+                            response = await run_in_threadpool(release, response)
                         except write_intake._ReceiptCountsUnavailable:
                             response = RestJSONResponse(cli_ops.envelope(
-                                True, data=write_intake.unavailable_coordination_status(),
+                                True, data=write_intake.withhold_receipt_counts(result),
                             ))
                             return observe_after_send(response, log_success)
                         except request_budget.ReadBudgetExhausted:

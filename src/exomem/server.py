@@ -525,9 +525,12 @@ class _ExactReceiptTrace:
     hosted: bool = False
     finished: bool = False
 
-    def finish(self, *, delivered: bool) -> None:
-        """Publish only what the transport can release, including a refusal before dispatch."""
-        from . import call_ledger, call_spans, write_intake
+    def finish(self, *, refusal: Exception | None) -> None:
+        """Publish only what the transport can release, including a refusal before dispatch.
+
+        `refusal` is the error that the transport answered with, or None when it delivered the receipt.
+        """
+        from . import call_ledger, call_spans
         from .command_surface import _log_tool_failure, _log_tool_success, mcp_request_id
         from .governance.authorization_transport import submit_exact_observation
 
@@ -536,7 +539,7 @@ class _ExactReceiptTrace:
         self.finished = True
         total_ms = round((time.perf_counter() - self.started) * 1000, 2)
         request_id = mcp_request_id()
-        refusal = None if delivered else write_intake._receipt_unavailable()
+        delivered = refusal is None
         tool = "review_memory"
         duration_ms, monitor = self.duration_ms, self.monitor
         prefix = "hosted_call kind=" if self.hosted else ""
