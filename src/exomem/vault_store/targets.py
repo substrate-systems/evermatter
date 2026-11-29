@@ -487,26 +487,27 @@ def refuse_kind_change(operation: str, source: str, destination: str) -> None:
     ):
         return
     if text_page:
+        what = (
+            f"{operation} cannot move {source}: the store holds it as page text that is not Markdown, "
+            "and only a trash and its recovery carry such a file."
+        )
         action = (
             f"Trash {source} with delete_file, then recover the entry with recover_from_trash, passing a "
             f"restore_path in the {vault.SCHEMA_OVERLAY_DIRNAME} folder or a path that is not Markdown."
         )
     elif kinds[0] is ownership.Ownership.PAGE:
+        what = (
+            f"{operation} cannot move {source}, a page, to {destination}: a page moves only to a "
+            "Markdown name that the store holds as a page."
+        )
         action = f"Give {destination} a Markdown name."
     else:
+        what = (
+            f"{operation} cannot move {source}, a binary, to {destination}: a binary moves only to a "
+            "name that the store holds as a binary."
+        )
         action = (
             f"Give {destination} a name that is not Markdown and not in the {vault.SCHEMA_OVERLAY_DIRNAME} folder."
-        )
-    if kinds[0] is kinds[1]:
-        what = (
-            f"{operation} cannot move {source}: the store holds it as page text that is not Markdown, "
-            "and only a trash and its recovery carry such a file."
-        )
-    else:
-        what = (
-            f"{operation} cannot move {source}, which the store holds as a {kinds[0].value}, to "
-            f"{destination}, which it holds as a {kinds[1].value}: it keeps a page's bytes itself "
-            "and leaves a binary's on disk."
         )
     raise OpError(availability.KIND_CHANGE, what, action)
 
