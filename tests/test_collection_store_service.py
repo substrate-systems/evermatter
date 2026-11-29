@@ -2061,22 +2061,23 @@ def test_a_records_query_returns_during_an_active_derivation_slice(service, monk
     "    count: {type: integer}\n", "    target_path: {type: string}\n",
 ))], indirect=True)
 @pytest.mark.parametrize("cut", [
-    "before-append", "after-receipt", "receipt-free-access-change", "no-detached-writer",
+    "before-append", "cpu-before-append", "after-receipt", "receipt-free-access-change", "no-detached-writer",
 ])
 def test_a_queued_records_fallback_returns_the_page_when_its_receipt_commits(service, monkeypatch, cut):
     from concurrent.futures import ThreadPoolExecutor
 
     from exomem import access, request_budget
     from exomem.governance import egress
-    from exomem.query_engine.runtime import current_queued_checkpoint
+    from exomem.query_engine.runtime import PROFILES, current_queued_checkpoint
 
     root, server = service.root, runtime._server(service.root)
     thread_time = time.thread_time
     caller = threading.current_thread()
+    worker_cpu = 0.0
 
     def worker_clock():
         # The store thread's CPU clock reads far from the caller's; the queued read times itself on its own.
-        return thread_time() + (60 if threading.current_thread() is server.thread else 0)
+        return thread_time() + (60 + worker_cpu if threading.current_thread() is server.thread else 0)
     page = call(root, "remember", title="Receipt witness", slug="receipt-witness", suggestions=False,
                 content="# Receipt witness\n\n- [operating constraint] Keep the witness.\n")["path"]
     assert call(root, "record_memory", action="append", collection=CID,
@@ -2096,6 +2097,7 @@ def test_a_queued_records_fallback_returns_the_page_when_its_receipt_commits(ser
         return False
 
     def emit_at_deadline(collector, **kwargs):
+        nonlocal worker_cpu
         checkpoint = current_queued_checkpoint()
         assert checkpoint is not None
         if cut == "receipt-free-access-change":
@@ -2103,6 +2105,9 @@ def test_a_queued_records_fallback_returns_the_page_when_its_receipt_commits(ser
             return False
         if cut == "before-append":
             checkpoint.budget.deadline = 0
+        if cut == "cpu-before-append":
+            # The budget the store thread's take started, spent on that thread before the append.
+            worker_cpu = PROFILES["records"]["timeout_ms"] / 1000
         if emit(collector, **kwargs):
             receipts.append(True)
             checkpoint.budget.deadline = 0
@@ -2130,7 +2135,7 @@ def test_a_queued_records_fallback_returns_the_page_when_its_receipt_commits(ser
         occupied = worker.submit(server.call, occupy, wake_maintenance=False)
         try:
             assert entered.wait(2)
-            if cut == "before-append":
+            if cut in {"before-append", "cpu-before-append"}:
                 with pytest.raises(OpError) as timeout:
                     call(root, "record_memory", **query)
                 assert timeout.value.code == "QUERY_TIMEOUT"
