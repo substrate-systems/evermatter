@@ -3669,10 +3669,10 @@ def test_a_retry_keeps_the_save_that_settles_during_a_clock_rollback(
             monkeypatch.setattr(write_intake, "time", SimpleNamespace(**{**vars(time), "time": lambda: rollback}))
             write_intake._apply(vault, claim)
 
-    def settle_during_authority(admission, *, record_delivery=True):
-        if not record_delivery:
+    def settle_during_authority(admission, *, before_read=False):
+        if before_read:
             settle()
-        return actual(admission, record_delivery=record_delivery)
+        return actual(admission, before_read=before_read)
 
     def settle_during_refresh(*args, **kwargs):
         settle()
