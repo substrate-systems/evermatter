@@ -208,7 +208,7 @@ def _child(args: argparse.Namespace) -> dict[str, object]:
     (vault / IMPORT_SOURCE).write_text(json.dumps(_arrivals(args.seed)), encoding="utf-8")
 
     import exomem
-    from exomem import mutation_lock
+    from exomem import collection_refs, mutation_lock
     from exomem import structured_collections as collections
     from exomem.cli_ops import OpError
     from exomem.collection_store import connection, importer, runtime
@@ -243,6 +243,18 @@ def _child(args: argparse.Namespace) -> dict[str, object]:
         result["stored_encoding"] = handle.connection.execute(
             "SELECT encoding FROM collections WHERE collection_id=?", (CID,)).fetchone()[0]
         held, first, last_move = seeded["held"], seeded["first"], seeded["last_move"]
+        # Each row's item key through the natural-key index: an edit's setup must not scan every row to find
+        # its id, which a filtered query does, and at 100,000 rows the 1,500 setup edits would spend their time
+        # there and could pass the query's wall-clock bound.
+        path, text = handle.connection.execute(
+            "SELECT c.manifest_path,m.manifest_text FROM collections c JOIN collection_manifests m "
+            "ON c.collection_id=m.collection_id AND c.manifest_version=m.manifest_version "
+            "WHERE c.collection_id=?", (CID,)).fetchone()
+        stored = collections.parse_manifest_bytes(vault, path, text.encode())
+        by_natural_key = dict(handle.connection.execute(
+            "SELECT natural_key,item_key FROM items WHERE collection_id=? AND natural_key IS NOT NULL", (CID,)))
+        item_keys = [by_natural_key[collections.complete_natural_key(stored, {"asset_tag": item["asset_tag"]})]
+                     for item in held]
         moved = sorted(last_move)
         rng.shuffle(moved)
         statements = [0]
@@ -286,11 +298,10 @@ def _child(args: argparse.Namespace) -> dict[str, object]:
 
         def edit(number, changes, **stated):
             with request_scope(owner_principal(surface="mcp")), preview_store(vault, handle):
-                [row] = record_memory(vault, "query", collection=CID,
-                                      filters=[{"column": "asset_tag", "op": "eq",
-                                                "value": held[number]["asset_tag"]}])["rows"]
+                version = store.current_guards(CID, item_keys[number])[1]
+                item_id = collection_refs.row_id("records", {"record_id": item_keys[number], "item_version": version})
                 sample, reply, error = timed(lambda: record_memory(
-                    vault, "update", collection=CID, item_id=row["id"], changes=changes, why="measure", **stated))
+                    vault, "update", collection=CID, item_id=item_id, changes=changes, why="measure", **stated))
             sample.update(refusal(error) if error is not None else
                           {"outcome": reply["outcome"], "timeline": reply.get("timeline")})
             return sample
@@ -330,7 +341,7 @@ def _child(args: argparse.Namespace) -> dict[str, object]:
                 sample, reply, error = timed(lambda: record_memory(vault, "query", collection=CID, **arguments))
             if error is not None:
                 return {**sample, **refusal(error)}
-            return {**sample, "outcome": "ok", "source": reply["timeline"]["source"],
+            return {**sample, "outcome": "ok", "source": reply["timeline"]["source"] if "timeline" in reply else None,
                     "total_matched": reply["total_matched"], "returned": reply["returned"]}
 
         def run(name, arguments):
@@ -366,6 +377,9 @@ def _child(args: argparse.Namespace) -> dict[str, object]:
                     "ready": found is not None and found[3], "spans": spans, "build_s": build_s, "seed": seed,
                     "batches": batches, "span_bytes_after": sizes, "span_bytes_after_total": sum(sizes.values())}
 
+        # The current-value filter that a timeline's own filter extends, which a tree without the timeline serves too.
+        run("current_filter_by_natural_key",
+            {"filters": [{"column": "asset_tag", "op": "eq", "value": held[rng.randrange(args.rows)]["asset_tag"]}]})
         if timeline:
             queries = _queries(held[rng.randrange(args.rows)]["asset_tag"])
             for field in INDEXED:  # each field's queries before its build, then its build alone
