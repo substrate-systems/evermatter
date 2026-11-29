@@ -50,6 +50,8 @@ MAX_RECORD_BYTES = 64 * 1024
 _TAIL_READ_BYTES = MAX_RECORD_BYTES
 # Keep a foreground lifecycle recheck to the active part, at most sixteen maximum-size records in bytes.
 _RECEIPT_PART_BYTES = 16 * MAX_RECORD_BYTES
+# Detached Records can check a bounded namespace. An ordinary receipt can still verify longer history.
+_DETACHED_EVIDENCE_ENTRY_LIMIT = 4096
 MAX_OUTCOMES = 128
 _MAX_IDENTIFIER_LENGTH = 256
 _MAX_COUNT = 2**31 - 1
@@ -1345,26 +1347,54 @@ def _receipt_connection(
             _RECEIPT_CONNECTIONS_CONDITION.notify_all()
 
 
-def _conflicted_evidence(instance_dir: Path) -> bool:
+def _conflicted_evidence(instance_dir: Path, *, checkpoint: Callable[[], None] | None = None) -> bool:
     """Refuse to extend a chain that a sync tool has already forked.
 
     The policy walk prunes operational state, so a conflict copy in here is
     invisible to the compile-time conflict refusal — this is the only guard on
     the append path, and it uses the same filename test as that refusal.
     """
-    root = instance_dir.parent
-    return any(is_conflict_copy(path.name) for path in root.rglob("*"))
+    if checkpoint is None:
+        return any(is_conflict_copy(path.name) for path in instance_dir.parent.rglob("*"))
+    pending = [instance_dir.parent]
+    while pending:
+        try:
+            with os.scandir(pending.pop()) as entries:
+                for entry in entries:
+                    checkpoint()
+                    if is_conflict_copy(entry.name):
+                        return True
+                    if entry.is_dir(follow_symlinks=False):
+                        pending.append(Path(entry.path))
+        except FileNotFoundError:
+            continue
+    return False
+
+
+def _bounded_evidence_check(check: Callable[[], None]) -> Callable[[], None]:
+    remaining = _DETACHED_EVIDENCE_ENTRY_LIMIT
+
+    def charge() -> None:
+        nonlocal remaining
+        check()
+        if remaining <= 0:
+            raise ReceiptError("receipt evidence exceeds the detached read allowance")
+        remaining -= 1
+
+    return charge
 
 
 def _crash_point(_point: str) -> None:
     """Narrow test seam for write-order crash probes."""
 
 
-def _read_tail_record(instance_dir: Path) -> dict[str, Any] | None:
-    names, issues = _monthly_evidence_names(instance_dir)
+def _read_tail_record(instance_dir: Path, *, checkpoint: Callable[[], None] | None = None) -> dict[str, Any] | None:
+    names, issues = _monthly_evidence_names(instance_dir, checkpoint=checkpoint)
     if issues:
         raise ReceiptError(issues[0]["detail"])
     for name in reversed(names):
+        if checkpoint is not None:
+            checkpoint()
         tail = _read_tail_at(instance_dir, name)
         if tail is not None:
             return tail
@@ -1536,6 +1566,9 @@ def append_event(
     event_id: str | None = None,
     timestamp: str | None = None,
     critical: bool = False,
+    admit: Callable[[], None] | None = None,
+    on_commit: Callable[[], None] | None = None,
+    bounded_evidence: bool = False,
 ) -> dict[str, Any]:
     """Append one validated receipt, failing closed if its anchor is stale."""
     _validate_event(event_type, phase, payload)
@@ -1550,6 +1583,19 @@ def append_event(
         if not critical and event_type in ("disclosure", "credential_block")
         else None
     )
+    prepare_check = _bounded_evidence_check(check) if bounded_evidence and check is not None else check
+
+    def admit_append(conn: sqlite3.Connection) -> None:
+        if check is not None:
+            check()
+        if admit is not None:
+            # The existing exclusive transaction reads the policy guard, including in rollback journal mode.
+            with store.receipt_policy_guard(vault_root, conn):
+                admit()
+        if check is not None:
+            # Both receipts share the cutoff. Only the page receipt can keep the caller waiting.
+            check.begin_receipt_append(releases_result=event_type == "disclosure")
+
     with _receipt_lock(vault_root):
         with _receipt_connection(vault_root, durable=critical, check=check) as conn:
             if check is not None:
@@ -1560,7 +1606,7 @@ def append_event(
             instance_dir = _instance_dir(vault_root, instance_id)
             _ensure_receipt_instance_directory(instance_dir)
             instance_dir = _instance_dir(vault_root, instance_id)
-            if _conflicted_evidence(instance_dir):
+            if _conflicted_evidence(instance_dir, checkpoint=prepare_check):
                 raise ReceiptError("conflicted receipt evidence must be resolved")
             (
                 durable_seq,
@@ -1575,7 +1621,7 @@ def append_event(
                 # append crashes. Reacquire if bootstrap released the lock.
                 _admit_disclosure_write(conn, check)
             eid = event_id or uuid.uuid4().hex
-            tail = _read_tail_record(instance_dir)
+            tail = _read_tail_record(instance_dir, checkpoint=prepare_check)
             actual_seq, actual_hash = (0, GENESIS_HASH) if tail is None else (tail["seq"], tail["hash"])
             if durable_seq > actual_seq or not _durable_locator_matches(
                 vault_root,
@@ -1595,6 +1641,7 @@ def append_event(
                     and int(tail["seq"]) == observed_seq + 1
                     and tail.get("prev") == observed_hash
                 ):
+                    admit_append(conn)
                     if critical and tail.get("durable") is True:
                         tail_path = Path(tail["_path"])
                         _fsync_durable_prefix(instance_dir, tail_path)
@@ -1618,6 +1665,8 @@ def append_event(
                             (actual_seq, actual_hash, instance_id),
                         )
                     conn.commit()
+                    if on_commit is not None:
+                        on_commit()
                     return tail
                 raise ReceiptError("receipt anchor is stale; reconcile before append")
             if event_id is not None and critical:
@@ -1648,8 +1697,7 @@ def append_event(
             if len(encoded) + 1 > MAX_RECORD_BYTES:
                 raise ReceiptError("receipt record exceeds the bounded tail window")
             path = _receipt_append_target(path, sequence=actual_seq + 1, bytes_to_append=len(encoded) + 1)
-            if check is not None:
-                check()
+            admit_append(conn)
             with _open_month_fd(instance_dir, path.name, write=True, create=True) as fd:
                 output = os.fdopen(fd, "ab", closefd=False)
                 try:
@@ -1676,6 +1724,8 @@ def append_event(
                     (record["seq"], record["hash"], instance_id),
                 )
             conn.commit()
+            if on_commit is not None:
+                on_commit()
             _crash_point("after_sidecar_commit")
             if event_type == "critical" and phase in {"committed", "aborted"}:
                 _crash_point("after_terminal_append")

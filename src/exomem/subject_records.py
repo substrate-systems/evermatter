@@ -480,7 +480,7 @@ class _Reader:
         rows_from, keep, parameters = citing
         names = tuple(dict.fromkeys(name for name in (subject.order, subject.measure, *subject.show)
                                     if name is not None and lookup.plan.admits_path(name)))
-        columns, source, decode = reductions.scan_parts(self.session, lookup.collection_id, lookup.layout, names)
+        columns, source, decode, _ = reductions.scan_parts(self.session, lookup.collection_id, lookup.layout, names)
         sql = (f"SELECT i.item_key,{','.join(columns)} FROM {rows_from} CROSS JOIN {source} "  # noqa: S608
                f"{cells.order_join} WHERE i.row_id=r.row_id AND {keep} ORDER BY {cells.newest_first} LIMIT :recent")
         with closing(self.session.connection.execute(

@@ -19,12 +19,15 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 from sqlite3 import Connection
-from typing import TypeVar
+from typing import TYPE_CHECKING, TypeVar
 
 from .. import find_corpus, reserved_paths, semantic_index, vault
 from ..collection_store import connection, runtime, schema
 from ..kbdir import managed_root_rel
 from . import mode, ownership
+
+if TYPE_CHECKING:
+    from ..query_engine.runtime import QuerySnapshot
 
 NOT_ACTIVE = "VAULT_STORE_NOT_ACTIVE"
 #: A reader of derived rows that this build adds, on a store that an older build set up and that no
@@ -778,6 +781,26 @@ _REQUEST: ContextVar[_RequestScope | None] = ContextVar(
 )
 # This stack identifies borrowed read connections without treating writer-side derivation as a read.
 _SNAPSHOTS: ContextVar[tuple[StoreSnapshot, ...]] = ContextVar("vault_store_snapshots", default=())
+
+
+@contextmanager
+def records_page_snapshot(vault_root: Path, records: QuerySnapshot) -> Iterator[None]:
+    """Bind page and link reads to the Records request's already pinned transaction."""
+    root = Path(vault_root)
+    reader = records.connection
+    if not reader.in_transaction or records.target != connection.store_path(root).resolve():
+        raise connection.RecordsSnapshotIneligible
+    row = reader.execute("SELECT mode, revision FROM store_mode WHERE id = 1").fetchone()
+    if row is None or row[0] != mode.STORE_MODE:
+        raise connection.RecordsSnapshotIneligible
+    view = StoreSnapshot(revision=row[1], connection=reader)
+    snapshots = _SNAPSHOTS.set((*_SNAPSHOTS.get(), view))
+    request = _REQUEST.set(_RequestScope(root, threading.get_ident(), view))
+    try:
+        yield
+    finally:
+        _REQUEST.reset(request)
+        _SNAPSHOTS.reset(snapshots)
 
 
 @contextmanager

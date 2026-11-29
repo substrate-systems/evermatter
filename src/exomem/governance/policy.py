@@ -1408,6 +1408,114 @@ def outside_request_policy_snapshot() -> Iterator[None]:
         _REQUEST_POLICIES.reset(token)
 
 
+def _empty_release_guard(vault_root: Path):
+    """Return a clear guard, a known governance boundary, or unavailable proof."""
+    from . import authorization_custody
+
+    present, unsafe = _activation_store_family_probe(vault_root)
+    if unsafe:
+        return None
+    root = governance_root(vault_root)
+    if any(os.environ.get(name) for name in (
+        authorization_custody.KEYRING_FILE_ENV, authorization_custody.CONTROL_FILE_ENV,
+    )):
+        if present or os.path.lexists(root):
+            return False
+        try:
+            control = authorization_custody.load_authorization_custody(vault_root, now=int(time.time())).control
+        except (authorization_custody.AuthorizationCustodyUnavailable, OSError, RuntimeError, ValueError):
+            return None
+        if control.governance_enrolled:
+            return False
+    try:
+        (root / ".policy-mutation.pending.json").lstat()
+    except FileNotFoundError:
+        return store_module.clear_legacy_policy_guard(vault_root)
+    return False
+
+
+def _bounded_empty_policy_tree(root: Path) -> bool | None:
+    """Prove emptiness without opening a policy file or sorting the workspace."""
+    from .. import request_budget
+
+    def directory_stamp(path: Path):
+        status = path.lstat()
+        if not stat.S_ISDIR(status.st_mode):
+            return None
+        return status.st_dev, status.st_ino, status.st_mtime_ns, status.st_ctime_ns
+
+    try:
+        directory_stamp(root)
+    except FileNotFoundError:
+        return True
+    pruned = _OPERATIONAL_DIRECTORIES | {_CURATION_DIRECTORY}
+    pending = [root]
+    scanned = {}
+    uncertain = False
+    remaining = 256  # An empty policy needs only a small, bounded name census.
+    while pending:
+        current = pending.pop()
+        stamp = directory_stamp(current)
+        if stamp is None:
+            return None
+        scanned[current] = stamp
+        with os.scandir(current) as entries:
+            for entry in entries:
+                request_budget.checkpoint()
+                if remaining == 0:
+                    return None
+                remaining -= 1
+                if current == root and entry.name in pruned:
+                    continue
+                path = Path(entry.path)
+                relative = path.relative_to(root).as_posix()
+                if entry.is_dir(follow_symlinks=False):
+                    pending.append(path)
+                    continue
+                if is_conflict_copy(entry.name) or _document_kind(relative) is not None:
+                    if entry.is_file():
+                        return False
+                    uncertain = True
+                elif not entry.is_file(follow_symlinks=False) or _document_kind(relative.casefold()) is not None:
+                    # An unfamiliar entry cannot prove emptiness or hide a known policy input.
+                    uncertain = True
+    if uncertain:
+        return None
+    for directory, stamp in scanned.items():
+        request_budget.checkpoint()
+        if directory_stamp(directory) != stamp:
+            return None
+    return True
+
+
+@contextmanager
+def bounded_empty_release_policy(vault_root: Path) -> Iterator[bool | None]:
+    """Pin a proved empty policy. False names known governance and None means the proof failed."""
+    from .. import request_budget
+
+    root = governance_root(vault_root)
+    request_budget.checkpoint()
+    try:
+        before = _empty_release_guard(vault_root)
+        if before is None or before is False:
+            empty = before
+        else:
+            empty = _bounded_empty_policy_tree(root)
+            if empty and _empty_release_guard(vault_root) != before:
+                empty = None
+    except (OSError, sqlite3.Error, store_module.UnsupportedGovernanceSchema):
+        empty = None
+    request_budget.checkpoint()
+    if empty is not True:
+        yield empty
+        return
+    token = _REQUEST_POLICIES.set({str(root): EMPTY_POLICY})
+    try:
+        yield True
+    finally:
+        _REQUEST_POLICIES.reset(token)
+
+
 def load(vault_root: Path) -> Policy:
     """Load policy behind a non-creating seqlock-style authoring guard."""
     snapshot = _REQUEST_POLICIES.get()

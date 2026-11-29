@@ -165,6 +165,46 @@ def test_missing_dir_yields_empty_singleton(vault: Path) -> None:
     assert pol.empty is True
 
 
+def test_bounded_empty_policy_recognizes_case_variants(vault: Path) -> None:
+    _write(vault, "Rules", "restrict", _RULE_A)
+    with policy.bounded_empty_release_policy(vault) as qualified:
+        assert qualified is None
+
+
+@pytest.mark.parametrize("linked_rule", [False, True])
+def test_bounded_empty_policy_preserves_known_governance_routes(vault: Path, linked_rule: bool) -> None:
+    root = policy.governance_root(vault)
+    root.mkdir(parents=True, exist_ok=True)
+    elsewhere = root / "rule.txt"
+    elsewhere.write_text(_RULE_A, encoding="utf-8")
+    try:
+        (root / "unrelated.txt").symlink_to(elsewhere)
+        if linked_rule:
+            (root / "rules").mkdir()
+            (root / "rules" / "restrict.yaml").symlink_to(elsewhere)
+        else:
+            _write(vault, "rules", "restrict", _RULE_A)
+    except OSError:
+        pytest.skip("symlinks are unavailable on the test filesystem")
+
+    assert policy.load(vault) is not policy.EMPTY_POLICY
+    with policy.bounded_empty_release_policy(vault) as qualified:
+        assert qualified is False
+
+
+def test_bounded_empty_policy_cannot_follow_a_missing_rule(vault: Path) -> None:
+    rules = policy.governance_root(vault) / "rules"
+    rules.mkdir(parents=True)
+    try:
+        (rules / "restrict.yaml").symlink_to(rules / "missing.txt")
+    except OSError:
+        pytest.skip("symlinks are unavailable on the test filesystem")
+
+    assert policy.load(vault) is policy.EMPTY_POLICY
+    with policy.bounded_empty_release_policy(vault) as qualified:
+        assert qualified is None
+
+
 def test_valid_scope_and_rule_compile_clean(vault: Path) -> None:
     _write(vault, "scopes", "acmeco", _SCOPE_A)
     _write(vault, "rules", "acmeco-external", _RULE_A)

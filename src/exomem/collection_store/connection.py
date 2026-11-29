@@ -97,6 +97,13 @@ def busy(message: str):
                    details={"status": "retryable", "committed": False})
 
 
+def refuse_locked_release(error: BaseException) -> None:
+    """Give SQLite busy and locked results one retryable release refusal."""
+    primary = getattr(error, "sqlite_errorcode", 0) & 0xff
+    if primary in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+        raise busy("the collection store release read is busy") from None
+
+
 def store_path(vault_root: Path) -> Path:
     """The live store for one vault, under its external state root."""
     from .. import state_paths
@@ -468,6 +475,26 @@ class WriterConnection:
         self.close()
 
 
+class RecordsSnapshotIneligible(Exception):
+    """The detached reader cannot prove the release without ordinary store work."""
+
+
+def records_snapshot_eligible(reader: sqlite3.Connection, cid: str) -> bool:
+    """Check the prerequisites for a budgeted summary proof without visiting collection rows."""
+    from .typed_storage import TYPED_V1
+
+    qualified = reader.execute(
+        "SELECT 1 FROM collections WHERE collection_id=? AND view_mode='summary' AND derived=0 AND encoding != ?",
+        (cid, TYPED_V1),
+    ).fetchone()
+    if qualified is None:
+        return False
+    # Legacy stores have no collection-leading held-candidate index. Bound the complete check.
+    cap = 256
+    holds = reader.execute("SELECT collection_id FROM held_candidates LIMIT ?", (cap + 1,)).fetchall()
+    return len(holds) <= cap and all(row[0] != cid for row in holds)
+
+
 class SnapshotHandle:
     """A read-only stand-in for the writer handle: one pooled reader, on the thread that opened it.
 
@@ -478,13 +505,19 @@ class SnapshotHandle:
     """
 
     def __init__(self, path: Path, conn: sqlite3.Connection, live: WriterConnection, *,
-                 derived: bool = True) -> None:
+                 derived: bool = True, query_snapshot=None, release_query_reader=None) -> None:
         from types import MappingProxyType
 
         from . import derived_rows
 
         self.path = path
         self.connection = conn
+        self.query_snapshot = query_snapshot
+        self.query_deadline = None
+        self.release_query_reader = release_query_reader
+        self.verify_release_writer = None
+        self.pin_release = None
+        self.admit_release = None
         self._owner_thread = threading.get_ident()
         self._closed = False
         self._release_cache = None
@@ -512,6 +545,30 @@ class SnapshotHandle:
             raise CollectionStoreError(
                 "COLLECTION_STORE_WRITER_THREAD", "only the thread that opened a snapshot may read through it"
             )
+
+    def refresh_for_release(self) -> None:
+        """End selection before the release filter checks contributors afresh."""
+        self.require_owner_thread()
+        if self.query_deadline is None:
+            from .ownership import unavailable
+
+            raise unavailable()
+        self.connection.rollback()
+        self._release_cache = None
+        self.query_deadline.limit_release_sql(self.connection)
+
+    def release_checkpoint(self):
+        return self.query_deadline.release_checkpoint() if self.query_deadline is not None else None
+
+    def expired_query_refusal(self):
+        """A fixed timeout carries only the query budget, with no rows or vault data."""
+        if self.query_deadline is None or (error := self.query_deadline.expired()) is None:
+            return None
+        from ..cli_ops import OpError
+        from ..query_engine.runtime import records_refusal
+
+        refusal = records_refusal(error, self.query_deadline)
+        return OpError(refusal.code, refusal.reason, details=refusal.details)
 
     def require_write_authority(self, *, allow_diverged: bool = False) -> None:
         raise CollectionStoreError("COLLECTION_STORE_SNAPSHOT_READ_ONLY", "a store snapshot cannot write")
