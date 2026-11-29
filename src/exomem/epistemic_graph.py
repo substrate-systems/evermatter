@@ -17330,7 +17330,7 @@ class GraphView:
         if old is not None:
             path = self.node_path(str(row.get("dst_key") or ""))
             target = self.parent(path) if path is not None else None
-            if target is not None and target.structure.parent_ref == parent_ref:
+            if path is not None and target is not None and target.structure.parent_ref == parent_ref:
                 current = target.structure.resolve_fragment("^" + anchor)
                 if current.index is not None:
                     unit = target.structure.units[current.index]

@@ -179,7 +179,7 @@ def _allowed_span(parent, unit: semantic_units.UnitStructure) -> bool:
     return not any(start < unit.end_offset and unit.start_offset < end for start, end in ranges)
 
 
-def _released_ranges(root: Path, view: epistemic_graph.GraphView, addresses: list[tuple[str, str]], strip_for):
+def _released_ranges(root: Path, view: epistemic_graph.GraphView, addresses: list[tuple[str, str]]):
     """Land one bounded window against the reader's selected graph."""
     destinations: dict[str, str | None] = {}
     landed: dict[tuple[str, str], tuple[str, str] | None] = {}
@@ -187,12 +187,12 @@ def _released_ranges(root: Path, view: epistemic_graph.GraphView, addresses: lis
         raise epistemic_graph.GraphSnapshotUnavailable("an embed target is not current")
     endpoints = [landed.get((destinations[address], fragment)) for address, fragment in addresses]
     candidates = {key for key in endpoints if key is not None}
-    allowed = egress.full_release_among(root, {key[0] for key in candidates})
+    allowed = egress.full_release_among(root, {key[0] for key in candidates}, require_unstripped=True)
     ranges = {}
     selected = {}
     for path in allowed:
         parent = view.parent(path)
-        if parent is None or strip_for(path):
+        if parent is None:
             continue
         start = parent.metadata.get("source_body_start")
         if type(start) is not int or start < 0:
@@ -212,7 +212,6 @@ def _released_ranges(root: Path, view: epistemic_graph.GraphView, addresses: lis
 def _expand(root: Path, tx: Connection, addresses: Iterator[tuple[str, str]]) -> dict:
     view = epistemic_graph.GraphView(root, tx, keep=egress.restricted_release_filter(root),
                                     check=request_budget.checkpoint)
-    strip_for = egress.release_strip_resolver(root)
     ordered = []
     ranges = {}
     selected = {}
@@ -223,7 +222,7 @@ def _expand(root: Path, tx: Connection, addresses: Iterator[tuple[str, str]]) ->
     # targets do not spend expansion slots, but their resolution takes work.
     while not stopped and (batch := list(islice(addresses, min(EXPANSION_LIMIT + 1, read.KEYS_PER_QUERY - scanned)))):
         scanned += len(batch)
-        endpoints, available, units = _released_ranges(root, view, batch, strip_for)
+        endpoints, available, units = _released_ranges(root, view, batch)
         for endpoint in endpoints:
             if endpoint not in available:
                 missing += 1

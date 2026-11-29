@@ -8021,7 +8021,9 @@ def release_level_for(
     return level
 
 
-def full_release_among(vault_root: Path, paths: Iterable[str]) -> frozenset[str]:
+def full_release_among(
+    vault_root: Path, paths: Iterable[str], *, require_unstripped: bool = False,
+) -> frozenset[str]:
     """Admit unit endpoints through the existing release decision without emitting receipts."""
     wanted = list(dict.fromkeys(paths))
     if not wanted:
@@ -8031,6 +8033,9 @@ def full_release_among(vault_root: Path, paths: Iterable[str]) -> frozenset[str]
     tombstones = lifecycle.tombstoned_paths(vault_root)
     purpose = _declared_purpose(vault_root, who, None)
     grants_hash = _grants_hash(policy)
+    # The scope-class route proves the page has no bridge or carrier that can strip a full release.
+    # For other pages, use the same scalar release and strip decisions as the ordinary reader.
+    strip_for = release_strip_resolver(vault_root) if require_unstripped else None
 
     def identity() -> tuple | None:
         return _release_admission_identity(
@@ -8041,7 +8046,7 @@ def full_release_among(vault_root: Path, paths: Iterable[str]) -> frozenset[str]
         level = release_level_for(
             vault_root, path, principal=who, policy=policy, tombstones=tombstones, record=False,
         )
-        return (level is not None and level >= LEVEL_FULL, False)
+        return (level is not None and level >= LEVEL_FULL and not (strip_for and strip_for(path)), False)
 
     return frozenset(path for path, (allowed, _) in _stored_admission_many(
         vault_root, wanted, False, policy=policy, who=who, purpose=purpose,

@@ -86,7 +86,7 @@ For the same bytes, the unit rows SHALL reproduce file mode's lexical semantic-u
 - **AND** anonymous units with the same signature can receive new occurrence-bound references
 
 ### Requirement: Agents change a unit by its reference
-A writer SHALL be able to update, insert, retire, move and embed a unit by its reference, as a page write that binds the revision it read, a caller's revision being optional. An operation on an unanchored unit SHALL write its anchor in the same commit and reply with the anchored reference. A stale reference SHALL refuse with `STALE_UNIT_REFERENCE`. A move SHALL keep the unit id and rewrite writable inbound embeds and unit links in scope when they have a valid replacement. A move SHALL refuse with `UNIT_MOVE_TOO_WIDE` if the number of referring pages in scope exceeds the configured bound.
+Writers SHALL update, insert, retire, move and embed by unit reference. Each write SHALL bind the revision it read. A caller revision is optional. The write SHALL anchor a previously unanchored unit in the same commit and return its anchored reference. A stale reference SHALL refuse with `STALE_UNIT_REFERENCE`. A move SHALL keep the unit id and rewrite writable inbound links and embeds in scope with a valid target. It SHALL refuse with `UNIT_MOVE_TOO_WIDE` above the configured page bound.
 
 #### Scenario: An edited unit keeps its reference
 - **WHEN** an agent updates the text of a unit without an anchor three times through `observe_memory`
