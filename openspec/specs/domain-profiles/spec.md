@@ -34,12 +34,12 @@ The product SHALL set no limit on how many profiles a vault holds or how many le
 ### Requirement: A domain may inherit its ancestors' profiles
 
 A domain that declares a parent SHALL inherit the profiles of its ancestors.
-When a turn touches a domain, the response SHALL serve that domain's profile first, then its ancestors' profiles, nearest ancestor first.
+When a turn touches a domain, the response SHALL consider its ancestors' profiles under the maps response ordering and budgets.
 A domain without a profile page SHALL still pass inheritance on to its descendants.
 
 #### Scenario: A narrow profile carries its parent's through-line
 
-- **WHEN** `games` declares the parent `media`, both have profiles, and a turn touches `games`
+- **WHEN** `games` declares the parent `media`, both profiles fit the budget, and a turn touches only `games`
 - **THEN** the response serves the games profile, then the media profile
 
 ### Requirement: A profile page with no topics is a global profile
@@ -57,41 +57,44 @@ A page marked `stance: true` SHALL keep supplying stance.
 Unless `EXOMEM_ACTIVATION_PROFILES=off`, each maps response SHALL carry `domain_profiles` with `state`, `profiles`, `omitted` and `selection`.
 Each profile entry SHALL carry `domain`, `label`, `generation`, `state`, `lines`, `omitted` and `expired`. Each line SHALL be an admitted `{ref, text}` with `review_due` when applicable.
 
-Selection:
+#### Scenario: Selection uses admitted profile pages
+- **WHEN** a maps request reaches profile selection
+- **THEN** The product SHALL decide which domains a turn touches by retrieval restricted to the caller's admitted profile pages. A page that is not a profile never touches a domain.
+- **AND** A semantic reading SHALL score each profile page's stored chunks against the turn's vector and take the page's best chunk score. The vector is the one the activation pass already encoded: the turn slice's, or the task-context dense lane's when the slice encodes nothing, as on a small catalogue. The response SHALL NOT encode the turn again.
+- **AND** The semantic reading SHALL cost in proportion to the number of profile pages, not the size of the vault.
+- **AND** A lexical reading SHALL run one bounded keyword query over the same pages. It SHALL read the catalogue at the lexical checkpoint the activation request already holds, and SHALL NOT take a new freshness snapshot or walk the vault. A catalogue that is not ready at that checkpoint leaves the reading unrun.
+- **AND** A page SHALL be selected when its semantic score reaches `budgets.profile_semantic_floor` or its keyword score reaches `budgets.profile_lexical_floor`.
+- **AND** Selected pages SHALL rank by the sum of their scores, and the response SHALL keep at most `budgets.profile_domains_max` touched domains. Ancestors follow after that cap, so they do not count against it.
+- **AND** The three limits are vault-owned activation conventions with shipped defaults of 0.50, 8.5 and 2. The floors accept a number in 0..1 and 0..100, and the cap accepts a whole number in 1..8.
+- **AND** `selection` SHALL be `semantic` when the vector reading ran, `lexical` when it could not run and only the keyword reading did, and `none` when neither reading could run.
+- **AND** For a caller who sees only part of the vault, each reading SHALL score only the profile pages that caller can see, and the keyword reading SHALL take its statistics over those pages, so that no hidden page moves a score.
+- **AND** It SHALL make no model call.
+- **AND** It SHALL hold no list of domains or words, and no limit, in code.
+- **AND** A turn that touches no domain with a profile SHALL receive no domain profile.
 
-- The product SHALL decide which domains a turn touches by retrieval restricted to the caller's admitted profile pages. A page that is not a profile never touches a domain.
-- A semantic reading SHALL score each profile page's stored chunks against the turn's vector and take the page's best chunk score. The vector is the one the activation pass already encoded: the turn slice's, or the task-context dense lane's when the slice encodes nothing, as on a small catalogue. The response SHALL NOT encode the turn again.
-- The semantic reading SHALL cost in proportion to the number of profile pages, not the size of the vault.
-- A lexical reading SHALL run one bounded keyword query over the same pages. It SHALL read the catalogue at the lexical checkpoint the activation request already holds, and SHALL NOT take a new freshness snapshot or walk the vault. A catalogue that is not ready at that checkpoint leaves the reading unrun.
-- A page SHALL be selected when its semantic score reaches `budgets.profile_semantic_floor` or its keyword score reaches `budgets.profile_lexical_floor`.
-- Selected pages SHALL rank by the sum of their scores, and the response SHALL keep at most `budgets.profile_domains_max` touched domains. Ancestors follow after that cap, so they do not count against it.
-- The three limits are vault-owned activation conventions with shipped defaults of 0.50, 8.5 and 2. The floors accept a number in 0..1 and 0..100, and the cap accepts a whole number in 1..8.
-- `selection` SHALL be `semantic` when the vector reading ran, `lexical` when it could not run and only the keyword reading did, and `none` when neither reading could run.
-- For a caller who sees only part of the vault, each reading SHALL score only the profile pages that caller can see, and the keyword reading SHALL take its statistics over those pages, so that no hidden page moves a score.
-- It SHALL make no model call.
-- It SHALL hold no list of domains or words, and no limit, in code.
-- A turn that touches no domain with a profile SHALL receive no domain profile.
+#### Scenario: The profile block fits within its own budget
+- **WHEN** the response fits the selected profiles
+- **THEN** Each profile SHALL fit whole lines within the vault's `budgets.domain_profile_max_chars`.
+- **AND** All domain profiles together SHALL fit within `budgets.profiles_max_chars`.
+- **AND** Both are vault-owned activation conventions, with shipped defaults of 1200 and 2400. Each accepts a whole number in 0..8000.
+- **AND** The block SHALL have its own bound. It SHALL neither reduce the request's `max_chars` nor count in `budget.used_chars`.
 
-Budgets:
+#### Scenario: The profile block applies the fitting and release rules
+- **WHEN** the response orders and releases the fitted profiles
+- **THEN** For callers with unrestricted source access, the fitter SHALL consider directly touched domains first, in selection order. Remaining ancestors follow in that selection order, nearest ancestor first for each touched domain.
+- **AND** For other callers, the fitter SHALL consider each directly touched domain immediately followed by its ancestors, nearest first.
+- **AND** The block SHALL keep the fitter's order and include each domain once.
+- **AND** When unrestricted source access changes the fitting order of a nonempty block, the packet guard and command release SHALL recheck access. If access has narrowed, the fitted reply, its continuation and its compiled generation SHALL be withheld. The dispatcher SHALL recheck collection ownership and full-source access before recording served context or one-time notices.
+- **AND** A profile that does not fit SHALL be listed in `omitted` with its `domain`, `label` and `ref`, so the agent can read it on demand.
+- **AND** Lines SHALL follow page path and unit order.
+- **AND** When several profile pages exist for one domain, their lines SHALL be joined in page path order.
 
-- Each profile SHALL fit whole lines within the vault's `budgets.domain_profile_max_chars`.
-- All domain profiles together SHALL fit within `budgets.profiles_max_chars`.
-- Both are vault-owned activation conventions, with shipped defaults of 1200 and 2400. Each accepts a whole number in 0..8000.
-- The block SHALL have its own bound. It SHALL neither reduce the request's `max_chars` nor count in `budget.used_chars`.
-
-Order and omission:
-
-- Profiles SHALL follow the order of the domains the turn touches, most strongly touched first, each followed by its ancestors.
-- A profile that does not fit SHALL be listed in `omitted` with its `domain`, `label` and `ref`, so the agent can read it on demand.
-- Lines SHALL follow page path and unit order.
-- When several profile pages exist for one domain, their lines SHALL be joined in page path order.
-
-Egress and state:
-
-- Every line SHALL pass the same unit and terminal egress checks as stance lines.
-- A caller-withheld page or unit SHALL affect no count and no generation.
-- State SHALL be `ready` when at least one profile is served or `unchanged`, `empty` when the turn touches no domain with a profile, and `unavailable` when compilation fails or no reading could run while profile pages exist.
-- A compilation failure SHALL leave the map, stance, skills and turn context available.
+#### Scenario: The profile block exposes admitted lines and its state
+- **WHEN** the response assembles the profile block
+- **THEN** Every line SHALL pass the same unit and terminal egress checks as stance lines.
+- **AND** A caller-withheld page or unit SHALL affect no count and no generation.
+- **AND** State SHALL be `ready` when at least one profile is served or `unchanged`, `empty` when the turn touches no domain with a profile, and `unavailable` when compilation fails or no reading could run while profile pages exist.
+- **AND** A compilation failure SHALL leave the map, stance, skills and turn context available.
 
 #### Scenario: A gaming question carries the gaming profile
 
@@ -100,7 +103,7 @@ Egress and state:
 
 #### Scenario: Two domains are active together
 
-- **WHEN** a turn asks about the music to play while gaming, and both profiles fit the total budget
+- **WHEN** a turn asks about the music to play while gaming, and both direct profiles and their shared ancestor fit the total budget
 - **THEN** both domain profiles and their shared ancestor are served once each
 
 #### Scenario: A turn that shares no word with a profile still reaches it by meaning
@@ -127,6 +130,12 @@ Egress and state:
 
 - **WHEN** three touched domains each have a profile, and the total budget fits only two of them
 - **THEN** the response serves the two most strongly touched profiles whole and lists the third profile in `omitted` with its ref
+
+#### Scenario: A shared ancestor does not displace a directly touched profile
+- **WHEN** a caller with unrestricted source access directly touches only two sibling domains and their fitted profiles fit together
+- **AND** adding their shared ancestor would exceed the profile budget
+- **THEN** both direct profiles are served in selection order
+- **AND** the ancestor appears in `omitted` as a read-on-demand pointer
 
 #### Scenario: A profile line cannot expose a hidden reference
 
