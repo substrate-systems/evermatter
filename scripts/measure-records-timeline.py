@@ -22,8 +22,9 @@ Every case records wall time, the invoking thread's CPU time, the SQL statement 
    A query that reads the index records the TIMELINE_WARMING refusal as its outcome before the build.
 3. Each timeline query again after both builds. A query sample names the path that answered it,
    `versions` (direct) or `index`, with the spans it matched.
-4. A 5,000-row `records.import` job into a new collection with one indexed field, per repeat, each batch
-   with its boundary hold.
+4. Per repeat, a 5,000-row `records.import` job into a new collection with no index, then one into a new
+   collection with an indexed `location`, each batch with its boundary hold. The difference between the two
+   is the index's share of the hold.
 
 The child imports `exomem` from the interpreter's environment, and each run record names the
 ``exomem_file`` it imported. To measure another tree, such as `main`, run this script with that tree's
@@ -375,14 +376,16 @@ def _child(args: argparse.Namespace) -> dict[str, object]:
             for name, arguments in queries.items():
                 run(f"{name}/after_build", arguments)
 
-        for number in range(args.repeats):
-            cid = str(uuid.uuid5(uuid.UUID(CID), f"arrivals-{number}"))
-            title = f"Arrivals {number + 1}"
+        arms = ("no_index", "location_index") if timeline else ("no_index",)
+        for number, arm in ((number, arm) for number in range(args.repeats) for arm in arms):
+            cid = str(uuid.uuid5(uuid.UUID(CID), f"arrivals-{arm}-{number}"))
+            title = f"Arrivals {arm} {number + 1}"
             with request_scope(owner_principal()):
                 store.create_collection(f"Knowledge Base/Records/{title}/_collection.md",
                                         _manifest(cid, title, args.encoding), why="measure", scaffold=False)
-            entry: dict[str, object] = {"collection_id": cid, "indexed_fields": [], "batches": []}
-            if timeline:
+            entry: dict[str, object] = {"collection_id": cid, "arm": arm, "repeat": number + 1, "indexed_fields": [],
+                                        "batches": []}
+            if arm == "location_index":
                 timeline_index.request(handle.path, cid, INDEXED[0])  # the request a large location query makes
                 index = build(cid, INDEXED[0])
                 entry["indexed_fields"] = [INDEXED[0]] if index["ready"] else []
@@ -455,8 +458,8 @@ def _summary(result: dict) -> dict[str, object]:
             "span_bytes_after_total": built["span_bytes_after_total"],
             "seed_hold_ms": built["seed"]["boundary_hold_ms"],
             **_holds(built["batches"])}
-    for number, entry in enumerate(result["imports"]):
-        found[f"import_{IMPORT_ROWS}/{number + 1}"] = {
+    for entry in result["imports"]:
+        found[f"import_{IMPORT_ROWS}/{entry['arm']}/{entry['repeat']}"] = {
             "indexed_fields": entry["indexed_fields"], "import_s": entry["import_s"], "final": entry["final"],
             "stored_rows": entry["stored_rows"], **_holds(entry["batches"])}
     return found
