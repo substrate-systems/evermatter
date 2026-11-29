@@ -209,7 +209,7 @@ class AdmittedCollection:
     session: ReadSession
     collection_id: str
     fields: tuple[str, ...]
-    visible_count: int
+    visible_count: int | None
     input_key: Callable  # `governance.input_order` of the admitted manifest, over ``items`` columns
     membership_sql: str
     layout: typed_storage.Layout | None
@@ -398,7 +398,12 @@ class ReadSession:
                 source = self.row_source(collection_id)
                 if source is not derived_rows.STORE and not uniform:
                     raise QueryError("QUERY_UNAVAILABLE", "a derived collection's rows are released whole or not at all")
-                if uniform:
+                if not self._visit_summary_rows:
+                    if not uniform:
+                        raise QueryError("QUERY_UNAVAILABLE")
+                    # The detached legacy scan charges its own batches and computes totals.
+                    count, predicate = None, "1"
+                elif uniform:
                     count = self.connection.execute(
                         f"SELECT count(*) FROM (SELECT 1 FROM {source.items} WHERE collection_id=? LIMIT ?)",
                         (collection_id, self._visits_remaining() + 1),
@@ -418,7 +423,8 @@ class ReadSession:
                                 self._insert_admitted(admitted)
                     self._insert_admitted(admitted)
                     predicate = "EXISTS (SELECT 1 FROM temp.query_admitted AS admitted WHERE admitted.row_id=i.row_id)"
-                self.charge_visits(count)
+                if count is not None:
+                    self.charge_visits(count)
                 self.check_temp()
                 layout = source.layout or self.typed_layout(collection_id)
                 result = AdmittedCollection(self, collection_id, fields, count, order, predicate, layout,

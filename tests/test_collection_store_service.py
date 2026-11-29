@@ -1845,13 +1845,10 @@ def test_contended_records_infer_default_date_within_one_scan_allowance(service,
             holder.result(timeout=5)
 
 
-@pytest.mark.parametrize("whole_read_needs_ordinary_reader", [False, True])
-def test_contended_records_can_fall_back_after_a_packed_width_refusal(
-    service, monkeypatch, whole_read_needs_ordinary_reader,
-):
+@pytest.mark.parametrize("persistent", [False, True])
+def test_contended_records_keep_packing_within_one_query_allowance(service, monkeypatch, persistent):
     from concurrent.futures import ThreadPoolExecutor
 
-    from exomem.collection_store import governance
     from exomem.query_engine import packed
 
     root, server = service.root, runtime._server(service.root)
@@ -1859,7 +1856,6 @@ def test_contended_records_can_fall_back_after_a_packed_width_refusal(
     expected = call(root, "record_memory", **query)
     occupied, release = threading.Event(), threading.Event()
     packed_rows = packed.rows
-    read_rows = governance.OperationAuthorization.authorized_rows
     refused = False
 
     def occupy():
@@ -1868,32 +1864,31 @@ def test_contended_records_can_fall_back_after_a_packed_width_refusal(
 
     def one_overwide_packet(database, *args, **kwargs):
         nonlocal refused
-        if whole_read_needs_ordinary_reader or not refused:
+        if persistent or not refused:
             refused = True
             # SQLite can reject the packed result even though the unpacked row fits.
             database.execute("SELECT hex(zeroblob(524289))").fetchone()
         return packed_rows(database, *args, **kwargs)
 
-    def stored_row_that_exceeds_the_query_envelope(operation, collection):
-        if operation.conn.getlimit(sqlite3.SQLITE_LIMIT_LENGTH) == 1024 * 1024:
-            release.set()
-            operation.conn.execute("SELECT hex(zeroblob(524289))").fetchone()
-        return read_rows(operation, collection)
-
     with ThreadPoolExecutor(max_workers=1) as worker:
         holder = worker.submit(server.call, occupy, wake_maintenance=False)
         try:
             assert occupied.wait(5)
-            monkeypatch.setattr(packed, "rows", one_overwide_packet)
-            if whole_read_needs_ordinary_reader:
-                monkeypatch.setattr(governance.OperationAuthorization, "authorized_rows",
-                                    stored_row_that_exceeds_the_query_envelope)
-            actual = call(root, "record_memory", **query)
-            assert refused and actual["rows"] == expected["rows"] and actual["snapshot"] == expected["snapshot"]
-            assert release.is_set() == whole_read_needs_ordinary_reader
+            with monkeypatch.context() as bounded:
+                bounded.setattr(packed, "rows", one_overwide_packet)
+                if persistent:
+                    with pytest.raises(OpError) as busy:
+                        call(root, "record_memory", **query)
+                    assert busy.value.code == "COLLECTION_STORE_BUSY"
+                else:
+                    actual = call(root, "record_memory", **query)
+                    assert actual["rows"] == expected["rows"] and actual["snapshot"] == expected["snapshot"]
+                assert refused and not holder.done()
         finally:
             release.set()
             holder.result(timeout=5)
+    actual = call(root, "record_memory", **query)
+    assert actual["rows"] == expected["rows"] and actual["snapshot"] == expected["snapshot"]
 
 
 def test_detached_records_rechecks_empty_policy_inside_the_body_snapshot(service, monkeypatch):
@@ -2218,17 +2213,24 @@ def test_a_records_query_passes_taken_work_before_the_store_checkout(service, mo
 @pytest.mark.parametrize("service", [sqlite_text(manifest_text().replace(
     "    count: {type: integer}\n", "    target_path: {type: string}\n",
 ))], indirect=True)
-@pytest.mark.parametrize("phase", ["prepare", "commit"])
-def test_a_store_handoff_waits_only_during_records_receipt_commit(service, monkeypatch, phase):
+@pytest.mark.parametrize(("phase", "rollback_journal"), [("prepare", False), ("commit", False), ("commit", True)])
+def test_a_store_handoff_waits_only_during_records_receipt_commit(service, monkeypatch, phase, rollback_journal):
     from concurrent.futures import ThreadPoolExecutor
 
-    from exomem.governance import receipts
+    from exomem import sidecar_store
+    from exomem.governance import receipts, store
 
     root, manager, server = service.root, service.manager, runtime._server(service.root)
     page = call(root, "remember", title="Release witness", slug="release-witness", suggestions=False,
                 content="# Release witness\n\n- [operating constraint] Keep the witness.\n")["path"]
     assert call(root, "record_memory", action="append", collection=CID,
                 item={"title": "Witnessed row", "target_path": page}, why="record the witness")["outcome"] == "committed"
+    if rollback_journal:
+        receipts._close_receipt_connections()
+        sidecar = store.sidecar_path(root)
+        with closing(sqlite3.connect(sidecar)) as connection:
+            assert connection.execute("PRAGMA journal_mode=DELETE").fetchone() == ("delete",)
+        monkeypatch.setattr(sidecar_store, "apply_sidecar_pragmas", lambda _connection: None)
     occupied, free_store, prepared, deliver = (threading.Event() for _ in range(4))
     append_target = receipts._receipt_append_target
     token = manager._fencing_token
@@ -2283,12 +2285,14 @@ def test_a_store_handoff_waits_only_during_records_receipt_commit(service, monke
 @pytest.mark.parametrize("service", [sqlite_text(manifest_text().replace(
     "    count: {type: integer}\n", "    target_path: {type: string}\n",
 ))], indirect=True)
-@pytest.mark.parametrize("change", ["update", "withhold-off-page", "host-ceiling", "lifecycle-marker"])
+@pytest.mark.parametrize("change", ["update", "withhold-off-page", "host-ceiling", "lifecycle-marker", "access-unreadable"])
 def test_records_receipt_admission_rechecks_the_page_after_filtering(service, monkeypatch, change):
     from concurrent.futures import ThreadPoolExecutor
 
     from test_governance_egress import write_rule, write_scope
 
+    from exomem import access
+    from exomem import vault as vault_files
     from exomem.governance import connector_boundary, egress, lifecycle, receipts
 
     root, server = service.root, runtime._server(service.root)
@@ -2302,6 +2306,9 @@ def test_records_receipt_admission_rechecks_the_page_after_filtering(service, mo
         query.update(limit=1, sort_by="title")
     requirement = root / connector_boundary.requirement_relative_path()
     marker = lifecycle._tombstone_root(root) / "fixture-marker.json"
+    access_file = access.access_config_path(root)
+    if change == "access-unreadable":
+        access_file.write_text("excluded: []\n", encoding="utf-8")
     original = call(root, "record_memory", **query)
     row = next(row for row in original["rows"] if row["title"] == "Before")
     if hide:
@@ -2355,6 +2362,22 @@ def test_records_receipt_admission_rechecks_the_page_after_filtering(service, mo
             elif change == "lifecycle-marker":
                 marker.parent.mkdir(parents=True, exist_ok=True)
                 marker.write_text("{}", encoding="utf-8")
+            elif change == "access-unreadable":
+                access_file.write_text("excluded: ['Knowledge Base/Records/**']\n", encoding="utf-8")
+                path_read, guarded_read = Path.read_bytes, vault_files.read_bounded_guarded_bytes
+
+                def ordinary_access_read(path):
+                    if path == access_file:
+                        raise PermissionError("fixture access replacement is temporarily unavailable")
+                    return path_read(path)
+
+                def current_access_read(vault_path, relative, **kwargs):
+                    if vault_path / relative == access_file:
+                        raise PermissionError("fixture access replacement is temporarily unavailable")
+                    return guarded_read(vault_path, relative, **kwargs)
+
+                monkeypatch.setattr(Path, "read_bytes", ordinary_access_read)
+                monkeypatch.setattr(vault_files, "read_bounded_guarded_bytes", current_access_read)
             else:
                 changed = call(root, "record_memory", action="update", collection=CID, item_key=LATER,
                                changes={"title": "After"}, why="correct the row", expected_container_hash=container,

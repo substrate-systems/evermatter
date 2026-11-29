@@ -22,6 +22,8 @@ import threading
 import time
 from collections import OrderedDict
 from collections.abc import Callable
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -259,8 +261,37 @@ class _InitialPolicyRead:
     observation: dict[str, object] | None = None
 
 
+_RECEIPT_POLICY_GUARD: ContextVar[tuple[Path, sqlite3.Connection] | None] = ContextVar(
+    "exomem_receipt_policy_guard", default=None,
+)
+
+
+@contextmanager
+def receipt_policy_guard(vault_root: Path, connection: sqlite3.Connection):
+    """Read the empty legacy policy guard through the receipt's owned transaction."""
+    token = _RECEIPT_POLICY_GUARD.set((Path(vault_root).resolve(), connection))
+    try:
+        yield
+    finally:
+        _RECEIPT_POLICY_GUARD.reset(token)
+
+
+def _receipt_guard_observation(vault_root: Path) -> dict[str, object] | None:
+    guard = _RECEIPT_POLICY_GUARD.get()
+    if guard is None or guard[0] != Path(vault_root).resolve():
+        return None
+    connection = guard[1]
+    version = int(connection.execute("PRAGMA user_version").fetchone()[0])
+    if not connection.in_transaction or version > SCHEMA_USER_VERSION:
+        # An enrolled policy cannot qualify as an empty legacy policy.
+        raise UnsupportedGovernanceSchema("receipt admission requires the empty legacy policy")
+    return _guard_generation_observation(connection, version)
+
+
 def _initial_policy_read(vault_root: Path) -> _InitialPolicyRead:
     """Discriminate v4, legacy, or absence in one non-creating acquisition."""
+    if (observed := _receipt_guard_observation(vault_root)) is not None:
+        return _InitialPolicyRead(observation=observed)
     if not sidecar_path(vault_root).exists():
         return _InitialPolicyRead()
     return _acquire_policy_read(vault_root, observe_legacy=True, deadline=_read_deadline())
@@ -1230,6 +1261,8 @@ _V4_GUARD_TABLES = _V3_GUARD_TABLES | frozenset(
 
 def guard_generation_probe(vault_root: Path) -> dict[str, object]:
     """Non-creating read-only seqlock probe for the policy loader."""
+    if (observed := _receipt_guard_observation(vault_root)) is not None:
+        return observed
     path = sidecar_path(vault_root)
     if not path.exists():
         return {"state": "clear", "generation": "absent", "event_ids": ()}

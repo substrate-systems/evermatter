@@ -1899,6 +1899,8 @@ class StoreServer:
                 try:
                     return work()
                 except connection.RecordsSnapshotIneligible:
+                    if snapshot.query_deadline is not None and snapshot.query_deadline.records_visits:
+                        raise connection.busy("Records needs another reader to finish this query") from None
                     return ordinary(scope)
                 except _StaleQueryHistoryProjection:
                     deadline = snapshot.query_deadline

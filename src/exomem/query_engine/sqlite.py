@@ -57,7 +57,8 @@ def execute_legacy(admitted: AdmittedCollection, query: LegacyQuery, *, path: st
     plan = session._field_plans[admitted.collection_id]
     if not plan.owner and any(not plan.admits_path(name) for name in requested):
         raise QueryError("QUERY_FIELD_UNAVAILABLE")
-    if spec == "profile" and admitted.visible_count * (1 + len(query.available)) > session.limits.max_row_visits:
+    if spec == "profile" and (admitted.visible_count is None
+                              or admitted.visible_count * (1 + len(query.available)) > session.limits.max_row_visits):
         raise QueryError("QUERY_COST_LIMIT")
     # Only the values a decision reads: filter, sort and aggregate roots, never the page's columns.
     roots = {predicate["column"] for predicate in predicates}
@@ -212,21 +213,30 @@ def _scan_cells(admitted: AdmittedCollection, fields: tuple[str, ...]):
               f"WHERE i.collection_id=? AND {admitted.membership_sql} AND i.row_id {{}} ? "
               "ORDER BY i.row_id LIMIT ?")
     width, size, after, grow = len(head) + len(columns), _FIRST_CHUNK, None, True
+    charge_scan = admitted.visible_count is None
     while True:
         session.check()
+        batch_limit = min(size, session._visits_remaining() + 1) if charge_scan else size
         try:
             found = packed.rows(conn, select.format(">=" if after is None else ">"),
-                                (admitted.collection_id, -1 << 63 if after is None else after, size), width,
+                                (admitted.collection_id, -1 << 63 if after is None else after, batch_limit), width,
                                 plain_prefix=plain_prefix)
         except sqlite3.Error as error:
-            if not packed.too_big(error) or size == 1:
+            if not packed.too_big(error):
                 raise
-            size, grow = size // 2, False
+            if charge_scan:
+                # SQLite can read a full batch before finding a packet will not fit.
+                session.charge_visits(batch_limit)
+            if batch_limit == 1:
+                raise
+            size, grow = batch_limit // 2, False
             continue
+        if charge_scan:
+            session.charge_visits(len(found))
         for row in found:
             values = decode(row[len(head):])
             yield row[:len(head)], values if project is None else project(values)
-        if len(found) < size:
+        if len(found) < batch_limit:
             session.check()
             return
         after = max(row[3] for row in found)

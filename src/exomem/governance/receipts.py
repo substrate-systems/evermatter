@@ -1658,7 +1658,10 @@ def append_event(
             if check is not None:
                 check()
             if admit is not None:
-                admit()
+                # The existing exclusive transaction is the current policy guard
+                # reader too, including when this sidecar uses a rollback journal.
+                with store.receipt_policy_guard(vault_root, conn):
+                    admit()
                 if check is not None:
                     check()
             with _open_month_fd(instance_dir, path.name, write=True, create=True) as fd:

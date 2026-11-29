@@ -1465,6 +1465,7 @@ class OperationAuthorization:
     def permits_records_snapshot(self) -> bool:
         """Only an unrestricted owner can use this bounded uniform read."""
         return (not self.access_blocked and self.uniform_release()
+                and access.publication_policy_exclusions(self.root) == (self.access_fingerprint, False)
                 and egress.unrestricted_content_access(self.root, self.who))
 
     def summary_release(self, cid: str) -> SummaryRelease | None:

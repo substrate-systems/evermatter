@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import sqlite3
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import contextmanager, nullcontext
 from dataclasses import replace
@@ -65,29 +64,10 @@ class StoreAdapter:
         return snapshot
 
     def _read(self, manifest: collections.CollectionManifest) -> record_formats.AdapterSnapshot:
-        if self.deadline is not None and self.detached_records_snapshot:
-            from ..query_engine import runtime
-
-            self.deadline.limit_release_sql(self.writer.connection)
-            self._uniform_snapshot(manifest)
-            maximum = runtime.PROFILES["records"]["max_row_visits"]
-            remaining = self.deadline.remaining_record_visits(maximum)
-            count = self.writer.connection.execute(
-                "SELECT count(*) FROM (SELECT 1 FROM items WHERE collection_id = ? LIMIT ?)",
-                (manifest.collection_id, remaining + 1),
-            ).fetchone()[0]
-            try:
-                self.deadline.charge_record_visits(count, maximum)
-            except runtime.QueryError as error:
-                raise runtime.records_refusal(error, self.deadline) from error
+        if self.detached_records_snapshot:
+            raise connection.RecordsSnapshotIneligible
         with call_spans.span("store.authorized_rows"):
-            try:
-                items, snapshot, _ = self.writer._operation.authorized_rows(manifest.collection_id)
-            except sqlite3.Error as error:
-                if self.detached_records_snapshot and getattr(error, "sqlite_errorcode", None) == sqlite3.SQLITE_TOOBIG:
-                    # The temporary query envelope could not hold a valid stored value.
-                    raise connection.RecordsSnapshotIneligible from error
-                raise
+            items, snapshot, _ = self.writer._operation.authorized_rows(manifest.collection_id)
         items.sort(key=governance.input_order(manifest))
         with call_spans.span("store.materialize", {"items": len(items)}):
             return self._snapshot(manifest, items, snapshot)
@@ -172,15 +152,11 @@ class _Selecting:
     def __init__(self, adapter: StoreAdapter, manifest, snapshot: str, admitted) -> None:
         self.adapter, self.manifest, self.snapshot, self.admitted = adapter, manifest, snapshot, admitted
         self.fields = admitted.fields  # every top-level name a record's values can hold
-        self._scanned = False
 
     def select(self, query, *, lead: int = 0):
         """The `query_engine.sqlite.LegacySelection` answering ``query`` over the released rows."""
         from ..query_engine import sqlite
 
-        if self._scanned and getattr(self.adapter.writer.handle, "query_snapshot", None) is not None:
-            self.admitted.session.charge_visits(self.admitted.visible_count)
-        self._scanned = True  # Admission charged the first pass.
         return sqlite.execute_legacy(self.admitted, query, path=self.manifest.storage.source,
                                      format=self.manifest.storage.strategy, lead=lead)
 
@@ -191,7 +167,8 @@ class _Selecting:
         admitted = self.admitted
         admitted.check()
         if self.manifest.view_mode == governance.SUMMARY and admitted.membership_sql == "1":
-            # Summary order is item key. Bound visits to retracted rows in its unique index too.
+            # Summary order is item key. Its two-page prefix has a fixed allowance,
+            # independent of the rows evaluated by the query.
             rows = admitted.session.connection.execute(
                 "SELECT row_id, retracted_txn FROM item_rows WHERE collection_id = ? ORDER BY item_key LIMIT ?",
                 (admitted.collection_id, 2 * limit),
