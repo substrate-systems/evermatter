@@ -7,7 +7,7 @@ from collections import Counter
 from collections.abc import Sequence
 from sqlite3 import Connection
 
-from .derivation import BATCH_PAGES
+from . import derivation
 
 Receipt = tuple[str, int]
 _TRANSFERS = """WITH transfers AS (
@@ -52,6 +52,43 @@ def track(tx: Connection, receipts: Sequence[Receipt]) -> None:
         "SELECT value->>0, value->>1 FROM json_each(?) WHERE 1 ON CONFLICT DO NOTHING",
         (json.dumps(receipts),),
     )
+
+
+def installed(conn: Connection) -> bool:
+    """Older owner schemas have no sensitivity receipts."""
+    return conn.execute(
+        "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'lineage_receipts'",
+    ).fetchone() is not None
+
+
+def tracked(conn: Connection, receipts: Sequence[Receipt]) -> set[Receipt]:
+    """Find live work named by a lineage intent or already carrying its coverage."""
+    if not installed(conn):
+        return set()
+    return {(path, revision) for path, revision in conn.execute(
+        "SELECT proof.path, proof.revision FROM json_each(?) AS wanted "
+        "CROSS JOIN lineage_receipts AS proof ON proof.path = wanted.value->>0 "
+        "AND proof.revision = wanted.value->>1 WHERE proof.local_done = 0",
+        (json.dumps(receipts),),
+    )}
+
+
+def replace_queued(tx: Connection, paths: Sequence[str], revision: int) -> None:
+    """Transfer the tracked queue work before the canonical write replaces its intents."""
+    if not installed(tx):
+        return
+    original = [(path, seen) for path, seen in tx.execute(
+        "SELECT q.path, q.revision FROM json_each(?) AS wanted "
+        "CROSS JOIN store_derivation_queue AS q ON q.path = wanted.value "
+        "CROSS JOIN lineage_receipts AS proof ON proof.path = q.path AND proof.revision = q.revision "
+        "WHERE q.revision < ? AND proof.local_done = 0",
+        (json.dumps(paths), revision),
+    )]
+    if original:
+        successors = [(path, revision) for path, _ in original]
+        track(tx, successors)
+        cover(tx, list(zip(original, successors, strict=True)))
+        finish_local(tx, original)
 
 
 def cover(tx: Connection, transfers: Sequence[tuple[Receipt, Receipt]]) -> None:
@@ -105,10 +142,18 @@ def complete(conn: Connection, receipts: Sequence[Receipt]) -> bool:
     ).fetchone()[0] == 1
 
 
+def due(conn: Connection) -> bool:
+    """Work whose proof can advance, even when no graph intent remains queued."""
+    return installed(conn) and conn.execute(
+        "SELECT EXISTS(SELECT 1 FROM lineage_receipts WHERE local_done = 1 AND remaining = 0 AND complete = 0) "
+        "OR EXISTS(SELECT 1 FROM lineage_receipts WHERE notify = 1)",
+    ).fetchone()[0] == 1
+
+
 def settle(tx: Connection) -> bool:
     """Advance one bounded proof slice. A restart resumes from durable rows and flags."""
     # A busy successor cannot take the entire slice away from independent ready receipts.
-    ready_limit = BATCH_PAGES // 2
+    ready_limit = max(1, derivation.BATCH_PAGES // 2)
     ready = tx.execute(
         "UPDATE lineage_receipts AS proof SET complete = 1, notify = EXISTS ("
         "SELECT 1 FROM lineage_coverage WHERE successor_path = proof.path AND successor_revision = proof.revision) "
@@ -116,6 +161,9 @@ def settle(tx: Connection) -> bool:
         "WHERE local_done = 1 AND remaining = 0 AND complete = 0 ORDER BY revision, path LIMIT ?)",
         (ready_limit,),
     ).rowcount
+    link_limit = derivation.BATCH_PAGES - ready
+    if link_limit == 0:
+        return True
     successor = tx.execute(
         "SELECT path, revision FROM lineage_receipts WHERE notify = 1 ORDER BY revision, path LIMIT 1"
     ).fetchone()
@@ -126,7 +174,7 @@ def settle(tx: Connection) -> bool:
         "SELECT path, revision, successor_path, successor_revision FROM lineage_coverage "
         "WHERE successor_path = ? AND successor_revision = ? ORDER BY path, revision LIMIT ?) "
         "RETURNING path, revision",
-        (*successor, BATCH_PAGES - ready_limit),
+        (*successor, link_limit),
     ).fetchall()
     tx.execute(
         "UPDATE lineage_receipts SET remaining = remaining - 1 WHERE (path, revision) IN "

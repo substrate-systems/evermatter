@@ -47,6 +47,7 @@ from ..semantic_index import SemanticParentIndexState
 from . import (
     block_names,
     dependency_pass,
+    lineage_receipts,
     read,
     referrer_review,
     relationships,
@@ -788,10 +789,14 @@ class _Derivation:
         previous = dependency_pass.for_paths(self.tx, sorted(chunked | stored_only))
         covered = set(self.written) | set(self.refreshed) | set(self.removed)
         scheduled = covered | found
-        assigned: set[tuple[str, bool]] = set()
+        assigned: dict[tuple[str, bool], lineage_receipts.Receipt] = {}
+        ordered = sorted((self.dependency_revisions[path], path) for path in chunked | stored_only)
+        proof_keys = [(path, revision) for revision, path in ordered]
+        tracked = lineage_receipts.tracked(self.tx, proof_keys) if proof_keys else set()
+        delegates: dict[lineage_receipts.Receipt, set[lineage_receipts.Receipt]] = {}
         remaining = self.dependency_limit
         metered_dependents: set[str] = set()
-        for target in sorted(chunked | stored_only, key=lambda path: (self.dependency_revisions[path], path)):
+        for target, revision in proof_keys:
             keys = (
                 epistemic_graph._dependency_changed_keys(self._paths_and_priors({target}), *resolvers)
                 if target not in stored_only else set()
@@ -803,11 +808,14 @@ class _Derivation:
                 fragments_only = fragments_only and older.fragments_only
             # One receipt owns each shared lookup key for the transaction. The oldest receipt
             # keeps reads of this revision waiting even when later pages share its unfinished key.
+            receipt = (target, revision)
             unassigned = tuple(key for key in sorted(keys) if (key, fragments_only) not in assigned)
-            assigned.update((key, fragments_only) for key in unassigned)
-            cursor = dependency_pass.DependencyPass(
-                target, self.dependency_revisions[target], unassigned, fragments_only,
-            )
+            if tracked:
+                owners = {assigned[key, fragments_only] for key in keys if (key, fragments_only) in assigned}
+                if owners:
+                    delegates[receipt] = owners
+            assigned.update(((key, fragments_only), receipt) for key in unassigned)
+            cursor = dependency_pass.DependencyPass(target, revision, unassigned, fragments_only)
             # A folder restore already derived its own links against all restored pages.
             # Spend the continuation budget only on sources that still need to run.
             paths, following = cursor.batch(
@@ -821,6 +829,17 @@ class _Derivation:
             if following is not None:
                 dependency_pass.save(self.tx, following)
                 self.pending_dependencies.add(target)
+        if delegates:
+            transfers: list[tuple[lineage_receipts.Receipt, lineage_receipts.Receipt]] = []
+            # Shared keys always go to an earlier receipt. Work backward to track every owner on
+            # each required chain before any of the receipts in this batch can finish.
+            for receipt in reversed(proof_keys):
+                if receipt in tracked and (owners := delegates.get(receipt)):
+                    transfers.extend((receipt, owner) for owner in sorted(owners))
+                    tracked.update(owners)
+            if transfers:
+                lineage_receipts.track(self.tx, sorted(tracked))
+                lineage_receipts.cover(self.tx, transfers)
         linking = metered_dependents
         if self.metered:
             # Only the pages that link to an original re-derive on its account; the dependents of the

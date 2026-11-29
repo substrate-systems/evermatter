@@ -34,7 +34,7 @@ from exomem import (
 from exomem import vault as vault_module
 from exomem.cli_ops import OpError
 from exomem.collection_store import connection, runtime
-from exomem.vault_store import derivation, derive, projection, read, verify, write
+from exomem.vault_store import derivation, derive, lineage_receipts, projection, read, verify, write
 
 SMALL = "Knowledge Base/Notes/Small.md"
 LARGE = "Knowledge Base/Notes/Large.md"
@@ -207,6 +207,10 @@ def test_a_hub_edit_resumes_both_fragment_projections_after_an_interrupted_batch
                 [planned(served, hub, edited_text, create_only=False)],
                 vault_root=served, post_commit_fanout=False,
             )
+    [original] = store_rows(served, "SELECT path, revision FROM store_derivation_queue")
+    with derivation.scope(served), writer.handle.transaction() as tx:
+        lineage_receipts.create_schema(tx)
+        lineage_receipts.track(tx, [original])
     real = derive.resume_dependencies
 
     def interrupted(*args, **kwargs):
@@ -221,6 +225,7 @@ def test_a_hub_edit_resumes_both_fragment_projections_after_an_interrupted_batch
 
     assert store_rows(served, "SELECT path FROM store_derivation_queue") == [(hub,)]
     assert store_rows(served, "SELECT path FROM graph_dependency_pass") == [(hub,)]
+    assert not lineage_receipts.complete(writer.connection, [original])
     assert store_rows(served, landed, hub) == [(6,)]
     assert store_rows(served, typed, f"file:{hub}") == [(3,)]
     if rename_title:
@@ -232,13 +237,72 @@ def test_a_hub_edit_resumes_both_fragment_projections_after_an_interrupted_batch
                     [planned(served, hub, edited_text.replace("^new", "^newer"), create_only=False)],
                     vault_root=served, post_commit_fanout=False,
                 )
+        [successor] = store_rows(served, "SELECT path, revision FROM store_derivation_queue")
+        assert successor[1] > original[1]
+        assert not lineage_receipts.complete(writer.connection, [original])
     derivation.started(served, writer)
     derivation.drain(served, writer)
     assert store_rows(served, "SELECT path FROM graph_dependency_pass") == []
     assert store_rows(served, "SELECT path FROM store_derivation_queue") == []
     assert store_rows(served, landed, hub) == [(0,)]
     assert store_rows(served, typed, f"file:{hub}") == [(0,)]
+    assert lineage_receipts.complete(writer.connection, [original])
+    if rename_title:
+        assert lineage_receipts.complete(writer.connection, [successor])
     assert_rows_equal_a_cold_derivation(served, tmp_path)
+
+
+def test_a_finished_queue_item_waits_for_its_shared_lookup_owner(
+    served, writer, monkeypatch  # noqa: F811
+):
+    first = "Knowledge Base/Notes/Harbour A.md"
+    second = "Knowledge Base/Notes/Harbour B.md"
+    shared = "---\ntitle: Shared Harbour\ntype: note\n---\n# Shared Harbour\n"
+    save(served, first, shared)
+    save(served, second, shared)
+    for index in range(5):
+        save(served, f"Knowledge Base/Notes/Sailor {index}.md", "# Sailing\n\n[[Shared Harbour]]\n")
+    derivation.drain(served, writer)
+    with monkeypatch.context() as patch:
+        patch.setattr(derivation, "drain", lambda *_args, **_kwargs: None)
+        with writer_lease.get_manager().mutation_guard(served):
+            vault_module.batch_atomic_write(
+                [planned(served, first, shared.replace("Shared Harbour", "North Harbour"), create_only=False),
+                 planned(served, second, shared.replace("Shared Harbour", "South Harbour"), create_only=False)],
+                vault_root=served, post_commit_fanout=False,
+            )
+    original, dependent = store_rows(served, "SELECT path, revision FROM store_derivation_queue ORDER BY path")
+    assert original[0] == first and dependent[0] == second
+    with derivation.scope(served), writer.handle.transaction() as tx:
+        lineage_receipts.create_schema(tx)
+        lineage_receipts.track(tx, [dependent])
+
+    def stop_continuation(*_args, **_kwargs):
+        raise Killed
+
+    monkeypatch.setattr(derivation, "BATCH_PAGES", 2)
+    with monkeypatch.context() as patch:
+        patch.setattr(derive, "resume_dependencies", stop_continuation)
+        with pytest.raises(Killed):
+            derivation.drain(served, writer)
+    assert store_rows(served, "SELECT path, revision FROM store_derivation_queue") == [original]
+    assert not lineage_receipts.complete(writer.connection, [dependent])
+
+    with monkeypatch.context() as patch:
+        patch.setattr(derivation, "drain", lambda *_args, **_kwargs: None)
+        with writer_lease.get_manager().mutation_guard(served):
+            vault_module.batch_atomic_write(
+                [planned(served, first, shared.replace("Shared Harbour", "East Harbour"), create_only=False)],
+                vault_root=served, post_commit_fanout=False,
+            )
+    [successor] = store_rows(served, "SELECT path, revision FROM store_derivation_queue")
+    assert successor[0] == first and successor[1] > original[1]
+    assert not lineage_receipts.complete(writer.connection, [dependent])
+
+    derivation.started(served, writer)
+    derivation.drain(served, writer)
+    assert store_rows(served, "SELECT path FROM store_derivation_queue") == []
+    assert lineage_receipts.complete(writer.connection, [dependent, original, successor])
 
 
 def test_a_drain_stopped_inside_its_transaction_leaves_its_intents_for_the_next_start(

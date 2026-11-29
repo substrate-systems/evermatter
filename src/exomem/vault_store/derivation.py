@@ -34,7 +34,7 @@ from typing import TYPE_CHECKING, TypeVar
 from .. import find, foreground_priority, media_capacity, writer_lease
 from ..cli_ops import OpError
 from ..collection_store import connection
-from . import dependency_pass, derive, mode, read, rederive, resident_catalogue
+from . import dependency_pass, derive, lineage_receipts, mode, read, rederive, resident_catalogue
 
 if TYPE_CHECKING:
     from ..collection_store.writer import CollectionWriter
@@ -145,6 +145,7 @@ def enqueue(
     ]
     if not rows:
         return
+    lineage_receipts.replace_queued(tx, [path for path, *_ in rows], revision)
     tx.execute(
         "INSERT INTO store_derivation_queue(path, revision, operation, queued_at, metered, relationship_move) "
         "SELECT value->>0, ?1, value->>1, ?2, value->>2, value->>3"
@@ -284,6 +285,7 @@ def started(root: Path, writer: CollectionWriter) -> None:
     with writer.handle.transaction() as tx:
         tx.execute("UPDATE store_derivation_queue SET retry_at = NULL WHERE retry_at IS NOT NULL")
         waiting = tx.execute("SELECT 1 FROM store_derivation_queue LIMIT 1").fetchone() is not None
+        waiting = waiting or lineage_receipts.due(tx)
     if waiting:
         owe(root)
 
@@ -631,8 +633,16 @@ def drain(
                 yielded = True
                 break
             try:
+                settled_receipts = False
+                if from_revision == 0 and lineage_receipts.due(writer.connection):
+                    with writer.handle.transaction(collection_free=True) as tx:
+                        settled_receipts = lineage_receipts.settle(tx)
+                    if deadline is not None and time.monotonic() >= deadline:
+                        break
                 batch = _next_batch(writer, from_revision)
                 if not batch:
+                    if settled_receipts:
+                        continue
                     break
                 began, dependency_batches = time.monotonic(), result.dependency_batches
                 completed = _derive(root, writer, batch, result)
@@ -668,6 +678,7 @@ def _owe_remaining(root: Path, writer: CollectionWriter, *, stopped: bool) -> bo
             "MIN(retry_at) FROM store_derivation_queue",
             (_stamp(_now()),),
         ).fetchone()
+        due_now = due_now or lineage_receipts.due(writer.connection)
     except Exception:  # noqa: BLE001 - a store that cannot be read is retried from its next start
         log.debug("the derivation queue could not be read after a drain", exc_info=True)
         return False
@@ -776,7 +787,11 @@ def _derive(root: Path, writer: CollectionWriter, batch: list[_Intent], result: 
                 dependency_limit=BATCH_PAGES,
             )
             settle()
-            completed = [intent.path for intent in batch if intent.path not in delta.pending_dependencies]
+            finished = [(intent.path, intent.revision) for intent in batch
+                        if intent.path not in delta.pending_dependencies]
+            if finished and lineage_receipts.installed(tx):
+                lineage_receipts.finish_local(tx, finished)
+            completed = [path for path, _ in finished]
             dependency_pass.discard(tx, completed)
             tx.executemany(
                 "DELETE FROM store_derivation_queue WHERE path = ?", [(path,) for path in completed]
@@ -824,6 +839,8 @@ def _derive_dependency_pass(
             )
             settle()
             if completed:
+                if lineage_receipts.installed(tx):
+                    lineage_receipts.finish_local(tx, [(intent.path, intent.revision)])
                 dependency_pass.discard(tx, [intent.path])
                 tx.execute("DELETE FROM store_derivation_queue WHERE path = ?", (intent.path,))
             elif intent.failed_code is not None:
