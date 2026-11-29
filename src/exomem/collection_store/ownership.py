@@ -124,7 +124,8 @@ def declarations(root, conn, *, generation=1, check=None):
         check()
         if conn.execute("SELECT 1 FROM collections ORDER BY collection_id LIMIT 1 OFFSET ?",
                         (collections._MAX_DISCOVERY_CANDIDATES,)).fetchone() is not None:
-            raise unavailable()
+            # A retry cannot shrink the catalogue, so this bound has the code discovery's own bound uses.
+            raise collections.CollectionError("COLLECTION_DISCOVERY_LIMIT", "too many collection manifests to inspect")
     candidates = conn.execute(
         "SELECT c.collection_id,c.manifest_path,c.source_path,c.layout,m.manifest_text,m.manifest_hash "
         "FROM collections c LEFT JOIN collection_manifests m ON m.collection_id=c.collection_id "
@@ -417,6 +418,10 @@ def resolve(root, *, conn=None, private=False, path=None, manager=None, check=No
             reader.execute("BEGIN")
             return _canonical(root, reader, placement, recorded, private=private, manager=manager, status=status,
                               check=check)
+    except collections.CollectionError as error:
+        if error.code == "COLLECTION_DISCOVERY_LIMIT":
+            raise  # Only a request-bounded `check` read raises it, and no retry clears it.
+        raise unavailable() from None
     except (sqlite3.Error, OSError, ValueError, KeyError, TypeError, AttributeError, collections.CollectionError,
             connection.CollectionStoreError, held_fs.HeldFsError, RuntimeError):
         raise unavailable() from None

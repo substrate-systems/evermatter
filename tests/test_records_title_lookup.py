@@ -11,7 +11,6 @@ from test_collection_store_writer import store as store
 from test_governance_egress import _external, _gov_dir, write_rule, write_scope
 from test_record_memory_query_route import refusal, tool
 
-from exomem import record_governance as records_governance
 from exomem import records, server, writer_lease
 from exomem import structured_collections as collections
 from exomem.collection_store import ownership, title_lookup, tokens
@@ -139,12 +138,15 @@ def test_a_file_collection_is_counted_and_named_as_unable_to_use_title_lookup(st
     records.create_collection(store.root, "Knowledge Base/Records/Legacy/_collection.md",
                               manifest_text("records").replace(CID, KEY), why="legacy fixture", scaffold=True)
     create(store, CID, "Archive")
+    create(store, TWIN, "Work")  # The legacy file collection's title.
 
     result = lookup(store)
     assert result["coverage"] == "partial" and result["matches"] == []
     assert "1 Records collection cannot use exact-title lookup" in result["summary"]
     named = lookup(store, collection="Knowledge Base/Records/Legacy/_collection.md")
     assert named["diagnostics"]["code"] == "TITLE_LOOKUP_UNSUPPORTED"
+    shared = refusal(store, "record_memory", action="find_title", title=TITLE, collection="Work")
+    assert shared["code"] == "AMBIGUOUS_COLLECTION", shared
 
 
 def test_an_unknown_collection_is_refused_as_not_found(store):
@@ -308,8 +310,6 @@ def test_catalogue_overflow_refuses_before_loading_manifests(store, monkeypatch)
     create(store, CID, "Archive")
     create(store, TWIN, "Editions")
     monkeypatch.setattr(collections, "_MAX_DISCOVERY_CANDIDATES", 1)
-    # The facade's file sweep has its own discovery bound; this case is the lookup's catalogue intake.
-    monkeypatch.setattr(records_governance, "visible_collections", lambda *args, **kwargs: ((), 0))
 
     def fail_if_parsed(*args, **kwargs):
         pytest.fail("an uncertified catalogue reached a manifest parser")
@@ -317,6 +317,7 @@ def test_catalogue_overflow_refuses_before_loading_manifests(store, monkeypatch)
     monkeypatch.setattr(ownership.collections, "parse_manifest_bytes", fail_if_parsed)
     result = lookup(store)
     assert result["coverage"] == "unavailable" and result["matches"] == []
+    assert result["diagnostics"]["code"] == "COLLECTION_DISCOVERY_LIMIT" and "Retry" not in result["summary"]
 
 
 @pytest.mark.parametrize(("title", "tag_scope"), [(TITLE, False), ("A different work", False), (TITLE, True)])
@@ -349,6 +350,7 @@ def test_lookup_statement_count_stays_batched_across_collections(store, title, t
                                       "edition_format": edition_format}, why="Catalogue a work")
 
     monkeypatch.setattr(connection, "open_query_reader", measure_reader)
+    store.connection.set_trace_callback(statements.append)  # A sweep on the writer must not grow per collection.
     catalogue(CID, "Archive", "2020-04-05", "cloth")
     statements.clear()
     first = lookup(store, title=title)

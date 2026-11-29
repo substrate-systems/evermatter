@@ -2337,17 +2337,6 @@ def visible_collection_titles(
     """The `(title, manifest_path)` of each collection of this profile whose manifest the caller may see,
     and how many more such collections live in a store this thread does not serve, so their titles are unknown.
 
-    `visible_collections` gives the same sweep with each collection's id.
-    """
-    found, unserved = visible_collections(vault_root, semantic_profile=semantic_profile)
-    return tuple((title, path) for title, path, _cid in found), unserved
-
-
-def visible_collections(
-    vault_root: Path, *, semantic_profile: str
-) -> tuple[tuple[tuple[str, str, str], ...], int]:
-    """The `(title, manifest_path, collection_id)` of each visible collection of this profile, and the unserved count.
-
     A title lives only in its manifest (a file's front matter, a store collection's manifest text), so
     the lookup reads the manifests that discovery already reads, one sweep and no census. It asks
     `_authorize` of each manifest path, as the manifest-path route does, so a collection that route
@@ -2361,13 +2350,26 @@ def visible_collections(
             root, authorize_path=lambda path: _authorize(root, path),
             reject_duplicates=False, semantic_profile=semantic_profile,
         )
-    titles = tuple((manifest.title, manifest.path, manifest.collection_id) for manifest in manifests
+    titles = tuple((manifest.title, manifest.path) for manifest in manifests
                    if manifest.semantic_profile == semantic_profile)
     # Discovery lists an unserved store collection with the message it names this state by, and only
     # where the caller may learn of it (`store_notice`); a file it could not parse is no store collection.
     unserved = sum(1 for row in unreadable
                    if row.message == UNSERVED and row.semantic_profile in (None, semantic_profile))
     return titles, unserved
+
+
+def visible_file_collections(vault_root: Path, proof, *, semantic_profile: str) -> tuple[tuple[str, str, str], ...]:
+    """The `(title, manifest_path, collection_id)` of each visible file collection of this profile.
+
+    It is the file half of `visible_collection_titles`, for a caller that already holds the ownership
+    proof and has read the store's own collections: no store collection is read again.
+    """
+    root = Path(vault_root)
+    with authorization_pass(root):
+        manifests = collections.discover_file_manifests(root, proof, lambda path: _authorize(root, path), [])
+    return tuple((manifest.title, manifest.path, manifest.collection_id) for manifest in manifests
+                 if manifest.semantic_profile == semantic_profile)
 
 
 @canonical_read(receipt_boundary="record_inspection")

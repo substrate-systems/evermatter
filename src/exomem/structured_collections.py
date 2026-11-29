@@ -1607,7 +1607,6 @@ def discover_collections_with_errors(
     root = Path(vault_root)
     from .collection_store import ownership
     from .collection_store.preview import UNSERVED, bound_writer, production_bound, store_notice
-    from .list_trash import TRASH_SUBPATH
 
     writer = bound_writer(root)
     proof = ownership_proof
@@ -1623,7 +1622,6 @@ def discover_collections_with_errors(
     kb = vault.kb_root(root)
     if not kb.is_dir():
         return stored, store_errors
-    trash_root = kb / TRASH_SUBPATH
     authorize = authorize_path or (lambda _path: True)
     notice = store_notice(root, authorize)
     manifests: list[CollectionManifest] = list(stored)
@@ -1640,8 +1638,40 @@ def discover_collections_with_errors(
                                                  UNSERVED, entry["semantic_profile"]))
     if len(stored) + len(unreadable) > max_raw_candidates:
         raise CollectionError("COLLECTION_DISCOVERY_LIMIT", "too many collection manifests to inspect")
-    from .governance import artifact_census
+    manifests.extend(discover_file_manifests(
+        root, proof, authorize, unreadable, listing=listing,
+        max_raw_candidates=max_raw_candidates - len(stored), max_candidates=max_candidates - len(stored)))
+    if reject_duplicates:
+        identities = [manifest.collection_id for manifest in manifests]
+        if writer is not None and semantic_profile is not None:
+            # The store pass left out the other profile, so a physical manifest reusing its identity is checked here.
+            files = {manifest.collection_id for manifest in manifests[len(stored):]}
+            identities.extend(writer.released_identities(sorted(files - visible), authorize_path=authorize_path))
+        raise_duplicate_ids(identities)
+    return tuple(manifests), tuple(unreadable)
 
+
+def discover_file_manifests(
+    root: Path,
+    proof,
+    authorize: Callable[[str], bool],
+    unreadable: list[UnreadableManifest],
+    *,
+    listing: VaultListing | None = None,
+    max_raw_candidates: int = _MAX_DISCOVERY_CANDIDATES,
+    max_candidates: int = _MAX_DISCOVERY_CANDIDATES,
+) -> list[CollectionManifest]:
+    """Load the plain-file manifests that canonical ownership (``proof``) does not select: the file half of discovery.
+
+    It appends each manifest it cannot read to ``unreadable``, whose rows already count against both bounds.
+    """
+    from .governance import artifact_census
+    from .list_trash import TRASH_SUBPATH
+
+    kb = vault.kb_root(root)
+    if not kb.is_dir():
+        return []
+    trash_root = kb / TRASH_SUBPATH
     candidates = []
     # The Knowledge Base's listing only proposes: `_declared_candidate_rel` still drops whatever lies
     # outside the Knowledge Base first, and the later guards read the disk. Sorted before the bound.
@@ -1657,10 +1687,11 @@ def discover_collections_with_errors(
         if not _is_plain_file_path(root, rel) or not authorize(rel):
             continue
         candidates.append(candidate)
-        if len(candidates) + len(stored) + len(unreadable) > max_raw_candidates:
+        if len(candidates) + len(unreadable) > max_raw_candidates:
             raise CollectionError(
                 "COLLECTION_DISCOVERY_LIMIT", "too many collection manifests to inspect"
             )
+    manifests: list[CollectionManifest] = []
     for candidate in candidates:
         safe = _safe_candidate_rel(root, candidate)
         if safe is None:
@@ -1676,14 +1707,7 @@ def discover_collections_with_errors(
             manifests.append(load_manifest(root, candidate))
         except CollectionError as error:
             unreadable.append(UnreadableManifest(rel, error.code, error.reason))
-    if reject_duplicates:
-        identities = [manifest.collection_id for manifest in manifests]
-        if writer is not None and semantic_profile is not None:
-            # The store pass left out the other profile, so a physical manifest reusing its identity is checked here.
-            files = {manifest.collection_id for manifest in manifests[len(stored):]}
-            identities.extend(writer.released_identities(sorted(files - visible), authorize_path=authorize_path))
-        raise_duplicate_ids(identities)
-    return tuple(manifests), tuple(unreadable)
+    return manifests
 
 
 def discover_legacy_trackers(

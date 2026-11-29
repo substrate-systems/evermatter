@@ -95,7 +95,6 @@ class _Release:
     as_of: str
     private: bool
     binding: dict[str, str]
-    visible: tuple = ()  # Every visible Records collection's (title, manifest path, id), from the facade's sweep.
     verified: bool = False
 
 
@@ -144,10 +143,11 @@ def _visible_manifests(session, proof, selector, files):
             raise QueryError("QUERY_UNAVAILABLE")
         if title_key is None or vault.title_key(manifest.title) == title_key:
             found.append((manifest, contract, key_scheme))
-    if selector is not None and len(found) > 1:
+    if selector is not None and (len(found) > 1 or found and any(_names(original, *row) for row in files())):
+        # A file collection with the same title makes the name ambiguous, as it does for a titled Records read.
         raise QueryError("AMBIGUOUS_COLLECTION", "Use a collection reference to select one collection with that name.")
     if not found and (selector is not None or entries is not proof.entries):
-        if any(_names(original, *row) for row in files):
+        if any(_names(original, *row) for row in files()):  # Swept only once the store has no match.
             raise QueryError("TITLE_LOOKUP_UNSUPPORTED")
         # A withheld collection answers as an absent one.
         raise QueryError("COLLECTION_NOT_FOUND", "No Records collection with that name is available. "
@@ -165,10 +165,14 @@ def _scope(session, request, store_path):
         raise QueryError("QUERY_UNAVAILABLE")
     store_id = proof.marker["store_id"]
     catalogue, plans, dependencies = {}, {}, {}
-    # A visible collection that the store does not own is a file collection, which this lookup cannot read.
-    files = tuple(row for row in request.visible if proof.selected(operation.root, row[1]) is None)
+    from .. import record_governance
+
+    def files():
+        # A visible file collection is one this lookup cannot read. Its sweep reads no store collection.
+        return record_governance.visible_file_collections(operation.root, proof, semantic_profile="records")
+
     if request.selector is None:
-        catalogue.update((f"file:{path}", "not_supported") for _title, path, _cid in files)
+        catalogue.update((f"file:{path}", "not_supported") for _title, path, _cid in files())
     declared = []
     for manifest, contract, key_scheme in _visible_manifests(session, proof, request.selector, files):
         if manifest.title_lookup is None:
@@ -432,8 +436,7 @@ def lookup(writer, values, *, private):
         raise QueryError("QUERY_VALUE_INVALID", "Use a non-empty exact title that fits the Records reply.")
     if type(limit) is not int or not 1 <= limit <= _MAX_PAGE:
         raise QueryError("QUERY_VALUE_INVALID", f"Set limit between 1 and {_MAX_PAGE}.")
-    request = _Release(title, selector, limit, dt.datetime.now(dt.UTC).isoformat(), private, {},
-                       visible=tuple(tuple(row) for row in values.get("visible") or ()))
+    request = _Release(title, selector, limit, dt.datetime.now(dt.UTC).isoformat(), private, {})
     try:
         with runtime.read_session(writer.root, writer.handle.path, limits=_LIMITS, deadline=deadline()) as session:
             codec = cursors._codec(session)
