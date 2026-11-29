@@ -9,6 +9,7 @@ from sqlite3 import Connection
 
 from . import derivation, lineage_bindings, lineage_receipts
 
+_THIS_WRITE = 0  # materialized as the canonical graph revision at activation
 
 @dataclass(frozen=True, slots=True)
 class Preparation:
@@ -36,6 +37,7 @@ def create_schema(tx: Connection) -> None:
     tx.execute("""CREATE TABLE IF NOT EXISTS lineage_intents (
         generation INTEGER PRIMARY KEY,
         fingerprint TEXT NOT NULL,
+        graph_revision INTEGER UNIQUE CHECK (graph_revision > 0),
         state TEXT NOT NULL DEFAULT 'preparing'
             CHECK (state IN ('preparing', 'walking', 'sealed', 'discarding', 'complete'))
     ) STRICT""")
@@ -55,10 +57,12 @@ def create_schema(tx: Connection) -> None:
         ON lineage_intents(generation) WHERE state = 'sealed'""")
     tx.execute("""CREATE TABLE IF NOT EXISTS lineage_intent_work (
         generation INTEGER NOT NULL REFERENCES lineage_intents(generation),
-        path TEXT NOT NULL,
-        revision INTEGER NOT NULL,
+        path TEXT NOT NULL CHECK (path != ''),
+        revision INTEGER NOT NULL CHECK (revision >= 0),
         PRIMARY KEY (generation, path, revision)
     ) STRICT, WITHOUT ROWID""")
+    tx.execute(f"""CREATE INDEX IF NOT EXISTS lineage_intent_commit_work
+        ON lineage_intent_work(generation, path) WHERE revision = {_THIS_WRITE}""")
     lineage_bindings.create_schema(tx)
 
 
@@ -123,7 +127,13 @@ def stage_bindings(tx: Connection, prep: Preparation, changes: Sequence[lineage_
 
 
 def stage_work(tx: Connection, prep: Preparation, receipts: Sequence[lineage_receipts.Receipt]) -> None:
-    """Add the exact graph work required by this preparation before sealing it."""
+    """Add required graph work that already has a canonical revision."""
+    if any(revision <= _THIS_WRITE for _, revision in receipts):
+        raise ValueError("Existing lineage work requires a canonical graph revision.")
+    _stage_work(tx, prep, receipts)
+
+
+def _stage_work(tx: Connection, prep: Preparation, receipts: Sequence[lineage_receipts.Receipt]) -> None:
     if len(receipts) > derivation.BATCH_PAGES:
         raise ValueError("A lineage preparation batch exceeds the store's page limit.")
     _require_staging(tx, prep)
@@ -132,6 +142,11 @@ def stage_work(tx: Connection, prep: Preparation, receipts: Sequence[lineage_rec
         "SELECT ?1, value->>0, value->>1 FROM json_each(?2) WHERE 1 ON CONFLICT DO NOTHING",
         (prep.generation, json.dumps(receipts)),
     )
+
+
+def stage_commit_work(tx: Connection, prep: Preparation, paths: Sequence[str]) -> None:
+    """Name required graph work that the canonical write will queue at its own revision."""
+    _stage_work(tx, prep, [(path, _THIS_WRITE) for path in paths])
 
 
 def advance_preparation(tx: Connection, prep: Preparation) -> bool:
@@ -188,14 +203,29 @@ def _walk_slice(tx: Connection, generation: int) -> None:
     )
 
 
-def activate(tx: Connection, prep: Preparation) -> int:
+def activate(tx: Connection, prep: Preparation, *, graph_revision: int | None = None) -> int:
     """Activate a sealed slot inside the canonical commit, after rechecking its input guards."""
     if not tx.in_transaction:
         raise ValueError("Lineage activation requires the canonical writer's transaction.")
     if _available_state(tx, prep) != "sealed":
         raise PreparationChanged("The lineage preparation is incomplete. Retry when it is ready.")
+    _require_queued_work(tx, prep.generation, graph_revision)
+    if graph_revision is not None:
+        tx.execute("UPDATE lineage_intents SET graph_revision = ? WHERE generation = ?", (graph_revision, prep.generation))
     tx.execute("UPDATE lineage_head SET generation = ? WHERE singleton = 1", (prep.generation,))
     return prep.generation
+
+
+def _require_queued_work(tx: Connection, generation: int, graph_revision: int | None) -> None:
+    # This covers explicit changes in the plan. The transitive affected set is never read here.
+    select = f"SELECT 1 FROM lineage_intent_work AS required WHERE generation = ? AND revision = {_THIS_WRITE}"
+    params: tuple[int, ...] = (generation,)
+    if graph_revision is not None:
+        select += (" AND NOT EXISTS (SELECT 1 FROM store_derivation_queue AS actual "
+                   "WHERE actual.path = required.path AND actual.revision = ?)")
+        params = (generation, graph_revision)
+    if tx.execute(select + " LIMIT 1", params).fetchone() is not None:
+        raise PreparationChanged("The lineage preparation does not match the graph work queued by this write.")
 
 
 def discard_preparation(tx: Connection, prep: Preparation) -> bool:
@@ -234,11 +264,26 @@ def prove_work(tx: Connection, generation: int) -> bool:
         "ORDER BY path, revision LIMIT ?2) "
         "DELETE FROM lineage_intent_work WHERE (generation, path, revision) IN ("
         "SELECT batch.generation, batch.path, batch.revision FROM batch "
-        "JOIN lineage_receipts AS receipt ON receipt.path = batch.path AND receipt.revision = batch.revision "
+        "JOIN lineage_intents AS intent ON intent.generation = batch.generation "
+        "JOIN lineage_receipts AS receipt ON receipt.path = batch.path "
+        "AND receipt.revision = CASE WHEN batch.revision = ?3 THEN intent.graph_revision ELSE batch.revision END "
         "WHERE receipt.complete = 1) RETURNING 1",
-        (generation, derivation.BATCH_PAGES),
+        (generation, derivation.BATCH_PAGES, _THIS_WRITE),
     ).fetchall()
     return bool(removed)
+
+
+def required_queue_work(conn: Connection, receipts: Sequence[lineage_receipts.Receipt]) -> list[lineage_receipts.Receipt]:
+    """Find queued receipts referenced by committed intent work, without walking affected pages."""
+    if conn.execute("SELECT 1 FROM sqlite_schema WHERE name = 'lineage_intent_work'").fetchone() is None:
+        return []
+    return [(path, revision) for path, revision in conn.execute(
+        "SELECT wanted.value->>0, wanted.value->>1 FROM json_each(?1) AS wanted "
+        "CROSS JOIN lineage_intents AS intent ON intent.graph_revision = wanted.value->>1 "
+        "CROSS JOIN lineage_intent_work AS required ON required.generation = intent.generation "
+        "AND required.path = wanted.value->>0 AND required.revision = ?2",
+        (json.dumps(receipts), _THIS_WRITE),
+    )]
 
 
 def ready_to_publish(conn: Connection, generation: int, snapshot: int, identities: Sequence[str]) -> bool:

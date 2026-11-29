@@ -25,7 +25,17 @@ from typing import TYPE_CHECKING, Any
 from .. import epistemic_graph, lexstore, vault
 from ..cli_ops import OpError
 from ..collection_store import connection
-from . import derivation, derive, mode, ownership, read, rederive, relationships, unit_anchors
+from . import (
+    derivation,
+    derive,
+    lineage_pending,
+    mode,
+    ownership,
+    read,
+    rederive,
+    relationships,
+    unit_anchors,
+)
 from .read import AFTER, NOT_ACTIVE
 
 if TYPE_CHECKING:
@@ -280,6 +290,8 @@ class StoreChange:
     vacated_folders: tuple[str, ...] = ()
     relationship_change: relationships.Change | None = None
     anchor_landings: tuple[unit_anchors.AnchorLanding, ...] = ()
+    #: The shared write planner supplies the sealed preparation for its authorized final images.
+    lineage_preparation: lineage_pending.Preparation | None = None
 
     @property
     def paths(self) -> tuple[str, ...]:
@@ -997,9 +1009,11 @@ def commit(
     # Close the transaction before releasing capacity, including on rollback. The
     # source lookup and admission run before the first canonical mutation. A commit writes only the
     # vault store's tables (`_require_owned`), so the collections' release cache holds across it,
-    # unless it changes a registry or the access policy, which a collection's release also reads.
+    # unless it changes a registry, access policy or pending lineage that a collection reads.
     overlay = rederive.changes_overlay(writer.root, change.paths)
-    transaction = writer.handle.transaction(before_commit=before_move_commit, collection_free=not overlay)
+    transaction = writer.handle.transaction(
+        before_commit=before_move_commit, collection_free=not overlay and change.lineage_preparation is None,
+    )
     with ExitStack() as allocations, transaction as tx:
         row = tx.execute("SELECT mode, revision FROM store_mode WHERE id = 1").fetchone()
         if row is None or row[0] != mode.STORE_MODE:
@@ -1074,6 +1088,11 @@ def commit(
                 *(landing.identity.parent_path for landing in change.anchor_landings if landing.previous is not None),
             )),
         )
+        if change.lineage_preparation is not None:
+            try:
+                lineage_pending.activate(tx, change.lineage_preparation, graph_revision=revision)
+            except lineage_pending.PreparationChanged as error:
+                raise OpError(CONFLICT, str(error)) from None
         for held in change.resolves_held:
             _drop_held(tx, held)
         for seen in change.files_seen:

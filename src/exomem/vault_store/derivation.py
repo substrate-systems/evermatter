@@ -767,6 +767,9 @@ def _derive(root: Path, writer: CollectionWriter, batch: list[_Intent], result: 
                 result.stopped = True
                 return True
             rederive.adopt_change_journal(tx)
+            tracks_lineage = lineage_receipts.installed(tx)
+            if tracks_lineage:
+                lineage_receipts.adopt_queue_work(tx, [(intent.path, intent.revision) for intent in batch])
             stored = _stored(tx, [intent.path for intent in batch if intent.operation == DERIVE])
             written = [intent.path for intent in batch if intent.path in stored]
             removed = [intent.path for intent in batch
@@ -789,7 +792,7 @@ def _derive(root: Path, writer: CollectionWriter, batch: list[_Intent], result: 
             settle()
             finished = [(intent.path, intent.revision) for intent in batch
                         if intent.path not in delta.pending_dependencies]
-            if finished and lineage_receipts.installed(tx):
+            if finished and tracks_lineage:
                 lineage_receipts.finish_local(tx, finished)
             completed = [path for path, _ in finished]
             dependency_pass.discard(tx, completed)

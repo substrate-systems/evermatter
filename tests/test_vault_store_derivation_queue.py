@@ -34,7 +34,16 @@ from exomem import (
 from exomem import vault as vault_module
 from exomem.cli_ops import OpError
 from exomem.collection_store import connection, runtime
-from exomem.vault_store import derivation, derive, lineage_receipts, projection, read, verify, write
+from exomem.vault_store import (
+    derivation,
+    derive,
+    lineage_pending,
+    lineage_receipts,
+    projection,
+    read,
+    verify,
+    write,
+)
 
 SMALL = "Knowledge Base/Notes/Small.md"
 LARGE = "Knowledge Base/Notes/Large.md"
@@ -303,6 +312,55 @@ def test_a_finished_queue_item_waits_for_its_shared_lookup_owner(
     derivation.drain(served, writer)
     assert store_rows(served, "SELECT path FROM store_derivation_queue") == []
     assert lineage_receipts.complete(writer.connection, [dependent, original, successor])
+
+
+@pytest.mark.parametrize("replace_before_drain", [False, True])
+def test_canonical_write_binds_the_sealed_intent_to_its_actual_graph_revision(
+    served, writer, monkeypatch, replace_before_drain  # noqa: F811
+):
+    prep = lineage_pending.Preparation(0, "alpha-lineage-edit")
+    with derivation.scope(served), writer.handle.transaction() as tx:
+        lineage_receipts.create_schema(tx)
+        lineage_pending.create_schema(tx)
+        lineage_pending.begin_preparation(tx, prep)
+        lineage_pending.stage_members(tx, prep, ["alpha"])
+        lineage_pending.stage_commit_work(tx, prep, [ALPHA])
+        assert lineage_pending.advance_preparation(tx, prep)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(derivation, "drain", lambda *_args, **_kwargs: None)
+        with writer_lease.get_manager().mutation_guard(served):
+            with pytest.raises(OpError, match="does not match the graph work") as refused:
+                write.commit(writer, write.StoreChange(
+                    write.Origin.GOVERNED, "different page", puts=(write.PagePut(SMALL, SMALL_TEXT.encode()),),
+                    lineage_preparation=prep,
+                ))
+            assert refused.value.code == write.CONFLICT
+        with read.snapshot(served) as view:
+            assert view.page(SMALL) is None
+            assert lineage_pending.pending_members(view.connection, ["alpha"]) == frozenset()
+        with writer_lease.get_manager().mutation_guard(served):
+            committed = write.commit(writer, write.StoreChange(
+                write.Origin.GOVERNED, "edit source", puts=(write.PagePut(ALPHA, b"# Alpha\n\nCurrent content.\n"),),
+                lineage_preparation=prep,
+            ))
+        original = (ALPHA, committed.revision)
+        assert store_rows(served, "SELECT path, revision FROM store_derivation_queue") == [original]
+        with read.snapshot(served) as view:
+            assert lineage_pending.pending_members(view.connection, ["alpha", "unrelated"]) == {"alpha"}
+        if replace_before_drain:
+            with writer_lease.get_manager().mutation_guard(served):
+                changed = write.commit(writer, write.StoreChange(
+                    write.Origin.GOVERNED, "edit source again", puts=(write.PagePut(ALPHA, b"# Alpha\n\nLater.\n"),),
+                ))
+            assert store_rows(served, "SELECT path, revision FROM store_derivation_queue") == [(ALPHA, changed.revision)]
+
+    with derivation.scope(served), writer.handle.transaction() as tx:
+        assert not lineage_pending.prove_work(tx, prep.generation)
+    derivation.drain(served, writer)
+    assert lineage_receipts.complete(writer.connection, [original])
+    with derivation.scope(served), writer.handle.transaction() as tx:
+        assert lineage_pending.prove_work(tx, prep.generation)
 
 
 def test_a_drain_stopped_inside_its_transaction_leaves_its_intents_for_the_next_start(

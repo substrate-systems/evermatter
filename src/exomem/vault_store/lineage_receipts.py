@@ -73,17 +73,29 @@ def tracked(conn: Connection, receipts: Sequence[Receipt]) -> set[Receipt]:
     )}
 
 
+def adopt_queue_work(tx: Connection, receipts: Sequence[Receipt]) -> None:
+    """Track the exact graph work before the worker processes or supersedes it."""
+    from . import lineage_pending
+
+    required = lineage_pending.required_queue_work(tx, receipts)
+    if required:
+        track(tx, required)
+
+
 def replace_queued(tx: Connection, paths: Sequence[str], revision: int) -> None:
     """Transfer the tracked queue work before the canonical write replaces its intents."""
     if not installed(tx):
         return
-    original = [(path, seen) for path, seen in tx.execute(
+    queued = [(path, seen) for path, seen in tx.execute(
         "SELECT q.path, q.revision FROM json_each(?) AS wanted "
         "CROSS JOIN store_derivation_queue AS q ON q.path = wanted.value "
-        "CROSS JOIN lineage_receipts AS proof ON proof.path = q.path AND proof.revision = q.revision "
-        "WHERE q.revision < ? AND proof.local_done = 0",
+        "WHERE q.revision < ?",
         (json.dumps(paths), revision),
     )]
+    if not queued:
+        return
+    adopt_queue_work(tx, queued)
+    original = sorted(tracked(tx, queued))
     if original:
         successors = [(path, revision) for path, _ in original]
         track(tx, successors)
