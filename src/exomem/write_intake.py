@@ -622,19 +622,22 @@ def drainer_for(vault_root: Any) -> Drainer | None:
     except (TypeError, OSError):
         return None
     with _DRAINERS_LOCK:
+        return _DRAINERS.get(key)
+
+
+def prepare(vault_root: Path) -> Drainer:
+    """Keep durable retry checking available before an HTTP worker starts draining."""
+    key = Path(vault_root).resolve()
+    with _DRAINERS_LOCK:
         drainer = _DRAINERS.get(key)
-    return drainer if drainer is not None and drainer.running else None
+        if drainer is None:
+            drainer = _DRAINERS[key] = Drainer(key)
+        return drainer
 
 
 def start(vault_root: Path) -> Drainer:
-    """Start this process's drainer for one vault. The serving HTTP runtime calls it once."""
-    key = Path(vault_root).resolve()
-    with _DRAINERS_LOCK:
-        existing = _DRAINERS.get(key)
-        if existing is not None and existing.running:
-            return existing
-        drainer = Drainer(key)
-        _DRAINERS[key] = drainer
+    """Start this process's drainer for one vault."""
+    drainer = prepare(vault_root)
     drainer.start()
     return drainer
 
@@ -710,6 +713,7 @@ class Drainer:
         self._condition = threading.Condition()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+        self._starting = False
         #: Open saves, or None while unknown: a store that could not be read counts as non-empty.
         self._open: int | None = None
         self._indexed = False
@@ -746,15 +750,25 @@ class Drainer:
         return self._thread is not None and self._thread.is_alive()
 
     def start(self) -> None:
+        with self._condition:
+            if self._starting or self.running or self._stop.is_set():
+                return
+            self._starting = True
         try:
-            self._load()
-        except Exception:  # noqa: BLE001 - the drainer must run even when its store cannot be read
-            log.warning("write intake could not read its store at start; the backlog is unknown", exc_info=True)
-        thread = threading.Thread(
-            target=contextvars.Context().run, args=(self._loop,), name="exomem-write-intake", daemon=True
-        )
-        self._thread = thread
-        thread.start()
+            try:
+                self._load()
+            except Exception:  # noqa: BLE001 - draining can recover when the store becomes readable
+                log.warning("write intake could not read its store at start; the backlog is unknown", exc_info=True)
+            with self._condition:
+                if not self._stop.is_set():
+                    thread = threading.Thread(
+                        target=contextvars.Context().run, args=(self._loop,), name="exomem-write-intake", daemon=True,
+                    )
+                    thread.start()
+                    self._thread = thread
+        finally:
+            with self._condition:
+                self._starting = False
 
     def stop(self, *, timeout: float) -> None:
         self._stop.set()
@@ -971,7 +985,9 @@ class Drainer:
                     retry_indexes_needed = not _has_retry_index(conn)
                     scope_index_needed = not write_intake_access.indexed(conn)
                     rows = _load_origins(conn, now, include_failures=not retry_indexes_needed)
-                    unresolved_origins = _load_recent_unresolved(conn)
+                    unresolved_origins = _load_recent_unresolved(conn) if scope_index_needed else (
+                        write_intake_access.recent_unresolved(conn, _UNRESOLVED_CACHE_LIMIT + 1)
+                    )
                     terminal_coverage_from = now
             except FileNotFoundError:
                 if expect_store:
@@ -1080,9 +1096,12 @@ class Drainer:
         if not ready:
             self._scope_retry_at = time.monotonic() + _SCOPE_BATCH_INTERVAL
             return _SCOPE_BATCH_INTERVAL
-        with self._condition:
-            self._scope_index_needed = False
-            self._condition.notify_all()
+        try:
+            self._load(expect_store=True, deadline=time.monotonic() + _SCOPE_BATCH_SECONDS)
+        except (OSError, sqlite3.Error, RuntimeError, OpError):
+            # Keep the conservative overflow answer until the indexed lookup can replace it.
+            self._scope_retry_at = time.monotonic() + _SCOPE_INDEX_RETRY_SECONDS
+            return _SCOPE_INDEX_RETRY_SECONDS
         return math.inf
 
     def _prepare_scope_alias(self) -> float:
@@ -1633,7 +1652,7 @@ class Admission:
         return True
 
     def _run_in_flight(self, call: Callable[[], Any], started: float, deadline: float) -> Any:
-        if not enabled():
+        if not enabled() or not self.drainer.running:
             return call()
         try:
             backlog = self.drainer.has_backlog()
@@ -1703,7 +1722,10 @@ class Admission:
                     return None
                 row = conn.execute("SELECT id, state FROM intake WHERE seq = ?", (sequence,)).fetchone()
                 return row["id"], row["state"]
-        except (OSError, sqlite3.Error, OpError) as error:
+        except FileNotFoundError:
+            # The private owner-path check proved that this vault has no intake database yet.
+            return None
+        except (OSError, sqlite3.Error, RuntimeError, OpError) as error:
             raise _scoped_retry_unavailable() from error
 
     def _latest_retained_sequence(self, conn: sqlite3.Connection, now: float) -> int | None:

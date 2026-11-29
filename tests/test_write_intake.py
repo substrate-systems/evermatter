@@ -330,9 +330,12 @@ def test_disabling_intake_stops_new_acceptance_and_keeps_existing_retries(
     assert len(_pages_titled(vault, "Queued save 2")) == 1
 
 
+@pytest.mark.parametrize("activation", ["before-thread", "failed-load"])
 def test_a_restart_with_unreadable_intake_cannot_repeat_an_unresolved_effect(
-    vault, managers, drainer, monkeypatch,
+    vault, managers, drainer, monkeypatch, activation,
 ):
+    from exomem.server_runtime import LocalRuntimeActivation
+
     _, holder = managers
     remember = _command("remember")
     arguments = _remember_kwargs(vault, 22)
@@ -349,17 +352,25 @@ def test_a_restart_with_unreadable_intake_cannot_repeat_an_unresolved_effect(
         )
 
     def unreadable(*_args, **_kwargs):
-        raise sqlite3.OperationalError("fixture intake unavailable")
+        raise RuntimeError("fixture could not retain the private SQLite path")
 
-    monkeypatch.setenv("EXOMEM_BUSY_INTAKE", "0")
-    monkeypatch.setattr(write_intake.Drainer, "_loop", lambda self: self._stop.wait())
+    owner = LocalRuntimeActivation(vault, deferred=True)
+    owner.enable_http()
+    if activation == "failed-load":
+        monkeypatch.setenv("EXOMEM_BUSY_INTAKE", "0")
+        monkeypatch.setattr(write_intake.Drainer, "_loop", lambda self: self._stop.wait())
+        with monkeypatch.context() as outage:
+            outage.setattr(write_intake.Drainer, "_load", unreadable)
+            owner._start_write_intake(vault)
+        assert owner.write_intake.running
+    else:
+        assert not owner.write_intake.running
     with monkeypatch.context() as outage:
-        outage.setattr(write_intake.Drainer, "_load", unreadable)
         outage.setattr(write_intake, "_bounded_receipt_snapshot", unreadable)
-        write_intake.start(vault)
         with pytest.raises(OpError) as withheld:
             _send(remember, vault, arguments)
         assert withheld.value.code == "QUEUED_WRITE_STATUS_UNAVAILABLE"
+        assert withheld.value.details["committed"] is None
     assert _send(remember, vault, arguments)["queued_write"]["ref"] == ref
     assert len(_pages_titled(vault, "Queued save 22")) == 1
 
@@ -393,13 +404,44 @@ def test_a_v1_intake_reopens_uncertain_history_without_rebuilding_its_indexes(
     def no_rebuild(_database):
         pytest.fail("the published retry indexes already cover this intake")
 
+    # Strip derived scope state on this isolated fixture to reopen the released raw v1 schema.
+    with write_intake._write(vault) as database:
+        for action in ("insert", "update", "delete"):
+            database.execute(f"DROP TRIGGER intake_project_{action}")
+        for table in ("intake_scoped_receipts", "intake_receipt_counts", "intake_legacy_aliases",
+                      "intake_scope_progress"):
+            database.execute(f"DROP TABLE {table}")
+        assert not write_intake_access.indexed(database)
     monkeypatch.setattr(write_intake, "_UNRESOLVED_CACHE_LIMIT", 1)
     monkeypatch.setattr(write_intake, "_add_retry_indexes", no_rebuild)
+    monkeypatch.setattr(write_intake.Drainer, "_loop", lambda self: self._stop.wait())
     write_intake.start(vault)
     assert _send(remember, vault, _remember_kwargs(vault, 24))["path"]
     resent = _send(remember, vault, old_args)
     assert resent["queued_write"]["ref"] == ref and resent["committed"] is None
     assert len(_pages_titled(vault, "Queued save 23")) == 1
+
+
+def test_a_warm_intake_keeps_confirmed_failure_history_off_a_fresh_save(vault, managers, drainer, monkeypatch):
+    write_intake.stop(vault)
+    with write_intake._write(vault, create=True) as database:
+        write_intake._add_retry_indexes(database)
+        assert write_intake_access.ensure_index(database)
+        database.executemany(
+            "INSERT INTO intake (id, origin, origin_ttl, command, principal, state, accepted_at, updated_at, "
+            "next_attempt_at, finished_at, error_code) VALUES (?, ?, 600, 'remember', ?, 'failed', 1, 1, 1, ?, 'SCHEMA_ENUM')",
+            [(f"{seq:032x}", f"fixture-{seq}", json.dumps(write_intake.principal_record(
+                local_owner_principal(surface="mcp"),
+            )), time.time()) for seq in range(2)],
+        )
+
+    def refuse_unnecessary_lookup(*_args):
+        pytest.fail("a fresh identity opened the intake to inspect confirmed failures")
+
+    monkeypatch.setattr(write_intake, "_UNRESOLVED_CACHE_LIMIT", 1)
+    monkeypatch.setattr(write_intake.Admission, "_durable_claim", refuse_unnecessary_lookup)
+    write_intake.start(vault)
+    assert _send(_command("remember"), vault, _remember_kwargs(vault, 25))["path"]
 
 
 def test_acceptance_cannot_replace_a_claim_that_settled_after_the_scout(vault, managers, drainer, monkeypatch):

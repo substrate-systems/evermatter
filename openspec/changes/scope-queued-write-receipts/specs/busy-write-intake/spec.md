@@ -71,10 +71,12 @@ The drainer SHALL build the legacy scope projection in bounded transactions and 
 
 On a matching resend, the intake SHALL keep the claim of an open save, an unresolved effect, or a confirmed outcome within its retry window. Turning acceptance off SHALL preserve existing claims. Only current receipt authority can obtain the reference and outcome. The same identity with a different payload SHALL remain a different save.
 
-#### Scenario: Startup cannot establish claim coverage
+#### Scenario: HTTP begins serving before the drainer starts
 
-- **WHEN** the intake has no verified coverage and a resend cannot check durable claims
-- **THEN** it returns a retryable refusal without executing the save
+- **WHEN** the HTTP service accepts requests before the drainer starts
+- **THEN** a matching resend receives its retained receipt under current authority
+- **AND** when the service cannot verify durable claims it returns a retryable refusal without executing the save
+- **AND** it accepts no new queued save before the drainer starts
 
 #### Scenario: A resend while queued runs nothing
 

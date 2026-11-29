@@ -37,6 +37,8 @@ UNKNOWN_EFFECT = "MUTATION_OUTCOME_UNKNOWN"
 RETRY_ORIGIN_INDEX = "intake_retry_origin"
 RETRY_DEADLINE_INDEX = "intake_retry_deadline"
 _SCOPED_EXPIRY_INDEX = "intake_receipt_origin_expiry"
+_UNRESOLVED_ORIGIN_INDEX = "intake_unresolved_receipt_origin"
+_UNRESOLVED_ORIGIN_PREDICATE = "origin IS NOT NULL AND expires_at = 1e999"
 # Use a small pool for authoritative checks, separate from the service's request workers.
 _ISSUER_RELEASE_SECONDS = 0.25
 _ISSUER_RELEASE_CAPACITY = 4
@@ -446,6 +448,19 @@ def indexed(conn: sqlite3.Connection) -> bool:
     return _scope_schema_exists(conn) and bool(conn.execute("SELECT ready FROM intake_scope_progress").fetchone()[0])
 
 
+def recent_unresolved(conn: sqlite3.Connection, limit: int) -> list[sqlite3.Row]:
+    """Read only unresolved origins from the completed receipt projection."""
+    return conn.execute(f"""
+        WITH uncertain AS MATERIALIZED (
+            SELECT seq, origin FROM intake_scoped_receipts INDEXED BY {_UNRESOLVED_ORIGIN_INDEX}
+            WHERE {_UNRESOLVED_ORIGIN_PREDICATE}
+            ORDER BY seq DESC LIMIT ?
+        )
+        SELECT uncertain.origin, intake.id, 1 AS unresolved
+        FROM uncertain JOIN intake USING (seq) ORDER BY uncertain.seq DESC
+    """, (limit,)).fetchall()  # noqa: S608 - fixed SQLite schema
+
+
 def _scope_schema_exists(conn: sqlite3.Connection) -> bool:
     return conn.execute("SELECT 1 FROM sqlite_schema WHERE name = 'intake_scope_progress'").fetchone() is not None
 
@@ -512,6 +527,8 @@ def _install_scope_schema(conn: sqlite3.Connection) -> None:
     conn.execute("CREATE INDEX intake_receipt_retry_sequence ON intake_scoped_receipts(origin, receipt_scope, seq DESC)")
     conn.execute("CREATE INDEX intake_receipt_origin_sequence ON intake_scoped_receipts(origin, seq DESC)")
     conn.execute(f"CREATE INDEX {_SCOPED_EXPIRY_INDEX} ON intake_scoped_receipts(origin, expires_at DESC, seq DESC)")
+    conn.execute(f"CREATE INDEX {_UNRESOLVED_ORIGIN_INDEX} ON intake_scoped_receipts(seq DESC) "
+                 f"WHERE {_UNRESOLVED_ORIGIN_PREDICATE}")
     conn.execute("CREATE INDEX intake_alias_retry_expiry ON intake_scoped_receipts(origin, alias_scope, expires_at DESC, "
                  "seq DESC) WHERE alias_scope IS NOT NULL")
     conn.execute("CREATE INDEX intake_alias_retry_sequence ON intake_scoped_receipts(origin, alias_scope, seq DESC) "

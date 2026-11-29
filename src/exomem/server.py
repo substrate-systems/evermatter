@@ -325,8 +325,7 @@ class ExomemFastMCP(FastMCP):
         kwargs["middleware"] = middleware
         activation = getattr(self, "_exomem_local_runtime_activation", None)
         if activation is not None:
-            # This app serves `/upload/sessions`, so this process resumes their commits.
-            activation.serves_upload_sessions = True
+            activation.enable_http()
         app = super().http_app(*args, stateless_http=stateless_http, **kwargs)
         # FastMCP prepends authentication to the supplied middleware list.
         app.add_middleware(WorkerRequestTimingMiddleware)
