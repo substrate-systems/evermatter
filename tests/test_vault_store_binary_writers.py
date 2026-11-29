@@ -375,8 +375,8 @@ def test_a_folder_trash_refuses_a_note_nothing_imported_and_a_page_added_after_i
 
     with pytest.raises(Exception) as refused:
         delete_directory.delete_directory(served, path=FOLDER, confirm=True, recursive=True)
-    assert getattr(refused.value, "code", None) == "VAULT_STORE_WRITER_UNROUTED"
-    assert "Loose" not in str(refused.value)
+    assert getattr(refused.value, "code", None) == "VAULT_STORE_FOLDER_UNSETTLED"
+    assert f"{FOLDER}/Loose.md" in str(refused.value)
     loose.unlink()
     del before[loose]
     race_after_check(

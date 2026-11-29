@@ -31,6 +31,7 @@ from test_vault_store_bypass_writers import (
     unimported_note,
 )
 from test_vault_store_migration import vault  # noqa: F401
+from test_vault_store_rederive import PROFILES, settle_to_the_end
 from test_vault_store_write_path import commits_since, planned, revision, store_rows, tree
 
 from exomem import delete_directory, delete_file, move_file, recover_from_trash, semantic_contract
@@ -48,9 +49,11 @@ from exomem.vault_store import (
     batch,
     derivation,
     importer,
+    mode,
     projection,
     projector,
     read,
+    rederive,
     verify,
     write,
 )
@@ -490,7 +493,8 @@ def test_a_recovery_to_a_path_the_store_does_not_own_refuses_in_validation_and_c
                 restore_path="Inbox/Gamma.md",
                 validate_only=validate_only,
             )
-        assert refused.value.code == availability.WRITER_UNROUTED, validate_only
+        assert refused.value.code == availability.PATH_UNOWNED, validate_only
+        assert "Inbox/Gamma.md" in refused.value.message
 
     assert revision(served) == start
     assert read.page_exists(served, trashed.trash_path)
@@ -695,6 +699,118 @@ def test_a_folder_above_the_trash_cap_refuses_and_commits_nothing(served, monkey
 
     assert refused.value.code == "PATH_GUARD_LIMIT"
     assert revision(served) == start
+
+
+OVERLAY_BYTES = b"profiles: {}\n"
+
+
+def test_an_overlay_file_trashed_and_recovered_re_derives_the_registry_each_way(served, writer):
+    """A trash of a schema overlay file that the store refuses as a change of kind, or one that
+    leaves the derived rows on the old registry: the overlay is a page and its trash entry a
+    binary, so the trash deletes one and creates the other, and a recovery does the reverse."""
+    write.commit(
+        writer,
+        write.StoreChange(
+            write.Origin.GOVERNED, "profiles", puts=(write.PagePut(PROFILES, OVERLAY_BYTES),)
+        ),
+    )
+    projecting = projector.Projector(served, run=lambda work: work(writer))
+    projecting.run_pass()
+    settle_to_the_end(served, writer)
+    assert mode.status(served)["registry"] == rederive.CURRENT
+
+    trashed = delete_file.delete_file(served, path=PROFILES, confirm=True)
+
+    assert not read.page_exists(served, PROFILES)
+    assert mode.status(served)["registry"] == rederive.REBUILDING
+    projecting.run_pass()
+    assert not (served / PROFILES).exists()
+    assert (served / trashed.trash_path).read_bytes() == OVERLAY_BYTES
+    with read.snapshot(served) as view:
+        assert view.binary(trashed.trash_path) is not None
+    settle_to_the_end(served, writer)
+    assert mode.status(served)["registry"] == rederive.CURRENT
+
+    recover_from_trash.recover_from_trash(served, trash_path=trashed.trash_path)
+
+    assert read.owned_bytes(served, PROFILES) == OVERLAY_BYTES
+    assert mode.status(served)["registry"] == rederive.REBUILDING
+    projecting.run_pass()
+    assert (served / PROFILES).read_bytes() == OVERLAY_BYTES
+    assert not (served / trashed.trash_path).exists()
+    with read.snapshot(served) as view:
+        assert view.binary(trashed.trash_path) is None
+    settle_to_the_end(served, writer)
+    assert mode.status(served)["registry"] == rederive.CURRENT
+
+
+def test_a_move_out_of_the_store_refuses_by_the_path_it_cannot_hold_and_changes_nothing(served):
+    """A move of a stored page to a path outside the Knowledge Base that reports the page moved while
+    nothing created its file, or a refusal that names no path to change."""
+    store_gamma(served)
+    before, start = tree(served), revision(served)
+
+    with pytest.raises(OpError) as refused:
+        move_file.move_file(served, old_path=GAMMA, new_path="Inbox/Gamma.md")
+
+    assert refused.value.code == availability.PATH_UNOWNED
+    assert refused.value.message.startswith("move_file cannot use Inbox/Gamma.md: the store holds only")
+    assert refused.value.remediation.startswith("Choose a path that the store holds for move_file")
+    assert revision(served) == start and tree(served) == before
+    assert read.page_exists(served, GAMMA)
+
+
+def test_a_move_into_the_store_refuses_by_the_path_it_cannot_hold_and_changes_nothing(served):
+    """A move of a file from outside the Knowledge Base into it that the store has no record of."""
+    outside = served / "Inbox/Loose.md"
+    outside.parent.mkdir(parents=True, exist_ok=True)
+    outside.write_text("# Loose\n", encoding="utf-8")
+    before, start = tree(served), revision(served)
+
+    with pytest.raises(OpError) as refused:
+        move_file.move_file(served, old_path="Inbox/Loose.md", new_path="Knowledge Base/Notes/Loose.md")
+
+    assert refused.value.code == availability.PATH_UNOWNED
+    assert refused.value.message.startswith("move_file cannot use Inbox/Loose.md: the store holds only")
+    assert revision(served) == start and tree(served) == before
+
+
+def test_a_trash_of_a_file_outside_the_store_refuses_by_its_path_and_changes_nothing(served):
+    """A trash of a file that the store does not own that moves it to a trash entry with no record
+    of what it was, or that refuses as a change of page to binary."""
+    outside = served / "Inbox/Loose.md"
+    outside.parent.mkdir(parents=True, exist_ok=True)
+    outside.write_text("# Loose\n", encoding="utf-8")
+    before, start = tree(served), revision(served)
+
+    with pytest.raises(OpError) as refused:
+        delete_file.delete_file(served, path="Inbox/Loose.md", confirm=True)
+
+    assert refused.value.code == availability.PATH_UNOWNED
+    assert refused.value.message.startswith("delete_file cannot use Inbox/Loose.md: the store holds only")
+    assert revision(served) == start and tree(served) == before
+
+
+def test_a_move_that_turns_an_overlay_file_into_a_binary_refuses_with_the_name_to_change(served, writer):
+    """A move of a schema overlay page to a plain file name, which the store would write to disk
+    while it keeps no page there: the move trash and recovery have a form for, nothing else does."""
+    write.commit(
+        writer,
+        write.StoreChange(
+            write.Origin.GOVERNED, "profiles", puts=(write.PagePut(PROFILES, OVERLAY_BYTES),)
+        ),
+    )
+    plain = "Knowledge Base/Notes/profiles.yaml"
+    start = revision(served)
+
+    with pytest.raises(OpError) as refused:
+        move_file.move_file(served, old_path=PROFILES, new_path=plain)
+
+    assert refused.value.code == availability.KIND_CHANGE
+    assert refused.value.message.startswith(f"move_file would turn {PROFILES}, which the store holds as a page")
+    assert refused.value.remediation.startswith(f"Give {plain} a name of the same kind as {PROFILES}")
+    assert revision(served) == start
+    assert read.owned_bytes(served, PROFILES) == OVERLAY_BYTES
 
 
 def a_file_below_the_folder(root, name="Draft.md"):

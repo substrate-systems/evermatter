@@ -438,36 +438,56 @@ def relative(vault_root: Path, path: str) -> str:
     return resolution.relative
 
 
-#: Why a store-mode move refuses an end that the store does not own.
-_CROSSES = "a move between a path that the store holds and one it does not has no store form"
-#: Why a store-mode move refuses to change what kind of file the store holds at its ends.
-_KIND_CHANGES = (
-    "a move between a page's path and a binary's path has no store form: the store holds a "
-    "page's bytes, and a binary's stay on disk"
+#: What a path must be for the store to hold it, as the one reason that a refusal of an end
+#: outside the store gives; ``ownership.classify_by_rule`` is the rule.
+_OWNED = (
+    "the store holds only the files below the Knowledge Base folder, outside dot-named folders, "
+    "sync-conflict copies and the Records and Planning layers"
 )
 
 
 def refuse_kind_change(operation: str, source: str, destination: str) -> None:
     """Refuse a store-mode move whose ends the store holds as different kinds of file.
 
-    A page moves in the store and a binary on disk, so neither form turns one into the other (a
-    schema overlay file taken to the trash, say). It reads nothing: a path's owner is a rule on
-    its name.
+    A page's bytes live in the store and a binary's stay on disk, so a move between the two is a
+    delete of one and a create of the other. Only a trash of a schema overlay file has that form
+    (``delete_file``, with its recovery): any other writer refuses here, before it plans anything,
+    and names the end to rename. It reads nothing: a path's owner is a rule on its name.
     """
-    if ownership.classify(source) is not ownership.classify(destination):
-        raise availability.unrouted(operation, _KIND_CHANGES)
+    from ..cli_ops import OpError
+
+    kinds = ownership.classify(source), ownership.classify(destination)
+    if kinds[0] is not kinds[1]:
+        raise OpError(
+            availability.KIND_CHANGE,
+            f"{operation} would turn {source}, which the store holds as a {kinds[0].value}, into "
+            f"{destination}, which it holds as a {kinds[1].value}: it keeps a page's bytes itself "
+            "and leaves a binary's on disk.",
+            f"Give {destination} a name of the same kind as {source}: a page is a Markdown file or "
+            "a file in the schema overlay folder, and any other file is a binary.",
+        )
 
 
 def refuse_crossing(operation: str, rels: Iterable[str]) -> None:
-    """Refuse a store-mode move with an end at a vault-relative path that the store does not own.
+    """Refuse a store-mode write with an end at a path that the store does not own.
 
-    The store form moves a stored page from one path that the store owns to another. The commit
-    refuses any other path, but only after the preflight has judged the move and, for a recovery,
-    after its relation-review slots have committed. So a writer refuses here first, and its
-    validation refuses what its commit would. It reads nothing: a path's owner is a rule on its name.
+    The store form moves a stored page, or a binary it records, from one path that it owns to
+    another. A file that it does not own has no record to carry over, and a kill after the commit
+    would leave a page deleted whose file was never created, so a move across that line has no
+    safe store form. The commit refuses such a path too, but only after the preflight has judged
+    the write and, for a recovery, after its relation-review slots have committed, so a writer
+    refuses here first. It reads nothing: a path's owner is a rule on its name.
     """
-    if any(ownership.classify(rel) is ownership.Ownership.NONE for rel in rels):
-        raise availability.unrouted(operation, _CROSSES)
+    from ..cli_ops import OpError
+
+    for rel in rels:
+        if ownership.classify(rel) is ownership.Ownership.NONE:
+            raise OpError(
+                availability.PATH_UNOWNED,
+                f"{operation} cannot use {rel}: {_OWNED}.",
+                f"Choose a path that the store holds for {operation}, or move the file yourself in the "
+                "file system; the next import sweep adopts a file that enters the store.",
+            )
 
 
 def owns_any(

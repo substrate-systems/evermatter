@@ -28,6 +28,7 @@ from collections.abc import Mapping
 from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from . import (
     graph_sync,
@@ -50,6 +51,7 @@ from .vault import (
     DirectoryCensusGuard,
     PathGuard,
     PathGuardError,
+    PlannedWrite,
     VaultPathError,
     batch_atomic_write,
     content_hash,
@@ -62,6 +64,9 @@ from .vault import (
     write_log_entry,
 )
 from .vault_store import targets as store_targets
+
+if TYPE_CHECKING:
+    from .vault_store.read import BinaryMeta
 
 log = logging.getLogger(__name__)
 
@@ -1192,8 +1197,9 @@ def _recover_in_store(
     back, and the binaries and each file or folder the store does not own are renamed right after
     it (``vault_store.binaries``); a folder that holds no page and no binary is renamed whole. A
     stored original's reference-only companion is retired in the same commit, and a page's part
-    pages come back with it. The commit binds what it read and that nothing sits at or below the
-    destination, so a page that a commit adds there meanwhile refuses with DEST_EXISTS and nothing
+    pages come back with it. A trashed schema overlay file that is not Markdown is a binary that
+    returns as a page: the commit puts the page and drops the entry's record. The commit binds what
+    it read and that nothing sits at or below the destination, so a page that a commit adds there meanwhile refuses with DEST_EXISTS and nothing
     moves. The semantic preflight and commit are file mode's, judged against the stored
     pages; a binary alone has none, as in file mode. A governed item keeps its recovery marker,
     tombstone and receipt around the commit (``vault_store.governed``). The log entry commits with
@@ -1302,6 +1308,8 @@ def _recover_in_store(
         expect: dict[str, Expect] = {}
         companion: tuple[str, str] | None = None
         keep_metadata = False
+        # A trashed schema overlay file that is not Markdown comes back as a page: (its text, its record).
+        overlay: tuple[str, BinaryMeta] | None = None
         if trash_kind == "directory":
             with store_read.snapshot(root) as view:
                 listing = store_targets.folder_files(
@@ -1363,7 +1371,13 @@ def _recover_in_store(
             if not part_pages and (root / parts).is_dir():
                 entries.append(binaries.Entry(parts, parts_back, folder=True))
         else:
-            entries.append(binaries.Entry(trash_rel, restore_rel))
+            if (
+                store_ownership.classify(trash_rel) is store_ownership.Ownership.BINARY
+                and store_ownership.classify(restore_rel) is store_ownership.Ownership.PAGE
+            ):
+                overlay = _trashed_overlay(root, trash_rel)
+            else:
+                entries.append(binaries.Entry(trash_rel, restore_rel))
             try:
                 retained = trash_metadata.reference_companion(root, trash_rel)
             except (OSError, ValueError, held_fs.HeldFsError, reserved_paths.ReservedPathLeafError):
@@ -1392,7 +1406,8 @@ def _recover_in_store(
         )
         if _restore_taken(root, trash_kind, restore_rel):
             raise _destination_exists(restore_rel)
-        content_paths = tuple(sorted({*moves.values(), *destinations}))
+        landed = [restore_rel] if overlay is not None else []
+        content_paths = tuple(sorted({*moves.values(), *destinations, *landed}))
         # The log entry commits with the restore, so the catalog names the writes file mode's does.
         log_plan = plan_log_entry(
             root,
@@ -1482,6 +1497,14 @@ def _recover_in_store(
             *moves.values(), *parts_moves.values(), *((restored_original,) if restored_original else ()))}
     )
     expect.update(relocation.expect())
+    puts: list[PlannedWrite] = []
+    if overlay is not None:
+        text, record = overlay
+        # The put recreates the overlay as a page and the delete drops the trash entry's record: the
+        # overlay change makes the commit settle the registries (``write.commit``).
+        puts.append(PlannedWrite(root / restore_rel, text, create_only=True))
+        expect[trash_rel] = Expect(revision=record.revision, sha256=record.sha256)
+        expect[restore_rel] = Expect(absent=True)
     if companion is not None:
         expect[companion[0]] = Expect(sha256=companion[1])
     sources = {*moves, *parts_moves, *relocation.recorded, trash_rel}
@@ -1496,7 +1519,10 @@ def _recover_in_store(
                 for source, destination in (*moves.items(), *parts_moves.items())
             ),
             deletes=() if companion is None else (PageDelete(companion[0]),),
-            binary_deletes=(BinaryDelete(sidecar_rel),) if drop_sidecar else (),
+            binary_deletes=(
+                *((BinaryDelete(trash_rel),) if overlay is not None else ()),
+                *((BinaryDelete(sidecar_rel),) if drop_sidecar else ()),
+            ),
             expect=expect,
             vacated_folders=vacated,
         )
@@ -1504,7 +1530,7 @@ def _recover_in_store(
             with binaries.relocated(root, relocation, writer) as moved:
                 store_batch.commit_batch(
                     writer,
-                    list(log_plan.writes),
+                    [*log_plan.writes, *puts],
                     vault_root=root,
                     lifecycle=dataclasses.replace(restoring, binary_moves=moved.binary_moves),
                 )
@@ -1562,7 +1588,7 @@ def _recover_in_store(
         # Before the derive, so the page that it writes names no Trash entry.
         warnings.extend(_withdraw_retirement(root, meta, trash_rel, restore_rel))
     store_media.derive(root, destinations)
-    index = governed.settle(root, recovery, "upsert", [*moves.values(), *destinations], warnings)
+    index = governed.settle(root, recovery, "upsert", [*moves.values(), *destinations, *landed], warnings)
     store_targets.publish_catalog(
         catalog_target, error_class=RecoverError, what="the trash entry was recovered"
     )
@@ -1576,6 +1602,40 @@ def _recover_in_store(
         semantic=semantic,
         index=index,
     )
+
+
+def _trashed_overlay(vault_root: Path, trash_rel: str) -> tuple[str, BinaryMeta]:
+    """The text of a trashed schema overlay file and the record that the store keeps for its entry.
+
+    The entry is a binary whose bytes stay on disk, so they are read there and must be the bytes
+    that the record names: the commit binds that record, and the restored page holds these bytes.
+    """
+    from .vault_store import read as store_read
+
+    with store_read.snapshot(vault_root) as view:
+        record = view.binary(trash_rel)
+    if record is None:
+        raise RecoverError(
+            code="RECOVER_FAILED",
+            reason=(
+                "the trash entry has not been imported yet. Repeat recover_from_trash after the "
+                "next import sweep."
+            ),
+        )
+    try:
+        data = reserved_paths.read_generic_bytes(vault_root, trash_rel, physical=True).data
+        text = data.decode("utf-8")
+    except (reserved_paths.ReservedPathLeafError, UnicodeDecodeError) as error:
+        raise RecoverError(
+            code="RECOVER_FAILED",
+            reason="the trash entry could not be read as the text of a schema overlay file.",
+        ) from error
+    if hashlib.sha256(data).hexdigest() != record.sha256:
+        raise RecoverError(
+            code="PATH_GUARD_CHANGED",
+            reason="trash contents changed before the recovery transition",
+        )
+    return text, record
 
 
 def _restore_taken(vault_root: Path, trash_kind: str, restore_rel: str) -> bool:
