@@ -181,9 +181,28 @@ def caller_is_owner(vault_root: Path) -> bool:
 
 #: The reasons a store form refuses, each named once for the page and the folder forms.
 _LINKED = "the folder holds a symbolic link, which a folder write does not follow; remove it"
-_NOT_HELD = (
-    "the folder holds a Markdown file that the store holds no page for, and moving the folder "
-    "would leave it behind; retry once the store has imported or removed it"
+
+#: What a Markdown file below a folder that the store holds no page for is waiting on, most blocking
+#: first, with the one action that clears it. The first two are the store's own states
+#: (``store_held`` and ``store_projection_queue``); the third is a file that nothing has imported.
+_UNSETTLED = (
+    (
+        "is held for your decision as an outside change",
+        "Resolve the held item (mode held-resolve, keep-mine or keep-store), then repeat {operation}.",
+    ),
+    (
+        "belongs to a page that the store has removed or moved, and the projector has not yet "
+        "deleted its old file",
+        "Repeat {operation} after the projector has run.",
+    ),
+    (
+        "has not been imported yet",
+        "Repeat {operation} after the next import sweep has imported it.",
+    ),
+)
+_UNSETTLED_FOR_OTHERS = (
+    "is no stored page yet",
+    "Repeat {operation} later; if it still refuses, ask the vault owner.",
 )
 
 
@@ -236,9 +255,9 @@ def folder_files(
     by name once, and only names are read. A Markdown file there is a stored page's projection,
     which moves with its page, or a file that the store holds no page for: a note that nothing
     has imported yet, or a page's old file that the projector has not removed yet. Moving the
-    folder would leave it behind while the call reports the folder moved, so it refuses as
-    ``operation``'s unrouted error; a wrong refusal lasts until the importer or the projector
-    runs. A symbolic link below the folder raises ``error_class`` with RESERVED_PATH, as file
+    folder would leave it behind while the call reports the folder moved, so it refuses
+    (``availability.FOLDER_UNSETTLED``), naming what the file waits on; a wrong refusal lasts
+    until the importer or the projector runs. A symbolic link below the folder raises ``error_class`` with RESERVED_PATH, as file
     mode's folder read refuses one: neither form follows a link out of the folder or leaves it
     behind. A binary that the store records and the disk no longer holds raises ``failed_code``,
     which names the file to a caller that may see it; the importer's next sweep drops the record.
@@ -258,7 +277,7 @@ def folder_files(
             parent = parent.rpartition("/")[0]
     files: set[str] = set()
     folders: list[str] = []
-    unheld = False
+    unheld: list[str] = []
     inside = 0
     pending = [folder]
     while pending:
@@ -280,11 +299,12 @@ def folder_files(
                     folders.append(rel)
                     inside += sum(len(names) for _dir, _dirs, names in os.walk(entry.path))
             elif ownership.classify(rel) is ownership.Ownership.PAGE:
-                unheld = unheld or rel not in pages
+                if rel not in pages:
+                    unheld.append(rel)
             else:
                 files.add(rel)
     if unheld:
-        raise availability.unrouted(operation, _NOT_HELD)
+        raise _unsettled(root, view, operation, sorted(unheld))
     if evicted is not None:
         files.update(rel for rel in recorded if rel not in files and evicted(rel))
     gone = [rel for rel in recorded if rel not in files]
@@ -293,6 +313,50 @@ def folder_files(
     return FolderFiles(
         tuple(sorted(files)), tuple(sorted(folders)), len(recorded), len(files) + inside
     )
+
+
+def _unsettled(vault_root: Path, view: read.StoreSnapshot, operation: str, rels: list[str]):
+    """The refusal of a folder write that would leave behind a Markdown file below the folder that
+    the store holds no page for, by what that file waits on.
+
+    Moving the folder would leave the file behind while the call reports the folder moved. The
+    owner hears the most blocking state of ``rels``, the file's name and the one action that clears
+    it. A restricted caller hears only that a file is no stored page yet: it learns neither a name
+    nor a held change.
+    """
+    from ..cli_ops import OpError
+
+    if not caller_is_owner(vault_root):
+        waiting, action = _UNSETTLED_FOR_OTHERS
+        return OpError(
+            availability.FOLDER_UNSETTLED,
+            f"{operation} would leave a Markdown file below the folder behind: it {waiting}.",
+            action.format(operation=operation),
+        )
+    states: dict[str, int] = {}
+    for start in range(0, len(rels), read.KEYS_PER_QUERY):
+        batch = rels[start : start + read.KEYS_PER_QUERY]
+        within = ", ".join("?" * len(batch))
+        held = view.connection.execute(f"SELECT path FROM store_held WHERE path IN ({within})", batch)
+        queued = view.connection.execute(
+            "SELECT path FROM store_projection_queue "
+            f"WHERE operation = 'delete' AND path IN ({within}) "
+            "UNION SELECT from_path FROM store_projection_queue "
+            f"WHERE operation = 'move' AND from_path IN ({within})",
+            [*batch, *batch],
+        )
+        for (path,) in held:
+            states[path] = 0
+        for (path,) in queued:
+            states.setdefault(path, 1)
+    # A file that neither table names has not been imported, the last state.
+    state = min(states.get(rel, len(_UNSETTLED) - 1) for rel in rels)
+    named = next(rel for rel in rels if states.get(rel, len(_UNSETTLED) - 1) == state)
+    waiting, action = _UNSETTLED[state]
+    message = f"{operation} would leave {named} behind: it {waiting}."
+    if len(rels) > 1:
+        message += f" {len(rels) - 1} other Markdown files below the folder are no stored pages either."
+    return OpError(availability.FOLDER_UNSETTLED, message, action.format(operation=operation))
 
 
 def _gone_reason(vault_root: Path, gone: list[str]) -> str:

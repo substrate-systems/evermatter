@@ -697,23 +697,90 @@ def test_a_folder_above_the_trash_cap_refuses_and_commits_nothing(served, monkey
     assert revision(served) == start
 
 
-def test_a_folder_with_an_unimported_note_refuses_by_name_and_keeps_it(served):
-    """A folder trash that moves the pages and leaves behind a note that nothing has imported,
-    while it reports the folder trashed."""
-    store_folder(served, 2)
-    draft = served / HARBOUR / "Draft.md"
-    draft.parent.mkdir(parents=True)
+def a_file_below_the_folder(root, name="Draft.md"):
+    """A Markdown file on disk below the folder that the store holds no page for."""
+    draft = root / HARBOUR / name
+    draft.parent.mkdir(parents=True, exist_ok=True)
     draft.write_text("# Draft\n\nNot imported yet.\n", encoding="utf-8")
-    before = tree(served)
-    start = revision(served)
+    return f"{HARBOUR}/{name}"
 
+
+def refused_folder_trash(root):
+    """The refusal of a folder trash, with the vault shown unchanged by it."""
+    before, start = tree(root), revision(root)
     with pytest.raises(OpError) as refused:
-        delete_directory.delete_directory(served, path=HARBOUR, confirm=True, recursive=True)
-    assert refused.value.code == availability.WRITER_UNROUTED
-    assert "delete_directory" in refused.value.message
+        delete_directory.delete_directory(root, path=HARBOUR, confirm=True, recursive=True)
+    assert revision(root) == start and tree(root) == before
+    return refused.value
 
-    assert revision(served) == start
-    assert tree(served) == before
+
+def test_a_folder_trash_names_an_unimported_note_and_the_import_sweep_that_clears_it(served):
+    """A folder trash that moves the pages and leaves behind a note that nothing has imported,
+    while it reports the folder trashed, or a refusal that names no state or no action."""
+    store_folder(served, 2)
+    draft = a_file_below_the_folder(served)
+
+    refused = refused_folder_trash(served)
+
+    assert refused.code == availability.FOLDER_UNSETTLED
+    assert refused.message == f"delete_directory would leave {draft} behind: it has not been imported yet."
+    assert refused.remediation == (
+        "Repeat delete_directory after the next import sweep has imported it."
+    )
+
+
+def test_a_folder_trash_names_a_held_file_and_the_resolution_that_clears_it(served, writer):
+    """A refusal that tells the owner to wait for an import sweep for a file that waits on the
+    owner's decision: the sweep never clears a held item."""
+    store_folder(served, 2)
+    draft = a_file_below_the_folder(served)
+    with writer.handle.transaction() as tx:
+        tx.execute(
+            "INSERT INTO store_held(path, kind, sha256, detected_at) VALUES (?, 'edit', ?, ?)",
+            (draft, hashlib.sha256(b"x").hexdigest(), "2026-11-09T09:00:00Z"),
+        )
+
+    refused = refused_folder_trash(served)
+
+    assert refused.code == availability.FOLDER_UNSETTLED
+    assert refused.message == f"delete_directory would leave {draft} behind: it is held for your decision as an outside change."
+    assert refused.remediation == (
+        "Resolve the held item (mode held-resolve, keep-mine or keep-store), then repeat delete_directory."
+    )
+
+
+def test_a_folder_trash_names_a_page_file_that_the_projector_has_not_yet_deleted(served, writer):
+    """A refusal that calls a stored page's old file an unimported note, when the projector's queued
+    delete will remove it and the importer must not adopt it."""
+    pages = store_folder(served, 2)
+    stale = served / pages[0]
+    stale.parent.mkdir(parents=True, exist_ok=True)
+    stale.write_text("# Log 000\n\nStale file of a deleted page.\n", encoding="utf-8")
+    write.commit(
+        writer,
+        write.StoreChange(write.Origin.GOVERNED, "test", deletes=(write.PageDelete(pages[0]),)),
+    )
+
+    refused = refused_folder_trash(served)
+
+    assert refused.code == availability.FOLDER_UNSETTLED
+    assert refused.message == (
+        f"delete_directory would leave {pages[0]} behind: it belongs to a page that the store has "
+        "removed or moved, and the projector has not yet deleted its old file."
+    )
+    assert refused.remediation == "Repeat delete_directory after the projector has run."
+
+
+def test_a_restricted_caller_is_told_of_no_file_name_when_a_folder_trash_leaves_one_behind(served):
+    """A refusal that names an unimported file to a caller who may not read it."""
+    store_folder(served, 2)
+    a_file_below_the_folder(served)
+
+    with request_scope(most_restrictive_principal(surface="rest")):
+        refused = refused_folder_trash(served)
+
+    assert refused.code == availability.FOLDER_UNSETTLED
+    assert "Draft" not in refused.message and "Draft" not in refused.remediation
 
 
 def test_the_rows_of_a_folder_trash_equal_a_cold_derivation_from_the_files(served, tmp_path):
