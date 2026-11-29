@@ -309,7 +309,9 @@ def test_a_resend_while_queued_returns_the_same_receipt_and_commits_once(
     _wait_for_state(vault, first["queued_write"]["ref"], "applied")
     # A resend after it landed answers with the queued outcome instead of writing again.
     third = _send(remember, vault, kwargs)
-    assert third["queued_write"] == {"ref": first["queued_write"]["ref"], "state": "applied"}
+    assert third["queued_write"] == {
+        "ref": first["queued_write"]["ref"], "state": "applied", "status": "committed",
+    }
     assert len(_pages_titled(vault, "Queued save 2")) == 1
 
 
@@ -2365,8 +2367,13 @@ def test_exact_polling_leaves_capacity_to_accept_and_release_a_new_save(
             assert ordinary is not None
             try:
                 with monkeypatch.context() as guard:
-                    def must_not_open(_root):
-                        pytest.fail("a signed read without issuer capacity opened the intake")
+                    request_thread = threading.get_ident()
+                    snapshot = write_intake._bounded_receipt_snapshot
+
+                    def must_not_open(root):
+                        if threading.get_ident() == request_thread:
+                            pytest.fail("a signed read without issuer capacity opened the intake")
+                        return snapshot(root)
 
                     guard.setattr(write_intake, "_bounded_receipt_snapshot", must_not_open)
                     with pytest.raises(OpError) as retry:
@@ -3844,7 +3851,7 @@ def test_a_retry_keeps_the_save_that_settles_during_a_clock_rollback(
         monkeypatch.setattr(write_intake.Admission, "_check_receipt_access", settle_during_authority)
     resend = _send(command, vault, arguments, principal=sender)
     assert transitioned
-    assert resend["queued_write"] == {"ref": ref, "state": "applied"}
+    assert resend["queued_write"] == {"ref": ref, "state": "applied", "status": "committed"}
     assert len(_pages_titled(vault, "Queued save 36")) == 1
 
 
@@ -4118,7 +4125,9 @@ def test_retry_waits_for_a_newer_unresolved_login_before_returning_the_latest_re
         access.settle_legacy_alias(database, pending, "family-a", retry_at=None)
         access.advance_legacy_alias(database, access.recorded_scope(pending))
     retry = _send(remember, vault, arguments, principal=sender)
-    assert retry["queued_write"] == {"ref": write_intake.ref_for("a" * 32), "state": "failed"}
+    assert retry["queued_write"] == {
+        "ref": write_intake.ref_for("a" * 32), "state": "failed", "status": "failed",
+    }
     assert not _pages_titled(vault, "Queued save 18")
 
 
@@ -4243,7 +4252,7 @@ def test_a_resend_of_a_known_save_is_answered_from_the_index_when_its_row_cannot
 
     monkeypatch.setattr(write_intake.Admission, "_stored_answer", unreadable)
     resend = _send(remember, vault, kwargs, principal=administrator)
-    assert resend["queued_write"] == {"ref": ref, "state": "applied"}
+    assert resend["queued_write"] == {"ref": ref, "state": "applied", "status": "committed"}
     assert len(_pages_titled(vault, "Queued save 25")) == 1
 
 
