@@ -70,6 +70,47 @@ response that reports it. A Planning reference that cannot be resolved produces
 no finding and is reported as unevaluated in the audit's own metadata — never
 silently skipped.
 
+## Recurring outcomes
+
+`recurring_outcomes` is the sibling family for the failure-history case: a
+Records manifest declares one `recurrence` binding, and rows that link the same
+qualifying page form a group. A group with at least `threshold` open rows
+(default 3) is a finding — the same incident recorded again.
+
+```yaml
+recurrence:
+  group:
+    field: related_notes        # a link or array-of-link field
+    target: {type: [failure]}   # predicates matched like claims.match
+  occurred: occurred_on         # a date field
+  outcome: status               # an enum field
+  settled: [resolved]           # enum values that close a row
+  settle: row                   # or: streak
+```
+
+In `row` mode a row is open while its outcome is not settled. In `streak` mode
+the open rows are those after the latest settled row, and a finding on a streak
+that follows a success carries `regressed`. Rows order by `occurred`, then
+unsettled before settled on the same date, then natural key, so a same-day
+settled row closes the day's failures. A finding's fingerprint is the group
+identity plus the sorted open row keys: it resolves only when the open count
+drops below the threshold or the binding is removed, never by time, and the
+runtime never edits or relinks a row — you settle a row through the record
+writer or fix its link yourself.
+
+Rows that link no qualifying page are counted in the audit's `unlinked`
+metadata with the latest such row, as a measurement only — never a due-state
+entry. A binding that cannot be evaluated (an undeclared or wrong-typed field,
+a `settled` value outside the enum, a `settle` that is not `row` or `streak`, a
+`threshold` below 2) produces no finding and is reported as `unevaluated` with
+the offending name or value. A record write re-evaluates only the groups its
+row left or joined. A structured write's response may carry one advisory: when
+the row joins a group that already has a finding, its open position and the
+previous open row; when it links no group page, the collection's largest open
+groups. Disclosure holds at serve: a withheld row contributes nothing, and a
+finding whose open rows or group page are all withheld is dropped for that
+reader rather than served with a smaller count.
+
 ## Triage
 
 Triage is explicit write-capable state, separate from read-only review:
