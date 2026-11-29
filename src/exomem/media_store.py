@@ -789,40 +789,24 @@ def _recorded_identity(vault: Path, path: Path, snapshot: OriginalSnapshot) -> s
         conn.close()
 
 
-# SQLite's smallest default limit on bound parameters is 999; a chunk stays below it.
-_LEDGER_PATHS_PER_QUERY = 500
-
-
 def recorded_versions(
     vault: Path, wanted: list[tuple[originals.BinaryBinding, StoredObject]],
 ) -> list[bool]:
     """For each binding in `wanted`, whether the ledger records that exact version at its path.
 
-    The media store writes that row itself when it offloads, reads or evicts the original there, and
-    no note writes one, so a row is the store's own evidence that the version belongs at the path.
-    Reads without creating state or a store client, a few paths per query; raises `sqlite3.Error`
-    when the ledger cannot be read.
+    Only the media store records these receipts. It can retain a filing receipt when its cache row moves to a
+    shared physical key. Reads without creating state or a store client. Raises `sqlite3.Error` if unreadable.
     """
+    from . import media_bindings
+
     store = MediaJobStore(Path(vault).resolve(), create=False)
     if not wanted or not store.path.exists():
         return [False] * len(wanted)
-    keys = [store._relative(store.vault_root / binary.path) for binary, _reference in wanted]
-    paths = sorted(set(keys))
-    rows: dict[str, tuple[str, str]] = {}
+    exact = [(store._relative(store.vault_root / binary.path), _reference_key(reference), binary.sha256)
+             for binary, reference in wanted]
     with closing(store._connect(readonly=True)) as conn:
-        if conn.execute("SELECT 1 FROM sqlite_schema WHERE name = 'media_cache' AND type = 'table'").fetchone() is None:
-            return [False] * len(wanted)
-        for start in range(0, len(paths), _LEDGER_PATHS_PER_QUERY):
-            chunk = paths[start:start + _LEDGER_PATHS_PER_QUERY]
-            rows.update(
-                (row["binary_rel"], (row["reference"], row["sha256"]))
-                for row in conn.execute(
-                    f"SELECT binary_rel, reference, sha256 FROM media_cache WHERE binary_rel IN ({', '.join('?' * len(chunk))})",
-                    chunk,
-                )
-            )
-    return [rows.get(key) == (_reference_key(reference), binary.sha256)
-            for key, (binary, reference) in zip(keys, wanted, strict=True)]
+        conn.execute("BEGIN")
+        return media_bindings.recorded_cache_versions(conn, exact)
 
 
 def cache_matches(vault: Path, path: Path, *, snapshot: OriginalSnapshot | None = None) -> bool:
@@ -4763,7 +4747,8 @@ def drain_census(vault: Path, *, inventory_only: bool = False) -> tuple[int, int
     now = datetime.now(UTC)
     personal = _personal_install()
     try:
-        if not media_bindings.rebuild(vault):
+        drain = media_bindings.DrainSnapshot()
+        if not media_bindings.rebuild(vault, drain=drain):
             blocked = []
             with closing(ledger._connect(readonly=True)) as conn:
                 for row in conn.execute("SELECT c.binary_rel, b.binary_rel AS filing FROM media_cache c "
@@ -4780,10 +4765,12 @@ def drain_census(vault: Path, *, inventory_only: bool = False) -> tuple[int, int
             if blocked:
                 raise _CompanionBlocks(blocked)
             raise ValueError("the canonical binding inventory could not complete")
+        if drain.unrepresented:
+            raise _CompanionBlocks(list(drain.unrepresented))
         with closing(ledger._connect()) as conn:
             with _guard(vault, "media_drain_census_start"):
                 before = media_bindings.checkpoint(conn)
-                if not media_bindings.current(vault, conn):
+                if before != drain.checkpoint or not media_bindings.current(vault, conn):
                     raise ValueError("the canonical binding inventory is incomplete")
                 policy = media_bindings.policy_key(vault)
                 config = originals.configuration(vault)

@@ -24,6 +24,7 @@ from . import held_fs, media_capacity, original_pool, originals, reserved_paths,
 _STATE = "physical-bindings-v1"
 _POLICY_PAGE = 256
 _BINDING_COLUMNS = "binary_rel, companion_rel, companion_hash, object_key, sha256, size, resident_only, reference"
+_CACHE_WITNESSES = "media_cache_witnesses"
 log = logging.getLogger(__name__)
 
 
@@ -60,6 +61,14 @@ class Checkpoint:
     seq: int | None = None
     policy: str | None = None
     policy_projection: bool = False
+
+
+@dataclass(slots=True)
+class DrainSnapshot:
+    """The physical coverage of one published binding census."""
+
+    checkpoint: Checkpoint | None = None
+    unrepresented: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -121,6 +130,9 @@ def _tracks_bindings(vault: Path, ledger) -> bool:
 
 def initialize(conn: sqlite3.Connection) -> None:
     """Add derived facts and captured pin identities without rewriting canonical state."""
+    conn.execute(f"CREATE TABLE IF NOT EXISTS {_CACHE_WITNESSES} ("
+                 "binary_rel TEXT NOT NULL, reference TEXT NOT NULL, sha256 TEXT NOT NULL, "
+                 "PRIMARY KEY (binary_rel, reference, sha256)) WITHOUT ROWID")
     conn.execute("CREATE TABLE IF NOT EXISTS media_bindings ("
                  "binary_rel TEXT PRIMARY KEY, companion_rel TEXT NOT NULL, companion_hash TEXT NOT NULL, "
                  "object_key TEXT NOT NULL, sha256 TEXT NOT NULL, size INTEGER NOT NULL, "
@@ -264,6 +276,8 @@ def coalesce_cache(conn: sqlite3.Connection, keys: Iterable[str] | None = None) 
     if conn.execute("SELECT 1 FROM cache_merge GROUP BY physical "
                     "HAVING MIN(sha256) != MAX(sha256) OR MIN(size) != MAX(size) LIMIT 1").fetchone():
         raise ValueError("physical cache rows disagree about one original")
+    conn.execute(f"INSERT OR IGNORE INTO {_CACHE_WITNESSES} "
+                 "SELECT previous, reference, sha256 FROM cache_merge WHERE previous <> physical")
     conn.execute("DELETE FROM media_cache WHERE binary_rel IN (SELECT previous FROM cache_merge)")
     conn.execute(
         "INSERT INTO media_cache(binary_rel, reference, sha256, identity, last_read, size, evicted, owner_read) "
@@ -273,6 +287,27 @@ def coalesce_cache(conn: sqlite3.Connection, keys: Iterable[str] | None = None) 
         "CASE WHEN MIN(size) = MAX(size) THEN MAX(size) ELSE NULL END, MIN(evicted), MAX(owner_read) "
         "FROM cache_merge GROUP BY physical")
     conn.execute("DROP TABLE cache_merge")
+
+
+def recorded_cache_versions(conn: sqlite3.Connection, wanted: list[tuple[str, str, str]]) -> list[bool]:
+    """Check exact filing receipts in the cache and in the receipts retained by coalescing."""
+    tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_schema WHERE type = 'table' "
+                                           "AND name IN ('media_cache', ?)", (_CACHE_WITNESSES,))}
+    if "media_cache" not in tables:
+        return [False] * len(wanted)
+    match = "WHERE binary_rel = wanted.path AND reference = wanted.reference AND sha256 = wanted.sha256"
+    proofs = f"SELECT 1 FROM media_cache {match}"
+    if _CACHE_WITNESSES in tables:
+        proofs += f" UNION ALL SELECT 1 FROM {_CACHE_WITNESSES} {match}"
+    found = []
+    for start in range(0, len(wanted), 500):
+        rows = conn.execute(
+            "WITH wanted AS (SELECT key, json_extract(value, '$[0]') AS path, "
+            "json_extract(value, '$[1]') AS reference, json_extract(value, '$[2]') AS sha256 FROM json_each(?)) "
+            f"SELECT EXISTS ({proofs}) FROM wanted ORDER BY key", (json.dumps(wanted[start:start + 500]),),
+        )
+        found.extend(bool(row[0]) for row in rows)
+    return found
 
 
 def from_page(vault: Path, rel: str, data: bytes, *, selected: Basis | None = None,
@@ -762,12 +797,13 @@ def repair_paths(vault: Path, paths: Iterable[str]) -> None:
         apply_delta(vault, delta.paths, delta.bindings, expected=before)
 
 
-def rebuild(vault: Path) -> bool | None:
+def rebuild(vault: Path, *, drain: DrainSnapshot | None = None) -> bool | None:
     """A startup/background census; no request or pin admission calls this walk.
 
     True when it publishes a complete projection. None when a write, an outside change or a configuration change
     raced it: it publishes nothing and leaves the checkpoint as the race left it. False when it failed: it then
-    withdraws completeness, which moves the generation.
+    withdraws completeness, which moves the generation. A drain also collects displaced originals whose physical
+    object has no binding in the published census.
     """
     vault = Path(vault).resolve()
     ledger = _ledger(vault)
@@ -806,6 +842,7 @@ def rebuild(vault: Path) -> bool | None:
             _confirm_displaced(vault, conn, displaced)
             _retire_census(vault, conn, placements)
             _fill_displaced(conn)  # A retired filing that a confirmed page still names stays counted.
+            uncovered = _unrepresented_displaced(conn) if drain is not None and displaced else ()
             # An extant damaged companion cannot erase a previously acquired witness.
             # Only canonical absence proves release; a replacement binding is already in the census.
             for row in conn.execute("SELECT DISTINCT b.companion_rel FROM media_bindings b "
@@ -839,9 +876,12 @@ def rebuild(vault: Path) -> bool | None:
                     conn.execute("INSERT INTO media_policy_filings SELECT binary_rel, companion_hash, policy_refs "
                                  "FROM binding_census WHERE policy_refs IS NOT NULL")
                 coalesce_cache(conn)
-                _record(conn, Checkpoint(before.generation + 1, True, *source, policy,
-                                         policy_projection=selected.policy_projection))
+                published = Checkpoint(before.generation + 1, True, *source, policy,
+                                       policy_projection=selected.policy_projection)
+                _record(conn, published)
                 conn.commit()
+                if drain is not None:
+                    drain.checkpoint, drain.unrepresented = published, uncovered
                 return True
         except (ValueError, UnicodeError, OSError, reserved_paths.ReservedPathLeafError, sqlite3.Error):
             conn.rollback()
@@ -874,6 +914,19 @@ def _fill_displaced(conn: sqlite3.Connection) -> None:
                  "WHERE NOT EXISTS(SELECT 1 FROM binding_census b WHERE b.binary_rel = d.binary_rel) "
                  "AND d.companion_rel = (SELECT MIN(x.companion_rel) FROM displaced_census x "
                  "WHERE x.binary_rel = d.binary_rel)")
+
+
+def _unrepresented_displaced(conn: sqlite3.Connection) -> tuple[str, ...]:
+    """Keep drain unknown when its one binding per filing omits an exact physical object."""
+    from .media_allowance import BLOCKERS_SHOWN
+
+    conn.execute("CREATE INDEX temp.binding_census_object ON binding_census(object_key, sha256, size)")
+    rows = conn.execute(
+        "SELECT DISTINCT d.binary_rel FROM displaced_census d WHERE NOT EXISTS "
+        "(SELECT 1 FROM binding_census b WHERE b.object_key = d.object_key AND b.sha256 = d.sha256 "
+        "AND b.size = d.size) ORDER BY d.binary_rel LIMIT ?", (BLOCKERS_SHOWN,),
+    )
+    return tuple(row[0] for row in rows)
 
 
 def _retire_census(vault: Path, conn: sqlite3.Connection, placements: trash_metadata.PlacementCensus) -> None:

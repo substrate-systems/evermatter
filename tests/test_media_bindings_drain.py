@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import hashlib
 import io
+import json
 import sqlite3
 from contextlib import closing
+from dataclasses import replace
 from datetime import UTC, datetime
 
 import pytest
@@ -122,11 +124,11 @@ def test_a_frontier_change_during_physical_probes_cannot_publish_zero(vault, sel
     assert not media_drain_record.record_path(vault).exists()
 
 
+@pytest.mark.parametrize("canonical", ["absent", "same-bytes", "different-bytes"])
 def test_a_page_moved_alone_from_its_withheld_original_still_counts_toward_the_drain(
-    vault, selected_store, monkeypatch,  # noqa: F811
+    vault, selected_store, monkeypatch, canonical,  # noqa: F811
 ):
-    """Catches a drain census that drops the page a confined move carried alone, away from its withheld evicted
-    original: the store holds that original's only copy, and a count without it would let a drain release the store."""
+    """A pool fold keeps the moved filing's exact receipt. Drain only uses a represented physical object."""
     from exomem import media_processing, move_file, originals
     from exomem.governance import egress, principal
 
@@ -137,7 +139,8 @@ def test_a_page_moved_alone_from_its_withheld_original_still_counts_toward_the_d
     media_processing.reconcile_media(vault, path)
     preserve.update_sidecar_extraction(vault, path.with_name(path.name + ".md"), text="extracted text", engine="text")
     media_jobs.MediaJobStore(vault).retire_ocr(path, "text")
-    _offload(vault, path)
+    reference = _offload(vault, path)
+    assert reference is not None
     assert media_store.evict(vault, path)
     original = path.relative_to(vault).as_posix()
     with monkeypatch.context() as confined:
@@ -151,6 +154,28 @@ def test_a_page_moved_alone_from_its_withheld_original_still_counts_toward_the_d
     _retained(selected_store, vault)
 
     assert media_store.drain_census(vault) == (1, len(content))
+    binding = originals.BinaryBinding(original, hashlib.sha256(content).hexdigest(), len(content))
+    if canonical != "absent":
+        size = len(content)
+        digest = binding.sha256 if canonical == "same-bytes" else hashlib.sha256(b"different bytes").hexdigest()
+        replacement = replace(reference, version="different-version")
+        (vault / (original + ".md")).write_text(
+            f"---\nevidence_file: {original}\nbinary_sha256: {digest}\nbinary_size: {size}\n"
+            f"stored_object: {json.dumps(replacement.fields())}\n---\n",
+            encoding="utf-8",
+        )
+    if canonical == "different-bytes":
+        with pytest.raises(media_store.MediaStoreError, match="MEDIA_CENSUS_UNKNOWN"):
+            media_store.drain_census(vault)
+        assert media_store.drain_record(vault).blocked_by == (original,)
+    else:
+        assert media_store.drain_census(vault) == (1, len(content))
+    unrelated = replace(reference, version="unrecorded-version")
+    assert media_store.recorded_versions(vault, [(binding, reference), (binding, unrelated)]) == [True, False]
+    assert media_store.evicted_bytes(vault) == len(content)
+    recovered = io.BytesIO()
+    media_store.write_stored_original(vault, reference, recovered)
+    assert recovered.getvalue() == content
 
 
 def test_a_legacy_reference_only_zero_does_not_survive_ledger_upgrade(vault):
