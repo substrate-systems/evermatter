@@ -407,6 +407,14 @@ def test_embedding_a_rich_unit_changes_its_block_name_but_not_its_identity(serve
         {"status": "found", "unit_ref": unit.unit_ref, "markdown": updated.span.text},
     ]}
     with principal.library_scope():
+        anchored_bytes = stored_body(served, home)
+        with pytest.raises(OpError, match="REFERENCED_UNIT_CHANGED"):
+            commands.op_observe_memory(
+                served, home, operation="validate", unit_ref=unit.unit_ref, category="rule",
+                content="Use the north gate.\n\nCheck both ends of the bridge.",
+                reason="Reorder the bridge rule.",
+            )
+        assert stored_body(served, home) == anchored_bytes
         update = dict(
             path=home, unit_ref=unit.unit_ref, category="rule",
             content="Check both ends of the bridge.\n\nUse the north gate.",

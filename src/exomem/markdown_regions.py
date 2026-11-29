@@ -355,7 +355,7 @@ def obsidian_blocks(text: str, *, placements: bool = False) -> ObsidianBlocks:
 
 
 def retain_block_names(before: str, after: str) -> str:
-    """Carry existing names to an unchanged block or the same position in an unchanged layout."""
+    """Carry existing names to unambiguous blocks in a structured replacement."""
     old = obsidian_blocks(before, placements=True).placements
     new = obsidian_blocks(after, placements=True).placements
     same_layout = tuple((block.kind, block.level) for block in old) == tuple((block.kind, block.level) for block in new)
@@ -387,10 +387,11 @@ def retain_block_names(before: str, after: str) -> str:
     for index, position in matches.items():
         if name := old[index].name:
             keep(name, position)
-    if same_layout:
-        for index, block in enumerate(old):
-            if block.name and index not in matches:
-                keep(block.name, index)
+    if same_layout and len(matches) == len(old) - 1:
+        (changed,) = set(range(len(old))) - matches.keys()
+        # An unchanged block can move into the edited block's old position.
+        if changed not in matches.values() and (name := old[changed].name):
+            keep(name, changed)
     for offset, suffix in sorted(edits, reverse=True):
         after = after[:offset] + suffix + after[offset:]
     return after
