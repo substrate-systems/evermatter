@@ -63,6 +63,7 @@ if TYPE_CHECKING:
     from .vault_store.write import Expect as StoreExpectation
 
 log = logging.getLogger(__name__)
+DUPLICATE_SEMANTIC_ANCHOR = "DUPLICATE_SEMANTIC_ANCHOR"
 
 # v2 froze the authored *instant* alongside the authored day. v1 tokens are
 # rejected: a token minted before the bump carries no knowledge-time stamp,
@@ -2124,7 +2125,7 @@ def _check_unit_names(
     for name, owners in sorted(after.name_counts().items()):
         if owners > 1 and owners > prior.get(name, 0):
             raise SemanticWriteError(
-                "DUPLICATE_SEMANTIC_ANCHOR",
+                DUPLICATE_SEMANTIC_ANCHOR,
                 f"more than one unit uses the name {name!r} on this page",
             )
 

@@ -17131,7 +17131,7 @@ def _build_product_commands() -> tuple[Command, ...]:
                     schema_default=param.schema_default,
                 )
                 for param in params
-                if param.name in {"path", "why", "operation", "validate_only", "identity_decision"}
+                if param.name in {"path", "why", "operation", "validate_only", "identity_decision", "retire_units"}
             )
         if response_detail is not None:
             response_detail_help = (

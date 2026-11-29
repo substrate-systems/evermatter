@@ -56,6 +56,7 @@ from exomem import (
     lexstore,
     recover_from_trash,
     semantic_index,
+    semantic_units,
     warmup,
 )
 from exomem import vault as vaults
@@ -175,6 +176,19 @@ def answers_for_both_callers(root):
     with request_scope(EXTERNAL):
         external = graph_answers(root)
     return {"owner": owner, "external": external}
+
+
+def comparable_graph(value):
+    """Compare graph content across modes while checking the parent of each anonymous address."""
+    if isinstance(value, dict):
+        return {
+            key: (semantic_units.fingerprint_bound_parent(item) or item)
+            if key == "unit_ref" and isinstance(item, str) else comparable_graph(item)
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [comparable_graph(item) for item in value]
+    return value
 
 
 @contextlib.contextmanager
@@ -363,7 +377,7 @@ def test_each_graph_reader_answers_from_the_store_as_it_answers_in_file_mode(
     find.clear_cache()
     with record_store_reads(vault, monkeypatch) as events:
         in_store_mode = answers_for_both_callers(vault)
-        assert in_store_mode == in_file_mode
+        assert comparable_graph(in_store_mode) == comparable_graph(in_file_mode)
         assert SENTINEL.decode().strip() not in json.dumps(in_store_mode, default=str)
         assert events["machinery"] == []
         # Retain this regression's original stat contract; the surface test also checks opens.

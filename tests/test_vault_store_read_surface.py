@@ -27,6 +27,7 @@ from test_vault_store_graph_readers import (
     CLAIM,
     LAMP,
     UNIT_PAGES,
+    comparable_graph,
     record_store_reads,
     write_pages,
 )
@@ -504,6 +505,8 @@ def comparable(value, *, inbound_links=False, prospective_relationships=False):
         generation.pop("index_generation", None)
     if "budget" in result:
         result["budget"].pop("serialized_chars", None)
+    if "graph" in result:
+        result["graph"] = comparable_graph(result["graph"])
     if prospective_relationships and "unit_ref" in result:
         # Each preview allocates a fresh ID for its proposed row.
         facts = result["semantic"]["contract_result"]["relation_disposition"]["qualifying_facts"]
