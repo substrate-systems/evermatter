@@ -1,4 +1,4 @@
 ---
-title: Records stays readable during writes
+title: Record lists answer during long saves
 ---
-If your vault has no release rules and you have unrestricted access, your assistant can read saved Records while a write keeps the store busy.
+Your assistant can now read a plain list of your records without waiting for a long save, when you can see everything, nothing is hidden or erased, and the list shows no links.
