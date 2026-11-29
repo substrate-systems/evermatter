@@ -55,6 +55,7 @@ _SUMMARIES = {  # nosemgrep: ep-word-dict -- keyed by the closed refusal codes t
     "TITLE_LOOKUP_UNSUPPORTED": "Exact-title lookup is not available for this collection or connection. "
                                 + _FILTER_INSTEAD,
     "COLLECTION_DISCOVERY_LIMIT": "There are too many collections to check for an exact title. " + _FILTER_INSTEAD,
+    "QUERY_COST_LIMIT": "Exact-title lookup would read more than one request allows. " + _FILTER_INSTEAD,
     "QUERY_RESULT_TOO_LARGE": "A matching row is too large for the reply. "
                               "Remove identifying fields from title_lookup details in the collection's manifest.",
 }
