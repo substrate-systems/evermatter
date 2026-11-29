@@ -365,6 +365,8 @@ def place_update(conn, row_id: int, *, current: Mapping[str, Any], values: Mappi
         if not same(new, value_at(points, effective)):
             write.placements[name] = PAST
             write.points.append(_point(name, PAST, effective.text, new, None))
+    # A time that places no field dates nothing, so the edit records no fact, as one without a time does.
+    write.stated = write.stated and bool(write.placements)
     return write
 
 

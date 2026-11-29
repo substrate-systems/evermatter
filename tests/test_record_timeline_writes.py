@@ -115,6 +115,23 @@ def test_an_unstated_effective_time_is_the_write_time_and_says_so(store):
     assert store.connection.execute("SELECT COUNT(*) FROM version_effective").fetchone() == (1,)  # the append's
 
 
+def test_a_stated_time_on_an_edit_that_changes_nothing_records_nothing(store):
+    """A kept time that dates no point still shows the edit as a history revision and counts a stated time
+    that an export to files drops, though the same edit without a time leaves no trace."""
+    key = add_lamp(store)
+    revisions = revisions_of(store, key)
+
+    reply = edit(store, key, {"location": "Shelf A"}, effective_at="2026-03-07", why="recount")
+
+    [(written_at,)] = store.connection.execute("SELECT committed_at FROM txns ORDER BY txn_id DESC LIMIT 1")
+    assert reply["timeline"] == {"transition_id": reply["audit_correlation"],
+                                 "effective_at": timeline.written(written_at).text, "effective_basis": "written",
+                                 "placements": {}}
+    assert revisions_of(store, key) == revisions
+    assert store.connection.execute("SELECT COUNT(*) FROM version_effective").fetchone() == (1,)  # the append's
+    assert points(store, key) == [("Shelf A", "2026-03-01", "stated", "current")]
+
+
 def test_a_future_effective_time_is_refused_and_writes_nothing(store):
     """Intended future state recorded as fact would show a lamp on a shelf it has not reached."""
     key = add_lamp(store)
