@@ -1769,13 +1769,23 @@ def test_a_busy_save_reads_no_more_of_the_queue_behind_a_longer_backlog(
 ) -> None:
     """Defect: a busy save with a valid value scanned every open save before it read the declaration, and a refusal
     still read every open save after it, so the cost of a busy save grew with the queue exactly while the vault was
-    busy. Each look at the queue is a seek, for a valid value and for a refusal alike."""
+    busy. Each look at the queue is a seek, for a valid value and for a refusal alike. A save reply also names up to
+    `_UNSETTLED_LIMIT` earlier saves, so both measurements stand behind a backlog that already fills that list."""
     from contextlib import contextmanager
 
     _writer, holder = managers
     record = _command("record_memory")
     collection = _ledger_declaring_a_status(vault)
     first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
+
+    def queue_backlog(numbers: range) -> None:
+        for number in numbers:
+            _send(record, vault, _status_call(collection, "append", "draft", slug=f"backlog-{number}"), scope="principal:session-c")
+        # A save still inside the intake wait is counted row by row; past it, every reply reads the same rows.
+        time.sleep(write_intake.intake_wait_seconds() + 0.1)
+
+    limit = write_intake._UNSETTLED_LIMIT
+    queue_backlog(range(limit))
     steps = [0]
     real_store = write_intake._store
 
@@ -1799,13 +1809,12 @@ def test_a_busy_save_reads_no_more_of_the_queue_behind_a_longer_backlog(
         assert refused.value.code == "SCHEMA_ENUM"
         return steps[0]
 
-    behind_one = queue_reads_of_a_valid_append("ship-the-release")
-    refused_behind_two = queue_reads_of_a_refused_append()
-    for number in range(25):
-        _send(record, vault, _status_call(collection, "append", "draft", slug=f"backlog-{number}"), scope="principal:session-c")
-    assert len(write_intake.read(vault)["items"]) == 27
-    assert queue_reads_of_a_valid_append("ship-the-patch") == behind_one
-    assert queue_reads_of_a_refused_append() == refused_behind_two
+    behind_short = queue_reads_of_a_valid_append("ship-the-release")
+    refused_behind_short = queue_reads_of_a_refused_append()
+    queue_backlog(range(limit, limit + 25))
+    assert len(write_intake.read(vault)["items"]) == limit + 27
+    assert queue_reads_of_a_valid_append("ship-the-patch") == behind_short
+    assert queue_reads_of_a_refused_append() == refused_behind_short
 
 
 @pytest.mark.parametrize("hold_rollback_incomplete", [False, True])
