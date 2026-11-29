@@ -189,3 +189,63 @@ def test_a_new_claim_rule_reads_proofs_as_unresolved_until_derive_moves_them_ont
     assert proof() is None
     derivation.drain(stored, writer)
     assert proof().classes.effective == frozenset({"health"})
+
+
+def test_a_refused_write_frees_its_slot_and_the_runner_clears_an_abandoned_one(stored, writer):  # noqa: F811
+    import pytest
+
+    from exomem.vault_store import lineage_stage
+
+    write.commit(writer, put(SOURCE, b"---\ntype: source\nsensitivity: [health]\n---\n# Clinic visit\n"))
+    derivation.drain(stored, writer)
+    other = "Knowledge Base/Notes/Other.md"
+    now = [1000.0]
+
+    def stage(path):
+        planned = _plan(stored, [lineage_plan.PageWrite(path, None, _note("Clinic visit", ["health"]))],
+                        visibility=_visibility([SOURCE]))
+        with derivation.scope(stored):
+            staged = lineage_stage.prepare(writer.handle.transaction, planned, base_generation=0, commit_paths=[path],
+                                           budget_seconds=5, clock=lambda: now[0])
+        return planned, staged
+
+    planned, staged = stage(NOTE)
+    with pytest.raises(write.StoreConflict):
+        write.commit(writer, write.StoreChange(
+            write.Origin.GOVERNED, "test", puts=(write.PagePut(NOTE, _note("Clinic visit", ["health"]).encode()),),
+            lineage_preparation=staged.preparation, lineage_subject=NOTE, lineage_planned=True,
+            lineage_guard=("a claim rule the plan never saw", planned.guard[1])))
+    assert stage(other)[1].sealed  # the refused write's slot was freed at once
+
+    # `other` never commits: once its lease ends, the runner clears the slot between requests.
+    now[0] += lineage_stage.LEASE_SECONDS + 1
+    with derivation.scope(stored):
+        assert not lineage_stage.tend(writer.handle.transaction, clock=lambda: now[0])
+    with read.request_snapshot(stored), read.snapshot(stored) as view:
+        assert view.connection.execute(
+            "SELECT COUNT(*) FROM lineage_intents WHERE state != 'complete'").fetchone()[0] == 0
+
+
+def test_the_runner_walks_a_slot_its_requester_left_unsealed(stored, writer):  # noqa: F811
+    from exomem.vault_store import lineage_stage
+
+    write.commit(writer, put(SOURCE, b"---\ntype: source\nsensitivity: [health]\n---\n# Clinic visit\n"))
+    for index in range(3):
+        write.commit(writer, put(f"Knowledge Base/Notes/Citer {index}.md", _note("Clinic visit").encode()))
+    derivation.drain(stored, writer)
+    with read.request_snapshot(stored), read.snapshot(stored) as view:
+        source_before = view.page(SOURCE).body.decode()
+    raised = source_before.replace("sensitivity: [health]", "sensitivity: [health, financial]")
+    planned = _plan(stored, [lineage_plan.PageWrite(SOURCE, source_before, raised)],
+                    visibility=_visibility([SOURCE]))
+    with read.request_snapshot(stored), read.snapshot(stored) as view:
+        base, = view.connection.execute("SELECT generation FROM lineage_head").fetchone()
+    ticks = iter(range(10_000))
+    with derivation.scope(stored):
+        staged = lineage_stage.prepare(writer.handle.transaction, planned, base_generation=base, commit_paths=[SOURCE],
+                                       budget_seconds=0.5, clock=lambda: float(next(ticks)))
+        assert not staged.sealed
+        while lineage_stage.tend(writer.handle.transaction, clock=lambda: float(next(ticks))):
+            pass
+    write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "raise", lineage_preparation=staged.preparation,
+                                           puts=(write.PagePut(SOURCE, raised.encode()),), lineage_planned=True))

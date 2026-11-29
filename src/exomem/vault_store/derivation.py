@@ -672,7 +672,11 @@ def drain(
         _advance(root, writer)
         lineage = _lineage(writer) if from_revision == 0 else None
         if lineage is not None:
+            from . import lineage_stage
+
             _apply_claim_rule(root, writer)
+            if lineage_stage.tend(lambda: writer.handle.transaction(collection_free=True)):
+                owe(root)
         while not result.stopped and (deadline is None or time.monotonic() < deadline):
             if deadline is not None and time.monotonic() + next_dependency_cost >= deadline:
                 yielded = True

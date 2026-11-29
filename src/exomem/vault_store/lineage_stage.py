@@ -119,3 +119,53 @@ def _stage(
     for start in range(0, len(commit_paths), derivation.BATCH_PAGES):
         lineage_pending.stage_commit_work(tx, prep, list(commit_paths[start:start + derivation.BATCH_PAGES]))
     return births
+
+
+_SLOT = (
+    "SELECT head.generation, intent.fingerprint, intent.state FROM lineage_head AS head "
+    "JOIN lineage_intents AS intent ON intent.generation = head.generation + 1 WHERE head.singleton = 1"
+)
+
+
+def discard(transaction, prep: lineage_pending.Preparation, *, budget_seconds: float = BUDGET_SECONDS,
+            clock=time.monotonic) -> None:
+    """Free `prep`'s slot after its write was refused; the runner finishes a discard the budget cuts short.
+
+    A slot another write has since taken is left alone, and a failure to discard never hides the refusal.
+    """
+    deadline = clock() + budget_seconds
+    try:
+        with transaction() as tx:
+            while not lineage_pending.discard_preparation(tx, prep) and clock() < deadline:
+                pass
+    except lineage_pending.PreparationChanged:
+        pass
+    except Exception:  # noqa: BLE001 - the write's own refusal is what the caller must see
+        import logging
+
+        logging.getLogger(__name__).warning("could not discard a refused write's lineage slot", exc_info=True)
+
+
+def tend(transaction, *, budget_seconds: float = BUDGET_SECONDS, clock=time.monotonic) -> bool:
+    """The store thread's turn between requests: clear an abandoned slot, else walk an unsealed one.
+
+    A walk its requester left unfinished keeps moving, and each slice restarts the lease, so the lease never
+    runs out during a walk; once sealed, the requester has the whole lease to return and commit. Returns
+    whether the slot still needs a turn.
+    """
+    deadline = clock() + budget_seconds
+    with transaction() as tx:
+        row = tx.execute(_SLOT).fetchone()
+        if row is None:
+            return False
+        prep, state = lineage_pending.Preparation(row[0], row[1]), row[2]
+        if state == "discarding" or lineage_pending.abandoned(tx, TENURE, clock()) == prep:
+            while not (free := lineage_pending.discard_preparation(tx, prep)) and clock() < deadline:
+                pass
+            return not free
+        if state == "sealed":
+            return False
+        while not (sealed := lineage_pending.advance_preparation(tx, prep)) and clock() < deadline:
+            pass
+        lineage_pending.touch(tx, prep, TENURE, clock() + LEASE_SECONDS)
+        return not sealed

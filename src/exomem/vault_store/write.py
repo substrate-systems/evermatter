@@ -1064,6 +1064,21 @@ def commit(
         from . import lineage_carry
 
         change = lineage_carry.prepare_unplanned(writer, change)
+    try:
+        return _commit_planned(writer, change, before_move_commit)
+    except BaseException as error:
+        if change.lineage_preparation is not None and not getattr(error, "preparation_refused", False):
+            # A refused write frees the slot it staged, so the next write need not wait out the lease. A slot
+            # that refused the write itself may belong to another write, so it stays for that write.
+            from . import lineage_stage
+
+            lineage_stage.discard(writer.handle.transaction, change.lineage_preparation)
+        raise
+
+
+def _commit_planned(
+    writer: CollectionWriter, change: StoreChange, before_move_commit: Callable[[], None] | None,
+) -> CommitResult:
     # Close the transaction before releasing capacity, including on rollback. The
     # source lookup and admission run before the first canonical mutation. A commit writes only the
     # vault store's tables (`_require_owned`), so the collections' release cache holds across it,
@@ -1169,7 +1184,9 @@ def commit(
                 generation = lineage_pending.activate(tx, change.lineage_preparation, graph_revision=revision)
             except lineage_pending.PreparationChanged as error:
                 # The lineage work this write prepared changed before it committed: the write is stale.
-                raise StoreConflict(change.lineage_subject or change.paths[0], str(error)) from None
+                conflict = StoreConflict(change.lineage_subject or change.paths[0], str(error))
+                conflict.preparation_refused = True
+                raise conflict from None
             page_sensitivity.drop_unbound_tombstones(tx, [target for (target,) in tx.execute(
                 "SELECT DISTINCT target FROM lineage_bindings WHERE retired = ? AND target IS NOT NULL", (generation,),
             )])
