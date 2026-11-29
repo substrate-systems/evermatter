@@ -230,6 +230,23 @@ def test_bulk_upsert_refuses_a_past_placement_and_an_abort_writes_nothing(store)
     assert stored(store) == before
 
 
+def test_a_later_row_for_the_same_lamp_does_not_hide_an_earlier_late_one(store):
+    """Checking only the last of two rows that name one lamp lets the first move it to Shelf Z from a date
+    before its move to Shelf B, so the timeline runs backward and no later write can repair it."""
+    key = add_lamp(store)
+    edit(store, key, {"location": "Shelf B"}, effective_at="2026-03-07")
+
+    reply = store.bulk_upsert_records(
+        LAMPS, rows=[{"item": {"asset_tag": "L-17", "location": "Shelf Z"}, "effective_at": "2026-03-03"},
+                     {"item": {"asset_tag": "L-17", "location": "Shelf B"}, "effective_at": "2026-03-02"}],
+        why="stock count", expected_container_hash=store.current_guards(LAMPS, key)[0], source=SOURCE,
+        on_reject="skip")
+
+    assert [(row["outcome"], row.get("code")) for row in reply["rows"]] == [
+        ("rejected", "EFFECTIVE_BEFORE_CURRENT"), ("unchanged", None)]
+    assert [value for value, *_ in points(store, key)] == ["Shelf A", "Shelf B"]
+
+
 def test_reviving_a_retracted_row_before_its_latest_point_writes_nothing(store):
     """Adding a retracted row back revives it. Placed before the location it last held, the revived location
     would be current yet older than that point, and a timeline would show the row moving backward."""

@@ -15,7 +15,7 @@ import bisect
 import dataclasses
 import datetime as dt
 import json
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -408,24 +408,28 @@ def _correct(conn, row_id, write, current, named):
         write.inherited = inherited.pop()
 
 
-def late_fields(conn, rows: Mapping[int, tuple[Mapping[str, Any], Effective]]) -> dict[int, list[dict[str, str]]]:
-    """For each row, the fields a write would change at a time before that field's latest point.
+def late_fields(conn, writes: Sequence[tuple[int, Mapping[str, Any], Effective]]) -> dict[int, list[dict[str, str]]]:
+    """For each write, the fields it would change at a time before that field's latest point.
 
-    ``rows`` maps a row id to the values the write gives the row and the write's effective time. Add and bulk
-    upsert change current state only, so such a field refuses the row (D3).
+    ``writes`` lists each write as the row id it names, the values it gives the row and its effective time; two
+    writes may name one row, and each is checked against the stored row. The result maps the position of each
+    late write in ``writes`` to its fields. Add and bulk upsert change current state only, so such a field
+    refuses the write (D3).
     """
-    bounds = latest_bounds(conn, rows)
-    below = [row_id for row_id, (_, effective) in rows.items()
-             if row_id in bounds and compare(effective, bounds[row_id]) < 0]
-    late: dict[int, list[dict[str, str]]] = {}
-    for row_id, (versions, facts) in histories(conn, below).items():
-        values, effective = rows[row_id]
+    bounds = latest_bounds(conn, {row_id for row_id, _, _ in writes})
+    below = {position: write for position, write in enumerate(writes)
+             if write[0] in bounds and compare(write[2], bounds[write[0]]) < 0}
+    latest: dict[int, dict[str, Point]] = {}
+    for row_id, (versions, facts) in histories(conn, {row_id for row_id, _, _ in below.values()}).items():
         # A field the row never held has its absent point at the row's first version.
-        fields = sorted({*values, *(name for version in versions for name in version.values)})
-        for name, points in fold(versions, facts, fields).live.items():
-            latest = points[-1]
-            if not same(values.get(name, MISSING), latest.value) and compare(effective, latest.effective) < 0:
-                late.setdefault(row_id, []).append({"field": name, "latest_effective_at": latest.effective.text})
+        fields = sorted({*(name for write in below.values() if write[0] == row_id for name in write[1]),
+                         *(name for version in versions for name in version.values)})
+        latest[row_id] = {name: points[-1] for name, points in fold(versions, facts, fields).live.items()}
+    late: dict[int, list[dict[str, str]]] = {}
+    for position, (row_id, values, effective) in below.items():
+        for name, point in latest.get(row_id, {}).items():
+            if not same(values.get(name, MISSING), point.value) and compare(effective, point.effective) < 0:
+                late.setdefault(position, []).append({"field": name, "latest_effective_at": point.effective.text})
     return late
 
 

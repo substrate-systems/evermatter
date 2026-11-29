@@ -101,16 +101,16 @@ def detach(writer, collection, arguments):
 
 
 def _refuse_late(writer, candidates):
-    """Reject each row that would change a field at a time before that field's latest point (D3)."""
-    rows = {}
-    for candidate in candidates:
-        prior = candidate.before or candidate.retracted
-        if candidate.error is None and prior is not None:
-            rows[prior["row_id"]] = candidate
-    late = timeline.late_fields(writer.connection,
-                                {row_id: (candidate.values, candidate.effective[0]) for row_id, candidate in rows.items()})
-    for row_id, fields in late.items():
-        candidate, error = rows[row_id], timeline.before_current(fields)
+    """Reject each row that would change a field at a time before that field's latest point (D3).
+
+    Every row is checked, also when several name one stored row, so a later duplicate never hides an earlier one.
+    """
+    checked = [candidate for candidate in candidates
+               if candidate.error is None and (candidate.before or candidate.retracted) is not None]
+    late = timeline.late_fields(writer.connection, [((candidate.before or candidate.retracted)["row_id"],
+                                                     candidate.values, candidate.effective[0]) for candidate in checked])
+    for position, fields in late.items():
+        candidate, error = checked[position], timeline.before_current(fields)
         candidate.error = records._bulk_reject(candidate.index, error.code, str(error), **error.details, **candidate.base)
 
 

@@ -2989,7 +2989,7 @@ class CollectionWriter:
         version, and refuses EFFECTIVE_BEFORE_CURRENT when one would land before that field's latest point."""
         if revived is None:
             return dict.fromkeys(values, timeline.CURRENT)
-        late = timeline.late_fields(self.connection, {revived["row_id"]: (values, effective)}).get(revived["row_id"])
+        late = timeline.late_fields(self.connection, [(revived["row_id"], values, effective)]).get(0)
         if late:
             raise timeline.before_current(late)
         prior, _ = typed_storage.version_values(self.connection, revived["row_id"], revived["row_version"])
