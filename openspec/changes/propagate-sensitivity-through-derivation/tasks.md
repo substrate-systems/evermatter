@@ -22,7 +22,7 @@
 
 ## 3. Live inheritance
 
-- [ ] 3.1 Add `page_sensitivity` at the next free owner version. Stage affected sets from canonical bindings and publish their deltas with the intent.
+- [x] 3.1 Add `page_sensitivity` at the next free owner version. Stage affected sets from canonical bindings and publish their deltas with the intent.
 - [ ] 3.2 Give episode `about` a graph edge with the behaviour if it has none.
 - [x] 3.3 Index `item_sources` by source ref for current row versions; join row classes at decision time.
 - [x] 3.4 Key each entry of `admission_memo`, membership `_MEMO`, `_SNAPSHOT_MEMO`, `_PATH_MEMO`, the store-mode membership map and the collection view decisions on its page's and scope parents' generations.
@@ -36,12 +36,12 @@
 - [x] 3.12 Record tombstones on delete and on a move out of the graph. Bindings inherit them; drop a tombstone once no binding names it; recovery is a root.
 - [x] 3.13 Add the claim-rule digest. A change is owner-only under a class policy; mismatched proofs read as unresolved and derive again in slices.
 - [x] 3.14 Make an authored claim without a target contribute nothing. Only legacy claims stay unresolved. Update the flow and its test.
-- [ ] 3.15 Stage a re-key without a pending member, and a quiet root without a walk; the in-commit recheck proves it quiet.
+- [x] 3.15 Stage a re-key without a pending member, and a quiet root without a walk; the in-commit recheck proves it quiet.
 
 ## 4. Disclosure
 
 - [x] 4.1 Make membership subjects carry effective classes, `UNRESOLVED` when not current. List every fact released without a path (counts, rollups, aggregates, snippets, titles, link names, suggestions) and decide each for its pages. Decide binaries by their Evidence page.
-- [ ] 4.2 Implement indexed pending reads and atomic publication. Prove input generations and durable dependency coverage through supersession and restart.
+- [x] 4.2 Implement indexed pending reads and atomic publication. Prove input generations and durable dependency coverage through supersession and restart.
 - [ ] 4.3 Add the `sensitivity` selector: no other selector in the same scope, refused in `exclude`, never removing the residual scope, refused on a vault without the store.
 - [x] 4.4 Casefold path selectors and exclusions.
 - [ ] 4.5 Test every registered read operation, MCP resource and prompt with the synthetic canaries. Include a fenced owner before derivation.

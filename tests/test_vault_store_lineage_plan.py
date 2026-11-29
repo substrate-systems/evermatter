@@ -271,3 +271,35 @@ def test_a_claim_with_no_target_resolves_again_on_the_next_authored_write(stored
                    visibility=_visibility([SOURCE]))
     assert edited.refusals() == {NOTE: frozenset({"health"})}
     assert edited.needs_preparation
+
+
+def test_a_new_citation_that_adds_no_class_stages_a_quiet_root(stored, writer):  # noqa: F811
+    from exomem.vault_store import lineage_stage
+
+    second = "Knowledge Base/Sources/Follow-up.md"
+    write.commit(writer, put(SOURCE, b"---\ntype: source\nsensitivity: [health]\n---\n# Clinic visit\n"))
+    write.commit(writer, put(second, b"---\ntype: source\nsensitivity: [health]\n---\n# Follow-up\n"))
+    write.commit(writer, put(NOTE, _note("Clinic visit", ["health"]).encode()))
+    derivation.drain(stored, writer)
+    before = _note("Clinic visit", ["health"])
+    after = before.replace("sources: ['[[Clinic visit]]']", "sources: ['[[Clinic visit]]', '[[Follow-up]]']")
+    planned = _plan(stored, [lineage_plan.PageWrite(NOTE, before, after)], visibility=_visibility([SOURCE, second]))
+    with read.request_snapshot(stored), read.snapshot(stored) as view:
+        identity = page_lifetimes.by_path(view.connection, [NOTE])[NOTE].identity
+        base, = view.connection.execute("SELECT generation FROM lineage_head").fetchone()
+    assert planned.refusals() == {} and planned.roots == (lineage_plan.Root(identity, walk=False),)
+    with derivation.scope(stored):
+        staged = lineage_stage.prepare(writer.handle.transaction, planned, base_generation=base, commit_paths=[NOTE],
+                                       budget_seconds=5)
+    assert staged.sealed
+    write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "cite", lineage_preparation=staged.preparation,
+                                           puts=(write.PagePut(NOTE, after.encode()),), lineage_planned=True,
+                                           lineage_inputs=tuple((item.identity, item.path, item.revision,
+                                                                 item.generation) for item in planned.inputs),
+                                           lineage_guard=planned.guard, lineage_subject=NOTE))
+    derivation.drain(stored, writer)
+    from exomem.vault_store import page_sensitivity
+
+    with read.request_snapshot(stored), read.snapshot(stored) as view:
+        proof = page_sensitivity.current(view.connection, [(NOTE, identity)])[(NOTE, identity)]
+    assert proof.classes.effective == frozenset({"health"})
