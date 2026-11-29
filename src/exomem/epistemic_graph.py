@@ -2963,7 +2963,7 @@ def page_graph_rows(
             vault_root, page, state, resolver, edges, entity_names, prepared_mention_regions,
         )
         edges.extend(derived)
-        dependencies += names
+        dependencies = _merge_dependency_rows(dependencies, names)
     return PageGraphRows(
         rel=rel,
         nodes=(file_node, *unit_nodes),
@@ -2976,6 +2976,16 @@ def page_graph_rows(
             if unit_links else ()
         ),
     )
+
+
+def _merge_dependency_rows(
+    *groups: Iterable[tuple[str, str, bool]],
+) -> tuple[tuple[str, str, bool], ...]:
+    """One row per `graph_dependencies` primary key. A body link keeps its body flag."""
+    merged: dict[tuple[str, str], bool] = {}
+    for key, target, body_link in (row for group in groups for row in group):
+        merged[(key, target)] = merged.get((key, target), False) or bool(body_link)
+    return tuple((key, target, body_link) for (key, target), body_link in merged.items())
 
 
 def _name_mention_rows(

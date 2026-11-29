@@ -13,6 +13,8 @@ import sqlite3
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from exomem import (
     commands,
     entity_recurrence,
@@ -293,3 +295,25 @@ def test_inbound_and_orphan_audit_keep_mentions_separate_from_links(tmp_path: Pa
     report = commands.op_audit(tmp_path, categories=["orphan_entity"])
     assert {finding["path"] for finding in report["findings"]} == {orphan}
     assert report["metadata"]["entities_with_only_name_mentions"] == {"status": "available", "count": 1}
+
+
+@pytest.mark.parametrize("related, linked", [
+    ("[[Flint Registry]]", "[[Flint Registry.md]]"),
+    ("[[Knowledge Base/Notes/target]]", "[[Knowledge Base/Notes/target.md]]"),
+])
+def test_a_body_link_that_repeats_a_frontmatter_target_keeps_the_page_derivable(
+    tmp_path: Path, related: str, linked: str,
+) -> None:
+    for title in ("Flint Registry", "Nacre Station"):
+        _write(tmp_path, f"Knowledge Base/Entities/Libraries/{title}.md",
+               f"---\ntitle: {title}\ntype: entity\nentity_type: library\nstatus: active\n---\n")
+    _write(tmp_path, "Knowledge Base/Notes/target.md", "---\ntype: insight\n---\n\nA target note.\n")
+    _write(tmp_path, FRESH, f"---\ntype: insight\nrelated: ['{related}']\n---\n\nSee {linked}. Nacre Station opened.\n")
+    index = epistemic_graph.EpistemicGraphIndex(tmp_path)
+
+    index.rebuild_all()
+
+    assert [edge["dst_key"] for edge in index.edges(source_path=FRESH)
+            if edge["origin"] == relation_registry.NAME_MENTION_ORIGIN] == [
+        "file:Knowledge Base/Entities/Libraries/Nacre Station.md",
+    ]

@@ -145,6 +145,30 @@ def test_store_drain_relinks_earlier_prose_as_entity_names_change(stored, writer
     put_and_compare(other, entity("Quartz Archive", "TM Services", status="retired"), [])
 
 
+@pytest.mark.parametrize("related, linked", [
+    ("[[Flint Registry]]", "[[Flint Registry.md]]"),
+    ("[[Knowledge Base/Notes/target]]", "[[Knowledge Base/Notes/target.md]]"),
+])
+def test_store_drain_derives_a_page_whose_body_link_repeats_a_frontmatter_target(stored, writer, related, linked):
+    pages = [
+        (f"Knowledge Base/Entities/Libraries/{title}.md",
+         f"---\ntitle: {title}\ntype: entity\nentity_type: library\nstatus: active\n---\n".encode())
+        for title in ("Flint Registry", "Nacre Station")
+    ]
+    pages.append(("Knowledge Base/Notes/target.md", b"---\ntype: insight\n---\n\nA target note.\n"))
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "test", puts=tuple(write.PagePut(rel, raw) for rel, raw in pages),
+    ))
+    note = "Knowledge Base/Notes/Repeated link.md"
+    write.commit(writer, put(note, (
+        f"---\ntype: insight\nrelated: ['{related}']\n---\n\nSee {linked}. Nacre Station opened.\n"
+    ).encode()))
+
+    assert rows(stored, "SELECT path, failed_code FROM store_derivation_queue") == []
+    assert rows(stored, "SELECT dst_key FROM graph_edges WHERE source_path = ? AND origin = ?",
+                note, "name_mention") == [("file:Knowledge Base/Entities/Libraries/Nacre Station.md",)]
+
+
 @pytest.mark.parametrize("committed", [False, True])
 def test_inherited_worker_snapshot_cannot_mix_revisions(stored, writer, committed):
     """A worker may join only the request's revision; a raced worker tells the caller to retry."""
