@@ -684,6 +684,13 @@ def submit_exact_observation(observation: Callable[[], None]) -> None:
         pass
 
 
+def connector_release_view(root: Path, principal: principal_module.RequestPrincipal) -> tuple[tuple, bool]:
+    request_budget.checkpoint()
+    view = connector_boundary.cache_identity(root, principal), connector_boundary.unrestricted(root, principal)
+    request_budget.checkpoint()
+    return view
+
+
 class AuthorizationSessionMiddleware(Middleware):
     """Verify MCP capability context before tracing and FunctionTool validation."""
 
@@ -712,6 +719,16 @@ class AuthorizationSessionMiddleware(Middleware):
                 carrier = take_presented_carrier(context, arguments)
                 try:
                     principal = principal_module.resolve_mcp_principal()
+                    exact_receipt = carrier.is_absent and write_intake.authoritative_reference_request(
+                        context.message.name, arguments, principal,
+                    )
+                    if exact_receipt:
+                        outcome, released = await self._exact_receipt(
+                            context, call_next, principal, arguments, carrier, entry_started, entered,
+                        )
+                        phase = "complete" if released else "refused"
+                        entry_ms = (time.perf_counter() - entry_started) * 1000
+                        return outcome
                     admission = await anyio.to_thread.run_sync(
                         partial(
                             verify_authorization_context,
@@ -723,8 +740,7 @@ class AuthorizationSessionMiddleware(Middleware):
                     )
                     rule = credential_rule(context.message.name, arguments)
                     bound = enforce_credential_rule(admission, rule)
-                    exact_receipt = write_intake.authoritative_reference_request(context.message.name, arguments, bound)
-                    if not exact_receipt and not await auth_sessions.origin_session_active(bound):
+                    if not await auth_sessions.origin_session_active(bound):
                         raise AuthorizationContextUnavailable
                     if context.message.name == "manage_memory_file":
                         from ..reclassify_source import is_preview_call, managed_preview_stop
@@ -753,18 +769,9 @@ class AuthorizationSessionMiddleware(Middleware):
                         scopes.enter_context(retained_report_admission(retained_identity))
 
                     def boundary_view() -> tuple[tuple, bool]:
-                        request_budget.checkpoint()
-                        view = (
-                            connector_boundary.cache_identity(self.vault_root, bound),
-                            connector_boundary.unrestricted(self.vault_root, bound),
-                        )
-                        request_budget.checkpoint()
-                        return view
+                        return connector_release_view(self.vault_root, bound)
 
-                    if not exact_receipt:
-                        boundary_revision, unrestricted = (
-                            await anyio.to_thread.run_sync(boundary_view) if check is not None else boundary_view()
-                        )
+                    boundary_revision, unrestricted = await anyio.to_thread.run_sync(boundary_view)
                 except AuthorizationContextUnavailable as error:
                     raise ToolError(str(error)) from None
                 except AuthorizationRouteUnclassified as error:
@@ -777,34 +784,6 @@ class AuthorizationSessionMiddleware(Middleware):
                 )
                 entry_ms = (time.perf_counter() - entry_started) * 1000
                 phase = "downstream"
-                if exact_receipt:
-                    tool = await context.fastmcp_context.fastmcp.get_tool(context.message.name)
-
-                    async def prepare_reference():
-                        revision, _unrestricted = await anyio.to_thread.run_sync(boundary_view)
-                        if not await anyio.to_thread.run_sync(write_intake_access.can_release, bound):
-                            return None
-                        if (await anyio.to_thread.run_sync(boundary_view))[0] != revision:
-                            return None
-                        with (
-                            principal_module.request_scope(bound),
-                            write_intake.receipt_delivery(
-                                verified_reference_started=entry_started, reference_renderer=tool.convert_result,
-                            ) as delivery,
-                        ):
-                            candidate = await call_next(context.copy(message=sanitized_message))
-                        if not await anyio.to_thread.run_sync(write_intake_access.can_release, bound):
-                            return None
-                        if (await anyio.to_thread.run_sync(boundary_view))[0] != revision:
-                            return None
-                        return candidate if delivery.reference_found else None
-
-                    refusal = await mcp_read_refusal(
-                        context, arguments, write_intake._receipt_unavailable(), self.surface_descriptor,
-                    )
-                    result = await write_intake_access.bounded_reference_response(bound, prepare_reference)
-                    phase = "refused" if result is None else "complete"
-                    return refusal if result is None else result
                 delivery = scopes.enter_context(write_intake.receipt_delivery())
                 with principal_module.request_scope(bound):
                     result = await call_next(context.copy(message=sanitized_message))
@@ -825,9 +804,7 @@ class AuthorizationSessionMiddleware(Middleware):
 
                         result = await anyio.to_thread.run_sync(finish_receipt)
                     else:
-                        final_revision, final_unrestricted = (
-                            await anyio.to_thread.run_sync(boundary_view) if check is not None else boundary_view()
-                        )
+                        final_revision, final_unrestricted = await anyio.to_thread.run_sync(boundary_view)
                         if final_revision != boundary_revision and (not unrestricted or not final_unrestricted):
                             raise AuthorizationContextUnavailable
                     if check is not None and await anyio.to_thread.run_sync(
@@ -870,6 +847,49 @@ class AuthorizationSessionMiddleware(Middleware):
                     submit_exact_observation(partial(_observe_authorization, request_id, phase, entry_ms, post_ms))
                 else:
                     _observe_authorization(request_id, phase, entry_ms, post_ms)
+
+    async def _exact_receipt(self, context, call_next, principal, arguments, carrier, started, entered):
+        from ..command_surface import run_exact_receipt_work
+        from ..server import exact_receipt_trace
+
+        tool = await context.fastmcp_context.fastmcp.get_tool(context.message.name)
+        sanitized_message = context.message.model_copy(update={"arguments": arguments})
+        rule = credential_rule(context.message.name, arguments)
+        credential = carrier.consume()
+
+        def verify():
+            admission = verify_authorization_context(self.vault_root, principal=principal, credential=credential,
+                                                     now=int(time.time()))
+            return enforce_credential_rule(admission, rule)
+
+        async def prepare_reference():
+            bound = await run_exact_receipt_work(verify)
+            if not write_intake.authoritative_reference_request(context.message.name, arguments, bound):
+                return None
+            boundary = partial(connector_release_view, self.vault_root, bound)
+            revision, _ = await run_exact_receipt_work(boundary)
+            if not await run_exact_receipt_work(write_intake_access.can_release, bound):
+                return None
+            if (await run_exact_receipt_work(boundary))[0] != revision:
+                return None
+            with (
+                principal_module.request_scope(bound),
+                write_intake.receipt_delivery(
+                    verified_reference_started=started, reference_renderer=tool.convert_result,
+                ) as delivery,
+            ):
+                candidate = await call_next(context.copy(message=sanitized_message))
+            if not await run_exact_receipt_work(write_intake_access.can_release, bound):
+                return None
+            if (await run_exact_receipt_work(boundary))[0] != revision:
+                return None
+            return candidate if delivery.reference_found else None
+
+        refusal = await mcp_read_refusal(context, arguments, write_intake._receipt_unavailable(), self.surface_descriptor)
+        with exact_receipt_trace(arguments, started=started) as trace:
+            result = await write_intake_access.bounded_reference_response(principal, prepare_reference, entered=entered)
+            trace.finish(delivered=result is not None)
+        return (refusal, False) if result is None else (result, True)
 
     async def _read_content(self, context, call_next, error_type):
         who = principal_module.resolve_mcp_principal()

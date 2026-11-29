@@ -213,12 +213,17 @@ def receipt_issuer_binding(reservation: _ReferenceIssuerReservation | None) -> I
         _REFERENCE_ISSUER.reset(token)
 
 
-async def bounded_reference_response(principal: RequestPrincipal, prepare: Callable[[], Awaitable[Any]]) -> Any:
+async def bounded_reference_response(
+    principal: RequestPrincipal, prepare: Callable[[], Awaitable[Any]], *, entered: float | None = None,
+) -> Any:
     """Release a prepared exact receipt, or hold all refusals to the same cutoff."""
     from .governance.projection_timing import surface_refusal_floor
 
     loop = asyncio.get_running_loop()
-    deadline = loop.time() + _REFERENCE_RESPONSE_SECONDS
+    elapsed = 0.0 if entered is None else max(0.0, time.monotonic() - entered)
+    deadline = loop.time() + _REFERENCE_RESPONSE_SECONDS - elapsed
+    if loop.time() >= deadline:
+        return None
     login = _release_login(principal)
     slot = _IssuerReleaseSlot(login) if login is not None else None
 

@@ -989,6 +989,110 @@ async def test_signed_mcp_receipt_reply_does_not_wait_for_diagnostics(
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("withhold", [False, True])
+async def test_exact_receipt_traces_final_authority_with_request_workers_exhausted(
+    real_worker: _RealWorker, monkeypatch: pytest.MonkeyPatch, withhold: bool,
+) -> None:
+    import asyncio
+    import json
+    import threading
+
+    from _public_call import public_call
+    from anyio import to_thread
+
+    from exomem import auth_sessions, call_ledger, metrics, write_intake, writer_lease
+    from exomem.governance.authorization_transport import submit_exact_observation
+
+    identifier = "c" * 32
+    ref = write_intake.ref_for(identifier)
+    normal_workers = to_thread.current_default_thread_limiter()
+    borrower = object()
+    acquired = False
+    candidate_prepared = threading.Event()
+    outcomes, counters = [], []
+    classify = write_intake.authoritative_reference_request
+    login_state = auth_sessions.origin_login_state_sync
+    record_call, inc_counter = call_ledger.record_call, metrics.inc_counter
+
+    def occupy_workers_after_authentication(*args):
+        nonlocal acquired
+        exact = classify(*args)
+        if exact and not acquired:
+            normal_workers.acquire_on_behalf_of_nowait(borrower)
+            acquired = True
+        return exact
+
+    def issuer(who, *, require_owner=False):
+        if withhold and require_owner and candidate_prepared.is_set():
+            return auth_sessions.OriginLogin.UNREADABLE
+        return login_state(who, require_owner=require_owner)
+
+    def read_receipt(_command, vault, *, ref, **_kwargs):
+        caller = principal_module.effective_principal()
+        with write_intake._write(vault, create=True) as database:
+            database.execute(
+                "INSERT INTO intake (id, command, principal, state, accepted_at, updated_at, next_attempt_at) "
+                "VALUES (?, 'remember', ?, 'applied', 1, 1, 1)",
+                (identifier, json.dumps(write_intake.principal_record(caller))),
+            )
+        result = write_intake.read(vault, ref=ref, principal=caller)
+        candidate_prepared.set()
+        return result
+
+    def observe_ledger(**fields):
+        if fields["tool"] == "review_memory":
+            outcomes.append((fields["outcome"], fields["error_code"]))
+        return record_call(**fields)
+
+    def observe_counter(name, labels=None, value=1):
+        if name == "exomem_tool_calls_total" and labels.get("tool") == "review_memory":
+            counters.append(labels["outcome"])
+        inc_counter(name, labels, value)
+
+    monkeypatch.setattr(write_intake, "authoritative_reference_request", occupy_workers_after_authentication)
+    monkeypatch.setattr(auth_sessions, "origin_login_state_sync", issuer)
+    monkeypatch.setattr(writer_lease, "invoke_command", read_receipt)
+    monkeypatch.setattr(call_ledger, "record_call", observe_ledger)
+    monkeypatch.setattr(metrics, "inc_counter", observe_counter)
+    name, arguments = public_call("review_memory", {"mode": "queued-write", "ref": ref})
+    request = _mcp_body(1)
+    request["params"].update(name=name, arguments=arguments)
+    app = real_worker.app
+    async with app.router.lifespan_context(app), _real_doors(real_worker) as doors:
+        original_tokens = normal_workers.total_tokens
+        normal_workers.total_tokens = 1
+        try:
+            response = await asyncio.wait_for(doors.local.post("/mcp", headers={
+                "authorization": f"Bearer {real_worker.local_token}",
+                "accept": "application/json, text/event-stream",
+                "mcp-protocol-version": PROTOCOL_VERSION,
+                "mcp-method": "tools/call",
+                "mcp-name": name,
+            }, json=request), timeout=3)
+            assert normal_workers.borrowed_tokens == 1
+            assert candidate_prepared.is_set()
+        finally:
+            if acquired:
+                normal_workers.release_on_behalf_of(borrower)
+            normal_workers.total_tokens = original_tokens
+        drained = threading.Event()
+        submit_exact_observation(drained.set)
+        assert await asyncio.to_thread(drained.wait, 5)
+
+    assert response.status_code == 200, response.text
+    result = response.json()["result"]["structuredContent"]
+    if withhold:
+        assert result["error"]["code"] == "QUEUED_WRITE_NOT_FOUND"
+        assert ref not in response.text
+        assert outcomes == [("refused", "QUEUED_WRITE_NOT_FOUND")]
+        assert counters == ["failure"]
+    else:
+        assert result["queued_write"]["ref"] == ref
+        assert outcomes == [("ok", None)]
+        assert counters == ["success"]
+
+
+@pytest.mark.anyio
 async def test_an_ordinary_ledger_wait_cannot_delay_an_exact_refusal(
     real_worker: _RealWorker, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1083,13 +1187,16 @@ async def test_exact_receipt_refuses_at_cutoff_while_initial_host_check_stalls(
 
     from _public_call import public_call
 
-    from exomem import write_intake, write_intake_access
+    from exomem import call_ledger, write_intake, write_intake_access
     from exomem.governance import connector_boundary
+    from exomem.governance.authorization_transport import submit_exact_observation
 
     entered = threading.Event()
     release = threading.Event()
     finished = threading.Event()
     cache_identity = connector_boundary.cache_identity
+    record_call = call_ledger.record_call
+    traces = []
 
     def stall_host(vault, principal):
         if principal.origin_session is not None:
@@ -1098,7 +1205,13 @@ async def test_exact_receipt_refuses_at_cutoff_while_initial_host_check_stalls(
             finished.set()
         return cache_identity(vault, principal)
 
+    def observe_ledger(**fields):
+        if fields["tool"] == "review_memory":
+            traces.append((fields["outcome"], fields["error_code"], fields["duration_ms"]))
+        return record_call(**fields)
+
     monkeypatch.setattr(connector_boundary, "cache_identity", stall_host)
+    monkeypatch.setattr(call_ledger, "record_call", observe_ledger)
     ref = write_intake.ref_for("c" * 32)
     headers = {"authorization": f"Bearer {real_worker.local_token}"}
     arguments = {"mode": "queued-write", "ref": ref}
@@ -1127,11 +1240,15 @@ async def test_exact_receipt_refuses_at_cutoff_while_initial_host_check_stalls(
             release.set()
             await polling
             assert await asyncio.to_thread(finished.wait, 5)
+        drained = threading.Event()
+        submit_exact_observation(drained.set)
+        assert await asyncio.to_thread(drained.wait, 5)
 
     assert response.status_code == (200 if surface == "mcp" else 404)
     data = response.json()
     if surface == "mcp":
         data = data["result"]["structuredContent"]
+        assert traces == [("refused", "QUEUED_WRITE_NOT_FOUND", None)]
     assert data["error"]["code"] == "QUEUED_WRITE_NOT_FOUND"
     assert ref not in response.text
 

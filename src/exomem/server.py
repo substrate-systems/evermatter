@@ -16,7 +16,9 @@ import os
 import time
 from collections.abc import Callable
 from contextlib import asynccontextmanager, contextmanager, nullcontext
+from contextvars import ContextVar
 from copy import copy
+from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -513,6 +515,75 @@ class RefusalFloorMiddleware(Middleware):
             return await call_next(context)
 
 
+@dataclass
+class _ExactReceiptTrace:
+    arguments: dict
+    started: float
+    call_token: str | None = None
+    duration_ms: float | None = None
+    spans: list[dict] | None = None
+    monitor: Any = None
+    hosted: bool = False
+    finished: bool = False
+
+    def finish(self, *, delivered: bool) -> None:
+        """Publish only what the transport can release, including a refusal before dispatch."""
+        from . import call_ledger, call_spans, write_intake
+        from .command_surface import _log_tool_failure, _log_tool_success, mcp_request_id
+        from .governance.authorization_transport import submit_exact_observation
+
+        if self.finished:
+            return
+        self.finished = True
+        total_ms = round((time.perf_counter() - self.started) * 1000, 2)
+        request_id = mcp_request_id()
+        refusal = None if delivered else write_intake._receipt_unavailable()
+        tool = "review_memory"
+        duration_ms, monitor = self.duration_ms, self.monitor
+        prefix = "hosted_call kind=" if self.hosted else ""
+
+        def observe() -> None:
+            if refusal is None:
+                _call_log.info(f"event={prefix}tool_success tool={tool} request_id={request_id} duration_ms={duration_ms}")
+                _log_tool_success(tool=tool, duration_ms=duration_ms if duration_ms is not None else total_ms)
+                if monitor is not None:
+                    monitor.record_successful_tool_call()
+            else:
+                _call_log.info(f"event={prefix}tool_failure tool={tool} request_id={request_id} code={refusal.code}")
+                _log_tool_failure(
+                    tool=tool, request_id=request_id, code=refusal.code,
+                    duration_ms=duration_ms, message=refusal.message, record_breadcrumb=False,
+                )
+
+        submit_exact_observation(observe)
+        if not delivered:
+            call_ledger.pop_call_facts(self.call_token)
+        reset = call_spans.MCP_CALL_TOKEN.set(self.call_token if delivered else None)
+        try:
+            _record_ledger_row(
+                request_id=request_id, tool=tool, outcome="ok" if delivered else "refused",
+                duration_ms=duration_ms, total_ms=total_ms, error_code=refusal.code if refusal else None,
+                arguments=self.arguments, spans=self.spans, background=True,
+            )
+        finally:
+            call_spans.MCP_CALL_TOKEN.reset(reset)
+
+
+_EXACT_RECEIPT_TRACE: ContextVar[_ExactReceiptTrace | None] = ContextVar(
+    "exomem_exact_receipt_trace", default=None,
+)
+
+
+@contextmanager
+def exact_receipt_trace(arguments: dict, *, started: float):
+    trace = _ExactReceiptTrace(arguments, started)
+    reset = _EXACT_RECEIPT_TRACE.set(trace)
+    try:
+        yield trace
+    finally:
+        _EXACT_RECEIPT_TRACE.reset(reset)
+
+
 class CallTraceMiddleware(Middleware):
     """Per-call traceability: log every tool invocation with name + duration."""
 
@@ -530,7 +601,7 @@ class CallTraceMiddleware(Middleware):
         self.traffic_monitor = traffic_monitor
 
     async def on_call_tool(self, context: MiddlewareContext, call_next):
-        from . import request_budget, write_intake
+        from . import call_ledger, request_budget, write_intake
         from .command_surface import (
             _emit_tool_diagnostics,
             current_activation_result,
@@ -564,6 +635,19 @@ class CallTraceMiddleware(Middleware):
         call_started = time.perf_counter()
         tool_name = _extract_tool_name(context.message)
         request_id = mcp_request_id()
+        receipt_trace = _EXACT_RECEIPT_TRACE.get()
+        if receipt_trace is not None and exact_reference:
+            receipt_trace.monitor, receipt_trace.hosted = self.traffic_monitor, self.hosted
+            with mcp_request_context(request_id, tool=tool_name, arguments=receipt_trace.arguments) as call_token:
+                receipt_trace.call_token = call_token
+                try:
+                    return await call_next(context)
+                finally:
+                    receipt_trace.duration_ms = round((time.perf_counter() - call_started) * 1000, 2)
+                    receipt_trace.spans = pop_call_spans(call_token)
+                    if receipt_trace.finished:
+                        call_ledger.pop_call_facts(call_token)
+
         # Read before the context opens: the reconcile-class exemption is a
         # property of the call being dispatched, and the budget has to exist
         # (or not) before the first stage runs, not after the first guard.
@@ -774,12 +858,13 @@ def _record_ledger_row(
     request_id: str,
     tool: str,
     outcome: str,
-    duration_ms: float,
+    duration_ms: float | None,
     total_ms: float,
     error_code: str | None,
     arguments: dict,
     spans: list[dict] | None = None,
     activation_result: dict[str, object] | None = None,
+    background: bool = False,
 ) -> None:
     """Append one call-ledger row. Never raises into the call path."""
     from . import call_ledger, call_spans, request_budget
@@ -884,7 +969,12 @@ def _record_ledger_row(
         except Exception:  # noqa: BLE001 - observation must not change the call outcome
             pass
 
-    _emit_tool_diagnostics(record)
+    if background:
+        from .governance.authorization_transport import submit_exact_observation
+
+        submit_exact_observation(record)
+    else:
+        _emit_tool_diagnostics(record)
 
 
 def _translated_edit_context(context: MiddlewareContext) -> MiddlewareContext:
@@ -1244,6 +1334,10 @@ def build_server(
                 from .video_frames_worker import async_owner
 
                 bound = async_owner(bound)
+            if cmd.name == "review_memory":
+                from .command_surface import exact_receipt_worker_tool
+
+                bound = exact_receipt_worker_tool(bound)
             mcp.tool(bound, **tool_kwargs)
 
     discovery.public_tools = build_tools(product_commands)

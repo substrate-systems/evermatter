@@ -19,6 +19,8 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from anyio import CapacityLimiter, to_thread
+from anyio.lowlevel import RunVar
 from pydantic import Field, TypeAdapter, ValidationError, WithJsonSchema
 
 from . import (
@@ -151,6 +153,33 @@ def _retry_scope_hash(retry_scope: str | None) -> str | None:
     return hashlib.sha256(retry_scope.encode("utf-8")).hexdigest()[:16]
 
 
+_RECEIPT_WORKERS = RunVar[CapacityLimiter]("exomem_receipt_workers")
+
+
+async def run_exact_receipt_work(operation: Callable[..., typing.Any], /, *args, **kwargs) -> typing.Any:
+    """Keep signed receipt proofs and leaf execution out of the normal request pool."""
+    from .write_intake_access import _ISSUER_RELEASE_CAPACITY
+
+    limiter = _RECEIPT_WORKERS.get(None)
+    if limiter is None:
+        limiter = CapacityLimiter(_ISSUER_RELEASE_CAPACITY)
+        _RECEIPT_WORKERS.set(limiter)
+    return await to_thread.run_sync(functools.partial(operation, *args, **kwargs), limiter=limiter)
+
+
+def exact_receipt_worker_tool(bound: Callable[..., typing.Any]) -> Callable[..., typing.Any]:
+    """Keep the registered tool's schema and bound body while selecting its worker."""
+    @functools.wraps(bound)
+    async def run(**arguments):
+        from .write_intake import preparing_reference
+
+        if preparing_reference():
+            return await run_exact_receipt_work(bound, **arguments)
+        return await to_thread.run_sync(functools.partial(bound, **arguments))
+
+    return run
+
+
 def _emit_tool_diagnostics(record: Callable, /, *args, **kwargs) -> None:
     from .write_intake import preparing_reference
 
@@ -167,10 +196,16 @@ def _log_tool_failure(
     tool: str,
     request_id: str,
     code: str,
-    duration_ms: float,
+    duration_ms: float | None,
     message: str,
     retry_scope: str | None = None,
+    record_breadcrumb: bool = True,
 ) -> None:
+    from .write_intake import preparing_reference
+
+    if preparing_reference():
+        return
+
     def record() -> None:
         try:
             from . import metrics
@@ -192,12 +227,14 @@ def _log_tool_failure(
             )
             metrics.inc_counter("exomem_tool_calls_total", {"tool": tool, "outcome": "failure"})
             metrics.inc_counter("exomem_tool_failures_total", {"tool": tool, "code": code})
-            metrics.observe_duration_ms("exomem_tool_duration_ms", duration_ms, {"tool": tool})
+            if duration_ms is not None:
+                metrics.observe_duration_ms("exomem_tool_duration_ms", duration_ms, {"tool": tool})
         except Exception:  # noqa: BLE001 - observability must never break a tool call
             pass
 
     _emit_tool_diagnostics(record)
-    _record_tool_failure(_MCP_CALL_TOKEN.get() or request_id, code)
+    if record_breadcrumb:
+        _record_tool_failure(_MCP_CALL_TOKEN.get() or request_id, code)
 
 
 def _log_tool_success(
@@ -206,6 +243,11 @@ def _log_tool_success(
     """Count a successful MCP tool call. Exactly one of `_log_tool_success`
     or `_log_tool_failure` runs per call, both from this same wrapper, so a
     call is counted exactly once."""
+    from .write_intake import preparing_reference
+
+    if preparing_reference():
+        return
+
     def record() -> None:
         try:
             from . import metrics
