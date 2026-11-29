@@ -24,7 +24,7 @@ class Classes:
 class Result:
     identity: str
     version: Version
-    classes: Classes | None  # none for a retired page
+    classes: Classes | None  # no class proof for an unresolved or retired page
 
 
 @dataclass(frozen=True, slots=True)
@@ -37,9 +37,10 @@ def create_schema(tx: Connection) -> None:
     tx.execute("""CREATE TABLE IF NOT EXISTS page_sensitivity (
         path TEXT PRIMARY KEY,
         identity TEXT NOT NULL UNIQUE,
-        effective TEXT NOT NULL CHECK (json_type(effective) = 'array'),
-        inherited TEXT NOT NULL CHECK (json_type(inherited) = 'array'),
-        generation INTEGER NOT NULL CHECK (generation >= 0)
+        effective TEXT CHECK (json_type(effective) = 'array'),
+        inherited TEXT CHECK (json_type(inherited) = 'array'),
+        generation INTEGER NOT NULL CHECK (generation >= 0),
+        CHECK ((effective IS NULL) = (inherited IS NULL))
     ) STRICT, WITHOUT ROWID""")
 
 
@@ -66,8 +67,8 @@ def publish(
     paths = [result.version[0] for result in results]
     if len(results) > derivation.BATCH_PAGES or len(set(identities)) != len(results) or len(set(paths)) != len(results):
         raise ValueError("A sensitivity batch needs distinct outputs within the store's page limit.")
-    if any((result.classes is None) != (result.version[1] is None) for result in results):
-        raise ValueError("A sensitivity result must have classes exactly when its page exists.")
+    if any(result.classes is not None and result.version[1] is None for result in results):
+        raise ValueError("A retired page cannot carry classes.")
     if not lineage_pending.ready_to_publish(tx, intent, snapshot, identities):
         return False
     if not _versions_match(tx, [*inputs, *(result.version for result in results)]):
@@ -85,10 +86,10 @@ def _replace(tx: Connection, snapshot: int, results: Sequence[Result]) -> None:
     )}
     written = []
     for result in results:
-        if result.classes is None:
+        if result.version[1] is None:
             continue
-        effective = json.dumps(sorted(result.classes.effective))
-        inherited = json.dumps(sorted(result.classes.inherited))
+        effective = json.dumps(sorted(result.classes.effective)) if result.classes is not None else None
+        inherited = json.dumps(sorted(result.classes.inherited)) if result.classes is not None else None
         old = previous.get(result.identity)
         generation = old[1] if old is not None and old[0] == effective else snapshot
         written.append((result.version[0], result.identity, effective, inherited, generation))
@@ -99,7 +100,7 @@ def _replace(tx: Connection, snapshot: int, results: Sequence[Result]) -> None:
     )
     tx.execute(
         "DELETE FROM page_sensitivity WHERE (path, identity) IN (SELECT value->>0, value->>1 FROM json_each(?))",
-        (json.dumps([(result.version[0], result.identity) for result in results if result.classes is None]),),
+        (json.dumps([(result.version[0], result.identity) for result in results if result.version[1] is None]),),
     )
     tx.execute(
         "INSERT INTO page_sensitivity(path, identity, effective, inherited, generation) "
@@ -118,7 +119,7 @@ def current(conn: Connection, subjects: Sequence[Subject]) -> dict[Subject, Curr
     rows = conn.execute(
         "SELECT held.path, held.identity, held.effective, held.inherited, held.generation FROM json_each(?) AS wanted "
         "CROSS JOIN page_sensitivity AS held ON held.path = wanted.value->>0 AND held.identity = wanted.value->>1 "
-        "WHERE EXISTS (SELECT 1 FROM lineage_head WHERE singleton = 1)",
+        "WHERE held.effective IS NOT NULL AND EXISTS (SELECT 1 FROM lineage_head WHERE singleton = 1)",
         (json.dumps([(path, identity) for path, identity in subjects if identity not in pending]),),
     )
     return {(path, identity): Current(Classes(frozenset(json.loads(effective)), frozenset(json.loads(inherited))), gen)

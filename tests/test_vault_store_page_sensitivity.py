@@ -5,7 +5,15 @@ from __future__ import annotations
 import sqlite3
 from contextlib import closing
 
-from exomem.vault_store import lineage_pending, lineage_receipts, page_sensitivity
+import pytest
+
+from exomem.vault_store import (
+    lineage_bindings,
+    lineage_pending,
+    lineage_receipts,
+    page_sensitivity,
+    sensitivity_flow,
+)
 
 
 def _schema(conn: sqlite3.Connection) -> None:
@@ -119,3 +127,76 @@ def test_restoring_a_retired_page_gives_it_a_fresh_class_generation():
         result = page_sensitivity.Result("report", ("report.md", 9), classes)
         assert page_sensitivity.publish(conn, intent=restored, snapshot=restored, results=[result], inputs=[])
         assert page_sensitivity.current(conn, [subject]) == {subject: page_sensitivity.Current(classes, restored)}
+
+
+def _calculated(flow: sensitivity_flow.Flow, members: list[str]) -> tuple[page_sensitivity.Result, ...]:
+    for _ in range(len(members) * 4):
+        if flow.advance():
+            return flow.results(members)
+    pytest.fail("Sensitivity calculation did not converge.")
+
+
+def test_removal_recomputes_a_cycle_and_preserves_the_floor_and_mask():
+    health = frozenset({"health"})
+    financial = frozenset({"financial"})
+    pages = {
+        "source": sensitivity_flow.Page(("source.md", 1), own=health, mask=health),
+        "first": sensitivity_flow.Page(("first.md", 2), floor=financial),
+        "second": sensitivity_flow.Page(("second.md", 3)),
+        "mask": sensitivity_flow.Page(("mask.md", 4), mask=health),
+    }
+    bindings = [
+        lineage_bindings.Binding("first", "source", "source"),
+        lineage_bindings.Binding("first", "cycle", "second"),
+        lineage_bindings.Binding("second", "cycle", "first"),
+        lineage_bindings.Binding("mask", "cites", "second"),
+    ]
+    members = list(pages)
+    before = {result.identity: result.classes for result in _calculated(sensitivity_flow.Flow(pages, bindings, {}), members)}
+    assert before["source"] == page_sensitivity.Classes(health, frozenset())
+    assert before["second"] == page_sensitivity.Classes(health | financial, health | financial)
+    assert before["mask"] == page_sensitivity.Classes(financial, health | financial)
+
+    pages["source"] = sensitivity_flow.Page(("source.md", 5), mask=health)
+    after = {result.identity: result.classes for result in _calculated(sensitivity_flow.Flow(pages, bindings, {}), members)}
+    assert after["first"] == after["second"] == after["mask"] == page_sensitivity.Classes(financial, financial)
+
+
+def test_unresolved_inputs_publish_an_unknown_proof_without_hiding_a_proven_empty_page():
+    with closing(sqlite3.connect(":memory:")) as conn, conn:
+        _schema(conn)
+        members = ("unverified", "citer", "safe", "waiting", "wait-citer", "known")
+        pages = {identity: sensitivity_flow.Page((f"{identity}.md", 1)) for identity in members}
+        conn.executemany("INSERT INTO store_pages VALUES (?, ?)", [page.version for page in pages.values()])
+        conn.execute("INSERT INTO store_pages VALUES ('known-input.md', 1)")
+        bindings = [
+            lineage_bindings.Binding("unverified", "unverified", None),
+            lineage_bindings.Binding("citer", "cites", "unverified"),
+            lineage_bindings.Binding("safe", "cites", "retired"),
+            lineage_bindings.Binding("waiting", "cites", "pending-input"),
+            lineage_bindings.Binding("wait-citer", "cites", "waiting"),
+            lineage_bindings.Binding("known", "cites", "known-input"),
+        ]
+        prep = lineage_pending.Preparation(0, "verify-citations")
+        lineage_pending.begin_preparation(conn, prep)
+        lineage_pending.stage_bindings(conn, prep, [lineage_bindings.Change(binding) for binding in bindings])
+        for _ in members:
+            if lineage_pending.advance_preparation(conn, prep):
+                break
+        intent = lineage_pending.activate(conn, prep)
+        classes = frozenset({"financial"})
+        flow = sensitivity_flow.Flow(
+            pages, lineage_bindings.current(conn, members), {"retired": frozenset(), "known-input": classes},
+        )
+        with pytest.raises(ValueError, match="still pending"):
+            flow.results(list(pages))
+        results = _calculated(flow, list(pages))
+        assert page_sensitivity.publish(
+            conn, intent=intent, snapshot=intent, results=results, inputs=[("retired.md", None), ("known-input.md", 1)],
+        )
+        assert lineage_pending.pending_members(conn, list(pages)) == {"waiting", "wait-citer"}
+        known = page_sensitivity.current(conn, [(page.version[0], identity) for identity, page in pages.items()])
+        assert known == {
+            ("safe.md", "safe"): page_sensitivity.Current(page_sensitivity.Classes(frozenset(), frozenset()), intent),
+            ("known.md", "known"): page_sensitivity.Current(page_sensitivity.Classes(classes, classes), intent),
+        }
