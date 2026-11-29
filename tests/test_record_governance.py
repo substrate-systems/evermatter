@@ -600,7 +600,8 @@ def test_query_projection_withholds_a_rebuilt_response_over_the_producer_bound(
         manifest,
     )
 
-    assert projected == {"withheld": True, "reason": "invalid_record_query"}
+    # The withheld reply is closed: a constant sentence, and no row, field or collection detail.
+    assert projected == {"withheld": True, "reason": "invalid_record_query", "message": "This query could not be run as written. Call query_records with no collection to list the collections and their fields."}
 
 
 def test_query_projection_withholds_forged_query_system_source_and_aggregate_fields(
@@ -625,6 +626,7 @@ def test_query_projection_withholds_forged_query_system_source_and_aggregate_fie
         assert record_governance.project_query_result(forged, manifest) == {
             "withheld": True,
             "reason": "invalid_record_query",
+            "message": "This query could not be run as written. Call query_records with no collection to list the collections and their fields.",
         }
 
 
@@ -683,7 +685,7 @@ One ordinary""",
     assert record_governance.project_query_result(
         replace(result, view={"name": "scheduled", "definition": {}, "identity": "forged"}),
         manifest,
-    ) == {"withheld": True, "reason": "invalid_record_query"}
+    ) == {"withheld": True, "reason": "invalid_record_query", "message": "This query could not be run as written. Call query_records with no collection to list the collections and their fields."}
 
 
 @pytest.mark.parametrize("view", ("asset-membership", "service-membership"))
@@ -3995,3 +3997,18 @@ def test_a_hidden_uppercase_extension_title_twin_does_not_change_a_link(
 
     assert cold == published == {"asset": "[[Twin]]"}
     assert walks == []
+
+
+def test_the_withheld_query_reply_is_identical_for_any_collection_name(tmp_path: Path) -> None:
+    """The withheld reply carries no name, so it cannot say whether the collection exists."""
+    fixture = copy_vehicle_maintenance_fixture(tmp_path)
+    manifest = collections.load_manifest(tmp_path, fixture / "_collection.md")
+    result = record_formats.query_collection(tmp_path, manifest, limit=1)
+    forged = replace(result, query={**result.query, "unexpected": "secret"})
+
+    existing = record_governance.project_query_result(forged, manifest)
+    absent = record_governance.project_query_result(
+        forged, replace(manifest, collection_id="no-such-collection")
+    )
+
+    assert existing == absent

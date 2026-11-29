@@ -875,7 +875,7 @@ def dispatch(
 
                     result = record_governance.query_collection(vault_root, manifest, **args)
                     projected = record_governance.project_query_result(
-                        result, manifest, output_format=args.get("output_format", "json"),
+                        result, manifest, output_format=args.get("output_format"),
                         agent_history=agent_history(writer, manifest) if include_history else None,
                     )
                     # The ids go on before the projection is sealed: a sealed payload that changes is refused.

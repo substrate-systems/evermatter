@@ -18,7 +18,9 @@ import pytest
 from _public_call import public_call
 from starlette.testclient import TestClient
 
-from exomem import capture_carrier, commands, server, working_set_index, working_set_runtime
+from exomem import (
+    capture_carrier, commands, recall_summary, server, working_set_index, working_set_runtime,
+)
 from exomem.__main__ import main as cli_main
 from exomem.governance.principal import library_scope
 
@@ -310,8 +312,10 @@ def test_mcp_and_rest_return_the_same_relevant_due_identity(
                        headers={"Authorization": "Bearer sekret"})
     assert rest.status_code == 200, rest.text
     with library_scope():
-        result = asyncio.run(mcp.call_tool("activate_context", arguments, run_middleware=False))
-    packet = result.structured_content
+        result = asyncio.run(mcp.call_tool(
+            "activate_context", {**arguments, "response_detail": "full"}, run_middleware=False
+        ))
+    packet = recall_summary.expand(result.structured_content)
 
     assert rest.json()["data"]["relevant_due_refs"] == packet["relevant_due_refs"]
     (candidate,) = packet["relevant_due_refs"]
@@ -391,8 +395,10 @@ def test_mcp_due_omission_reaches_the_response_and_final_observation(
 
     async def invoke():
         async with Client(mcp) as client:
-            result = await client.call_tool(*public_call("activate_context", {"turn": TURN, "anchor": page}))
-            return result.structured_content
+            result = await client.call_tool(*public_call(
+                "activate_context", {"turn": TURN, "anchor": page, "response_detail": "full"}
+            ))
+            return recall_summary.expand(result.structured_content)
 
     try:
         packet = asyncio.run(invoke())
@@ -637,6 +643,5 @@ def test_the_server_instructions_skip_a_turn_a_hook_already_activated() -> None:
     """Round-2 ruling Q1: the skip clause names the injected working set, so
     the agent does not repeat the hook's keyed call without its keys."""
     text = server.SERVER_INSTRUCTIONS
-    assert "skip if a hook injected this turn's working set" in text
-    assert "trigger=task_refresh" in text
-    assert "keep turn" in text and "`conversation.focus`" in text
+    assert "skip it if a hook injected this turn's context" in text
+    assert "task_refresh" in text

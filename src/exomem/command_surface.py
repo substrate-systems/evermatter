@@ -970,10 +970,18 @@ def bind_vault(
                 return leaf(*injected, **kwargs)
             if command.executor == "control_plane":
                 # The gateway answers these before the cell sees them. A call that
-                # arrives anyway is refused here, ahead of the read-only
-                # classifier, the call ledger, the writer lease and any vault
-                # access, so a read-only or paused cell answers the same way.
+                # arrives anyway is refused here, ahead of the call ledger, the
+                # writer lease and any vault access, so a read-only or paused
+                # cell answers the same way. The effect comes from the command's
+                # own classification, as the invoke path below derives it.
                 started = time.perf_counter()
+                from .commands import invocation_is_read_only
+                from .governance.egress import SelectorCoverageError
+
+                try:
+                    gateway_write = not invocation_is_read_only(command, kwargs)
+                except SelectorCoverageError:
+                    gateway_write = True
                 refusal = gateway_required_error(command.name).as_public_dict()
                 _log_tool_failure(
                     tool=command.name,
@@ -990,7 +998,7 @@ def bind_vault(
                     command.name,
                     kwargs,
                     (p.name for p in visible),
-                    write=False,
+                    write=gateway_write,
                     default_detail=getattr(command, "response_detail", None),
                 )
             from .commands import invocation_is_read_only, invocation_writes_outside_writer
@@ -1109,6 +1117,14 @@ def bind_vault(
                     # After the dispatcher's release, so the filter judged the paths it names.
                     result = page_names.name_released_reply(
                         injected[0], result, keep_paths=kwargs.get("detail") == "full"
+                    )
+                if tool_name == "activate_context" and isinstance(result, dict):
+                    # The recall projection lives at the MCP seam only: REST and the
+                    # CLI receive the full packet with `user_summary` and `limits`.
+                    from . import recall_summary
+
+                    result = recall_summary.project(
+                        result, str(kwargs.get("response_detail") or "compact")
                     )
                 # Last, after the egress filter: the notice is the gateway's own text, never vault content.
                 result = with_service_notice(result)

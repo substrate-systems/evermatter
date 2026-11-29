@@ -1,0 +1,225 @@
+"""Every identifier-shaped token in agent-facing text resolves to a real thing.
+
+A description or instruction may name a field, an enum value, a rare knob, a tool, a door
+operation or a reply-contract key — and nothing else. Plain words carry no such token, so
+this gate needs no word list: it extracts the identifier-shaped tokens (backticked spans
+without whitespace, `snake_case`, `dotted.names`, `UPPER_CASE` codes) and resolves each
+against the published surface.
+
+Covered text: every tool's description and field descriptions (typed wire models, the
+passthrough commands' docstrings, the door schemas), `SERVER_INSTRUCTIONS` and the hook
+nudge texts in `_hooks/exomem_retrieve_nudge.py`. Server instructions and hook texts
+resolve against every tool; a tool's own text resolves against its own schema, its leaf
+parameters (`options`/`fields` rare knobs), all tool names, the reply keys
+`agent_refusal.REPLY_CONTRACT_KEYS` holds, and — for `read_instructions` and the two
+doors — the door operation names.
+"""
+
+from __future__ import annotations
+
+import inspect
+import re
+import typing
+from typing import Any, Mapping
+
+from exomem import agent_refusal, public_surface, public_tools, read_next_action
+from exomem import server as server_module
+from exomem._hooks import exomem_retrieve_nudge as nudge
+
+_BACKTICK = re.compile(r"`([^`\s]+)`")
+_SNAKE = re.compile(r"\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b")
+_CAMEL = re.compile(r"\b[a-z][a-z0-9]*(?:[A-Z][a-zA-Z0-9]*)+\b")
+_DOTTED = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+\b")
+_UPPER = re.compile(r"\b[A-Z][A-Z0-9_]{2,}\b")
+
+
+def _tokens(text: str) -> set[str]:
+    found = set(_BACKTICK.findall(text))
+    bare = _BACKTICK.sub(" ", text)
+    found.update(_SNAKE.findall(bare))
+    found.update(_CAMEL.findall(bare))
+    found.update(_DOTTED.findall(bare))
+    found.update(_UPPER.findall(bare))
+    return {token.rstrip(".,;:") for token in found}
+
+
+def _schema_terms(node: Any, prop: str | None = None) -> set[str]:
+    """Field names and enum values at any depth; a nested key also resolves as `parent.child`."""
+    terms: set[str] = set()
+    if isinstance(node, Mapping):
+        props = node.get("properties")
+        if isinstance(props, Mapping):
+            for name, sub in props.items():
+                terms.add(name)
+                if prop:
+                    terms.add(f"{prop}.{name}")
+                terms.update(_schema_terms(sub, name))
+        for key, value in node.items():
+            if key in {"enum", "const"}:
+                terms.update(v for v in (value if isinstance(value, list) else [value]) if isinstance(v, str))
+            elif key != "properties":
+                terms.update(_schema_terms(value, prop))
+    elif isinstance(node, list):
+        for item in node:
+            terms.update(_schema_terms(item, prop))
+    return terms
+
+
+def _enum_terms(annotation: Any) -> set[str]:
+    if typing.get_origin(annotation) is typing.Literal:
+        return {a for a in typing.get_args(annotation) if isinstance(a, str)}
+    terms: set[str] = set()
+    for arg in typing.get_args(annotation):
+        if arg is type(None):
+            continue
+        terms.update(_enum_terms(arg))
+    return terms
+
+
+def _leaf_terms(leaf) -> set[str]:
+    terms: set[str] = set()
+    try:
+        hints = typing.get_type_hints(leaf)
+    except Exception:  # noqa: BLE001 - an unresolvable hint contributes no terms
+        hints = {}
+    for annotation in hints.values():
+        terms.update(_enum_terms(annotation))
+    return terms
+
+
+def _tool_allowed(name: str, wire: public_tools.WireTool, commands) -> set[str]:
+    allowed = set(_schema_terms(public_surface.tool_schema(wire)))
+    for route in wire.routes:
+        allowed.update(public_surface._params(route.command))
+    allowed.update(public_tools.TOOLS)
+    allowed.update(public_surface.DOORS.values())
+    allowed.update(public_surface.PASSTHROUGH_COMMANDS.values())
+    allowed.update(agent_refusal.REPLY_CONTRACT_KEYS)
+    # Door operations resolve on every surface: any agent may call them through a door.
+    for ops in commands["surface"].doors.values():
+        allowed.update(ops)
+    return allowed
+
+
+def _command_texts(command) -> dict[str, str]:
+    """A passthrough command's agent text: its description plus each Args line."""
+    doc = inspect.getdoc(command.leaf) or ""
+    texts = {"<description>": re.split(r"(?m)^Args:", doc, maxsplit=1)[0]}
+    in_args = False
+    for line in doc.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("Args:"):
+            in_args = True
+            continue
+        if in_args:
+            if stripped and not line.startswith("    "):
+                break
+            match = re.match(r"([a-z_][a-z0-9_]*): (.+)", stripped)
+            if match:
+                texts[match.group(1)] = match.group(2)
+    return texts
+
+
+def _wire_texts(wire: public_tools.WireTool) -> dict[str, str]:
+    texts = {"<description>": wire.description}
+    for field_name, info in wire.model.model_fields.items():
+        if info.description:
+            texts[field_name] = info.description
+    return texts
+
+
+def _hook_texts() -> dict[str, str]:
+    texts = {
+        name: value
+        for name, value in vars(nudge).items()
+        if isinstance(value, str) and " " in value and name.isupper()
+    }
+    texts["_COMPAT_NEXT_ACTION"] = " ".join(nudge._COMPAT_NEXT_ACTION.values())
+    return texts
+
+
+def _all_tool_allowed(commands) -> set[str]:
+    allowed: set[str] = set()
+    for name, wire in public_tools.TOOLS.items():
+        allowed.update(_tool_allowed(name, wire, commands))
+    for command in commands["registry"].values():
+        allowed.update(public_surface._params(command.name))
+        allowed.update(_leaf_terms(command.leaf))
+    if "activate_context" in commands["registry"]:
+        from exomem import working_set_conversation
+
+        allowed.update(_schema_terms({"properties": {"conversation": working_set_conversation.public_input_schema()}}))
+    for ops in commands["surface"].doors.values():
+        allowed.update(ops)
+    return allowed
+
+
+def _check(texts: Mapping[str, str], allowed: set[str], where: str) -> list[str]:
+    bad = []
+    for label, text in texts.items():
+        for token in sorted(_tokens(text)):
+            if token not in allowed:
+                bad.append(f"{where} {label}: {token}")
+    return bad
+
+
+def test_every_agent_text_identifier_resolves():
+    from exomem import commands as commands_module
+
+    surface = public_surface.public_surface()
+    registry = {c.name: c for c in commands_module.PRODUCT_COMMANDS}
+    ctx = {"surface": surface, "registry": registry}
+
+    bad: list[str] = []
+    for name, wire in public_tools.TOOLS.items():
+        bad += _check(_wire_texts(wire), _tool_allowed(name, wire, ctx), name)
+    for command, public in public_surface.PASSTHROUGH_COMMANDS.items():
+        cmd = registry[command]
+        allowed = set(public_surface._params(command))
+        allowed.update(_leaf_terms(cmd.leaf))
+        if command == "activate_context":
+            from exomem import working_set_conversation
+
+            allowed.update(_schema_terms({"properties": {"conversation": working_set_conversation.public_input_schema()}}))
+        allowed.update(public_tools.TOOLS)
+        allowed.update(public_surface.DOORS.values())
+        allowed.update(public_surface.PASSTHROUGH_COMMANDS.values())
+        allowed.update(agent_refusal.REPLY_CONTRACT_KEYS)
+        for ops in surface.doors.values():
+            allowed.update(ops)
+        bad += _check(_command_texts(cmd), allowed, public)
+    for effect, door in public_surface.DOORS.items():
+        title, description = public_surface._DOOR_TEXT[effect]
+        schema = public_surface.door_schema(
+            door, surface.door_operations(door, registry.values(), listed=True)
+        )
+        allowed = set(_schema_terms(schema)) | set(surface.doors[door])
+        allowed.update(public_tools.TOOLS)
+        allowed.update(public_surface.DOORS.values())
+        allowed.update(public_surface.PASSTHROUGH_COMMANDS.values())
+        allowed.update(agent_refusal.REPLY_CONTRACT_KEYS)
+        texts = {"<description>": description}
+        for prop, spec in schema["properties"].items():
+            if "description" in spec:
+                texts[prop] = spec["description"]
+        bad += _check(texts, allowed, door)
+
+    everywhere = _all_tool_allowed(ctx)
+    bad += _check({"SERVER_INSTRUCTIONS": server_module.SERVER_INSTRUCTIONS}, everywhere, "server")
+    bad += _check(_hook_texts(), everywhere, "hook")
+    assert not bad, "unresolved identifier tokens:\n" + "\n".join(bad)
+
+
+def test_hook_compat_templates_resolve():
+    bad = _check(
+        {"templates": " ".join(read_next_action.templates("`recall_context`", "`read_page`", "`search_memory`").values())},
+        _all_tool_allowed({"surface": public_surface.public_surface(), "registry": {}}),
+        "next_action",
+    )
+    assert not bad, "unresolved identifier tokens:\n" + "\n".join(bad)
+
+
+def test_reply_contract_keys_cover_reply_shape_terms():
+    keys = set(agent_refusal.REPLY_CONTRACT_KEYS)
+    for needed in ("user_summary", "next_action", "notice", "limits", "retry", "candidates", "more", "continuation"):
+        assert needed in keys

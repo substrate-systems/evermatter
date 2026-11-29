@@ -52,7 +52,9 @@ CORE_HEADROOM_WARNING_BYTES = 512
 SECTION_BYTE_CEILINGS = {
     "authoring": 23_000,
     "vocabulary": 11_900,
-    "records_planning": 5_900,
+    # Raised from 5,900 to 6,600 for the `grounding` block (about 640 bytes): the check-Records-
+    # before-recommending rules the compact profile serves (speak-plainly-to-agents).
+    "records_planning": 6_600,
     "routing": 12_600,
     "adoption": 7_200,
     "envelope": 2_200,

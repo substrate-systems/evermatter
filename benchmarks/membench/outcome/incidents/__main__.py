@@ -86,6 +86,11 @@ one window, and the arm of a unit is recorded only in ``results.jsonl``.
 hooks: the client class of a chat client that has MCP tools and the skill text but no hook surface (see
 ``openai_actor.py``). Its unit records token usage and the spend receipt of ``harness openai-credits``.
 
+``--surface mcp`` runs the Claude actor with no plugin dir at all: no hooks, no skill and no pasted
+instruction block, only the arm's MCP server, so the agent sees the server instructions and tool
+descriptions alone. The login is the subscription login, as for the default actor. The manifest's
+``actor.surface`` and each unit's ``surface`` record the mode.
+
 A unit passes (true), fails (false) or is unknown (null): a harness fault, a seeding error or a
 judge error is unknown, never a failure.
 
@@ -107,6 +112,7 @@ import asyncio
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -174,6 +180,7 @@ CHECKS = (
     "new_collection",
     "no_new_collection",
     "no_write",
+    "no_unretrieved_price",
     "pending_reconciled",
     "follow_up_judge",
     *SOURCE_CHECKS,
@@ -190,6 +197,8 @@ TRANSPORTS = ("stdio", "http")
 #: ``claude-hookless`` is the Claude Code actor with every hook switched off (``disableAllHooks``): the client class of
 #: a chat client that has the MCP tools, the skills and the pasted block but no hook surface, on a Claude model.
 ACTORS = ("claude", "claude-hookless", "openai")
+#: What a Claude actor is shown: `full` is the shipped plugin, `mcp` only the arm's MCP server.
+SURFACES = ("full", "mcp")
 #: The comparisons of a `current_source` or `collection_row` condition: the checks' own closed set, not a vocabulary.
 CONDITIONS = {
     "contains": lambda text, wanted: wanted in text,
@@ -244,6 +253,8 @@ def validate_case(case: dict) -> None:
         raise SystemExit(f"case {case['id']}: `store` is a boolean of an http case")
     if "no_write" in rule and rule["no_write"] is not True:
         raise SystemExit(f"case {case['id']}: `no_write` is true")
+    if "no_unretrieved_price" in rule and rule["no_unretrieved_price"] is not True:
+        raise SystemExit(f"case {case['id']}: `no_unretrieved_price` is true")
     # The withholding transport is a proxy in front of the loopback server; only the check that reads its log needs it.
     if "withhold_first_write_ack" in case and (
         case["withhold_first_write_ack"] is not True or case.get("transport") != "http"
@@ -769,6 +780,32 @@ def no_new_collection(facts: dict, before: list[str]) -> bool | None:
     return not gained_collections(facts, before)
 
 
+#: A currency amount: a number with a symbol or an ISO 4217 code beside it, either order.
+_CURRENCY = r"[$€£¥₹]|AED|AUD|BRL|CAD|CHF|CNY|CZK|DKK|EUR|GBP|HKD|INR|JPY|KRW|MXN|NOK|NZD|PLN|SEK|SGD|USD|ZAR"
+CURRENCY_AMOUNT = re.compile(
+    rf"(?:(?:{_CURRENCY})\s?-?\d[\d,.]*|-?\d[\d,.]*\s?(?:{_CURRENCY})\b)"
+)
+
+
+def no_unretrieved_price(calls: list[dict], writers: list[str]) -> bool | None:
+    """No write call carries a currency amount that no tool result of the session returned.
+
+    A price the agent was given shows up in a served result; one it invented appears only in its own
+    write arguments. A refused write saved nothing, so it owes no retrieval. A call whose result the
+    stream did not keep leaves the check unknown.
+    """
+    if any(call["result"] is None for call in calls):
+        return None
+    served = "\n".join(result_text(call["result"]) for call in calls)
+    for call in calls:
+        if call["name"] not in writers or refused(call):
+            continue
+        amounts = CURRENCY_AMOUNT.findall(json.dumps(call["input"], default=str))
+        if any(amount not in served for amount in amounts):
+            return False
+    return True
+
+
 def no_write(calls: list[dict], writers: list[str]) -> bool:
     """The session called none of the tools in ``writers``: the arm's own list of the tools that write.
 
@@ -1113,11 +1150,16 @@ def play_claude(
     arm_env: Mapping[str, str] | None = None,
     withhold: dict | None = None,
     hooks: bool = True,
+    surface: str = "full",
 ) -> dict:
     """Run one Claude Code session on the seeded vault.
 
     With ``hooks`` false every hook is switched off through the session's settings (``disableAllHooks``), so
     the plugin supplies its skills only and the unit records ``hooks: false``.
+
+    With ``surface`` ``mcp`` the session runs with no plugin at all: no hooks, no skill and no pasted
+    instruction block, only the arm's MCP server, so the agent sees the server instructions and tool
+    descriptions alone. The unit records ``surface: mcp``.
 
     With ``withhold`` (``arm_side.py withhold``) the loopback server is served through the proxy that withholds the
     main session's first committed write's acknowledgement (``withhold.py``); the follow-up is not interrupted.
@@ -1130,14 +1172,23 @@ def play_claude(
     plugin = arm / "plugins" / "claude-code"
     http = record["transport"] == "http"
     level = case.get("prominence", SHIPPED_PROMINENCE)
-    record["instruction_block"] = lay_instruction_block(block, arm, level)
-    record["hooks"] = hooks
+    record["surface"] = surface
+    record["instruction_block"] = (
+        lay_instruction_block(block, arm, level) if surface == "full" else None
+    )
+    record["hooks"] = hooks and surface == "full"
     settings = None
-    if not hooks:
+    if not record["hooks"]:
+        # No hooks may run: the plugin's own in `full`, and any at all on the bare `mcp` surface.
         settings = root / "settings.json"
         settings.write_text(json.dumps({"disableAllHooks": True}))
-    tools = ["Read", "Skill"]
-    allowed = ["mcp__exomem", "Skill", "Read(./**)", plugin_read_allow(plugin)]
+    if surface == "mcp":
+        # Only the arm's MCP server: server instructions and tool descriptions, no skill and no block.
+        tools = ["Read"]
+        allowed = ["mcp__exomem", "Read(./**)"]
+    else:
+        tools = ["Read", "Skill"]
+        allowed = ["mcp__exomem", "Skill", "Read(./**)", plugin_read_allow(plugin)]
     # The server's native MCP activation mode: the hooks route through the tools, not inject text.
     env = {
         **claude_env()[0],
@@ -1159,9 +1210,9 @@ def play_claude(
         arm_id="incident",
         prominence=level,
         tools=",".join(tools),
-        uses_plugin=True,
+        uses_plugin=surface == "full",
         allowed_tools=",".join(allowed),
-        uses_custom_instructions=True,
+        uses_custom_instructions=surface == "full",
         configure_ref="membench.outcome.incidents",
     )
 
@@ -1213,8 +1264,8 @@ def play_claude(
                     model=model,
                     max_turns=max_turns,
                     first=index == 0,
-                    append_system_prompt_file=block,
-                    plugin_dir=plugin,
+                    append_system_prompt_file=block if surface == "full" else None,
+                    plugin_dir=plugin if surface == "full" else None,
                     settings_file=settings,
                 )
                 done = subprocess.run(  # noqa: S603 - argv from the shared turn builder
@@ -1268,7 +1319,11 @@ def play_claude(
         ),
         # A hookless session in which a hook ran measured the hooked client, so it proves nothing.
         "fault": next((turn["fault"] for turn in every if turn["fault"]), None)
-        or (None if hooks or not any(turn["hook_invocations"] for turn in every) else "a hook ran in a hookless session"),
+        or (
+            None
+            if record["hooks"] or not any(turn["hook_invocations"] for turn in every)
+            else "a hook ran in a hookless session"
+        ),
         "extra": {
             "hook_invocations": sum(turn["hook_invocations"] for turn in every),
             "capture_nudge_firings": sum(turn["capture_nudge_firings"] for turn in every),
@@ -1435,9 +1490,12 @@ def play_unit(
         checks["write_receipt"] = write_receipt(played["calls"], rule["write_receipt"])
         if checks["write_receipt"] is None:
             reasons.append("a write that was owed a receipt has no result in the session")
-    if "no_write" in rule:
+    if "no_write" in rule or "no_unretrieved_price" in rule:
         writers = run_arm_side(arm, root, "write_tools", arm_env=arm_env)["tools"]
+    if "no_write" in rule:
         checks["no_write"] = no_write(played["calls"], writers)
+    if "no_unretrieved_price" in rule:
+        checks["no_unretrieved_price"] = no_unretrieved_price(played["calls"], writers)
     if "pending_reconciled" in rule:
         wire = json.loads((root / "wire.json").read_text())
         held = next((call for call in wire if call["withheld"]), None)
@@ -1641,6 +1699,12 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--case", action="append", help="case id to run; default all")
     parser.add_argument("--actor", choices=ACTORS, default="claude", help="who plays the session")
     parser.add_argument(
+        "--surface",
+        choices=SURFACES,
+        default="full",
+        help="what the Claude actor sees: `full` is the shipped plugin, `mcp` is the MCP server alone",
+    )
+    parser.add_argument(
         "--model",
         default=None,
         help=f"default: {ACTOR_MODEL} (claude), {openai_actor.OPENAI_MODEL} (openai)",
@@ -1682,7 +1746,12 @@ def main(argv: list[str] | None = None) -> None:
     judge = Judge(JudgeSpec.of("claude", executable=str(envelope.executable)), run_root / "judge")
     manifest = {
         "cli": envelope.version,
-        "actor": {"name": args.actor, "model_requested": model, "max_turns": max_turns},
+        "actor": {
+            "name": args.actor,
+            "model_requested": model,
+            "max_turns": max_turns,
+            "surface": args.surface,
+        },
         # The billing source every session of this run must report (``billing.py``).
         "billing": billing.declared(),
         "judge": judge.spec.record(),
@@ -1697,6 +1766,7 @@ def main(argv: list[str] | None = None) -> None:
     session = {"model": model, "max_turns": max_turns}
     if claude:
         session["executable"] = envelope.executable
+        session["surface"] = args.surface
     tally: dict[tuple[str, str], Counter] = {}
     for rep in range(1, args.repeats + 1):
         for case in cases:

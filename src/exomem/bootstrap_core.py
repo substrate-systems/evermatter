@@ -38,8 +38,8 @@ SECTIONS: dict[str, tuple[tuple[str, ...], str]] = {
         "the live registries by use and what is new; vocabulary_workflow; entity, relation and source rules",
     ),
     "records_planning": (
-        ("records", "planning", "workflow_contracts"),
-        "an observed outcome, a plan item, or a workflow-contract question",
+        ("grounding", "records", "planning", "workflow_contracts"),
+        "an observed outcome, a plan item, a workflow-contract question, or what to check before recommending",
     ),
     "routing": (
         (

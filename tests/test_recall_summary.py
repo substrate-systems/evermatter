@@ -1,0 +1,432 @@
+"""`user_summary`, `limits` and the compact/full recall projection (speak-plainly-to-agents)."""
+
+from __future__ import annotations
+
+import pytest
+
+from exomem import recall_summary
+
+
+def _packet(**overrides):
+    """A served maps packet with one lead and the machinery a real one carries."""
+    packet = {
+        "abstained": False,
+        "generation": {"map_generation": "g1", "index_stale": False, "continuity_thread": "t"},
+        "budget": {"limit_chars": 4000, "used_chars": 900, "serialized_chars": 900},
+        "continuity": "tok",
+        "served_context_id": "sc-1",
+        "served_context_evidence": {"rows": 3},
+        "diagnostics": ["later_turns_unavailable"],
+        "task_context": {
+            "state": "ready",
+            "generation": "tc1",
+            "missing": [],
+            "candidates": [
+                {
+                    "ref": "Knowledge Base/Notes/a.md",
+                    "title": "Depot ledger",
+                    "description": "ledger note",
+                    "date": "2026-09-01",
+                    "source_ref": "internal/a",
+                    "source_version": 4,
+                    "match": "lexical",
+                }
+            ],
+            "methods": {"reset": False, "items": []},
+        },
+        "turn_slice": {
+            "state": "ready",
+            "description": "leads for this turn",
+            "items": [
+                {"ref": "Knowledge Base/Notes/b.md", "title": "Rosters", "match": "semantic", "evidence": ["turn"]}
+            ],
+        },
+        "positions": {
+            "state": "ready",
+            "about": "recorded positions",
+            "items": [{"ref": "Knowledge Base/Notes/c.md", "text": "position text", "source_version": 2}],
+        },
+        "map": {
+            "description": "the map",
+            "items": [{"ref": "Knowledge Base/Notes/m.md", "title": "Map row"}],
+        },
+        "skills": {"state": "ready", "generation": "s1", "items": []},
+        "next_action": {"state": "task_read", "say": "Open Depot ledger.", "tool": "read_page"},
+        "later_turns": "Look up later new questions.",
+        "timings": {"total_ms": 12},
+    }
+    packet.update(overrides)
+    return packet
+
+
+class TestUserSummary:
+    def test_leads(self):
+        packet = _packet()
+        recall_summary.attach(packet)
+        assert packet["user_summary"] == (
+            "Memory found 3 leads for this message, including Depot ledger, Rosters and Knowledge Base/Notes/c.md. "
+            "Open one with read_page before relying on it."
+        )
+
+    def test_one_lead(self):
+        packet = _packet(positions={"state": "empty", "items": []}, turn_slice={"state": "empty", "items": []})
+        recall_summary.attach(packet)
+        assert packet["user_summary"].startswith("Memory found one lead for this message: Depot ledger.")
+
+    def test_none(self):
+        packet = _packet(
+            task_context={"state": "empty", "candidates": [], "methods": {"items": []}},
+            turn_slice={"state": "empty", "items": []},
+            positions={"state": "empty", "items": []},
+        )
+        recall_summary.attach(packet)
+        assert packet["user_summary"] == "Nothing in the part of memory that was searched matches this message."
+        assert "limits" not in packet
+
+    def test_none_plus_incomplete(self):
+        packet = _packet(
+            task_context={"state": "empty", "candidates": [], "methods": {"items": []}},
+            turn_slice={"state": "empty", "items": []},
+            positions={"state": "unavailable", "items": []},
+        )
+        recall_summary.attach(packet)
+        assert packet["user_summary"].endswith("Memory could not search everything; see limits.")
+        assert packet["limits"] == ["Part of memory could not be read this time (recorded positions)."]
+
+    @pytest.mark.parametrize(
+        ("reason", "expected"),
+        [
+            ("ambiguous", "Memory did not search yet: the message could mean more than one subject, and next_action lists the choices."),
+            ("unresolved", "Memory did not search: it could not tell which stored subject this message is about."),
+            ("unavailable", "Memory did not search: it could not be read right now."),
+            ("disabled", "Memory did not search: recall is turned off for this memory."),
+            ("withheld", "Memory did not search: this connection is not allowed to see that material."),
+            ("odd_code", "Memory did not search this time."),
+        ],
+    )
+    def test_abstained(self, reason, expected):
+        packet = _packet(abstained=True, abstention={"reason": reason})
+        recall_summary.attach(packet)
+        assert packet["user_summary"] == expected
+
+    def test_empty_turn(self):
+        packet = _packet(abstained=True, abstention={"reason": "unresolved"})
+        recall_summary.attach(packet, empty_turn=True)
+        assert packet["user_summary"] == "Memory did not search: the message was empty."
+
+    def test_index_warming_with_and_without_eta(self):
+        packet = _packet(abstained=True, abstention={"reason": "index_warming", "diagnostics": {"state": "building", "seconds": 12.4}})
+        recall_summary.attach(packet)
+        assert packet["user_summary"] == "Memory did not search: it is still starting up; try again in about 12 seconds."
+        packet = _packet(abstained=True, abstention={"reason": "index_warming"})
+        recall_summary.attach(packet)
+        assert packet["user_summary"] == "Memory did not search: it is still starting up; try again shortly."
+
+    def test_held_unchanged(self):
+        packet = _packet(
+            task_context={"state": "empty", "candidates": [], "methods": {"items": []}},
+            turn_slice={"state": "empty", "items": []},
+            positions={"state": "empty", "items": []},
+            map={"unchanged": True, "description": "the map", "items": []},
+        )
+        recall_summary.attach(packet)
+        assert packet["user_summary"] == "What you hold from your earlier recall in this conversation still applies."
+
+
+class TestLimits:
+    def test_out_of_time(self):
+        packet = _packet(request_budget={"applied": True, "seconds": 6.0})
+        recall_summary.attach(packet)
+        assert packet["limits"] == ["Memory ran out of time, so part of it was not searched."]
+
+    def test_did_not_fit(self):
+        packet = _packet(missing=[{"role": "anchors", "reason": "lane_truncated"}])
+        recall_summary.attach(packet)
+        assert packet["limits"] == [
+            "More leads matched than this reply could hold; ask again with a larger max_chars, or use search_memory."
+        ]
+        # `budget` is the character or pointer ceiling, not the clock.
+        packet = _packet(task_context={"state": "ready", "missing": [{"role": "task_context", "reason": "budget"}], "candidates": [], "methods": {"items": []}})
+        recall_summary.attach(packet)
+        assert packet["limits"] == [
+            "More leads matched than this reply could hold; ask again with a larger max_chars, or use search_memory."
+        ]
+
+    def test_did_not_fit_loses_to_out_of_time(self):
+        packet = _packet(
+            request_budget={"applied": True},
+            missing=[{"role": "anchors", "reason": "lane_truncated"}],
+        )
+        recall_summary.attach(packet)
+        assert packet["limits"] == ["Memory ran out of time, so part of it was not searched."]
+
+    def test_unavailable_block(self):
+        packet = _packet(domain_profiles={"state": "unavailable"})
+        recall_summary.attach(packet)
+        assert packet["limits"] == ["Part of memory could not be read this time (topic profiles)."]
+
+    def test_unavailable_via_lane_failed(self):
+        packet = _packet(missing=[{"role": "task_context", "reason": "lane_failed"}])
+        recall_summary.attach(packet)
+        assert packet["limits"] == ["Part of memory could not be read this time."]
+
+    def test_stale(self):
+        packet = _packet(generation={"index_stale": True})
+        recall_summary.attach(packet)
+        assert packet["limits"] == ["Recent changes may not be searchable yet."]
+
+    def test_collections_reached(self):
+        packet = _packet(
+            skills={
+                "state": "ready",
+                "turn_items": [{"kind": "collection", "name": "Purchases", "ref": "c1"}],
+            }
+        )
+        recall_summary.attach(packet)
+        assert packet["limits"] == [
+            "Records were not searched. Purchases may hold rows for this; read them with query_records before relying on this answer."
+        ]
+
+    def test_collections_unavailable(self):
+        packet = _packet(skills={"state": "unavailable", "items": []})
+        recall_summary.attach(packet)
+        assert packet["limits"] == [
+            "The list of Records collections could not be loaded; query_records lists them."
+        ]
+
+    def test_incomplete_records(self):
+        packet = _packet(
+            missing=[{"role": "map", "reason": "lane_truncated"}],
+            skills={"state": "ready", "items": [], "names": {"collection": ["Purchases"]}},
+        )
+        recall_summary.attach(packet)
+        assert packet["limits"][-1] == (
+            "Recall never reads Records rows, and this recall was incomplete: "
+            "check query_records before saying what the person has, bought or planned."
+        )
+
+    def test_cap_keeps_a_records_sentence(self):
+        packet = _packet(
+            request_budget={"applied": True},
+            missing=[{"role": "a", "reason": "lane_failed"}],
+            domain_profiles={"state": "unavailable"},
+            generation={"index_stale": True},
+            skills={
+                "state": "ready",
+                "turn_items": [{"kind": "collection", "name": "Purchases"}],
+            },
+        )
+        recall_summary.attach(packet)
+        assert len(packet["limits"]) == 4
+        assert packet["limits"][-1].startswith("Records were not searched.")
+
+    def test_store_pages_withheld_say_pages_kept_in_records(self):
+        packet = _packet(generation={"collection_store": "unavailable"})
+        recall_summary.attach(packet)
+        assert packet["limits"] == [
+            "Part of memory could not be read this time (pages kept in Records)."
+        ]
+
+    def test_the_incident_packet(self):
+        """The incident's shape: deadline skipped stages, positions unavailable,
+        task_context partial on its ceiling, the store's pages withheld, and the
+        inventory collection a bare name in skills.names."""
+        packet = _packet(
+            request_budget={"applied": True, "seconds": 5.0, "skipped": ["working_set.relevant_due"]},
+            positions={"state": "unavailable", "items": []},
+            task_context={
+                "state": "ready",
+                "missing": [{"role": "task_context", "reason": "budget"}],
+                "candidates": [{"title": "A lead", "ref": "p1"}],
+                "methods": {"items": []},
+            },
+            generation={"collection_store": "unavailable", "index_stale": True},
+            skills={"state": "ready", "items": [], "names": {"collection": ["Purchases"]}},
+        )
+        recall_summary.attach(packet)
+        assert packet["limits"] == [
+            "Memory ran out of time, so part of it was not searched.",
+            "Part of memory could not be read this time (recorded positions and pages kept in Records).",
+            "Recent changes may not be searchable yet.",
+            "Recall never reads Records rows, and this recall was incomplete: check query_records before saying what the person has, bought or planned.",
+        ]
+
+
+class TestProjection:
+    def test_compact_drops_machinery(self):
+        packet = _packet()
+        recall_summary.attach(packet)
+        compact = recall_summary.project(packet)
+        for key in ("generation", "budget", "served_context_evidence", "diagnostics", "timings"):
+            assert key not in compact
+        assert compact["task_context"]["candidates"][0] == {
+            "ref": "Knowledge Base/Notes/a.md",
+            "title": "Depot ledger",
+            "description": "ledger note",
+            "date": "2026-09-01",
+        }
+        assert "state" not in compact["task_context"]
+        for key in (
+            "user_summary", "next_action", "continuity", "served_context_id", "abstained", "later_turns"
+        ):
+            assert key in compact
+
+    def test_full_carries_dropped_under_diagnostics(self):
+        packet = _packet()
+        recall_summary.attach(packet)
+        full = recall_summary.project(packet, "full")
+        diagnostics = full["diagnostics"]
+        assert diagnostics["generation"] == packet["generation"]
+        assert diagnostics["budget"] == packet["budget"]
+        assert diagnostics["served_context_evidence"] == packet["served_context_evidence"]
+        assert diagnostics["notes"] == ["later_turns_unavailable"]
+        assert diagnostics["blocks"]["task_context"]["fields"]["state"] == "ready"
+        item_diag = diagnostics["blocks"]["task_context"]["items"]["candidates"][0]
+        assert item_diag == {"source_ref": "internal/a", "source_version": 4, "match": "lexical"}
+        # The kept face matches compact.
+        compact = recall_summary.project(packet)
+        for key in compact:
+            assert full[key] == compact[key]
+
+    def test_empty_unavailable_unchanged_blocks_leave_compact(self):
+        packet = _packet(
+            positions={"state": "unavailable", "items": []},
+            stance={"state": "empty", "items": []},
+            map={"unchanged": True, "description": "m", "items": []},
+        )
+        compact = recall_summary.project(packet)
+        assert "positions" not in compact and "stance" not in compact and "map" not in compact
+        full = recall_summary.project(packet, "full")
+        assert full["diagnostics"]["blocks"]["positions"]["fields"]["state"] == "unavailable"
+
+    def test_methods_reset_leads_next_action(self):
+        packet = _packet()
+        packet["task_context"]["methods"] = {
+            "reset": True,
+            "advice": "Discard the skills, collections and approaches you hold.",
+            "items": [{"ref": "r", "title": "M", "approval": "approved", "contract": "do it this way", "source_ref": "s"}],
+        }
+        compact = recall_summary.project(packet)
+        assert compact["next_action"]["say"].startswith(
+            "Discard the skills, collections and approaches you hold."
+        )
+        assert "Open Depot ledger." in compact["next_action"]["say"]
+        method = compact["task_context"]["methods"]["items"][0]
+        assert method["approval"] == "approved" and method["contract"] == "do it this way"
+        assert "source_ref" not in method
+        assert "reset" not in compact["task_context"]["methods"]
+
+    def test_every_top_level_key_is_classified(self):
+        packet = _packet()
+        recall_summary.attach(packet)
+        for key in packet:
+            assert key in recall_summary.TOP_LEVEL_KEEP or key in recall_summary.TOP_LEVEL_DIAGNOSTICS, key
+        full = recall_summary.project(packet, "full")
+        for key in packet:
+            if key == "diagnostics":
+                continue
+            assert key in full or key in full["diagnostics"] or key in full["diagnostics"].get("blocks", {}), key
+
+    def test_every_kept_block_item_key_is_classified(self):
+        packet = _packet(
+            relevant_due_refs=[{"id": "d1", "category": "purchase", "fingerprint": "f", "anchor": "a"}]
+        )
+        recall_summary.attach(packet)
+        compact = recall_summary.project(packet)
+        item_keeps = dict.fromkeys(recall_summary._BLOCK_ITEM_LISTS, recall_summary.ITEM_KEEP)
+        item_keeps["relevant_due_refs"] = recall_summary.DUE_ITEM_KEEP
+        item_keeps["methods"] = recall_summary.METHOD_ITEM_KEEP
+        for block_name, list_keys in recall_summary._BLOCK_ITEM_LISTS.items():
+            block = packet.get(block_name)
+            if not isinstance(block, dict):
+                continue
+            for key in list_keys:
+                for item in block.get(key) or []:
+                    for item_key in item:
+                        assert (
+                            item_key in item_keeps[block_name]
+                            or item_key in recall_summary.ITEM_DIAGNOSTICS
+                        ), f"{block_name}.{key}: {item_key}"
+        for item in packet.get("relevant_due_refs") or []:
+            for item_key in item:
+                assert item_key in recall_summary.DUE_ITEM_KEEP or item_key in recall_summary.ITEM_DIAGNOSTICS
+
+
+def test_skills_names_shape_built_through_skills_context():
+    """`names` is a kind-keyed Mapping, as skills_context._fit_names writes it; pinned by building one."""
+    from exomem import skills_context
+
+    candidates = [
+        skills_context._Candidate(
+            item={"kind": "collection", "name": "Purchases", "ref": "r1", "summary": ""},
+            path="Knowledge Base/Records/Purchases/_collection.md",
+            topics=(),
+        ),
+        skills_context._Candidate(
+            item={"kind": "skill", "name": "Wardrobe", "ref": "r2", "summary": ""},
+            path="Skills/wardrobe/SKILL.md",
+            topics=(),
+        ),
+    ]
+    names, _ = skills_context._fit_names(candidates, 500)
+
+    packet = _packet(
+        missing=[{"role": "map", "reason": "lane_truncated"}],
+        skills={"state": "ready", "items": [], "names": names},
+    )
+    recall_summary.attach(packet)
+    assert packet["limits"][-1].startswith("Recall never reads Records rows")
+
+
+def test_unavailable_limit_dedupes_block_words():
+    packet = _packet(
+        task_context={"state": "unavailable", "candidates": [], "methods": {"items": []}},
+        turn_slice={"state": "unavailable", "items": []},
+    )
+    recall_summary.attach(packet)
+    assert packet["limits"] == ["Part of memory could not be read this time (the leads for this message)."]
+
+
+def test_compact_keeps_the_refs_next_action_points_at():
+    packet = _packet(
+        ambiguity=[{"title": "Work", "ref": "project:work", "anchor_kind": "project", "match": "fuzzy"}],
+        anchors=[{"title": "Personal", "ref": "project:personal", "lifecycle_class": "live", "path": "p"}],
+        related=[{"title": "Old note", "ref": "exomem://memory/x", "description": "d", "provenance": "p"}],
+        next_action={"state": "ambiguous", "say": "These candidates need a choice.", "tool": "activate_context"},
+    )
+    recall_summary.attach(packet)
+    compact = recall_summary.project(packet)
+
+    assert compact["ambiguity"] == [{"title": "Work", "ref": "project:work"}]
+    assert compact["anchors"] == [{"title": "Personal", "ref": "project:personal"}]
+    assert compact["related"] == [{"title": "Old note", "ref": "exomem://memory/x", "description": "d"}]
+    full = recall_summary.project(packet, "full")
+    assert full["diagnostics"]["blocks"]["anchors"]["items"]["items"][0] == {
+        "lifecycle_class": "live", "path": "p"
+    }
+    assert recall_summary.expand(full)["anchors"] == packet["anchors"]
+
+
+def test_classification_pins_ambiguity_anchors_related_and_recent_context():
+    packet = _packet(
+        ambiguity=[{"title": "a", "ref": "r"}],
+        anchors=[{"title": "b", "ref": "r2"}],
+        related=[{"title": "c", "ref": "r3"}],
+        recent_context=[{"title": "d", "text": "t"}],
+    )
+    recall_summary.attach(packet)
+    for key in packet:
+        assert key in recall_summary.TOP_LEVEL_KEEP or key in recall_summary.TOP_LEVEL_DIAGNOSTICS, key
+    compact = recall_summary.project(packet)
+    assert "ambiguity" in compact and "anchors" in compact and "related" in compact
+    assert "recent_context" not in compact
+
+
+def test_expand_round_trips_scalar_and_none_blocks():
+    packet = _packet(positions=None, stance="paused")
+    recall_summary.attach(packet)
+    full = recall_summary.project(packet, "full")
+
+    assert "positions" not in full
+    assert full["diagnostics"]["blocks"]["positions"]["fields"] == {"value": None}
+    assert recall_summary.expand(full)["positions"] is None

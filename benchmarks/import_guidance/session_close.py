@@ -687,6 +687,13 @@ def warming_abstention(content: object) -> bool:
             continue
         if isinstance(packet, dict) and (packet.get("abstention") or {}).get("reason") == WARMING_REASON:
             return True
+        # The compact recall reply drops `abstention`; its `user_summary` says the same state in words.
+        if (
+            isinstance(packet, dict)
+            and packet.get("abstained") is True
+            and "still starting up" in str(packet.get("user_summary") or "")
+        ):
+            return True
     return False
 
 

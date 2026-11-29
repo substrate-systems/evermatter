@@ -586,13 +586,17 @@ def test_owner_cli_and_rest_read_the_same_retained_row(stance_vault, monkeypatch
     from starlette.testclient import TestClient
     from test_activate_context_surface import _run_cli, _surface_server
 
-    from exomem import commands
+    from exomem import commands, recall_summary
 
     monkeypatch.setenv("EXOMEM_VAULT_PATH", str(stance_vault))
     mcp = _surface_server(monkeypatch)
     client = TestClient(mcp.http_app())
-    packet = asyncio.run(mcp.call_tool("activate_context", {"turn": "Keep a source"},
-                                       run_middleware=False)).structured_content
+    packet = recall_summary.expand(
+        asyncio.run(mcp.call_tool(
+            "activate_context", {"turn": "Keep a source", "response_detail": "full"},
+            run_middleware=False,
+        )).structured_content
+    )
     activated = client.post("/api/activate_context", json={"turn": "Keep a source"},
                             headers={"Authorization": "Bearer sekret"})
     assert activated.status_code == 200, activated.text

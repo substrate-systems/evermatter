@@ -88,6 +88,9 @@ def warming_refusal(message: dict) -> bool:
         abstention = value.get("abstention")
         if isinstance(abstention, dict) and abstention.get("reason") == ACTIVATION_WARMING_REASON:
             return True
+        # The compact recall reply drops `abstention`; its `user_summary` says the same state in words.
+        if value.get("abstained") is True and "still starting up" in str(value.get("user_summary") or ""):
+            return True
         if (
             value.get("code") == RECALL_WARMING_CODE
             or value.get("error_code") == RECALL_WARMING_CODE

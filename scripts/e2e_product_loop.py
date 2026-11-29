@@ -25,6 +25,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
+from exomem import recall_summary
 from exomem.env_compat import SETTING_PREFIXES
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -1646,10 +1647,12 @@ async def _maps_consumption_session(
                     raise RuntimeError(f"installed view is unavailable: {view!r}")
                 await asyncio.sleep(0.1)
 
-    packet = await _call(
-        client, "recall_context",
-        {"turn": "What must Project Alpha retain after a release?", "max_chars": 8000},
-        timeout,
+    packet = recall_summary.expand(
+        await _call(
+            client, "recall_context",
+            {"turn": "What must Project Alpha retain after a release?", "max_chars": 8000, "response_detail": "full"},
+            timeout,
+        )
     )
     block = packet.get("map", {})
     if packet.get("abstained") or block.get("state") != "ready" or block.get("stale"):

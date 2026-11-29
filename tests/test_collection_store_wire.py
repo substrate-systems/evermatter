@@ -255,9 +255,24 @@ def _query_parity_projection(result):
         projected["view_provenance"].pop("identity", None)
     if isinstance(projected.get("query"), dict) and isinstance(projected["query"].get("view"), dict):
         projected["query"]["view"].pop("identity", None)
-    if isinstance(projected.get("rendered"), str):
-        projected["rendered"] = _query_parity_projection(json.loads(projected["rendered"]))
+    # The default reply sends each row once: the store path no longer carries `rendered`
+    # at all, and the file leaf's copy is the one the surface strips.
+    projected.pop("rendered", None)
     return projected
+
+
+def test_store_served_default_query_omits_the_rendering(paired):
+    """The default reply carries one copy of its rows; an explicit export keeps its rendering."""
+    invoke, _, _ = paired
+    paired_create(paired, "records", scaffold=False)
+    invoke(1, "records", "append", collection=CID, item={"title": "One"}, item_key=KEY, why="capture")
+
+    default = invoke(1, "records", "query", collection=CID)
+    assert "rendered" not in default
+    assert default["rows"][0]["title"] == "One"
+
+    exported = invoke(1, "records", "query", collection=CID, output_format="json")
+    assert isinstance(exported["rendered"], str)
 
 
 @pytest.mark.parametrize("profile", ["records", "planning"])
