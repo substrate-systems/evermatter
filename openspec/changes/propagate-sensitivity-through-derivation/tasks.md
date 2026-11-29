@@ -17,7 +17,7 @@
 - [ ] 2.1 Add carry-over to every authored write. Reuse compiled source closure. Bind only authorized resolutions to the new page or row version.
 - [ ] 2.2 Accept `sources` on `add_record` and `edit_record`, within each tool's schema byte ceiling.
 - [ ] 2.3 Add the one-line `sources` prompt to read results that release a page with effective classes.
-- [ ] 2.4 Teach agents, in the scaffold references and the capture skill, to name in `sources` or `links` every page whose content a write uses.
+- [x] 2.4 Teach agents, in the scaffold references and the capture skill, to name in `sources` or `links` every page whose content a write uses.
 
 ## 3. Live inheritance
 

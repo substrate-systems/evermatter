@@ -2,7 +2,7 @@
 name: evermatter-capture
 description: 'Save what a conversation settled into Evermatter: a conclusion, a decision, a fact about a person or thing, a recurring item or measurement, or a proof file. Use when the user says save, remember, log or file this, or when the session lands on something durable that the engagement level allows you to capture.'
 metadata:
-  skill_contract: 3454cff6fe4b61756320557a624f7208e98423ca359ea20a59c280d4635a38a2
+  skill_contract: 844e151858c6e757942351947a0a7878dd80690ba77e73632d68768b8a056a1d
   version: "0.2.0"
 ---
 
@@ -53,6 +53,7 @@ Report the `user_summary` of each write in one line, in the user's words; name a
 
 ## Save rules
 Keep raw material verbatim in Sources or Evidence and conclusions concise in compiled notes. One review of the whole write plan, not one per write.
+When you write from saved pages, follow the [citation step](references/writing.md#agent-write-loop).
 Before you promote or correct material that `artifact_role_promotion` or `transient_state_review` flags, follow [artifact role and transient state](references/audit-checks.md#artifact-role-and-transient-state).
 
 ## Mistakes to avoid

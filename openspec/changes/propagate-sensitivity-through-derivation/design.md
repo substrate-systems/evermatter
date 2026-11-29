@@ -46,7 +46,7 @@ Setting a mask and clearing a floor need the owner principal, because each one c
 
 When a class policy is active, removing any own class also needs the owner principal and a reason. The write boundary applies this to a change of a page or row, including classification, a plain edit, a replacement or a revert. Policies without a class selector keep their existing write checks.
 
-Rejected: a byte cascade that rewrites each dependent when a source gains a class. A restricted writer's out-of-ceiling side effects are skipped, so the cascade fails open for it. A raise on a 10,000-dependent hub would take about 22 minutes of projection (inferred from 7.5 files per second).
+A byte cascade would rewrite every dependent when a source gains a class. A restricted writer can skip side effects outside its ceiling, so some dependents would stay visible. Projecting each rewrite would also delay the change on a hub.
 
 ### D2. Carry-over at authored writes
 
