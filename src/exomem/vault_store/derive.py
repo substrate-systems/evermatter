@@ -48,10 +48,12 @@ from . import (
     block_names,
     dependency_pass,
     lineage_receipts,
+    page_sensitivity,
     read,
     referrer_review,
     relationships,
     resident_catalogue,
+    sensitivity_legacy,
     unit_anchors,
 )
 
@@ -448,6 +450,11 @@ class _Derivation:
         # The rows and resolver that the catalogue held before this commit: kept ones are read here, never edited.
         before, before_resolver = held if held is not None else (self._resolver_entries(), None)
         derived = self._write_lexical_and_identity()
+        if page_sensitivity.TABLE in self.projections:
+            sensitivity_legacy.seed_missing(
+                self.tx, self.root, list(derived),
+                parsed={path: prepared.state for path, prepared in self.prepared_lexical.items()},
+            )
         if self.links:
             self._write_inbound()
         after_entries = {

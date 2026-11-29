@@ -889,8 +889,8 @@ def _trash_paths(root: Path, rels: list[str]) -> dict[str, str]:
 
 
 def _drop_store_mode(tx: sqlite3.Connection, root: Path, *, revision: int, why: str) -> None:
-    objects = tx.execute("SELECT name, type FROM store_mode_objects").fetchall()
-    # Triggers go first, then indexes, then tables; dropping a virtual table drops its shadow tables with it.
+    objects = tx.execute("SELECT name, type FROM store_mode_objects ORDER BY rowid DESC").fetchall()
+    # Drop triggers and indexes first, then tables in reverse creation order for foreign keys.
     for kind, statement in (
         ("trigger", "DROP TRIGGER"),
         ("index", "DROP INDEX"),

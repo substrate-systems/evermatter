@@ -44,14 +44,18 @@ from . import (
     dependency_pass,
     derive,
     graph_state,
+    lineage_pending,
+    lineage_receipts,
     marker,
     mode,
     ownership,
     page_lifetimes,
+    page_sensitivity,
     read,
     rederive,
     referrer_review,
     relationship_files,
+    sensitivity_legacy,
     unit_anchors,
     verify,
 )
@@ -155,6 +159,9 @@ def create_owner_schema(
     block_names.create_schema(conn)
     referrer_review.create_schema(conn)
     page_lifetimes.create_schema(conn)
+    lineage_receipts.create_schema(conn)
+    lineage_pending.create_schema(conn)
+    page_sensitivity.create_schema(conn)
     after = schema_objects(conn)
     return (
         {n: t for n, t in middle.items() if n not in before},
@@ -207,6 +214,12 @@ def _derive_links(vault_root: Path, conn: sqlite3.Connection) -> None:
         vault.derive_inbound_rows(vault_root, conn)
         page_admission.derive_files(vault_root, conn)
         block_names.derive_catalogue(conn)
+        from ..vocabulary import instances
+
+        selection = instances.DefinitionsSelection(vault_root, ("categories", "relations"))
+        paths = conn.execute("SELECT path FROM store_page_lifetimes WHERE path IS NOT NULL ORDER BY path")
+        while batch := paths.fetchmany(read.KEYS_PER_QUERY):
+            sensitivity_legacy.seed_missing(conn, vault_root, [path for (path,) in batch], selection=selection)
         conn.execute("COMMIT")
     except BaseException:
         conn.execute("ROLLBACK")

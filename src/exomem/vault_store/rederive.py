@@ -28,7 +28,7 @@ from sqlite3 import Connection
 
 from .. import access, epistemic_graph, lexstore, registry_history, semantic_index, vault
 from ..kbdir import managed_join
-from . import block_names, derive, mode, page_lifetimes, referrer_review
+from . import block_names, derive, mode, page_lifetimes, page_sensitivity, referrer_review
 
 _log = logging.getLogger(__name__)
 
@@ -63,7 +63,8 @@ BLOCK_NAMES_OWNER_VERSION = 8
 REFERRER_REVIEW_OWNER_VERSION = 9
 BLOCK_CONFLICTS_OWNER_VERSION = 10
 PAGE_LIFETIME_OWNER_VERSION = 11
-OWNER_SCHEMA_VERSION = PAGE_LIFETIME_OWNER_VERSION
+PAGE_SENSITIVITY_OWNER_VERSION = 12
+OWNER_SCHEMA_VERSION = PAGE_SENSITIVITY_OWNER_VERSION
 # A parser input change needs new rows, but no owner DDL or collection-schema barrier.
 PARSER_VERSION = "vault_store_parser_version"
 KEYS = (OVERLAY_REVISION, REGISTRY_REVISION, PASS, OWNER_SCHEMA, PARSER_VERSION)
@@ -348,6 +349,7 @@ def _create_owner_objects(tx: Connection, root: Path) -> None:
     if created.keys() & {
         "page_admission", "prior_paths", "graph_unit_links",
         block_names.TABLE, block_names.CONFLICTS, referrer_review.TABLE, page_lifetimes.TABLE,
+        page_sensitivity.TABLE,
     }:
         # Earlier batches wrote no rows for a new table, so the cursor cannot skip those pages.
         tx.execute("DELETE FROM store_meta WHERE key = ?", (PASS,))

@@ -54,6 +54,7 @@ from exomem.collection_store.writer import CollectionWriter
 from exomem.governance.principal import library_scope
 from exomem.vault_store import (
     derivation,
+    lineage_pending,
     migrate,
     mode,
     ownership,
@@ -215,6 +216,9 @@ def test_a_migration_stores_every_file_and_the_rows_equal_the_sidecars_and_no_va
         assert {path for (path,) in store.execute("SELECT path FROM store_page_lifetimes")} == {
             path for path in expected if ownership.is_markdown(path)
         }
+        assert store.execute(
+            "SELECT path, effective, generation FROM page_sensitivity WHERE path IN (?, ?) ORDER BY path", (ALPHA, BETA),
+        ).fetchall() == [(ALPHA, "[]", 0), (BETA, "[]", 0)]
         assert store.execute("SELECT path, sha256, size FROM store_binaries").fetchall() == [
             (DIAGRAM, hashlib.sha256(DIAGRAM_BYTES).hexdigest(), len(DIAGRAM_BYTES))
         ]
@@ -459,6 +463,12 @@ def test_a_rollback_returns_every_find_and_graph_answer_that_the_vault_gave_befo
     )
     assert migrate_apply(vault) == 0
     check_stored_links()
+    with connection.open_writer(connection.store_path(vault), lease_check=lambda: True) as handle, handle.transaction() as tx:
+        prep = lineage_pending.Preparation(0, "queued-test-work")
+        lineage_pending.begin_preparation(tx, prep)
+        lineage_pending.stage_members(tx, prep, ["source"])
+        assert lineage_pending.advance_preparation(tx, prep)
+        lineage_pending.activate(tx, prep)
     with monkeypatch.context() as windows:
         windows.setattr(capability, "sys", SimpleNamespace(platform="win32"))
         assert answers() == before
@@ -478,6 +488,7 @@ def test_a_rollback_returns_every_find_and_graph_answer_that_the_vault_gave_befo
     assert [entry["operation"] for entry in audit] == ["migrate"]
     assert not store_objects(vault) & {
         "pages", "fts", "graph_nodes", "graph_edges", "graph_unit_links", page_lifetimes.TABLE,
+        "page_sensitivity", "lineage_intents", "lineage_pending",
     }
     with closing(connection.open_reader(connection.store_path(vault))) as store:
         assert store.execute("SELECT mode FROM store_mode").fetchone() == ("file",)

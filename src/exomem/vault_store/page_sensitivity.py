@@ -9,6 +9,7 @@ from sqlite3 import Connection
 
 from . import derivation, lineage_pending, page_lifetimes
 
+TABLE = "page_sensitivity"
 Subject = tuple[str, str]  # canonical path and stable identity
 
 
@@ -48,6 +49,26 @@ def create_schema(tx: Connection) -> None:
         generation INTEGER NOT NULL CHECK (generation >= 0),
         CHECK ((effective IS NULL) = (inherited IS NULL))
     ) STRICT, WITHOUT ROWID""")
+
+
+def seed_missing(tx: Connection, results: Sequence[Result]) -> None:
+    """Install initial class facts for unbound pages at the bootstrap generation."""
+    if not results:
+        return
+    assert all(result.version.path is not None for result in results)
+    tx.execute(
+        "INSERT INTO page_sensitivity(path, identity, effective, inherited, generation) "
+        "SELECT value->>0, value->>1, value->>2, value->>3, 0 FROM json_each(?) WHERE 1 "
+        "ON CONFLICT DO NOTHING",
+        (json.dumps([(result.version.path, result.version.identity, *_encoded(result.classes))
+                     for result in results]),),
+    )
+
+
+def _encoded(classes: Classes | None) -> tuple[str | None, str | None]:
+    if classes is None:
+        return None, None
+    return json.dumps(sorted(classes.effective)), json.dumps(sorted(classes.inherited))
 
 
 def publish(
@@ -90,8 +111,7 @@ def _replace(tx: Connection, snapshot: int, results: Sequence[Result]) -> None:
     for result in results:
         if result.version.path is None:
             continue
-        effective = json.dumps(sorted(result.classes.effective)) if result.classes is not None else None
-        inherited = json.dumps(sorted(result.classes.inherited)) if result.classes is not None else None
+        effective, inherited = _encoded(result.classes)
         old = previous.get(result.version.identity)
         generation = old[1] if old is not None and old[0] == effective else snapshot
         written.append((result.version.path, result.version.identity, effective, inherited, generation))

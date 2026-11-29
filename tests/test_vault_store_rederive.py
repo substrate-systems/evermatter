@@ -79,12 +79,18 @@ def revision(root):
 def test_the_page_lifetime_owner_upgrade_resumes_without_rewriting_or_reseeding_pages(
     stored, monkeypatch,  # noqa: F811
 ):
-    originals = rows(stored, "SELECT path, body, revision FROM store_pages ORDER BY path")
-    target = revision(stored)
     batch_size = rederive.BATCH_PAGES
     with store_writer(stored) as upgrading:
+        write.commit(upgrading, write.StoreChange(
+            write.Origin.GOVERNED, "legacy cite", puts=(write.PagePut(
+                ALPHA, b"---\ntitle: Alpha\ntype: note\nsources: ['[[Beta]]']\n---\n# Alpha\n",
+            ),),
+        ))
+        originals = rows(stored, "SELECT path, body, revision FROM store_pages ORDER BY path")
+        target = revision(stored)
         with upgrading.handle.transaction() as tx:
             tx.execute("DROP TABLE store_page_lifetimes")
+            tx.execute("DROP TABLE page_sensitivity")
             tx.execute("UPDATE store_meta SET value = ? WHERE key = ?",
                        (str(rederive.BLOCK_CONFLICTS_OWNER_VERSION), rederive.OWNER_SCHEMA))
             tx.execute(
@@ -103,15 +109,24 @@ def test_the_page_lifetime_owner_upgrade_resumes_without_rewriting_or_reseeding_
         assert rederive.owner_schema_behind(upgrading.connection, required_version=rederive.PAGE_LIFETIME_OWNER_VERSION)
         [before] = rows(stored, "SELECT identity FROM store_page_lifetimes WHERE path = ?", ALPHA)
         assert rows(stored, "SELECT identity FROM store_page_lifetimes WHERE path = ?", BETA) == []
+        assert rows(stored, "SELECT effective FROM page_sensitivity WHERE path = ?", ALPHA) == [(None,)]
+        added = "Knowledge Base/Notes/000 Arriving.md"
+        write.commit(upgrading, write.StoreChange(
+            write.Origin.GOVERNED, "arriving page", puts=(write.PagePut(
+                added, b"---\ntitle: Arriving\ntype: note\nsensitivity: [health]\n---\n# Arriving\n",
+            ),),
+        ))
+        assert json.loads(rows(stored, "SELECT effective FROM page_sensitivity WHERE path = ?", added)[0][0]) == ["health"]
 
     with store_writer(stored) as restarted:
         monkeypatch.setattr(rederive, "BATCH_PAGES", batch_size)
         settle_to_the_end(stored, restarted)
-        assert not rederive.owner_schema_behind(restarted.connection, required_version=rederive.PAGE_LIFETIME_OWNER_VERSION)
+        assert not rederive.owner_schema_behind(restarted.connection, required_version=rederive.PAGE_SENSITIVITY_OWNER_VERSION)
     assert rows(stored, "SELECT identity FROM store_page_lifetimes WHERE path = ?", ALPHA) == [before]
-    assert rows(stored, "SELECT path, body, revision FROM store_pages ORDER BY path") == originals
+    assert rows(stored, "SELECT path, body, revision FROM store_pages WHERE path != ? ORDER BY path", added) == originals
+    assert rows(stored, "SELECT effective FROM page_sensitivity WHERE path = ?", BETA) == [("[]",)]
     assert {path for (path,) in rows(stored, "SELECT path FROM store_page_lifetimes")} == {
-        path for path, *_ in originals if ownership.is_markdown(path)
+        *(path for path, *_ in originals if ownership.is_markdown(path)), added,
     }
 
 
