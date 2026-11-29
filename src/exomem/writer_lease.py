@@ -9384,6 +9384,15 @@ def _collection_store_thread(func):
                                  and all(kwargs.get(key) is None for key in ("view", "query", "item_key", "aggregate"))
                                  and not kwargs.get("include_agent_history"))
                 records_query = records_query and server is not None and server.has_competing_work()
+                if records_query:
+                    from .governance.authorization_request import (
+                        current_records_release,
+                        records_snapshot_principal,
+                    )
+                    from .governance.principal import effective_principal
+
+                    wire = current_records_release()
+                    records_query = records_snapshot_principal(effective_principal()) and (wire is None or wire.before[1])
                 if server is not None and read_only and (import_status or records_query):
                     # These reads can answer from the last commit while a batch occupies the store thread.
                     return server.read_beside(lambda: func(command, *injected, **kwargs), initial=routing.proof,
@@ -9686,8 +9695,9 @@ def invoke_command(
     from .governance.authorization_request import (
         AuthorizationContextUnavailable,
         current_records_release,
+        records_snapshot_principal,
     )
-    from .governance.principal import OWNER_AUDIENCE, effective_principal
+    from .governance.principal import effective_principal
     from .vault_store import mode as vault_store_mode
     from .vault_store import read as vault_store_read
 
@@ -9726,7 +9736,6 @@ def invoke_command(
         detached = ownership_scope.records_snapshot
         body_returned = False
         record_release_check = None
-        admit_release = None
         records_proof = None
         records_ready = False
         transport_release = current_records_release()
@@ -9734,23 +9743,33 @@ def invoke_command(
 
         @contextmanager
         def admit_disclosure():
+            root = Path(injected[0])
             if detached is not None:
                 detached.verify_release_writer()
-            if transport_release is not None:
-                transport_release.require_origin()
-                root = Path(injected[0])
+            with detached.pin_release() if detached is not None else nullcontext():
+                head = None
+                access_stamp = queued_access
+                if detached is not None:
+                    detached.admit_release()
+                    if not lifecycle.receipt_markers_absent(root, request_budget.checkpoint):
+                        store_governance.OperationAuthorization.refuse(store_governance._StaleQueryHistoryProjection)
+                    head, access_stamp = store_governance.recheck_records_query_release(root, detached, records_proof)
+                if transport_release is not None:
+                    # Check the live origin after the coordinator and contributor proof.
+                    transport_release.require_origin()
                 with policy.bounded_empty_release_policy(root) as empty:
-                    if not empty:
+                    current_access = access.publication_policy_snapshot(root) if empty else None
+                    if (current_access is None or current_access.fingerprint != access_stamp
+                            or not lifecycle.receipt_markers_absent(root, request_budget.checkpoint)):
                         if detached is not None:
                             store_governance.OperationAuthorization.refuse(store_governance._StaleQueryHistoryProjection)
                         raise AuthorizationContextUnavailable()
-                    transport_release.require_boundary()
-                    if queued_access is not None:
-                        access_now = access.publication_policy_snapshot(root)
-                        if (access_now is None or access_now.fingerprint != queued_access
-                                or not lifecycle.receipt_markers_absent(root, request_budget.checkpoint)):
-                            raise AuthorizationContextUnavailable()
-            with admit_release() if admit_release is not None else nullcontext():
+                    if transport_release is not None:
+                        transport_release.require_boundary()
+                if detached is not None:
+                    if transport_release is not None:
+                        store_governance.require_records_head(detached, head)
+                    detached.admit_release()
                 yield
 
         def disclosure_committed() -> None:
@@ -9764,34 +9783,20 @@ def invoke_command(
                 "QUERY_TIMEOUT", "the Records read passed its completion deadline",
             )
 
-        @contextmanager
-        def admit_records_release():
-            with detached.pin_release():
-                detached.admit_release()
-                if not lifecycle.receipt_markers_absent(Path(injected[0]), request_budget.checkpoint):
-                    store_governance.OperationAuthorization.refuse(store_governance._StaleQueryHistoryProjection)
-                store_governance.recheck_records_query_release(Path(injected[0]), detached, records_proof)
-                if not lifecycle.receipt_markers_absent(Path(injected[0]), request_budget.checkpoint):
-                    store_governance.OperationAuthorization.refuse(store_governance._StaleQueryHistoryProjection)
-                detached.admit_release()
-                yield
-
         try:
             try:
-                if queued_checkpoint is not None and transport_release is not None:
-                    # Restricted and delegated reads keep the ordinary transport gate.
+                if queued_checkpoint is not None:
+                    # Use the same bounded evidence for the queued body and final wire proof.
                     root = Path(injected[0])
-                    who = effective_principal()
-                    scoped = (who.audience_id != OWNER_AUDIENCE or who.authorization_session_id is not None
-                              or who.verified_authorization_session is not None or not transport_release.before[1])
-                    if not scoped:
-                        with policy.bounded_empty_release_policy(root) as empty:
-                            state = access.bounded_policy_state(root) if empty else None
-                            if (state is not None and not state[1]["excluded"]
-                                    and lifecycle.receipt_markers_absent(root, request_budget.checkpoint)):
-                                queued_access = state[0]
-                    if queued_access is None:
+                    empty = snapshot_scope.enter_context(policy.bounded_empty_release_policy(root))
+                    state = access.bounded_policy_state(root) if empty else None
+                    if (not records_snapshot_principal(effective_principal()) or state is None or state[1]["excluded"]
+                            or not snapshot_scope.enter_context(lifecycle.marker_free_records(
+                                root, request_budget.checkpoint,
+                            ))):
                         raise AuthorizationContextUnavailable()
+                    snapshot_scope.enter_context(access.bind_bounded_policy(root, state))
+                    queued_access = state[0]
                 if detached:
                     empty = snapshot_scope.enter_context(lifecycle.marker_free_records(
                         Path(injected[0]), request_budget.checkpoint,
@@ -9847,8 +9852,6 @@ def invoke_command(
                     if retained_report is not None:
                         retained_report.require_complete_projection(result)
                 finish_ownership(checkpoint)
-                if detached is not None:
-                    admit_release = admit_records_release
                 records_ready = detached is not None or queued_checkpoint is not None
                 if command.name == "activate_context":
                     result = finish_profile_activation(injected[0], result, request_kwargs=kwargs)
@@ -9916,9 +9919,9 @@ def invoke_command(
                                                          bounded_evidence=detached is not None)
                     else:
                         appended = emit_boundary_receipt(collector)
-                    if record_release_check is not None and not appended:
-                        with admit_disclosure() if records_ready else nullcontext():
-                            record_release_check()
+                    if records_ready and not appended:
+                        with admit_disclosure():
+                            request_budget.checkpoint()
             except store_governance._StaleQueryHistoryProjection:
                 collector.discard_release_outcomes()
                 raise

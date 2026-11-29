@@ -1454,8 +1454,9 @@ def _bounded_empty_policy_tree(root: Path) -> bool:
                 if current == root and entry.name in pruned:
                     continue
                 path = Path(entry.path)
+                relative = path.relative_to(root).as_posix()
                 if (entry.is_symlink() or is_conflict_copy(entry.name)
-                        or _document_kind(path.relative_to(root).as_posix()) is not None):
+                        or _document_kind(relative.casefold()) is not None):
                     return False
                 if entry.is_dir(follow_symlinks=False):
                     pending.append(path)

@@ -31,7 +31,10 @@ from exomem.governance import receipts
     "    count: {type: integer}\n", "    target_path: {type: string}\n",
 ))], indirect=True)
 @pytest.mark.parametrize("surface", ["mcp", "rest"])
-@pytest.mark.parametrize("cut", ["before-admission", "during-writer-check", "after-commit", "queued-access-change"])
+@pytest.mark.parametrize("cut", [
+    "before-admission", "during-writer-check", "after-commit", "queued-access-change", "queued-oversized-access",
+    "after-contributors", "receipt-storage-unavailable",
+])
 async def test_records_wire_disclosure_matches_the_sidecar_commit(
     managed, service, monkeypatch, tmp_path, surface, cut,  # noqa: F811 - shared pytest fixtures
 ):
@@ -73,7 +76,8 @@ async def test_records_wire_disclosure_matches_the_sidecar_commit(
         assert finish.wait(10)
 
     async def live_origin(who):
-        return (cut == "queued-access-change" or not retired.is_set()) and await real_origin_check(who)
+        still_live = cut.startswith("queued-") or cut == "receipt-storage-unavailable" or not retired.is_set()
+        return still_live and await real_origin_check(who)
 
     real_append = receipts.append_event
     target = receipts._receipt_append_target
@@ -93,6 +97,9 @@ async def test_records_wire_disclosure_matches_the_sidecar_commit(
     def append(root, **event):
         if event["event_type"] != "disclosure":
             return real_append(root, **event)
+        if cut == "receipt-storage-unavailable":
+            retired.set()
+            raise receipts.ReceiptError("fixture receipt evidence unavailable")
         if cut != "after-commit":
             original = event.get("admit")
 
@@ -123,12 +130,45 @@ async def test_records_wire_disclosure_matches_the_sidecar_commit(
     monkeypatch.setattr(receipts, "append_event", append)
     monkeypatch.setattr(receipts, "_receipt_append_target", prepare)
     monkeypatch.setattr(service.manager, "validate_fencing_token", verify_writer)
-    if cut == "queued-access-change":
+    if cut == "after-contributors":
+        from exomem.collection_store.governance import OperationAuthorization
+
+        prove = OperationAuthorization._require_query_sources
+
+        def retire_after_proof(operation, evidence, *, owner_only=False):
+            prove(operation, evidence, owner_only=owner_only)
+            if owner_only and prepared.is_set():
+                retired.set()
+
+        monkeypatch.setattr(OperationAuthorization, "_require_query_sources", retire_after_proof)
+    if cut.startswith("queued-"):
         def queue_instead(*_args):
             finish.set()
             return False
 
         monkeypatch.setattr(runtime.connection, "records_snapshot_eligible", queue_instead)
+    if cut == "queued-oversized-access":
+        from pathlib import Path
+
+        from exomem.collection_store.governance import OperationAuthorization
+        from exomem.query_engine.runtime import current_queued_checkpoint
+
+        policy_path = access.access_config_path(root)
+        initialize = OperationAuthorization.__init__
+        read_bytes = Path.read_bytes
+
+        def change_after_pinning(operation, *args, **kwargs):
+            if current_queued_checkpoint() is not None and not retired.is_set():
+                policy_path.write_bytes(b"excluded: []\n" + b"#" * access.PUBLICATION_POLICY_MAX_BYTES)
+                retired.set()
+            return initialize(operation, *args, **kwargs)
+
+        def reject_unbounded_read(path):
+            assert path != policy_path or not retired.is_set()
+            return read_bytes(path)
+
+        monkeypatch.setattr(OperationAuthorization, "__init__", change_after_pinning)
+        monkeypatch.setattr(Path, "read_bytes", reject_unbounded_read)
     async with app.router.lifespan_context(app), _real_doors(_RealWorker(app, local, public)) as doors:
         holding = asyncio.create_task(asyncio.to_thread(store_server.call, hold_writer, wake_maintenance=False))
         try:
@@ -149,6 +189,11 @@ async def test_records_wire_disclosure_matches_the_sidecar_commit(
                 assert response.status_code == 200
                 assert "Witnessed row" in response.text
                 assert len(committed_disclosures) == 1
+            elif cut == "receipt-storage-unavailable":
+                if surface == "rest":
+                    assert response.status_code == 503
+                assert "GOVERNANCE_RECEIPT_UNAVAILABLE" in response.text
+                assert "Witnessed row" not in response.text
             else:
                 assert "Witnessed row" not in response.text
                 assert "authorization session is unavailable" in response.text.lower()

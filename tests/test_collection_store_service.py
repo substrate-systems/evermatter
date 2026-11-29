@@ -1819,7 +1819,9 @@ def test_contended_records_queries_without_a_qualified_reader_keep_the_store_ref
 def test_optional_delegated_authority_keeps_records_on_ordinary_dispatch(service, monkeypatch):
     from dataclasses import replace
 
+    from exomem import request_budget
     from exomem.governance.authorization_session_lifecycle import AuthorizationSessionContext
+    from exomem.governance.egress import AuthorizationSessionDecisionUnavailable
 
     server = runtime._server(service.root)
     session = AuthorizationSessionContext("session", "owner", "issuer", "cell", "vault", "keyring", 1, 2**31)
@@ -1829,6 +1831,24 @@ def test_optional_delegated_authority_keeps_records_on_ordinary_dispatch(service
         assert server.permits_records_snapshot()
     with request_scope(replace(OWNER, verified_authorization_session=session)):
         assert not server.permits_records_snapshot()
+        command = next(command for command in commands.product_commands_for("mcp") if command.name == "record_memory")
+
+        def query():
+            return writer_lease.invoke_command(command, service.root, action="query", collection=CID, columns=["title"])
+
+        with pytest.raises(AuthorizationSessionDecisionUnavailable):
+            query()
+        admit = server.runtime._admit
+
+        def detached_reader_is_busy(token, *, reads=False):
+            if reads and request_budget.store_read_checkpoint() is not None:
+                raise OpError("QUERY_TIMEOUT", "detached coordinator admission is busy")
+            return admit(token, reads=reads)
+
+        monkeypatch.setattr(server, "has_competing_work", lambda: True)
+        monkeypatch.setattr(server.runtime, "_admit", detached_reader_is_busy)
+        with pytest.raises(AuthorizationSessionDecisionUnavailable):
+            query()
 
 
 @pytest.mark.parametrize("service", [sqlite_text(manifest_text().replace(
@@ -2040,11 +2060,13 @@ def test_a_records_query_returns_during_an_active_derivation_slice(service, monk
 @pytest.mark.parametrize("service", [sqlite_text(manifest_text().replace(
     "    count: {type: integer}\n", "    target_path: {type: string}\n",
 ))], indirect=True)
-@pytest.mark.parametrize("cut", ["before-append", "after-receipt"])
+@pytest.mark.parametrize("cut", ["before-append", "after-receipt", "receipt-free-access-change"])
 def test_a_queued_records_fallback_returns_the_page_when_its_receipt_commits(service, monkeypatch, cut):
     from concurrent.futures import ThreadPoolExecutor
 
+    from exomem import access
     from exomem.governance import egress
+    from exomem.governance.authorization_request import AuthorizationContextUnavailable
     from exomem.query_engine.runtime import current_queued_checkpoint
 
     root, server = service.root, runtime._server(service.root)
@@ -2073,6 +2095,9 @@ def test_a_queued_records_fallback_returns_the_page_when_its_receipt_commits(ser
     def emit_at_deadline(collector, **kwargs):
         checkpoint = current_queued_checkpoint()
         assert checkpoint is not None
+        if cut == "receipt-free-access-change":
+            access.access_config_path(root).write_text("excluded: ['Records/**']\n", encoding="utf-8")
+            return False
         if cut == "before-append":
             checkpoint.budget.deadline = 0
         if emit(collector, **kwargs):
@@ -2092,6 +2117,10 @@ def test_a_queued_records_fallback_returns_the_page_when_its_receipt_commits(ser
                 with pytest.raises(OpError) as timeout:
                     call(root, "record_memory", **query)
                 assert timeout.value.code == "QUERY_TIMEOUT"
+                assert not receipts
+            elif cut == "receipt-free-access-change":
+                with pytest.raises(AuthorizationContextUnavailable):
+                    call(root, "record_memory", **query)
                 assert not receipts
             else:
                 result = call(root, "record_memory", **query)

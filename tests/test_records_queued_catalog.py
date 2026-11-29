@@ -38,12 +38,14 @@ def test_queued_items_bounds_the_cold_catalog_before_building_subjects(store, mo
     assert complete.rows == expected.rows and complete.snapshot == expected.snapshot
 
 
-@pytest.mark.parametrize("same_collection", [False, True])
-def test_queued_summary_bounds_held_candidate_discovery(store, monkeypatch, same_collection):
+@pytest.mark.parametrize(("summary", "same_collection", "fitting_limit"), [
+    (True, False, 7), (True, True, 11), (False, False, 6),
+], ids=["summary-unrelated", "summary-same", "items-unrelated"])
+def test_queued_records_bounds_held_candidate_discovery(store, monkeypatch, summary, same_collection, fitting_limit):
     from test_collection_store_summary import COPY_CID, COPY_PATH, summary_text
     from test_collection_store_writer import manifest_text
 
-    make(store, summary=True, items=rows(1))
+    make(store, summary=summary, items=rows(1))
     held_collection = CID
     if not same_collection:
         other = summary_text(manifest_text()).replace(CID, COPY_CID).replace("title: Work", "title: Daily")
@@ -61,6 +63,7 @@ def test_queued_summary_bounds_held_candidate_discovery(store, monkeypatch, same
 
     # Four holds exceed the first cap. Matching metadata also exceeds the second cap.
     for limit in ((3, 7) if same_collection else (3,)):
+        store.handle.release_cache.states.clear()
         with monkeypatch.context() as short:
             short.setitem(runtime.PROFILES["records"], "max_row_visits", limit)
             with request_budget.checking(runtime.Deadline(1000).queued_checkpoint()):
@@ -68,8 +71,9 @@ def test_queued_summary_bounds_held_candidate_discovery(store, monkeypatch, same
                     query(store, **arguments)
             assert failure.value.code == "QUERY_COST_LIMIT"
 
-    # Allow the census of all holds, any matching lookups, and the one live row's three passes.
-    monkeypatch.setitem(runtime.PROFILES["records"], "max_row_visits", 11 if same_collection else 7)
+    # Allow the census, any matching lookups, and the live row's own passes.
+    store.handle.release_cache.states.clear()
+    monkeypatch.setitem(runtime.PROFILES["records"], "max_row_visits", fitting_limit)
     with request_budget.checking(runtime.Deadline(1000).queued_checkpoint()):
         complete = query(store, **arguments)
     assert complete.rows == expected.rows and complete.snapshot == expected.snapshot
@@ -126,7 +130,8 @@ def test_queued_whole_log_hold_charges_retained_rows_before_building_targets(sto
     expected = query(store, **arguments)
     assert [row["title"] for row in expected.rows] == ["Current"]
 
-    # The catalog needs one live row and one held candidate. The hold then needs both retained rows.
+    # The catalog reads one live row, the hold census and its matching metadata.
+    # The hold then needs both retained rows.
     store.handle.release_cache.states.clear()
     with monkeypatch.context() as short:
         short.setitem(runtime.PROFILES["records"], "max_row_visits", 3)
@@ -136,7 +141,7 @@ def test_queued_whole_log_hold_charges_retained_rows_before_building_targets(sto
         assert failure.value.code == "QUERY_COST_LIMIT"
 
     store.handle.release_cache.states.clear()
-    monkeypatch.setitem(runtime.PROFILES["records"], "max_row_visits", 5)
+    monkeypatch.setitem(runtime.PROFILES["records"], "max_row_visits", 6)
     with request_budget.checking(runtime.Deadline(1000).queued_checkpoint()):
         complete = query(store, **arguments)
     assert complete.rows == expected.rows and complete.snapshot == expected.snapshot

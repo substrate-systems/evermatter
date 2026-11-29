@@ -35,6 +35,7 @@ from . import (
 from . import commands as commands_module
 from .command_surface import canonical_request_id, compact_input_schema
 from .governance import authorization_request, authorization_transport, projection_timing
+from .governance.egress import ReceiptUnavailableError
 from .server_transfer import TransferConfig
 from .speech_tracks import MAX_TRACKS
 
@@ -589,6 +590,7 @@ def register_rest_facade(
                 except (
                     authorization_request.AuthorizationContextUnavailable,
                     authorization_request.AuthorizationRouteUnclassified,
+                    ReceiptUnavailableError,
                     cli_ops.OpError,
                     ValueError,
                     TypeError,

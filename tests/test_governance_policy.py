@@ -128,6 +128,12 @@ def test_missing_dir_yields_empty_singleton(vault: Path) -> None:
     assert pol.empty is True
 
 
+def test_bounded_empty_policy_recognizes_case_variants(vault: Path) -> None:
+    _write(vault, "Rules", "restrict", _RULE_A)
+    with policy.bounded_empty_release_policy(vault) as qualified:
+        assert not qualified
+
+
 def test_valid_scope_and_rule_compile_clean(vault: Path) -> None:
     _write(vault, "scopes", "acmeco", _SCOPE_A)
     _write(vault, "rules", "acmeco-external", _RULE_A)

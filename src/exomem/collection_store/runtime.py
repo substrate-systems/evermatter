@@ -2007,12 +2007,13 @@ class StoreServer:
             return self._request_active or self._maintenance_running or bool(self._requests)
 
     def permits_records_snapshot(self):
+        from ..governance.authorization_request import records_snapshot_principal
         from ..governance.egress import unrestricted_source_access
         from ..governance.lifecycle import receipt_markers_absent
         from ..governance.principal import effective_principal
 
         principal = effective_principal()
-        if principal.verified_authorization_session is not None or principal.authorization_session_id is not None:
+        if not records_snapshot_principal(principal):
             # Expired delegated authority can require import history during field resolution.
             return False
         if not receipt_markers_absent(self.root, request_budget.checkpoint):

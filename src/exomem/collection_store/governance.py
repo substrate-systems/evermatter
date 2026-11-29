@@ -16,7 +16,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import closing
 from dataclasses import dataclass, replace
 from functools import partial
-from itertools import islice
+from itertools import chain, islice
 from pathlib import Path
 from typing import Any
 
@@ -38,6 +38,7 @@ from ..governance.decisions import Decision, decide
 from ..governance.principal import RequestPrincipal, effective_principal
 from ..planning_values import PlanningValues
 from ..vocabulary import registry
+from . import chain as store_chain
 from . import connection, tokens, types
 from .summary import SUMMARY
 
@@ -500,7 +501,9 @@ def records_query_release_proof(value: Any) -> _CanonicalInspectionEvidence | No
     return evidence if evidence is not None and evidence.query_sources is not None else None
 
 
-def recheck_records_query_release(root: Path, handle, evidence: _CanonicalInspectionEvidence) -> None:
+def recheck_records_query_release(
+    root: Path, handle, evidence: _CanonicalInspectionEvidence,
+) -> tuple[tuple[int, str | None], str]:
     """Prove the complete page, including metadata about rows beyond its limit."""
     try:
         with (state_paths.outside_resolution_scope(), state_paths.resolution_scope(),
@@ -526,10 +529,22 @@ def recheck_records_query_release(root: Path, handle, evidence: _CanonicalInspec
             current_access = access.publication_policy_snapshot(root)
             if current_access is None or current_access.fingerprint != access_state[0]:
                 OperationAuthorization.refuse(_StaleQueryHistoryProjection)
+            return store_chain.recorded_head(reader), access_state[0]
     except _StaleQueryHistoryProjection:
         raise
     except (collections.CollectionError, connector_boundary.BoundaryUnavailable):
         OperationAuthorization.refuse(_StaleQueryHistoryProjection)
+    except sqlite3.Error as error:
+        connection.refuse_locked_release(error)
+        raise
+
+
+def require_records_head(handle, expected: tuple[int, str | None]) -> None:
+    """Verify no canonical change overtook the bounded wire authority check."""
+    try:
+        with connection.store_reader(handle.path) as reader:
+            if store_chain.recorded_head(reader) != expected:
+                OperationAuthorization.refuse(_StaleQueryHistoryProjection)
     except sqlite3.Error as error:
         connection.refuse_locked_release(error)
         raise
@@ -797,6 +812,23 @@ def iter_subjects(conn: sqlite3.Connection, cid: str, logical_vault_id: str, *, 
                            "held-record", raw_metadata, 1, payload, "held", quarantined)
 
 
+def _queued_held_subjects(conn, cid, logical_vault_id, record_visits):
+    from .. import request_budget
+
+    deadline, limit = record_visits
+    # The collection filter has no leading index, so bound the census before filtering.
+    candidates = conn.execute(
+        "SELECT collection_id,held_id FROM held_candidates LIMIT ?",
+        (deadline.remaining_record_visits(limit) + 1,),
+    ).fetchall()
+    deadline.charge_record_visits(len(candidates), limit)
+    ids = sorted(held_id for collection, held_id in candidates if collection == cid)
+    deadline.charge_record_visits(len(ids), limit)
+    for offset in range(0, len(ids), 128):
+        request_budget.checkpoint()
+        yield from iter_subjects(conn, cid, logical_vault_id, held_ids=ids[offset:offset + 128])
+
+
 def held_item_key(candidate_json: str) -> str | None:
     """The item key a held candidate names, or None for a new item; ValueError when it is unreadable.
 
@@ -823,18 +855,18 @@ def held_targets(conn: sqlite3.Connection, hold: CanonicalSubject) -> tuple[Cano
 
     A retracted row stays a target: the held values were written against it, so its release still bounds them.
     """
+    from ..query_engine import runtime
+
+    record_visits = None
+    if runtime.current_queued_checkpoint() is not None and (deadline := runtime.current_deadline()) is not None:
+        record_visits = deadline, runtime.PROFILES["records"]["max_row_visits"]
     row = conn.execute("SELECT candidate_json FROM held_candidates WHERE collection_id=? AND held_id=?",
                        (hold.collection_id, hold.row_id)).fetchone()
     key = None if row is None else held_item_key(row[0])
     if key is not None:
         return tuple(islice(iter_subjects(conn, hold.collection_id, hold.basis.logical_vault_id, row_key=key,
-                                          retained=True), 1))
+                                          retained=True, record_visits=record_visits), 1))
     if row is not None and held_shows_every_row(row[0]):
-        from ..query_engine import runtime
-
-        record_visits = None
-        if runtime.current_queued_checkpoint() is not None and (deadline := runtime.current_deadline()) is not None:
-            record_visits = deadline, runtime.PROFILES["records"]["max_row_visits"]
         return tuple(subject for subject in iter_subjects(conn, hold.collection_id, hold.basis.logical_vault_id,
                                                           include_held=False, retained=True,
                                                           record_visits=record_visits)
@@ -1189,8 +1221,13 @@ class ReleaseCache:
         unexplained = self.pending is not None and self.unmanaged
         if current is None or current.epoch != epoch or unexplained:
             self.inspections.discard(cid)
-            stream = (subjects(self.conn, cid, "unbound") if record_visits is None else
-                      iter_subjects(self.conn, cid, "unbound", record_visits=record_visits))
+            if record_visits is None:
+                stream = subjects(self.conn, cid, "unbound")
+            else:
+                stream = chain(
+                    iter_subjects(self.conn, cid, "unbound", include_held=False, record_visits=record_visits),
+                    _queued_held_subjects(self.conn, cid, "unbound", record_visits),
+                )
             entries = {s.basis.identity: s for s in stream}
             occupied = Counter(collections._portable_path_key(subject.basis.subject.path)
                                for subject in entries.values() if isinstance(subject.row_id, int))
@@ -1549,22 +1586,12 @@ class OperationAuthorization:
         return None
 
     def _summary_held_subjects(self, cid):
-        from .. import request_budget
         from ..query_engine import runtime
 
         if runtime.current_queued_checkpoint() is not None and (deadline := runtime.current_deadline()) is not None:
-            limit = runtime.PROFILES["records"]["max_row_visits"]
-            # The collection filter has no leading index, so bound the census before filtering.
-            candidates = self.conn.execute(
-                "SELECT collection_id,held_id FROM held_candidates LIMIT ?",
-                (deadline.remaining_record_visits(limit) + 1,),
-            ).fetchall()
-            deadline.charge_record_visits(len(candidates), limit)
-            ids = sorted(held_id for collection, held_id in candidates if collection == cid)
-            deadline.charge_record_visits(len(ids), limit)
-            for offset in range(0, len(ids), 128):
-                request_budget.checkpoint()
-                yield from iter_subjects(self.conn, cid, self.logical_vault_id, held_ids=ids[offset:offset + 128])
+            yield from _queued_held_subjects(
+                self.conn, cid, self.logical_vault_id, (deadline, runtime.PROFILES["records"]["max_row_visits"]),
+            )
             return
         for (held_id,) in self.conn.execute(
                 "SELECT held_id FROM held_candidates WHERE collection_id=? ORDER BY held_id", (cid,)).fetchall():
@@ -1872,13 +1899,33 @@ class OperationAuthorization:
         manifest = self.manifest_subject(cid)
         return manifest, self.decision(manifest)
 
+    def _held_refresh_rows(self, cid, subjects, record_visits):
+        from .. import request_budget
+
+        if record_visits is None:
+            yield from self.conn.execute(
+                "SELECT held_id,candidate_json FROM held_candidates WHERE collection_id=?", (cid,),
+            )
+            return
+        deadline, limit = record_visits
+        ids = [subject.row_id for subject in subjects if subject.basis.domain == "held-record"]
+        deadline.charge_record_visits(len(ids), limit)
+        for offset in range(0, len(ids), 128):
+            request_budget.checkpoint()
+            batch = ids[offset:offset + 128]
+            placeholders = ",".join("?" for _ in batch)
+            yield from self.conn.execute(
+                f"SELECT held_id,candidate_json FROM held_candidates "  # noqa: S608 - bound keys and fixed schema
+                f"WHERE collection_id=? AND held_id IN ({placeholders})", (cid, *batch),
+            )
+
     def _release_selection(self, cid: str, *, full=False, record_visits=None):
         """Reuse base policy work, then overlay this operation's fresh grants."""
         state = self.cache.state(cid, full=full, record_visits=record_visits)
         self._load_grants()
         dependency = self._release_dependency()
         if dependency not in state.summaries and not state.complete:
-            state = self.cache.state(cid, full=True)
+            state = self.cache.state(cid, full=True, record_visits=record_visits)
         manifest = _bound(state.subjects[state.epoch[0]], self.logical_vault_id)
         manifest_decision = self.decision(manifest)
         if manifest_decision.level < 6:
@@ -1896,8 +1943,7 @@ class OperationAuthorization:
                    if subject is not None and isinstance(subject.row_id, int)}
         if changed:
             # An item changes without its holds, whose decisions follow it, so they are decided again.
-            for held_id, candidate in self.conn.execute(
-                    "SELECT held_id,candidate_json FROM held_candidates WHERE collection_id=?", (cid,)):
+            for held_id, candidate in self._held_refresh_rows(cid, state.subjects.values(), record_visits):
                 identity = f"exomem://collection-held/{cid}/{held_id}"
                 try:
                     follows = held_item_key(candidate) in changed or held_shows_every_row(candidate)

@@ -14,7 +14,7 @@ from typing import Any, Final
 
 from .. import request_budget, state_paths
 from . import authorization_custody, authorization_session_lifecycle, store
-from .principal import RequestPrincipal
+from .principal import OWNER_AUDIENCE, RequestPrincipal
 
 
 class CredentialRule(StrEnum):
@@ -97,6 +97,12 @@ def records_release_scope(release: RecordsRelease):
 
 def current_records_release() -> RecordsRelease | None:
     return _RECORDS_RELEASE.get()
+
+
+def records_snapshot_principal(principal: RequestPrincipal) -> bool:
+    """Check the stable authority fields before borrowing detached read capacity."""
+    return (principal.audience_id == OWNER_AUDIENCE and principal.authorization_session_id is None
+            and principal.verified_authorization_session is None)
 
 
 ABSENT_CREDENTIAL: Final = object()
