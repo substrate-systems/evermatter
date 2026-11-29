@@ -2,7 +2,7 @@
 
 ### Requirement: An accepted save has a durable receipt before dispatch
 
-The service SHALL persist a covered save and all inputs needed to resume it before a worker can take it or the response reports it accepted. It SHALL return one pollable reference for that save. A file in a Source batch SHALL stay outside acceptance until the service can retain and resume it. Authorisation and argument refusals that the service can decide at admission SHALL remain immediate.
+The service SHALL persist a covered save and all inputs needed to resume it before a worker can take it or a response reports it accepted. It SHALL return one pollable reference for that save. A file in a Source batch SHALL stay outside acceptance until the service can retain and resume it. Refusals that need only the request or its authorisation SHALL remain immediate. Other refusals that read vault state SHALL come from the replay, except the declared value refusal this capability defines.
 
 #### Scenario: The store cannot take the write
 
@@ -21,11 +21,18 @@ The service SHALL persist a covered save and all inputs needed to resume it befo
 - **THEN** the receipt covers the files in durable custody
 - **AND** the receipt keeps the other files' specific acquisition refusals
 
-#### Scenario: A save the command would refuse is not accepted
+#### Scenario: A save its arguments condemn is not accepted
 
-- **WHEN** the store is occupied and a save carries an input that the command's own validation refuses, such as a field value outside the collection schema, a row named by its record id where the edit needs its row id, or an episode entry over its length limit
-- **THEN** the service returns that validation refusal at once, with the same code and remediation that commit would give
-- **AND** it issues no receipt, so no failure appears later for the caller to miss
+- **WHEN** a covered save carries an input that a check of the request alone refuses, such as a Source `custody_only` value that is not a boolean
+- **THEN** the service returns that refusal at once, with the same code and remediation that commit would give
+- **AND** it issues no receipt
+
+#### Scenario: A refusal that reads vault state comes from the replay
+
+- **WHEN** a covered Source save names a sensitivity class, a Source kind or a destination that the vault decides
+- **AND** an earlier queued save is still open
+- **THEN** the service accepts the save and returns its reference without reading that vault state
+- **AND** the replay applies the save, or settles its receipt as failed with the command's own refusal
 
 ### Requirement: The same receipt resolves to one terminal outcome
 
@@ -42,13 +49,13 @@ The service SHALL settle each accepted reference as committed or failed with a r
 - **WHEN** the service recovers a write whose canonical effect cannot be proved or ruled out
 - **THEN** its reference reports a failed settlement with an unknown commit outcome
 - **AND** a matching resend returns the same reference without executing another write
-- **AND** the next save's notice does not claim that the unresolved save wrote nothing
+- **AND** no reply claims that the unresolved save wrote nothing
 
 #### Scenario: A caller guesses another caller's receipt
 
 - **WHEN** a different account requests an accepted reference
 - **THEN** the lookup yields the same response as a missing reference
-- **AND** the receipt is absent from that caller's lists and failure notices
+- **AND** the receipt is absent from that caller's lists and `unsettled_writes`
 
 #### Scenario: A caller resends a write after an upgrade
 
@@ -61,6 +68,17 @@ The service SHALL settle each accepted reference as committed or failed with a r
 - **THEN** the ingress does not use pre-dispatch acceptance for that identity
 - **AND** rollback to inline execution still returns any existing intake receipt for a matching resend
 
+### Requirement: An acknowledgement-pending covered save names its receipt
+
+A `MUTATION_ACKNOWLEDGEMENT_PENDING` refusal of a covered save SHALL carry the `queued_write.ref` that settles with that save. This change leaves that refusal unchanged, without a reference, on stdio, the CLI, REST calls without an idempotency key, Cloud cells and delegated sessions, and when a check refuses after the write returned.
+
+#### Scenario: An identical covered save is still executing
+
+- **WHEN** a covered save arrives while an earlier claim on the same identity is still executing
+- **AND** the reply is `MUTATION_ACKNOWLEDGEMENT_PENDING`
+- **THEN** the refusal carries a `queued_write.ref`
+- **AND** checking that reference reports the outcome of the earlier claim once it settles, without running the write again
+
 ### Requirement: Admission remains bounded under backlog
 
 The service SHALL bound accepted work by its configured open-save count and retained bytes. Attachment preparations SHALL reserve capacity before writing bytes and transfer it to the receipt at acceptance. A save beyond either bound SHALL receive a retryable refusal before acceptance. Existing receipts keep their order and report the reason while a temporary dependency keeps them waiting.
@@ -71,39 +89,66 @@ The service SHALL bound accepted work by its configured open-save count and reta
 - **THEN** the caller receives the retryable refusal and no accepted reference
 - **AND** the service can still settle receipts already in the queue
 
-### Requirement: Every verified owner login learns of a failed save
+### Requirement: Unsettled saves stay on every reply until their state settles
 
-When a queued save fails, the service SHALL tell the next admitted save of every verified owner login, not only the login that sent it. The originating login SHALL keep the full failure notice. Every other login SHALL receive the count, acceptance time, command and error code of each failed save, and SHALL NOT receive its reference, arguments or outcome details.
+Every recall reply and write reply to an owner caller whose saves may queue SHALL carry an `unsettled_writes` block after its own outcome. The block SHALL list the caller's queued saves that have waited longer than the intake wait and its failed saves that are not dismissed, each with its title or command and its reference, led by one sentence the agent can repeat to the user. A save SHALL leave the block only when it is applied, or failed and dismissed. The service SHALL record no delivery.
 
-#### Scenario: A save from one client fails and another client saves later
+#### Scenario: A failed save stays on every reply until it is dismissed
 
-- **WHEN** a save sent by one owner client fails and a different owner client makes its next admitted save
-- **THEN** that response tells the second client that one save from another client failed, with its time, command and error code
-- **AND** it withholds the failed save's reference and arguments
+- **WHEN** a queued edit fails because its page changed
+- **AND** the login that sent it then recalls and saves twice
+- **THEN** each of those replies starts with its own outcome and names the failed edit with its reference in `unsettled_writes`
+- **AND** the block leads with a sentence such as "1 save from earlier is not saved yet: <title>. Check it before you tell the user it is saved."
+- **AND** after the owner dismisses the failed edit, the next reply carries no `unsettled_writes` block
 
-#### Scenario: The originating login saves again
+#### Scenario: A reply that does not arrive loses nothing
 
-- **WHEN** the login that sent a failed save makes its next admitted save
-- **THEN** it receives the full failure notice with the reference it can check
+- **WHEN** a reply that carries `unsettled_writes` times out before it reaches the caller
+- **THEN** the caller's next reply names the same unsettled saves
 
-### Requirement: Each login hears of each failure once
+#### Scenario: A queued save is named until it applies
 
-Each verified owner login SHALL receive each failure notice once. The service SHALL track delivery with one cursor per login over failed saves, so delivery cost does not grow with the number of logins times the number of failures.
+- **WHEN** a login's save is still queued after its reply returned the receipt and the intake wait has passed
+- **THEN** that login's replies name it in `unsettled_writes`
+- **AND** once it is applied, the replies no longer name it
 
-#### Scenario: A login saves twice after a failure
+#### Scenario: Many unsettled saves stay bounded
 
-- **WHEN** a login has received the notice for a failed save and makes another admitted save
-- **THEN** the second response carries no notice for that failure
+- **WHEN** a login has more unsettled saves than the block lists
+- **THEN** the block lists the bounded number and gives the totals of queued and failed saves
 
-### Requirement: The owner list shows the newest failures
+#### Scenario: An unreadable intake is not reported as settled
 
-The local administrative intake list and the owner's queued-write review SHALL list failed saves newest first and SHALL page through the rest. A list cut at its limit SHALL say how many failed saves it left out.
+- **WHEN** the intake store cannot be read, or the issuer cannot confirm the login, during a recall or a save
+- **THEN** the reply marks `unsettled_writes` unknown instead of omitting it
+- **AND** it names no save
+
+#### Scenario: Replays and delegated sessions do not see the block
+
+- **WHEN** the drainer replays a queued save, or a delegated session of the owner recalls or saves
+- **THEN** that reply carries no `unsettled_writes` block and changes nothing that a later reply shows
+
+### Requirement: Other owner logins see only a count of failed saves
+
+The `unsettled_writes` block of every verified login of the owner account SHALL give the number of failed saves that the owner's other logins sent and that are not dismissed. It SHALL carry no title, argument, reference or time of those saves. It SHALL name the owner's local `evermatter intake list` as the next step for them.
+
+#### Scenario: Another login of the owner sees only a count
+
+- **WHEN** a save that one owner client sent fails
+- **AND** a second owner client recalls or saves
+- **THEN** the second client's reply says that one save from another login failed and names `evermatter intake list`
+- **AND** the reply carries no title, argument, reference or time of that save
+
+### Requirement: Owner lists show the newest failures first
+
+`review_memory(mode="queued-write")` and the local `evermatter intake list` SHALL list open saves in arrival order, then failed saves with the most recently accepted first. Each open save SHALL keep its queue position, counted in arrival order whatever the display order. A list cut at its limit SHALL keep its counts, set `truncated`, and return a `continuation` that reads the next page without repeating a save.
 
 #### Scenario: More failed saves wait than one page holds
 
 - **WHEN** more failed saves wait than the list limit
-- **THEN** the first page holds the newest failed saves
-- **AND** the response gives the total and a continuation for the older ones
+- **THEN** the first page lists the open saves with their queue positions and then the most recently accepted failed saves
+- **AND** the page gives the total and a `continuation`
+- **AND** the call with that `continuation` lists the older failed saves without repeating a save
 
 ## MODIFIED Requirements
 
@@ -156,3 +201,85 @@ After setup, an idle drainer SHALL preserve vault identities and check for saves
 - **AND** pre-dispatch admission is off
 - **THEN** startup does not scan the failures or write to the intake
 - **AND** the first eligible save prepares the retry indexes and checks the retained failures before it can execute
+
+### Requirement: Callers can read a queued save's outcome
+
+`review_memory(mode="queued-write")` SHALL list open saves in arrival order, then failed saves newest first, bounded by `limit`. With `ref` it SHALL return that save's state (`queued`, `applying`, `applied` or `failed`), its attempts, its compact outcome when applied, its refusal when failed, and its arguments while queued or failed. `coordination_status` SHALL report the queued, applying and failed counts and the age of the oldest queued save, or `unknown` when the store cannot be read.
+
+#### Scenario: A later session checks a queued save
+
+- **WHEN** a save was queued in one session
+- **AND** a later session reads its `ref` after the save landed
+- **THEN** the read reports `applied` with the compact outcome of the commit
+
+#### Scenario: An unreadable store is not reported as empty
+
+- **WHEN** the intake store cannot be read
+- **THEN** `coordination_status` reports the intake as `unknown`, not as zero saves
+
+### Requirement: The originating login owns connector receipt disclosure
+
+A signed personal receipt SHALL be available only to its originating owner account, client, and login, or to local administrative recovery. The issuer SHALL verify the login before connector release. Lookup SHALL give identical results for missing and out-of-scope receipts. Lists, counts, and `unsettled_writes` SHALL apply the same authority, except that every verified owner login receives the count of failed saves that other logins sent, with no detail of those saves.
+
+#### Scenario: Another owner client checks a receipt
+
+- **WHEN** a second client on the owner account asks for the first client's receipt
+- **THEN** the result matches a missing reference
+- **AND** the second client does not see the receipt in lists or in the counts of its own saves
+- **AND** the second client's `unsettled_writes` counts the receipt only when it failed and is not dismissed, without its title, arguments, reference or time
+
+#### Scenario: A newly signed-in client retries an older login's save
+
+- **WHEN** the same client resends a recognised write using the same original identity after signing in again
+- **THEN** the service preserves the earlier save's eligible execution claim
+- **AND** the response does not disclose the earlier login's reference, arguments, or outcome
+
+#### Scenario: The issuer cannot confirm a previously valid login
+
+- **WHEN** a connector has cached evidence for a login that the issuer cannot confirm
+- **THEN** the connector receives no receipt reference, arguments, outcome, counts, or unsettled saves
+- **AND** a lookup that the service could not verify before reading a receipt, or a list or resend that it could not verify, returns a retryable refusal, not a missing reference
+- **AND** a status reply marks only its intake counts unknown
+- **AND** the next reply that confirms the login names the unsettled saves that this reply could not disclose
+
+#### Scenario: A token refresh keeps the same login
+
+- **WHEN** a connector refreshes its token and the issuer confirms the same login
+- **THEN** that login can still check its receipt
+- **AND** a resend using the same original identity runs no new write
+- **AND** the resend returns the receipt when the service can verify the stored login
+
+#### Scenario: An owner recovers a legacy receipt
+
+- **WHEN** an owner uses the existing local administrative intake command to open a receipt with no verified client binding
+- **THEN** the receipt remains available with the recorded outcome and arguments
+- **AND** an authenticated connector cannot look up the legacy receipt through a different ingress
+
+#### Scenario: A refresh leaves older access identifiers outside the index
+
+- **WHEN** a verified login's indexed results may omit older access identifiers
+- **THEN** lists, counts, and `unsettled_writes` mark their coverage partial and withhold queue position
+- **AND** a login with no older access identifier gets complete coverage and its queue position
+- **AND** the drainer can restore exact lookup after it verifies an older access identifier with the issuer
+- **AND** matching a reference starts no issuer lookup for that reference
+
+#### Scenario: Two older receipts precede a token refresh
+
+- **WHEN** a legacy receipt for a previous access identifier lacks a stored family
+- **AND** the latest retained receipt for that write identity belongs to another login
+- **THEN** the original login can recover the earlier receipt by exact reference
+- **AND** a resend that cannot verify the earlier receipt runs no new write
+
+#### Scenario: A legacy owner ingress asks for a signed receipt
+
+- **WHEN** a legacy owner ingress without a client login asks for a personal connector's receipt
+- **THEN** the lookup matches a missing reference
+- **AND** the local administrative recovery command can still read the receipt
+
+## REMOVED Requirements
+
+### Requirement: The next save names failed queued saves
+
+**Reason**: A notice named once was lost with a reply that never arrived, and it reached only the login whose save carried it. "Unsettled saves stay on every reply until their state settles" and "Other owner logins see only a count of failed saves" replace it.
+
+**Migration**: Read `unsettled_writes` instead of `queued_writes_failed`. A save leaves the block when it is applied, or when it failed and the owner dismisses it.

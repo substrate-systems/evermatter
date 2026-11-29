@@ -1,6 +1,6 @@
 ## Prerequisite
 
-Use the shipped `retain-failed-write-receipts` and `scope-queued-write-receipts` contracts before enabling pre-dispatch intake.
+Use the shipped `retain-failed-write-receipts` and `scope-queued-write-receipts` contracts before enabling pre-dispatch intake. Archive `scope-queued-write-receipts` before this change: its connector disclosure requirement is the base of this change's MODIFIED block.
 
 ## 1. Receipt settlement
 
@@ -22,9 +22,10 @@ Use the shipped `retain-failed-write-receipts` and `scope-queued-write-receipts`
 
 ## 5. Failure visibility
 
-- [ ] 5.1 Refuse at admission every queued save that the command's own validation refuses. Verify a schema enum value, a record id used as a row id, and an oversized episode entry each return the commit refusal with no receipt while the store is held.
-- [ ] 5.2 Tell every verified owner login once about a failed save, with a content-free notice for logins that did not send it. Verify two clients under one owner, a revoked login, and per-login once-only delivery.
-- [ ] 5.3 List failed saves newest first with a continuation in the local intake command and the owner's queued-write review. Verify a page cut at its limit reports the total.
+- [ ] 5.1 Leave refusals that read vault state to the replay on the fetched Source path. Keep the argument-only and declared value refusals immediate. Verify that a Source whose sensitivity class an earlier queued save creates is accepted and then applied.
+- [ ] 5.2 Replace the once-only failure notice with an `unsettled_writes` block on every recall and write reply, read from the intake on each reply. Verify own saves stay named until applied or dismissed, a reply that timed out loses nothing, another owner login sees only a count, and an unreadable intake shows unknown.
+- [ ] 5.3 List failed saves newest first with a continuation in the local intake command and the owner's queued-write review. Verify that open saves keep their queue positions, a page cut at its limit reports the total, and the continuation repeats no save.
+- [ ] 5.4 Give a covered save's `MUTATION_ACKNOWLEDGEMENT_PENDING` refusal the reference of the receipt that settles with it. Verify the reference settles to the first claim's outcome without a second write.
 
 ## 4. Integration
 
