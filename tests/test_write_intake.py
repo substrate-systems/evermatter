@@ -1745,6 +1745,45 @@ def test_legacy_alias_backfill_skips_logins_without_rotating_access_ids(vault: P
     assert [access.may_need_alias(binding) for binding in bindings] == [False, False, True]
 
 
+def test_a_queued_ref_has_no_position_when_failures_fill_its_first_page(vault: Path) -> None:
+    access = write_intake.write_intake_access
+    owner = replace(local_owner_principal(surface="mcp"), administrative_ingress=False)
+    record = write_intake.principal_record(owner)
+    with write_intake._write(vault, create=True) as database:
+        assert access.ensure_index(database)
+        database.executemany(
+            "INSERT INTO intake (id, command, principal, state, accepted_at, updated_at, next_attempt_at) "
+            "VALUES (?, 'remember', ?, 'failed', 1, 1, 1)",
+            ((f"{seq:032x}", json.dumps(record)) for seq in range(write_intake._LIST_LIMIT)),
+        )
+        queued = database.execute(
+            "INSERT INTO intake (id, command, principal, state, accepted_at, updated_at, next_attempt_at) "
+            "VALUES ('queued', 'remember', ?, 'queued', 1, 1, 1)", (json.dumps(record),),
+        ).lastrowid
+        assert write_intake._position(database, queued, access.scopes(record)) is None
+        database.execute("DELETE FROM intake WHERE seq = 1")
+        assert write_intake._position(database, queued, access.scopes(record)) == 1
+
+
+def test_applied_expiry_removes_one_batch_and_keeps_failed_saves(vault: Path) -> None:
+    access = write_intake.write_intake_access
+    old = time.time() - write_intake.APPLIED_RETENTION_SECONDS - 10
+    with write_intake._write(vault, create=True) as database:
+        assert access.ensure_index(database)
+        database.executemany(
+            "INSERT INTO intake (id, command, principal, state, accepted_at, updated_at, next_attempt_at, finished_at) "
+            "VALUES (?, 'remember', '{}', ?, 1, 1, 1, ?)",
+            [(str(seq), "applied", old) for seq in range(write_intake._APPLIED_PRUNE_ROWS + 2)]
+            + [("recent", "applied", time.time()), ("failed", "failed", old)],
+        )
+    write_intake._prune_applied(vault)
+    with write_intake._store(vault, mode="read") as database:
+        ids = {row[0] for row in database.execute("SELECT id FROM intake")}
+        counts = {row[0]: row[1] for row in database.execute("SELECT state, n FROM intake_receipt_counts")}
+    assert ids == {str(write_intake._APPLIED_PRUNE_ROWS), str(write_intake._APPLIED_PRUNE_ROWS + 1), "recent", "failed"}
+    assert counts == {"applied": 3, "failed": 1}
+
+
 def test_oauth_refresh_keeps_the_original_receipt_and_retry_identity(vault, tmp_path, managers, drainer, monkeypatch):
     from types import SimpleNamespace
 
@@ -2026,6 +2065,7 @@ def test_another_login_does_not_consume_a_failure_notice(
 def test_scope_backfill_resumes_with_a_queued_head_and_unavailable_alias_issuer(vault, managers, drainer, monkeypatch):
     _, holder = managers
     sender = replace(local_owner_principal(surface="mcp"),
+                     issuer_family="mcp-oauth:fixture",
                      client_binding=ClientBinding("https://issuer.invalid", "client-one"),
                      origin_session=OriginSessionBinding("earlier-access", "1", "mcp"))
     refreshed = replace(sender, origin_session=OriginSessionBinding("refreshed-access", "1", "mcp"))

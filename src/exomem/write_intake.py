@@ -92,6 +92,7 @@ _REQUEST_NAMESPACE = uuid.UUID("5d1f3c62-8a7e-4f0b-9c2d-6e4b1a7f3c90")
 
 MAX_ARGUMENT_BYTES = 4 * 1024 * 1024
 APPLIED_RETENTION_SECONDS = 7 * 24 * 60 * 60.0
+_APPLIED_PRUNE_ROWS = 64
 FIRST_BACKOFF_SECONDS = 1.0
 MAX_BACKOFF_SECONDS = 30.0
 #: Long enough for an ordinary boundary wait (99% of direct commits waited under 1.6 s on a busy
@@ -1209,6 +1210,7 @@ def _apply_in_context(vault_root: Path, claim: _Claim, stop: threading.Event | N
     outcome = _replay(vault_root, claim, stop=stop)
     if outcome[0] == APPLIED:
         _with_store_retry(lambda: _finish_applied(vault_root, claim, outcome[1]))
+        _prune_applied(vault_root)
     elif outcome[0] == QUEUED:
         _with_store_retry(lambda: _requeue(vault_root, claim, outcome[1]))
     else:
@@ -1358,16 +1360,31 @@ def _finish_applied(vault_root: Path, claim: _Claim, result: Any) -> None:
             "updated_at = ?, finished_at = ? WHERE id = ? AND state = ? AND generation = ?",
             (APPLIED, _report_json(_bounded_outcome(result)), now, now, claim.id, APPLYING, claim.generation),
         ).rowcount
-        conn.execute(
-            "DELETE FROM intake WHERE state = ? AND finished_at < ?",
-            (APPLIED, now - APPLIED_RETENTION_SECONDS),
-        )
     if not finished:
         log.warning("write intake dropped a stale finish of %s", claim.id)
         return
     expires_at = now + claim.origin_ttl if claim.origin_ttl is not None else None
     _note_finished(vault_root, claim.origin, claim.id, expires_at, state=APPLIED)
     log.info("write intake applied %s", claim.id)
+
+
+def _prune_applied(vault_root: Path) -> None:
+    """After settlement, remove one indexed expiry batch without delaying its commit."""
+    cutoff = time.time() - APPLIED_RETENTION_SECONDS
+    aged = "FROM intake_scoped_receipts WHERE state = 'applied' AND finished_at < ?"
+    now = time.monotonic()
+    lock_deadline = now + _SCOPE_INDEX_LOCK_SECONDS
+    try:
+        with _store(vault_root, mode="read", deadline=lock_deadline) as conn:
+            if not write_intake_access.indexed(conn) or conn.execute(f"SELECT 1 {aged} LIMIT 1", (cutoff,)).fetchone() is None:
+                return
+        with _write(vault_root, deadline=lock_deadline, work_deadline=lock_deadline + _SCOPE_BATCH_SECONDS) as conn:
+            conn.execute(
+                f"DELETE FROM intake WHERE seq IN (SELECT seq {aged} ORDER BY finished_at, seq LIMIT ?)",
+                (cutoff, _APPLIED_PRUNE_ROWS),
+            )
+    except Exception:  # noqa: BLE001 - cleanup cannot undo the committed settlement
+        log.debug("write intake could not prune an expired batch", exc_info=True)
 
 
 def _finish_failed(vault_root: Path, claim: _Claim, code: str, refusal: Mapping[str, Any]) -> None:
@@ -1751,13 +1768,13 @@ def _position(conn: sqlite3.Connection, seq: int, scopes: write_intake_access.Sc
         return conn.execute(
             "SELECT COUNT(*) FROM intake WHERE state IN (?, ?) AND seq <= ?", (*_OPEN_STATES, seq)
         ).fetchone()[0]
-    if len(scopes) > 1 or not write_intake_access.indexed(conn):
+    if len(scopes) != 1 or not write_intake_access.indexed(conn):
         return None
-    observed = sum(conn.execute(
-        "SELECT COUNT(*) FROM (SELECT 1 FROM intake_scoped_receipts WHERE receipt_scope = ? AND state IN (?, ?) "
-        "AND seq <= ? LIMIT ?)", (scope, *_OPEN_STATES, seq, _LIST_LIMIT + 1),
-    ).fetchone()[0] for scope in scopes)
-    return observed if observed <= _LIST_LIMIT else None
+    per_state = [conn.execute(
+        "SELECT COUNT(*) FROM (SELECT 1 FROM intake_scoped_receipts WHERE receipt_scope = ? AND state = ? "
+        "AND seq <= ? LIMIT ?)", (scopes[0], state, seq, _LIST_LIMIT + 1),
+    ).fetchone()[0] for state in (*_OPEN_STATES, FAILED)]
+    return sum(per_state[:len(_OPEN_STATES)]) if sum(per_state) <= _LIST_LIMIT else None
 
 
 def _receipt(row: sqlite3.Row, *, position: int | None) -> dict[str, Any]:

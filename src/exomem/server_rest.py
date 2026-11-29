@@ -16,6 +16,7 @@ from typing import Any
 
 from fastmcp import FastMCP
 from pydantic import TypeAdapter
+from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 from starlette.responses import JSONResponse
@@ -353,16 +354,16 @@ def register_rest_facade(
             return None
         return data if isinstance(data, dict) else None
 
-    def _observe_rest(tool: str, *, outcome: str, started: float | None,
+    def _observe_rest(tool: str, *, outcome: str, duration_ms: float | None = None,
                       request_id: str | None = None) -> None:
         try:
             from . import latency_watch
 
             latency_watch.observe(
                 tool=tool, client=None, deep=False, surface="rest", outcome=outcome,
-                total_ms=(time.perf_counter() - started) * 1000 if started is not None else None,
+                total_ms=duration_ms,
                 correlated=bool(request_id and request_id != "unknown"),
-                excluded=started is None,
+                excluded=duration_ms is None,
             )
         except Exception:  # noqa: BLE001 - observation must not change a REST response
             from . import latency_watch
@@ -384,7 +385,7 @@ def register_rest_facade(
             if local_grant is None:
                 gate, principal_scope = _rest_gate(request)
                 if gate is not None:
-                    _observe_rest(_cmd.name, outcome="refused", started=None)
+                    _observe_rest(_cmd.name, outcome="refused")
                     return gate
             else:
                 principal_scope = None
@@ -403,7 +404,7 @@ def register_rest_facade(
                 or "cell_id" in request.query_params
                 or "authorization_session_id" in request.query_params
             ):
-                _observe_rest(_cmd.name, outcome="refused", started=None)
+                _observe_rest(_cmd.name, outcome="refused")
                 return _rest_err(
                     "AUTHORIZATION_SESSION_UNAVAILABLE",
                     "authorization session is unavailable",
@@ -411,7 +412,7 @@ def register_rest_facade(
                 )
             request_carrier = authorization_transport.current_request_authorization_carrier()
             if request_carrier is None or request_carrier.is_invalid:
-                _observe_rest(_cmd.name, outcome="refused", started=None)
+                _observe_rest(_cmd.name, outcome="refused")
                 return _rest_err(
                     "AUTHORIZATION_SESSION_UNAVAILABLE",
                     "authorization session is unavailable",
@@ -422,6 +423,7 @@ def register_rest_facade(
             )
             t0 = time.perf_counter()
             outcome = "error"
+            observation_deferred = False
             try:
                 try:
                     from .governance import principal as principal_module
@@ -558,8 +560,15 @@ def register_rest_facade(
                             result = await write_intake_access.bounded_reference_response(bound_principal, prepare_reference)
                             if result is None:
                                 raise write_intake._receipt_unavailable()
-                            outcome = "ok"
-                            _log_rest_success(tool=_cmd.name, duration_ms=round((time.perf_counter() - t0) * 1000, 2))
+                            elapsed_ms = (time.perf_counter() - t0) * 1000
+
+                            def record_success() -> None:
+                                _log_rest_success(tool=_cmd.name, duration_ms=round(elapsed_ms, 2))
+                                _observe_rest(_cmd.name, outcome="ok", duration_ms=elapsed_ms, request_id=request_id)
+
+                            # Send the authorized receipt before any telemetry can block.
+                            result.background = BackgroundTask(record_success)
+                            observation_deferred = True
                             return result
                         with write_intake.receipt_delivery() as delivery:
                             result = await run_in_threadpool(invoke_bound)
@@ -643,7 +652,11 @@ def register_rest_facade(
                 return response
 
             finally:
-                _observe_rest(_cmd.name, outcome=outcome, started=t0, request_id=request_id)
+                if not observation_deferred:
+                    _observe_rest(
+                        _cmd.name, outcome=outcome, duration_ms=(time.perf_counter() - t0) * 1000,
+                        request_id=request_id,
+                    )
 
         _served.__name__ = f"_api_{exposed_name}"
 

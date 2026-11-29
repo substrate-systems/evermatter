@@ -710,9 +710,11 @@ async def test_rest_on_local_ingress_does_not_need_the_rest_key_configured(
 async def test_signed_rest_checks_receipt_authority_at_delivery(
     real_worker: _RealWorker, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    import asyncio
     import json
+    import threading
 
-    from exomem import auth_sessions, write_intake, writer_lease
+    from exomem import auth_sessions, latency_watch, metrics, write_intake, writer_lease
 
     identifier = "c" * 32
     ref = write_intake.ref_for(identifier)
@@ -754,7 +756,36 @@ async def test_signed_rest_checks_receipt_authority_at_delivery(
             unreadable = True
         return sequence
 
+    app = real_worker.app
+    sent_receipts = []
+    counters_after_send = []
+    observer_entered = threading.Event()
+    release_observer = threading.Event()
+    inc_counter, observe = metrics.inc_counter, latency_watch.observe
+
+    async def watch_receipt_send(scope, receive, send):
+        async def capture(message):
+            await send(message)
+            if message["type"] == "http.response.body" and ref.encode() in message["body"]:
+                sent_receipts.append(json.loads(message["body"]))
+
+        await app(scope, receive, capture)
+
+    def count_success(name, labels=None, value=1):
+        if name == "exomem_tool_calls_total" and labels == {"tool": "review_memory", "outcome": "success"}:
+            counters_after_send.append(bool(sent_receipts))
+        inc_counter(name, labels, value)
+
+    def block_success_observer(**fields):
+        if (fields["surface"], fields["tool"], fields["outcome"]) == ("rest", "review_memory", "ok"):
+            observer_entered.set()
+            release_observer.wait(3)
+        observe(**fields)
+
+    real_worker.app = watch_receipt_send
     monkeypatch.setattr(auth_sessions, "origin_login_state_sync", authority)
+    monkeypatch.setattr(latency_watch, "observe", block_success_observer)
+    monkeypatch.setattr(metrics, "inc_counter", count_success)
     monkeypatch.setattr(writer_lease, "invoke_command", completed_read)
     monkeypatch.setattr(write_intake, "_exact_reference_sequence", locate_receipt)
     async with _real_doors(real_worker) as doors:
@@ -763,7 +794,16 @@ async def test_signed_rest_checks_receipt_authority_at_delivery(
                 "authorization": f"Bearer {real_worker.local_token}",
             }, json={"mode": "queued-write", "ref": selected})
 
-        assert (await poll(ref)).json()["data"]["queued_write"]["ref"] == ref
+        polling = asyncio.create_task(poll(ref))
+        try:
+            assert await asyncio.to_thread(observer_entered.wait, 5)
+            assert counters_after_send == [True]
+            assert sent_receipts[0]["data"]["queued_write"]["ref"] == ref
+            assert not polling.done()
+        finally:
+            release_observer.set()
+            response = await polling
+        assert response.json() == sent_receipts[0]
         unreadable = True
         present = await poll(ref)
         missing_ref = write_intake.ref_for("d" * 32)

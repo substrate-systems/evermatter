@@ -336,7 +336,8 @@ def _project(row: str) -> str:
         ELSE json_array({fields}, COALESCE('{_FAMILY_PREFIX}' || json_extract({principal}, '$.receipt_family'),
                                          json_extract({principal}, '$.origin_session.session_id'))) END"""
     alias = f"(SELECT family_scope FROM intake_legacy_aliases WHERE access_scope = ({scope}))"
-    return f"{row}.seq, {scope}, {alias}, {row}.origin, {row}.state, {row}.named_at, {row}.finished_at + {row}.origin_ttl"
+    return (f"{row}.seq, {scope}, {alias}, {row}.origin, {row}.state, {row}.named_at, {row}.finished_at, "
+            f"{row}.finished_at + {row}.origin_ttl")
 
 
 def _alias_eligible(principal: str) -> str:
@@ -366,7 +367,7 @@ def _install_scope_schema(conn: sqlite3.Connection) -> None:
     conn.execute("CREATE TABLE intake_scope_progress (cursor INTEGER NOT NULL, ready INTEGER NOT NULL)")
     conn.execute("INSERT INTO intake_scope_progress VALUES (0, 0)")
     conn.execute("CREATE TABLE intake_scoped_receipts (seq INTEGER PRIMARY KEY, receipt_scope TEXT, alias_scope TEXT, "
-                 "origin TEXT, state TEXT NOT NULL, named_at REAL, expires_at REAL)")
+                 "origin TEXT, state TEXT NOT NULL, named_at REAL, finished_at REAL, expires_at REAL)")
     conn.execute("CREATE INDEX intake_receipt_scope ON intake_scoped_receipts(receipt_scope, state, seq)")
     conn.execute("CREATE INDEX intake_receipt_scope_sequence ON intake_scoped_receipts(receipt_scope, seq)")
     conn.execute("CREATE INDEX intake_receipt_retry_scope "
@@ -379,6 +380,7 @@ def _install_scope_schema(conn: sqlite3.Connection) -> None:
                  "WHERE alias_scope IS NOT NULL")
     conn.execute("CREATE INDEX intake_receipt_notice ON intake_scoped_receipts(receipt_scope) "
                  "WHERE state = 'failed' AND named_at IS NULL")
+    conn.execute("CREATE INDEX intake_applied_retention ON intake_scoped_receipts(finished_at, seq) WHERE state = 'applied'")
     conn.execute("CREATE TABLE intake_legacy_aliases (access_scope TEXT PRIMARY KEY, principal TEXT NOT NULL, "
                  "family_scope TEXT, done INTEGER NOT NULL DEFAULT 0, retry_at REAL NOT NULL DEFAULT 0, "
                  "projection_cursor INTEGER NOT NULL DEFAULT 0)")
@@ -407,7 +409,8 @@ def _install_scope_schema(conn: sqlite3.Connection) -> None:
     conn.execute(f"CREATE TRIGGER intake_project_update AFTER UPDATE OF state, named_at, principal, origin, "
                  f"finished_at, origin_ttl ON intake BEGIN {projection} ON CONFLICT(seq) DO UPDATE SET "
                  "receipt_scope=excluded.receipt_scope, origin=excluded.origin, state=excluded.state, "
-                 "alias_scope=excluded.alias_scope, named_at=excluded.named_at, expires_at=excluded.expires_at; END")
+                 "alias_scope=excluded.alias_scope, named_at=excluded.named_at, finished_at=excluded.finished_at, "
+                 "expires_at=excluded.expires_at; END")
 
 
 def ensure_index(conn: sqlite3.Connection) -> bool:

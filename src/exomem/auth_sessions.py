@@ -22,6 +22,7 @@ import sqlite3
 import time
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from dataclasses import asdict, dataclass, field, replace
 from enum import Enum
 from pathlib import Path
@@ -1253,12 +1254,14 @@ class SessionAuthority:
         for the same client. A session without an expiry has no family and is
         rechecked as ``validate_binding`` does.
         """
-        record = await self._bound_record(
-            session_id=session_id, generation=generation, client_id=client_id,
-        )
-        if record is None:
-            return None
-        return await self._validate_record_authoritatively(record, outlive_access_token=True)
+        raw = self._storage.raw
+        async with raw.connected_lookup() if isinstance(raw, RemoteOAuthStorage) else nullcontext():
+            record = await self._bound_record(
+                session_id=session_id, generation=generation, client_id=client_id,
+            )
+            if record is None:
+                return None
+            return await self._validate_record_authoritatively(record, outlive_access_token=True)
 
     async def _validate_record_authoritatively(
         self, record: SessionRecord, *, outlive_access_token: bool = False,
@@ -1274,7 +1277,10 @@ class SessionAuthority:
         if not self._identity_allowed(record.github_user_id):
             logger.info("event=session_rejected reason=identity_not_allowed")
             return None
-        if record.generation != await self.current_generation():
+        family_login = outlive_access_token and record.schema_version == _ACCESS_SCHEMA_VERSION
+        # The final family check reads the authoritative generation after both bound records.
+        # Bearer validation keeps its early check so a later outage cannot mask a revocation.
+        if not family_login and record.generation != await self.current_generation():
             logger.info("event=session_rejected reason=generation_mismatch")
             return None
         if record.schema_version == _ACCESS_SCHEMA_VERSION:
@@ -1291,9 +1297,18 @@ class SessionAuthority:
             if record.family_id is None:
                 logger.info("event=session_rejected reason=missing_refresh_family")
                 return None
-            family = await self._load_family(record.family_id)
+            try:
+                family = await self._load_family(record.family_id)
+            except SessionStoreUnavailable:
+                # A revoked generation is definitive even when its old family cannot be read.
+                if family_login and record.generation != await self.current_generation():
+                    return None
+                raise
             if family is None:
                 logger.info("event=session_rejected reason=refresh_family_absent")
+                return None
+            if family_login and family.generation != record.generation:
+                logger.info("event=session_rejected reason=refresh_family_generation_mismatch")
                 return None
             if not await self._family_is_active(family):
                 logger.info(
