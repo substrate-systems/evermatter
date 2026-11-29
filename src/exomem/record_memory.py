@@ -17,6 +17,7 @@ from . import (
     record_governance,
     record_history,
     records,
+    request_budget,
     structured_collections,
     writer_lease,
 )
@@ -164,7 +165,8 @@ def record_memory(
             is rejected and reports every would-be outcome; `skip` commits the rest.
         import_request: import only, for a store-routed collection: a durable job
             streams one preserved Sources/Evidence file in bounded batches; store-mode
-            `describe` carries its contract.
+            `describe` carries its contract and read_instructions(topic="records.import")
+            teaches every mode and format with a worked call.
         query: query only, for a store-routed collection: a typed v1 query object
             instead of the legacy shaping arguments; store-mode `describe` names its
             grammar route.
@@ -264,6 +266,14 @@ def record_memory(
         _invalid_arguments(f"{action} requires item_id, or item_key with expected_container_hash and expected_item_version")
     from .query_engine.errors import QueryError
 
+    assigned_id = None
+    if action in {"create", "validate"} and collection is None and isinstance(manifest_text, str):
+        manifest_text, assigned_id = structured_collections.assign_missing_id(manifest_text)
+        values["manifest_text"] = manifest_text
+    elif action in {"validate", "revise"} and isinstance(manifest_text, str):
+        selected = collection_refs.selected_collection_id(vault_root, collection)
+        manifest_text = structured_collections.fill_collection_id(manifest_text, selected)
+        values["manifest_text"] = manifest_text
     try:
         from .collection_store import preview
 
@@ -275,7 +285,7 @@ def record_memory(
             return _append_creating(vault_root, values, new_collection)
         selected, result = preview.dispatch(vault_root, "records", action, values)
         if selected:
-            return result
+            return structured_collections.note_assigned_id(result, action, assigned_id)
         if action in {"import", "retract"} or query is not None or (action == "query" and item_key is not None):
             # Resolve under the caller's authority first: an absent or withheld selector
             # answers exactly as a sealed store-routed collection does, so the refusal
@@ -307,11 +317,15 @@ def record_memory(
             if collection is not None:
                 return records.validate_collection_revision(vault_root, collection, manifest_text)
             assert manifest_path is not None
-            return records.validate_collection_create(
-                vault_root,
-                manifest_path,
-                manifest_text,
-                scaffold=True if scaffold is None else scaffold,
+            return structured_collections.note_assigned_id(
+                records.validate_collection_create(
+                    vault_root,
+                    manifest_path,
+                    manifest_text,
+                    scaffold=True if scaffold is None else scaffold,
+                ),
+                action,
+                assigned_id,
             )
         if action == "inspect":
             if collection is None:
@@ -957,6 +971,52 @@ def _require_one_history_selector(given: Mapping[str, Any]) -> None:
             "history takes exactly one of " + ", ".join(operation_entries.HISTORY_SELECTORS)
             + (f"; got {', '.join(chosen)}" if chosen else "")
         )
+
+
+def value_refusal(
+    vault_root: Path, arguments: Mapping[str, Any], budget: request_budget.RequestBudget
+) -> OpError | None:
+    """The first declared-value refusal of a plain append or update, or None where its order is unknown.
+
+    The busy intake raises it instead of queueing a save whose replay would refuse the same value
+    (`commands.declared_refusal_before_queueing`, which also decides whether a queued save may change the
+    declaration first). It takes no lock and no store writer, and reads within `budget`. Whatever is not
+    certain answers None, including a disabled route or a row whose guards the writer would refuse first.
+    """
+    from .collection_store import preview
+
+    action = arguments.get("action")
+    values = arguments.get("item") if action == "append" else arguments.get("changes") if action == "update" else None
+    collection = arguments.get("collection")
+    if not isinstance(values, Mapping) or not values or type(collection) is not str:
+        return None
+    if any(arguments.get(name) is not None for name in ("held", "item_id", "new_fields", "new_collection")):
+        return None  # These facade modes prepare a different writer call.
+    root = Path(vault_root)
+
+    def decide(selector, manifest):
+        expected = records.supplied_value_refusal(record_governance.require_records_profile(manifest), values)
+        if expected is None:
+            return None
+        if preview.selected_writer(root, manifest) is None:
+            first = records.file_save_value_refusal(root, manifest, action, arguments)
+        else:
+            call = {**arguments, "collection": selector}
+            del call["action"]
+            first = preview.row_save_refusal(root, "records", action, call, released_manifest=manifest)
+        if first is None or (first.code, first.reason) != (expected.code, expected.reason):
+            return None
+        return first if first.details.get("field") == expected.details.get("field") else None
+
+    refusal = collection_refs.decide_on_declaration(
+        root, collection, budget, profile="records", decide=decide,
+    )
+    if refusal is None:
+        return None
+    return OpError(
+        refusal.code, refusal.reason, collection_refs.RESEND_WITH_A_DECLARED_VALUE,
+        details=_json_safe_details(refusal.details),
+    )
 
 
 def refuse_arguments(detail: str) -> Never:

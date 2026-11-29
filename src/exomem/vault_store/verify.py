@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import sqlite3
+from collections.abc import Collection
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -63,11 +64,14 @@ class Comparison:
     differences: tuple[Difference, ...]
 
 
-def compare_tables(staged: sqlite3.Connection, expected_path: Path) -> Comparison:
+def compare_tables(
+    staged: sqlite3.Connection, expected_path: Path, *, only: Collection[str] | None = None
+) -> Comparison:
     """Compare every derived table of ``staged`` with the one in ``expected_path``, whole table by natural key.
 
     A table that differs is named with the number of differing rows and up to ``KEYS_REPORTED`` of its keys.
     Row ids are surrogates and never compared: a full-text row is read through the key of the row it indexes.
+    ``only`` limits the comparison to those tables, for a database that holds just some of them.
     """
     staged.execute("ATTACH DATABASE ? AS expected", (str(expected_path),))
     try:
@@ -76,7 +80,7 @@ def compare_tables(staged: sqlite3.Connection, expected_path: Path) -> Compariso
             "SELECT name, type FROM pragma_table_list WHERE schema = 'expected' "
             "AND type IN ('table', 'virtual') AND name NOT LIKE 'sqlite_%' ORDER BY name"
         ).fetchall():
-            if table in _BUILD_STAMP_TABLES:
+            if table in _BUILD_STAMP_TABLES or (only is not None and table not in only):
                 continue
             compared.append(table)
             difference = _table_difference(staged, table, indexed=kind == "virtual")
@@ -93,8 +97,8 @@ def _table_difference(
     view = _derived_view(staged, table, indexed=indexed)
     key = " || '|' || ".join(f"COALESCE(CAST({column} AS TEXT), '')" for column in view.key)
     differing = (
-        f"SELECT {view.select} FROM {view.source('main')} EXCEPT SELECT {view.select} FROM {view.source('expected')}",
-        f"SELECT {view.select} FROM {view.source('expected')} EXCEPT SELECT {view.select} FROM {view.source('main')}",
+        f"{view.current} EXCEPT {view.expected}",
+        f"{view.expected} EXCEPT {view.current}",
     )
     rows = sum(staged.execute(f"SELECT COUNT(*) FROM ({sql})").fetchone()[0] for sql in differing)
     if not rows:
@@ -108,48 +112,56 @@ def _table_difference(
 
 @dataclass(frozen=True, slots=True)
 class _View:
-    """The columns that identify a row, the columns compared, and the ``FROM`` clause that gives both."""
+    """The canonical key and the selections that put both sides in the same column order."""
 
     key: tuple[str, ...]
-    select: str
-    from_template: str
-
-    def source(self, schema: str) -> str:
-        return self.from_template.format(schema=schema)
+    current: str
+    expected: str
 
 
 def _derived_view(conn: sqlite3.Connection, table: str, *, indexed: bool) -> _View:
-    columns = [row[1] for row in conn.execute(f'PRAGMA main.table_info("{table}")')]
+    columns = _columns(conn, "expected", table)
     if not indexed:
         key = _natural_key(conn, table, columns)
         compared = key if table in _KEY_ONLY_TABLES else columns
+        current = set(_columns(conn, "main", table))
+        # An older sidecar has no value for a later optional field. Project a
+        # NULL explicitly instead of SQLite interpreting a missing name as text.
+        values = ", ".join(f't."{c}"' if c in current else f'NULL AS "{c}"' for c in compared)
+        expected = ", ".join(f't."{c}"' for c in compared)
         return _View(
             tuple(f'"{c}"' for c in key),
-            ", ".join(f'"{c}"' for c in compared),
-            f'{{schema}}."{table}"',
+            f'SELECT {values} FROM main."{table}" AS t',
+            f'SELECT {expected} FROM expected."{table}" AS t',
         )
     parent = lexstore.FULLTEXT_PARENT_TABLES[table]
-    parent_columns = [row[1] for row in conn.execute(f'PRAGMA main.table_info("{parent}")')]
+    parent_columns = _columns(conn, "expected", parent)
     key = _natural_key(conn, parent, parent_columns)
     # A row left over from a deleted parent has no key, so it differs from the derived rows by its text.
+    values = ", ".join([*(f'p."{c}" AS "{c}"' for c in key), *(f'i."{c}"' for c in columns)])
+    source = f'{{schema}}."{table}" AS i LEFT JOIN {{schema}}."{parent}" AS p ON p.rowid = i.rowid'
     return _View(
         tuple(f'"{c}"' for c in key),
-        ", ".join([*(f'p."{c}" AS "{c}"' for c in key), *(f'i."{c}"' for c in columns)]),
-        f'{{schema}}."{table}" AS i LEFT JOIN {{schema}}."{parent}" AS p ON p.rowid = i.rowid',
+        f"SELECT {values} FROM {source.format(schema='main')}",
+        f"SELECT {values} FROM {source.format(schema='expected')}",
     )
+
+
+def _columns(conn: sqlite3.Connection, schema: str, table: str) -> list[str]:
+    return [row[1] for row in conn.execute(f'PRAGMA {schema}.table_info("{table}")')]
 
 
 def _natural_key(conn: sqlite3.Connection, table: str, columns: list[str]) -> list[str]:
     """The columns of the table's declared primary key, else of its first unique index, else all of them."""
     unique = [
         (origin, name)
-        for _, name, unique_flag, origin, _ in conn.execute(f'PRAGMA main.index_list("{table}")')
+        for _, name, unique_flag, origin, _ in conn.execute(f'PRAGMA expected.index_list("{table}")')
         if unique_flag
     ]
     for wanted in ("pk", "u"):
         for origin, name in unique:
             if origin == wanted:
-                return [row[2] for row in conn.execute(f'PRAGMA main.index_info("{name}")')]
+                return [row[2] for row in conn.execute(f'PRAGMA expected.index_info("{name}")')]
     return columns
 
 
@@ -158,12 +170,20 @@ def projection_differences(staged: sqlite3.Connection, scratch_root: Path) -> li
 
     It writes through the one projection writer, so the check covers the code that later puts pages on disk.
     """
+    from . import relationship_files
+
     differing = []
     # One page body at a time: the cursor streams the rows, so memory holds a page and not the vault.
     for rel, body, sha256 in staged.execute(
         "SELECT path, body, sha256 FROM store_pages ORDER BY path"
     ):
-        written = projection.write_file(scratch_root, rel, body, durable=False).read_bytes()
+        rendered = (
+            relationship_files.splice_block(body, relationship_files.projection_lines(staged, rel))
+            if rel.casefold().endswith(".md") else body
+        )
+        written = relationship_files.strip_block(
+            projection.write_file(scratch_root, rel, rendered, durable=False).read_bytes()
+        )
         if hashlib.sha256(written).hexdigest() != sha256 or written != body:
             differing.append(rel)
     return differing
