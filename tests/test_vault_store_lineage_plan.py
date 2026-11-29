@@ -64,3 +64,44 @@ def test_a_prose_edit_to_an_unbound_page_needs_no_preparation(stored, writer):  
                     visibility=_visibility([]))
     assert not planned.needs_preparation
     assert planned.refusals() == {}
+
+
+def test_a_staged_edit_binds_its_source_and_the_note_inherits_a_later_raise(stored, writer):  # noqa: F811
+    from exomem.vault_store import lineage_stage, page_sensitivity
+
+    write.commit(writer, put(SOURCE, b"---\ntype: source\nsensitivity: [health]\n---\n# Clinic visit\n"))
+    before = "---\ntype: note\n---\n# Report\n"
+    write.commit(writer, put(NOTE, before.encode()))
+    derivation.drain(stored, writer)
+
+    def commit_planned(writes, body_of):
+        planned = _plan(stored, writes, visibility=_visibility([SOURCE, NOTE]))
+        assert planned.refusals() == {} and planned.pending == ()
+        with read.request_snapshot(stored), read.snapshot(stored) as view:
+            base, = view.connection.execute("SELECT generation FROM lineage_head").fetchone()
+        with derivation.scope(stored):
+            staged = lineage_stage.prepare(writer.handle.transaction, planned, base_generation=base,
+                                           commit_paths=[write.path for write in writes], budget_seconds=5)
+        assert staged.sealed
+        write.commit(writer, write.StoreChange(
+            write.Origin.GOVERNED, "test", lineage_preparation=staged.preparation,
+            puts=tuple(write.PagePut(item.path, body_of(item).encode()) for item in writes)))
+        derivation.drain(stored, writer)
+
+    cited = _note("Clinic visit", ["health"])
+    commit_planned([lineage_plan.PageWrite(NOTE, before, cited)], lambda item: item.after)
+
+    def effective(path):
+        with read.request_snapshot(stored), read.snapshot(stored) as view:
+            identity = page_lifetimes.by_path(view.connection, [path])[path].identity
+            proof = page_sensitivity.current(view.connection, [(path, identity)]).get((path, identity))
+        return None if proof is None else proof.classes.effective
+
+    assert effective(NOTE) == frozenset({"health"})
+
+    with read.request_snapshot(stored), read.snapshot(stored) as view:
+        source_before = view.page(SOURCE).body.decode()
+    raised = source_before.replace("sensitivity: [health]", "sensitivity: [health, financial]")
+    commit_planned([lineage_plan.PageWrite(SOURCE, source_before, raised)], lambda item: item.after)
+    assert effective(SOURCE) == frozenset({"health", "financial"})
+    assert effective(NOTE) == frozenset({"health", "financial"})

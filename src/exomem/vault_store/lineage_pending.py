@@ -63,6 +63,14 @@ def create_schema(tx: Connection) -> None:
     ) STRICT, WITHOUT ROWID""")
     tx.execute(f"""CREATE INDEX IF NOT EXISTS lineage_intent_commit_work
         ON lineage_intent_work(generation, path) WHERE revision = {_THIS_WRITE}""")
+    # Identities minted for new pages before their commit. They live with the slot, never in the page
+    # lifetimes, so another write that creates the same path cannot adopt one.
+    tx.execute("""CREATE TABLE IF NOT EXISTS lineage_intent_births (
+        generation INTEGER NOT NULL REFERENCES lineage_intents(generation),
+        path TEXT NOT NULL CHECK (path != ''),
+        identity TEXT NOT NULL UNIQUE CHECK (identity != ''),
+        PRIMARY KEY (generation, path)
+    ) STRICT, WITHOUT ROWID""")
     lineage_bindings.create_schema(tx)
 
 
@@ -115,6 +123,49 @@ def stage_members(tx: Connection, prep: Preparation, identities: Sequence[str]) 
         raise ValueError("A lineage preparation batch exceeds the store's page limit.")
     _require_staging(tx, prep)
     _add_members(tx, prep.generation, identities)
+
+
+def stage_quiet(tx: Connection, prep: Preparation, identities: Sequence[str]) -> None:
+    """Stage roots whose effective classes provably stay the same: they derive again, their dependents do not."""
+    if len(identities) > derivation.BATCH_PAGES:
+        raise ValueError("A lineage preparation batch exceeds the store's page limit.")
+    _require_staging(tx, prep)
+    tx.execute(
+        "INSERT INTO lineage_pending(identity, generation, walked) SELECT value, ?1, 1 FROM json_each(?2) WHERE 1 "
+        "ON CONFLICT DO NOTHING",
+        (prep.generation, json.dumps(list(identities))),
+    )
+
+
+def stage_rekeys(tx: Connection, prep: Preparation, changes: Sequence[lineage_bindings.Change]) -> None:
+    """Stage claims that now name the same target under another key; no page goes pending."""
+    keys = {(entry.binding.dependent, entry.binding.claim) for entry in changes}
+    if len(changes) > derivation.BATCH_PAGES or len(keys) != len(changes):
+        raise ValueError("A binding batch needs distinct claims within the store's page limit.")
+    _require_staging(tx, prep)
+    lineage_bindings.stage(tx, prep.generation, changes)
+
+
+def mint_births(tx: Connection, prep: Preparation, paths: Sequence[str]) -> dict[str, str]:
+    """Mint, or return the already minted, identity of each new page the write creates."""
+    if len(paths) > derivation.BATCH_PAGES:
+        raise ValueError("A lineage preparation batch exceeds the store's page limit.")
+    _require_staging(tx, prep)
+    tx.execute(
+        "INSERT INTO lineage_intent_births(generation, path, identity) "
+        "SELECT ?1, value, lower(hex(randomblob(16))) FROM json_each(?2) WHERE 1 ON CONFLICT DO NOTHING",
+        (prep.generation, json.dumps(list(paths))),
+    )
+    return births(tx, prep, paths)
+
+
+def births(conn: Connection, prep: Preparation, paths: Sequence[str]) -> dict[str, str]:
+    """The identities this preparation minted for the named paths."""
+    return dict(conn.execute(
+        "SELECT path, identity FROM lineage_intent_births WHERE generation = ?1 "
+        "AND path IN (SELECT value FROM json_each(?2))",
+        (prep.generation, json.dumps(list(paths))),
+    ).fetchall())
 
 
 def stage_bindings(tx: Connection, prep: Preparation, changes: Sequence[lineage_bindings.Change]) -> None:
@@ -254,6 +305,12 @@ def discard_preparation(tx: Connection, prep: Preparation) -> bool:
     ).rowcount
     if removed < derivation.BATCH_PAGES:
         removed += tx.execute(
+            "DELETE FROM lineage_intent_births WHERE (generation, path) IN ("
+            "SELECT generation, path FROM lineage_intent_births WHERE generation = ? ORDER BY path LIMIT ?)",
+            (prep.generation, derivation.BATCH_PAGES - removed),
+        ).rowcount
+    if removed < derivation.BATCH_PAGES:
+        removed += tx.execute(
             "DELETE FROM lineage_intent_work WHERE (generation, path, revision) IN ("
             "SELECT generation, path, revision FROM lineage_intent_work WHERE generation = ? "
             "ORDER BY path, revision LIMIT ?)",
@@ -264,6 +321,7 @@ def discard_preparation(tx: Connection, prep: Preparation) -> bool:
     freed = tx.execute(
         "DELETE FROM lineage_intents WHERE generation = ?1 AND NOT EXISTS ("
         "SELECT 1 FROM lineage_pending WHERE generation = ?1) AND NOT EXISTS ("
+        "SELECT 1 FROM lineage_intent_births WHERE generation = ?1) AND NOT EXISTS ("
         "SELECT 1 FROM lineage_intent_work WHERE generation = ?1)",
         (prep.generation,),
     )

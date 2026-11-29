@@ -152,6 +152,7 @@ def plan(
             before_front = before_state.frontmatter
         bound = live.get(identity, {}) if identity else {}
         floor_before, floor_after = _floor(before_front), _floor(after_state.frontmatter)
+        own_before = _listed(before_front, sensitivity_classes.FIELD)
         class_change = _class_sets(before_front) != _class_sets(after_state.frontmatter)
         mechanical = (
             write.before is not None and not class_change and after_claims != before_claims
@@ -181,10 +182,10 @@ def plan(
             targets = {target for _claim, target in bindings if target is not None}
             changes = list(bindings)
         drafts.append((write, identity, after_claims, mechanical, floor_before, floor_after, class_change,
-                       changes, rekeys, targets))
+                       changes, rekeys, targets, own_before))
 
     removed_identities = [page.identity for path, page in held.items() if path in removed]
-    wanted = {target for *_rest, targets in drafts for target in targets}
+    wanted = {target for *_rest, targets, _own in drafts for target in targets}
     wanted.update(identity for _write, identity, *_rest in drafts if identity)
     wanted.update(removed_identities)
     effective, pending, generations = _effective(tx, root, sorted(wanted), reads)
@@ -192,10 +193,11 @@ def plan(
     pages, all_changes, all_rekeys, roots, births = {}, [], [], [], {}
     removed_classes = frozenset().union(*(effective.get(identity, frozenset()) for identity in removed_identities))
     for (write, identity, claims, mechanical, floor_before, floor_after, class_change,
-         changes, rekeys, targets) in drafts:
+         changes, rekeys, targets, own_before) in drafts:
         required = frozenset().union(*(effective.get(target, frozenset()) for target in targets))
         if identity is not None:
-            required |= effective.get(identity, frozenset())
+            # The page's own classes stay its own; removing one is the owner rule's job, not the floor's.
+            required |= effective.get(identity, frozenset()) - own_before
         required |= removed_classes
         pages[write.path] = PagePlan(write.path, identity, claims, mechanical, required, floor_before, floor_after,
                                      class_change)
