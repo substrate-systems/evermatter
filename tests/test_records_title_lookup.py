@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 from test_agent_tool_surface import _call, _session
 from test_collection_store_service import _served_vault, coordinator, offline_create
-from test_collection_store_writer import CID
+from test_collection_store_writer import CID, KEY, OTHER
 from test_collection_store_writer import store as store
 from test_governance_egress import _external, _gov_dir, write_rule, write_scope
 from test_record_memory_query_route import tool
@@ -57,9 +57,9 @@ def add(store, cid, edition, title=TITLE):
     return store.append_record(cid, item={"work_name": title, "edition": edition}, why="Catalogue a work")
 
 
-def lookup(store, *, who=None, **kwargs):
+def lookup(store, *, who=None, title=TITLE, **kwargs):
     return tool(store, "record_memory", owner_principal(surface="mcp") if who is None else who,
-                action="find_title", title=TITLE, **kwargs)
+                action="find_title", title=title, **kwargs)
 
 
 @pytest.fixture(autouse=True)
@@ -148,6 +148,26 @@ def test_small_title_projection_does_not_read_unselected_large_values(store):
     assert [row["details"] for row in result["matches"]] == [{"edition": "First"}]
 
 
+def test_oversized_match_preserves_the_valid_prefix_and_cursor(store):
+    large_fields = {f"annotation_{index}": "x" * 30_000 for index in range(9)}
+    declared = manifest(CID, "Archive").replace("details: [edition]",
+                                               f"details: [edition, {', '.join(large_fields)}]")
+    declared = declared.removesuffix("---\n")
+    declared += "".join(f"    {name}: {{type: string}}\n" for name in large_fields) + "---\n"
+    store.create_collection("Knowledge Base/Records/Archive/_collection.md", declared,
+                            why="Start the catalogue", scaffold=False)
+    store.append_record(CID, item_key=KEY, item={"work_name": TITLE, "edition": "First"}, why="Catalogue a work")
+    store.append_record(CID, item_key=OTHER, item={**large_fields, "work_name": TITLE, "edition": "Second"},
+                        why="Catalogue a work")
+
+    wide = lookup(store, limit=2)
+    assert wide["coverage"] == "complete", wide
+    assert [row["details"]["edition"] for row in wide["matches"]] == ["First"]
+    remainder = lookup(store, limit=2, continuation=wide["next_cursor"])
+    assert remainder["coverage"] == "unavailable" and remainder["matches"] == []
+    assert remainder["diagnostics"]["code"] == "QUERY_RESULT_TOO_LARGE"
+
+
 def test_zero_hit_collection_change_withholds_first_page_and_continuation(store, monkeypatch):
     create(store, CID, "Archive")
     create(store, TWIN, "Editions")
@@ -181,26 +201,46 @@ def test_catalogue_overflow_refuses_before_loading_manifests(store, monkeypatch)
     assert result["coverage"] == "unavailable" and result["matches"] == []
 
 
-def test_catalogue_and_release_queries_stay_batched_as_collections_grow(store, monkeypatch):
-    scope = title_lookup._scope
+@pytest.mark.parametrize("title", [TITLE, "A different work"])
+def test_lookup_statement_count_stays_batched_across_collections(store, title, monkeypatch):
+    from exomem.collection_store import connection
+
+    open_reader = connection.open_query_reader
     statements = []
 
-    def measure_scope(session, *args):
-        session.connection.set_trace_callback(statements.append)
-        try:
-            return scope(session, *args)
-        finally:
-            session.connection.set_trace_callback(None)
+    def measure_reader(*args, **kwargs):
+        reader = open_reader(*args, **kwargs)
+        reader.set_trace_callback(statements.append)
+        return reader
 
-    monkeypatch.setattr(title_lookup, "_scope", measure_scope)
-    create(store, CID, "Archive")
-    assert lookup(store)["coverage"] == "complete"
+    def catalogue(cid, name, day, edition_format):
+        declared = manifest(cid, name).replace("details: [edition]", "details: [edition, published, edition_format]")
+        declared = declared.removesuffix("---\n") + (
+            "    published: {type: date}\n"
+            "    edition_format: {type: enum, enum: [cloth, paperback]}\n"
+            "---\n"
+        )
+        store.create_collection(f"Knowledge Base/Records/{name}/_collection.md", declared,
+                                why="Start the catalogue", scaffold=False)
+        store.append_record(cid, item={"work_name": TITLE, "edition": name, "published": day,
+                                      "edition_format": edition_format}, why="Catalogue a work")
+
+    monkeypatch.setattr(connection, "open_query_reader", measure_reader)
+    catalogue(CID, "Archive", "2020-04-05", "cloth")
+    statements.clear()
+    first = lookup(store, title=title)
+    assert first["coverage"] == "complete", first
     first_count = len(statements)
 
-    create(store, TWIN, "Editions")
+    catalogue(TWIN, "Editions", "2021-03-09", "paperback")
     statements.clear()
-    result = lookup(store)
-    assert result["coverage"] == "complete" and result["matches"] == []
+    result = lookup(store, title=title)
+    assert result["coverage"] == "complete", result
+    if title == TITLE:
+        assert [row["details"]["published"] for row in result["matches"]] == ["2020-04-05", "2021-03-09"]
+        assert [row["details"]["edition_format"] for row in result["matches"]] == ["cloth", "paperback"]
+    else:
+        assert result["matches"] == []
     assert len(statements) == first_count
 
 

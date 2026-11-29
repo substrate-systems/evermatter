@@ -5,6 +5,7 @@ change old values, so these tables reject replacement, update and deletion.
 """
 
 import json
+from contextlib import closing
 from dataclasses import dataclass
 
 from . import schema
@@ -113,6 +114,14 @@ def _parse_format(raw: str) -> object:
         raise TypedStorageError("native reconstruction format is invalid") from error
 
 
+def _compile_entry(entry):
+    if entry[2] is None:
+        from .native_temporal import _compile_format
+
+        entry[2] = _compile_format(_parse_format(entry[0]))
+    return entry[2]
+
+
 def read_format(conn, collection_id: str, generation: int, ordinal: int, format_id: int, *,
                 max_bytes: int, database: str = "main") -> object:
     """Resolve a format ID from its own generation, never from a current layout."""
@@ -165,12 +174,7 @@ class _Memo:
         return found
 
     def temporal_format(self, conn, namespace: tuple, format_id: int, max_bytes: int, database: str):
-        entry = self.entry(conn, namespace, format_id, max_bytes, database)
-        if entry[2] is None:
-            from .native_temporal import _compile_format
-
-            entry[2] = _compile_format(_parse_format(entry[0]))
-        return entry[2]
+        return _compile_entry(self.entry(conn, namespace, format_id, max_bytes, database))
 
 
 def snapshot_fields(conn, collection_id: str, generation: int, ordinals, *, database: str):
@@ -193,6 +197,140 @@ def snapshot_fields(conn, collection_id: str, generation: int, ordinals, *, data
             return memo.temporal_format(conn, self.namespace, format_id, max_bytes, database)
 
     return {ordinal: ReadMetadata(ordinal) for ordinal in ordinals}
+
+
+class ScalarPageMetadata:
+    """Reconstruction keys and values for one bounded page in a caller's read transaction."""
+
+    def __init__(self, conn, *, check, max_state_bytes: int):
+        self._conn, self._check, self._remaining = conn, check, max_state_bytes
+        self._database, self._loaded = None, False
+        self._epochs, self._format_limits, self._formats = {}, {}, {}
+
+    def field(self, conn, collection_id: str, generation: int, ordinal: int, *, database: str):
+        from .typed_storage import TypedStorageError
+
+        if conn is not self._conn or self._database not in (None, database) or self._loaded:
+            raise TypedStorageError("native page metadata requires one read snapshot")
+        self._database = database
+        return _PageField(self, (collection_id, generation, ordinal))
+
+    def _reserve_key(self, collection_id):
+        from .typed_storage import TypedStorageError
+
+        if self._loaded:
+            raise TypedStorageError("native page metadata was already loaded")
+        # Charge the request key, dictionary entries and the fixed-size decoded epoch or temporal format.
+        self._remaining -= 512 + len(collection_id.encode("utf-8"))
+        if self._remaining < 0:
+            raise TypedStorageError("native page metadata exceeds the decoding budget")
+
+    def load(self) -> None:
+        """Resolve only collected keys through one primary-key query per metadata table."""
+        from .typed_storage import TypedStorageError
+
+        self._check()
+        if not self._conn.in_transaction or self._loaded:
+            raise TypedStorageError("native page metadata requires one read snapshot")
+        if self._epochs:
+            table = _relation("typed_field_epochs", self._database)
+            with closing(self._conn.execute(
+                f"SELECT r.key, e.epoch FROM json_each(?) r LEFT JOIN {table} e "
+                "ON e.collection_id=json_extract(r.value,'$[0]') AND e.generation=json_extract(r.value,'$[1]') "
+                "AND e.field_ordinal=json_extract(r.value,'$[2]')",
+                (json.dumps(list(self._epochs)),),
+            )) as cursor:
+                keys = tuple(self._epochs)
+                for index, epoch in cursor:
+                    self._check()
+                    self._epochs[keys[index]] = epoch
+        if self._format_limits:
+            self._load_formats()
+        self._loaded = True
+
+    def _load_formats(self):
+        from .typed_storage import TypedStorageError
+
+        table = _relation("typed_value_formats", self._database)
+        keys = tuple(self._format_limits)
+        request = json.dumps([(*key, self._format_limits[key]) for key in keys])
+        # Sum only admissible lengths. Fetch the text by primary key only for entries within both bounds.
+        with closing(self._conn.execute(f"""
+            WITH requested AS (
+              SELECT key AS position, json_extract(value,'$[0]') AS collection_id,
+                     json_extract(value,'$[1]') AS generation, json_extract(value,'$[2]') AS field_ordinal,
+                     json_extract(value,'$[3]') AS format_id, json_extract(value,'$[4]') AS max_bytes
+              FROM json_each(?)
+            ), measured AS (
+              SELECT r.*, length(CAST(f.format_json AS BLOB)) AS size
+              FROM requested r LEFT JOIN {table} f USING (collection_id,generation,field_ordinal,format_id)
+            ), bounded AS (
+              SELECT *, sum(CASE WHEN size<=max_bytes THEN size ELSE 0 END) OVER (ROWS UNBOUNDED PRECEDING) AS total
+              FROM measured
+            )
+            SELECT position, size, CASE WHEN size<=max_bytes AND total<=? THEN (
+              SELECT format_json FROM {table} f WHERE f.collection_id=b.collection_id AND f.generation=b.generation
+                AND f.field_ordinal=b.field_ordinal AND f.format_id=b.format_id
+            ) END FROM bounded b
+            """, (request, self._remaining))) as cursor:
+            for index, size, raw in cursor:
+                self._check()
+                key = keys[index]
+                if raw is None and size is not None and size <= self._format_limits[key]:
+                    raise TypedStorageError("native page metadata exceeds the decoding budget")
+                self._formats[key] = [raw, size, None]
+
+
+@dataclass(frozen=True, slots=True)
+class _PageField:
+    page: ScalarPageMetadata
+    namespace: tuple
+
+    def collect_epoch(self) -> None:
+        if self.namespace not in self.page._epochs:
+            self.page._reserve_key(self.namespace[0])
+            self.page._epochs[self.namespace] = None
+
+    def collect_format(self, format_id: int, *, max_bytes: int) -> None:
+        key = (*self.namespace, format_id)
+        old = self.page._format_limits.get(key)
+        if old is None:
+            self.page._reserve_key(self.namespace[0])
+        if old is None or max_bytes > old:
+            self.page._format_limits[key] = max_bytes
+
+    def epoch(self) -> int | None:
+        from .typed_storage import TypedStorageError
+
+        epoch = self.page._epochs.get(self.namespace)
+        if not self.page._loaded or type(epoch) is not int:
+            raise TypedStorageError("native temporal epoch is absent or invalid")
+        return epoch
+
+    def _entry(self, format_id):
+        from .typed_storage import TypedStorageError
+
+        entry = self.page._formats.get((*self.namespace, format_id))
+        if not self.page._loaded or entry is None or entry[1] is None:
+            raise TypedStorageError("native reconstruction format is absent")
+        return entry
+
+    def format_size(self, format_id):
+        return self._entry(format_id)[1]
+
+    def _bounded_entry(self, format_id, max_bytes):
+        from .typed_storage import TypedStorageError
+
+        entry = self._entry(format_id)
+        if type(max_bytes) is not int or max_bytes < 0 or entry[1] > max_bytes or entry[0] is None:
+            raise TypedStorageError("native reconstruction metadata exceeds the decoding budget")
+        return entry
+
+    def format(self, format_id, *, max_bytes):
+        return _parse_format(self._bounded_entry(format_id, max_bytes)[0])
+
+    def temporal_format(self, format_id, *, max_bytes):
+        return _compile_entry(self._bounded_entry(format_id, max_bytes))
 
 
 def sqlite_connection(connection):

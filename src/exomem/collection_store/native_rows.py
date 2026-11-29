@@ -12,6 +12,7 @@ from ..query_engine.scalars import ScalarValueError
 from . import native_enum, native_numbers, native_temporal
 from .native_layout import MASK_BITS, Codec, NativeLayout
 from .native_metadata import FieldMetadata, WriteScope, snapshot_fields
+from .native_metadata import ScalarPageMetadata as ScalarPageMetadata
 from .typed_storage import _ABSENT, TypedStorageError, canonical_json
 
 # Closed escape wire: reserved prefix plus canonical JSON, disjoint from scalar frames.
@@ -236,16 +237,20 @@ def _selected_masks(layout, masks, values):
 
 
 def prepare_dense_selection(connection, layout: NativeLayout, selection, *, max_bytes: int, check,
-                            semantic_fields=frozenset(), bound_selected=False):
+                            semantic_fields=frozenset(), bound_selected=False,
+                            page_metadata: ScalarPageMetadata | None = None):
     """Share one bounded physical decoder across an admitted scalar scan.
 
     Returns the selected column expressions, in the order the decoder reads its row, and the decoder.
     A caller with a bounded page may cap selected scalar bytes even when the full row is large.
+    With page metadata, also return the collector to run for each physical row before loading the pool.
     """
     from .field_admission import WHOLE_SUBTREE
 
     if type(max_bytes) is not int or max_bytes < 2:
         raise TypedStorageError("native selected values require a byte budget")
+    if page_metadata is not None and not bound_selected:
+        raise TypedStorageError("native page metadata requires a bounded selection")
     if any(name not in layout.fields or tree is not True and tree is not WHOLE_SUBTREE
            or layout.codecs[layout.fields.index(name)] is Codec.JSON for name, tree in selection.items()):
         return None
@@ -264,22 +269,30 @@ def prepare_dense_selection(connection, layout: NativeLayout, selection, *, max_
     else:
         columns.extend(f"CASE WHEN t.values_bytes BETWEEN 2 AND {max_bytes} THEN t.v{ordinal} END"
                        for ordinal, _ in selected)
-    metadata = snapshot_fields(connection, layout.collection_id, layout.generation,
-                               (ordinal for ordinal, _ in selected), database=layout.database)
+    if page_metadata is None:
+        metadata = snapshot_fields(connection, layout.collection_id, layout.generation,
+                                   (ordinal for ordinal, _ in selected), database=layout.database)
+    else:
+        metadata = {ordinal: page_metadata.field(connection, layout.collection_id, layout.generation,
+                                                 ordinal, database=layout.database)
+                    for ordinal, _ in selected if layout.codecs[ordinal] in (Codec.DATE, Codec.DATETIME, Codec.ENUM)}
     # Row positions: four identity and extent columns, the selected masks, then one cell per selected field.
     cells_at = 4 + len(masks)
     mask_bounds = tuple((4 + index, 1 << min(MASK_BITS, len(layout.fields) - ordinal * MASK_BITS))
                         for index, ordinal in enumerate(masks))
-    slots = []
+    slots, metadata_slots = [], []
     for index, (ordinal, name) in enumerate(selected):
         codec, semantic = layout.codecs[ordinal], name in semantic_fields
-        inline, accept = (native_temporal.instant_days(metadata[ordinal]) if semantic and codec is Codec.DATETIME
+        field = metadata.get(ordinal)
+        inline, accept = (native_temporal.instant_days(field) if semantic and codec is Codec.DATETIME
                           else (None, None))
         # A name's charge includes its colon and one separating comma; the decoder starts one byte up for the first.
-        slots.append((name, 4 + masks.index(ordinal // MASK_BITS), 1 << (ordinal % MASK_BITS),
-                      len(canonical_json(name).encode("utf-8")) + 2, cells_at + index,
+        mask_at, missing_bit, at = 4 + masks.index(ordinal // MASK_BITS), 1 << (ordinal % MASK_BITS), cells_at + index
+        slots.append((name, mask_at, missing_bit, len(canonical_json(name).encode("utf-8")) + 2, at,
                       codec is Codec.NUMBER, codec is Codec.TEXT, inline,
-                      (codec, metadata[ordinal], selection[name], semantic, accept)))
+                      (codec, field, selection[name], semantic, accept)))
+        if page_metadata is not None and field is not None:
+            metadata_slots.append((mask_at, missing_bit, at, codec, field))
     plain, prefix, view_type = native_numbers.plain, ESCAPE_PREFIX, native_temporal.TemporalView
     single_mask = mask_bounds[0][1] if len(mask_bounds) == 1 else 0
 
@@ -322,6 +335,9 @@ def prepare_dense_selection(connection, layout: NativeLayout, selection, *, max_
                 elif semantic and not escaped:
                     value = native_temporal.inspect(cell, "date" if codec is Codec.DATE else "datetime",
                                                     field_metadata, max_bytes=extent, day_only=True)
+                elif (page_metadata is not None and codec is Codec.ENUM and type(cell) is int and cell > 0
+                      and extent > max_bytes and max_bytes < field_metadata.format_size(cell) <= extent):
+                    return None  # Its dictionary value exists and exceeds the selected extent.
                 elif not escaped:
                     # Eligibility already proves whole scalar admission; keep the shared codec as decoder authority.
                     value = decode_cell(codec, cell, field_metadata, max_bytes=extent)
@@ -353,7 +369,31 @@ def prepare_dense_selection(connection, layout: NativeLayout, selection, *, max_
             result[name] = value
         return result
 
-    return tuple(columns), decode
+    if page_metadata is None:
+        return tuple(columns), decode
+
+    def collect(row):
+        check()
+        if row[-1]:
+            return
+        extent = row[3]
+        if row[1] != row[2] or type(extent) is not int or extent < 2:
+            raise TypedStorageError("native current row is missing, stale or has no measured extent")
+        for mask_at, missing_bit, at, codec, field in metadata_slots:
+            cell = row[at]
+            if row[mask_at] & missing_bit or cell is None or (type(cell) is bytes and cell.startswith(prefix)):
+                continue
+            if codec is Codec.ENUM:
+                if type(cell) is int and cell > 0:
+                    field.collect_format(cell, max_bytes=min(extent, max_bytes))
+            elif codec is Codec.DATETIME and type(cell) is not str:
+                format_id, limit = native_temporal.reconstruction_format(cell)
+                field.collect_epoch()
+                field.collect_format(format_id, max_bytes=limit)
+            elif codec is Codec.DATE and type(cell) is int:
+                field.collect_epoch()
+
+    return tuple(columns), decode, collect
 
 
 def _stream_selected_json(connection, layout, row_id, column, selection, *, extent, max_bytes, check, prefix=0,

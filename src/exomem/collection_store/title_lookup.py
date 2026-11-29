@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import sqlite3
+from contextlib import closing
 from dataclasses import dataclass, replace
 
 from .. import collection_refs, memory_refs, structured_collections as collections, vault
@@ -168,62 +170,98 @@ def _scope(session, request, store_path):
     return binding, len(catalogue) > len(admitted), admitted
 
 
-def _seek(session, scope, request, limit, after):
+def _execute_arms(session, arms, *, order_by, limit=None):
+    """Run contiguous, already ordered groups within the SQLite statement bounds."""
+    if not arms:
+        return []
+    conn = session.connection
+    bind_limit = conn.getlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER) - int(limit is not None)
+    group_size = min(conn.getlimit(sqlite3.SQLITE_LIMIT_COMPOUND_SELECT),
+                     bind_limit // max(len(bindings) for _, bindings in arms))
+    if group_size < 1:
+        raise QueryError("QUERY_COST_LIMIT")
+    rows = []
+    for start in range(0, len(arms), group_size):
+        session.check()
+        group = arms[start:start + group_size]
+        sql = " UNION ALL ".join(statement for statement, _ in group) + " ORDER BY " + order_by
+        arguments = [value for _, bindings in group for value in bindings]
+        if limit is not None:
+            sql += " LIMIT ?"
+            arguments.append(limit - len(rows))
+        with closing(conn.execute(sql, arguments)) as cursor:
+            rows.extend(cursor)
+        if limit is not None and len(rows) == limit:
+            break
+    return rows
+
+
+def _seek_arm(scope, rank, request, limit, after):
     manifest, projection = scope.manifest, scope.projection
-    cid = manifest.collection_id
     compiled = scope.compiled
     if after is not None:
-        query = _query(cid, manifest.title_lookup.field, request.title, request.limit)
+        query = _query(manifest.collection_id, manifest.title_lookup.field, request.title, request.limit)
         compiled = typed_sql.compile_rows(query, projection, as_of=request.as_of,
                                          after=(native_identity.encode(after, projection.layout.identity),))
+    if not compiled.seeks:
+        return None
+    if len(compiled.seeks) != 1:
+        raise QueryError("QUERY_UNAVAILABLE")  # Title equality and one identity cut form a single interval.
+    seek = compiled.seeks[0]
     relation = projection.read_relation("main", index=compiled.usable_index)
-    row_ids = []
-    for seek in compiled.seeks:
-        session.check()
-        order = f" ORDER BY {seek.order_sql}" if seek.order_sql else ""
-        rows = session.connection.execute(
-            f"SELECT p.row_id FROM {relation} p WHERE {seek.where_sql}{order} LIMIT ?",
-            (*seek.params, limit - len(row_ids)),
-        )
-        row_ids.extend(row[0] for row in rows)
-        if len(row_ids) == limit:
-            break
-    session.charge_visits(len(row_ids))
-    return row_ids
+    return (f"SELECT * FROM (SELECT ? AS rank,p.row_id,p.item_key FROM {relation} p "
+            f"WHERE {seek.where_sql} ORDER BY {seek.order_sql} LIMIT ?)",
+            (rank, *seek.params, limit))
 
 
-def _hydrate(session, scope, row_ids):
-    if not row_ids:
-        return ()
-    manifest, layout = scope.manifest, scope.layout
-    title = manifest.title_lookup.field
-    prepared = native_rows.prepare_dense_selection(
-        session.connection, layout, dict.fromkeys((title, *scope.details), True),
-        max_bytes=runtime._MAX_DECODE_BYTES, check=session.check, bound_selected=True,
+def _hydrate(session, scopes, page):
+    if not page:
+        return
+    grouped = {}
+    for rank, row_id, _ in page:
+        grouped.setdefault(rank, []).append(row_id)
+    metadata = native_rows.ScalarPageMetadata(
+        session.connection, check=session.check, max_state_bytes=session.limits.max_state_bytes,
     )
-    if prepared is None:
-        raise QueryError("QUERY_UNAVAILABLE")
-    columns, decode = prepared
-    # The small JSON list drives point joins to both primary keys. It never orders or visits all rows in a collection.
-    cursor = session.connection.execute(
-        f"SELECT i.item_key,{','.join(columns)} FROM json_each(?) page "
-        f"LEFT JOIN {layout.items} i ON i.row_id=page.value AND i.collection_id=? "
-        f"LEFT JOIN {layout.current_relation} t ON t.row_id=i.row_id ORDER BY page.key",
-        (json.dumps(row_ids), manifest.collection_id),
-    )
-    found = []
-    for key, *physical in cursor:
+    projections = {}
+    for rank in grouped:
+        scope = scopes[rank]
+        selected = dict.fromkeys((scope.manifest.title_lookup.field, *scope.details), True)
+        prepared = native_rows.prepare_dense_selection(session.connection, scope.layout, selected,
+            max_bytes=runtime._MAX_DECODE_BYTES, check=session.check, bound_selected=True, page_metadata=metadata)
+        if prepared is None:
+            raise QueryError("QUERY_UNAVAILABLE")
+        projections[rank] = prepared
+    width = max(len(columns) for columns, _, _ in projections.values())
+    arms = []
+    for rank, ids in grouped.items():
+        scope = scopes[rank]
+        columns = projections[rank][0]
+        selected = ",".join((*columns, *("NULL",) * (width - len(columns))))
+        # The page drives primary-key joins. Padding allows different layouts in one statement.
+        arms.append((f"SELECT ?,page.key,i.item_key,{selected} FROM json_each(?) page "
+                     f"LEFT JOIN {scope.layout.items} i ON i.row_id=page.value AND i.collection_id=? "
+                     f"LEFT JOIN {scope.layout.current_relation} t ON t.row_id=i.row_id",
+                     (rank, json.dumps(ids), scope.manifest.collection_id)))
+    physical_rows = _execute_arms(session, arms, order_by="1,2")
+    for rank, _, _, *physical in physical_rows:
+        columns, _, collect = projections[rank]
+        collect(physical[:len(columns)])
+    metadata.load()
+    for rank, _, key, *physical in physical_rows:
         session.check()
-        values = decode(physical)
+        scope = scopes[rank]
+        columns, decode, _ = projections[rank]
+        values = decode(physical[:len(columns)])
         if values is None:
-            raise QueryError("QUERY_RESULT_TOO_LARGE")
-        actual = values.pop(title)
-        item_key = decode_item_key(layout, key)
-        row = {"title": actual, "details": values,
+            yield physical[0], None
+            continue
+        manifest = scope.manifest
+        item_key = decode_item_key(scope.layout, key)
+        row = {"title": values.pop(manifest.title_lookup.field), "details": values,
                "collection": {"title": manifest.title, "ref": memory_refs.memory_ref(manifest.collection_id)},
                "record_ref": collections.record_ref(manifest.collection_id, item_key)}
-        found.append((physical[0], row))
-    return found
+        yield physical[0], row
 
 
 def _page(session, scopes, request, token, codec):
@@ -238,29 +276,33 @@ def _page(session, scopes, request, token, codec):
             raise QueryError("QUERY_CURSOR_STALE")
         start, after = row
 
-    matches, size, last = [], 2, None
-    more = False
-    for scope in scopes:
+    arms = []
+    limit = request.limit + 1
+    for rank, scope in enumerate(scopes):
+        session.check()
         cid = scope.manifest.collection_id
         if start is not None and cid < start:
             continue
-        remaining = request.limit - len(matches)
-        ids = _seek(session, scope, request, remaining + 1,
-                    decode_item_key(scope.layout, after) if cid == start else None)
-        more = len(ids) > remaining
-        for row_id, row in _hydrate(session, scope, ids[:remaining]):
-            if row["title"] != request.title:
-                raise QueryError("QUERY_UNAVAILABLE")  # An indexed value cannot outlive its canonical row.
-            size += runtime.wire_bytes(row) + 2 * bool(matches)
-            if size > runtime.MAX_RESULT_BYTES - _PAGE_RESERVE:
+        arm = _seek_arm(scope, rank, request, limit, decode_item_key(scope.layout, after) if cid == start else None)
+        if arm is not None:
+            arms.append(arm)
+    session.charge_visits(len(arms) * limit)
+    page = _execute_arms(session, arms, order_by="1,3", limit=limit)
+    matches, size, last = [], 2, None
+    more = len(page) > request.limit
+    with closing(_hydrate(session, scopes, page[:request.limit])) as hydrated:
+        for row_id, row in hydrated:
+            if row is not None:
+                if row["title"] != request.title:
+                    raise QueryError("QUERY_UNAVAILABLE")  # An indexed value cannot outlive its canonical row.
+                size += runtime.wire_bytes(row) + 2 * bool(matches)
+            if row is None or size > runtime.MAX_RESULT_BYTES - _PAGE_RESERVE:
                 if last is None:
                     raise QueryError("QUERY_RESULT_TOO_LARGE")
                 more = True
                 break
             matches.append(row)
             last = row_id
-        if more:
-            break
     continuation = codec.mint(request.binding, as_of=request.as_of, boundary=str(last)) if more else None
     return matches, continuation
 
