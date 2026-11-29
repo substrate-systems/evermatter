@@ -134,7 +134,7 @@ In a real `workflow_dispatch` run on `main`, the `tag` input SHALL join the rele
 #### Scenario: A newer run replaces the waiting dispatch
 
 - **WHEN** a dispatch names an older release and waits for the notes job, and a newer real run then replaces it
-- **THEN** the replaced run's notes job shows cancelled, the newer run checks the window only, and the operator dispatches again to heal the named release
+- **THEN** the replaced run's notes job shows cancelled, a newer run on `main` checks the window only, a newer tag run checks only its own tag, and the operator dispatches again to heal the named release
 
 #### Scenario: A dispatch names a release that has its file
 
