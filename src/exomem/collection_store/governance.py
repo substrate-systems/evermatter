@@ -240,6 +240,11 @@ class CanonicalSubject:
     declared_sensitivity: frozenset[str]
 
 
+def _visible_version(subject: CanonicalSubject) -> tuple:
+    basis = subject.basis
+    return basis.subject.refs, basis.subject.path, basis.version, basis.payload_hash
+
+
 def content_available(path, identity, access_rules, access_blocked, tombstones):
     """Share the current content floor across canonical subjects and generated history."""
     return (not access_blocked
@@ -1571,31 +1576,36 @@ class OperationAuthorization:
                                      uniform_rows_complete, derived_rows)
 
     def _materialize_summary_release(self, cid, selection, memo):
-        rows = (selection.derived_rows if selection.derived_rows is not None else
-                self.conn.execute("SELECT COUNT(*) FROM items WHERE collection_id=?", (cid,)).fetchone()[0])
-        visible = hashlib.sha256(b"exomem.collection-summary-visible.v1\0" + selection.manifest.basis.fingerprint.encode())
+        # Restricted class-policy reads must return the same snapshot whether omitted rows exist or not.
+        visible_only = self._class_restricted
+        domain = b"exomem.collection-summary-visible.v2\0" if visible_only else b"exomem.collection-summary-visible.v1\0"
+        visible = hashlib.sha256(domain + selection.manifest.basis.fingerprint.encode())
         if selection.uniform_rows_complete is not None:
+            rows = (selection.derived_rows if selection.derived_rows is not None else
+                    self.conn.execute("SELECT COUNT(*) FROM items WHERE collection_id=?", (cid,)).fetchone()[0])
             released = rows if selection.uniform_rows_complete else 0
         else:
-            released = visited = 0
+            released = rows = 0
             with closing(iter_subjects(self.conn, cid, self.logical_vault_id, identity=None, view_path=None,
-                                       include_held=False)) as stream:
+                                       include_held=False, query_order=visible_only)) as stream:
                 for subject in self.class_batches(stream):
                     if subject.row_id is None:
                         continue
-                    visited += 1
-                    if visited > MAX_SUMMARY_ROW_DECISIONS:
+                    rows += 1
+                    if rows > MAX_SUMMARY_ROW_DECISIONS:
                         raise collections.CollectionError(
                             RELEASE_LIMIT, "summary rows vary by row-level policy past the bound",
                             {"max_row_decisions": MAX_SUMMARY_ROW_DECISIONS})
                     if self.decision(_bound(subject, self.logical_vault_id)).level >= 6:
                         released += 1
-                        visible.update(f"{subject.row_id}:{subject.basis.version}\n".encode())
-        if released == rows:
+                        entry = _json(_visible_version(subject)) if visible_only else f"{subject.row_id}:{subject.basis.version}"
+                        visible.update(f"{entry}\n".encode())
+        if not visible_only and released == rows:
             visible.update(selection.container.encode())
         release = SummaryRelease(selection.manifest, selection.decision, selection.row_prefix,
                                  rows, released, selection.held, "")
-        release = replace(release, snapshot=selection.container if release.complete else visible.hexdigest())
+        release = replace(release, snapshot=selection.container
+                          if release.complete and not visible_only else visible.hexdigest())
         self.summary_memo = {memo: release}
         return release
 
@@ -2272,15 +2282,13 @@ class OperationAuthorization:
     def visible_snapshot(self, cid: str, allowed: tuple[CanonicalSubject, ...]) -> str:
         state = self.cache.state(cid, full=True)
         manifest = _bound(state.subjects[state.epoch[0]], self.logical_vault_id)
-        if not connector_boundary.unrestricted(self.root, self.who):
+        if self._class_restricted or not connector_boundary.unrestricted(self.root, self.who):
             # Hidden SQL allocations and store history cannot change a limited
             # snapshot; canonical admitted identities own this projection.
             return hashlib.sha256(b"exomem.collection-visible.v2\0" + _json([
                 cid, manifest.basis.subject.path, manifest.basis.version,
                 manifest.basis.payload_hash, manifest.basis.declaration_hash,
-                sorted((subject.basis.subject.refs, subject.basis.subject.path,
-                        subject.basis.version, subject.basis.payload_hash)
-                       for subject in allowed if subject.row_id is not None),
+                sorted(_visible_version(subject) for subject in allowed if subject.row_id is not None),
             ]).encode()).hexdigest()
         current_count = len(state.subjects) - 1
         for identity, subject in self.cache.overlay(cid).items():

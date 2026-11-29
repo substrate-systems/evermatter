@@ -196,6 +196,57 @@ def test_records_admission_excludes_a_pending_source_before_counting_or_decoding
         assert values(admitted) == [{"title": "Open", "count": 2}]
 
 
+def test_class_withheld_row_does_not_change_summary_snapshot_or_inspection(stored, writer, monkeypatch):
+    from test_collection_store_summary import summary_text
+    from test_collection_store_writer import CID, KEY, OTHER, manifest_path, manifest_text
+    from test_governance_egress import SCOPE_ID, _external
+
+    from exomem.governance import policy
+    from exomem.governance.principal import library_scope, request_scope
+
+    cid = "e8494be0-04b0-4fd8-8bdd-9b7daa2bc366"
+    manifest = summary_text(manifest_text()).replace(CID, cid).replace("Work", "Findings")
+    path = manifest_path().replace("/Work/", "/Findings/")
+    source = "Knowledge Base/Sources/Seed.md"
+    raw = (b"---\ntype: source\nexomem_id: aa557913-9c8b-4e2a-befa-eccb78f6bc00\n"
+           b"sensitivity: [health]\n---\n# Seed\n")
+    with library_scope():
+        write.commit(writer, put(source, raw))
+        writer.create_collection(path, manifest, why="create records", scaffold=False)
+        opened = writer.append_record(cid, item={"title": "Open", "count": 2}, item_key=KEY, why="observe")
+
+    rule = f"governance_version: 1\nid: {SCOPE_ID}\nsensitivity: [health]\ndefault_deny: true\n"
+    candidate = policy.compile_documents({"scopes/health.yaml": rule.encode()})
+    assert not candidate.blocked
+
+    def observe():
+        with request_scope(_external()), monkeypatch.context() as fixture:
+            fixture.setattr(policy, "load", lambda _root: candidate)
+            inspection = writer.inspect_collection(cid)
+            with writer.read_collection(cid):
+                permitted, snapshot = writer._operation.row_release(cid)
+                rows = writer.connection.execute(
+                    "SELECT row_id, item_key FROM items WHERE collection_id = ?", (cid,),
+                )
+                keys = {key for row_id, key in rows if permitted(row_id, key)}
+            return inspection, snapshot, keys
+
+    before = observe()
+    assert before[0]["coverage"]["committed"] == 1
+    assert before[2] == {KEY}
+    with library_scope():
+        hidden = writer.append_record(cid, item={"title": "Cited", "count": 128}, item_key=OTHER,
+                                      sources=(source,), why="observe")
+    assert observe() == before
+    with library_scope():
+        writer.update_record(cid, item_key=KEY, changes={"count": 3}, why="correct finding",
+                             expected_container_hash=hidden["after_container_hash"],
+                             expected_item_version=opened["after_item_hash"])
+    changed = observe()
+    assert changed[1] != before[1]
+    assert changed[0]["snapshot"] != before[0]["snapshot"]
+
+
 @pytest.mark.parametrize("committed", [False, True])
 def test_inherited_worker_snapshot_cannot_mix_revisions(stored, writer, committed):
     """A worker may join only the request's revision; a raced worker tells the caller to retry."""

@@ -724,7 +724,8 @@ class CollectionWriter:
         catalog = selection.catalog
         # Global guards and audit state cannot depend on whether hidden rows
         # happen to exist. Limited callers receive the admitted snapshot only.
-        unrestricted = connector_boundary.unrestricted(self.root, self._operation.who)
+        unrestricted = (not self._operation._class_restricted
+                        and connector_boundary.unrestricted(self.root, self._operation.who))
         if release is not None:
             complete, committed = unrestricted and release.complete, release.released
         else:
