@@ -74,6 +74,9 @@ DEFAULT_ATTENTION_CATEGORIES: tuple[str, ...] = (
     # them. A vault that declares no binding never sees it.
     "unreflected_outcomes",
     "unreflected_observations",
+    # Same authored-binding argument as `unreflected_outcomes`, newest of them:
+    # a vault with no `recurrence` declaration never sees it.
+    "recurring_outcomes",
     "artifact_role_promotion",
     "transient_state_review",
     # An owner edit of a store collection view that edit-back held instead of applying. It
