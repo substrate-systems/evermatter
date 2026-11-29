@@ -775,8 +775,8 @@ def _timeline_contract() -> dict[str, Any]:
                 "effective_from, effective_to (null while current), effective_basis and written_at. A caller "
                 "who reads the whole row also gets transition_id, why and sources"),
             "source": (
-                f"versions when the selected rows hold up to {timeline_query.DIRECT_BOUND} versions, else the "
-                "field's span index, which builds on first use"),
+                "the field's span index once it is built, which a larger selection's first query starts; before "
+                f"then, versions when the selected rows hold up to {timeline_query.DIRECT_BOUND} versions"),
         },
         "codes": {
             "EFFECTIVE_BEFORE_CURRENT": "append or bulk_upsert stated a time before a field's latest point",

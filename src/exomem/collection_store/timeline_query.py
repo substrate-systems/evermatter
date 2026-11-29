@@ -29,8 +29,9 @@ KEYS = frozenset({"field", "value", "at", "from", "to", "changes"})  # nosemgrep
 COMPANIONS = frozenset({"collection", "filters", "columns", "descending", "limit", "continuation", "timeline"})
 #: The query flags whose default (False) a facade may send with any query.
 _FLAGS = frozenset({"expand_children", "include_agent_history"})  # nosemgrep: ep-word-set -- tool-schema names
-#: The selected rows' summed versions up to which a timeline is folded from the versions (design D7).
-DIRECT_BOUND = 20_000
+#: The selected rows' summed versions up to which a timeline is folded from the versions (design D7). The
+#: benchmark's direct bound cases set it, so a direct answer fits its 300 ms budget on either encoding with margin.
+DIRECT_BOUND = 2_500
 #: How long a warming query waits before it asks again; one build batch takes well under it.
 RETRY_AFTER_MS = 2_000
 #: Rows read in one statement while `filters` select rows by their current values.

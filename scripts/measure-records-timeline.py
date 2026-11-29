@@ -22,6 +22,11 @@ Every case records wall time, the invoking thread's CPU time, the SQL statement 
    A query that reads the index records the TIMELINE_WARMING refusal as its outcome before the build.
 3. Each timeline query again after both builds. A query sample names the path that answered it,
    `versions` (direct) or `index`, with the spans it matched.
+   The direct bound's cases select the first rows by `asset_tag` until their versions reach each of
+   ``--bound-versions``, and read their `location` timeline ``--bound-repeats`` times before the builds,
+   from the versions, and after them, from the index as it ships. Before the builds the run raises the
+   direct bound to the largest size for these cases alone, so a size past the shipped bound still takes the
+   direct path.
 4. Per repeat, a 5,000-row `records.import` job into a new collection with no index, then one into a new
    collection with an indexed `location`, each batch with its boundary hold. The difference between the two
    is the index's share of the hold.
@@ -220,11 +225,14 @@ def _child(args: argparse.Namespace) -> dict[str, object]:
     # The timeline query's module is what a tree without the timeline lacks.
     timeline = importlib.util.find_spec("exomem.collection_store.timeline_query") is not None
     if timeline:
-        from exomem.collection_store import timeline_index
+        from exomem.collection_store import timeline_index, timeline_query
 
     rng = random.Random(args.seed)
+    bound_sizes = [int(part) for part in args.bound_versions.split(",") if part]
     timeline_cases = (*TIMELINE_EDITS, *(f"{query}/{phase}" for query in _queries("")
                                          for phase in ("before_build", "after_build")),
+                      *(f"direct_bound/{size}/{phase}" for size in bound_sizes
+                        for phase in ("before_build", "after_build")),
                       *(f"index_build/{field}" for field in INDEXED))
     skipped = {} if timeline else {name: "the source tree has no timeline" for name in timeline_cases}
     result: dict[str, object] = {"rows": args.rows, "encoding": args.encoding, "seed": args.seed,
@@ -344,9 +352,43 @@ def _child(args: argparse.Namespace) -> dict[str, object]:
             return {**sample, "outcome": "ok", "source": reply["timeline"]["source"] if "timeline" in reply else None,
                     "total_matched": reply["total_matched"], "returned": reply["returned"]}
 
-        def run(name, arguments):
+        def run(name, arguments, repeats=None):
             ask(arguments)  # warm imports and caches; before a build, this is the query that asks for the index
-            result["cases"][name] = [ask(arguments) for _ in range(args.repeats)]
+            result["cases"][name] = [ask(arguments) for _ in range(repeats or args.repeats)]
+
+        def bound_selections() -> dict[int, dict[str, object]]:
+            """For each size, the first rows by asset tag whose versions reach it, as a current filter selects them.
+
+            A row's versions are its stored `row_version`, which the query sums, so they count the setup edits.
+            """
+            stored = dict(handle.connection.execute(
+                "SELECT item_key,row_version FROM item_rows WHERE collection_id=?", (CID,)))
+            found, total, size = {}, 0, iter(sorted(bound_sizes))
+            wanted = next(size, None)
+            for number, key in enumerate(item_keys):
+                total += stored[key]
+                while wanted is not None and total >= wanted:
+                    following = f"EQ-{number + 1:06d}"
+                    found[wanted] = {"rows": number + 1, "versions": total, "filters": [
+                        {"column": "asset_tag", "op": "lt", "value": following}]}
+                    wanted = next(size, None)
+            return found
+
+        def measure_bound(phase):
+            """Each direct bound case; before the builds, the bound is raised to the largest size for them alone."""
+            selections = bound_selections()
+            shipped = timeline_query.DIRECT_BOUND
+            if phase == "before_build":
+                timeline_query.DIRECT_BOUND = max(selection["versions"] for selection in selections.values())
+            try:
+                for size, selection in selections.items():
+                    run(f"direct_bound/{size}/{phase}", {"filters": selection["filters"],
+                                                         "timeline": {"field": "location"}}, args.bound_repeats)
+            finally:
+                timeline_query.DIRECT_BOUND = shipped
+            result["direct_bound"] = {"shipped": shipped, "selections": {
+                size: {"rows": selection["rows"], "versions": selection["versions"]}
+                for size, selection in selections.items()}}
 
         def span_bytes() -> dict[str, int]:
             """The bytes of the span table and its indexes, page by page, from SQLite's own page census."""
@@ -382,6 +424,7 @@ def _child(args: argparse.Namespace) -> dict[str, object]:
             {"filters": [{"column": "asset_tag", "op": "eq", "value": held[rng.randrange(args.rows)]["asset_tag"]}]})
         if timeline:
             queries = _queries(held[rng.randrange(args.rows)]["asset_tag"])
+            measure_bound("before_build")
             for field in INDEXED:  # each field's queries before its build, then its build alone
                 for name, arguments in queries.items():
                     if arguments["timeline"]["field"] == field:
@@ -389,6 +432,7 @@ def _child(args: argparse.Namespace) -> dict[str, object]:
                 result["index_build"][field] = build(CID, field)
             for name, arguments in queries.items():
                 run(f"{name}/after_build", arguments)
+            measure_bound("after_build")
 
         arms = ("no_index", "location_index") if timeline else ("no_index",)
         for number, arm in ((number, arm) for number in range(args.repeats) for arm in arms):
@@ -434,10 +478,10 @@ def _child(args: argparse.Namespace) -> dict[str, object]:
     return result
 
 
-def _p99(values: list[float]) -> float | None:
-    """The nearest-rank 99th percentile, or None for no values."""
+def _nearest_rank(values: list[float], share: float) -> float | None:
+    """The nearest-rank percentile at `share`, such as 0.99, or None for no values."""
     ordered = sorted(values)
-    return ordered[math.ceil(0.99 * len(ordered)) - 1] if ordered else None
+    return ordered[math.ceil(share * len(ordered)) - 1] if ordered else None
 
 
 def _holds(batches: list[dict]) -> dict[str, object]:
@@ -445,7 +489,7 @@ def _holds(batches: list[dict]) -> dict[str, object]:
     walls = sorted(batch["wall_ms"] for batch in batches)
     return {"batches": len(batches), "batch_wall_ms_max": walls[-1] if walls else None,
             "boundary_hold_ms_median": holds[len(holds) // 2] if holds else None,
-            "boundary_hold_ms_p99": _p99(holds), "boundary_hold_ms_max": holds[-1] if holds else None,
+            "boundary_hold_ms_p99": _nearest_rank(holds, 0.99), "boundary_hold_ms_max": holds[-1] if holds else None,
             "untimed_holds": sum(batch["boundary_hold_ms"] is None for batch in batches),
             "statements_per_batch_max": max((batch["statements"] for batch in batches), default=None),
             "outcomes": sorted({batch["outcome"] for batch in batches})}
@@ -455,7 +499,8 @@ def _summary(result: dict) -> dict[str, object]:
     found = {}
     for name, samples in result["cases"].items():
         walls = sorted(sample["wall_ms"] for sample in samples)
-        found[name] = {"wall_ms_median": walls[len(walls) // 2], "wall_ms_max": walls[-1],
+        found[name] = {"wall_ms_median": walls[len(walls) // 2], "wall_ms_p95": _nearest_rank(walls, 0.95),
+                       "wall_ms_max": walls[-1],
                        "thread_cpu_ms_max": max(sample["thread_cpu_ms"] for sample in samples),
                        "statements_max": max(sample["statements"] for sample in samples),
                        "outcomes": sorted({sample["outcome"] for sample in samples})}
@@ -488,6 +533,7 @@ def _parent(args: argparse.Namespace) -> int:
                 completed = subprocess.run(
                     [sys.executable, __file__, "--child", "--work-dir", work, "--row-count", str(rows),
                      "--encoding", encoding, "--repeats", str(args.repeats),
+                     "--bound-versions", args.bound_versions, "--bound-repeats", str(args.bound_repeats),
                      "--seed", str(args.seed)],
                     capture_output=True, text=True, check=False,
                 )
@@ -505,6 +551,8 @@ def _parent(args: argparse.Namespace) -> int:
               f"common_status_span_share={entry['run']['common_status_span_share']} "
               f"store_bytes={entry['run']['store_bytes']} peak_rss_mib={entry['run']['peak_rss_mib']} "
               f"skipped={len(entry['run']['skipped'])}", file=sys.stderr)
+        if "direct_bound" in entry["run"]:
+            print(f"{run} direct_bound={json.dumps(entry['run']['direct_bound'])}", file=sys.stderr)
         for name, summary in entry["summary"].items():
             print(f"{run} {name} {json.dumps(summary)}", file=sys.stderr)
     print(f"wrote {args.out}", file=sys.stderr)
@@ -516,6 +564,9 @@ def main() -> int:
     parser.add_argument("--rows", default="5000,100000", help="comma-separated collection sizes")
     parser.add_argument("--encodings", default="json-v1,typed", help="comma-separated: json-v1, typed")
     parser.add_argument("--repeats", type=int, default=3)
+    parser.add_argument("--bound-versions", default="2500,5000,10000,20000,40000",
+                        help="comma-separated selection sizes, in versions, for the direct bound's cases")
+    parser.add_argument("--bound-repeats", type=int, default=20, help="samples per direct bound case")
     parser.add_argument("--seed", type=int, default=20260307, help="the fixture's random seed")
     parser.add_argument("--out", default="records-timeline.json")
     parser.add_argument("--child", action="store_true", help=argparse.SUPPRESS)
