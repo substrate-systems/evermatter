@@ -66,8 +66,8 @@ from .. import (
     writer_lease,
 )
 from .. import structured_collections as collections
+from ..governance import background_principal
 from ..governance import principal as principal_module
-from ..governance.authorization_session_lifecycle import AuthorizationSessionContext
 from ..query_engine import reference_report, scalars
 from ..query_engine.buckets import NUMERIC
 from . import (
@@ -84,7 +84,11 @@ from . import (
     takeover,
     tokens,
 )
-from .import_modes import HEADER_FORMATS, MODES, READ_ONLY_MODES  # noqa: F401 - MODES, READ_ONLY_MODES: public names
+from .import_modes import (  # noqa: F401 - MODES, READ_ONLY_MODES: public names
+    HEADER_FORMATS,
+    MODES,
+    READ_ONLY_MODES,
+)
 from .import_modes import MODE_FIELDS as _MODE_FIELDS
 
 log = logging.getLogger(__name__)
@@ -2364,22 +2368,7 @@ class _Job:
     window_expires: int
 
     def principal(self) -> principal_module.RequestPrincipal:
-        bound = self.binding["principal"]
-        context = AuthorizationSessionContext(**bound["session"]) if bound["session"] else None
-        client, origin = bound.get("client_binding"), bound.get("origin_session")
-        return principal_module.RequestPrincipal(
-            audience_id=bound["audience_id"],
-            surface=bound["surface"],
-            purpose=bound["purpose"],
-            issuer_family=bound["issuer_family"],
-            remote_owner=bound["remote_owner"],
-            local_owner=bound["local_owner"],
-            authorization_session_id=context.session_id if context else None,
-            verified_authorization_session=context,
-            client_binding=principal_module.ClientBinding(**client) if client is not None else None,
-            origin_session=principal_module.OriginSessionBinding(**origin) if origin is not None else None,
-            administrative_ingress=False,
-        )
+        return background_principal.restore(self.binding["principal"])
 
 
 def _load(conn, job_id: str) -> _Job | None:
@@ -2416,24 +2405,6 @@ def _current_progress(conn, collection_id: str, progress: dict[str, Any]) -> dic
     restated = 0 if derived_rows.is_derived(conn, collection_id) else progress["updated"] + progress["unchanged"]
     return {**progress, "collapsed_in_source": progress["duplicates"], "restated_existing": restated,
             "duplicates": progress["duplicates"] + restated, "uncommitted": None}
-
-
-def _bound_principal(who: principal_module.RequestPrincipal) -> dict[str, Any]:
-    context = who.verified_authorization_session
-    session = None
-    if isinstance(context, AuthorizationSessionContext):
-        session = {name: getattr(context, name) for name in AuthorizationSessionContext.__slots__}
-    return {
-        "audience_id": who.audience_id,
-        "surface": who.surface,
-        "issuer_family": who.issuer_family,
-        "purpose": who.purpose,
-        "remote_owner": who.remote_owner,
-        "local_owner": who.local_owner,
-        "session": session,
-        "client_binding": dataclasses.asdict(who.client_binding) if who.client_binding is not None else None,
-        "origin_session": dataclasses.asdict(who.origin_session) if who.origin_session is not None else None,
-    }
 
 
 def _owns(who: principal_module.RequestPrincipal, job: _Job) -> bool:
@@ -4139,7 +4110,7 @@ def _start(root: Path, writer, collection: str, request: _Request) -> dict[str, 
             operation.close()
     binding = {
         "version": 1,
-        "principal": _bound_principal(who),
+        "principal": background_principal.record(who),
         "source": {"ref": source.ref, "sha256": sha256, "bytes": size},
         "target": _lineage(writer.connection, cid),
         "mapping": {
@@ -4252,7 +4223,7 @@ def _continue(root: Path, writer, collection: str, request: _Request) -> dict[st
         )
     job.binding = {
         **job.binding,
-        "principal": _bound_principal(principal_module.effective_principal()),
+        "principal": background_principal.record(principal_module.effective_principal()),
     }
     _proofs(writer).pop(job.id, None)
     try:

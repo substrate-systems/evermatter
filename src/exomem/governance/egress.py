@@ -53,6 +53,7 @@ from .. import (
     activation_result,
     call_spans,
     capture_metadata,
+    context_refs,
     find_corpus,
     held_fs,
     memory_refs,
@@ -7491,8 +7492,11 @@ _SELECTOR_ADAPTERS: dict[tuple[str, str], dict[str, str]] = {
     },
     ("observe_memory", "operation"): {
         "add": "mutation",
+        "insert": "mutation",
         "update": "mutation",
         "remove": "mutation",
+        "embed": "mutation",
+        "move": "mutation",
         "validate": "structure",
         # A claim correction with `validate_only` is its preview, which writes nothing.
         "supersede": "validation",
@@ -7508,6 +7512,7 @@ _SELECTOR_ADAPTERS: dict[tuple[str, str], dict[str, str]] = {
         "maintenance-job": "structure",
         "maintenance-job-cancel": "mutation",
         "held-resolve": "mutation",
+        "unit-reference-resolve": "mutation",
         "structured-files": "apply-conditional",
         "curation": "mutation",
         "tag-variants": "apply-conditional",
@@ -8031,7 +8036,9 @@ def release_level_for(
     return level
 
 
-def full_release_among(vault_root: Path, paths: Iterable[str]) -> frozenset[str]:
+def full_release_among(
+    vault_root: Path, paths: Iterable[str], *, require_unstripped: bool = False,
+) -> frozenset[str]:
     """Admit unit endpoints through the existing release decision without emitting receipts."""
     wanted = list(dict.fromkeys(paths))
     if not wanted:
@@ -8041,6 +8048,9 @@ def full_release_among(vault_root: Path, paths: Iterable[str]) -> frozenset[str]
     tombstones = lifecycle.tombstoned_paths(vault_root)
     purpose = _declared_purpose(vault_root, who, None)
     grants_hash = _grants_hash(policy)
+    # The scope-class route proves the page has no bridge or carrier that can strip a full release.
+    # For other pages, use the same scalar release and strip decisions as the ordinary reader.
+    strip_for = release_strip_resolver(vault_root) if require_unstripped else None
 
     def identity() -> tuple | None:
         return _release_admission_identity(
@@ -8051,7 +8061,7 @@ def full_release_among(vault_root: Path, paths: Iterable[str]) -> frozenset[str]
         level = release_level_for(
             vault_root, path, principal=who, policy=policy, tombstones=tombstones, record=False,
         )
-        return (level is not None and level >= LEVEL_FULL, False)
+        return (level is not None and level >= LEVEL_FULL and not (strip_for and strip_for(path)), False)
 
     return frozenset(path for path, (allowed, _) in _stored_admission_many(
         vault_root, wanted, False, policy=policy, who=who, purpose=purpose,
@@ -8341,7 +8351,6 @@ def _binary_boundary(
 #: scrubber's notice: a per-item description would itself carry information.
 WITHHELD_REFERENCE = "[withheld]"
 
-_WRAPPED_ARTIFACT_REFERENCE = re.compile(r"\[\[[^\[\]]+\]\]|exomem://[^\s\"'<>)\]]+", re.IGNORECASE)
 class _ArtifactReferenceGate:
     """Resolve and gate references against the vault's actual artifact set.
 
@@ -8592,7 +8601,7 @@ class _ArtifactReferenceGate:
                 return WITHHELD_REFERENCE
             return token
 
-        out = _WRAPPED_ARTIFACT_REFERENCE.sub(lambda match: _replace_token(match.group(0)), text)
+        out = context_refs.ARTIFACT_REFERENCE_TOKEN.sub(lambda match: _replace_token(match.group(0)), text)
         spans = artifact_census.literal_alias_spans(
             out, (*self.census.literals, self.tombstone_literals)
         )

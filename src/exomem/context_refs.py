@@ -7,9 +7,14 @@ Existing vault-relative paths remain the authoritative tool inputs.
 from __future__ import annotations
 
 import hashlib
+import re
 from urllib.parse import quote
 
 SCHEME = "exomem"
+
+# Closed reference wrappers used in authored and returned text. Callers decide
+# whether a token in their text is a reference they can act on.
+ARTIFACT_REFERENCE_TOKEN = re.compile(r"\[\[[^\[\]]+\]\]|exomem://[^\s\"'<>)\]]+", re.IGNORECASE)
 
 
 def _clean_path(path: str) -> str:

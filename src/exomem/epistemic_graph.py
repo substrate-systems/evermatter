@@ -25,7 +25,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
 from pathlib import Path
-from typing import Any, Literal, NamedTuple
+from typing import Any, Literal, NamedTuple, TypeVar
 
 from . import (
     access,
@@ -387,6 +387,8 @@ _DEPENDENCY_PROOF_KEY = "dependency_index_complete"
 _DEPENDENCY_PROOF_VERSION = 1
 #: SQLite's default cap on bound variables is 999; a batch of `IN (?, ...)` stays below it.
 _SQL_PARAMETER_BATCH = 900
+_UNIT_LINK_PAGE_SIZE = 50
+_UnitLinkRead = TypeVar("_UnitLinkRead")
 #: The tables the proof describes, each with whether only its file rows count.
 _DEPENDENCY_PROOF_TABLES = (
     ("graph_nodes", True),
@@ -2497,30 +2499,36 @@ def _dependency_records(
     for raw_target, body_link in targets.items():
         if not raw_target or raw_target.endswith("/"):
             continue
-        for lookup_key in sorted(_dependency_lookup_keys(raw_target)):
+        keys = _dependency_lookup_keys(raw_target)
+        if not keys:
+            page, fragment = _split_target_fragment(raw_target)
+            if not page and fragment:
+                keys.add("")  # A local fragment has no external name to look up.
+        for lookup_key in sorted(keys):
             records.append((lookup_key, raw_target, body_link))
     return records
 
 
-def fragment_dependency_paths(
+def fragment_dependency_targets(
     root: Path, resolver: vault_module.WikilinkResolver,
     dependencies: Iterable[tuple[str, str, bool]],
-) -> set[str]:
-    """The resolved page paths that a store drain can load in one summary lookup."""
+    *, source_path: str,
+) -> set[tuple[str, str]]:
+    """The resolved page and fragment pairs a store drain can load in a batch."""
     targets = {_split_target_fragment(raw) for _, raw, _ in dependencies if "#" in raw}
-    paths = set()
+    resolved = set()
     for target, fragment in targets:
-        if not target or not fragment:
+        if not fragment:
             continue
         try:
             canonical, warning = vault_module.normalize_wikilink(
-                target, root, resolver=resolver, strict=False,
+                target or source_path, root, resolver=resolver, strict=False,
             )
         except ValueError:
             continue
         if canonical and not warning:
-            paths.add(_page_rel(canonical))
-    return paths
+            resolved.add((canonical, fragment))
+    return resolved
 
 
 def _dependency_proof_value() -> str:
@@ -2682,6 +2690,8 @@ class UnitLink:
     fragment: str
     dst_key: str | None
     resolution: str
+    alias_source_path: str | None = None
+    alias_conflict: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -2744,6 +2754,8 @@ def _unit_link_rows(
             occurrence, line, embed, raw, spans[0][2] if spans else _file_key(rel),
             resolved_page if details["target_resolution"] != "unresolved" else None,
             fragment, destination if outcome == "unit" else None, outcome,
+            details.get("alias_source_path"),
+            details.get("alias_conflict") is True,
         ))
     return tuple(rows)
 
@@ -10362,23 +10374,47 @@ class EpistemicGraphIndex:
         return cur.rowcount if cur.rowcount is not None else 0
 
     def unit_links(
-        self, path: str, *, incoming: bool = False, limit: int = 50,
+        self, path: str, *, incoming: bool = False, limit: int = _UNIT_LINK_PAGE_SIZE,
         after: tuple[str, int] | None = None, keep: Callable[[str], bool] | None = None,
         resolver: vault_module.WikilinkResolver | None = None,
+        bindings: Mapping[str, Collection[str] | None] | None = None,
     ) -> UnitLinkPage:
         """Read unit links in one store snapshot. Public graph readers do not call this door."""
+        if not 1 <= limit <= _UNIT_LINK_PAGE_SIZE:
+            raise ValueError("unit link page limit must be between 1 and 50")
+        return self._read_unit_links(
+            lambda view: view.unit_links(
+                _page_rel(path), incoming=incoming, limit=limit, after=after, bindings=bindings,
+            ), keep=keep, resolver=resolver,
+        ) or UnitLinkPage()
+
+    def first_unit_referrer(
+        self, path: str, *, keep: Callable[[str], bool] | None,
+        bindings: Mapping[str, Collection[str] | None],
+    ) -> tuple[bool, UnitLink | None]:
+        """Return currentness and one visible witness for a governed edit."""
+        def first(view: GraphView) -> tuple[bool, UnitLink | None]:
+            matches = view.visible_unit_links(
+                _page_rel(path), incoming=True, bindings=bindings, ordered=False,
+            )
+            return True, next((link for _, link in matches), None)
+
+        return self._read_unit_links(first, keep=keep) or (False, None)
+
+    def _read_unit_links(
+        self, read: Callable[[GraphView], _UnitLinkRead], *, keep: Callable[[str], bool] | None,
+        resolver: vault_module.WikilinkResolver | None = None,
+    ) -> _UnitLinkRead | None:
         from .vault_store import derivation, mode, rederive
         from .vault_store import read as store_read
 
-        if not 1 <= limit <= 50:
-            raise ValueError("unit link page limit must be between 1 and 50")
         with ExitStack() as scope:
             scope.enter_context(store_read.request_snapshot(self.vault_root))
             if not mode.store_mode_for_reads(self.vault_root):
-                return UnitLinkPage()
+                return None
             conn = store_read.lend(self.vault_root)
             if conn is None:
-                return UnitLinkPage()
+                return None
             scope.enter_context(closing(conn))
             with request_budget.bound_to(derivation.READ_WAIT_SECONDS) as budget:
                 def expired():
@@ -10393,24 +10429,22 @@ class EpistemicGraphIndex:
                     if rederive.owner_schema_behind(
                         conn, required_version=rederive.UNIT_LINKS_OWNER_VERSION,
                     ):
-                        return UnitLinkPage()
+                        return None
                     store_read.require_current_parser(conn)
                     view = GraphView(
                         self.vault_root, conn, keep=keep, resolver=resolver, check=check,
                     )
-                    return view.unit_links(
-                        _page_rel(path), incoming=incoming, limit=limit, after=after,
-                    )
+                    return read(view)
                 except GraphSnapshotUnavailable:
-                    return UnitLinkPage()
+                    return None
                 except OpError as error:
                     if error.code == store_read.DERIVED_BEHIND:
-                        return UnitLinkPage()
+                        return None
                     raise
                 except sqlite3.OperationalError as error:
                     error_code = getattr(error, "sqlite_errorcode", None)
                     if error_code == sqlite3.SQLITE_INTERRUPT and expired():
-                        return UnitLinkPage()
+                        return None
                     raise
 
     def neighbors_for(
@@ -15648,11 +15682,23 @@ def neutral_summary_landing(
     page_key = _file_key(path)
     if match.index is not None:
         unit = selected.units[match.index]
-        destination = _candidate_key(path, unit.occurrence_key, unit.form)
-        return destination, page_key, {"target_fragment": fragment, "fragment_resolution": "unit"}
+        return named_unit_landing(path, fragment, [(unit.occurrence_key, unit.form)])
     if match.status == "ambiguous":
         return page_key, page_key, {"target_fragment": fragment, "fragment_resolution": "ambiguous"}
     return None
+
+
+def named_unit_landing(
+    path: str, fragment: str, matches: Sequence[tuple[str, str]],
+) -> tuple[str, str, dict[str, str]]:
+    """Land one or more neutral occurrences of a name on the current page."""
+    page_key = _file_key(path)
+    if len(matches) == 1:
+        key, form = matches[0]
+        return _candidate_key(path, key, form), page_key, {
+            "target_fragment": fragment, "fragment_resolution": "unit",
+        }
+    return page_key, page_key, {"target_fragment": fragment, "fragment_resolution": "ambiguous"}
 
 
 def _relation_destination(
@@ -16154,6 +16200,24 @@ def _current_unit_status(
     parent_ref, separator, _fragment = str(unit_ref or "").rpartition("#")
     if not separator or not parent_ref:
         return "missing", [], [], {}, False
+    from .vault_store import mode as store_mode
+    from .vault_store import unit_anchors
+
+    if store_mode.store_mode_for_reads(view.vault_root):
+        alias = unit_anchors.lookup_many(view.conn, (unit_ref,)).get(unit_ref)
+        if alias is not None:
+            path = alias.parent_path
+            if not view.allowed(path) or (view.seed_keep is not None and not view.seed_keep(path)):
+                return unit_anchors.hidden(unit_ref).status, [], [], {}, False
+            target = _current_page_unit(
+                view.vault_root,
+                path,
+                lambda document: unit_anchors.resolve(document, unit_ref, alias),
+            )
+            if target.drift is not None:
+                return "stale", [], [], {}, False
+            seed = _unit_node(target.page, target.unit, target.state).as_dict()
+            return "found", [path], [seed], {}, False
     paths, seeds, drift_counts, work_exhausted = _current_unit_parent_paths(
         view,
         parent_ref=parent_ref,
@@ -17252,6 +17316,8 @@ class GraphView:
         """Land a fragment on the unit the target page's own interpretation names."""
         self._require_current_parser()
         metadata = dict(row.get("metadata") or {})
+        if "alias_anchor" in metadata:
+            return self._land_alias(row, metadata)
         dst = str(row.get("dst_key") or "")
         target_path = dst.removeprefix("file:") if dst.startswith("file:") else self.node_path(dst)
         page_key = _file_key(target_path) if target_path else dst
@@ -17271,6 +17337,31 @@ class GraphView:
         metadata["fragment_resolution"] = outcome
         return {**row, "dst_key": dst_key, "metadata": metadata}
 
+    def _land_alias(self, row: dict[str, Any], metadata: dict[str, Any]) -> dict[str, Any]:
+        """Verify the current and former targets without exposing alias metadata."""
+        anchor = metadata.pop("alias_anchor")
+        old_path = metadata.pop("alias_source_path")
+        parent_ref = metadata.pop("alias_parent_ref")
+        metadata.pop("alias_conflict", None)
+        old = self.parent(old_path)
+        key = _file_key(old_path)
+        outcome = "missing"
+        if old is not None:
+            path = self.node_path(str(row.get("dst_key") or ""))
+            target = self.parent(path) if path is not None else None
+            if (
+                path is not None
+                and target is not None
+                and target.structure.parent_ref == parent_ref
+            ):
+                reference = semantic_units._anchored_unit_ref(parent_ref, anchor)
+                current = target.structure.resolve_unit(reference)
+                if current.index is not None:
+                    unit = target.structure.units[current.index]
+                    key, outcome = _candidate_key(path, unit.occurrence_key, unit.form), "unit"
+        metadata["fragment_resolution"] = outcome
+        return {**row, "dst_key": key, "metadata": metadata}
+
     def _shared_resolver(self) -> vault_module.WikilinkResolver:
         """The recall resolver the graph itself is built with, read once per view.
 
@@ -17282,31 +17373,54 @@ class GraphView:
 
     def unit_links(
         self, path: str, *, incoming: bool, limit: int, after: tuple[str, int] | None,
+        bindings: Mapping[str, Collection[str] | None] | None = None,
     ) -> UnitLinkPage:
         """Resolve candidates under this view before counting or choosing a continuation."""
+        total = 0
+        window: list[tuple[str, UnitLink]] = []
+        for source, link in self.visible_unit_links(path, incoming=incoming, bindings=bindings):
+            total += 1
+            if (after is None or (source, link.occurrence) > after) and len(window) <= limit:
+                window.append((source, link))
+        more = len(window) > limit
+        links = tuple(window[:limit])
+        next_after = (links[-1][0], links[-1][1].occurrence) if more else None
+        return UnitLinkPage(links, total, next_after)
+
+    def visible_unit_links(
+        self,
+        path: str,
+        *,
+        incoming: bool,
+        bindings: Mapping[str, Collection[str] | None] | None = None,
+        ordered: bool = True,
+    ) -> Iterator[tuple[str, UnitLink]]:
+        """Stream selected unit links, in order when a page needs it."""
         self.parents.admit([path])
         if not self.allowed(path):
-            return UnitLinkPage(total=0)
+            return
         shared = self._shared_resolver()
         pending = self.conn.execute("SELECT path FROM store_derivation_queue ORDER BY path")
         while pending_paths := [row[0] for row in pending.fetchmany(_SQL_PARAMETER_BATCH)]:
             if self.keep is None or path in pending_paths:
-                return UnitLinkPage()
+                raise GraphSnapshotUnavailable("the unit link index has pending pages")
             # A visible pending page can add a link absent from the current dependency index.
             self.parents.admit(pending_paths)
             if any(self.allowed(source) for source in pending_paths):
-                return UnitLinkPage()
+                raise GraphSnapshotUnavailable("the unit link index has pending pages")
         if incoming:
             names = {path, *(prior for (prior,) in self.conn.execute(
                 "SELECT prior_path FROM prior_paths WHERE path = ?", (path,),
             ))}
             keys = sorted(_dependency_changed_keys(names, shared))
+            # An existence proof can stop in either indexed branch. A page needs both in order.
+            combine = " UNION " if ordered else " UNION ALL "
+            order = " ORDER BY l.source_path, l.occurrence" if ordered else ""
             # Use the name and destination indexes even when statistics are skewed by hubs.
             candidates = self.conn.execute(
                 "WITH candidates AS ("
                 " SELECT source_path, occurrence FROM graph_unit_links"
-                " INDEXED BY idx_graph_unit_links_target WHERE target_path = ?"
-                " UNION"
+                " INDEXED BY idx_graph_unit_links_target WHERE target_path = ?" + combine +
                 " SELECT l.source_path, l.occurrence FROM graph_dependencies AS d"
                 " INDEXED BY idx_graph_fragment_dependencies"
                 " CROSS JOIN graph_unit_links AS l INDEXED BY idx_graph_unit_links_authored"
@@ -17314,19 +17428,17 @@ class GraphView:
                 " WHERE d.lookup_key IN (SELECT value FROM json_each(?))"
                 " AND instr(d.raw_target, '#') > 0"
                 ") SELECT l.* FROM candidates AS c"
-                " CROSS JOIN graph_unit_links AS l USING(source_path, occurrence)"
-                " ORDER BY l.source_path, l.occurrence",
+                " CROSS JOIN graph_unit_links AS l USING(source_path, occurrence)" + order,
                 (path, json.dumps(keys)),
             )
         else:
             candidates = self.conn.execute(
                 "SELECT * FROM graph_unit_links WHERE source_path = ? ORDER BY occurrence", (path,),
             )
-        total = 0
-        window: list[tuple[str, UnitLink]] = []
         destinations: dict[str, str | None] = {}
-        landed: dict[tuple[str, str], str | None] = {}
-        while batch := candidates.fetchmany(_SQL_PARAMETER_BATCH):
+        landed: dict[tuple[str, str], tuple[str, str] | None] = {}
+        batch_size = _SQL_PARAMETER_BATCH if ordered else _UNIT_LINK_PAGE_SIZE
+        while batch := candidates.fetchmany(batch_size):
             self._check()
             sources = {row[0] for row in batch}
             self.parents.admit(sources)
@@ -17337,53 +17449,100 @@ class GraphView:
                 (source, link, _page_target(link.raw_target) or source)
                 for source, link in visible_rows
             ]
-            names = {address for _, _, address in addresses}.difference(destinations)
-            self.parents.admit({
-                candidate for address in names
-                for candidate in _link_candidates(shared, address)
-            })
-            for address in names:
-                destinations[address] = None
-                try:
-                    canonical, warning = vault_module.normalize_wikilink(
-                        address, self.vault_root, resolver=shared,
-                        strict=False, visible=self.allowed,
-                    )
-                except ValueError:
-                    continue
-                if canonical and not warning:
-                    destinations[address] = _page_rel(canonical)
-            self.parents.prefetch(
-                target for address in names if (target := destinations[address]) is not None
-            )
+            if not self._land_unit_addresses(
+                {(address, link.fragment) for _, link, address in addresses}, destinations, landed,
+            ):
+                raise GraphSnapshotUnavailable("the unit link index lacks a selected target")
             for source, link, address in addresses:
                 target = destinations[address]
-                if target is None or (incoming and target != path) or not self.allowed(target):
+                resolved = landed.get((target, link.fragment)) if target is not None else None
+                if resolved is None or (incoming and resolved[0] != path):
                     continue
-                key = target, link.fragment
-                if key not in landed:
-                    parent = self.parent(target)
-                    if parent is None or not parent.structure.complete:
-                        return UnitLinkPage()
-                    match = parent.structure.resolve_fragment(link.fragment)
-                    destination = None
-                    if match.index is not None:
-                        unit = parent.structure.units[match.index]
-                        destination = _candidate_key(target, unit.occurrence_key, unit.form)
-                    landed[key] = destination
-                destination = landed[key]
-                if destination is None:
-                    continue
-                total += 1
-                if (after is None or (source, link.occurrence) > after) and len(window) <= limit:
-                    window.append((source, replace(
-                        link, target_path=target, dst_key=destination,
-                        resolution="unit", embed=bool(link.embed),
-                    )))
-        more = len(window) > limit
-        links = tuple(window[:limit])
-        next_after = (links[-1][0], links[-1][1].occurrence) if more else None
-        return UnitLinkPage(links, total, next_after)
+                target, destination = resolved
+                if bindings is not None:
+                    if destination not in bindings:
+                        continue
+                    fragments = bindings[destination]
+                    if fragments is not None and link.fragment not in fragments:
+                        continue
+                yield source, replace(
+                    link, target_path=target, dst_key=destination,
+                    resolution="unit", embed=bool(link.embed),
+                )
+
+    def _land_unit_addresses(
+        self, addresses: set[tuple[str, str]], destinations: dict[str, str | None],
+        landed: dict[tuple[str, str], tuple[str, str] | None],
+    ) -> bool:
+        """Land the batch against the selected view. False means incomplete coverage."""
+        shared = self._shared_resolver()
+        names = {address for address, _ in addresses}.difference(destinations)
+        self.parents.admit({
+            candidate for address in names for candidate in _link_candidates(shared, address)
+        })
+        for address in names:
+            destinations[address] = None
+            try:
+                canonical, warning = vault_module.normalize_wikilink(
+                    address, self.vault_root, resolver=shared, strict=False, visible=self.allowed,
+                )
+            except ValueError:
+                continue
+            if canonical and not warning:
+                destinations[address] = _page_rel(canonical)
+        self.parents.prefetch(
+            target for address in names if (target := destinations[address]) is not None
+        )
+        references: dict[str, list[tuple[str, str]]] = {}
+        for address, fragment in addresses:
+            target = destinations[address]
+            if target is None or not self.allowed(target):
+                continue
+            key = target, fragment
+            if key in landed:
+                continue
+            parent = self.parent(target)
+            if parent is None or not parent.structure.complete:
+                return False
+            match = parent.structure.resolve_fragment(fragment)
+            landed[key] = None
+            if match.index is not None:
+                unit = parent.structure.units[match.index]
+                landed[key] = target, _candidate_key(target, unit.occurrence_key, unit.form)
+            if parent.structure.parent_ref:
+                reference = semantic_units._anchored_unit_ref(
+                    parent.structure.parent_ref, fragment.removeprefix("^")
+                )
+                references.setdefault(reference, []).append(key)
+        self._land_unit_link_aliases(references, landed)
+        return True
+
+    def _land_unit_link_aliases(
+        self,
+        references: dict[str, list[tuple[str, str]]],
+        landed: dict[tuple[str, str], tuple[str, str] | None],
+    ) -> None:
+        from .vault_store import unit_anchors
+
+        aliases = unit_anchors.lookup_many(self.conn, references)
+        paths = {identity.parent_path for identity in aliases.values()}
+        self.parents.admit(paths)
+        self.parents.prefetch(path for path in paths if self.allowed(path))
+        for reference, identity in aliases.items():
+            for key in references[reference]:
+                landed[key] = None
+            target = self.parent(identity.parent_path)
+            parent_ref = unit_anchors.identity_parent(identity)
+            if target is None or target.structure.parent_ref != parent_ref:
+                continue
+            current = semantic_units._anchored_unit_ref(parent_ref, identity.anchor)
+            match = target.structure.resolve_unit(current)
+            if match.index is None:
+                continue
+            unit = target.structure.units[match.index]
+            path = identity.parent_path
+            for key in references[reference]:
+                landed[key] = path, _candidate_key(path, unit.occurrence_key, unit.form)
 
     def target_changes(self, raw_target: str) -> bool:
         """True when a page this link could resolve to is one the reader may not see.

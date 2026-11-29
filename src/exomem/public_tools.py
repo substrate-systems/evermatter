@@ -309,8 +309,8 @@ class ReadPage(Wire):
     more: str | None = Field(default=None, description="Continuation token.")
     options: dict[str, Any] | None = Field(
         default=None,
-        description="links, frontmatter_only, include_raw, unit_ref, offset, "
-        "relationship_limit and relationship_after.",
+        description="links, frontmatter_only, include_raw, unit_ref, offset, expand_embeds, "
+        "relationship_limit, relationship_after.",
     )
 
 
@@ -466,14 +466,14 @@ EncodedTextEdit = Annotated[TextEdit, BeforeValidator(_decoded_object, json_sche
 
 #: What each action takes beyond the shared fields, and which of those it requires, so a field for another action is refused.
 _EDIT_ACTION_FIELDS: dict[str, tuple[frozenset[str], tuple[str, ...]]] = {  # nosemgrep: ep-word-dict -- the closed wire fields of edit_note's own actions.
-    "replace_text": (frozenset({"old_text", "new_text", "replace_all", "edits"}), ()),
-    "replace_section": (frozenset({"heading", "new_text", "position", "create_missing"}), ("heading", "new_text")),
-    "replace_body": (frozenset({"body", "tags"}), ("body",)),
+    "replace_text": (frozenset({"old_text", "new_text", "replace_all", "edits", "retire_units"}), ()),
+    "replace_section": (frozenset({"heading", "new_text", "position", "create_missing", "retire_units"}), ("heading", "new_text")),
+    "replace_body": (frozenset({"body", "tags", "retire_units"}), ("body",)),
     "set_tags": (frozenset({"tags"}), ("tags",)),
     "set_fields": (frozenset({"fields"}), ("fields",)),
     "fill_row": (frozenset({"row", "take", "overwrite"}), ("row", "take")),
-    "edit_observation": (frozenset({"observation", "category", "text", "tags", "context", "links", "kind", "as_of", "verdict"}), ("observation",)),
-    "remove_observation": (frozenset({"observation"}), ("observation",)),
+    "edit_observation": (frozenset({"observation", "expected_revision", "category", "text", "tags", "context", "links", "kind", "as_of", "verdict"}), ("observation",)),
+    "remove_observation": (frozenset({"observation", "expected_revision"}), ("observation",)),
     "supersede_observation": (frozenset({"unit", "span", "text", "category", "kind", "as_of", "tags", "context", "links"}), ("text",)),
     "assess_observation": (frozenset({"unit", "span", "verdict", "check_by", "links", "kind"}), ()),
     "link_observation": (frozenset({"unit", "span", "links", "kind"}), ("links",)),
@@ -498,12 +498,14 @@ class EditNote(Wire):
     row: str | None = Field(default=None, description="fill_row: the row's leading text.")
     take: str | None = Field(default=None, description="fill_row.")
     overwrite: bool | None = Field(default=None, description="fill_row: replace a filled take.")
-    observation: str | None = Field(default=None, description="edit_observation, remove_observation: the unit id.")
-    unit: str | None = Field(default=None, description="supersede_observation, assess_observation, link_observation: the claim's unit id or anchor.")
-    span: str | None = Field(default=None, description="supersede_observation, assess_observation, link_observation: the claim's exact text when its unit id is unknown.")
-    verdict: str | None = Field(default=None, description="assess_observation, edit_observation: a governed verdict such as confirmed, qualified, or refuted.")
+    observation: str | None = Field(default=None, description="Unit reference or versioned id for edit or remove.")
+    expected_revision: int | None = Field(default=None, description="Store revision for a unit edit.")
+    retire_units: list[str] | None = Field(default=None, description="Unit references a body edit may remove.")
+    unit: str | None = Field(default=None, description="The claim's unit id or anchor.")
+    span: str | None = Field(default=None, description="The claim's exact text when its id is unknown.")
+    verdict: str | None = Field(default=None, description="Verdict in words, such as refuted.")
     check_by: str | None = Field(default=None, description="assess_observation: an ISO date to revisit the claim.")
-    kind: str | None = Field(default=None, description="supersede_observation, assess_observation, link_observation, edit_observation: a governed rich kind; required to promote a compact observation.")
+    kind: str | None = Field(default=None, description="Rich kind. Required to promote a compact observation.")
     as_of: str | None = Field(default=None, description="supersede_observation, edit_observation: the ISO date the claim started holding. Dating a compact unit moves it to a dated block.")
     category: str | None = Field(default=None, description="edit_observation, supersede_observation.")
     text: str | None = Field(default=None, description="edit_observation, supersede_observation.")
@@ -533,13 +535,17 @@ def _edit_note(wire: dict[str, Any], ctx: Context) -> Translated:
             raise Refusal("INVALID_ARGUMENT", "remove_observation has no preview.")
         # The leaf previews an edit of one unit as `validate` with that unit.
         operation = "remove" if action == "remove_observation" else "validate" if wire.get("preview") else "update"
+        observation = wire["observation"]
+        # Unit references use the exomem URI scheme. Other inputs keep the versioned-id guard.
+        locator = "unit_ref" if observation.startswith("exomem://") else "unit"
         leaf = {
             "operation": operation,
-            "path": wire["note"], "unit": wire["observation"], "reason": wire["why"],
+            "path": wire["note"], locator: observation, "reason": wire["why"],
             **_given({
                 "category": wire.get("category"), "content": wire.get("text"), "tags": wire.get("tags"),
                 "context": wire.get("context"), "relations": _links(wire.get("links")),
                 "kind": wire.get("kind"), "as_of": wire.get("as_of"), "verdict": wire.get("verdict"),
+                "expected_revision": wire.get("expected_revision"),
             }),
             **_given(_unlinked(wire)), **_edit_review(wire), **guard, **detail,
         }
@@ -610,7 +616,8 @@ def _edit_note(wire: dict[str, Any], ctx: Context) -> Translated:
     operation.update(_edit_review(wire))
     if wire.get("preview"):
         operation["validate_only"] = True
-    return "edit_memory", {"path": wire["note"], "why": wire["why"], "operation": operation, **detail}
+    retirement = _given({"retire_units": wire.get("retire_units")})
+    return "edit_memory", {"path": wire["note"], "why": wire["why"], "operation": operation, **detail, **retirement}
 
 
 #: edit_memory's own operation kinds mapped to the edit_note action that sends each one.
@@ -629,7 +636,7 @@ def _spell_edit(arguments: Mapping[str, Any]) -> dict[str, Any] | None:
     kind = operation["kind"]
     wire: dict[str, Any] = _given({
         "note": arguments.get("path"), "why": arguments.get("why"), "action": _EDIT_ACTIONS[kind],
-        "detail": arguments.get("response_detail"),
+        "detail": arguments.get("response_detail"), "retire_units": arguments.get("retire_units"),
     })
     if operation.get("validate_only"):
         wire["preview"] = True
@@ -1126,7 +1133,7 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
           SearchMemory, "read", _search,
           [Route("ask_memory", inverse={"continuation": "more"}, bag="options")], idempotent=True),
     _tool("read_page", "Read page",
-          "Read a page. Unit ids change after edits; keep authored '- id:' anchors.",
+          "Read a page, its units or history.",
           ReadPage, "read", _read_page,
           [Route("read_memory", reverse=_spell_read)], idempotent=True,
           claims=(("read_memory", "page"),)),

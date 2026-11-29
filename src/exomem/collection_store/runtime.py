@@ -17,6 +17,7 @@ import time
 import weakref
 from collections import deque
 from collections.abc import Callable, Iterator
+from concurrent.futures import Future
 from contextlib import (
     AbstractContextManager,
     ExitStack,
@@ -1368,6 +1369,26 @@ def _server(root):
         return server
 
 
+def offer_unit_anchors(root, requests) -> int:
+    """Use an existing store thread only. Return the count that did not fit."""
+    server = _SERVERS.get(root) or _SERVERS.get(Path(root).resolve())
+    if server is None:
+        return len(requests)
+    dropped = server._anchor_inbox.offer(requests)
+    if dropped < len(requests):
+        server._anchor_wake.set()
+        _wake_anchor_tick(server)
+    return dropped
+
+
+def _wake_anchor_tick(server) -> None:
+    if server._condition.acquire(blocking=False):
+        try:
+            server._condition.notify()
+        finally:
+            server._condition.release()
+
+
 def on_store_thread(vault_root) -> bool:
     """Whether this thread is the store thread of ``vault_root``, which derives what its commits owe
     before it takes a request, one slice at a time (``StoreServer._derive_owed``). A plain dict read."""
@@ -1479,7 +1500,14 @@ class StoreServer:
     """
 
     def __init__(self, root, manager):
+        from ..vault_store.unit_anchors import AnchorInbox, record_dropped
+
         self.root, self.manager = root, manager
+        self._anchor_inbox = AnchorInbox()
+        record_dropped(root, 0)
+        self._anchor_wake = threading.Event()
+        self._anchor_batch = deque()
+        self._anchor_check = None
         self.session = self.runtime = None
         self.refusal = ("COLLECTION_STORE_UNAVAILABLE", "the collection store is opening")
         self._stack = None
@@ -1491,7 +1519,7 @@ class StoreServer:
         # When each maintenance tick is next due; between two requests the most overdue one runs.
         self._ticks = {
             "create": 0.0, "import": 0.0, "backfill": 0.0, "views": 0.0, "derived": 0.0,
-            "registry": 0.0,
+            "registry": 0.0, "anchors": 0.0,
         }
         self._served_at = 0.0  # when the store thread last finished a request
         self._slice_ended = 0.0  # when the store thread last finished a slice of derivation
@@ -1992,6 +2020,9 @@ class StoreServer:
                 self._derive_owed()
                 if self._view_work_due(now):
                     self._ticks["views"] = min(self._ticks["views"], now)
+                if self._anchor_wake.is_set():
+                    self._anchor_wake.clear()
+                    self._ticks["anchors"] = min(self._ticks["anchors"], now)
                 name = self._next_tick(now)
                 request = self._take(self._idle_wait(name, now))
                 if request is not None:
@@ -2610,6 +2641,75 @@ class StoreServer:
         return {"advanced": 0.0, "done": 0.0,
                 "mismatched": IMPORT_RETRY_SECONDS}.get(outcome, IMPORT_IDLE_SECONDS)
 
+    def _anchors_tick(self):
+        """Retain hand-offs and run one bounded unit of authority or page work."""
+        from ..governance import principal
+        from ..vault_store import mode as store_mode
+        from ..vault_store import projector, unit_anchors
+        from .preview import preview_store
+
+        if self.runtime is None:
+            return IMPORT_RETRY_SECONDS
+        try:
+            if not store_mode.store_mode_for_reads(self.root):
+                return IMPORT_RETRY_SECONDS
+            if self._anchor_check is not None and self._anchor_check[1].done():
+                request, check = self._anchor_check
+                checked, authority = check.result()
+                if time.monotonic() - checked > self.manager._mutation_timeout_seconds:
+                    authority = unit_anchors.Outcome.RETRY
+                with principal.library_scope(), preview_store(self.root, self.runtime) as writer:
+                    unit_anchors.run(writer, request, authority)
+                self._anchor_check = None
+                return 0.0
+            if self._anchor_inbox.pending():
+                with (principal.library_scope(), preview_store(self.root, self.runtime) as writer,
+                      projector._holding_boundary(self.root, "retain-unit-anchors")):
+                    unit_anchors.persist(self._anchor_inbox, writer)
+            if self._anchor_check is not None:
+                return IMPORT_IDLE_SECONDS
+            if not self._anchor_batch:
+                with connection.store_reader(self.runtime.path, self.runtime.reader_pool()) as reader:
+                    self._anchor_batch.extend(unit_anchors.pending(reader, time.time()))
+                    if not self._anchor_batch:
+                        (due,) = reader.execute(
+                            "SELECT min(next_attempt_at) FROM store_unit_anchor_requests"
+                        ).fetchone()
+                        return IMPORT_RETRY_SECONDS if due is None else max(0.0, due - time.time())
+            request = self._anchor_batch.popleft()
+            if request.expires_at is not None and request.expires_at <= time.time():
+                with principal.library_scope(), preview_store(self.root, self.runtime) as writer:
+                    unit_anchors.run(writer, request, unit_anchors.Outcome.EXPIRED)
+                return 0.0
+            check = self._start_anchor_check(request)
+            self._anchor_check = request, check
+            return IMPORT_IDLE_SECONDS
+        except projector.BoundaryBusy:
+            return IMPORT_IDLE_SECONDS
+        except Exception:  # noqa: BLE001 - this step never loses a request on a failed commit
+            self._anchor_check = None
+            logger.debug("unit anchor request could not advance", exc_info=True)
+            return IMPORT_RETRY_SECONDS
+
+    def _start_anchor_check(self, request):
+        """Use one verifier without retaining any store checkout or vault boundary."""
+        from ..vault_store import unit_anchors
+
+        result = Future()
+
+        def verify():
+            try:
+                authority = unit_anchors.origin_authority(request)
+            except Exception:  # noqa: BLE001 - loss of the authority service is retryable
+                logger.debug("unit anchor authority could not be checked", exc_info=True)
+                authority = unit_anchors.Outcome.RETRY
+            result.set_result((time.monotonic(), authority))
+            self._anchor_wake.set()
+            _wake_anchor_tick(self)
+
+        threading.Thread(target=verify, name="exomem-unit-anchor-authority", daemon=True).start()
+        return result
+
     def _registry_tick(self):
         """Derive a store-mode vault's pages again after a commit changed its registries or policy.
 
@@ -2926,6 +3026,9 @@ class StoreServer:
         return found
 
     def _close(self):
+        from ..vault_store.unit_anchors import record_dropped
+
+        record_dropped(self.root, self._anchor_inbox.close())
         with self._condition:
             self._closed = True
             for request in self._requests:

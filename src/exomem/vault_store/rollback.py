@@ -24,6 +24,7 @@ from .. import epistemic_graph, held_fs, lexstore, memory_refs, state_migration,
 from ..cli_ops import OpError
 from ..collection_store import admission, connection, custody, schema
 from . import (
+    alias_portability,
     marker,
     migrate,
     mode,
@@ -341,7 +342,9 @@ def _named(paths: list[str]) -> dict:
     return {"count": len(paths), "first": paths[:_PATHS_REPORTED]}
 
 
-def apply_route(vault_root: Path, *, export_to: Path, why: str, export_held: bool = False) -> dict:
+def apply_route(
+    vault_root: Path, *, export_to: Path, why: str, export_held: bool = False, export_aliased: bool = False,
+) -> dict:
     """Return the vault to file mode as the offline owner, exporting the audit trail and any held edits first."""
     if not isinstance(why, str) or not why.strip():
         raise ValueError("a store-mode rollback needs a reason")
@@ -359,7 +362,8 @@ def apply_route(vault_root: Path, *, export_to: Path, why: str, export_held: boo
         root,
         "store-mode rollback",
         lambda session, token, writer: _rollback(
-            root, session, token, writer, destination=destination, why=why, export_held=export_held
+            root, session, token, writer, destination=destination, why=why,
+            export_held=export_held, export_aliased=export_aliased,
         ),
     )
     migrate.refresh_review_advice(root, result)
@@ -368,7 +372,7 @@ def apply_route(vault_root: Path, *, export_to: Path, why: str, export_held: boo
 
 
 def _rollback(
-    root: Path, session, token, writer, *, destination: Path, why: str, export_held: bool
+    root: Path, session, token, writer, *, destination: Path, why: str, export_held: bool, export_aliased: bool = False,
 ) -> dict:
     conn = writer.connection
     authority_check = lambda: session.require(token)  # noqa: E731 - the one closure both id calls share
@@ -381,6 +385,10 @@ def _rollback(
     timings: dict[str, float] = {}
     started = time.perf_counter()
     activation_id = _activation_id(conn, row[2])
+    rewritten, aliased_referrers = alias_portability.rewrite_before_projection(
+        root, writer, why=why, export_aliased=export_aliased,
+    )
+    (revision,) = conn.execute("SELECT revision FROM store_mode WHERE id = 1").fetchone()
     unsettled = _drain(root, writer, destination, activation_id=activation_id)
     timings["project_s"] = time.perf_counter() - started
     started = time.perf_counter()
@@ -409,17 +417,18 @@ def _rollback(
         )
     started = time.perf_counter()
     exported, relation_digests = _export(
-        root, conn, destination, found, why=why, revision=row[1], activation_id=activation_id,
-        authority_check=authority_check,
+        root, conn, destination, found, why=why, revision=revision, activation_id=activation_id,
+        authority_check=authority_check, aliased_referrers=aliased_referrers,
     )
     _verify_exported_relations(root, relation_digests)
     timings["export_s"] = time.perf_counter() - started
     started = time.perf_counter()
     with writer.handle.transaction() as tx:
-        _drop_store_mode(tx, root, revision=row[1] + 1, why=why)
+        _drop_store_mode(tx, root, revision=revision + 1, why=why)
     timings["drop_s"] = time.perf_counter() - started
     result = _finish(root, conn, authority_check, timings)
-    return {"status": "rolled-back", "revision": row[1] + 1, "export": exported, **result}
+    return {"status": "rolled-back", "revision": revision + 1, "export": exported,
+            "aliased_pages_rewritten": rewritten, **result}
 
 
 def _activation_id(conn: sqlite3.Connection, fallback: str) -> str:
@@ -471,6 +480,7 @@ def _export(
     revision: int,
     activation_id: str,
     authority_check: Callable[[], None],
+    aliased_referrers: list[dict] | None = None,
 ) -> tuple[dict, dict[str, str]]:
     """Make the audit trail and each held edit durable in ``destination``, then project the store's version over them.
 
@@ -539,6 +549,8 @@ def _export(
         "store_revision": revision,
         "audit_rows": len(audit),
         "relation_files": relation_files,
+        "unit_aliases": alias_portability.export(conn, destination),
+        "unrewritten_unit_aliases": len(aliased_referrers or ()),
         "held_edits": sorted(kept),
         "on_disk_beside_held": sorted(beside),
         "held_deletes": held_deletes,
@@ -546,6 +558,12 @@ def _export(
         "absent_from_store": absent_from_store,
         "relations_custody": recovery.custody,
     }
+    if aliased_referrers:
+        projection.write_file(
+            destination, alias_portability.UNREWRITTEN_NAME,
+            ((json.dumps(row, sort_keys=True) + "\n").encode("utf-8") for row in aliased_referrers),
+            durable=True,
+        )
 
     def write_summary() -> None:
         projection.write_file(
@@ -587,6 +605,8 @@ def _export(
         "directory": str(destination),
         "audit_rows": len(audit),
         "relation_files": relation_files,
+        "unit_aliases": summary["unit_aliases"],
+        "unrewritten_unit_aliases": summary["unrewritten_unit_aliases"],
         "held_edits": len(kept),
         "on_disk_beside_held": len(beside),
         "held_deletes": len(held_deletes),

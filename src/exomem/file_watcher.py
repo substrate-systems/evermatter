@@ -1819,7 +1819,7 @@ class FileWatcher:
                 len(report.media_derived), report.media_attempted, len(report.media_failed),
             )
         for rel in report.deferred:
-            self._pend_import(rel)  # the media store is moving it; the next batch looks again
+            self._pend_import(rel)
 
     def _reconcile_access_policy(self, pending_epoch: int) -> None:
         """Reproject one observed `_access.yaml` edit before clearing its barrier."""

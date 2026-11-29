@@ -8,6 +8,7 @@ import re
 import uuid
 from collections.abc import Mapping, Sequence
 from typing import Any, Literal, cast
+from urllib.parse import unquote
 
 from . import (
     capabilities,
@@ -3135,7 +3136,7 @@ def _agent_reply(
     return reply, operational
 
 
-def _commit_metadata_projection(leaf: Any) -> dict[str, str]:
+def _commit_metadata_projection(leaf: Any) -> dict[str, Any]:
     """Preserve exact bounded identities, never page/unit bodies or diagnostics.
 
     Portable receipt recovery intentionally supplies no leaf; it cannot invent
@@ -3171,24 +3172,40 @@ def _commit_metadata_projection(leaf: Any) -> dict[str, str]:
         projection["after_hash"] = creation["after_hash"]
     for key in ("unit_ref", "removed_unit_ref"):
         value = leaf.get(key)
-        if not isinstance(value, str) or len(value) > 128:
-            continue
-        parent, separator, fragment = value.partition("#")
-        if (
-            separator
-            and parent.startswith("exomem://memory/")
-            and _normalized_uuid(parent.removeprefix("exomem://memory/"))
-            and (
-                re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,62}[A-Za-z0-9])?", fragment)
-                or re.fullmatch(r"unit-[0-9a-f]{64}", fragment)
-            )
-        ):
+        if isinstance(value, str) and _is_unit_receipt_ref(value):
             projection[key] = value
     for key in ("unit_id", "removed_unit_id"):
         # The short id an edit of that unit takes; a format check on a value this server mints.
         if page_ids.is_page_id(leaf.get(key)):
             projection[key] = leaf[key]
+    left = leaf.get("unchanged_referrers")
+    if "unit_ref" in projection and leaf.get("operation") == "move" and isinstance(left, list):
+        # The move bounded this list to admitted pages. Final path egress rechecks them.
+        projection["unchanged_referrers"] = [path for path in left if isinstance(path, str)]
     return projection
+
+
+def _is_unit_receipt_ref(value: str) -> bool:
+    """Accept the canonical unit reference shape before final path egress."""
+    from . import context_refs, semantic_units, vault
+
+    parent, separator, fragment = value.partition("#")
+    anchor = unquote(fragment)
+    if (
+        not separator or not anchor or len(anchor) > 128 or not anchor.isprintable()
+        or semantic_units._anchored_unit_ref(parent, anchor) != value
+    ):
+        return False
+    if parent.startswith("exomem://memory/"):
+        return _normalized_uuid(parent.removeprefix("exomem://memory/"))
+    if not parent.startswith("exomem://vault/"):
+        return False
+    path = unquote(parent.removeprefix("exomem://vault/"))
+    try:
+        vault._safe_guard_target(path)
+    except vault.PathGuardError:
+        return False
+    return path.lower().endswith(".md") and context_refs.vault_ref(path) == parent
 
 
 def valid_record_receipt(value: Any) -> bool:

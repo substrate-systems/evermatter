@@ -28,7 +28,7 @@ from sqlite3 import Connection
 
 from .. import access, epistemic_graph, lexstore, registry_history, semantic_index, vault
 from ..kbdir import managed_join
-from . import derive, mode
+from . import block_names, derive, mode, referrer_review
 
 _log = logging.getLogger(__name__)
 
@@ -43,7 +43,9 @@ PASS = "vault_store_registry_pass"
 #: that this build derives; its pass creates the objects and derives every page, and only then
 #: records this version. Version 1 adds inbound links; version 2 adds page admission;
 #: version 3 adds payload hashes for legacy Evidence pages; version 4 adds lineage prior paths;
-#: version 5 adds authored unit row keys and title contact, and version 6 adds unit links.
+#: version 5 adds authored unit row keys and title contact, version 6 adds unit links,
+#: version 7 adds deferred unit anchors and aliases, version 8 indexes block names,
+#: and version 9 retains referrers that lose a binding or use a moved unit alias.
 OWNER_SCHEMA = "vault_store_owner_schema"
 # These generations are the closed introduction versions of the owners' derived projections.
 INBOUND_LINKS_OWNER_VERSION = 1
@@ -56,7 +58,11 @@ PAYLOAD_HASHES_OWNER_VERSION = 3
 UNIT_ROW_KEYS_OWNER_VERSION = 5
 TITLE_CONTACT_OWNER_VERSION = UNIT_ROW_KEYS_OWNER_VERSION
 UNIT_LINKS_OWNER_VERSION = 6
-OWNER_SCHEMA_VERSION = UNIT_LINKS_OWNER_VERSION
+UNIT_ANCHORS_OWNER_VERSION = 7
+BLOCK_NAMES_OWNER_VERSION = 8
+REFERRER_REVIEW_OWNER_VERSION = 9
+BLOCK_CONFLICTS_OWNER_VERSION = 10
+OWNER_SCHEMA_VERSION = BLOCK_CONFLICTS_OWNER_VERSION
 # A parser input change needs new rows, but no owner DDL or collection-schema barrier.
 PARSER_VERSION = "vault_store_parser_version"
 KEYS = (OVERLAY_REVISION, REGISTRY_REVISION, PASS, OWNER_SCHEMA, PARSER_VERSION)
@@ -336,7 +342,10 @@ def _create_owner_objects(tx: Connection, root: Path) -> None:
     created = dict(item for group in create_owner_schema(tx) for item in group.items())
     _record_objects(tx, created)
     # These are schema tables an earlier pass may not have created.
-    if created.keys() & {"page_admission", "prior_paths", "graph_unit_links"}:
+    if created.keys() & {
+        "page_admission", "prior_paths", "graph_unit_links",
+        block_names.TABLE, block_names.CONFLICTS, referrer_review.TABLE,
+    }:
         # Earlier batches wrote no rows for a new table, so the cursor cannot skip those pages.
         tx.execute("DELETE FROM store_meta WHERE key = ?", (PASS,))
     if "inbound_links" in created:
