@@ -425,6 +425,14 @@ def served_inventory(service) -> dict[str, dict]:
     return {row["title"]: row for row in served_call(service.root, "record_memory", action="inspect")["collections"]}
 
 
+def test_a_stated_effective_time_reaches_the_first_row_of_a_new_collection(service):
+    """Dropped, the first point would read as the write time, and a later edit dated before it would land in the past."""
+    receipt = served_ledger(service, effective_at="2026-03-01")
+
+    assert receipt["timeline"]["effective_basis"] == "stated"
+    assert receipt["timeline"]["effective_at"].startswith("2026-03-01")
+
+
 def test_one_call_creates_the_collection_and_appends_the_row_on_a_served_store_vault(service):
     receipt = served_ledger(service)
 

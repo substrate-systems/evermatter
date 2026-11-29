@@ -584,7 +584,7 @@ def _append_creating(vault_root: Path, values: dict[str, Any], declared: dict[st
     }
     appended = record_memory(
         vault_root, "append", collection=draft.manifest_path, item=item, why=values["why"], body=body,
-        hold=values["hold"],
+        hold=values["hold"], effective_at=values["effective_at"],
     )
     warnings = [*created.get("warnings", ()), *appended.get("warnings", ())]
     return {**appended, "automatic": True, "created_collection": made, **({"warnings": warnings} if warnings else {})}
