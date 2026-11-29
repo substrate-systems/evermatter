@@ -19,7 +19,7 @@ from .. import collection_profiles, collection_refs, query_data, record_formats
 from .. import structured_collections as collections
 from ..governance import egress
 from ..query_compat import DEFAULT_OP, OPS, match
-from ..query_engine import ir, legacy, scalars
+from ..query_engine import ir, legacy, scalars, validation
 from . import timeline, timeline_index
 
 #: The keys of a `timeline` argument: closed names that the tool schema fixes.
@@ -199,6 +199,9 @@ def _predicate(request: Request, kind: str) -> Any:
         return literal
     if op in _LISTS and not isinstance(literal, list):
         raise invalid("timeline.value.value", f"must be a list with {op}")
+    if op in _LISTS and len(literal) > (most := validation.LIMITS["membership_values"]):
+        raise invalid("timeline.value.value", f"holds {len(literal)} values; {op} takes at most {most}",
+                      f"Send at most {most} values with {op}, as a where clause takes, and query the rest separately.")
     keys = []
     for item in literal if op in _LISTS else [literal]:
         try:

@@ -42,6 +42,7 @@ from exomem.collection_store import (
 from exomem.collection_store.preview import preview_store
 from exomem.collection_store.writer import CollectionWriter
 from exomem.governance.principal import library_scope, owner_principal, request_scope
+from exomem.query_engine import validation
 from exomem.record_memory import record_memory
 
 LAMPS_PATH = "Knowledge Base/Records/Lamps/_collection.md"
@@ -183,6 +184,8 @@ def test_a_timeline_query_refuses_an_argument_it_does_not_honour_and_names_it(la
     ({"field": "location", "value": {"op": "near", "value": "Shelf A"}}, "timeline.value.op"),
     ({"field": "location", "value": {"op": "eq", "value": 3}}, "timeline.value.value"),
     ({"field": "location", "value": {"op": "eq", "value": None}}, "timeline.value.value"),
+    ({"field": "location", "value": {"op": "in", "value": [
+        f"Shelf {number}" for number in range(validation.LIMITS["membership_values"] + 1)]}}, "timeline.value.value"),
 ])
 def test_a_malformed_timeline_is_refused_naming_its_part(lamps, timeline, argument):
     """A window or a value that cannot mean what was sent would answer as an empty timeline, which reads as a fact."""
