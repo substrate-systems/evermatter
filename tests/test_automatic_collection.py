@@ -577,9 +577,12 @@ def test_without_a_service_new_collection_still_appends_to_a_file_collection_and
     )
     with pytest.raises(OpError) as error:
         served_ledger(service)
+    # A stated time names nothing to drop here: the collection would keep a timeline once the store serves it.
+    with pytest.raises(OpError) as dated:
+        served_ledger(service, effective_at="2026-03-01")
 
     assert receipt["operation"] == "append" and "created_collection" not in receipt
-    assert error.value.code == "COLLECTION_STORE_UNAVAILABLE"
+    assert error.value.code == dated.value.code == "COLLECTION_STORE_UNAVAILABLE"
 
 
 def test_a_repeated_call_adds_no_second_collection_on_a_served_store_vault(service):

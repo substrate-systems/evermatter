@@ -744,20 +744,6 @@ def bind_row(vault_root: Path, collection: str, item_id: str, *, stale_ok: bool 
     return None if found is None else collection_refs.bound_row(item_id, *found, profile="records", stale_ok=stale_ok)
 
 
-def _serving(vault_root: Path):
-    """The store server of this process that serves ``vault_root``, if one does."""
-    from . import source_dependencies
-
-    server = source_dependencies.request_server()
-    return server if server is not None and server.root == Path(vault_root).resolve() else None
-
-
-def routes(vault_root: Path) -> bool:
-    """Whether this process sends a Records save for ``vault_root`` to the store, as `dispatch` does."""
-    binding = _BOUND.get()
-    return (binding is not None and binding[0] == Path(vault_root).resolve()) or _serving(vault_root) is not None
-
-
 def dispatch(
     vault_root: Path, profile: str, action: str, values: Mapping[str, Any]
 ) -> tuple[bool, Any]:
@@ -766,7 +752,8 @@ def dispatch(
     if binding is None or binding[0] != Path(vault_root).resolve():
         from . import source_dependencies
 
-        if (server := _serving(vault_root)) is not None:
+        server = source_dependencies.request_server()
+        if server is not None and server.root == Path(vault_root).resolve():
             return source_dependencies.dispatch_request(server, profile, action, values)
         return False, None
     # nosemgrep: ep-word-membership -- These are the facade actions bound to the two row writer methods.

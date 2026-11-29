@@ -562,10 +562,11 @@ def _append_creating(vault_root: Path, values: dict[str, Any], declared: dict[st
     )
     records.validate_new_row(manifest, item, body=body)
     if values["effective_at"] is not None:
-        # The append would refuse these only after the create committed, leaving an empty collection.
-        from .collection_store import preview as store_preview, timeline
+        # The append would refuse these only after the create committed, leaving an empty collection. The draft
+        # keeps a timeline exactly when it is a store collection.
+        from .collection_store import timeline
 
-        if not store_preview.routes(root):
+        if manifest.storage.strategy != structured_collections.SQLITE_STORAGE:
             raise timeline.unavailable()
         timeline.stated(values["effective_at"], now=dt.datetime.now(dt.UTC))
     try:
