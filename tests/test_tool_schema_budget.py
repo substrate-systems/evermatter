@@ -94,13 +94,16 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # 328 B on 2026-11-27 (keep-speech-results-in-cloud): with the `sensitivity` list above, the wire measures 33,379 B,
 # the two ceilings rise to 1,850 B and 1,650 B, and the total to 33,400 B. The handle names the shape that
 # `media.process` publishes, in 164 B each.
-TOTAL_BUDGET = 33_400
+# `sources` on `add_record` and `edit_record`, which binds a row version to the Source and Evidence pages it uses so
+# the row keeps their classes, added 211 B on 2026-11-29 (propagate-sensitivity-through-derivation): the wire measures
+# 33,486 B, the two ceilings rise to 1,250 B and 1,000 B, and the total to 33,500 B.
+TOTAL_BUDGET = 33_500
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
     "add_observation": 1940,
     "add_plan_item": 500,
-    "add_record": 1150,
+    "add_record": 1250,
     "cancel_uploads": 600,
     "create_note": 2060,
     "decide_review_item": 1000,
@@ -109,7 +112,7 @@ TOOL_CEILINGS: dict[str, int] = {
     # (add-unit-level-supersession).
     "edit_note": 3760,
     "edit_plan_item": 750,
-    "edit_record": 850,
+    "edit_record": 1000,
     # inspect_name_drift joined the read door on 2026-11-23 (align-names-with-titles); faces.status on 2026-11-27
     # (add-face-search) took it to 2,265 B. `files.classify` joined the read door's preview enum on 2026-11-25
     # (classify-sensitive-material-at-capture).

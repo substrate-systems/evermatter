@@ -924,6 +924,9 @@ def _spell_collection_list(arguments: Mapping[str, Any]) -> dict[str, Any] | Non
     return None if arguments.get("collection") is not None else {}
 
 
+_ROW_SOURCES = Field(default=None, description="Source or Evidence pages this row uses; it keeps their classes.")
+
+
 class AddRecord(Wire):
     collection: str
     item: dict[str, Any] = Field(description="Fields by column name.")
@@ -936,6 +939,7 @@ class AddRecord(Wire):
         default=None,
         description="Classes this row adds to its collection's; the item schema needs a `sensitivity` array field.",
     )
+    sources: list[str] | None = _ROW_SOURCES
     options: dict[str, Any] | None = Field(default=None, description="Rare knobs: delivery, item_key.")
     detail: Detail | None = _DETAIL
 
@@ -954,6 +958,7 @@ def _add_record(wire: dict[str, Any], ctx: Context) -> Translated:
         "action": "append", "collection": wire["collection"], "item": _row_item(wire), "why": wire["why"],
         "body": wire.get("body"), "hold": wire.get("hold"), "held": wire.get("held"),
         "new_collection": wire.get("new_collection"), "response_detail": wire.get("detail"),
+        "sources": wire.get("sources"),
     }
     return "record_memory", _leaf_call(wire, "options", ctx, "record_memory", "add_record", leaf)
 
@@ -968,6 +973,7 @@ class EditRecord(Wire):
     refresh_presentation: bool | None = Field(
         default=None, description="Rebuild the row's Markdown view; `changes` may then be empty."
     )
+    sources: list[str] | None = _ROW_SOURCES
     options: dict[str, Any] | None = Field(default=None, description="Rare knobs: new_fields.")
     detail: Detail | None = _DETAIL
 
@@ -977,6 +983,7 @@ def _edit_record(wire: dict[str, Any], ctx: Context) -> Translated:
         "action": "update", "collection": wire["collection"], "item_id": wire["record"], "changes": wire["changes"],
         "why": wire["why"], "body": wire.get("body"), "held": wire.get("held"),
         "refresh_presentation": wire.get("refresh_presentation"), "response_detail": wire.get("detail"),
+        "sources": wire.get("sources"),
     }
     return "record_memory", _leaf_call(wire, "options", ctx, "record_memory", "edit_record", leaf)
 

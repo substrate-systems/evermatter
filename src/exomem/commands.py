@@ -9030,6 +9030,11 @@ def op_read_memory(vault_root: Path, *args: Any, **kwargs: Any) -> dict:
     with principal_module.declared_purpose_scope(options.get("purpose")):
         result = _with_cited_by(vault_root, result, frontmatter_only=bool(options.get("frontmatter_only")))
     frontmatter = result.get("frontmatter")
+    if isinstance(frontmatter, Mapping) and "body" in result and isinstance(result.get("path"), str):
+        from .governance import sensitivity_writes
+
+        if sensitivity_writes.holds_classes(vault_root, result["path"], dict(frontmatter), result.get("content_hash")):
+            result["sources_prompt"] = sensitivity_writes.SOURCES_PROMPT
     if (
         isinstance(frontmatter, Mapping)
         and frontmatter.get("processing_state") == "completed"
@@ -15564,6 +15569,7 @@ def op_record_memory(
     new_collection: dict[str, Any] | None = None,
     new_fields: list[str] | None = None,
     natural_key: dict[str, Any] | None = None,
+    sources: list[str] | None = None,
 ) -> dict[str, Any]:
     """Read or update observed state; Planning uses plan_memory; originals use Sources/Evidence.
 
@@ -15588,6 +15594,7 @@ def op_record_memory(
         rows: bulk_upsert: 1-50 {item, body?, source?}; one guarded commit.
             Outcomes: inserted/updated/unchanged/rejected.
         source: bulk_upsert preserved Source/Evidence path; required once for the batch or on each row.
+        sources: append or update: the pages whose content this row version uses; the row keeps their classes.
         on_reject: bulk_upsert: abort writes nothing; skip commits the rest.
         query: v1 query object; grammar via describe.
         item_id: Update or retract: the row `id` a query returned; stands for item_key and both guards, read under the writer lease. History: names the row at any version.
@@ -15641,6 +15648,7 @@ def op_record_memory(
         new_collection=new_collection,
         new_fields=new_fields,
         natural_key=natural_key,
+        sources=sources,
     )
     # An item write answers `outcome: committed`; a bulk upsert answers `committed: true`. An import starts a job whose
     # batches commit later, outside this call, so the write log does not attribute them (method-use-evidence spec).

@@ -108,6 +108,7 @@ def record_memory(
     new_collection: dict[str, Any] | None = None,
     new_fields: list[str] | None = None,
     natural_key: dict[str, Any] | None = None,
+    sources: list[str] | None = None,
 ) -> dict[str, Any]:
     """Describe, validate, inspect, create, query, append, bulk_upsert, update, retract, revise, rebaseline, discard or import Records.
 
@@ -258,6 +259,7 @@ def record_memory(
         "new_collection": new_collection,
         "new_fields": new_fields,
         "natural_key": natural_key,
+        "sources": sources,
     }
     _validate_arguments(action, values)
     # A leaf takes only the arguments it declares, and these two are the facade's alone.
@@ -286,6 +288,13 @@ def record_memory(
         selected, result = preview.dispatch(vault_root, "records", action, values)
         if selected:
             return structured_collections.note_assigned_id(result, action, assigned_id)
+        if sources:
+            # Only the store binds a row version to the pages it used, so a file collection would drop them.
+            raise CollectionError(
+                "ROW_SOURCES_NEED_STORE",
+                "`sources` on a row needs a collection the vault store holds, and this one is file-backed. "
+                "Leave `sources` out, or name the pages in a link column of the item.",
+            )
         if action in {"import", "retract"} or query is not None or (action == "query" and item_key is not None):
             # Resolve under the caller's authority first: an absent or withheld selector
             # answers exactly as a sealed store-routed collection does, so the refusal

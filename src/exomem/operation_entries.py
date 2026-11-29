@@ -447,7 +447,7 @@ RECORDS = CommandOperations(
             "append", CHANGE_RECORDS,
             (
                 "collection", "item", "why", "item_key", "expected_container_hash", "body",
-                "delivery", "held", "hold", "new_collection", "new_fields",
+                "delivery", "held", "hold", "new_collection", "new_fields", "sources",
             ),
             ("collection", "why"), effect="write", outcome_verb="saved",  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation; only its outcome verb changed.
         ),
@@ -455,7 +455,7 @@ RECORDS = CommandOperations(
             "update", CHANGE_RECORDS,
             (
                 "collection", "item_id", "item_key", "changes", "expected_container_hash",
-                "expected_item_version", "why", "refresh_presentation", "held", "hold", "new_fields",
+                "expected_item_version", "why", "refresh_presentation", "held", "hold", "new_fields", "sources",
             ),
             # `item_id` stands for the key and both guards; the leaf asks for them when it is absent.
             ("collection", "why"),
