@@ -19,6 +19,7 @@ from exomem import (
     commands,
     context_refs,
     epistemic_graph,
+    lexstore,
     semantic_index,
     semantic_writes,
     served_context,
@@ -29,6 +30,33 @@ from exomem.collection_store import connection, runtime
 from exomem.collection_store.writer import CollectionWriter
 from exomem.governance import principal
 from exomem.vault_store import batch, mode, projector, relationships, unit_anchors, write
+
+
+def test_activation_anchors_the_exact_reference_it_served(stored, monkeypatch):  # noqa: F811
+    path = "Knowledge Base/Notes/Observations/Tide.md"
+    original = (
+        b"---\ntitle: Tide\ntype: insight\nstatus: active\nstance: true\n---\n\n"
+        b"- [rule] Check the tide.\n"
+    )
+    with connection.open_writer(connection.store_path(stored), lease_check=lambda: True) as handle:
+        seed_writer = CollectionWriter(stored, handle)
+        write.commit(seed_writer, write.StoreChange(
+            write.Origin.GOVERNED, "Save an observation.", puts=(write.PagePut(path, original),),
+        ))
+        assert projector.Projector(stored, run=lambda work: work(seed_writer)).run_pass().projected == 1
+    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    with principal.library_scope():
+        lexstore.ensure_fresh(stored)
+        [unit] = semantic_index.selected_parent_index_state(stored, path).document.units
+
+    with store_thread(stored):
+        packet = call(stored, "activate_context", turn="Check the tide.", max_chars=3500)
+        [item] = packet["stance"]["items"]
+        assert item["ref"] == unit.unit_ref
+        with principal.library_scope():
+            receipt = served_context.read(stored, served_context_id=packet["served_context_id"])
+        assert receipt["record"]["stance_refs"] == [item["ref"]]
+        _until(lambda: unit_anchors.lookup(stored, item["ref"]) is not None, seconds=18)
 
 
 def test_the_saved_context_hands_off_only_its_unit_references(stored, writer, monkeypatch):  # noqa: F811
