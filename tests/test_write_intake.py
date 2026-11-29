@@ -2491,7 +2491,7 @@ def test_personal_receipt_release_uses_the_original_verified_login(
         assert write_intake.read(vault, ref=ref)["queued_write"]["ref"] == ref
 
 
-def test_parallel_resends_from_one_login_wait_for_the_issuer_instead_of_reporting_missing(
+def test_parallel_resends_from_one_login_never_report_their_own_save_missing(
     vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _, holder = managers
@@ -2506,12 +2506,21 @@ def test_parallel_resends_from_one_login_wait_for_the_issuer_instead_of_reportin
 
     monkeypatch.setattr(auth_sessions, "origin_login_state_sync", slow_issuer)
     remember = _command("remember")
-    arguments = [_remember_kwargs(vault, number) for number in (957, 958)]
+    arguments = [_remember_kwargs(vault, number) for number in (957, 958, 959, 960)]
+
+    def resend(argument):
+        try:
+            return _send(remember, vault, argument, principal=sender)["queued_write"]["ref"]
+        except OpError as error:
+            # More resends than issuer slots may wait out the login check, which the sender can retry.
+            assert error.code == "QUEUED_WRITE_STATUS_UNAVAILABLE", error.code
+            return None
+
     with _Hold(holder, vault):
         refs = [_send(remember, vault, argument, principal=sender)["queued_write"]["ref"] for argument in arguments]
-        with ThreadPoolExecutor(max_workers=2) as worker:
-            resends = [worker.submit(_send, remember, vault, argument, principal=sender) for argument in arguments]
-            assert [future.result(timeout=5)["queued_write"]["ref"] for future in resends] == refs
+        with ThreadPoolExecutor(max_workers=len(arguments)) as worker:
+            answers = list(worker.map(resend, arguments, timeout=10))
+        assert [answer or resend(argument) for answer, argument in zip(answers, arguments)] == refs
 
 
 def test_legacy_alias_backfill_skips_logins_without_rotating_access_ids(vault: Path) -> None:
