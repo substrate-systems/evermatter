@@ -122,14 +122,22 @@ def folded(conn, field: str, kind: str, row_ids: Iterable[int]) -> Iterator[tupl
     The direct query path and the index both take their spans from here, from one set-based read of the
     rows' versions, so the two cannot disagree on a span or on how its value compares.
     """
+    for _, row_id, span, tag, key in _folded(conn, {field: kind}, row_ids):
+        yield row_id, span, tag, key
+
+
+def _folded(conn, kinds: Mapping[str, str], row_ids: Iterable[int]) -> Iterator[tuple[str, int, timeline.Span, int, str]]:
+    """(field, row_id, span, tag, key) of each span of each field in `kinds`, from one read of the rows' versions."""
     current = [row_id for (row_id,) in conn.execute(
         "SELECT row_id FROM items WHERE row_id IN (SELECT value FROM json_each(?)) ORDER BY row_id",
         (json.dumps(sorted(row_ids)),))]
     found = timeline.histories(conn, current)
     for row_id in current:
         versions, facts = found[row_id]
-        for span in timeline.spans(timeline.fold(versions, facts, fields=(field,)).live[field]):
-            yield (row_id, span, *keyed(span.value, kind))
+        live = timeline.fold(versions, facts, fields=tuple(kinds)).live
+        for field, kind in kinds.items():
+            for span in timeline.spans(live[field]):
+                yield (field, row_id, span, *keyed(span.value, kind))
 
 
 def _entries(conn, field_key: int, field: str, kind: str, row_ids: Iterable[int]) -> list[tuple]:
@@ -180,21 +188,42 @@ def _reconciled(conn, manifest) -> list[tuple[int, str, str, int, bool]]:
 def maintain(conn, manifest, txn_id: int) -> None:
     """Keep each index of the collection current after transaction `txn_id`.
 
-    The rows the transaction touched are the rows of its audit effects. Each loses its spans, and a row that
-    is current gets them again from its versions: a write replaces them, a retraction removes them and a
-    re-admission rebuilds them. A warming index takes only the rows its build has passed.
+    The rows the transaction touched are the rows of its audit effects. One read of their versions gives
+    each row's spans of every indexed field, and only a field whose spans differ from its entries is
+    rewritten: a write replaces them, a retraction removes them and a re-admission rebuilds them. A warming
+    index takes only the rows its build has passed. Reads take the raw connection of the accounted `conn`.
     """
     indexes = _reconciled(conn, manifest)
     if not indexes:
         return
     touched = [row_id for (row_id,) in conn.execute(
         "SELECT DISTINCT row_id FROM audit_effects WHERE txn_id=? AND row_id IS NOT NULL", (txn_id,))]
-    if not touched:
+    kept = {(field_key, row_id) for field_key, _, _, built_through, is_ready in indexes
+            for row_id in touched if is_ready or row_id <= built_through}
+    if not kept:
         return
-    for field_key, field, kind, built_through, is_ready in indexes:
-        rows = touched if is_ready else [row_id for row_id in touched if row_id <= built_through]
-        if rows:
-            _replace(conn, field_key, field, kind, rows)
+    rows = sorted({row_id for _, row_id in kept})
+    keys = {field: field_key for field_key, field, *_ in indexes}
+    fresh: dict[tuple[int, int], list[tuple]] = {}
+    for field, row_id, span, tag, key in _folded(conn.connection, {field: kind for _, field, kind, *_ in indexes},
+                                                 rows):
+        fresh.setdefault((keys[field], row_id), []).append(
+            (keys[field], tag, key, span.start.order[0], span.start.order[1],
+             None if span.end is None else span.end.order[0], row_id))
+    held: dict[tuple[int, int], list[tuple]] = {}
+    for entry in conn.connection.execute(
+            "SELECT field_key,value_tag,value_key,start_at,start_seq,end_at,row_id FROM field_spans "
+            "WHERE row_id IN (SELECT value FROM json_each(?))", (json.dumps(rows),)):
+        held.setdefault((entry[0], entry[6]), []).append(tuple(entry))
+    # An entry is unique by its key, so a field's entries of a row compare as sets.
+    changed = sorted(pair for pair in kept if set(fresh.get(pair, ())) != set(held.get(pair, ())))
+    if not changed:
+        return
+    conn.executemany("DELETE FROM field_spans WHERE field_key=? AND row_id=?", changed)
+    entries = [entry for pair in changed for entry in fresh.get(pair, ())]
+    if entries:
+        conn.executemany("INSERT INTO field_spans(field_key,value_tag,value_key,start_at,start_seq,end_at,row_id) "
+                         "VALUES(?,?,?,?,?,?,?)", entries)
 
 
 def backfill(conn, manifest, *, limit: int) -> bool:

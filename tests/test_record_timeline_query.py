@@ -595,6 +595,36 @@ def test_writes_keep_a_built_index_current(typed_lamps, monkeypatch):
     assert ("L-18", "Shelf L", "2026-03-21", None) in agree()
 
 
+def test_an_edit_costs_the_same_however_many_fields_are_indexed(typed_lamps, monkeypatch):
+    """Maintenance that rereads a row and rewrites its entries for each indexed field makes every edit cost more
+    for each field someone once queried, though the edit changed one field. Inserted entries are left out of the
+    count: each edit adds one location span to a row that holds one more each time."""
+    key = typed_lamps.keys["L-19"]
+
+    def statements_of(changes, effective_at):
+        statements = []
+        typed_lamps.handle.connection.set_trace_callback(statements.append)
+        try:
+            edit(typed_lamps, key, changes, effective_at=effective_at)
+        finally:
+            typed_lamps.handle.connection.set_trace_callback(None)
+        return [statement for statement in statements if not statement.startswith("INSERT INTO field_spans")]
+
+    for field in ("location", "status"):
+        pytest.raises(OpError, from_index, monkeypatch, typed_lamps, timeline={"field": field})
+        build(typed_lamps)
+        if field == "location":
+            with_one = statements_of({"location": "Shelf F"}, "2026-03-12")
+    with_two = statements_of({"location": "Shelf G"}, "2026-03-14")
+    edit(typed_lamps, key, {"status": "lent"}, effective_at="2026-03-13")
+
+    assert len(with_two) == len(with_one)
+    for field in ("location", "status"):
+        direct = query(typed_lamps, timeline={"field": field})
+        indexed = from_index(monkeypatch, typed_lamps, timeline={"field": field})
+        assert {**indexed, "timeline": direct["timeline"]} == direct, field
+
+
 def test_a_field_removed_or_retyped_loses_its_index(lamps, monkeypatch):
     """An index kept across a type change would compare values under the old type's keys."""
     encoding = "json-v1" if typed_storage.collection_encoding(lamps.connection, LAMPS) == typed_storage.JSON_V1 \
