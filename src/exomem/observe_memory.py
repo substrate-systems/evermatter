@@ -1462,20 +1462,11 @@ def _resolved_claim(
     edits: tuple[tuple[int, int, str], ...] = ()
     if not anchor:
         anchor = _generated_anchor(
-            kind or semantic_kinds.compact_kind(),
-            category,
-            unit.content,
-            tuple(unit.tags),
-            unit.context,
-            (),
-            existing_anchors,
+            *_claim_anchor_payload(unit), existing_anchors,
             historical_names=historical_names,
             anchor_revision=anchor_revision,
         )
-        if unit.form == "compact":
-            edits = ((unit.span.end_offset, unit.span.end_offset, f" ^{anchor}"),)
-        else:
-            edits = (_rich_id_edit(body, unit, anchor),)
+        edits = (_claim_anchor_edit(body, unit, anchor),)
     return _ResolvedClaim(
         unit=unit,
         anchor=anchor,
@@ -1486,6 +1477,18 @@ def _resolved_claim(
         span=(unit.span.start_offset, unit.span.end_offset),
         edits=edits,
     )
+
+
+def _claim_anchor_payload(unit: semantic_units.SemanticUnit) -> tuple:
+    kind = unit.kind if unit.form == "rich" else None
+    category = unit.category_key or _canonical_category(unit.category or "")
+    return kind or semantic_kinds.compact_kind(), category, unit.content, tuple(unit.tags), unit.context, ()
+
+
+def _claim_anchor_edit(body: str, unit: semantic_units.SemanticUnit, anchor: str) -> tuple[int, int, str]:
+    if unit.form == "compact":
+        return unit.span.end_offset, unit.span.end_offset, f" ^{anchor}"
+    return _rich_id_edit(body, unit, anchor)
 
 
 def _span_claim_target(
@@ -1682,10 +1685,24 @@ class _RelationshipPage:
                 self.state.body, unit, self.used, historical_names=self.historical_names,
                 anchor_revision=self.anchor_revision,
             )
-            self.edits.extend(resolved.edits)
-            self.anchored[reference] = resolved.anchor, binding.fingerprint
-            self.used.add(resolved.anchor)
+            self._stage_anchor(binding, resolved.anchor, resolved.edits)
         return self.anchored[reference][0]
+
+    def anchor_many(self, units: tuple[semantic_units.SemanticUnit, ...]) -> list[str]:
+        """Stage new anchors against one page image and reserve their names together."""
+        self.reserve_names(set())
+        assert self.used is not None and self.historical_names is not None
+        bases = (_generated_anchor_base(*_claim_anchor_payload(unit), self.anchor_revision) for unit in units)
+        anchors = self.historical_names.allocate(bases, self.used)
+        for unit, anchor in zip(units, anchors, strict=True):
+            self._stage_anchor(unit, anchor, (_claim_anchor_edit(self.state.body, unit, anchor),))
+        return anchors
+
+    def _stage_anchor(self, unit: semantic_units.SemanticUnit, anchor: str, edits: tuple[tuple[int, int, str], ...]) -> None:
+        assert unit.unit_ref is not None and self.used is not None
+        self.edits.extend(edits)
+        self.anchored[unit.unit_ref] = anchor, unit.fingerprint
+        self.used.add(anchor)
 
 
 def _unchanged_staged_end(
@@ -2587,6 +2604,21 @@ def _generated_anchor(
     historical_names: unit_anchors.NameReservations | None = None,
     anchor_revision: int | None = None,
 ) -> str:
+    base = _generated_anchor_base(kind, category, content, tags, context, relations, anchor_revision)
+    if historical_names is not None:
+        return historical_names.allocate((base,), existing)[0]
+    return semantic_units.available_name(base, existing)
+
+
+def _generated_anchor_base(
+    kind: str,
+    category: str,
+    content: str,
+    tags: tuple[str, ...],
+    context: str | None,
+    relations: tuple[tuple[str, str], ...],
+    anchor_revision: int | None,
+) -> str:
     payload = json.dumps(
         [kind, category, content, tags, context, relations],
         ensure_ascii=False,
@@ -2595,10 +2627,8 @@ def _generated_anchor(
     prefix = "obs" if kind in semantic_kinds.compact_kinds() else "unit"
     base = f"{prefix}-{hashlib.sha256(payload.encode('utf-8')).hexdigest()[:12]}"
     if anchor_revision is not None:
-        base = unit_anchors.revision_name(base, anchor_revision)
-    if historical_names is not None:
-        return historical_names.allocate((base,), existing)[0]
-    return semantic_units.available_name(base, existing)
+        return unit_anchors.revision_name(base, anchor_revision)
+    return base
 
 
 def _preserve_block_names(content: str, prior: semantic_units.SemanticUnit | None) -> str:

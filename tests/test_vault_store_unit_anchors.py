@@ -36,7 +36,7 @@ def test_activation_anchors_the_exact_reference_it_served(stored, monkeypatch): 
     path = "Knowledge Base/Notes/Observations/Tide.md"
     original = (
         b"---\ntitle: Tide\ntype: insight\nstatus: active\nstance: true\n---\n\n"
-        b"- [rule] Check the tide.\n"
+        b"- [rule] Check the tide.\n- [rule] Inspect the dock.\n"
     )
     with connection.open_writer(connection.store_path(stored), lease_check=lambda: True) as handle:
         seed_writer = CollectionWriter(stored, handle)
@@ -47,16 +47,22 @@ def test_activation_anchors_the_exact_reference_it_served(stored, monkeypatch): 
     monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
     with principal.library_scope():
         lexstore.ensure_fresh(stored)
-        [unit] = semantic_index.selected_parent_index_state(stored, path).document.units
+        units = semantic_index.selected_parent_index_state(stored, path).document.units
 
     with store_thread(stored):
         packet = call(stored, "activate_context", turn="Check the tide.", max_chars=3500)
-        [item] = packet["stance"]["items"]
-        assert item["ref"] == unit.unit_ref
+        items = packet["stance"]["items"]
+        refs = [item["ref"] for item in items]
+        assert len(refs) == 2
+        assert set(refs) == {unit.unit_ref for unit in units}
         with principal.library_scope():
             receipt = served_context.read(stored, served_context_id=packet["served_context_id"])
-        assert receipt["record"]["stance_refs"] == [item["ref"]]
-        _until(lambda: unit_anchors.lookup(stored, item["ref"]) is not None, seconds=18)
+        assert receipt["record"]["stance_refs"] == refs
+        _until(lambda: all(unit_anchors.lookup(stored, ref) for ref in refs), seconds=18)
+        with principal.library_scope():
+            for item in items:
+                answer = commands.read_memory_stored(stored, path=path, unit_ref=item["ref"])
+                assert answer["unit"]["content"] == item["text"]
 
 
 def test_the_saved_context_hands_off_only_its_unit_references(stored, writer, monkeypatch):  # noqa: F811
