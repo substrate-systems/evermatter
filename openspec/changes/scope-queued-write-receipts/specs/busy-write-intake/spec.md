@@ -103,6 +103,12 @@ On a matching resend, the intake SHALL keep the claim of an open save, an unreso
 - **THEN** the reply names the original failed receipt and reports that its commit effect is unknown
 - **AND** the service does not execute a new write
 
+#### Scenario: A save commits before cleanup fails
+
+- **WHEN** the canonical writer confirms a commit with a cleanup failure
+- **THEN** the originating login can recover the same receipt with the commit confirmed and the failure reason
+- **AND** the intake does not execute the save again
+
 #### Scenario: An older release created two receipts
 
 - **WHEN** more than one retained terminal receipt matches the originating login's resend

@@ -4673,6 +4673,9 @@ def commit_prepared_creation_draft(
     except RelationReviewError:
         raise
     except Exception as error:
+        if isinstance(error, vault.BatchWriteError) and error.committed:
+            # Preserve the canonical commit disposition for writer recovery.
+            raise
         raise _translate(error) from error
 
 

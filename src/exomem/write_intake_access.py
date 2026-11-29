@@ -374,11 +374,26 @@ def _live_retry_sequence(
     """, (origin, scope, now)) or 0  # noqa: S608 - closed local schema names and predicates
 
 
+def failure_commit_status(refusal: Mapping[str, Any] | None) -> bool | None:
+    """Read the commit disposition from an operation refusal or a batch terminal."""
+    if refusal is None:
+        return None
+    if refusal.get("code") == COMMITTED_FAILURE_CODE:
+        outcome = refusal.get("outcome")
+        return True if isinstance(outcome, Mapping) and outcome.get("committed") is True else None
+    committed = refusal.get("committed")
+    return committed if isinstance(committed, bool) else None
+
+
 def unresolved_effect_sql(row: str = "") -> str:
     """Interpret older commit markers using only trusted terminal metadata."""
     prefix = f"{row}." if row else ""
+    confirmed_cleanup = (
+        f"CASE WHEN {prefix}error_code IS '{COMMITTED_FAILURE_CODE}' AND json_valid({prefix}error) "
+        f"THEN json_type({prefix}error, '$.outcome.committed') IS 'true' ELSE 0 END"
+    )
     return (f"({prefix}state = 'failed' AND ({prefix}error_code IS '{UNKNOWN_EFFECT}' OR "
-            f"({prefix}commit_reached AND {prefix}error_code IS NOT '{COMMITTED_FAILURE_CODE}')))")
+            f"({prefix}commit_reached AND NOT ({confirmed_cleanup}))))")
 
 
 def retry_deadline_sql(row: str = "") -> str:
@@ -562,7 +577,7 @@ def _install_scope_schema(conn: sqlite3.Connection) -> None:
                  "(SELECT 1 FROM intake_scoped_receipts WHERE receipt_scope = intake_legacy_aliases.access_scope "
                  "AND seq != OLD.seq); DELETE FROM intake_scoped_receipts WHERE seq = OLD.seq; END")
     conn.execute(f"CREATE TRIGGER intake_project_update AFTER UPDATE OF state, named_at, principal, origin, "
-                 f"accepted_at, finished_at, origin_ttl, error_code, commit_reached ON intake "
+                 f"accepted_at, finished_at, origin_ttl, error_code, error, commit_reached ON intake "
                  f"BEGIN {projection} ON CONFLICT(seq) DO UPDATE SET "
                  "receipt_scope=excluded.receipt_scope, origin=excluded.origin, state=excluded.state, "
                  "alias_scope=excluded.alias_scope, named_at=excluded.named_at, finished_at=excluded.finished_at, "

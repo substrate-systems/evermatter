@@ -504,6 +504,55 @@ def test_acceptance_cannot_replace_a_claim_that_settled_after_the_scout(vault, m
     assert [row["ref"] for row in write_intake.read(vault)["items"]] == [write_intake.ref_for(existing)]
 
 
+@pytest.mark.parametrize("restart", [False, True])
+def test_cleanup_failure_preserves_the_confirmed_commit(vault, managers, drainer, monkeypatch, restart):
+    from exomem import vault as vault_module
+
+    _, holder = managers
+    claim_head = write_intake._claim_head
+    monkeypatch.setattr(write_intake, "_claim_head", lambda _root: 0.05)
+    command = _command("remember")
+    arguments = _remember_kwargs(vault, 28)
+    with _Hold(holder, vault):
+        ref = _send(command, vault, arguments)["queued_write"]["ref"]
+
+    cleanup = vault_module._cleanup_batch_workspaces
+    faulted = []
+
+    def report_cleanup_failure(workspaces, **kwargs):
+        retained = cleanup(workspaces, **kwargs)
+        if write_intake._REPLAY.get() is not None and _pages_titled(vault, "Queued save 28") and not faulted:
+            faulted.append(True)
+            return True
+        return retained
+
+    def interrupt_settlement(*_args, **_kwargs):
+        raise SystemExit("worker stopped before recording the cleanup outcome")
+
+    monkeypatch.setattr(vault_module, "_cleanup_batch_workspaces", report_cleanup_failure)
+    claim = claim_head(vault)
+    if restart:
+        with monkeypatch.context() as crash:
+            crash.setattr(write_intake, "_finish_failed", interrupt_settlement)
+            with pytest.raises(SystemExit):
+                write_intake._apply(vault, claim)
+        write_intake.stop(vault)
+        write_intake.start(vault)
+        recovered = claim_head(vault)
+        assert recovered.generation == claim.generation and recovered.commit_reached
+        write_intake._apply(vault, recovered)
+    else:
+        write_intake._apply(vault, claim)
+    received = _wait_for_state(vault, ref, "failed")
+    assert received["error"]["code"] == "BATCH_CLEANUP_INCOMPLETE"
+    assert received["error"]["outcome"]["committed"] is True
+    same = _send(command, vault, arguments)
+    assert same["queued_write"]["ref"] == ref and same["committed"] is True
+    assert same["user_summary"].startswith("Saved earlier")
+    assert len(_pages_titled(vault, "Queued save 28")) == 1
+    assert faulted == [True]
+
+
 @pytest.mark.parametrize("terminal", ["private", "legacy", "expired", "blocked-before-dispatch", "unreadable-terminal"])
 def test_a_replay_after_a_stop_that_followed_the_commit_writes_nothing_new(
     vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch, terminal,

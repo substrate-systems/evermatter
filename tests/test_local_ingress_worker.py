@@ -1035,7 +1035,6 @@ async def test_signed_rest_reports_only_failure_notices_it_claimed(
 ) -> None:
     import json
     import sqlite3
-    from types import SimpleNamespace
 
     from exomem import write_intake, write_intake_access, writer_lease
 
@@ -1059,8 +1058,10 @@ async def test_signed_rest_reports_only_failure_notices_it_claimed(
                     "VALUES (?, 'remember', ?, 'failed', 1, 1, 1)",
                     (identifier, json.dumps(record)),
                 )
-            admission = SimpleNamespace(drainer=write_intake.Drainer(vault),
-                                        receipt_scopes=write_intake_access.scopes(record))
+            admission = write_intake.Admission(
+                drainer=write_intake.Drainer(vault), command=_command, encoded="{}", control={},
+                principal=record, surface=None, origin="fixture-write", origin_ttl=600,
+            )
             holder = sqlite3.connect(write_intake.store_path(vault), check_same_thread=False)
             holder.execute("BEGIN IMMEDIATE")
         return write_intake.with_failure_notice(admission, {"user_summary": "Saved."})

@@ -1387,7 +1387,7 @@ def _replay(vault_root: Path, claim: _Claim, *, stop: threading.Event | None = N
             # refusal proves nothing committed, so the save stays queued for the next process.
             return (QUEUED, code)
         rolled_back = not claim.commit_reached and replay.rolled_back_error is error
-        if replay.commit_reached and not rolled_back and (refusal is None or refusal.get("committed") is not True):
+        if replay.commit_reached and not rolled_back and write_intake_access.failure_commit_status(refusal) is not True:
             # A new pre-dispatch refusal cannot prove what an earlier marked attempt did.
             unknown = _unproved_replay_effect()
             return (FAILED, unknown.code, unknown.as_public_dict())
@@ -1804,8 +1804,7 @@ class Admission:
             if row["retry_deadline"] == float("inf"):
                 return _index_answer(row["id"], FAILED)
             failure = json.loads(payload["error"]) if payload["error"] else {}
-            committed = failure.get("committed")
-            return _index_answer(row["id"], FAILED, committed=committed if isinstance(committed, bool) else None)
+            return _index_answer(row["id"], FAILED, committed=write_intake_access.failure_commit_status(failure))
         return None
 
     def _applied_answer(self, intake_id: str, outcome: Mapping[str, Any]) -> dict[str, Any]:
@@ -2009,7 +2008,9 @@ def _index_answer(intake_id: str, state: str, *, committed: bool | None = None) 
             "success": False,
             "state": FAILED,
             "committed": committed,
-            "user_summary": "The earlier queued save failed. Check its receipt before sending it again.",
+            "user_summary": ("Saved earlier from the queue. Check the receipt for the follow-up failure."
+                             if committed is True else
+                             "The earlier queued save failed. Check its receipt before sending it again."),
             "queued_write": {"ref": ref, "state": FAILED},
             "route": route,
         }
@@ -2701,6 +2702,8 @@ def read(
             summary = "Not confirmed: the service stopped while applying this save, so it may have landed."
             summary += (" Check the page before sending it again; its arguments are below." if details
                         else " Check the page before sending it again.")
+        elif view["state"] == FAILED and write_intake_access.failure_commit_status(view.get("error")) is True:
+            summary = "Saved: the queued save was applied. Its follow-up failed."
         elif view["state"] == FAILED and not details:
             summary = "The queued save failed. Its details are unavailable under the current access policy."
         if verified_at_transport:
