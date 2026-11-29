@@ -938,6 +938,37 @@ def test_a_move_of_a_markdown_page_to_a_name_the_store_holds_as_a_binary_refuses
     assert read.page_exists(served, "Knowledge Base/Notes/Gamma Text.md")
 
 
+def test_a_folder_trash_that_holds_an_overlay_file_refuses_before_its_commit_and_works_after_the_file_goes(
+    served, writer
+):
+    """A folder trash that passes its preflight with a schema overlay file below it and refuses at the
+    commit with no action, or a named action that leaves the folder still refused."""
+    folder = "Knowledge Base/_Schema/extras"
+    overlay, note = f"{folder}/extra.yaml", f"{folder}/Extra.md"
+    write.commit(
+        writer,
+        write.StoreChange(
+            write.Origin.GOVERNED,
+            "extras",
+            puts=(write.PagePut(overlay, OVERLAY_BYTES), write.PagePut(note, b"# Extra\n")),
+        ),
+    )
+    projecting = projector.Projector(served, run=lambda work: work(writer))
+    projecting.run_pass()
+    before, start = tree(served), revision(served)
+
+    with pytest.raises(OpError) as refused:
+        delete_directory.delete_directory(served, path=folder, confirm=True, recursive=True)
+
+    assert refused.value.code == availability.KIND_CHANGE
+    assert overlay in refused.value.message
+    assert revision(served) == start and tree(served) == before
+    delete_file.delete_file(served, path=overlay, confirm=True)  # the action the refusal names
+    projecting.run_pass()
+    delete_directory.delete_directory(served, path=folder, confirm=True, recursive=True)
+    assert not read.page_exists(served, note)
+
+
 def a_file_below_the_folder(root, name="Draft.md"):
     """A Markdown file on disk below the folder that the store holds no page for."""
     draft = root / HARBOUR / name

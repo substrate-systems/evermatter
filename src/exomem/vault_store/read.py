@@ -333,6 +333,22 @@ class StoreSnapshot:
             )
         )
 
+    def folders_named(self, prefix: str, suffix: str) -> frozenset[str]:
+        """The folders below ``prefix`` whose name ends with ``suffix`` and that hold a page or a binary
+        record directly, selected in the query so that no other path leaves it."""
+        escaped = suffix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        rows = self.connection.execute(
+            "SELECT path FROM store_pages WHERE path >= ?1 AND path < ?2 AND path LIKE ?3 ESCAPE '\\' "
+            "UNION SELECT path FROM store_binaries WHERE path >= ?1 AND path < ?2 AND path LIKE ?3 ESCAPE '\\'",
+            (prefix, prefix + AFTER, f"%{escaped}/%"),
+        )
+        found = set()
+        for (path,) in rows:
+            folder, _, leaf = path.rpartition("/")
+            if folder.endswith(suffix) and leaf:
+                found.add(folder)
+        return frozenset(found)
+
     def holds_below(self, folder: str) -> bool:
         """Whether the store holds a page or a binary record whose path is below ``folder``."""
         prefix = f"{folder}/"

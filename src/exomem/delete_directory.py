@@ -800,6 +800,7 @@ def _delete_in_store(
                 code="PATH_GUARD_LIMIT",
                 reason="directory exceeds the bounded trash census",
             )
+        store_targets.refuse_text_pages_below(root, "delete_directory", pages)
         with store_read.snapshot(root) as view:
             stored = view.bodies(pages)
             listing = store_targets.folder_files(

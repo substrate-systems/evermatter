@@ -505,15 +505,13 @@ def _stored_frame_dirs(vault_root: Path, kb: Path) -> list[Path]:
     if not mode.store_mode_for_reads(vault_root):
         return []
     prefix = f"{kb.relative_to(vault_root).as_posix()}/"
-    folders: set[str] = set()
     with store_read.snapshot(vault_root) as view:
-        stored = [*(meta.path for meta in view.pages(prefix)), *(meta.path for meta in view.binaries(prefix))]
-    for path in stored:
-        folder = path.rpartition("/")[0]
-        parts = folder.split("/")
-        if parts[-1].endswith(scene_frames.FRAMES_DIR_SUFFIX) and not VAULT_SCAN_SKIP_DIRS.intersection(parts):
-            folders.add(folder)
-    return [vault_root / folder for folder in sorted(folders)]
+        folders = view.folders_named(prefix, scene_frames.FRAMES_DIR_SUFFIX)
+    return [
+        vault_root / folder
+        for folder in sorted(folders)
+        if not VAULT_SCAN_SKIP_DIRS.intersection(folder.split("/"))
+    ]
 
 
 def _dangling_frame_dirs(vault_root: Path) -> list[tuple[Path, Path]]:
@@ -527,7 +525,8 @@ def _dangling_frame_dirs(vault_root: Path) -> list[tuple[Path, Path]]:
     kb = kb_root(vault_root)
     out: list[tuple[Path, Path]] = []
     walked = list(_iter_frame_dirs(kb))
-    stored = [path for path in _stored_frame_dirs(vault_root, kb) if path not in walked]
+    seen = set(walked)
+    stored = [path for path in _stored_frame_dirs(vault_root, kb) if path not in seen]
     for frame_dir in (*walked, *stored):
         video_path = frame_dir.with_name(
             frame_dir.name[: -len(scene_frames.FRAMES_DIR_SUFFIX)]

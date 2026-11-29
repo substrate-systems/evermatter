@@ -359,13 +359,42 @@ def _unsettled(vault_root: Path, view: read.StoreSnapshot, operation: str, rels:
     return OpError(availability.FOLDER_UNSETTLED, message, action.format(operation=operation))
 
 
-def _gone_reason(vault_root: Path, gone: list[str]) -> str:
-    """Why a folder write refused a binary record whose file is gone, naming only what the caller
-    may see."""
+def _first_visible(vault_root: Path, rels: Iterable[str]) -> str | None:
+    """The first of ``rels`` that the caller may see, or None: a refusal names only that one."""
     from ..governance import egress
 
     visible = egress.restricted_release_filter(vault_root)
-    shown = next((rel for rel in gone if visible is None or visible(rel)), None)
+    return next((rel for rel in rels if visible is None or visible(rel)), None)
+
+
+def refuse_text_pages_below(vault_root: Path, operation: str, pages: Iterable[str]) -> None:
+    """Refuse a folder trash that holds a page that is not Markdown, which only a trash of the file
+    itself carries (``refuse_kind_change``).
+
+    The folder's pages move to the trash as pages, and a trash path that is not Markdown is a
+    binary's, so the commit would refuse after the preflight. It names the file, to the callers who
+    may see it, and the one action that clears it. It reads nothing.
+    """
+    from ..cli_ops import OpError
+
+    text_pages = [
+        rel for rel in pages
+        if ownership.classify(rel) is ownership.Ownership.PAGE and not ownership.is_markdown(rel)
+    ]
+    if text_pages:
+        named = _first_visible(vault_root, text_pages) or "a file below the folder"
+        raise OpError(
+            availability.KIND_CHANGE,
+            f"{operation} cannot move {named} with its folder: the store holds it as page text that "
+            "is not Markdown, and only a trash of the file itself carries such a file.",
+            f"Trash {named} with delete_file, then repeat {operation}.",
+        )
+
+
+def _gone_reason(vault_root: Path, gone: list[str]) -> str:
+    """Why a folder write refused a binary record whose file is gone, naming only what the caller
+    may see."""
+    shown = _first_visible(vault_root, gone)
     named = "a file below the folder" if shown is None else shown
     more = f" and {len(gone) - 1} more" if len(gone) > 1 else ""
     return (
