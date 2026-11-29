@@ -106,4 +106,3 @@ On the contention path, a save that meets no contention SHALL NOT read the intak
 - **WHEN** the intake store cannot be read
 - **AND** the owner sends an eligible save while the boundary is free through the contention path
 - **THEN** the save commits as it would without the intake
-

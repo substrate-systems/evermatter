@@ -1754,6 +1754,8 @@ class Admission:
                     answer = self._known_answer(*durable, checked_at=checked_at)
                     if answer is not None:
                         return answer
+            if not enabled():
+                return call()
             if self.early_origin is not None:
                 from .writer_lease import get_manager
 
@@ -1763,6 +1765,8 @@ class Admission:
                     raise _scoped_retry_unavailable() from None
                 if claimed:
                     return call()
+                if not self.drainer.running:
+                    raise _scoped_retry_unavailable()
                 refusal = self.certain_refusal()
                 if refusal is not None:
                     raise refusal
@@ -1837,7 +1841,7 @@ class Admission:
         return True
 
     def _run_in_flight(self, call: Callable[[], Any], started: float, deadline: float) -> Any:
-        if self.claim_only or not enabled() or not self.drainer.running:
+        if self.claim_only or not self.drainer.running:
             return call()
         try:
             backlog = self.drainer.has_backlog()
@@ -2004,17 +2008,14 @@ class Admission:
         principal = effective_principal()
         _check_admission_authority(principal, accepted=False)
         receipt = _with_store_retry(lambda: self._accept_once(reason=reason, started=started))
-        delivery = _RECEIPT_DELIVERY.get()
-        if delivery is not None and write_intake_access.needs_authoritative_release(principal):
-            delivery.receipt = delivery.admission = True
-        else:
-            _check_admission_authority(principal, accepted=True)
+        _release_admission(principal)
         return receipt
 
     def _accept_source(self, call: Callable[[], Any]) -> dict[str, Any]:
         from . import write_intake_inputs as inputs
         from .client_artifacts import fetch_budget
         from .commands import validate_fetched_source_admission
+        from .governance.principal import effective_principal
 
         vault_root = self.drainer.vault_root
         try:
@@ -2028,7 +2029,7 @@ class Admission:
             return self._source_receipt(previous)
         if self.source_mode == "recover" and not has_receipts:
             return call()
-        self._check_receipt_access()
+        _check_admission_authority(effective_principal(), accepted=False)
         validate_fetched_source_admission(vault_root, self.source_schema, self.arguments)
         max_bytes = fetch_budget().max_total_bytes
         if self.source_mode == "recover" or retained_bytes > 0:
@@ -2061,7 +2062,6 @@ class Admission:
             if (expected := self.arguments.get("expected_sha256")) is not None:
                 source_capture.verify_sha256(expected, preparation.files[0].sha256)
             replay = inputs.source_replay(self.arguments, manifest)
-            self._check_receipt_access()
             return self._publish_source(preparation, manifest, replay.arguments, self._source_content_key(replay.content_identity),
                                         started=time.monotonic())
 
@@ -2088,12 +2088,18 @@ class Admission:
         if not write_intake_access.exact_lookup_matches(conn, binding, self.principal, self.receipt_scopes):
             raise _receipt_unavailable()
 
-    def _source_receipt(self, intake_id: str) -> dict[str, Any]:
-        self._check_receipt_access()
+    def _source_receipt(self, intake_id: str, *, accepted: bool = False) -> dict[str, Any]:
+        from .governance.principal import effective_principal
+
+        if not accepted:
+            self._check_receipt_access(before_read=True)
         with _bounded_receipt_snapshot(self.drainer.vault_root, seconds=_ATTACHMENT_RECEIPT_SQL_SECONDS) as conn:
             self._require_source_binding(conn, intake_id)
             row = conn.execute("SELECT * FROM intake WHERE id = ?", (intake_id,)).fetchone()
-        self._check_receipt_access()
+        if accepted:
+            _release_admission(effective_principal())
+        else:
+            self._check_receipt_access()
         if row["state"] in _OPEN_STATES:
             return _receipt(row, position=None)
         if row["state"] == APPLIED:
@@ -2107,7 +2113,9 @@ class Admission:
 
     def _publish_source(self, preparation, manifest, arguments, content: str, *, started: float) -> dict[str, Any]:
         from . import write_intake_inputs as inputs
+        from .governance.principal import effective_principal
 
+        _check_admission_authority(effective_principal(), accepted=False)
         intake_id = uuid.uuid4().hex
         now, inserted = time.time(), False
         deadline = time.monotonic() + _ATTACHMENT_RECEIPT_SQL_SECONDS
@@ -2134,7 +2142,7 @@ class Admission:
             self.drainer.end_insert()
         if inserted:
             _journal_queued(self, intake_id, "before_dispatch", started)
-        return self._source_receipt(winner)
+        return self._source_receipt(winner, accepted=inserted)
 
     def _accept_once(self, *, reason: str, started: float) -> dict[str, Any]:
         # `run` holds this send in flight, so no resend runs between the insert and the index entry;
@@ -3065,6 +3073,14 @@ def _check_login(
     delivery = _RECEIPT_DELIVERY.get()
     if record_delivery and delivery is not None and write_intake_access.needs_authoritative_release(principal):
         delivery.receipt = True
+
+
+def _release_admission(principal: RequestPrincipal) -> None:
+    delivery = _RECEIPT_DELIVERY.get()
+    if delivery is not None and write_intake_access.needs_authoritative_release(principal):
+        delivery.receipt = delivery.admission = True
+    else:
+        _check_admission_authority(principal, accepted=True)
 
 
 class _IntakeCapacityRefusal(OpError):
