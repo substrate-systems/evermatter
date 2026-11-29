@@ -687,6 +687,12 @@ class _FinishedOrigin:
     retained_until: float
 
 
+@dataclass
+class _OriginFlight:
+    accepted: str | None = None
+    settled: set[str] = field(default_factory=set)
+
+
 class Drainer:
     """The one thread that applies one vault's queued saves, oldest first.
 
@@ -713,9 +719,8 @@ class Drainer:
         self._open_origins: dict[str, str] = {}
         self._finished_origins: dict[str, _FinishedOrigin] = {}
         self._terminal_coverage_from: float | None = None
-        #: Origins with a send in flight (waiting for the boundary or being queued), with a count;
-        #: a resend with one of them waits instead of running.
-        self._accepting: dict[str, int] = {}
+        #: A resend waits for the previous send and can observe its acceptance across settlement.
+        self._accepting: dict[str, _OriginFlight] = {}
         #: Acceptances between their durable insert and `note_accepted`.
         self._inserting = 0
         #: A store read repeats if a local origin changed while the read was in progress.
@@ -845,14 +850,17 @@ class Drainer:
             # Never wait past the time the caller can still receive a reply.
             deadline = min(deadline, budget.deadline - request_budget.DELIVERY_RESERVE_SECONDS)
         with self._condition:
-            while origin in self._accepting and not self._stop.is_set():
+            observed = None
+            while (flight := self._accepting.get(origin)) is not None:
                 remaining = deadline - time.monotonic()
-                if remaining <= 0:
+                if remaining <= 0 or self._stop.is_set():
                     raise TimeoutError(f"a send of origin {origin[:12]} did not finish")
                 self._condition.wait(min(remaining, 1.0))
-            known = self._known(origin)
+                if flight.accepted is not None:
+                    observed = (flight.accepted, QUEUED)
+            known = observed or self._known(origin)
             if known is None or hold_known:
-                self._accepting[origin] = self._accepting.get(origin, 0) + 1
+                self._accepting[origin] = _OriginFlight()
             return known
 
     def _known(self, origin: str) -> tuple[str, str] | None:
@@ -891,20 +899,20 @@ class Drainer:
 
     def end_accept(self, origin: str) -> None:
         with self._condition:
-            remaining = self._accepting.get(origin, 1) - 1
-            if remaining > 0:
-                self._accepting[origin] = remaining
-            else:
-                self._accepting.pop(origin, None)
+            self._accepting.pop(origin, None)
             self._condition.notify_all()
 
     def note_accepted(self, origin: str | None, intake_id: str, *, legacy_alias: bool = False) -> None:
         with self._condition:
             self._origin_revision += 1
-            if self._open is not None:
-                self._open += 1
-            if origin is not None:
-                self._open_origins[origin] = intake_id
+            flight = self._accepting.get(origin) if origin is not None else None
+            if flight is not None:
+                flight.accepted = intake_id
+            if flight is None or intake_id not in flight.settled:
+                if self._open is not None:
+                    self._open += 1
+                if origin is not None:
+                    self._open_origins[origin] = intake_id
             if legacy_alias:
                 self._scope_alias_check_at = 0.0
             self._condition.notify_all()
@@ -913,6 +921,9 @@ class Drainer:
         now = time.time()
         with self._condition:
             self._origin_revision += 1
+            flight = self._accepting.get(origin) if origin is not None else None
+            if flight is not None:
+                flight.settled.add(intake_id)
             if origin is not None and self._open_origins.get(origin) == intake_id:
                 del self._open_origins[origin]
             previous_count = len(self._finished_origins)
@@ -1992,6 +2003,7 @@ class ReceiptDelivery:
     reference_renderer: Callable[[Any], Any] | None = None
     read_reservation: write_intake_access._ReferenceIssuerReservation | None = None
     counts: bool = False
+    defer_diagnostics: bool = False
 
     @property
     def needs_release(self) -> bool:
@@ -2040,8 +2052,10 @@ _RECEIPT_DELIVERY: contextvars.ContextVar[ReceiptDelivery | None] = contextvars.
 @contextmanager
 def receipt_delivery(
     *, verified_reference_started: float | None = None, reference_renderer: Callable[[Any], Any] | None = None,
+    defer_diagnostics: bool = False,
 ) -> Iterator[ReceiptDelivery]:
-    delivery = ReceiptDelivery(reference_started=verified_reference_started, reference_renderer=reference_renderer)
+    delivery = ReceiptDelivery(reference_started=verified_reference_started, reference_renderer=reference_renderer,
+                               defer_diagnostics=defer_diagnostics)
     token = _RECEIPT_DELIVERY.set(delivery)
     try:
         yield delivery
@@ -2064,10 +2078,10 @@ def preparing_reference() -> bool:
     return delivery is not None and delivery.reference_started is not None
 
 
-def reserved_receipt_read() -> bool:
-    """Whether signed receipt delivery still owns its issuer slot."""
+def receipt_diagnostics_deferred() -> bool:
+    """Whether this signed receipt delivers independently of diagnostics."""
     delivery = _RECEIPT_DELIVERY.get()
-    return delivery is not None and delivery.read_reservation is not None
+    return delivery is not None and (delivery.defer_diagnostics or delivery.read_reservation is not None)
 
 
 @dataclass(frozen=True)
@@ -2347,6 +2361,12 @@ def authoritative_reference_request(command: str, arguments: Mapping[str, Any], 
             and receipt_eligible(principal) and write_intake_access.needs_authoritative_release(principal))
 
 
+def authoritative_receipt_read_request(command: str, arguments: Mapping[str, Any], principal: RequestPrincipal) -> bool:
+    """Identify signed receipt-list and count requests before tracing can wait."""
+    return ((command == "review_memory" and arguments.get("mode") == MODE or command == "coordination_status")
+            and receipt_eligible(principal) and write_intake_access.needs_authoritative_release(principal))
+
+
 def reference_unavailable(started_at: float | None) -> _ReceiptUnavailable:
     _pad_reference_refusal(started_at)
     return _receipt_unavailable()
@@ -2409,8 +2429,8 @@ def _read_scope(principal: RequestPrincipal | None) -> write_intake_access.Scope
     return scopes
 
 
-def _check_release(principal: RequestPrincipal | None, *, record_delivery: bool = True) -> None:
-    if principal is not None and not write_intake_access.can_release(principal):
+def _check_release(principal: RequestPrincipal | None, *, record_delivery: bool = True, exact: bool = False) -> None:
+    if principal is not None and not write_intake_access.can_release(principal, exact=exact):
         raise _receipt_unavailable()
     delivery = _RECEIPT_DELIVERY.get()
     if (record_delivery and delivery is not None and principal is not None
@@ -2516,14 +2536,14 @@ def read(
         signed = principal is not None and write_intake_access.needs_authoritative_release(principal)
         verified_at_transport = signed and delivery is not None and delivery.reference_started is not None
         if not verified_at_transport:
-            _check_release(principal, record_delivery=False)
+            _check_release(principal, record_delivery=False, exact=True)
         current = principal_record(principal) if principal is not None else None
         sequence = None
         if signed:
             sequence = _exact_reference_sequence(vault_root, intake_id)
             # Present and missing references get the same current-login check. Release
             # the metadata reader before issuer I/O and load payload only after approval.
-            if not write_intake_access.can_release(principal):
+            if not write_intake_access.can_release(principal, exact=True):
                 raise reference_unavailable(started_at)
         details = _stored_details_admitted(vault_root, principal)
         row, position = None, None
@@ -2638,7 +2658,7 @@ def dismiss(vault_root: Path, intake_id: str) -> dict[str, Any]:
         intake_id = intake_id[len(REF_PREFIX):]
     try:
         with _write(vault_root) as conn:
-            row = conn.execute("SELECT state FROM intake WHERE id = ?", (intake_id,)).fetchone()
+            row = conn.execute("SELECT state, error_code FROM intake WHERE id = ?", (intake_id,)).fetchone()
             if row is None:
                 raise OpError(
                     "QUEUED_WRITE_NOT_FOUND", f"no queued save {intake_id}", "List saves with `evermatter intake list`."
@@ -2648,6 +2668,11 @@ def dismiss(vault_root: Path, intake_id: str) -> dict[str, Any]:
                     "QUEUED_WRITE_NOT_FAILED",
                     f"save {intake_id} is {row['state']}; only a failed save can be dismissed",
                     "Wait for it to be applied, or list saves with `evermatter intake list`.",
+                )
+            if row["error_code"] == "MUTATION_OUTCOME_UNKNOWN":
+                raise OpError(
+                    "QUEUED_WRITE_OUTCOME_UNKNOWN", "the queued save may already have committed",
+                    "Check for the original effect before submitting a new save.",
                 )
             _add_retry_indexes(conn)
             conn.execute("DELETE FROM intake WHERE id = ?", (intake_id,))

@@ -618,7 +618,7 @@ class CallTraceMiddleware(Middleware):
                 # These trace functions enqueue after collecting the request facts.
                 record(*args, **kwargs)
                 return
-            if write_intake.reserved_receipt_read():
+            if write_intake.receipt_diagnostics_deferred():
                 if record is _record_ledger_row:
                     # Capture request-local ledger facts before handing off the I/O.
                     record(*args, **kwargs, background=True)

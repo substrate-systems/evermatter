@@ -181,9 +181,9 @@ def exact_receipt_worker_tool(bound: Callable[..., typing.Any]) -> Callable[...,
 
 
 def _emit_tool_diagnostics(record: Callable, /, *args, **kwargs) -> None:
-    from .write_intake import preparing_reference
+    from .write_intake import preparing_reference, receipt_diagnostics_deferred
 
-    if preparing_reference():
+    if preparing_reference() or receipt_diagnostics_deferred():
         from .governance.authorization_transport import submit_exact_observation
 
         submit_exact_observation(functools.partial(record, *args, **kwargs))

@@ -96,6 +96,23 @@ On a matching resend of an open save or a recognised terminal within its retry w
 - **THEN** the service returns the latest matching receipt still within the retry window
 - **AND** when the owner dismisses that receipt, a resend can find the surviving receipt before and after restart
 
+### Requirement: A failed queued save stays visible
+
+On failure outside contention, the intake SHALL keep the original arguments and public refusal. It SHALL leave failed saves for owner review. The owner SHALL be able to list open and failed saves and dismiss failures whose effect is known. An applied save SHALL keep its compact outcome and discard its arguments.
+
+#### Scenario: A stale edit fails visibly
+
+- **WHEN** a queued `edit_memory` carries a hash guard
+- **AND** the page changes before the edit is applied
+- **THEN** the save is recorded `failed` with the guard's refusal
+- **AND** reading it returns the refusal and the original arguments
+
+#### Scenario: An owner tries to dismiss an unresolved effect
+
+- **WHEN** the owner asks to dismiss a queued save marked `MUTATION_OUTCOME_UNKNOWN`
+- **THEN** the original receipt and its retry claim remain available
+- **AND** dismissal explains that the owner should check for the original effect
+
 ### Requirement: The intake stays off the uncontended path
 
 An uncontended save SHALL skip intake storage except to check retries or notices or prepare legacy retry indexes. If retained failures cannot be checked, that first save SHALL return a retryable refusal with unknown effect.

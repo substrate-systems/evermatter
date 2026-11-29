@@ -10,6 +10,8 @@ Use a private writer identity for queue replays. Reserve the exact wire shape of
 
 If a retry's receipt has been dismissed or has expired, acquire the original identity's admission slot before starting a new save. Recheck for a receipt after taking the slot. A competing retry can already have accepted the replacement.
 
+Keep the receipt when the local operator attempts to dismiss a save whose commit effect is still unknown. The retained claim prevents an accidental resend from repeating a possible effect within its retry window.
+
 The hosted OAuth connector keeps its implicit retry identity on refresh. The managed local issuer provisions long-lived access credentials and has no refresh endpoint. Retain its existing implicit namespace. Qualify any future local refresh flow with a stable retry identity before enabling it.
 
 Keep the existing local administrative recovery command. This phase restricts signed personal connector receipts and leaves the existing policy for receipts from unbound ingresses in place. A signed connector cannot use that legacy policy to look up an unbound receipt. An unbound request cannot read a receipt with a signed origin. Treat a partially bound personal connector as unable to release a receipt. Cloud issuer revocation and legacy owner credential separation require their own ingress proof.

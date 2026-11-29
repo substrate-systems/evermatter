@@ -48,12 +48,10 @@ _REFERENCE_RESPONSE_SECONDS = 0.95
 class _IssuerReleaseSlot:
     """One in-flight issuer check per login in each of the read and admission pools."""
 
-    def __init__(self, login: tuple[str, ...], *, admission: bool = False,
-                 exact: bool = False, retained: bool = False) -> None:
+    def __init__(self, login: tuple[str, ...], *, admission: bool = False, exact: bool = False) -> None:
         self.login = login
         self.admission = admission
         self.exact = exact
-        self.retained = retained
         self.active = _ACTIVE_ADMISSION_LOGINS if admission else _ACTIVE_RELEASE_LOGINS
         self.capacity = _ISSUER_ADMISSION_CAPACITY if admission else _ISSUER_RELEASE_CAPACITY
         self.client_capacity = 1 if admission else _ISSUER_RELEASE_CLIENT_CAPACITY
@@ -64,11 +62,10 @@ class _IssuerReleaseSlot:
             if (self.login in self.active or len(self.active) >= self.capacity
                     or len(client_slots) >= self.client_capacity):
                 return False
-            # Keep one global slot from non-exact work and one client slot from retained list reads.
+            # Keep one slot free from non-exact work at both limits.
             return (self.exact or self.admission
                     or (sum(not slot.exact for slot in self.active.values()) < self.capacity - 1
-                        and (not self.retained or sum(slot.retained for slot in client_slots)
-                             < self.client_capacity - 1)))
+                        and sum(not slot.exact for slot in client_slots) < self.client_capacity - 1))
 
         with _ISSUER_RELEASE_CONDITION:
             if not _ISSUER_RELEASE_CONDITION.wait_for(available, timeout=max(0, timeout)):
@@ -168,9 +165,9 @@ def _release_login(principal: RequestPrincipal) -> tuple[str, ...] | None:
     return client.issuer, client.client_id, *login
 
 
-def can_release(principal: RequestPrincipal) -> bool:
+def can_release(principal: RequestPrincipal, *, exact: bool = False) -> bool:
     """Recheck a signed login without accepting stale personal connector evidence."""
-    return read_authority(principal) is auth_sessions.OriginLogin.VALID
+    return _issuer_state(principal, admission=False, exact=exact) is auth_sessions.OriginLogin.VALID
 
 
 def read_authority(principal: RequestPrincipal) -> auth_sessions.OriginLogin:
@@ -181,7 +178,7 @@ def admission_authority(principal: RequestPrincipal) -> auth_sessions.OriginLogi
     return _issuer_state(principal, admission=True)
 
 
-def _issuer_state(principal: RequestPrincipal, *, admission: bool) -> auth_sessions.OriginLogin:
+def _issuer_state(principal: RequestPrincipal, *, admission: bool, exact: bool = False) -> auth_sessions.OriginLogin:
     if cloud_cell.is_cloud_issuer_family(principal.issuer_family):
         # The cell relies on the gateway's request proof. Personal issuer checks cannot verify it.
         return auth_sessions.OriginLogin.VALID
@@ -192,7 +189,7 @@ def _issuer_state(principal: RequestPrincipal, *, admission: bool) -> auth_sessi
     reservation = None if admission else _REFERENCE_ISSUER.get()
     if reservation is not None and reservation.slot.login != login:
         return auth_sessions.OriginLogin.NOT_VALID
-    slot = reservation if reservation is not None else _IssuerReleaseSlot(login, admission=admission)
+    slot = reservation if reservation is not None else _IssuerReleaseSlot(login, admission=admission, exact=exact)
     budget = request_budget.current()
     seconds = _ISSUER_RELEASE_SECONDS if budget is None else min(_ISSUER_RELEASE_SECONDS, budget.remaining())
     deadline = time.monotonic() + seconds
@@ -208,7 +205,7 @@ def _issuer_state(principal: RequestPrincipal, *, admission: bool) -> auth_sessi
 def reserve_receipt_reader(principal: RequestPrincipal) -> _ReferenceIssuerReservation | None:
     """Claim one slot for all proofs on an authenticated receipt read."""
     login = _release_login(principal)
-    slot = _IssuerReleaseSlot(login, retained=True) if login is not None else None
+    slot = _IssuerReleaseSlot(login) if login is not None else None
     if slot is None or not slot.acquire(timeout=0):
         return None
     return _ReferenceIssuerReservation(slot)

@@ -1102,7 +1102,7 @@ async def test_signed_rest_reports_only_failure_notices_it_claimed(
 @pytest.mark.anyio
 @pytest.mark.parametrize(("exists", "sink", "exact"), [
     (exists, sink, True) for exists in (True, False) for sink in ("authorization", "trace", "ledger", "command")
-] + [(True, "ledger", False)])
+] + [(True, sink, False) for sink in ("authorization", "trace", "ledger", "command")])
 async def test_signed_mcp_receipt_reply_does_not_wait_for_diagnostics(
     real_worker: _RealWorker, monkeypatch: pytest.MonkeyPatch, exists: bool, sink: str, exact: bool,
 ) -> None:

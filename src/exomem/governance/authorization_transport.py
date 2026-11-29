@@ -800,7 +800,8 @@ class AuthorizationSessionMiddleware(Middleware):
                 )
                 entry_ms = (time.perf_counter() - entry_started) * 1000
                 phase = "downstream"
-                delivery = scopes.enter_context(write_intake.receipt_delivery())
+                receipt_read = write_intake.authoritative_receipt_read_request(context.message.name, arguments, bound)
+                delivery = scopes.enter_context(write_intake.receipt_delivery(defer_diagnostics=receipt_read))
                 with principal_module.request_scope(bound):
                     result = await call_next(context.copy(message=sanitized_message))
                 post_started = time.perf_counter()
@@ -862,7 +863,7 @@ class AuthorizationSessionMiddleware(Middleware):
                 if entry_ms is None:
                     entry_ms = (finished - entry_started) * 1000
                 post_ms = (finished - post_started) * 1000 if post_started is not None else None
-                if exact_receipt:
+                if exact_receipt or write_intake.receipt_diagnostics_deferred():
                     submit_exact_observation(partial(_observe_authorization, request_id, phase, entry_ms, post_ms))
                 else:
                     _observe_authorization(request_id, phase, entry_ms, post_ms)

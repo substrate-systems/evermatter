@@ -2446,7 +2446,7 @@ def test_a_typed_mcp_edit_during_a_hold_is_queued_and_applied_after_it(
     assert "1%, 10%, 50%, 100%" in (vault / page).read_text(encoding="utf-8")
 
 
-def test_stalled_issuer_checks_do_not_take_other_logins_or_clients_receipt_capacity(monkeypatch):
+def test_stalled_exact_issuer_checks_do_not_take_other_logins_or_clients_receipt_capacity(monkeypatch):
     from exomem import write_intake_access
 
     caller = replace(local_owner_principal(surface="mcp"),
@@ -2471,22 +2471,53 @@ def test_stalled_issuer_checks_do_not_take_other_logins_or_clients_receipt_capac
         return auth_sessions.OriginLogin.VALID
 
     monkeypatch.setattr(auth_sessions, "origin_login_state_sync", check)
+
+    def exact_check(principal):
+        return write_intake_access.can_release(principal, exact=True)
+
     with ThreadPoolExecutor(max_workers=2) as worker:
-        held = worker.submit(write_intake_access.can_release, caller)
+        held = worker.submit(exact_check, caller)
         try:
             assert entered[caller.origin_session.session_id].wait(2)
-            assert all(not write_intake_access.can_release(caller) for _ in range(8))
-            assert write_intake_access.can_release(third_login)
-            second = worker.submit(write_intake_access.can_release, same_client)
+            assert all(not exact_check(caller) for _ in range(8))
+            assert exact_check(third_login)
+            second = worker.submit(exact_check, same_client)
             assert entered[same_client.origin_session.session_id].wait(2)
             assert held.result(timeout=1) is False
             assert second.result(timeout=1) is False
-            assert not write_intake_access.can_release(third_login)
-            assert write_intake_access.can_release(other)
+            assert not exact_check(third_login)
+            assert exact_check(other)
             assert stalled_calls == [caller, same_client]
         finally:
             finish.set()
         assert all(event.wait(2) for event in exited.values())
+
+
+def test_a_stalled_retry_cannot_take_the_same_clients_exact_receipt_slot(monkeypatch):
+    first = replace(local_owner_principal(surface="mcp"),
+                    client_binding=ClientBinding("https://issuer.invalid", "client-one"),
+                    origin_session=OriginSessionBinding("login-a", "1", "mcp"))
+    second = replace(first, origin_session=OriginSessionBinding("login-b", "1", "mcp"))
+    third = replace(first, origin_session=OriginSessionBinding("login-c", "1", "mcp"))
+    entered, finish = threading.Event(), threading.Event()
+
+    def issuer(who, *, require_owner):
+        assert require_owner
+        if who == first:
+            entered.set()
+            assert finish.wait(5)
+        return auth_sessions.OriginLogin.VALID
+
+    monkeypatch.setattr(auth_sessions, "origin_login_state_sync", issuer)
+    with ThreadPoolExecutor(max_workers=1) as workers:
+        held = workers.submit(write_intake_access.can_release, first)
+        try:
+            assert entered.wait(2)
+            assert not write_intake_access.can_release(second)
+            assert write_intake_access.can_release(third, exact=True)
+        finally:
+            finish.set()
+        held.result(timeout=2)
 
 
 @pytest.mark.anyio
@@ -2857,6 +2888,9 @@ def test_an_unknown_outcome_keeps_its_receipt_after_restart_and_the_queue_moves_
     assert failed["arguments"]["slug"] == "queued-save-14"
     read = write_intake.read(vault, ref=receipts[0]["queued_write"]["ref"])
     assert "may have landed" in read["user_summary"]
+    with pytest.raises(OpError) as unsafe_dismissal:
+        write_intake.dismiss(vault, failed["ref"])
+    assert unsafe_dismissal.value.code == "QUEUED_WRITE_OUTCOME_UNKNOWN"
     _wait_for_state(vault, receipts[1]["queued_write"]["ref"], "applied")
     assert len(_pages_titled(vault, "Queued save 15")) == 1
 
@@ -3044,7 +3078,10 @@ def test_dismissing_the_only_failed_receipt_allows_a_corrected_resend(vault, man
     assert len(_pages_titled(vault, "Queued save 37")) == 1
 
 
-def test_two_resends_after_dismissal_take_one_new_admission(vault, managers, drainer, monkeypatch):
+@pytest.mark.parametrize("settles_before_reply", [False, True])
+def test_two_resends_after_dismissal_take_one_new_admission(vault, managers, drainer, monkeypatch, settles_before_reply):
+    from types import SimpleNamespace
+
     _, holder = managers
     claim_head = write_intake._claim_head
     monkeypatch.setattr(write_intake, "_claim_head", lambda _root: 0.05)
@@ -3060,6 +3097,7 @@ def test_two_resends_after_dismissal_take_one_new_admission(vault, managers, dra
     write_intake.dismiss(vault, dismissed)
     answer = write_intake.Admission._stored_answer
     run = write_intake.Admission._run_in_flight
+    note_accepted = drainer.note_accepted
     both_absent = threading.Barrier(2, timeout=5)
     each_caller = threading.local()
     admissions = []
@@ -3078,13 +3116,42 @@ def test_two_resends_after_dismissal_take_one_new_admission(vault, managers, dra
 
     monkeypatch.setattr(write_intake.Admission, "_stored_answer", read_deleted)
     monkeypatch.setattr(write_intake.Admission, "_run_in_flight", count_admission)
-    with _Hold(holder, vault), ThreadPoolExecutor(max_workers=2) as workers:
+    with _Hold(holder, vault) as boundary, ThreadPoolExecutor(max_workers=2) as workers:
+        if settles_before_reply:
+            waiting = threading.Event()
+            real_wait = drainer._condition.wait
+
+            def observe_same_origin_wait(timeout=None):
+                if getattr(each_caller, "observed_deletion", False):
+                    waiting.set()
+                return real_wait(timeout)
+
+            def settle_before_acceptance_is_announced(origin, intake_id, **kwargs):
+                assert waiting.wait(2)
+                boundary.release.set()
+                boundary.thread.join(timeout=5)
+                assert not boundary.thread.is_alive()
+                replacement = claim_head(vault)
+                rollback = time.time() - 1800
+                with monkeypatch.context() as clock:
+                    clock.setattr(write_intake, "time", SimpleNamespace(**{**vars(time), "time": lambda: rollback}))
+                    write_intake._apply(vault, replacement)
+                note_accepted(origin, intake_id, **kwargs)
+
+            monkeypatch.setattr(drainer._condition, "wait", observe_same_origin_wait)
+            monkeypatch.setattr(drainer, "note_accepted", settle_before_acceptance_is_announced)
         pending = [workers.submit(send) for _ in range(2)]
         refs = [result.result(timeout=8)["queued_write"]["ref"] for result in pending]
     assert refs[0] == refs[1] and refs[0] != dismissed
     assert admissions == [True]
     monkeypatch.setattr(write_intake, "_claim_head", claim_head)
     _wait_for_state(vault, refs[0], "applied")
+    if settles_before_reply:
+        with write_intake._store(vault, mode="read") as database:
+            origin = database.execute("SELECT origin FROM intake WHERE id = ?", (refs[0][len(write_intake.REF_PREFIX):],),
+                                      ).fetchone()["origin"]
+        with drainer._condition:
+            assert origin not in drainer._open_origins
     assert len(_pages_titled(vault, "Queued save 38")) == 1
 
 
