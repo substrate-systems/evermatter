@@ -1759,7 +1759,7 @@ def test_exact_polling_leaves_capacity_to_accept_and_release_a_new_save(
         with write_intake._write(vault, create=True) as database:
             write_intake._add_retry_indexes(database)
             assert write_intake_access.ensure_index(database)
-        monkeypatch.setattr(drainer, "retry_index_may_miss", lambda: True)
+        monkeypatch.setattr(drainer, "retry_index_may_miss", lambda _checked_at: True)
 
     def send_during_poll():
         with write_intake.receipt_delivery() as delivery:
@@ -2927,13 +2927,11 @@ def test_a_dismissed_legacy_duplicate_leaves_the_older_receipt_addressable(
         else:
             read_answer = write_intake.Admission._stored_answer
 
-            def briefly_expired(admission):
+            def briefly_expired(admission, checked_at):
                 monkeypatch.setattr(write_intake.Admission, "_stored_answer", read_answer)
                 with monkeypatch.context() as forward:
                     forward.setattr(write_intake, "time", future)
-                    answer = read_answer(admission)
-                    assert answer is None
-                    return answer
+                    return read_answer(admission, checked_at)
 
             monkeypatch.setattr(write_intake.Admission, "_stored_answer", briefly_expired)
         monkeypatch.setattr(write_intake, "time", SimpleNamespace(**{**vars(time), "time": lambda: now - 45}))
@@ -2947,6 +2945,26 @@ def test_a_dismissed_legacy_duplicate_leaves_the_older_receipt_addressable(
     write_intake.start(vault)
     assert _send(remember, vault, arguments, principal=sender)["queued_write"]["ref"] == first_ref
     assert not _pages_titled(vault, "Queued save 17")
+
+
+def test_dismissing_the_only_failed_receipt_allows_a_corrected_resend(vault, managers, drainer, monkeypatch):
+    _, holder = managers
+    claim_head = write_intake._claim_head
+    monkeypatch.setattr(write_intake, "_claim_head", lambda _root: 0.05)
+    command = _command("remember")
+    arguments = _remember_kwargs(vault, 37)
+    (receipt,) = _hold_and_queue(holder, vault, lambda: _send(command, vault, arguments))
+    ref = receipt["queued_write"]["ref"]
+    claim = claim_head(vault)
+    write_intake._finish_failed(vault, claim, "STALE_ANCHOR", {"code": "STALE_ANCHOR", "committed": False})
+    assert _wait_for_state(vault, ref, "failed")["error"]["code"] == "STALE_ANCHOR"
+    write_intake.dismiss(vault, ref)
+    monkeypatch.setattr(write_intake, "_claim_head", claim_head)
+    saved = _send(command, vault, arguments)
+    if replacement := saved.get("queued_write"):
+        assert replacement["ref"] != ref
+        _wait_for_state(vault, replacement["ref"], "applied")
+    assert len(_pages_titled(vault, "Queued save 37")) == 1
 
 
 def test_a_retained_retry_uses_current_content_policy(vault, managers, drainer, monkeypatch):

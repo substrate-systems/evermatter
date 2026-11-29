@@ -874,11 +874,11 @@ class Drainer:
         with self._condition:
             return self._known(origin)
 
-    def retry_index_may_miss(self) -> bool:
+    def retry_index_may_miss(self, checked_at: float) -> bool:
         """A backward clock step can revive terminals that were omitted or expired."""
         with self._condition:
             cutoff = self._terminal_coverage_from
-            return cutoff is not None and time.time() < cutoff
+            return cutoff is not None and checked_at < cutoff
 
     def begin_insert(self) -> None:
         with self._condition:
@@ -1483,6 +1483,8 @@ class Admission:
         intake were off, and a fault while accepting keeps the original busy refusal.
         """
         started = time.monotonic()
+        # One expiry instant covers both the identity probe and its authorized read.
+        checked_at = time.time()
         wait = intake_wait_seconds()
         deadline = started + wait
         retry_deadline = started + (wait or _STORE_TIMEOUT_SECONDS)
@@ -1506,7 +1508,7 @@ class Admission:
             # Before the legacy index exists, startup only cached applied terminals.
             self.drainer.prepare_retained_origins(retry_deadline, work_deadline=retry_work_deadline)
             known = self.drainer.retained_origin(self.origin) or known
-            answer = self._known_answer(*known)
+            answer = self._known_answer(*known, checked_at=checked_at)
             if answer is not None:
                 return answer
             # Its row is gone or past its retry window: this is a new send of the save.
@@ -1516,15 +1518,12 @@ class Admission:
             # A known receipt must still answer if the legacy database is temporarily unavailable.
             self.drainer.prepare_retained_origins(retry_deadline, work_deadline=retry_work_deadline)
             retained = self.drainer.retained_origin(self.origin)
-            if retained is not None:
-                answer = self._known_answer(*retained)
+            if retained is not None and retained != known:
+                answer = self._known_answer(*retained, checked_at=checked_at)
                 if answer is not None:
                     return answer
-                if retained == known:
-                    # The store and cache disagreed twice about this claim's expiry.
-                    raise _scoped_retry_unavailable()
-            elif retained is None and self.drainer.retry_index_may_miss() and self._durable_claim_exists():
-                answer = self._known_answer(None, None)
+            elif retained is None and self.drainer.retry_index_may_miss(checked_at) and self._durable_claim_exists(checked_at):
+                answer = self._known_answer(None, None, checked_at=checked_at)
                 if answer is not None:
                     return answer
             return self._run_in_flight(call, started, deadline)
@@ -1615,10 +1614,10 @@ class Admission:
             _QUEUEABLE.reset(queueable)
             _WAIT_CAP.reset(token)
 
-    def _known_answer(self, intake_id: str | None, state: str | None) -> dict[str, Any] | None:
+    def _known_answer(self, intake_id: str | None, state: str | None, *, checked_at: float) -> dict[str, Any] | None:
         self._check_receipt_access(record_delivery=False)
         try:
-            answer = _with_store_retry(self._stored_answer)
+            answer = _with_store_retry(lambda: self._stored_answer(checked_at))
         except (_ReceiptUnavailable, _ScopedRetryUnavailable):
             raise
         except Exception:  # noqa: BLE001 - a known save is answered from the index, never run again
@@ -1632,11 +1631,11 @@ class Admission:
             self._check_receipt_access()
         return answer
 
-    def _durable_claim_exists(self) -> bool:
+    def _durable_claim_exists(self, checked_at: float) -> bool:
         """Check retry identity before borrowing capacity to read a receipt."""
         try:
             with _bounded_receipt_snapshot(self.drainer.vault_root) as conn:
-                return self._latest_retained_sequence(conn, time.time()) is not None
+                return self._latest_retained_sequence(conn, checked_at) is not None
         except (OSError, sqlite3.Error, OpError) as error:
             raise _scoped_retry_unavailable() from error
 
@@ -1650,10 +1649,9 @@ class Admission:
             return open_row["seq"]
         return write_intake_access.latest_retained_retry_sequence(conn, self.origin, now)
 
-    def _stored_answer(self) -> dict[str, Any] | None:
+    def _stored_answer(self, now: float) -> dict[str, Any] | None:
         # A missing database leaves the indexed receipt as the only available evidence.
         with _bounded_receipt_snapshot(self.drainer.vault_root) as conn:
-            now = time.time()
             # A cached claim proves that executing again is unsafe. Its terminal can
             # be stale after a dismissal, another settlement or a wall-clock rollback.
             sequence = self._latest_retained_sequence(conn, now)
