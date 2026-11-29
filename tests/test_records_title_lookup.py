@@ -114,6 +114,40 @@ def test_hidden_title_is_absent_from_coverage_and_results(store):
     assert [row["details"]["edition"] for row in result["matches"]] == ["First"]
 
 
+@pytest.mark.parametrize("role", ["title", "detail"])
+def test_lookup_declaration_cannot_shadow_the_identity_field(store, role):
+    original = manifest(CID, "Archive")
+    if role == "title":
+        invalid = original.replace("work_name", "item_key")
+    else:
+        invalid = original.replace("edition", "item_key")
+    with pytest.raises(collections.CollectionError, match="INVALID_TITLE_LOOKUP.*item_key"):
+        store.create_collection("Knowledge Base/Records/Archive/_collection.md", invalid,
+                                why="Start the catalogue", scaffold=False)
+
+
+def test_manifest_requires_a_single_field_equality_index(store):
+    invalid = manifest(CID, "Archive").replace("keys: [{field: work_name}]",
+                                               "keys: [{field: work_name}, {field: edition}]")
+    with pytest.raises(collections.CollectionError, match="Declare an index on just work_name"):
+        store.create_collection("Knowledge Base/Records/Archive/_collection.md", invalid,
+                                why="Start the catalogue", scaffold=False)
+
+
+def test_small_title_projection_does_not_read_unselected_large_values(store):
+    fields = {f"annotation_{index}": "x" * 30_000 for index in range(9)}
+    declared = manifest(CID, "Archive").removesuffix("---\n")
+    declared += "".join(f"    {name}: {{type: string}}\n" for name in fields) + "---\n"
+    store.create_collection("Knowledge Base/Records/Archive/_collection.md", declared,
+                            why="Start the catalogue", scaffold=False)
+    saved = store.append_record(CID, item={**fields, "work_name": TITLE, "edition": "First"}, why="Catalogue a work")
+    assert saved["outcome"] == "committed"
+
+    result = lookup(store)
+    assert result["coverage"] == "complete", result
+    assert [row["details"] for row in result["matches"]] == [{"edition": "First"}]
+
+
 def test_zero_hit_collection_change_withholds_first_page_and_continuation(store, monkeypatch):
     create(store, CID, "Archive")
     create(store, TWIN, "Editions")
@@ -145,6 +179,29 @@ def test_catalogue_overflow_refuses_before_loading_manifests(store, monkeypatch)
     monkeypatch.setattr(ownership.collections, "parse_manifest_bytes", fail_if_parsed)
     result = lookup(store)
     assert result["coverage"] == "unavailable" and result["matches"] == []
+
+
+def test_catalogue_and_release_queries_stay_batched_as_collections_grow(store, monkeypatch):
+    scope = title_lookup._scope
+    statements = []
+
+    def measure_scope(session, *args):
+        session.connection.set_trace_callback(statements.append)
+        try:
+            return scope(session, *args)
+        finally:
+            session.connection.set_trace_callback(None)
+
+    monkeypatch.setattr(title_lookup, "_scope", measure_scope)
+    create(store, CID, "Archive")
+    assert lookup(store)["coverage"] == "complete"
+    first_count = len(statements)
+
+    create(store, TWIN, "Editions")
+    statements.clear()
+    result = lookup(store)
+    assert result["coverage"] == "complete" and result["matches"] == []
+    assert len(statements) == first_count
 
 
 def test_public_mcp_searches_across_native_records_and_names_conflicting_arguments(tmp_path, monkeypatch):

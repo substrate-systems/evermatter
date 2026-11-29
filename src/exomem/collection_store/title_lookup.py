@@ -12,7 +12,8 @@ from ..governance import policy
 from ..query_engine import cursors, ir, runtime, typed_sql
 from ..query_engine.errors import QueryError
 from ..query_engine.typed_rows import decode_item_key
-from . import governance, index_migrations, native_identity, native_rows, ownership, query_freshness, typed_storage
+from . import (field_admission, governance, index_migrations, native_identity, native_rows, ownership,
+               query_freshness, typed_storage)
 from .native_layout import NativeLayout
 from .native_projections import NativeProjectionPlan
 
@@ -32,8 +33,9 @@ def check_ownership():
 
 
 def unavailable(code="QUERY_UNAVAILABLE"):
-    return {"summary": "Exact-title lookup could not check Records. Retry shortly.",
-            "coverage": "unavailable", "matches": [], "diagnostics": {"code": code}}
+    summary = ("The matching fields exceed the reply limit. Use a smaller selection of identifying fields."
+               if code == "QUERY_RESULT_TOO_LARGE" else "Exact-title lookup could not check Records. Retry shortly.")
+    return {"summary": summary, "coverage": "unavailable", "matches": [], "diagnostics": {"code": code}}
 
 
 @dataclass(frozen=True, slots=True)
@@ -60,7 +62,7 @@ def _query(collection_id, field, title, limit):
     source = ir.Source("collections", collection_id, "records")
     return ir.Query(
         source=source, select=ir.Project(()), where=ir.Filter("eq", ir.Field(source, field, "string"), title),
-        joins=(), aggregate=None, having=None, order_by=ir.Sort((ir.SortKey(ir.Field(source, "item_key", "string")),)),
+        joins=(), aggregate=None, having=None, order_by=ir.Sort((ir.SortKey(ir.Field(source, ir.ITEM_KEY_FIELD, "string")),)),
         page=ir.Page(limit), execution_profile="records",
     )
 
@@ -76,18 +78,21 @@ def _visible_manifests(session, proof, selector):
         selector = None
     else:
         entries = proof.entries
+    ids = tuple(entry["collection_id"] for entry in entries
+                if entry.get("semantic_profile") == "records" and entry["collection_id"] in proof.admitted)
+    store_id = proof.marker["store_id"]
+    title_key = vault.title_key(selector) if selector is not None else None
     found = []
-    for entry in entries:
-        session.check()
-        cid = entry["collection_id"]
-        if entry.get("semantic_profile") != "records" or cid not in proof.admitted:
-            continue
-        subject = operation.manifest_subject(cid)
+    for subject, contract, text, key_scheme in governance.manifest_catalogue(
+            operation, ids, store_id=store_id, check=session.check):
         if operation.decision(subject, session=False).level < governance.egress.LEVEL_FULL:
             continue
-        manifest = operation.field_manifest(cid)
-        if selector is None or vault.title_key(manifest.title) == vault.title_key(selector):
-            found.append(manifest)
+        manifest = collections.parse_manifest_bytes(operation.root, subject.basis.identity, text.encode())
+        if (manifest.collection_id != subject.collection_id
+                or manifest.manifest_version.hash != subject.basis.manifest_hash):
+            raise QueryError("QUERY_UNAVAILABLE")
+        if title_key is None or vault.title_key(manifest.title) == title_key:
+            found.append((manifest, contract, key_scheme))
     if selector is not None and len(found) > 1:
         raise QueryError("AMBIGUOUS_COLLECTION", "Use a collection reference to select one collection with that name.")
     return found
@@ -101,46 +106,63 @@ def _scope(session, request, store_path):
                               check=session.check)
     if proof.marker is None:
         raise QueryError("QUERY_UNAVAILABLE")
-    catalogue, visible, grants, admitted = [], [], [], []
-    for manifest in _visible_manifests(session, proof, request.selector):
+    store_id = proof.marker["store_id"]
+    declared = [(manifest, contract, key_scheme)
+                for manifest, contract, key_scheme in _visible_manifests(session, proof, request.selector)
+                if manifest.title_lookup is not None]
+    mappings = field_admission.catalogue_mappings(
+        conn, [manifest.collection_id for manifest, _, _ in declared], max_rows=session.limits.max_row_visits,
+        max_bytes=session.limits.max_state_bytes, check=session.check,
+    )
+    catalogue, plans, dependencies = {}, {}, {}
+    for manifest, contract, key_scheme in declared:
         session.check()
         declaration = manifest.title_lookup
-        if declaration is None:
-            continue
-        plan = operation.field_plan(manifest)
+        cid = manifest.collection_id
+        plan = field_admission.resolve(operation, manifest, catalogue=field_admission.CatalogueFields(
+            store_id, key_scheme, mappings.get(cid, ())))
         fields = plan.whole_fields
         if declaration.field not in fields:
             continue
-        cid = manifest.collection_id
         details = tuple(name for name in declaration.details if name in fields)
         candidates = (*manifest.schema.natural_key, declaration.field, *details)
         if (plan.natural_key_withheld or any(manifest.schema.fields[name].references is not None
                                            for name in manifest.schema.natural_key)
-                or not operation.admits_all_native_summary_rows(manifest, check=session.check)):
-            catalogue.append((cid, "incomplete"))
+                or not operation.admits_all_native_summary_rows(manifest, contract, check=session.check)):
+            catalogue[cid] = "incomplete"
             continue
-        projection = index_migrations.ready_plan(conn, cid)
-        if not isinstance(projection, NativeProjectionPlan) or not any(
+        dependencies[cid] = candidates
+        plans[cid] = (manifest, details, plan.binding(candidates))
+
+    layouts = index_migrations.ready_native_layouts(conn, tuple(plans), check=session.check)
+    bases = query_freshness.uniform_bases(conn, dependencies, check=session.check)
+    visible, grants, admitted = [], [], []
+    for cid, (manifest, details, field_grants) in plans.items():
+        session.check()
+        declaration = manifest.title_lookup
+        found = layouts.get(cid)
+        if found is None or cid not in bases:
+            catalogue[cid] = "incomplete"
+            continue
+        projection, layout = found
+        if not any(
                 scalar.field == declaration.field and scalar.kind == "string" and scalar.path == (declaration.field,)
                 for scalar in projection.scalars):
-            catalogue.append((cid, "incomplete"))
+            catalogue[cid] = "incomplete"
             continue
         query = _query(cid, declaration.field, request.title, request.limit)
         compiled = typed_sql.compile_rows(query, projection, as_of=request.as_of)
-        basis = query_freshness.uniform_basis(conn, cid, candidates)
-        layout = session.typed_layout(cid)
-        if (basis is None or not isinstance(layout, NativeLayout) or layout.generation != projection.layout.generation
-                or not compiled.page_bound or not compiled.usable_index or compiled.residual):
-            catalogue.append((cid, "incomplete"))
+        if not compiled.page_bound or not compiled.usable_index or compiled.residual:
+            catalogue[cid] = "incomplete"
             continue
-        catalogue.append((cid, manifest.title, manifest.path, projection.generation, declaration.field, details))
-        visible.append((cid, cursors._hash(basis)))
-        grants.append((cid, plan.binding(candidates)))
+        catalogue[cid] = (manifest.title, manifest.path, projection.generation, declaration.field, details)
+        visible.append((cid, cursors._hash(bases[cid])))
+        grants.append((cid, field_grants))
         admitted.append(_Admitted(manifest, details, projection, layout, compiled))
 
     binding = cursors.caller_binding(session, _query("", "", request.title, request.limit))
     binding["query"] = cursors._hash(["records-title", request.title, request.selector, request.limit])
-    binding["schema"] = cursors._hash(catalogue)
+    binding["schema"] = cursors._hash(sorted(catalogue.items()))
     binding["authorization"] = cursors._hash([binding["authorization"], grants])
     binding["visible"] = cursors._hash(visible)
     return binding, len(catalogue) > len(admitted), admitted
@@ -177,7 +199,7 @@ def _hydrate(session, scope, row_ids):
     title = manifest.title_lookup.field
     prepared = native_rows.prepare_dense_selection(
         session.connection, layout, dict.fromkeys((title, *scope.details), True),
-        max_bytes=runtime._MAX_DECODE_BYTES, check=session.check,
+        max_bytes=runtime._MAX_DECODE_BYTES, check=session.check, bound_selected=True,
     )
     if prepared is None:
         raise QueryError("QUERY_UNAVAILABLE")
@@ -281,6 +303,8 @@ def lookup(writer, values, *, private):
         if error.code in ("QUERY_CURSOR_INVALID", "QUERY_CURSOR_STALE", "AMBIGUOUS_COLLECTION"):
             raise
         return unavailable(error.code)
+    except (TypeError, ValueError, KeyError):
+        return unavailable()
 
 
 def revalidate(writer, payload, evidence):
@@ -293,7 +317,8 @@ def revalidate(writer, payload, evidence):
             binding, _partial, _scopes = _scope(session, evidence.title_lookup, writer.handle.path)
             if binding != evidence.title_lookup.binding:
                 return None
-    except (QueryError, typed_storage.TypedStorageError, collections.CollectionError, OpError):
+    except (QueryError, typed_storage.TypedStorageError, collections.CollectionError, OpError, TypeError, ValueError,
+            KeyError):
         return None
     return replace(evidence, title_lookup=replace(evidence.title_lookup, verified=True))
 

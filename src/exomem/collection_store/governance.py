@@ -639,19 +639,28 @@ def _below(folder: str, path: str | None) -> bool:
 _BELOW_SQL = "coalesce(substr(view_path,1,?)=? AND substr(view_path,-3)='.md',0)"
 
 
+_SUBJECT_COLUMNS = (
+    "c.manifest_path,c.source_path,c.layout,c.manifest_version,m.manifest_hash,m.governance_json,"
+    "c.type_name,c.type_version,t.declaration_hash,t.declaration_json,ct.builtin,c.view_mode"
+)
+_SUBJECT_TABLES = (
+    "FROM collections c JOIN collection_manifests m "
+    "ON m.collection_id=c.collection_id AND m.manifest_version=c.manifest_version "
+    "JOIN collection_type_versions t ON t.name=c.type_name AND t.version=c.type_version "
+    "JOIN collection_types ct ON ct.name=c.type_name"
+)
+
+
 def subject_factory(conn: sqlite3.Connection, cid: str, logical_vault_id: str):
     """Load one canonical contract for streamed or selected subject construction."""
-    row = conn.execute(
-        "SELECT c.manifest_path,c.source_path,c.layout,c.manifest_version,m.manifest_hash,m.governance_json,"
-        "c.type_name,c.type_version,t.declaration_hash,t.declaration_json,ct.builtin,c.view_mode "
-        "FROM collections c JOIN collection_manifests m "
-        "ON m.collection_id=c.collection_id AND m.manifest_version=c.manifest_version "
-        "JOIN collection_type_versions t ON t.name=c.type_name AND t.version=c.type_version "
-        "JOIN collection_types ct ON ct.name=c.type_name WHERE c.collection_id=?", (cid,),
-    ).fetchone()
-    store_identity = conn.execute("SELECT value FROM store_meta WHERE key='store_id'").fetchone()
-    if row is None or store_identity is None or not store_identity[0]:
+    row = conn.execute(f"SELECT {_SUBJECT_COLUMNS} {_SUBJECT_TABLES} WHERE c.collection_id=?", (cid,)).fetchone()
+    identity = conn.execute("SELECT value FROM store_meta WHERE key='store_id'").fetchone()
+    if row is None or identity is None or not identity[0]:
         raise ValueError("canonical subject is unavailable")
+    return _subject_contract(cid, logical_vault_id, identity[0], row)
+
+
+def _subject_contract(cid, logical_vault_id, store_id, row):
     (path, source_path, layout, version, content_hash, metadata, name, type_version, declaration_hash,
      declaration, builtin, view_mode) = row
     declared = types.parse_declaration(json.loads(declaration), builtin=bool(builtin))
@@ -667,12 +676,32 @@ def subject_factory(conn: sqlite3.Connection, cid: str, logical_vault_id: str):
             policy_path, (ref,), tuple(meta["projects"]), tuple(meta["tags"]),
             (item_type.lower(),), tuple(meta["classes"]),
         )
-        basis = CanonicalGrantBasis(logical_vault_id, store_identity[0], ref, row_version, payload,
+        basis = CanonicalGrantBasis(logical_vault_id, store_id, ref, row_version, payload,
                                     subject, audience, version, content_hash,
                                     name, type_version, declaration_hash, domain, bool(quarantined))
         return CanonicalSubject(cid, row_id, basis)
 
     return path, source_path, layout, view_mode, manifest_meta, declared, make, metadata, version, content_hash
+
+
+def manifest_catalogue(operation, collection_ids, *, store_id, check):
+    """Read the manifest subjects and exact declaration bytes in one bounded catalogue batch."""
+    rows = operation.conn.execute(
+        f"SELECT c.collection_id,m.manifest_text,c.item_key_scheme,{_SUBJECT_COLUMNS} {_SUBJECT_TABLES} "
+        "WHERE c.collection_id IN (SELECT value FROM json_each(?)) ORDER BY c.collection_id",
+        (_json(collection_ids),),
+    )
+    remaining = set(collection_ids)
+    logical_vault_id = operation.logical_vault_id
+    for cid, text, key_scheme, *row in rows:
+        check()
+        remaining.remove(cid)
+        contract = _subject_contract(cid, logical_vault_id, store_id, row)
+        path, _, _, _, _, _, make, metadata, version, content_hash = contract
+        subject = make(path, None, path, "collection", metadata, version, content_hash, "manifest")
+        yield subject, contract, text, key_scheme
+    if remaining:
+        operation.refuse()
 
 
 def iter_subjects(conn: sqlite3.Connection, cid: str, logical_vault_id: str, *, identity=None,
@@ -1462,12 +1491,11 @@ class OperationAuthorization:
         selection = self._summary_policy_release(cid, head)
         return bool(selection.uniform_rows_complete) and all(decision.level >= 6 for _s, decision in selection.held)
 
-    def admits_all_native_summary_rows(self, manifest, *, check) -> bool:
+    def admits_all_native_summary_rows(self, manifest, contract, *, check) -> bool:
         """Prove a native summary's committed row admission without reading any of its rows or holds."""
         if (manifest.view_mode != "summary" or manifest.derived or manifest.storage.strategy != collections.SQLITE_STORAGE
                 or self.context is not None or self.failed or self.policy.blocked):
             return False
-        contract = subject_factory(self.conn, manifest.collection_id, self.logical_vault_id)
         path, _source, _layout, mode, metadata, declaration, make = contract[:7]
         if mode != "summary" or path != manifest.path:
             return False

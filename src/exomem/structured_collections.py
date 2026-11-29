@@ -859,7 +859,9 @@ _SUBJECT_KEYS = tuple(_subject_json_schema()["properties"])
 
 
 def _title_lookup_json_schema() -> dict[str, Any]:
-    name = {"type": "string", "minLength": 1, "maxLength": 128}
+    from .query_engine.ir import ITEM_KEY_FIELD
+
+    name = {"type": "string", "minLength": 1, "maxLength": 128, "not": {"const": ITEM_KEY_FIELD}}
     return {
         "type": "object",
         "required": ["field"],
@@ -2319,7 +2321,7 @@ def _manifest_from_frontmatter(
     claim_match = _parse_claim_match(frontmatter.get("claims"))
     capture_method = parse_capture(frontmatter.get("capture"))
     derived = _parse_derived(frontmatter.get("derived", False), view_mode)
-    title_lookup = _parse_title_lookup(frontmatter.get("title_lookup"), profile, storage, schema)
+    title_lookup = _parse_title_lookup(frontmatter, profile, storage, schema, derived=derived)
     try:
         subject, subject_refusal = parse_subject(frontmatter.get(SUBJECT_KEY), schema, derived=derived,
                                                  profile=profile), None
@@ -3249,20 +3251,28 @@ def _parse_item_filename(
     return ItemFilename(1, names)
 
 
-def _parse_title_lookup(value: object, profile: str, storage: StorageSpec,
-                        schema: ItemSchema) -> TitleLookup | None:
+def _parse_title_lookup(frontmatter: Mapping[str, Any], profile: str, storage: StorageSpec,
+                        schema: ItemSchema, *, derived: bool) -> TitleLookup | None:
+    from .query_engine.ir import ITEM_KEY_FIELD
+    from .query_engine.indexes import IndexDeclarationError, normalize_indexes
+
+    value = frontmatter.get("title_lookup")
     if value is None:
         return None
-    if profile != "records" or storage.strategy != SQLITE_STORAGE:
+    if profile != "records" or storage.strategy != SQLITE_STORAGE or derived:
         raise CollectionError(
-            "INVALID_TITLE_LOOKUP", "Only native Records collections support title_lookup. Remove the declaration."
+            "INVALID_TITLE_LOOKUP", "Remove title_lookup unless this is a native Records collection with stored rows."
         )
     if not isinstance(value, Mapping) or value.keys() - _TITLE_LOOKUP_KEYS:
         raise CollectionError("INVALID_TITLE_LOOKUP", "Set title_lookup to a mapping with field and optional details.")
     name = value.get("field")
+    if name == ITEM_KEY_FIELD:
+        raise CollectionError("INVALID_TITLE_LOOKUP", f"Choose a title field other than {ITEM_KEY_FIELD}, which names row identity.")
     if type(name) is not str or name not in schema.fields or schema.fields[name].type != "string":
         raise CollectionError("INVALID_TITLE_LOOKUP", "Set title_lookup.field to a declared string field.")
     details = value.get("details", [])
+    if isinstance(details, list) and ITEM_KEY_FIELD in details:
+        raise CollectionError("INVALID_TITLE_LOOKUP", f"Remove {ITEM_KEY_FIELD} from title_lookup.details.")
     if (not isinstance(details, list) or len(details) > _MAX_TITLE_LOOKUP_DETAILS
             or any(type(detail) is not str or detail == name or detail not in schema.fields
                    or schema.fields[detail].type not in _NON_LINK_SCALAR_TYPES
@@ -3275,6 +3285,12 @@ def _parse_title_lookup(value: object, profile: str, storage: StorageSpec,
         )
     if schema.fields[name].references is not None:
         raise CollectionError("INVALID_TITLE_LOOKUP", "Set title_lookup.field to a string field without a row reference.")
+    try:
+        indexes = normalize_indexes(frontmatter["item_schema"]["fields"], frontmatter.get("indexes", {}))
+    except IndexDeclarationError as error:
+        raise CollectionError(error.code, f"{error.reason} at {error.at}") from error
+    if not any(len(index.keys) == 1 and index.keys[0].field == name for index in indexes):
+        raise CollectionError("INVALID_TITLE_LOOKUP", f"Declare an index on just {name} for title_lookup.field.")
     return TitleLookup(name, tuple(details))
 
 

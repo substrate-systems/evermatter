@@ -127,7 +127,7 @@ Each match carries the title, the released details, and references to the record
 A collection whose rules vary by row can leave coverage partial. If the reply includes `next_cursor`, pass it as `more`
 with the same title, collection and limit to read the next page.
 
-To include a native Records collection, declare its title field and an index on that field in its manifest.
+To include a native Records collection, declare its title field and a single-field index on it in the manifest.
 The title must be a string field. Choose optional scalar details that help a reader distinguish rows with the same title.
 
 ```yaml

@@ -236,10 +236,11 @@ def _selected_masks(layout, masks, values):
 
 
 def prepare_dense_selection(connection, layout: NativeLayout, selection, *, max_bytes: int, check,
-                            semantic_fields=frozenset()):
+                            semantic_fields=frozenset(), bound_selected=False):
     """Share one bounded physical decoder across an admitted scalar scan.
 
     Returns the selected column expressions, in the order the decoder reads its row, and the decoder.
+    A caller with a bounded page may cap selected scalar bytes even when the full row is large.
     """
     from .field_admission import WHOLE_SUBTREE
 
@@ -252,9 +253,17 @@ def prepare_dense_selection(connection, layout: NativeLayout, selection, *, max_
     masks = tuple(sorted({ordinal // MASK_BITS for ordinal, _ in selected}))
     # The measured whole-row extent guards escaped containers before SQLite returns any payload.
     columns = ["i.row_id", "i.row_version", "t.row_version", "t.values_bytes",
-               *(f"t.m{ordinal}" for ordinal in masks),
-               *(f"CASE WHEN t.values_bytes BETWEEN 2 AND {max_bytes} THEN t.v{ordinal} END"
-                 for ordinal, _ in selected)]
+               *(f"t.m{ordinal}" for ordinal in masks)]
+    if bound_selected:
+        cells = [f"t.v{ordinal}" for ordinal, _ in selected]
+        selected_bytes = " + ".join(f"coalesce(length(CAST({cell} AS BLOB)),0)" for cell in cells) or "0"
+        too_large = f"({selected_bytes}) > {max_bytes}"
+        columns.extend(f"CASE WHEN t.values_bytes <= {max_bytes} THEN {cell} "
+                       f"WHEN NOT ({too_large}) THEN {cell} END" for cell in cells)
+        columns.append(f"CASE WHEN t.values_bytes > {max_bytes} THEN ({too_large}) ELSE 0 END")
+    else:
+        columns.extend(f"CASE WHEN t.values_bytes BETWEEN 2 AND {max_bytes} THEN t.v{ordinal} END"
+                       for ordinal, _ in selected)
     metadata = snapshot_fields(connection, layout.collection_id, layout.generation,
                                (ordinal for ordinal, _ in selected), database=layout.database)
     # Row positions: four identity and extent columns, the selected masks, then one cell per selected field.
@@ -287,9 +296,9 @@ def prepare_dense_selection(connection, layout: NativeLayout, selection, *, max_
                 mask = row[at]
                 if type(mask) is not int or not 0 <= mask < width:
                     raise TypedStorageError("invalid native missing mask")
-        if extent > max_bytes:
+        if (bound_selected and row[-1]) or (not bound_selected and extent > max_bytes):
             return None
-        result, remaining = {}, extent - 1
+        result, remaining = {}, min(extent, max_bytes) - 1
         for name, mask_at, missing_bit, name_bytes, at, number, text, inline, shared in slots:
             cell = row[at]
             if row[mask_at] & missing_bit:
@@ -338,6 +347,8 @@ def prepare_dense_selection(connection, layout: NativeLayout, selection, *, max_
                 size = len(canonical_json(value).encode("utf-8"))
             remaining -= name_bytes + size
             if remaining < 0:
+                if bound_selected and extent > max_bytes:
+                    return None
                 raise TypedStorageError("native values exceed the decoding budget")
             result[name] = value
         return result

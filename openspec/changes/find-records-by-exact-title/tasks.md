@@ -7,8 +7,8 @@
 ## 2. Proof
 
 - [x] 2.1 Exercise exact matches, namesakes, mixed access, hidden fields, continuation and release drift through the MCP dispatcher and public tool.
-- [ ] 2.2 Measure the bounded lookup and existing Records query using the published Records load targets.
-- [ ] 2.3 Check tool selection on the affected neutral request through an approved subscription model.
+- [x] 2.2 Measure the bounded lookup and existing Records query using the published Records load targets.
+- [x] 2.3 Check tool selection on the affected neutral request through an approved subscription model.
 
 ## 3. Delivery
 
