@@ -2103,8 +2103,7 @@ class Admission:
         if row["state"] in _OPEN_STATES:
             return _receipt(row, position=None)
         if row["state"] == APPLIED:
-            return {**(_applied_result(row) or {}),
-                    "queued_write": {"ref": ref_for(row["id"]), "state": APPLIED, "status": COMMITTED}}
+            return self._applied_answer(row["id"], _applied_result(row) or {})
         if row["state"] == FAILED:
             failure = json.loads(row["error"]) if row["error"] else {}
             committed = failure.get("committed")
