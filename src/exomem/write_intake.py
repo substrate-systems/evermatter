@@ -147,6 +147,27 @@ StoreMode = Literal["read", "write", "create"]
 SourceIntakeMode = Literal["off", "recover", "accept"]
 
 
+@dataclass(frozen=True, slots=True)
+class _AdmissionLimits:
+    max_open: int
+    max_bytes: int
+
+    @classmethod
+    def configured(cls) -> _AdmissionLimits | None:
+        if os.environ.get("EXOMEM_EARLY_WRITE_RECEIPTS") != "1":
+            return None
+
+        def positive_limit(name: str, default: int) -> int:
+            try:
+                value = int(os.environ.get(name, str(default)))
+            except ValueError:
+                return default
+            return value if 0 < value < 2**63 else default
+
+        return cls(positive_limit("EXOMEM_WRITE_INTAKE_MAX_OPEN", 256),
+                   positive_limit("EXOMEM_WRITE_INTAKE_MAX_BYTES", 256 * 1024 * 1024))
+
+
 def enabled() -> bool:
     """Whether acceptance is on. Off still drains what is queued."""
     return os.environ.get("EXOMEM_BUSY_INTAKE", "1").strip().lower() not in {"0", "false"}  # nosemgrep: ep-word-membership -- the env switch's closed off spellings.
@@ -733,6 +754,9 @@ class Drainer:
 
     def __init__(self, vault_root: Path) -> None:
         self.vault_root = vault_root
+        self.capacity_limits = _AdmissionLimits.configured()
+        self._capacity_ready = False
+        self._capacity_retry_at = 0.0
         self._condition = threading.Condition()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -1081,6 +1105,7 @@ class Drainer:
     def _loop(self) -> None:
         backoff_failures = 0
         while not self._stop.is_set():
+            capacity_retry = self._prepare_capacity()
             scope_retry = self._prepare_scope_index()
             alias_retry = self._prepare_scope_alias()
             try:
@@ -1100,11 +1125,34 @@ class Drainer:
                 if self._stop.is_set():
                     return
                 if due_in != math.inf:
-                    self._condition.wait(min(due_in, scope_retry, alias_retry))
+                    self._condition.wait(min(due_in, capacity_retry, scope_retry, alias_retry))
                 elif self._open == 0:
                     # Nothing open: an acceptance notifies this wait. Checked under the condition,
                     # so an acceptance that came first is not missed.
-                    self._condition.wait(min(scope_retry, alias_retry, _IDLE_RECHECK_SECONDS))
+                    self._condition.wait(min(capacity_retry, scope_retry, alias_retry, _IDLE_RECHECK_SECONDS))
+
+    def _prepare_capacity(self) -> float:
+        """Enroll old retained inputs a short transaction at a time while they can still settle."""
+        from . import write_intake_capacity
+
+        if self.capacity_limits is None or self._capacity_ready:
+            return math.inf
+        now = time.monotonic()
+        if self._capacity_retry_at > now:
+            return self._capacity_retry_at - now
+        try:
+            with _attachment_intake_schema(self.vault_root) as conn:
+                ready = write_intake_capacity.advance(conn, _OPEN_STATES)
+        except (OSError, sqlite3.Error, OpError, write_intake_capacity.CapacityNotReady):
+            log.debug("write intake could not enroll retained capacity", exc_info=True)
+            delay = _SCOPE_INDEX_RETRY_SECONDS
+        else:
+            if ready:
+                self._capacity_ready = True
+                return math.inf
+            delay = _SCOPE_BATCH_INTERVAL
+        self._capacity_retry_at = time.monotonic() + delay
+        return delay
 
     def _prepare_scope_index(self) -> float:
         """Give the scope projection a bounded turn, including while a save waits."""
@@ -1358,6 +1406,17 @@ def _apply_in_context(vault_root: Path, claim: _Claim, stop: threading.Event | N
         _with_store_retry(lambda: _finish_failed(vault_root, claim, *outcome[1:]))
 
 
+def _all_source_files_failed(claim: _Claim, result: Any) -> bool:
+    """Only a complete per-file refusal proves that this Source saved no supplied file."""
+    if claim.command != "capture_source" or not isinstance(result, Mapping):
+        return False
+    requested, files, summary = claim.arguments.get("files"), result.get("files"), result.get("summary")
+    return (isinstance(requested, list) and isinstance(files, list) and isinstance(summary, Mapping)
+            and 0 < len(requested) == len(files) == summary.get("failed")
+            and summary.get("stored") == 0 and not summary.get("already_stored")
+            and all(isinstance(file, Mapping) and file.get("outcome") == "failed" for file in files))
+
+
 def _replay(vault_root: Path, claim: _Claim, *, stop: threading.Event | None = None) -> tuple[Any, ...]:
     """Run one replay and return its outcome, including any proved rollback.
 
@@ -1414,6 +1473,19 @@ def _replay(vault_root: Path, claim: _Claim, *, stop: threading.Event | None = N
             mutation_request_id=str(uuid.uuid5(_REQUEST_NAMESPACE, f"{claim.id}:{claim.attempts}")),
             **claim.arguments,
         )
+        if _all_source_files_failed(claim, result):
+            from .write_intake_inputs import compact_source_outcome
+
+            code = "MUTATION_OUTCOME_UNKNOWN" if replay.commit_reached else "SOURCE_ATTACHMENTS_FAILED"
+            return (FAILED, code, {
+                "code": code,
+                "message": ("the service could not prove which attachments were stored" if replay.commit_reached
+                            else "no supplied attachment was stored"),
+                "remediation": ("Check the saved Source before retrying." if replay.commit_reached else
+                                "Check the file refusals before retrying. For an expired link, obtain a fresh one."),
+                "committed": None if replay.commit_reached else False,
+                **compact_source_outcome(result),
+            })
     except Exception as error:  # noqa: BLE001 - every replay ends in a recorded outcome
         refusal = cli_ops.public_refusal(error)
         code = str(refusal.get("code")) if refusal else "INTERNAL"
@@ -1698,7 +1770,7 @@ class Admission:
                     return self._accept_source(call)
                 try:
                     return self._accept(reason="before_dispatch", started=started)
-                except (_ReceiptUnavailable, _ScopedRetryUnavailable):
+                except (_ReceiptUnavailable, _ScopedRetryUnavailable, _IntakeCapacityRefusal):
                     raise
                 except Exception as error:  # noqa: BLE001 - an unavailable intake must not fall through to execution
                     log.warning("write intake could not accept a %s save before dispatch", self.command.name, exc_info=True)
@@ -1780,7 +1852,7 @@ class Admission:
             try:
                 # Behind earlier queued saves: run after them, never before.
                 return self._accept(reason="queue_not_empty", started=started)
-            except (_ReceiptUnavailable, _ScopedRetryUnavailable):
+            except (_ReceiptUnavailable, _ScopedRetryUnavailable, _IntakeCapacityRefusal):
                 raise
             except Exception:  # noqa: BLE001 - an intake that cannot write runs the save now
                 log.warning("write intake could not queue a %s save behind its queue", self.command.name,
@@ -1798,7 +1870,7 @@ class Admission:
                 # The refusal's cause when it names one (a spent call budget, a moved auxiliary), so
                 # the queued row says why it waited and the cause can be counted.
                 return self._accept(reason=str(error.details.get("cause") or error.code), started=started)
-            except (_ReceiptUnavailable, _ScopedRetryUnavailable):
+            except (_ReceiptUnavailable, _ScopedRetryUnavailable, _IntakeCapacityRefusal):
                 raise
             except Exception:  # noqa: BLE001 - an intake that cannot write leaves today's refusal
                 log.warning("write intake could not accept a %s save", self.command.name, exc_info=True)
@@ -1979,7 +2051,8 @@ class Admission:
 
         vault_root = self.drainer.vault_root
         with prepare_attached_source(vault_root, self.arguments["files"], max_bytes=max_bytes,
-                                     max_preparations=2, borrowed=borrowed) as (preparation, refusals):
+                                     max_preparations=2, borrowed=borrowed,
+                                     limits=self.drainer.capacity_limits) as (preparation, refusals):
             manifest = preparation.manifest(refusals)
             if not preparation.files:
                 # Format the same per-file refusals as an ordinary Source capture, with nothing to commit.
@@ -2053,6 +2126,7 @@ class Admission:
                     conn.execute("UPDATE intake SET input_manifest = ? WHERE id = ?", (_json(manifest), intake_id))
                     inputs.transfer_preparation(conn, preparation.key, intake_id,
                                                 retained_bytes=sum(file.size for file in preparation.files.values()))
+                    self._enforce_capacity(conn)
                     inserted = True
             if inserted:
                 self.drainer.note_accepted(self.origin, intake_id)
@@ -2119,9 +2193,23 @@ class Admission:
                 if retained is None:
                     raise _scoped_retry_unavailable()
                 return _RetainedClaim(retained["id"], retained["state"], now), None
+            self._enforce_capacity(conn)
             row = conn.execute("SELECT * FROM intake WHERE id = ?", (intake_id,)).fetchone()
             position = _position(conn, row["seq"], self.receipt_scopes) if self.early_origin is None else None
             return _receipt(row, position=position), intake_id
+
+    def _enforce_capacity(self, conn: sqlite3.Connection) -> None:
+        from . import write_intake_capacity
+
+        limits = self.drainer.capacity_limits
+        if limits is None:
+            return
+        try:
+            fits = write_intake_capacity.fits(conn, max_open=limits.max_open, max_bytes=limits.max_bytes)
+        except write_intake_capacity.CapacityNotReady:
+            raise _intake_capacity_refusal(ready=False) from None
+        if not fits:
+            raise _intake_capacity_refusal(ready=True)
 
     def _insert_row(
         self, conn: sqlite3.Connection, intake_id: str, now: float, reason: str, *, encoded: str,
@@ -2166,30 +2254,50 @@ def _add_retry_indexes(conn: sqlite3.Connection) -> None:
 
 
 @contextmanager
+def _attachment_intake_schema(vault_root: Path) -> Iterator[sqlite3.Connection]:
+    from . import write_intake_inputs as inputs
+
+    def write(*, create: bool):
+        seconds = _STORE_TIMEOUT_SECONDS if create else _ATTACHMENT_PREPARATION_SQL_SECONDS
+        deadline = time.monotonic() + seconds
+        return _write(vault_root, create=create, deadline=deadline, work_deadline=deadline)
+
+    with ExitStack() as active:
+        try:
+            conn = active.enter_context(write(create=False))
+        except FileNotFoundError:
+            conn = active.enter_context(write(create=True))
+        if "input_manifest" not in {row[1] for row in conn.execute("PRAGMA table_info(intake)")}:
+            conn.execute("ALTER TABLE intake ADD COLUMN input_manifest TEXT")
+        inputs.install_capacity(conn)
+        yield conn
+
+
+@contextmanager
 def prepare_attached_source(
     vault_root: Path, files: list[Mapping[str, object]], *, max_bytes: int, max_preparations: int, borrowed=None,
+    limits: _AdmissionLimits | None = None,
 ):
     """Stage originals under a charged preparation in the existing intake store."""
+    from . import write_intake_capacity
     from . import write_intake_inputs as inputs
 
     def begin(key: str) -> None:
-        def reserve_slot(create: bool) -> None:
-            seconds = _STORE_TIMEOUT_SECONDS if create else _ATTACHMENT_PREPARATION_SQL_SECONDS
-            deadline = time.monotonic() + seconds
-            with _write(vault_root, create=create, deadline=deadline, work_deadline=deadline) as conn:
-                if "input_manifest" not in {row[1] for row in conn.execute("PRAGMA table_info(intake)")}:
-                    conn.execute("ALTER TABLE intake ADD COLUMN input_manifest TEXT")
-                inputs.install_capacity(conn)
-                inputs.begin_preparation(conn, key, now=time.time(), max_preparations=max_preparations)
-
-        try:
-            reserve_slot(False)
-        except FileNotFoundError:
-            reserve_slot(True)
+        with _attachment_intake_schema(vault_root) as conn:
+            if limits is not None and not write_intake_capacity.ready(conn):
+                raise _intake_capacity_refusal(ready=False)
+            inputs.begin_preparation(conn, key, now=time.time(), max_preparations=max_preparations)
 
     def reserve(key: str, size: int) -> None:
         deadline = time.monotonic() + _ATTACHMENT_PREPARATION_SQL_SECONDS
         with _write(vault_root, deadline=deadline, work_deadline=deadline) as conn:
+            if limits is not None:
+                try:
+                    retained = write_intake_capacity.usage(conn).retained_bytes
+                except write_intake_capacity.CapacityNotReady:
+                    raise _intake_capacity_refusal(ready=False) from None
+                if retained + size > limits.max_bytes:
+                    raise _intake_capacity_refusal(ready=True)
             inputs.reserve_bytes(conn, key, size, max_bytes=max_bytes)
 
     def discard(directory: Path) -> None:
@@ -2217,7 +2325,7 @@ def _reclaim_source_inputs(vault_root: Path) -> None:
     from . import write_intake_inputs as inputs
 
     try:
-        with _retained_retry_snapshot(vault_root) as conn:
+        with _bounded_receipt_snapshot(vault_root) as conn:
             keys = inputs.reclaimable_preparations(conn, abandoned_before=time.time() - _ATTACHMENT_PREPARATION_GRACE,
                                                    limit=_ATTACHMENT_RECLAIM_BATCH)
         if not keys:
@@ -2228,7 +2336,7 @@ def _reclaim_source_inputs(vault_root: Path) -> None:
     for key in keys:
         try:
             with inputs.preparation_lock(store, key, timeout=0):
-                with _retained_retry_snapshot(vault_root) as conn:
+                with _bounded_receipt_snapshot(vault_root) as conn:
                     if not inputs.reclaimable_preparation(conn, key):
                         continue
                 inputs.remove_preparation_files(store / key)
@@ -2957,6 +3065,20 @@ def _check_login(
     delivery = _RECEIPT_DELIVERY.get()
     if record_delivery and delivery is not None and write_intake_access.needs_authoritative_release(principal):
         delivery.receipt = True
+
+
+class _IntakeCapacityRefusal(OpError):
+    """An intake producer could not retain another save."""
+
+
+def _intake_capacity_refusal(*, ready: bool) -> _IntakeCapacityRefusal:
+    return _IntakeCapacityRefusal(
+        "WRITE_INTAKE_BUSY",
+        "the save queue is full" if ready else "the save queue is checking its retained capacity",
+        "Retry the same request after the service finishes earlier saves or finishes checking the queue.",
+        details={"status": "retryable", "committed": False,
+                 "cause": "write_intake_full" if ready else "write_intake_capacity_unavailable"},
+    )
 
 
 def _scoped_retry_unavailable() -> _ScopedRetryUnavailable:
