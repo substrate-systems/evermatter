@@ -1455,11 +1455,16 @@ class OperationAuthorization:
         False for an items collection and wherever a policy can vary by row: the caller then decides
         each row it reads, which costs what it reads instead of the collection's row count.
         """
+        return self.uniform_summary_snapshot(cid) is not None
+
+    def uniform_summary_snapshot(self, cid: str) -> str | None:
+        """Return the complete summary's snapshot if its release needs no row census."""
         head = self.summary_manifest(cid)
-        if head is None:
-            return False
-        selection = self._summary_policy_release(cid, head)
-        return bool(selection.uniform_rows_complete) and all(decision.level >= 6 for _s, decision in selection.held)
+        if head is not None:
+            selection = self._summary_policy_release(cid, head)
+            if selection.uniform_rows_complete and all(decision.level >= 6 for _s, decision in selection.held):
+                return selection.container
+        return None
 
     def _summary_policy_release(self, cid, head):
         """Share row variation, held decisions and representative admission with reporting."""

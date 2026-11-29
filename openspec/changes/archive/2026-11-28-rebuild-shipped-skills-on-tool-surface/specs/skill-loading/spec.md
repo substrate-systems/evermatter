@@ -26,11 +26,10 @@ before its first compiled-note write, and SHALL NOT copy it or the core rules.
 
 ### Requirement: Shipped calls match the published surface
 
-Every call that the shipped skill text spells SHALL be one that the published tool
-surface accepts: a published tool with fields that tool takes, or a door with an
-operation that door serves and arguments that operation takes. The skill text SHALL
-NOT name an internal command, an internal kind or a retired tool. A check SHALL parse
-the shipped text and fail the build on any call that the surface refuses.
+Every shipped skill call SHALL be executable on the published tool surface. The skill
+text SHALL NOT name internal commands, internal kinds or retired tools. A build check
+SHALL parse inline calls and code blocks and reject undeclared tool, field, door
+operation or operation argument names.
 
 #### Scenario: A tool field is renamed
 - **WHEN** a tool stops taking a field that a shipped skill spells

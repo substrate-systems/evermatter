@@ -118,13 +118,17 @@ class StoreAdapter:
             if manifest.derived or not operation.field_plan(manifest).owner:
                 yield None
                 return
-            snapshot = operation.row_release(manifest.collection_id)[1]
             query_snapshot = getattr(self.writer.handle, "query_snapshot", None)
+            snapshot = operation.row_release(manifest.collection_id)[1] if query_snapshot is None else None
             try:
                 with runtime.read_session(
                     self.writer.root, self.writer.handle.path, limits=runtime.QueryLimits(profile="records"),
                     deadline=runtime.current_deadline(), snapshot=query_snapshot,
                 ) as session:
+                    if query_snapshot is not None:
+                        snapshot = operation.uniform_summary_snapshot(manifest.collection_id)
+                        if snapshot is None:
+                            raise runtime.QueryError("QUERY_BUSY", "the Records snapshot needs ordinary release")
                     admitted = session.admit(manifest.collection_id)
                     if admitted.layout is not None and admitted.layout.encoding != typed_storage.TYPED_V2:
                         yield None

@@ -239,9 +239,10 @@ class LookupAdmission:
 
 
 class ReadSession:
-    def __init__(self, root, conn, limits, cancelled, deadline):
+    def __init__(self, root, conn, limits, cancelled, deadline, *, visit_summary_rows=True):
         self.connection = conn
         self.limits = limits
+        self._visit_summary_rows = visit_summary_rows
         self._root = root
         self._cancelled = cancelled
         self._project_values = None
@@ -388,7 +389,7 @@ class ReadSession:
             return result
         operation = self._authorization
         try:
-            with self._manifest(collection_id) as (manifest, _, subjects, uniform):
+            with self._manifest(collection_id, visit_rows=self._visit_summary_rows) as (manifest, _, subjects, uniform):
                 fields = tuple(manifest.schema.fields)
                 grammar = record_formats.log_grammar_tokens(manifest)
                 if grammar is not None and grammar.note_field is not None and grammar.note_field not in fields:
@@ -618,7 +619,7 @@ def read_session(root: Path, store_path: Path, *, limits: QueryLimits | None = N
     reader = query_snapshot(store_path, limits=limits) if snapshot is None else nullcontext(snapshot)
     with reader as active:
         conn = active.connection
-        session = ReadSession(Path(root), conn, limits, cancelled, deadline)
+        session = ReadSession(Path(root), conn, limits, cancelled, deadline, visit_summary_rows=snapshot is None)
         session._attached = active.attached
         token = _CURRENT_SESSION.set(session)
         conn.set_progress_handler(session._progress, _PROGRESS_PERIOD)

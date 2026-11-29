@@ -8,6 +8,8 @@ Open the snapshot when dispatch sees competing store work, the query covers an a
 
 Open and pin the dedicated connection without a SQLite lock wait, even before the query deadline starts. Release the writer checkout once the snapshot is ready. A sourced append can then take the writer exclusively while the query reads. Treat a request as active as soon as the store thread takes it.
 
+Use the uniform release proof to name a complete summary snapshot without counting all its rows. Apply the query session's capped row count before selecting a page.
+
 Check writer ownership before and after the coordinator wait. Keep the writer available for the short release phase and let any handoff wait for that phase. Recheck current contributors without a SQLite lock wait. Return the reader slot before preparing disclosure receipts. Check the local writer token, grant freshness and deadline at receipt admission or before releasing a page without a receipt. This check cannot wait on the coordinator. Once the receipt commits, return its page. Preserve the existing refusal path when no page was built. Import progress keeps its existing pooled snapshot and checkout.
 
 Discard a page whose contributors changed before release. Try one fresh snapshot on the caller's thread. Share the original CPU, wall and row-visit allowances with the retry. If the fresh snapshot is unavailable or changes again, return a retryable refusal.
