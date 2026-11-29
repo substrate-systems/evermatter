@@ -942,7 +942,7 @@ def test_a_watcher_save_burst_with_restored_stat_applies_before_the_full_pass(se
 
 @pytest.mark.parametrize("include_agent_history", [False, True])
 def test_pending_view_publication_serves_the_query_before_the_next_view(served, monkeypatch, include_agent_history):
-    """A plain query reads during publication; the next view must yield to a queued audit query."""
+    """The next item publication yields to the queued query."""
     from concurrent.futures import ThreadPoolExecutor
 
     from exomem.collection_store import runtime
@@ -985,10 +985,9 @@ def test_pending_view_publication_serves_the_query_before_the_next_view(served, 
             assert first_render.wait(10), "pending item publication did not start"
             reader = worker.submit(owner, root, "record_memory", action="query", collection=CID,
                                    include_agent_history=include_agent_history)
-            if include_agent_history:
-                # The audit query still needs the store thread. Release the first view so it can run.
-                until(lambda: server._requests, seconds=5)
-                continue_first.set()
+            # Item collections keep the ordinary store route for both query shapes.
+            until(lambda: server._requests, seconds=5)
+            continue_first.set()
             assert sorted(row["title"] for row in reader.result(timeout=5)["rows"]) == ["First", "Second"]
             assert store_rows(root, "SELECT COUNT(*) FROM projection_state WHERE kind='item' AND state='pending'")[0][0] > 0
         finally:

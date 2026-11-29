@@ -493,6 +493,25 @@ def _inspection_evidence(value: Any) -> _CanonicalInspectionEvidence | None:
     return evidence if type(evidence) is _CanonicalInspectionEvidence else None
 
 
+def records_query_release_proof(value: Any) -> _CanonicalInspectionEvidence | None:
+    """Keep the authenticated contributors when public rendering drops its proof."""
+    evidence = _inspection_evidence(value)
+    return evidence if evidence is not None and evidence.query_sources is not None else None
+
+
+def recheck_records_query_release(root: Path, handle, evidence: _CanonicalInspectionEvidence) -> None:
+    """Prove the contributors on a fresh SQLite snapshot at receipt admission."""
+    try:
+        with connection.store_reader(handle.path) as reader, policy.outside_request_policy_snapshot():
+            reader.execute("BEGIN")
+            with closing(OperationAuthorization(root, reader, mutation=False)) as operation:
+                operation._validate_evidence_binding(handle, evidence)
+                operation._require_query_sources(evidence.query_sources, owner_only=True)
+    except sqlite3.Error as error:
+        connection.refuse_locked_release(error)
+        raise
+
+
 def _inspection_reference(value, location):
     try:
         for key in location:
@@ -2048,7 +2067,7 @@ class OperationAuthorization:
         evidence = self._inspection_proof(writer.handle, (), (), history=history_state, query_sources=state)
         return _seal_metadata_projection(payload, evidence)
 
-    def _query_source_metadata(self, manifest, owners):
+    def _query_source_metadata(self, manifest, owners, *, owner_only=False):
         from .reader import row_source
 
         self._load_grants()
@@ -2058,20 +2077,27 @@ class OperationAuthorization:
         if current_manifest is None or self.decision(current_manifest).level < 6:
             self.refuse(_StaleQueryHistoryProjection)
         plan = self.field_plan(manifest)
+        if owner_only and not plan.owner:
+            self.refuse(_StaleQueryHistoryProjection)
         owners = sorted(owners)
-        rows = []
-        for key, _version in owners:
-            subject = next(iter_subjects(self.conn, manifest.collection_id, self.logical_vault_id,
-                                         row_key=key, include_held=False), None)
-            if subject is None or self.decision(subject).level < 6:
-                self.refuse(_StaleQueryHistoryProjection)
-            fields = "row_id,collection_id,item_key,row_version,payload_hash,view_path"
-            if not plan.owner:
-                fields += ",values_json"
-            cursor = self.conn.execute(
-                f"SELECT {fields} FROM items WHERE collection_id=? AND item_key=?",
-                (manifest.collection_id, key))
-            rows.append(dict(zip((column[0] for column in cursor.description), cursor.fetchone(), strict=True)))
+        if not owners:
+            return current_manifest, ()
+        fields = "row_id,collection_id,item_key,row_version,payload_hash,view_path"
+        if not plan.owner:
+            fields += ",values_json"
+        keys = {key for key, _version in owners}
+        with closing(self.conn.execute(
+            f"SELECT {fields} FROM items WHERE collection_id=? AND item_key IN (SELECT value FROM json_each(?))",
+            (manifest.collection_id, json.dumps(sorted(keys))),
+        )) as cursor:
+            names = tuple(column[0] for column in cursor.description)
+            by_key = {row[2]: dict(zip(names, row, strict=True)) for row in cursor}
+        if by_key.keys() != keys:
+            self.refuse(_StaleQueryHistoryProjection)
+        row_ids = {row["row_id"] for row in by_key.values()}
+        if self.released_rows(manifest.collection_id, row_ids) != row_ids:
+            self.refuse(_StaleQueryHistoryProjection)
+        rows = [by_key[key] for key, _version in owners]
         if not plan.owner:
             rows, _snapshot = self.field_rows(manifest.collection_id, rows, "")
         current = []
@@ -2103,22 +2129,15 @@ class OperationAuthorization:
                 if (payload.get("collection_id") != state.collection_id
                         or payload.get("snapshot") != state.snapshot):
                     self.refuse()
-                try:
-                    from .preview import selected_writer
+                from .preview import selected_writer
 
+                try:
                     admitted = selected_writer(self.root, state.collection_id)
-                    if admitted is None or admitted.handle._inspection_identity is not handle._inspection_identity:
-                        self.refuse(_StaleQueryHistoryProjection)
-                    # The manifest and selected row metadata suffice; a catalog would load unreturned owners.
-                    manifest = self.field_manifest(state.collection_id)
-                    current_manifest, contributors = self._query_source_metadata(
-                        manifest, ((key, version) for key, _path, version in state.contributors))
-                    if (manifest.path != state.manifest_path or manifest.semantic_profile != state.profile
-                            or current_manifest != state.manifest
-                            or contributors != state.contributors):
-                        self.refuse(_StaleQueryHistoryProjection)
                 except collections.CollectionError:
                     self.refuse(_StaleQueryHistoryProjection)
+                if admitted is None or admitted.handle._inspection_identity is not handle._inspection_identity:
+                    self.refuse(_StaleQueryHistoryProjection)
+                self._require_query_sources(state)
             if evidence.history is not None:
                 from .history import agent_history
 
@@ -2169,13 +2188,29 @@ class OperationAuthorization:
                 connection.refuse_locked_release(error)
             self.refuse()
 
+    def _require_query_sources(self, state: _QuerySourceState, *, owner_only: bool = False) -> None:
+        # The manifest and selected row metadata suffice; a catalogue would load unreturned owners.
+        try:
+            manifest = self.field_manifest(state.collection_id)
+            current_manifest, contributors = self._query_source_metadata(
+                manifest, ((key, version) for key, _path, version in state.contributors), owner_only=owner_only)
+            if (manifest.path != state.manifest_path or manifest.semantic_profile != state.profile
+                    or current_manifest != state.manifest or contributors != state.contributors):
+                self.refuse(_StaleQueryHistoryProjection)
+        except collections.CollectionError:
+            self.refuse(_StaleQueryHistoryProjection)
+
     def _validate_metadata_binding(self, payload, handle, evidence):
+        if evidence.payload_hash != hashlib.sha256(_json(payload).encode()).hexdigest():
+            self.refuse()
+        self._validate_evidence_binding(handle, evidence)
+
+    def _validate_evidence_binding(self, handle, evidence):
         from . import views
 
         if (evidence.root != self.root.resolve()
                 or evidence.principal != self.who or evidence.purpose != self.purpose
-                or evidence.store_identity != tuple(sorted(views.store_identity(self.conn).items()))
-                or evidence.payload_hash != hashlib.sha256(_json(payload).encode()).hexdigest()):
+                or evidence.store_identity != tuple(sorted(views.store_identity(self.conn).items()))):
             self.refuse()
         if evidence.handle is not handle._inspection_identity:
             # Only authentic query evidence may retry across a retired handle.

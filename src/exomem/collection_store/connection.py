@@ -472,6 +472,10 @@ class WriterConnection:
         self.close()
 
 
+class RecordsSnapshotIneligible(Exception):
+    """The detached reader cannot prove the release without ordinary store work."""
+
+
 class SnapshotHandle:
     """A read-only stand-in for the writer handle: one pooled reader, on the thread that opened it.
 

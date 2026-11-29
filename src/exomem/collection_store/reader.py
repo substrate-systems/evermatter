@@ -10,7 +10,7 @@ from typing import Any
 
 from .. import call_spans, record_formats
 from .. import structured_collections as collections
-from . import governance, typed_storage
+from . import connection, governance, typed_storage
 
 
 def row_source(manifest: collections.CollectionManifest, item: Mapping[str, Any]) -> str:
@@ -53,10 +53,18 @@ class StoreAdapter:
         with self._deadline_scope(), self.writer.read_collection(self.manifest) as manifest:
             return self._read(manifest)
 
+    def _uniform_snapshot(self, manifest: collections.CollectionManifest) -> str:
+        snapshot = self.writer._operation.uniform_summary_snapshot(manifest.collection_id)
+        if snapshot is None:
+            raise connection.RecordsSnapshotIneligible
+        return snapshot
+
     def _read(self, manifest: collections.CollectionManifest) -> record_formats.AdapterSnapshot:
         if self.deadline is not None and getattr(self.writer.handle, "query_snapshot", None) is not None:
             from ..query_engine import runtime
 
+            self.deadline.limit_release_sql(self.writer.connection)
+            self._uniform_snapshot(manifest)
             maximum = runtime.PROFILES["records"]["max_row_visits"]
             remaining = self.deadline.remaining_record_visits(maximum)
             count = self.writer.connection.execute(
@@ -126,9 +134,7 @@ class StoreAdapter:
                     deadline=runtime.current_deadline(), snapshot=query_snapshot,
                 ) as session:
                     if query_snapshot is not None:
-                        snapshot = operation.uniform_summary_snapshot(manifest.collection_id)
-                        if snapshot is None:
-                            raise runtime.QueryError("QUERY_BUSY", "the Records snapshot needs ordinary release")
+                        snapshot = self._uniform_snapshot(manifest)
                     admitted = session.admit(manifest.collection_id)
                     if admitted.layout is not None and admitted.layout.encoding != typed_storage.TYPED_V2:
                         yield None

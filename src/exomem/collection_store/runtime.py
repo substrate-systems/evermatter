@@ -1759,7 +1759,7 @@ class StoreServer:
     def _read_beside(self, work, *, initial, collection, progress, queue, records_query, refreshing=False):
         from ..cli_ops import OpError
         from ..governance import policy
-        from . import capability, derived_rows, ownership
+        from . import capability, derived_rows, ownership, typed_storage
         from .preview import preview_store
 
         manager, runtime = self.manager, self.runtime
@@ -1822,8 +1822,9 @@ class StoreServer:
                     # before query admission. Keep both on the ordinary path.
                     cid = entry["collection_id"]
                     qualified = reader.execute(
-                        "SELECT 1 FROM collections WHERE collection_id=? AND view_mode='summary' AND derived=0",
-                        (cid,),
+                        "SELECT 1 FROM collections WHERE collection_id=? AND view_mode='summary' AND derived=0 "
+                        "AND encoding != ?",
+                        (cid, typed_storage.TYPED_V1),
                     ).fetchone()
                     if qualified is not None:
                         holds = reader.execute("SELECT collection_id FROM held_candidates LIMIT ?",
@@ -1906,6 +1907,8 @@ class StoreServer:
                 checkout.close()
                 try:
                     return work()
+                except connection.RecordsSnapshotIneligible:
+                    return ordinary(scope)
                 except _StaleQueryHistoryProjection:
                     deadline = snapshot.query_deadline
                     if refreshing:

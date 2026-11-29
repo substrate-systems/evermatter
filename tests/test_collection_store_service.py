@@ -1901,6 +1901,66 @@ def test_records_reader_capacity_keeps_withheld_and_missing_collections_indistin
     assert replies[0] == replies[1] and replies[0]["code"] == "COLLECTION_NOT_FOUND"
 
 
+@pytest.fixture
+def keep_legacy_summary_encoding(monkeypatch, condition):
+    if condition != "old-encoding":
+        return
+    from exomem.collection_store import typed_storage
+
+    migrate = typed_storage.migrate_batch
+
+    def legacy(writer, collection_id, fields, **options):
+        options["encoding"] = typed_storage.TYPED_V1
+        return migrate(writer, collection_id, fields, **options)
+
+    monkeypatch.setattr(typed_storage, "migrate_batch", legacy)
+
+
+@pytest.mark.parametrize("condition", ["old-encoding", "nonuniform-release", "nonuniform-filter"])
+@pytest.mark.parametrize("service", [sqlite_text(manifest_text().replace(
+    "    count: {type: integer}\n", "    source_link: {type: link}\n",
+))], indirect=True)
+@pytest.mark.usefixtures("keep_legacy_summary_encoding")
+def test_a_summary_that_cannot_use_bounded_selection_uses_ordinary_dispatch(service, monkeypatch, condition):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from exomem.collection_store import typed_storage
+    from exomem.governance import lifecycle
+
+    root, server = service.root, runtime._server(service.root)
+    if condition == "old-encoding":
+        with closing(connection.open_reader(connection.store_path(root))) as reader:
+            assert reader.execute("SELECT encoding FROM collections WHERE collection_id = ?", (CID,)).fetchone()[0] == (
+                typed_storage.TYPED_V1
+            )
+    else:
+        # Vary row release while leaving the host's unrestricted owner policy in place.
+        monkeypatch.setattr(lifecycle, "tombstoned_paths", lambda _root: frozenset({collections.record_ref(CID, ROW)}))
+    query = dict(action="query", collection=CID, columns=["title"], limit=1)
+    if condition == "nonuniform-filter":
+        query["filters"] = [{"column": "source_link", "op": "exists"}]
+    expected = call(root, "record_memory", **query)
+    occupied, release = threading.Event(), threading.Event()
+
+    def occupy():
+        occupied.set()
+        assert release.wait(5)
+
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        held = worker.submit(server.call, occupy, wake_maintenance=False)
+        try:
+            assert occupied.wait(5)
+            with monkeypatch.context() as short:
+                short.setattr(service.manager, "_mutation_timeout_seconds", 0.25)
+                with pytest.raises(OpError) as busy:
+                    call(root, "record_memory", **query)
+            assert busy.value.code == "COLLECTION_STORE_BUSY"
+        finally:
+            release.set()
+            held.result(timeout=5)
+    assert call(root, "record_memory", **query)["rows"] == expected["rows"]
+
+
 @pytest.mark.parametrize("refresh", ["current", "authority_changed", "visit_budget_spent"])
 def test_records_release_rechecks_a_contributor_rewritten_during_final_authority(service, monkeypatch, refresh):
     from concurrent.futures import ThreadPoolExecutor
@@ -2055,6 +2115,73 @@ def test_a_store_handoff_waits_for_records_receipt_admission(service, monkeypatc
             deliver.set()
         assert any(row["target_path"] == page for row in reading.result(timeout=5)["rows"])
         assert handoff.result(timeout=5)
+
+
+@pytest.mark.parametrize("service", [sqlite_text(manifest_text().replace(
+    "    count: {type: integer}\n", "    target_path: {type: string}\n",
+))], indirect=True)
+def test_records_receipt_admission_rechecks_a_contributor_updated_after_filtering(service, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from exomem.governance import egress, receipts
+
+    root, server = service.root, runtime._server(service.root)
+    page = call(root, "remember", title="Release witness", slug="release-witness", suggestions=False,
+                content="# Release witness\n\n- [operating constraint] Keep the witness.\n")["path"]
+    assert call(root, "record_memory", action="append", collection=CID, item_key=LATER,
+                item={"title": "Before", "target_path": page}, why="record the witness")["outcome"] == "committed"
+    query = dict(action="query", collection=CID, columns=["title", "target_path"])
+    original = call(root, "record_memory", **query)
+    row = next(row for row in original["rows"] if row["title"] == "Before")
+    container = call(root, "record_memory", action="inspect", collection=CID)["snapshot"]
+    occupied, free_store, prepared, deliver = (threading.Event() for _ in range(4))
+    emit = egress.emit_boundary_receipt
+    append_event = receipts.append_event
+    reader_thread = None
+    appended = []
+
+    def read():
+        nonlocal reader_thread
+        reader_thread = threading.get_ident()
+        return call(root, "record_memory", **query)
+
+    def occupy():
+        occupied.set()
+        assert free_store.wait(10)
+
+    def pause_emission(collector, *, admit=None):
+        if admit is not None and threading.get_ident() == reader_thread and not prepared.is_set():
+            prepared.set()
+            assert deliver.wait(5)
+        return emit(collector, admit=admit)
+
+    def record_release(*args, **kwargs):
+        result = append_event(*args, **kwargs)
+        if threading.get_ident() == reader_thread and kwargs["event_type"] == "disclosure":
+            appended.append(result["event_id"])
+        return result
+
+    monkeypatch.setattr(egress, "emit_boundary_receipt", pause_emission)
+    monkeypatch.setattr(receipts, "append_event", record_release)
+    with ThreadPoolExecutor(max_workers=2) as worker:
+        active = worker.submit(server.call, occupy, wake_maintenance=False)
+        assert occupied.wait(5)
+        reading = worker.submit(read)
+        try:
+            assert prepared.wait(5)
+            free_store.set()
+            active.result(timeout=5)
+            changed = call(root, "record_memory", action="update", collection=CID, item_key=LATER,
+                           changes={"title": "After"}, why="correct the row", expected_container_hash=container,
+                           expected_item_version=row["item_version"])
+            assert changed["outcome"] == "committed"
+        finally:
+            free_store.set()
+            deliver.set()
+        fresh = reading.result(timeout=5)
+    assert fresh["snapshot"] != original["snapshot"]
+    assert [row["title"] for row in fresh["rows"] if row.get("target_path") == page] == ["After"]
+    assert len(appended) == 1
 
 
 def test_a_sourced_append_commits_while_a_records_query_keeps_its_snapshot(original_service, monkeypatch):

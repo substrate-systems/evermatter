@@ -9656,6 +9656,7 @@ def invoke_command(
         if command.name == "manage_memory_file" else nullcontext()
     )
     from .collection_store import connection as store_connection
+    from .collection_store import governance as store_governance
     from .collection_store import ownership
 
     if not read_only:
@@ -9723,11 +9724,18 @@ def invoke_command(
         record_release_check = None
         release_pin = ExitStack()
         admit_release = None
+        records_proof = None
 
         def records_release_timeout():
             return detached.expired_query_refusal() or OpError(
                 "QUERY_TIMEOUT", "the Records read passed its completion deadline",
             )
+
+        def admit_records_release():
+            detached.admit_release()
+            if records_proof is not None:
+                store_governance.recheck_records_query_release(Path(injected[0]), detached, records_proof)
+                detached.admit_release()
 
         try:
             try:
@@ -9739,6 +9747,7 @@ def invoke_command(
                     result = _invoke()
                 body_returned = True
                 if detached:
+                    records_proof = store_governance.records_query_release_proof(result)
                     record_release_check = detached.release_checkpoint()
                     snapshot_scope.close()
                     # Authority may wait on the coordinator. Recheck contributors after that wait.
@@ -9774,12 +9783,14 @@ def invoke_command(
                         retained_report.require_complete_projection(result)
                 finish_ownership(checkpoint)
                 if detached is not None:
-                    admit_release = detached.admit_release
+                    admit_release = admit_records_release
                 if command.name == "activate_context":
                     result = finish_profile_activation(injected[0], result, request_kwargs=kwargs)
             except BaseException as error:
                 if detached is not None:
                     collector.discard_release_outcomes()
+                    if isinstance(error, store_connection.RecordsSnapshotIneligible):
+                        raise
                 if command.name == "activate_context":
                     finish_profile_activation(injected[0], None, failure=error)
                 # This exact internal terminal contains no content to scan or prove again.
@@ -9839,6 +9850,9 @@ def invoke_command(
                             if admit_release is not None:
                                 admit_release()
                             record_release_check()
+                except store_governance._StaleQueryHistoryProjection:
+                    collector.discard_release_outcomes()
+                    raise
                 except request_budget.ReadBudgetExhausted:
                     if detached is not None:
                         collector.discard_release_outcomes()
