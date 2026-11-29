@@ -382,8 +382,9 @@ def failure_commit_status(refusal: Mapping[str, Any] | None) -> bool | None:
         return None
     if refusal.get("code") == COMMITTED_FAILURE_CODE:
         outcome = refusal.get("outcome")
-        return True if isinstance(outcome, Mapping) and outcome.get("committed") is True else None
-    committed = refusal.get("committed")
+        committed = outcome.get("committed") if isinstance(outcome, Mapping) else None
+    else:
+        committed = refusal.get("committed")
     return committed if isinstance(committed, bool) else None
 
 

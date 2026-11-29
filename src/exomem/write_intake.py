@@ -493,6 +493,7 @@ class _Replay:
     claim: _Claim
     commit_reached: bool = False
     rolled_back_error: Exception | None = None
+    requested_commit_confirmed: bool = False
     closed: bool = False
     lock: threading.Lock = field(default_factory=threading.Lock)
     #: Opened before the dispatcher runs, so the commit gate's marker is one commit on an open
@@ -1387,14 +1388,18 @@ def _replay(vault_root: Path, claim: _Claim, *, stop: threading.Event | None = N
             # refusal proves nothing committed, so the save stays queued for the next process.
             return (QUEUED, code)
         rolled_back = not claim.commit_reached and replay.rolled_back_error is error
-        if replay.commit_reached and not rolled_back and write_intake_access.failure_commit_status(refusal) is not True:
-            # A new pre-dispatch refusal cannot prove what an earlier marked attempt did.
+        reported_commit = write_intake_access.failure_commit_status(refusal) is True
+        cleanup_failure = code == write_intake_access.COMMITTED_FAILURE_CODE
+        commit_proved = reported_commit and (not cleanup_failure or replay.requested_commit_confirmed)
+        unproved_cleanup = cleanup_failure and reported_commit and not commit_proved
+        if unproved_cleanup or (replay.commit_reached and not rolled_back and not commit_proved):
+            # A prerequisite or pre-dispatch failure cannot prove the requested write committed.
             unknown = _unproved_replay_effect()
             return (FAILED, unknown.code, unknown.as_public_dict())
         if refusal is None:
             log.warning("write intake replay of %s failed", claim.command, exc_info=True)
             refusal = {"code": "INTERNAL", "message": type(error).__name__}
-        return (FAILED, code, refusal, rolled_back)
+        return (FAILED, code, refusal, rolled_back, cleanup_failure and commit_proved)
     finally:
         with replay.lock:
             replay.closed = True
@@ -1499,11 +1504,10 @@ def _prune_applied(vault_root: Path) -> None:
 
 def _finish_failed(
     vault_root: Path, claim: _Claim, code: str, refusal: Mapping[str, Any], rolled_back: bool = False,
+    confirmed_cleanup: bool = False,
 ) -> None:
     now = time.time()
-    stored_code = code
-    if code == write_intake_access.COMMITTED_FAILURE_CODE and write_intake_access.failure_commit_status(refusal) is True:
-        stored_code = write_intake_access.CONFIRMED_CLEANUP
+    stored_code = write_intake_access.CONFIRMED_CLEANUP if confirmed_cleanup else code
     with _write(vault_root) as conn:
         finished = conn.execute(
             "UPDATE intake SET state = ?, owner = NULL, error_code = ?, error = ?, updated_at = ?, "
@@ -1806,10 +1810,14 @@ class Admission:
         if row["state"] == FAILED:
             if row["error_code"] == write_intake_access.CONFIRMED_CLEANUP:
                 return _index_answer(row["id"], FAILED, committed=True)
-            if row["retry_deadline"] == float("inf") or row["error_code"] == write_intake_access.COMMITTED_FAILURE_CODE:
+            if row["retry_deadline"] == float("inf"):
                 return _index_answer(row["id"], FAILED)
             failure = json.loads(payload["error"]) if payload["error"] else {}
-            return _index_answer(row["id"], FAILED, committed=write_intake_access.failure_commit_status(failure))
+            committed = write_intake_access.failure_commit_status(failure)
+            if row["error_code"] == write_intake_access.COMMITTED_FAILURE_CODE and committed is True:
+                # An older cleanup error does not prove the requested write was its batch.
+                committed = None
+            return _index_answer(row["id"], FAILED, committed=committed)
         return None
 
     def _applied_answer(self, intake_id: str, outcome: Mapping[str, Any]) -> dict[str, Any]:
@@ -2387,12 +2395,10 @@ def _view(row: sqlite3.Row, *, full: bool, position: int | None, details: bool =
     if row["state"] == FAILED:
         if row["unresolved_effect"] and row["error_code"] != write_intake_access.UNKNOWN_EFFECT:
             view["error"] = _unproved_replay_effect().as_public_dict()
+        elif details and row["error"]:
+            view["error"] = json.loads(row["error"])
         elif row["error_code"] == write_intake_access.CONFIRMED_CLEANUP:
             view["error"] = {"code": write_intake_access.COMMITTED_FAILURE_CODE, "outcome": {"committed": True}}
-            if details and row["error"]:
-                view["error"] = json.loads(row["error"])
-        elif details and row["error"] and row["error_code"] != write_intake_access.COMMITTED_FAILURE_CODE:
-            view["error"] = json.loads(row["error"])
         else:
             view["error"] = {"code": row["error_code"]}
     if row["state"] == APPLIED:
@@ -2713,7 +2719,7 @@ def read(
             summary = "Not confirmed: the service stopped while applying this save, so it may have landed."
             summary += (" Check the page before sending it again; its arguments are below." if details
                         else " Check the page before sending it again.")
-        elif view["state"] == FAILED and write_intake_access.failure_commit_status(view.get("error")) is True:
+        elif view["state"] == FAILED and row["error_code"] == write_intake_access.CONFIRMED_CLEANUP:
             summary = "Saved: the queued save was applied. Its follow-up failed."
         elif view["state"] == FAILED and not details:
             summary = "The queued save failed. Its details are unavailable under the current access policy."

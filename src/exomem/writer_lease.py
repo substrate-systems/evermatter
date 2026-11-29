@@ -2077,8 +2077,9 @@ class _CachedCommittedFailure(ValueError):
 
     committed = True
 
-    def __init__(self, payload: Any):
+    def __init__(self, payload: Any, *, canonical_commit: bool = False):
         self._payload = _validate_committed_failure_payload(payload)
+        self.canonical_commit = canonical_commit
         self.code = _COMMITTED_FAILURE_CODE
         ValueError.__init__(self, self.__str__())
 
@@ -3877,7 +3878,9 @@ class IdempotencyStore:
             if source_result is not None and disposition in {"completed", "canonical_resume"}:
                 stored = source_result.decode(stored)
             elif source_result is not None and disposition == "committed_failure":
-                stored = _CachedCommittedFailure(source_result.decode(stored.as_public_dict()))
+                stored = _CachedCommittedFailure(
+                    source_result.decode(stored.as_public_dict()), canonical_commit=stored.canonical_commit,
+                )
             if disposition == "canonical_resume":
                 if resume_canonically_committed is None:
                     raise _mutation_outcome_unknown_error()
@@ -3902,7 +3905,7 @@ class IdempotencyStore:
                         raise _PostCommitOutcomeUncertain() from storage_error
                     self._notify_waiters()
                     self._after_terminal_persisted()
-                    raise _CachedCommittedFailure(terminal_result.payload)
+                    raise _CachedCommittedFailure(terminal_result.payload, canonical_commit=True)
                 try:
                     terminal_result = self._persist_completed_from_canonical(
                         key, digest, terminal_result
@@ -4454,9 +4457,7 @@ class IdempotencyStore:
                 completed = pickle.loads(row[2])  # noqa: S301 - trusted runtime state
             except Exception:  # noqa: BLE001 - probe the alternate fail-closed encoding
                 try:
-                    failure = _CachedCommittedFailure(
-                        _deserialize_committed_failure_payload(row[2])
-                    )
+                    failure = self._cached_committed_failure(row, commit_evidence)
                 except Exception:  # noqa: BLE001 - corrupt state blocks mutation
                     raise self._reconciliation_error("cached completed mutation state") from None
                 return "committed_failure", failure
@@ -4465,7 +4466,7 @@ class IdempotencyStore:
             return "completed", completed
         if state == "committed_failure":
             try:
-                failure = _CachedCommittedFailure(_deserialize_committed_failure_payload(row[2]))
+                failure = self._cached_committed_failure(row, commit_evidence)
             except Exception:  # noqa: BLE001 - corrupt state blocks mutation
                 raise self._reconciliation_error("cached committed mutation state") from None
             return "committed_failure", failure
@@ -4497,6 +4498,24 @@ class IdempotencyStore:
         if state in {"abandoned", "outcome_unknown"}:
             return "outcome_unknown", None
         raise self._reconciliation_error("cached mutation state")
+
+    def _cached_committed_failure(self, row: tuple[Any, ...], commit_evidence: Any) -> _CachedCommittedFailure:
+        payload = _deserialize_committed_failure_payload(row[2])
+        # The public error also describes prerequisite batches. Only this exact
+        # command's authenticated commit receipt proves the requested write.
+        attempt = _ExecutionAttempt(
+            attempt_id=row[5] if isinstance(row[5], str) else "",
+            commit_token=row[6] if isinstance(row[6], str) else "",
+            commit_secret=row[7] if isinstance(row[7], bytes) else b"",
+            handle=None,
+        )
+        try:
+            evidence = self._read_exact_evidence(commit_evidence, row[0], attempt)
+        except Exception:  # noqa: BLE001 - an old terminal can lack its exact proof
+            evidence = None
+        return _CachedCommittedFailure(
+            payload, canonical_commit=getattr(evidence, "canonical_disposition", None) == "committed_failure",
+        )
 
     def _wait_for_terminal(
         self,
@@ -7577,17 +7596,24 @@ class LeaseManager:
                         on_rollback=record_definite_validation_refusal if intake_replay is not None else None,
                 )
 
-            result = self._run_absorbing_capture_contention(
-                command,
-                run_idempotent,
-                key=key,
-                commit_state=commit_state,
-                request_id=request_id,
-                wait_started=wait_started,
-                wait_deadline=wait_deadline,
-                rerun_safe=rerun_safe(command, kwargs),
-                absorb_unkeyed=absorb_unkeyed,
-            )
+            try:
+                result = self._run_absorbing_capture_contention(
+                    command,
+                    run_idempotent,
+                    key=key,
+                    commit_state=commit_state,
+                    request_id=request_id,
+                    wait_started=wait_started,
+                    wait_deadline=wait_deadline,
+                    rerun_safe=rerun_safe(command, kwargs),
+                    absorb_unkeyed=absorb_unkeyed,
+                )
+            except Exception as error:
+                if intake_replay is not None:
+                    intake_replay.requested_commit_confirmed = (
+                        commit_state["observed"] or isinstance(error, _CachedCommittedFailure) and error.canonical_commit
+                    )
+                raise
             if (
                 vocabulary_replay_terminal is not None
                 and vocabulary_binding is not None

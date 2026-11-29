@@ -504,8 +504,34 @@ def test_acceptance_cannot_replace_a_claim_that_settled_after_the_scout(vault, m
     assert [row["ref"] for row in write_intake.read(vault)["items"]] == [write_intake.ref_for(existing)]
 
 
-def test_activation_bookkeeping_cleanup_does_not_confirm_a_page(vault, managers, drainer, monkeypatch):
-    from exomem import activation_manifest
+def test_a_cleanup_refusal_keeps_its_original_local_diagnostics(vault, managers, drainer, monkeypatch):
+    _, holder = managers
+    claim_head = write_intake._claim_head
+    monkeypatch.setattr(write_intake, "_claim_head", lambda _root: 0.05)
+    command = _command("remember")
+    arguments = _remember_kwargs(vault, 31)
+    with _Hold(holder, vault):
+        ref = _send(command, vault, arguments)["queued_write"]["ref"]
+
+    code = "BATCH_CLEANUP_INCOMPLETE"
+    failure = vault_module.BatchWriteError(
+        code, vault_module.BatchTargetSummary(1, ("Notes/queued-save-31.md",), 0), False,
+    ).as_public_dict()
+    write_intake._finish_failed(vault, claim_head(vault), code, failure)
+
+    received = write_intake.read(vault, ref=ref)
+    assert received["queued_write"]["error"] == failure
+    assert received["queued_write"]["arguments"]["title"] == "Queued save 31"
+    retried = _send(command, vault, arguments)
+    assert retried["queued_write"]["ref"] == ref and retried["committed"] is False
+    assert not _pages_titled(vault, "Queued save 31")
+
+
+@pytest.mark.parametrize("restart_with_legacy_terminal", [False, True])
+def test_activation_bookkeeping_cleanup_does_not_confirm_a_page(
+    vault, managers, drainer, monkeypatch, restart_with_legacy_terminal,
+):
+    from exomem import activation_manifest, relation_review
 
     _, holder = managers
     claim_head = write_intake._claim_head
@@ -528,11 +554,36 @@ def test_activation_bookkeeping_cleanup_does_not_confirm_a_page(vault, managers,
         return retained
 
     monkeypatch.setattr(vault_module, "_cleanup_batch_workspaces", fail_manifest_cleanup)
-    write_intake._apply(vault, claim_head(vault))
+    claim = claim_head(vault)
+    if restart_with_legacy_terminal:
+        translate = relation_review._translate
+
+        def retain_raw_batch_failure(error):
+            return error if isinstance(error, vault_module.BatchWriteError) else translate(error)
+
+        def interrupt_settlement(*_args, **_kwargs):
+            raise SystemExit("worker stopped with a legacy writer terminal")
+
+        with monkeypatch.context() as legacy:
+            legacy.setattr(relation_review, "_translate", retain_raw_batch_failure)
+            legacy.setattr(write_intake, "_finish_failed", interrupt_settlement)
+            with pytest.raises(SystemExit):
+                write_intake._apply(vault, claim)
+        write_intake.stop(vault)
+        write_intake.start(vault)
+        recovered = claim_head(vault)
+        assert recovered.generation == claim.generation and recovered.commit_reached
+        write_intake._apply(vault, recovered)
+    else:
+        write_intake._apply(vault, claim)
     assert manifest.exists() and faulted == [True]
     failed = _wait_for_state(vault, ref, "failed")
     assert failed["error"].get("outcome", {}).get("committed") is not True
     assert not _pages_titled(vault, "Queued save 30")
+    if restart_with_legacy_terminal:
+        assert failed["error"]["code"] == "MUTATION_OUTCOME_UNKNOWN"
+        retried = _send(command, vault, arguments)
+        assert retried["queued_write"]["ref"] == ref and retried["committed"] is None
 
 
 @pytest.mark.parametrize("restart", [False, True])
