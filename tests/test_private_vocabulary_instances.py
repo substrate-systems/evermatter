@@ -1881,7 +1881,8 @@ def test_an_owner_only_page_without_units_that_leaves_its_project_still_ranks(
     The earlier build read the owner-only page but kept nothing of it. A build that expects every
     read parent among the kept ones fails on it, and every later search of the set fails too.
     """
-    from exomem import epistemic_graph, find as find_module, freshness, lexstore
+    from exomem import epistemic_graph, freshness, lexstore
+    from exomem import find as find_module
     from exomem.governance import principal
     from exomem.vocabulary import instances, registry_spec
 
