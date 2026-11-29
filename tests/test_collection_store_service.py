@@ -2120,10 +2120,13 @@ def test_a_store_handoff_waits_for_records_receipt_admission(service, monkeypatc
 @pytest.mark.parametrize("service", [sqlite_text(manifest_text().replace(
     "    count: {type: integer}\n", "    target_path: {type: string}\n",
 ))], indirect=True)
-def test_records_receipt_admission_rechecks_a_contributor_updated_after_filtering(service, monkeypatch):
+@pytest.mark.parametrize("change", ["update", "withhold-off-page", "host-ceiling"])
+def test_records_receipt_admission_rechecks_the_page_after_filtering(service, monkeypatch, change):
     from concurrent.futures import ThreadPoolExecutor
 
-    from exomem.governance import egress, receipts
+    from test_governance_egress import write_rule, write_scope
+
+    from exomem.governance import connector_boundary, egress, receipts
 
     root, server = service.root, runtime._server(service.root)
     page = call(root, "remember", title="Release witness", slug="release-witness", suggestions=False,
@@ -2131,8 +2134,14 @@ def test_records_receipt_admission_rechecks_a_contributor_updated_after_filterin
     assert call(root, "record_memory", action="append", collection=CID, item_key=LATER,
                 item={"title": "Before", "target_path": page}, why="record the witness")["outcome"] == "committed"
     query = dict(action="query", collection=CID, columns=["title", "target_path"])
+    hide = change != "update"
+    if hide:
+        query.update(limit=1, sort_by="title")
+    requirement = root / connector_boundary.requirement_relative_path()
     original = call(root, "record_memory", **query)
     row = next(row for row in original["rows"] if row["title"] == "Before")
+    if hide:
+        assert original["total_matched"] == 2 and original["returned"] == 1
     container = call(root, "record_memory", action="inspect", collection=CID)["snapshot"]
     occupied, free_store, prepared, deliver = (threading.Event() for _ in range(4))
     emit = egress.emit_boundary_receipt
@@ -2171,14 +2180,38 @@ def test_records_receipt_admission_rechecks_a_contributor_updated_after_filterin
             assert prepared.wait(5)
             free_store.set()
             active.result(timeout=5)
-            changed = call(root, "record_memory", action="update", collection=CID, item_key=LATER,
-                           changes={"title": "After"}, why="correct the row", expected_container_hash=container,
-                           expected_item_version=row["item_version"])
-            assert changed["outcome"] == "committed"
+            if change == "withhold-off-page":
+                write_scope(root, paths="Unrelated/**")
+                scope = root / "Knowledge Base/_Governance/scopes/patterns.yaml"
+                scope.write_text(scope.read_text() + f"refs: [exomem://record/{CID}/{ROW}]\n")
+                write_rule(root, ceiling=0, audience=OWNER.audience_id)
+            elif change == "host-ceiling":
+                # Simulate an incomplete host configuration with the same request memo key.
+                requirement.write_bytes(b"{}")
+            else:
+                changed = call(root, "record_memory", action="update", collection=CID, item_key=LATER,
+                               changes={"title": "After"}, why="correct the row", expected_container_hash=container,
+                               expected_item_version=row["item_version"])
+                assert changed["outcome"] == "committed"
         finally:
             free_store.set()
             deliver.set()
-        fresh = reading.result(timeout=5)
+        if hide:
+            try:
+                with pytest.raises((CollectionStoreError, OpError)) as held:
+                    reading.result(timeout=5)
+            finally:
+                if change == "host-ceiling":
+                    requirement.unlink(missing_ok=True)
+            assert held.value.code == "COLLECTION_STORE_BUSY"
+        else:
+            fresh = reading.result(timeout=5)
+    if hide:
+        assert appended == []
+        if change == "withhold-off-page":
+            fresh = call(root, "record_memory", **query)
+            assert fresh["total_matched"] == 1 and [row["title"] for row in fresh["rows"]] == ["Before"]
+        return
     assert fresh["snapshot"] != original["snapshot"]
     assert [row["title"] for row in fresh["rows"] if row.get("target_path") == page] == ["After"]
     assert len(appended) == 1

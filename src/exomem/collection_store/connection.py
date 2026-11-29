@@ -476,6 +476,22 @@ class RecordsSnapshotIneligible(Exception):
     """The detached reader cannot prove the release without ordinary store work."""
 
 
+def records_snapshot_eligible(reader: sqlite3.Connection, cid: str) -> bool:
+    """Check the prerequisites for a budgeted summary proof without visiting collection rows."""
+    from .typed_storage import TYPED_V1
+
+    qualified = reader.execute(
+        "SELECT 1 FROM collections WHERE collection_id=? AND view_mode='summary' AND derived=0 AND encoding != ?",
+        (cid, TYPED_V1),
+    ).fetchone()
+    if qualified is None:
+        return False
+    # Legacy stores have no collection-leading held-candidate index. Bound the complete check.
+    cap = 256
+    holds = reader.execute("SELECT collection_id FROM held_candidates LIMIT ?", (cap + 1,)).fetchall()
+    return len(holds) <= cap and all(row[0] != cid for row in holds)
+
+
 class SnapshotHandle:
     """A read-only stand-in for the writer handle: one pooled reader, on the thread that opened it.
 

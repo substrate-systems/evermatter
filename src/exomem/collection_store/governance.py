@@ -20,7 +20,7 @@ from itertools import islice
 from pathlib import Path
 from typing import Any
 
-from .. import access, capabilities, find_corpus, sensitivity_classes, vault
+from .. import access, capabilities, find_corpus, sensitivity_classes, state_paths, vault
 from .. import structured_collections as collections
 from ..find_types import ParsedPage
 from ..governance import authorization_session_authority as authority
@@ -417,6 +417,7 @@ class _QuerySourceState:
     manifest: CanonicalSubject
     sources: tuple[tuple[str, str], ...]
     contributors: tuple[tuple[str, str, str], ...]
+    summary_release_basis: tuple | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -500,13 +501,24 @@ def records_query_release_proof(value: Any) -> _CanonicalInspectionEvidence | No
 
 
 def recheck_records_query_release(root: Path, handle, evidence: _CanonicalInspectionEvidence) -> None:
-    """Prove the contributors on a fresh SQLite snapshot at receipt admission."""
+    """Prove the complete page, including metadata about rows beyond its limit."""
     try:
-        with connection.store_reader(handle.path) as reader, policy.outside_request_policy_snapshot():
+        with (state_paths.outside_resolution_scope(), state_paths.resolution_scope(),
+              policy.outside_request_policy_snapshot(), connection.store_reader(handle.path) as reader):
             reader.execute("BEGIN")
             with closing(OperationAuthorization(root, reader, mutation=False)) as operation:
                 operation._validate_evidence_binding(handle, evidence)
-                operation._require_query_sources(evidence.query_sources, owner_only=True)
+                state = evidence.query_sources
+                if (state is None or state.summary_release_basis is None
+                        or not connection.records_snapshot_eligible(reader, state.collection_id)
+                        or operation._release_dependency() != state.summary_release_basis
+                        or operation.uniform_summary_snapshot(state.collection_id) is None):
+                    operation.refuse(_StaleQueryHistoryProjection)
+                operation._require_query_sources(state, owner_only=True)
+    except _StaleQueryHistoryProjection:
+        raise
+    except (collections.CollectionError, connector_boundary.BoundaryUnavailable):
+        OperationAuthorization.refuse(_StaleQueryHistoryProjection)
     except sqlite3.Error as error:
         connection.refuse_locked_release(error)
         raise
@@ -2043,7 +2055,14 @@ class OperationAuthorization:
         identity_field = profile_for(manifest.semantic_profile).item_id_property
         owners = {(row[identity_field], row["item_version"]) for row in result.rows}
         owners.update(contributors)
-        current_manifest, current = self._query_source_metadata(manifest, owners)
+        detached = getattr(writer.handle, "query_snapshot", None) is not None
+        summary_release_basis = None
+        if detached:
+            if self.uniform_summary_snapshot(manifest.collection_id) is None:
+                raise connection.RecordsSnapshotIneligible
+            # Preserve the release conditions of the pinned page. A concurrent append can leave them intact.
+            summary_release_basis = self._release_dependency()
+        current_manifest, current = self._query_source_metadata(manifest, owners, owner_only=detached)
         sources = tuple((entry["path"], entry["hash"]) for entry in payload["source_versions"])
         expected = {(manifest.path, manifest.manifest_version.hash)}
         if manifest.storage.strategy == "markdown-log":
@@ -2056,7 +2075,7 @@ class OperationAuthorization:
         paths = {path for path, _version in sources}
         state = _QuerySourceState(
             manifest.collection_id, manifest.path, manifest.semantic_profile, payload["snapshot"],
-            current_manifest, sources, tuple(owner for owner in current if owner[1] in paths),
+            current_manifest, sources, tuple(owner for owner in current if owner[1] in paths), summary_release_basis,
         )
         history = payload.get("agent_history")
         history_state = None if history is None else _QueryHistoryState(
@@ -2076,14 +2095,17 @@ class OperationAuthorization:
             identity=manifest.path, include_held=False), None)
         if current_manifest is None or self.decision(current_manifest).level < 6:
             self.refuse(_StaleQueryHistoryProjection)
-        plan = self.field_plan(manifest)
-        if owner_only and not plan.owner:
-            self.refuse(_StaleQueryHistoryProjection)
+        if owner_only:
+            owner = raw_protection.is_owner(self.who) and raw_protection.has_unrestricted_access(self.root, self.who)
+            if not owner:
+                self.refuse(_StaleQueryHistoryProjection)
+        else:
+            owner = self.field_plan(manifest).owner
         owners = sorted(owners)
         if not owners:
             return current_manifest, ()
         fields = "row_id,collection_id,item_key,row_version,payload_hash,view_path"
-        if not plan.owner:
+        if not owner:
             fields += ",values_json"
         keys = {key for key, _version in owners}
         with closing(self.conn.execute(
@@ -2098,12 +2120,12 @@ class OperationAuthorization:
         if self.released_rows(manifest.collection_id, row_ids) != row_ids:
             self.refuse(_StaleQueryHistoryProjection)
         rows = [by_key[key] for key, _version in owners]
-        if not plan.owner:
+        if not owner:
             rows, _snapshot = self.field_rows(manifest.collection_id, rows, "")
         current = []
         for (key, version), row in zip(owners, rows, strict=True):
             public_version = (tokens.item_version(manifest.collection_id, key, row["row_version"], row["payload_hash"])
-                              if plan.owner else row["public_version"])
+                              if owner else row["public_version"])
             if public_version != version:
                 self.refuse(_StaleQueryHistoryProjection)
             current.append((key, row_source(manifest, row), public_version))
@@ -2137,7 +2159,7 @@ class OperationAuthorization:
                     self.refuse(_StaleQueryHistoryProjection)
                 if admitted is None or admitted.handle._inspection_identity is not handle._inspection_identity:
                     self.refuse(_StaleQueryHistoryProjection)
-                self._require_query_sources(state)
+                self._require_query_sources(state, owner_only=state.summary_release_basis is not None)
             if evidence.history is not None:
                 from .history import agent_history
 

@@ -45,7 +45,6 @@ DRAIN_SHARE = 0.5
 WATCH_SECONDS = 1.0
 _BUSY_RETRY_SECONDS = 0.05
 # The held table has no collection index. An incomplete probe keeps the ordinary route.
-_DETACHED_HELD_PROOF_ROWS = 256
 # Producer-bound runtimes by vault: the export flush and the in-service owner route find them.
 _SERVING = weakref.WeakValueDictionary()
 
@@ -1759,7 +1758,7 @@ class StoreServer:
     def _read_beside(self, work, *, initial, collection, progress, queue, records_query, refreshing=False):
         from ..cli_ops import OpError
         from ..governance import policy
-        from . import capability, derived_rows, ownership, typed_storage
+        from . import capability, derived_rows, ownership
         from .preview import preview_store
 
         manager, runtime = self.manager, self.runtime
@@ -1820,17 +1819,7 @@ class StoreServer:
                     reader = query.connection
                     # A cold items catalogue or held-row census enumerates subjects
                     # before query admission. Keep both on the ordinary path.
-                    cid = entry["collection_id"]
-                    qualified = reader.execute(
-                        "SELECT 1 FROM collections WHERE collection_id=? AND view_mode='summary' AND derived=0 "
-                        "AND encoding != ?",
-                        (cid, typed_storage.TYPED_V1),
-                    ).fetchone()
-                    if qualified is not None:
-                        holds = reader.execute("SELECT collection_id FROM held_candidates LIMIT ?",
-                                               (_DETACHED_HELD_PROOF_ROWS + 1,)).fetchall()
-                        if len(holds) > _DETACHED_HELD_PROOF_ROWS or any(row[0] == cid for row in holds):
-                            qualified = None
+                    qualified = connection.records_snapshot_eligible(reader, entry["collection_id"])
                     request_budget.checkpoint()
                 except sqlite3.OperationalError as error:
                     if query_runtime._sqlite_refusal(error).code != "QUERY_BUSY":
@@ -1839,7 +1828,7 @@ class StoreServer:
                 except query_runtime.QueryError:
                     # The ordinary route resolves visibility before it asks for a capped query reader.
                     return ordinary(scope)
-                if qualified is None:
+                if not qualified:
                     return ordinary(scope)
             else:
                 reader = scope.enter_context(connection.store_reader(runtime.path, handle.readers))
