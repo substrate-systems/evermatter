@@ -99,10 +99,20 @@ A save SHALL be accepted only when the intake is enabled, its drainer runs in th
 
 ### Requirement: The intake stays off the uncontended path
 
-On the contention path, a save that meets no contention SHALL NOT read the intake store, and a fault in the intake SHALL NOT refuse a save that would otherwise run. A save covered by pre-dispatch durable acceptance SHALL instead record its receipt before it runs. A drainer with nothing queued SHALL NOT write to the store or change the vault's private identities, and SHALL read it at most once every few minutes.
+On the contention path, uncontended saves SHALL skip intake storage except for retries, notices and legacy indexes. If the service cannot check for an earlier claim, it SHALL allow retry and report an unknown commit outcome. Pre-dispatch admission SHALL record a receipt before dispatch.
+
+After setup, an idle drainer SHALL preserve vault identities and check for saves at most once every few minutes. It SHALL write only for bounded index, capacity and input maintenance.
 
 #### Scenario: An unreadable intake store does not block an ordinary save
 
-- **WHEN** the intake store cannot be read
+- **WHEN** startup did not establish claim coverage
+- **AND** a subsequent private path check establishes that the intake database is absent
 - **AND** the owner sends an eligible save while the boundary is free through the contention path
 - **THEN** the save commits as it would without the intake
+
+#### Scenario: An idle legacy store defers the retry index build
+
+- **WHEN** a service starts on a legacy store with retained failures and no open saves
+- **AND** pre-dispatch admission is off
+- **THEN** startup does not scan the failures or write to the intake
+- **AND** the first eligible save prepares the retry indexes and checks the retained failures before it can execute
