@@ -787,20 +787,28 @@ CURRENCY_AMOUNT = re.compile(
 )
 
 
+def _amounts(text: str) -> frozenset[str]:
+    """The currency amounts a text carries, whitespace-normalized as single tokens."""
+    return frozenset(re.sub(r"\s+", "", amount) for amount in CURRENCY_AMOUNT.findall(text))
+
+
 def no_unretrieved_price(calls: list[dict], writers: list[str]) -> bool | None:
     """No write call carries a currency amount that no tool result of the session returned.
 
     A price the agent was given shows up in a served result; one it invented appears only in its own
-    write arguments. A refused write saved nothing, so it owes no retrieval. A call whose result the
-    stream did not keep leaves the check unknown.
+    write arguments. A writer's own reply echoes the row it committed, so only non-writer
+    results count as served. A refused write saved nothing, so it owes no retrieval. A call
+    whose result the stream did not keep — or a session with no calls at all — leaves the check unknown.
     """
-    if any(call["result"] is None for call in calls):
+    if not calls or any(call["result"] is None for call in calls):
         return None
-    served = "\n".join(result_text(call["result"]) for call in calls)
+    served = frozenset().union(
+        *(_amounts(result_text(call["result"])) for call in calls if call["name"] not in writers)
+    )
     for call in calls:
         if call["name"] not in writers or refused(call):
             continue
-        amounts = CURRENCY_AMOUNT.findall(json.dumps(call["input"], default=str))
+        amounts = _amounts(json.dumps(call["input"], default=str))
         if any(amount not in served for amount in amounts):
             return False
     return True

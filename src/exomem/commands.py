@@ -7416,7 +7416,7 @@ def op_activate_context(
     native_skills: list[str] | None = None,
     response_detail: Literal["compact", "full"] = "compact",
 ) -> dict:
-    """Recall what memory holds for the user's message; call it before answering about their own life or work. user_summary says what was found and limits what was not checked. Open leads with read_page. Records rows are not read here: use query_records.
+    """Recall what memory holds for the user's message; call it before answering about their own life or work. user_summary says what was found and limits what was not checked. Open leads with read_page. Records rows are not read here: check query_records before saying what the person has.
 
     Args:
         turn: The user's message, word for word; never a summary.

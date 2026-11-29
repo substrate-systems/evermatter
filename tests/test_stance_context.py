@@ -672,6 +672,28 @@ def test_final_size_includes_a_late_collection_store_notice(stance_vault, monkey
     assert budget["serialized_chars"] == len(json.dumps(without_size, ensure_ascii=False, separators=(",", ":")))
 
 
+def test_the_terminal_store_stamp_reaches_limits_and_the_summary(stance_vault, monkeypatch):
+    """`note_withheld_pages` stamps `collection_store` after the leaf's attach; the reply still says so."""
+    from exomem import commands
+    from exomem.collection_store import preview
+    from exomem.writer_lease import invoke_command
+
+    original = preview.note_withheld_pages
+
+    def unavailable_notice(command, packet, root):
+        with monkeypatch.context() as terminal:
+            terminal.setattr(preview, "pages_unavailable", lambda _root: True)
+            return original(command, packet, root)
+
+    monkeypatch.setattr(preview, "note_withheld_pages", unavailable_notice)
+    command = next(command for command in commands.PRODUCT_COMMANDS if command.name == "activate_context")
+    packet = invoke_command(command, stance_vault, turn="Keep a source")
+
+    assert packet["generation"]["collection_store"] == "unavailable"
+    assert any("pages kept in Records" in limit for limit in packet["limits"])
+    assert packet["user_summary"].endswith("Memory could not search everything; see limits.")
+
+
 def test_canonical_stance_does_not_depend_on_a_status_overlay(stance_vault):
     before = _stance(stance_vault)
     _write(stance_vault, "Knowledge Base/_Schema/statuses.yaml", "invalid: [\n")

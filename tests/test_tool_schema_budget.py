@@ -127,7 +127,7 @@ TOOL_CEILINGS: dict[str, int] = {
     "query_records": 1190,
     "read_instructions": 780,
     "read_page": 800,
-    "recall_context": 2900,
+    "recall_context": 2930,
     "save_episode": 1220,
     "save_evidence": 1650,
     "save_source": 1850,

@@ -30,15 +30,15 @@ _SUMMARY_LEAD_ONE = (
     "Open it with read_page before relying on it."
 )
 _SUMMARY_NONE = "Nothing in the part of memory that was searched matches this message."
-_SUMMARY_NONE_INCOMPLETE = "Memory could not search everything; see limits."
+_SUMMARY_INCOMPLETE = "Memory could not search everything; see limits."
 _SUMMARY_HELD = "What you hold from your earlier recall in this conversation still applies."
 
 _ABSTAINED = {
     "empty_turn": "Memory did not search: the message was empty.",
     "ambiguous": "Memory did not search yet: the message could mean more than one subject, and next_action lists the choices.",
     "unresolved": "Memory did not search: it could not tell which stored subject this message is about.",
-    "index_warming": "Memory did not search: it is still starting up; try again in about <seconds> seconds.",
-    "index_warming_no_eta": "Memory did not search: it is still starting up; try again shortly.",
+    "out_of_time": "Memory did not search: it ran out of time.",
+    "index_warming": "Memory did not search: it is still starting up; try again shortly.",
     "unavailable": "Memory did not search: it could not be read right now.",
     "disabled": "Memory did not search: recall is turned off for this memory.",
     "withheld": "Memory did not search: this connection is not allowed to see that material.",
@@ -69,8 +69,10 @@ _BLOCK_NAMES = {
 #: The words for the store-owned pages `generation.collection_store` reports withheld.
 _COLLECTION_STORE_PAGES = "pages kept in Records"
 
-#: Missing-entry reasons that say more material matched than the reply could hold
-#: (`budget` is the character or pointer ceiling, not the clock).
+#: Missing-entry reasons that say more material matched than the reply could hold. On a served
+#: packet `budget` is the character or pointer ceiling; on an abstained packet it is the request
+#: clock refusing the retrieval carry, and `lane_truncated` capped the listed choices, so neither
+#: fires `did_not_fit`.
 _FIT_REASONS = frozenset({"budget", "lane_truncated"})
 _LANE_TRUNCATED = "lane_truncated"
 _LANE_FAILED = "lane_failed"
@@ -165,7 +167,11 @@ DUE_ITEM_KEEP = frozenset({"id", "category"})
 #: compact (`relevant_due_refs` keeps its own DUE_ITEM_KEEP instead). These are
 #: the refs `next_action` points at: the ambiguous anchor choices, the anchor
 #: candidates and the related pages.
-_TOP_LEVEL_ITEM_LISTS = frozenset({"ambiguity", "anchors", "related"})  # nosemgrep: ep-word-set -- closed packet keys of the recall protocol.
+_TOP_LEVEL_ITEM_LISTS = frozenset({"ambiguity", "anchors", "related"})
+
+#: The diagnostics key a dropped non-Mapping block is stored under, where a real
+#: block's field dict can never reach.
+_SCALAR_BLOCK = "scalar"  # nosemgrep: ep-word-set -- closed packet keys of the recall protocol.
 
 
 def _join_names(titles: list[str]) -> str:
@@ -237,8 +243,17 @@ def _limits(packet: Mapping[str, Any]) -> list[str]:
         ("out_of_time", "did_not_fit", "unavailable", "collections_unavailable", "stale", "collections_reached", "incomplete_records"),
         False,
     )
-    fired["out_of_time"] = isinstance(packet.get("request_budget"), Mapping)
-    fired["did_not_fit"] = not fired["out_of_time"] and bool(reasons & _FIT_REASONS)
+    abstained = bool(packet.get("abstained"))
+    # `task_lookup_budget`'s producer is the request clock (a deadline refusal or an
+    # unaffordable task-units reserve), never the reply's own ceiling.
+    fired["out_of_time"] = (
+        isinstance(packet.get("request_budget"), Mapping)
+        or (abstained and "budget" in reasons)
+        or "task_lookup_budget" in reasons
+    )
+    fired["did_not_fit"] = not fired["out_of_time"] and bool(
+        "task_candidates_truncated" in reasons or (not abstained and reasons & _FIT_REASONS)
+    )
 
     unavailable_words = []
     for name in _BLOCK_NAMES:
@@ -248,6 +263,8 @@ def _limits(packet: Mapping[str, Any]) -> list[str]:
         state = block.get("state") or block.get("reason")
         if state == _UNAVAILABLE:
             unavailable_words.append(_BLOCK_NAMES[name])
+    if "task_lookup_unavailable" in reasons:
+        unavailable_words.append(_BLOCK_NAMES["task_context"])
     # task_context and turn_slice share the same words; say them once.
     unavailable_words = list(dict.fromkeys(unavailable_words))
     # The skills block is reported by collections_unavailable instead.
@@ -305,13 +322,9 @@ def _limits(packet: Mapping[str, Any]) -> list[str]:
 def _user_summary(packet: Mapping[str, Any], limits: list[str], *, empty_turn: bool) -> str:
     abstention = packet.get("abstention")
     if packet.get("abstained") or isinstance(abstention, Mapping):
+        if _LIMIT_OUT_OF_TIME in limits:
+            return _ABSTAINED["out_of_time"]
         reason = str((abstention or {}).get("reason") or "")
-        if reason == "index_warming":
-            diagnostics = abstention.get("diagnostics") if isinstance(abstention, Mapping) else None
-            seconds = diagnostics.get("seconds") if isinstance(diagnostics, Mapping) else None
-            if isinstance(seconds, int | float):
-                return _ABSTAINED["index_warming"].replace("<seconds>", str(round(seconds)))
-            return _ABSTAINED["index_warming_no_eta"]
         if reason == "unresolved" and empty_turn:
             return _ABSTAINED["empty_turn"]
         return _ABSTAINED.get(reason, _ABSTAINED["other"])
@@ -320,15 +333,17 @@ def _user_summary(packet: Mapping[str, Any], limits: list[str], *, empty_turn: b
     if leads:
         titles = [_title(item) for item in leads if _title(item)][:3]
         if len(leads) == 1:
-            return _SUMMARY_LEAD_ONE.replace("<titles>", _join_names(titles or [""]))
-        return _SUMMARY_LEADS.replace("<n>", str(len(leads))).replace("<titles>", _join_names(titles))
-
-    if _any_unchanged(packet):
-        return _SUMMARY_HELD
-
-    summary = _SUMMARY_NONE
+            summary = _SUMMARY_LEAD_ONE.replace("<titles>", _join_names(titles or [""]))
+        else:
+            summary = _SUMMARY_LEADS.replace("<n>", str(len(leads))).replace(
+                "<titles>", _join_names(titles)
+            )
+    elif _any_unchanged(packet):
+        summary = _SUMMARY_HELD
+    else:
+        summary = _SUMMARY_NONE
     if limits:
-        summary += " " + _SUMMARY_NONE_INCOMPLETE
+        summary += " " + _SUMMARY_INCOMPLETE
     return summary
 
 
@@ -398,7 +413,7 @@ def _compact_block(name: str, block: Any) -> dict[str, Any] | None:
 def _block_diagnostics(name: str, block: Any) -> dict[str, Any] | None:
     """The fields and per-item fields a full reply holds for one block."""
     if not isinstance(block, Mapping):
-        return {"fields": {"value": block}} if block is not None else None
+        return {_SCALAR_BLOCK: block} if block is not None else None
     kept = BLOCK_KEEP[name]
     fields = {key: value for key, value in block.items() if key not in kept}
     items: dict[str, Any] = {}
@@ -440,9 +455,11 @@ def project(packet: dict[str, Any], detail: str = "compact") -> dict[str, Any]:
                 compact[key] = reduced
             elif detail == "full":
                 # A dropped block's whole body is its diagnostics entry: `expand` restores it whole.
-                # A Mapping carries its fields; a scalar or None round-trips under "value".
+                # A Mapping carries its fields; a scalar or None round-trips under the marker.
                 dropped_blocks[key] = (
-                    {"fields": dict(value)} if isinstance(value, Mapping) else {"fields": {"value": value}}
+                    {"fields": dict(value)}
+                    if isinstance(value, Mapping)
+                    else {_SCALAR_BLOCK: value}
                 )
             continue
         if key in TOP_LEVEL_KEEP:
@@ -512,8 +529,11 @@ def expand(reply: Mapping[str, Any]) -> dict[str, Any]:
             continue
         fields = block_diag.get("fields") or {}
         if name not in packet:
-            # A dropped scalar or None block is stored whole under "value"; anything else is its field dict.
-            packet[name] = fields["value"] if set(fields) == {"value"} else dict(fields)
+            # A dropped scalar or None block is stored whole under the marker;
+            # anything else is its field dict.
+            packet[name] = (
+                block_diag[_SCALAR_BLOCK] if _SCALAR_BLOCK in block_diag else dict(fields)
+            )
             continue
         if not isinstance(packet[name], Mapping):
             # A kept list block (relevant_due_refs): merge per-item fields back.

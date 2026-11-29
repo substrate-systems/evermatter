@@ -168,13 +168,39 @@ class TestUserSummary:
         recall_summary.attach(packet, empty_turn=True)
         assert packet["user_summary"] == "Memory did not search: the message was empty."
 
-    def test_index_warming_with_and_without_eta(self):
+    def test_index_warming_says_try_again_shortly(self):
+        # `warming_cause` carries elapsed build seconds, not an ETA, so there is no timed sentence.
         packet = _packet(abstained=True, abstention={"reason": "index_warming", "diagnostics": {"state": "building", "seconds": 12.4}})
         recall_summary.attach(packet)
-        assert packet["user_summary"] == "Memory did not search: it is still starting up; try again in about 12 seconds."
+        assert packet["user_summary"] == "Memory did not search: it is still starting up; try again shortly."
         packet = _packet(abstained=True, abstention={"reason": "index_warming"})
         recall_summary.attach(packet)
         assert packet["user_summary"] == "Memory did not search: it is still starting up; try again shortly."
+
+    def test_an_abstained_packet_whose_clock_refused_the_carry_says_it_ran_out_of_time(self):
+        """An abstained packet's `budget` missing entry is the request clock, not the ceiling."""
+        packet = _packet(
+            abstained=True,
+            abstention={"reason": "unresolved"},
+            missing=[{"role": "anchors", "reason": "budget"}],
+        )
+        recall_summary.attach(packet)
+        assert packet["limits"] == ["Memory ran out of time, so part of it was not searched."]
+        assert packet["user_summary"] == "Memory did not search: it ran out of time."
+
+    def test_an_ambiguous_abstention_truncated_lane_lists_no_fit_limit(self):
+        """`lane_truncated` capped the listed choices at MAX_ANCHORS, not the reply."""
+        packet = _packet(
+            abstained=True,
+            abstention={"reason": "ambiguous"},
+            missing=[{"role": "anchors", "reason": "lane_truncated"}],
+        )
+        recall_summary.attach(packet)
+        assert "limits" not in packet
+        assert (
+            packet["user_summary"]
+            == "Memory did not search yet: the message could mean more than one subject, and next_action lists the choices."
+        )
 
     def test_held_unchanged(self):
         packet = _packet(
@@ -199,7 +225,7 @@ class TestLimits:
         assert packet["limits"] == [
             "More leads matched than this reply could hold; ask again with a larger max_chars, or use search_memory."
         ]
-        # `budget` is the character or pointer ceiling, not the clock.
+        # On a served packet `budget` is the character or pointer ceiling, not the clock.
         packet = _packet(task_context={"state": "ready", "missing": [{"role": "task_context", "reason": "budget"}], "candidates": [], "methods": {"items": []}})
         recall_summary.attach(packet)
         assert packet["limits"] == [
@@ -213,6 +239,22 @@ class TestLimits:
         )
         recall_summary.attach(packet)
         assert packet["limits"] == ["Memory ran out of time, so part of it was not searched."]
+
+    def test_task_lookup_reasons_fire_their_limits(self):
+        """`task_lookup_budget` is the request clock; the others map to their causes."""
+        packet = _packet(missing=[{"role": "task_context", "reason": "task_lookup_budget"}])
+        recall_summary.attach(packet)
+        assert packet["limits"] == ["Memory ran out of time, so part of it was not searched."]
+
+        packet = _packet(missing=[{"role": "task_context", "reason": "task_candidates_truncated"}])
+        recall_summary.attach(packet)
+        assert packet["limits"] == [
+            "More leads matched than this reply could hold; ask again with a larger max_chars, or use search_memory."
+        ]
+
+        packet = _packet(missing=[{"role": "task_context", "reason": "task_lookup_unavailable"}])
+        recall_summary.attach(packet)
+        assert packet["limits"] == ["Part of memory could not be read this time (the leads for this message)."]
 
     def test_unavailable_block(self):
         packet = _packet(domain_profiles={"state": "unavailable"})
@@ -304,6 +346,11 @@ class TestLimits:
             "Recent changes may not be searchable yet.",
             "Recall never reads Records rows, and this recall was incomplete: check query_records before saying what the person has, bought or planned.",
         ]
+        assert packet["user_summary"] == (
+            "Memory found 2 leads for this message, including A lead and Rosters. "
+            "Open one with read_page before relying on it. "
+            "Memory could not search everything; see limits."
+        )
 
 
 class TestProjection:
@@ -482,5 +529,5 @@ def test_expand_round_trips_scalar_and_none_blocks():
     full = recall_summary.project(packet, "full")
 
     assert "positions" not in full
-    assert full["diagnostics"]["blocks"]["positions"]["fields"] == {"value": None}
+    assert full["diagnostics"]["blocks"]["positions"]["scalar"] is None
     assert recall_summary.expand(full)["positions"] is None

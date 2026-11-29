@@ -266,8 +266,8 @@ def test_a_busy_store_read_says_nothing_was_read_or_changed() -> None:
     refused = _refused("COLLECTION_STORE_BUSY", "query_records", write=False)
 
     assert refused["message"] == (
-        "Records are busy with other work right now. Nothing was read or changed. "
-        "Try again in about 5 seconds."
+        "Records are busy with other work right now. Try again in about 5 seconds. "
+        "Nothing was read or changed."
     )
     assert "saved" not in refused["message"].casefold()
     assert refused["retry"]["after_s"] == 5
@@ -278,8 +278,8 @@ def test_a_busy_store_write_says_nothing_was_saved() -> None:
     refused = _refused("COLLECTION_STORE_BUSY", "add_record", write=True)
 
     assert refused["message"] == (
-        "Records are busy with other work right now. Nothing was saved. "
-        "Try again in about 5 seconds."
+        "Records are busy with other work right now. Try again in about 5 seconds. "
+        "Nothing was saved."
     )
     assert refused["retry"]["after_s"] == 5
 
@@ -288,18 +288,28 @@ def test_a_mutation_busy_refusal_uses_the_producers_wait() -> None:
     refused = _refused("MUTATION_BUSY", "edit_note", write=True, extra={"retry_after_ms": 2500})
 
     assert refused["message"] == (
-        "Memory is busy with another change right now. Nothing was saved. "
-        "Try again in about 3 seconds."
+        "Memory is busy with another change right now. Try again in about 3 seconds. "
+        "Nothing was saved."
     )
     assert refused["retry"]["after_s"] == 3
+
+
+def test_a_retry_after_hint_that_is_not_finite_degrades_to_the_default() -> None:
+    refused = _refused("MUTATION_BUSY", "edit_note", write=True, extra={"retry_after_ms": float("nan")})
+
+    assert refused["message"] == (
+        "Memory is busy with another change right now. Try again in about 5 seconds. "
+        "Nothing was saved."
+    )
+    assert refused["retry"]["after_s"] == 5
 
 
 def test_a_warming_refusal_defaults_to_ten_seconds() -> None:
     refused = _refused("MUTATION_WARMING", "recall_context", write=False)
 
     assert refused["message"] == (
-        "Memory is still starting up. Nothing was read or changed. "
-        "Try again in about 10 seconds."
+        "Memory is still starting up. Try again in about 10 seconds. "
+        "Nothing was read or changed."
     )
     assert refused["retry"]["after_s"] == 10
 

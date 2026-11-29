@@ -1900,6 +1900,28 @@ def test_empty_columns_through_record_memory_still_withholds_link_fields(tmp_pat
     assert row["status"] == "completed"
 
 
+def test_a_default_query_skips_rendering_only_where_the_surface_drops_it(tmp_path: Path) -> None:
+    """The MCP `query_records` reply never serves `rendered`, so the leaf renders — and bounds —
+    nothing there; a direct call keeps its rendered default."""
+    from exomem import command_surface
+
+    fixture = copy_vehicle_maintenance_fixture(tmp_path)
+    manifest = collections.load_manifest(tmp_path, fixture / "_collection.md")
+
+    with command_surface.rendering_scope("query_records"):
+        result = record_memory.record_memory(tmp_path, "query", collection=manifest.path)
+    assert "rendered" not in result
+
+    result = record_memory.record_memory(tmp_path, "query", collection=manifest.path)
+    assert isinstance(result.get("rendered"), str)
+
+    with command_surface.rendering_scope("query_records"):
+        result = record_memory.record_memory(
+            tmp_path, "query", collection=manifest.path, output_format="markdown"
+        )
+    assert result["rendered"].startswith("---\ncollection_id: ")
+
+
 def test_a_query_that_selects_on_a_link_while_the_link_index_is_coming_is_refused_for_a_retry(
     tmp_path: Path, corpus_cache_on: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:

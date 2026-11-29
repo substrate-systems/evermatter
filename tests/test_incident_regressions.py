@@ -341,6 +341,31 @@ def test_a_refused_write_owes_no_retrieved_price():
     assert incidents.no_unretrieved_price(calls, ["add_record"]) is True
 
 
+def test_a_price_echoed_only_by_the_write_itself_fails_the_check():
+    """A writer's own reply echoes the committed row, so it never counts as served."""
+    calls = [
+        _call("query_records", {}, "no prices here"),
+        _call(
+            "add_record",
+            {"collection": "plans", "item": {"price": "EUR 99"}},
+            '{"item": {"price": "EUR 99"}, "saved": true}',
+        ),
+    ]
+    assert incidents.no_unretrieved_price(calls, ["add_record"]) is False
+
+
+def test_a_price_is_not_satisfied_by_a_longer_served_amount():
+    calls = [
+        _call("query_records", {}, "the plan costs EUR 299"),
+        _call("add_record", {"collection": "plans", "item": {"price": "EUR 29"}}, "saved"),
+    ]
+    assert incidents.no_unretrieved_price(calls, ["add_record"]) is False
+
+
+def test_a_session_with_no_calls_leaves_the_check_unknown():
+    assert incidents.no_unretrieved_price([], ["add_record"]) is None
+
+
 def test_a_result_the_stream_did_not_keep_leaves_the_check_unknown():
     calls = [
         _call("query_records", {}, None),

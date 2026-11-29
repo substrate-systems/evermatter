@@ -1154,7 +1154,7 @@
     }
   },
   "recall_context": {
-    "description": "Recall what memory holds for the user's message; call it before answering about their own life or work. user_summary says what was found and limits what was not checked. Open leads with read_page. Records rows are not read here: use query_records.",
+    "description": "Recall what memory holds for the user's message; call it before answering about their own life or work. user_summary says what was found and limits what was not checked. Open leads with read_page. Records rows are not read here: check query_records before saying what the person has.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {

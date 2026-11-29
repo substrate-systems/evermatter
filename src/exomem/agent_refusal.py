@@ -157,7 +157,12 @@ def _fate(refusal: Mapping[str, Any], *, write: bool) -> str | None:
 
 def _after_seconds(refusal: Mapping[str, Any]) -> int | None:
     wait = refusal.get("retry_after_ms")
-    if isinstance(wait, bool) or not isinstance(wait, (int, float)) or wait <= 0:
+    if (
+        isinstance(wait, bool)
+        or not isinstance(wait, (int, float))
+        or not math.isfinite(wait)
+        or wait <= 0
+    ):
         return None
     return max(1, math.ceil(wait / 1000))
 
@@ -368,7 +373,7 @@ def reply(
         fix = ""
     if fate and fate.rstrip(".").casefold() in message.casefold():
         fate = None  # a message that already says what happened to the data is not said twice
-    sentences = (message, _at_fault(message, refusal), fix, fate, retry_hint)
+    sentences = (message, _at_fault(message, refusal), fix, retry_hint, fate)
     body: dict[str, Any] = {"code": code, "message": " ".join(filter(None, sentences))}
     if code in _COMPOSED_REFUSALS:
         diagnostics = _busy_diagnostics(refusal)
