@@ -2809,8 +2809,17 @@ def test_records_receipt_admission_rechecks_the_page_after_filtering(service, mo
                 scope.write_text(scope.read_text() + f"refs: [exomem://record/{CID}/{ROW}]\n")
                 write_rule(root, ceiling=0, audience=OWNER.audience_id)
             elif change == "host-ceiling":
-                # Simulate an incomplete host configuration with the same request memo key.
-                requirement.write_bytes(b"{}")
+                # The reader sees the requirement appear, but cannot read its bytes.
+                stamp = root.parent / "host-requirement-stamp"
+                stamp.touch()
+                lstat = Path.lstat
+
+                def requirement_appears(path):
+                    if path == requirement and threading.get_ident() == reader_thread:
+                        return lstat(stamp)
+                    return lstat(path)
+
+                monkeypatch.setattr(Path, "lstat", requirement_appears)
             elif change == "lifecycle-marker":
                 marker.parent.mkdir(parents=True, exist_ok=True)
                 marker.write_text("{}", encoding="utf-8")
@@ -2843,13 +2852,19 @@ def test_records_receipt_admission_rechecks_the_page_after_filtering(service, mo
                 with pytest.raises((CollectionStoreError, OpError)) as held:
                     reading.result(timeout=5)
             finally:
-                if change == "host-ceiling":
-                    requirement.unlink(missing_ok=True)
                 if change in {"lifecycle-marker", "lifecycle-after-proof"}:
                     marker.unlink(missing_ok=True)
             assert held.value.code == "COLLECTION_STORE_BUSY"
         else:
-            fresh = reading.result(timeout=5)
+            try:
+                fresh = reading.result(timeout=5)
+            except (CollectionStoreError, OpError) as busy:
+                # The fresh snapshot can refuse if the writer starts publishing the update.
+                assert busy.code == "COLLECTION_STORE_BUSY"
+                assert appended == []
+                fresh = call(root, "record_memory", action="query", collection=CID, item_key=LATER)
+            else:
+                assert len(appended) == 1
     if hide:
         assert appended == []
         if change == "withhold-off-page":
@@ -2858,7 +2873,6 @@ def test_records_receipt_admission_rechecks_the_page_after_filtering(service, mo
         return
     assert fresh["snapshot"] != original["snapshot"]
     assert [row["title"] for row in fresh["rows"] if row.get("target_path") == page] == ["After"]
-    assert len(appended) == 1
 
 
 def test_a_sourced_append_commits_while_a_records_query_keeps_its_snapshot(original_service, monkeypatch):

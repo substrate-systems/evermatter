@@ -5,6 +5,7 @@ import json
 import shutil
 import sqlite3
 import threading
+import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
@@ -28,6 +29,7 @@ from test_local_ingress_worker import (
 from exomem import access, auth_sessions, local_ingress, server, server_auth
 from exomem.collection_store import governance, runtime
 from exomem.governance import connector_boundary, lifecycle, receipts
+from exomem.governance.authorization_request import RecordsRelease
 from exomem.query_engine.runtime import current_deadline
 
 
@@ -41,6 +43,7 @@ from exomem.query_engine.runtime import current_deadline
     "revoked-during-proof", "receipt-storage-unavailable", "compatible-appends", "connector-restricted",
     "new-hold", "access-after-store-read", "access-comment-at-cutoff", "access-comment-after-cutoff",
     "contributor-before-cutoff", "contributor-after-cutoff", "credential-reread", "deadline-in-final-marker-check",
+    "brief-writer-lock",
 ])
 async def test_records_wire_disclosure_matches_the_sidecar_commit(
     managed, service, monkeypatch, tmp_path, surface, cut,  # noqa: F811 - shared pytest fixtures
@@ -86,6 +89,7 @@ async def test_records_wire_disclosure_matches_the_sidecar_commit(
     committed_disclosures, credential_audits = [], []
     source_proof_attempts = 0
     proving_source = False
+    lock_holder = None
 
     def hold_writer():
         entered.set()
@@ -103,7 +107,8 @@ async def test_records_wire_disclosure_matches_the_sidecar_commit(
         still_live = (cut.startswith("queued-") or cut in {"receipt-storage-unavailable", "compatible-appends",
                       "connector-restricted", "new-hold", "access-after-store-read", "contributor-before-cutoff",
                       "contributor-after-cutoff", "credential-reread", "access-comment-at-cutoff",
-                      "access-comment-after-cutoff", "deadline-in-final-marker-check"} or not retired.is_set())
+                      "access-comment-after-cutoff", "deadline-in-final-marker-check", "brief-writer-lock"}
+                      or not retired.is_set())
         return still_live and await real_origin_check(who)
 
     real_append = receipts.append_event
@@ -217,6 +222,22 @@ async def test_records_wire_disclosure_matches_the_sidecar_commit(
         return stamp
 
     monkeypatch.setattr(governance, "recheck_records_query_release", check_source)
+    if cut == "brief-writer-lock":
+        require_boundary = RecordsRelease.require_boundary
+
+        def hold_local_writer():
+            with service.manager._lock:
+                retired.set()
+                time.sleep(0.1)
+
+        def check_boundary_then_hold(release):
+            nonlocal lock_holder
+            require_boundary(release)
+            lock_holder = threading.Thread(target=hold_local_writer)
+            lock_holder.start()
+            assert retired.wait(1)
+
+        monkeypatch.setattr(RecordsRelease, "require_boundary", check_boundary_then_hold)
     if cut == "deadline-in-final-marker-check":
         marker_ancestry = lifecycle._receipt_marker_ancestry
 
@@ -281,7 +302,8 @@ async def test_records_wire_disclosure_matches_the_sidecar_commit(
                 response = await doors.local.post("/api/record_memory", headers={"Authorization": f"Bearer {local}"},
                                                   json=query)
             assert retired.is_set(), response.text
-            if cut in {"after-commit", "compatible-appends", "contributor-after-cutoff", "credential-reread"}:
+            if cut in {"after-commit", "compatible-appends", "contributor-after-cutoff", "credential-reread",
+                       "brief-writer-lock"}:
                 assert response.status_code == 200
                 assert "Witnessed row" in response.text and "Later row" not in response.text
                 if "text/event-stream" in response.headers.get("content-type", ""):
@@ -342,3 +364,5 @@ async def test_records_wire_disclosure_matches_the_sidecar_commit(
         finally:
             finish.set()
             await holding
+            if lock_holder is not None:
+                await asyncio.to_thread(lock_holder.join, 2)

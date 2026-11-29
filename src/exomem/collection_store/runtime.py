@@ -1947,15 +1947,11 @@ class StoreServer:
                         manager._store_condition.notify_all()
 
             def admit_query_release():
-                # The coordinator sample precedes contributor proof. Only local continuity is checked here.
-                if not manager._lock.acquire(blocking=False):
-                    raise connection.busy("writer authority could not be checked before Records release")
-                try:
+                # Local continuity uses the same deadline as the coordinator and contributor proofs.
+                with request_budget.store_read_lock(manager._lock):
                     if (not current_query_writer(pinned=True)
                             or manager.config.enabled and not manager._grant_fresh()):
                         raise connection.busy("writer authority changed before the Records release")
-                finally:
-                    manager._lock.release()
 
             if records_query:
                 snapshot.verify_release_writer = verify_release_writer
