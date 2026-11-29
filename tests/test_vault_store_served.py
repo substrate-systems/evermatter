@@ -16,11 +16,12 @@ import logging
 import os
 import shutil
 import signal
+import sqlite3
 import statistics
 import sys
 import threading
 import time
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -1339,6 +1340,19 @@ def test_store_mode_standby_retries_an_unreadable_graph_without_a_file_change(st
         assert service_standby.cutover_components()["graph_snapshot"] == "ready"
     finally:
         service_standby.reset_for_tests()
+
+
+def test_store_mode_standby_waits_when_the_graph_table_is_missing(stored):
+    service_standby.reset_for_tests()
+    with closing(sqlite3.connect(connection.store_path(stored))) as db:
+        db.execute("ALTER TABLE graph_nodes RENAME TO unavailable_graph_nodes")
+        try:
+            assert service_standby.prove_retrieval_catalog(stored)
+            assert not service_standby.prove_graph_snapshot(stored)
+            assert service_standby.cutover_components()["graph_snapshot"] == "waiting"
+        finally:
+            db.execute("ALTER TABLE unavailable_graph_nodes RENAME TO graph_nodes")
+            service_standby.reset_for_tests()
 
 
 def test_store_mode_startup_retries_a_temporary_read_failure(stored, monkeypatch):
