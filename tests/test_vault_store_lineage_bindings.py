@@ -109,6 +109,7 @@ def test_binding_slices_advance_across_unpublished_rows_and_replacement_versions
                                                       lineage_bindings.Change(replacement)])
         assert lineage_pending.advance_preparation(conn, changed)
 
+        assert lineage_bindings.first_claims(conn, ["citer", "no-claims"]) == ([original], [("citer", ("middle", 1))])
         assert lineage_bindings.current_slice(conn, "citer", limit=1) == ((), ("draft", 2))
         assert lineage_bindings.current_slice(conn, "citer", ("draft", 2), limit=1) == ((original,), ("middle", 1))
         assert lineage_bindings.current_slice(conn, "citer", ("middle", 1), limit=1) == ((), ("middle", 2))

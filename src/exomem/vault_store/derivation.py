@@ -38,6 +38,7 @@ from . import dependency_pass, derive, lineage_receipts, mode, read, rederive, r
 
 if TYPE_CHECKING:
     from ..collection_store.writer import CollectionWriter
+    from .sensitivity_job import Runner
 
 log = logging.getLogger(__name__)
 
@@ -286,6 +287,8 @@ def started(root: Path, writer: CollectionWriter) -> None:
         tx.execute("UPDATE store_derivation_queue SET retry_at = NULL WHERE retry_at IS NOT NULL")
         waiting = tx.execute("SELECT 1 FROM store_derivation_queue LIMIT 1").fetchone() is not None
         waiting = waiting or lineage_receipts.due(tx)
+        lineage = _lineage(writer)
+        waiting = waiting or (lineage is not None and lineage.due(tx))
     if waiting:
         owe(root)
 
@@ -605,6 +608,14 @@ class Drained:
     dependency_batches: int = 0
 
 
+def _lineage(writer: CollectionWriter) -> Runner | None:
+    from . import sensitivity_job
+
+    if writer.handle.sensitivity_job is None and sensitivity_job.installed(writer.connection):
+        writer.handle.sensitivity_job = sensitivity_job.Runner()
+    return writer.handle.sensitivity_job
+
+
 def drain(
     root: Path, writer: CollectionWriter, *, deadline: float | None = None, from_revision: int = 0
 ) -> Drained:
@@ -628,6 +639,7 @@ def drain(
         _OWED.pop(root, None)
     with scope(root):
         _advance(root, writer)
+        lineage = _lineage(writer) if from_revision == 0 else None
         while not result.stopped and (deadline is None or time.monotonic() < deadline):
             if deadline is not None and time.monotonic() + next_dependency_cost >= deadline:
                 yielded = True
@@ -637,11 +649,16 @@ def drain(
                 if from_revision == 0 and lineage_receipts.due(writer.connection):
                     with writer.handle.transaction(collection_free=True) as tx:
                         settled_receipts = lineage_receipts.settle(tx)
-                    if deadline is not None and time.monotonic() >= deadline:
-                        break
+                    if settled_receipts and lineage is not None:
+                        lineage.receipts_changed()
+                if deadline is not None and time.monotonic() >= deadline:
+                    break
+                advancing = lineage is not None and lineage.advance(writer)
+                if deadline is not None and time.monotonic() >= deadline:
+                    break
                 batch = _next_batch(writer, from_revision)
                 if not batch:
-                    if settled_receipts:
+                    if settled_receipts or advancing:
                         continue
                     break
                 began, dependency_batches = time.monotonic(), result.dependency_batches
@@ -679,6 +696,8 @@ def _owe_remaining(root: Path, writer: CollectionWriter, *, stopped: bool) -> bo
             (_stamp(_now()),),
         ).fetchone()
         due_now = due_now or lineage_receipts.due(writer.connection)
+        lineage = _lineage(writer)
+        due_now = due_now or (lineage is not None and lineage.due(writer.connection))
     except Exception:  # noqa: BLE001 - a store that cannot be read is retried from its next start
         log.debug("the derivation queue could not be read after a drain", exc_info=True)
         return False

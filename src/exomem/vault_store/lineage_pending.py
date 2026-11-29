@@ -276,6 +276,29 @@ class WorkSlice:
     proved: int
 
 
+Membership = tuple[str, int]
+
+
+def next_intent(conn: Connection, after: int, head: int) -> tuple[int, bool] | None:
+    """Find one committed intent and whether it still needs graph receipts."""
+    row = conn.execute(
+        "SELECT intent.generation, EXISTS (SELECT 1 FROM lineage_intent_work WHERE generation = intent.generation) "
+        "FROM lineage_intents AS intent WHERE state = 'sealed' AND generation > ? AND generation <= ? "
+        "ORDER BY generation LIMIT 1",
+        (after, head),
+    ).fetchone()
+    return (row[0], bool(row[1])) if row is not None else None
+
+
+def member_slice(conn: Connection, after: Membership) -> list[Membership]:
+    """Page over membership rows, counting unpublished rows against the work limit."""
+    return conn.execute(
+        "SELECT identity, generation FROM lineage_pending WHERE (identity, generation) > (?, ?) "
+        "ORDER BY identity, generation LIMIT ?",
+        (*after, derivation.BATCH_PAGES),
+    ).fetchall()
+
+
 def prove_work(tx: Connection, generation: int, after: lineage_receipts.Receipt = ("", 0)) -> WorkSlice:
     """Consume one bounded slice of positively proved work for a committed intent."""
     if not tx.in_transaction:
@@ -330,14 +353,43 @@ def ready_to_publish(conn: Connection, generation: int, snapshot: int, identitie
 
 def retire_published(tx: Connection, generation: int, identities: Sequence[str]) -> None:
     """Retire verified members in the transaction that stores their effective classes."""
+    if identities:
+        retire_members(tx, [(identity, generation) for identity in identities])
+    else:
+        finish_intents(tx, [generation])
+
+
+def ready_members(conn: Connection, snapshot: int, members: Sequence[Membership]) -> bool:
+    """Check exact memberships and positive intent readiness in one bounded join."""
+    return conn.execute(
+        "SELECT generation = ?1 AND NOT EXISTS (SELECT 1 FROM json_each(?2) AS wanted "
+        "LEFT JOIN lineage_pending AS pending ON pending.identity = wanted.value->>0 "
+        "AND pending.generation = wanted.value->>1 "
+        "LEFT JOIN lineage_intents AS intent ON intent.generation = pending.generation "
+        "WHERE pending.generation IS NULL OR pending.generation <= lineage_head.watermark "
+        "OR pending.generation > ?1 OR intent.state IS NOT 'sealed' "
+        "OR EXISTS (SELECT 1 FROM lineage_intent_work WHERE generation = pending.generation)) "
+        "FROM lineage_head WHERE singleton = 1",
+        (snapshot, json.dumps(members)),
+    ).fetchone()[0] == 1
+
+
+def retire_members(tx: Connection, members: Sequence[Membership]) -> None:
     tx.execute(
-        "DELETE FROM lineage_pending WHERE generation = ? AND identity IN (SELECT value FROM json_each(?))",
-        (generation, json.dumps(identities)),
+        "DELETE FROM lineage_pending WHERE (identity, generation) IN "
+        "(SELECT value->>0, value->>1 FROM json_each(?))",
+        (json.dumps(members),),
     )
+    finish_intents(tx, list(dict.fromkeys(generation for _, generation in members)))
+
+
+def finish_intents(tx: Connection, generations: Sequence[int]) -> None:
     finished = tx.execute(
-        "UPDATE lineage_intents SET state = 'complete' WHERE generation = ?1 AND NOT EXISTS ("
-        "SELECT 1 FROM lineage_pending WHERE generation = ?1)",
-        (generation,),
+        "UPDATE lineage_intents AS intent SET state = 'complete' WHERE generation IN (SELECT value FROM json_each(?)) "
+        "AND state = 'sealed' AND generation <= (SELECT generation FROM lineage_head WHERE singleton = 1) "
+        "AND NOT EXISTS (SELECT 1 FROM lineage_pending WHERE generation = intent.generation) "
+        "AND NOT EXISTS (SELECT 1 FROM lineage_intent_work WHERE generation = intent.generation)",
+        (json.dumps(generations),),
     ).rowcount
     if finished:
         tx.execute(

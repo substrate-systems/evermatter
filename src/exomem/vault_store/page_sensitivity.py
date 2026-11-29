@@ -80,14 +80,7 @@ def publish(
     The derivation owner supplies the exact versions it used to compute the classes. The
     canonical snapshot generation also binds the authorized edges used for that computation.
     """
-    if not tx.in_transaction:
-        raise ValueError("Sensitivity publication requires the derivation writer's transaction.")
-    identities = [result.version.identity for result in results]
-    paths = [result.version.path for result in results if result.version.path is not None]
-    if len(results) > derivation.BATCH_PAGES or len(set(identities)) != len(results) or len(set(paths)) != len(paths):
-        raise ValueError("A sensitivity batch needs distinct outputs within the store's page limit.")
-    if any(result.classes is not None and result.version.path is None for result in results):
-        raise ValueError("A retired page cannot carry classes.")
+    identities = _publication_identities(tx, results)
     if not lineage_pending.ready_to_publish(tx, intent, snapshot, identities):
         return False
     source_versions = [source.version for source in sources]
@@ -99,6 +92,35 @@ def publish(
     _replace(tx, snapshot, results)
     lineage_pending.retire_published(tx, intent, identities)
     return True
+
+
+def publish_derived(
+    tx: Connection, snapshot: int, results: Sequence[Result], members: Sequence[lineage_pending.Membership],
+) -> bool:
+    """Publish work from the store's single calculation after it rechecks its canonical fence."""
+    identities = _publication_identities(tx, results)
+    if (len(members) > derivation.BATCH_PAGES or len(set(members)) != len(members)
+            or {identity for identity, _ in members} != set(identities)):
+        raise ValueError("A sensitivity batch requires bounded, exact memberships for its outputs.")
+    if not lineage_pending.ready_members(tx, snapshot, members):
+        return False
+    if not page_lifetimes.matches(tx, [result.version for result in results]):
+        return False
+    _replace(tx, snapshot, results)
+    lineage_pending.retire_members(tx, members)
+    return True
+
+
+def _publication_identities(tx: Connection, results: Sequence[Result]) -> list[str]:
+    if not tx.in_transaction:
+        raise ValueError("Sensitivity publication requires the derivation writer's transaction.")
+    identities = [result.version.identity for result in results]
+    paths = [result.version.path for result in results if result.version.path is not None]
+    if len(results) > derivation.BATCH_PAGES or len(set(identities)) != len(results) or len(set(paths)) != len(paths):
+        raise ValueError("A sensitivity batch needs distinct outputs within the store's page limit.")
+    if any(result.classes is not None and result.version.path is None for result in results):
+        raise ValueError("A retired page cannot carry classes.")
+    return identities
 
 
 def _replace(tx: Connection, snapshot: int, results: Sequence[Result]) -> None:

@@ -98,6 +98,16 @@ def current(conn: Connection, identities: Sequence[str]) -> tuple[Binding, ...]:
     return tuple(Binding(*row) for row in rows)
 
 
+_SLICE = (
+    "SELECT claim, born, target FROM lineage_bindings INDEXED BY lineage_binding_live "
+    "WHERE dependent = {dependent} AND retired IS NULL AND (claim, born) > ({after}) "
+    "UNION ALL "
+    "SELECT claim, born, target FROM lineage_bindings INDEXED BY lineage_binding_retired "
+    "WHERE retired = {retired} AND retired IS NOT NULL AND dependent = {dependent} "
+    "AND (claim, born) > ({after}) ORDER BY claim, born LIMIT {limit}"
+)
+
+
 def current_slice(
     conn: Connection, dependent: str, after: tuple[str, int] = ("", 0), *, limit: int,
 ) -> tuple[tuple[Binding, ...], tuple[str, int] | None]:
@@ -105,19 +115,33 @@ def current_slice(
     if not conn.in_transaction or limit < 1:
         raise ValueError("Binding slices require a pinned store snapshot and a positive limit.")
     generation, = conn.execute("SELECT generation FROM lineage_head WHERE singleton = 1").fetchone()
-    window = conn.execute(
-        "SELECT claim, born, target FROM lineage_bindings INDEXED BY lineage_binding_live "
-        "WHERE dependent = ?1 AND retired IS NULL AND (claim, born) > (?2, ?3) "
-        "UNION ALL "
-        "SELECT claim, born, target FROM lineage_bindings INDEXED BY lineage_binding_retired "
-        "WHERE retired = ?4 AND retired IS NOT NULL AND dependent = ?1 AND (claim, born) > (?2, ?3) "
-        "ORDER BY claim, born LIMIT ?5",
-        (dependent, *after, generation + 1, limit),
-    ).fetchall()
+    window = conn.execute(_SLICE.format(dependent="?1", after="?2, ?3", retired="?4", limit="?5"),
+                          (dependent, *after, generation + 1, limit)).fetchall()
     # A claim can have a committed and a draft version on opposite sides of the cursor.
     bindings = tuple(Binding(dependent, claim, target) for claim, born, target in window if born <= generation)
     cursor = (window[-1][0], window[-1][1]) if len(window) == limit else None
     return bindings, cursor
+
+
+def first_claims(
+    conn: Connection, identities: Sequence[str],
+) -> tuple[list[Binding], list[tuple[str, tuple[str, int]]]]:
+    """Read up to two claim slots per page in one query. Page past filled slices separately."""
+    if not conn.in_transaction:
+        raise ValueError("Binding slices require a pinned store snapshot.")
+    first = _SLICE.format(dependent="wanted.value", after="'', 0", retired="head.generation + 1", limit="2")
+    bindings, continuation = [], []
+    for identity, generation, raw in conn.execute(
+        "SELECT wanted.value, head.generation, (SELECT json_group_array(json_array(claim, born, target)) "
+        f"FROM ({first})) FROM lineage_head AS head CROSS JOIN json_each(?) AS wanted WHERE head.singleton = 1",
+        (json.dumps(identities),),
+    ):
+        rows = json.loads(raw)
+        if len(rows) == 2:
+            claim, born, _ = rows[-1]
+            continuation.append((identity, (claim, born)))
+        bindings.extend(Binding(identity, claim, target) for claim, born, target in rows if born <= generation)
+    return bindings, continuation
 
 
 def discard_slice(tx: Connection, generation: int, limit: int) -> bool:

@@ -99,7 +99,8 @@ class Flow:
                     yield True
             yield True
         for binding in bindings:
-            if self._pages[binding.dependent].version.path is not None:
+            dependent = self._pages.get(binding.dependent)
+            if dependent is not None and dependent.version.path is not None:
                 if binding.target is not None:
                     reverse[binding.target].add(binding.dependent)
                 elif _Proof.UNRESOLVED not in self._classes[binding.dependent].missing_proof:

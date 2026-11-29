@@ -296,6 +296,8 @@ class WriterConnection:
         # reconciled on first use, so a new handle, as after a takeover, reconciles again.
         self.derived: Any = None
         self.view_census: Any = None
+        # In-flight sensitivity work resumes from durable memberships if this handle closes.
+        self.sensitivity_job: Any = None
         # Read-only connections this tenure lends to any thread; closed first by ``close``.
         self.readers = ReaderPool(path)
 
@@ -440,6 +442,7 @@ class WriterConnection:
     def close(self) -> None:
         if not self._closed:
             self._release_cache = None
+            self.sensitivity_job = None
             # Before the writer's own connection: an open reader keeps the last commits in the WAL.
             self.readers.close()
             for reader in self.import_readers.values():

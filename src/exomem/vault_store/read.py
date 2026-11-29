@@ -698,7 +698,16 @@ def vault_triple(conn: Connection, revision: int) -> tuple[int, int, str]:
 
 
 def _triple(conn: Connection, statement: str, revision: int) -> tuple[int, int, str]:
-    count, rows = conn.execute(statement).fetchone()
+    return catalogue_triple(conn.execute(statement).fetchone(), revision)
+
+
+def vault_catalogue_facts(conn: Connection) -> tuple[int, str | None]:
+    """The inputs shared by revisions that did not change the vault catalogue."""
+    return conn.execute(_VAULT_PAGES).fetchone()
+
+
+def catalogue_triple(facts: tuple[int, str | None], revision: int) -> tuple[int, int, str]:
+    count, rows = facts
     return (count, revision, f"store:{revision}:{rows}:parser:{semantic_index.PARSER_VERSION}")
 
 
