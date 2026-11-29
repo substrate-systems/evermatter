@@ -1045,6 +1045,29 @@ def test_a_note_citing_a_classified_source_carries_and_then_inherits_its_classes
     assert stored_note()[1] == frozenset({"health", "financial", "identity"})
 
 
+def test_a_class_on_a_page_the_graph_does_not_index_is_refused(served, writer):  # noqa: F811
+    """No dependent could inherit it, so the write says where to save the page instead."""
+    import pytest
+
+    from exomem.governance.principal import library_scope
+
+    outside = "Knowledge Base/_trash/Loose.md"
+    with library_scope(), pytest.raises(Exception, match="SENSITIVITY_PAGE_UNTRACKED"):
+        vault_module.batch_atomic_write(
+            [planned(served, outside, "---\ntype: note\nsensitivity: [health]\n---\n# Loose\n")],
+            vault_root=served, post_commit_fanout=False)
+    with read.request_snapshot(served), read.snapshot(served) as view:
+        assert view.page(outside) is None
+
+    # A page classified before the rule, as an older writer left it: the release check names it.
+    from exomem import doctor
+
+    write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "older writer", lineage_planned=True, puts=(
+        write.PagePut(outside, b"---\ntype: note\nsensitivity: [health]\n---\n# Loose\n"),)))
+    check = doctor._check_sensitivity_lineage(served)
+    assert check.status == "warn" and check.details["untracked_paths"] == [outside], check
+
+
 def test_a_source_recovered_from_the_trash_passes_its_live_classes_on_again(served, writer):  # noqa: F811
     """While trashed, the Source's tombstone keeps its classes on the note; once back, the live page does."""
     from exomem.governance.principal import library_scope
@@ -1101,6 +1124,10 @@ def test_a_note_bound_to_a_deleted_unresolved_source_resolves_once_its_claim_is_
         derivation.drain(served, writer)
         vault_module.batch_atomic_write([planned(served, note_path, cited)], vault_root=served, post_commit_fanout=False)
         derivation.drain(served, writer)
+    from exomem import doctor
+
+    # The release check names the legacy Source, which a class policy withholds until the owner re-saves it.
+    assert source in doctor._check_sensitivity_lineage(served).details["unresolved_paths"]
     # Deleting the unresolved Source leaves an unresolved tombstone.
     write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "remove", deletes=(write.PageDelete(source),)))
 
