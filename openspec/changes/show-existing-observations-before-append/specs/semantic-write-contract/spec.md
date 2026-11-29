@@ -2,11 +2,11 @@
 
 ### Requirement: Read existing observations before adding to a populated category
 
-If the caller can read the target note's complete unit view and the requested category already contains an observation, a new append SHALL require the proof issued with that view at the current note version. The caller SHALL be able to add a distinct observation after the read.
+If the caller can read the note's units and the requested category already contains an observation, a new append SHALL require the proof issued by a bounded read of the current category. The caller SHALL be able to add a distinct observation after the read.
 
 #### Scenario: Blind repeat or paraphrase
-- **WHEN** a caller adds an observation to a populated category without proof from the complete unit read
-- **THEN** the response SHALL say nothing was saved and instruct the caller to read the note's units and compare the same category before retrying
+- **WHEN** a caller adds an observation to a populated category without proof from a current category read
+- **THEN** the response SHALL say nothing was saved and instruct the caller to read and compare the requested category before retrying
 - **AND** a hash or identifier from a write response SHALL NOT serve as the read proof
 
 #### Scenario: Preview a new append without proof
@@ -18,17 +18,28 @@ If the caller can read the target note's complete unit view and the requested ca
 - **THEN** the existing governed write checks SHALL apply without this read requirement
 
 #### Scenario: Distinct observation after a read
-- **WHEN** the caller confirms a distinct observation with the proof from the current complete unit read of the target note
+- **WHEN** the caller confirms a distinct observation with the proof from the current category read of the target note for that text
 - **THEN** the writer SHALL admit it under the normal write checks
 - **AND** each prior observation SHALL keep its identity and content
 
 #### Scenario: Concurrent change after the read
-- **WHEN** the note changes after the unit read and before the append
+- **WHEN** the note or the selected vocabulary changes after the category read and before the append commits
 - **THEN** the proof from the earlier version SHALL allow no append, even if the category is now empty
 - **AND** the response SHALL instruct the caller to read the current units before retrying
 
+#### Scenario: A large category takes multiple pages
+- **WHEN** the category or an individual observation exceeds one response
+- **THEN** the first response SHALL fit the response budget, show relevant prior units with an exact text match first when available, and issue proof
+- **AND** an incomplete response SHALL identify the omission and offer a continuation
+- **AND** a distinct observation SHALL be able to save after the first page, without reading further pages
+- **AND** no page SHALL include the full note body
+
+#### Scenario: The view changes between pages
+- **WHEN** the caller continues from an older note, vocabulary, or admitted view
+- **THEN** the reader SHALL ask the caller to restart the category read and return no proof
+
 #### Scenario: Unit view is unavailable to the caller
-- **WHEN** the complete unit view is unavailable under read policy or current vocabulary definitions
+- **WHEN** the category view is unavailable under read policy or current vocabulary definitions
 - **THEN** the writer SHALL apply the existing write checks without introducing a read requirement for that caller
 - **AND** withheld observations SHALL have no effect on the response
 

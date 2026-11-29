@@ -6,8 +6,8 @@ An assistant can append a finding that an existing note already contains. A new 
 
 ## What changes
 
-- **BREAKING** A caller with a complete unit view must read it and pass back its proof before adding to a populated category.
-- Return an actionable refusal when the proof is missing or stale. A deliberate addition can save after the caller reviews the prior observations.
+- **BREAKING** A caller who can read the note's units must read the current category and pass back its proof before adding to it.
+- Use the existing tool for a bounded category read and offer further pages. Return an actionable refusal when the proof is missing or stale. A deliberate addition can save after the caller reviews the prior observations.
 - Preserve existing receipts and replay for writes that already committed.
 
 ## Capabilities
