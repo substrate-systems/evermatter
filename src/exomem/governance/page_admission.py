@@ -12,10 +12,10 @@ import json
 import sqlite3
 import threading
 from collections import OrderedDict
-from dataclasses import asdict, fields
+from dataclasses import asdict, fields, replace
 from pathlib import Path
 
-from .. import document_containers, find_corpus, vault
+from .. import document_containers, find_corpus, sensitivity_classes, vault
 from ..find_types import ParsedPage
 from ..kbdir import managed_root_rel
 from . import bridges, membership, raw_protection
@@ -92,6 +92,9 @@ def replace_row(
     if raw is None or ownership.classify(path) is not ownership.Ownership.PAGE:
         return
     subject = None if page is None else asdict(membership.markdown_subject(page))
+    if subject is not None:
+        # Citation changes can change classes without changing these page facts.
+        del subject[sensitivity_classes.FIELD]
     conn.execute(
         "INSERT INTO page_admission(path, sha256, facts_version, simple, subject) VALUES (?, ?, ?, ?, ?)",
         (path, hashlib.sha256(raw).hexdigest(), FACTS_VERSION, simple_page(path, raw, page),
@@ -114,7 +117,7 @@ def derive_files(root: Path, conn: sqlite3.Connection) -> None:
 
 
 #: The subject's fields and which of them hold a flag, read once: a request decodes one subject per page.
-_SUBJECT_FIELDS = frozenset(field.name for field in fields(membership.MarkdownSubject))
+_SUBJECT_FIELDS = frozenset(field.name for field in fields(membership.MarkdownSubject)) - {sensitivity_classes.FIELD}
 _SUBJECT_FLAGS = frozenset(field.name for field in fields(membership.MarkdownSubject) if field.type == "bool")
 
 
@@ -214,8 +217,15 @@ def _resolve(
     root: Path, policy: Policy, memo: dict, facts: dict, scopes: dict, pending: dict[str, tuple],
 ) -> None:
     """Fill the request's `scopes` for `pending` pages, evaluating only subjects that no earlier request did."""
-    header = _scope_header(root, policy, memo)
-    held = _SCOPE_MEMOS.get(str(root))
+    class_policy = bool(policy.sensitivity_scopes)
+    proofs = {}
+    if class_policy:
+        try:
+            proofs = membership.sensitivity_proofs(root, {path: fact[0] for path, fact in pending.items()})
+        except membership.MembershipUnresolved:
+            pass  # Every class-policy candidate remains unresolved in this pinned snapshot.
+    header = None if class_policy else _scope_header(root, policy, memo)
+    held = None if class_policy else _SCOPE_MEMOS.get(str(root))
     # No lock for the reads: one lookup is atomic, and a map under another header is never read.
     known = held.entries if held is not None and held.header == header else {}
     touched, fresh = [], {}
@@ -230,13 +240,16 @@ def _resolve(
         except (TypeError, ValueError):
             facts[path] = None  # Malformed derived state cannot supply a visibility proof.
             continue
+        if (proof := proofs.get(path)) is not None:
+            subject = replace(subject, sensitivity=proof.classes.effective)
         try:
             found = membership.evaluate_subject(root, subject, policy)
         except membership.MembershipUnresolved:
             found = None  # Unresolved stays unresolved: an empty set would release the page as unscoped.
         scopes[(path, sha256)] = found
-        fresh[text] = (path, found)
-    if touched or fresh:
+        if header is not None:
+            fresh[text] = (path, found)
+    if header is not None and (touched or fresh):
         _remember(root, header, touched, fresh)
 
 

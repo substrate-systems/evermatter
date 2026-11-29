@@ -21,8 +21,8 @@ from exomem.vocabulary import instances
 
 def _schema(conn: sqlite3.Connection) -> None:
     conn.execute("CREATE TABLE store_pages (path TEXT PRIMARY KEY, revision INTEGER NOT NULL, frontmatter_json TEXT, "
-                 "body BLOB NOT NULL DEFAULT X'23204e6f74650a')")
-    conn.execute("CREATE INDEX store_pages_meta ON store_pages(path, revision, frontmatter_json)")
+                 "body BLOB NOT NULL DEFAULT X'23204e6f74650a', sha256 TEXT NOT NULL DEFAULT 'fixture-hash')")
+    conn.execute("CREATE INDEX store_pages_meta ON store_pages(path, revision, frontmatter_json, sha256)")
     conn.execute("CREATE TABLE store_derivation_queue (path TEXT PRIMARY KEY, revision INTEGER)")
     page_lifetimes.create_schema(conn)
     lineage_pending.create_schema(conn)
@@ -106,6 +106,26 @@ def test_changed_output_or_input_version_keeps_the_intent_pending():
         assert page_sensitivity.current(conn, [("citer.md", "citer")]) == {
             ("citer.md", "citer"): page_sensitivity.Current(unclassified, intent),
         }
+
+
+def test_a_class_proof_names_one_canonical_page_revision_and_representation():
+    with closing(sqlite3.connect(":memory:")) as conn, conn:
+        _schema(conn)
+        page = page_lifetimes.Stamp("report", "report.md", 1)
+        _pages(conn, page)
+        classes = page_sensitivity.Classes(frozenset(), frozenset())
+        page_sensitivity.seed_missing(conn, [page_sensitivity.Result(page, classes)])
+        assert page_sensitivity.for_representations(conn, {"report.md": "other-hash"}) == {}
+        assert page_sensitivity.for_representations(conn, {"report.md": "fixture-hash"}) == {
+            "report.md": page_sensitivity.Current(classes, 0),
+        }
+
+        conn.execute("UPDATE page_sensitivity SET effective = '[7]' WHERE path = 'report.md'")
+        assert page_sensitivity.for_representations(conn, {"report.md": "fixture-hash"}) == {}
+        conn.execute("UPDATE page_sensitivity SET effective = '[]' WHERE path = 'report.md'")
+
+        conn.execute("UPDATE store_pages SET revision = 2 WHERE path = 'report.md'")
+        assert page_sensitivity.for_representations(conn, {"report.md": "fixture-hash"}) == {}
 
 
 def test_completed_later_members_are_current_while_the_oldest_intent_stalls():

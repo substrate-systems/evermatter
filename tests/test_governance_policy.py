@@ -48,6 +48,43 @@ _RULE_A = (
 )
 
 
+@pytest.mark.parametrize("selector", [
+    "sensitivity: [health]\npaths: []\n",
+    "sensitivity: [health]\nresidual: true\n",
+    "exclude:\n  sensitivity: [health]\n",
+    "sensitivity: []\n",
+    "sensitivity:\n",
+])
+def test_sensitivity_scope_refuses_other_selectors_exclusions_and_empty_classes(selector):
+    document = f"governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FAV\n{selector}"
+    assert policy.compile_documents({"scopes/class.yaml": document.encode()}).blocked
+
+
+def test_sensitivity_scope_round_trips_and_names_the_store_requirement(vault):
+    document = "governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FAV\nsensitivity: [Health, health]\n"
+    compiled = policy.compile_documents({"scopes/class.yaml": document.encode()})
+    [scope] = compiled.sensitivity_scopes
+    assert scope.sensitivity == ("health",)
+    portable = policy.protective_scope_documents(compiled, frozenset({scope.id}))
+    assert policy.compile_protective_scopes(portable).scopes[scope.id].sensitivity == ("health",)
+
+    _write(vault, "scopes", "class", document)
+    refused = policy.load(vault)
+    assert refused.blocked
+    assert refused.findings[0]["code"] == "SENSITIVITY_STORE_REQUIRED"
+    assert "canonical vault store" in refused.findings[0]["detail"]
+
+
+def test_a_file_vault_keeps_its_previous_policy_when_a_class_scope_is_refused(vault):
+    _write(vault, "scopes", "report", _SCOPE_A)
+    original = policy.load(vault)
+    _write(vault, "scopes", "report", _SCOPE_A.replace('paths: ["Projects/AcmeCo/**"]', "sensitivity: [health]"))
+    kept = policy.load(vault)
+    assert kept.fingerprint == original.fingerprint
+    assert kept.scopes == original.scopes
+    assert kept.findings[0]["code"] == "SENSITIVITY_STORE_REQUIRED"
+
+
 class _UnhashablePolicyValue:
     __hash__ = None
 

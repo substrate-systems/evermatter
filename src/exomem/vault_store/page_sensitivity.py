@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from sqlite3 import Connection
 
@@ -44,6 +44,7 @@ def create_schema(tx: Connection) -> None:
     tx.execute("""CREATE TABLE IF NOT EXISTS page_sensitivity (
         path TEXT PRIMARY KEY,
         identity TEXT NOT NULL UNIQUE,
+        page_revision INTEGER NOT NULL CHECK (page_revision >= 0),
         effective TEXT CHECK (json_type(effective) = 'array'),
         inherited TEXT CHECK (json_type(inherited) = 'array'),
         generation INTEGER NOT NULL CHECK (generation >= 0),
@@ -57,10 +58,10 @@ def seed_missing(tx: Connection, results: Sequence[Result]) -> None:
         return
     assert all(result.version.path is not None for result in results)
     tx.execute(
-        "INSERT INTO page_sensitivity(path, identity, effective, inherited, generation) "
-        "SELECT value->>0, value->>1, value->>2, value->>3, 0 FROM json_each(?) WHERE 1 "
+        "INSERT INTO page_sensitivity(path, identity, page_revision, effective, inherited, generation) "
+        "SELECT value->>0, value->>1, value->>2, value->>3, value->>4, 0 FROM json_each(?) WHERE 1 "
         "ON CONFLICT DO NOTHING",
-        (json.dumps([(result.version.path, result.version.identity, *_encoded(result.classes))
+        (json.dumps([(result.version.path, result.version.identity, result.version.revision, *_encoded(result.classes))
                      for result in results]),),
     )
 
@@ -69,6 +70,19 @@ def _encoded(classes: Classes | None) -> tuple[str | None, str | None]:
     if classes is None:
         return None, None
     return json.dumps(sorted(classes.effective)), json.dumps(sorted(classes.inherited))
+
+
+def _decoded(effective: str | None, inherited: str | None) -> Classes | None:
+    if effective is None or inherited is None:
+        return None
+    try:
+        local, carried = json.loads(effective), json.loads(inherited)
+    except ValueError:
+        return None
+    if any(not isinstance(keys, list) or any(not isinstance(key, str) or not key for key in keys)
+           for keys in (local, carried)):
+        return None
+    return Classes(frozenset(local), frozenset(carried))
 
 
 def publish(
@@ -136,7 +150,7 @@ def _replace(tx: Connection, snapshot: int, results: Sequence[Result]) -> None:
         effective, inherited = _encoded(result.classes)
         old = previous.get(result.version.identity)
         generation = old[1] if old is not None and old[0] == effective else snapshot
-        written.append((result.version.path, result.version.identity, effective, inherited, generation))
+        written.append((result.version.path, result.version.identity, result.version.revision, effective, inherited, generation))
     # Clear replaced names first so a batch can swap two paths while keeping each identity's generation.
     tx.execute(
         "DELETE FROM page_sensitivity WHERE path IN (SELECT value FROM json_each(?))",
@@ -147,9 +161,10 @@ def _replace(tx: Connection, snapshot: int, results: Sequence[Result]) -> None:
         (json.dumps([result.version.identity for result in results if result.version.path is None]),),
     )
     tx.execute(
-        "INSERT INTO page_sensitivity(path, identity, effective, inherited, generation) "
-        "SELECT value->>0, value->>1, value->>2, value->>3, value->>4 FROM json_each(?) WHERE 1 "
-        "ON CONFLICT(identity) DO UPDATE SET path = excluded.path, effective = excluded.effective, "
+        "INSERT INTO page_sensitivity(path, identity, page_revision, effective, inherited, generation) "
+        "SELECT value->>0, value->>1, value->>2, value->>3, value->>4, value->>5 FROM json_each(?) WHERE 1 "
+        "ON CONFLICT(identity) DO UPDATE SET path = excluded.path, page_revision = excluded.page_revision, "
+        "effective = excluded.effective, "
         "inherited = excluded.inherited, generation = excluded.generation",
         (json.dumps(written),),
     )
@@ -159,6 +174,20 @@ def current(conn: Connection, subjects: Sequence[Subject]) -> dict[Subject, Curr
     """Return proven subjects. A missing result means unresolved, even for an unclassified page."""
     return {subject: Current(classes, generation) for subject, (classes, generation) in _rows(conn, subjects).items()
             if classes is not None}
+
+
+def for_representations(conn: Connection, hashes: Mapping[str, str]) -> dict[str, Current]:
+    """Return current classes for the exact page representations in this pinned snapshot."""
+    if not conn.in_transaction:
+        raise ValueError("Sensitivity reads require a pinned store snapshot.")
+    subjects = conn.execute(
+        "SELECT live.path, live.identity FROM json_each(?) AS wanted "
+        "CROSS JOIN store_pages AS page INDEXED BY store_pages_meta "
+        "ON page.path = wanted.key AND page.sha256 = wanted.value "
+        "CROSS JOIN store_page_lifetimes AS live ON live.path = page.path",
+        (json.dumps(dict(hashes)),),
+    ).fetchall()
+    return {path: proof for (path, _), proof in current(conn, subjects).items()}
 
 
 def source_proofs(conn: Connection, identities: Sequence[str]) -> dict[str, SourceProof]:
@@ -187,11 +216,9 @@ def _rows(conn: Connection, subjects: Sequence[Subject]) -> dict[Subject, tuple[
         "SELECT held.path, held.identity, held.effective, held.inherited, held.generation FROM json_each(?) AS wanted "
         "CROSS JOIN page_sensitivity AS held ON held.path = wanted.value->>0 AND held.identity = wanted.value->>1 "
         "CROSS JOIN store_page_lifetimes AS live ON live.identity = held.identity AND live.path = held.path "
-        "CROSS JOIN store_pages AS page INDEXED BY store_pages_meta ON page.path = live.path "
+        "CROSS JOIN store_pages AS page INDEXED BY store_pages_meta "
+        "ON page.path = live.path AND page.revision = held.page_revision "
         "WHERE EXISTS (SELECT 1 FROM lineage_head WHERE singleton = 1)",
         (json.dumps([(path, identity) for path, identity in subjects if identity not in pending]),),
     )
-    return {(path, identity): (
-        Classes(frozenset(json.loads(effective)), frozenset(json.loads(inherited))) if effective is not None else None,
-        gen,
-    ) for path, identity, effective, inherited, gen in rows}
+    return {(path, identity): (_decoded(effective, inherited), gen) for path, identity, effective, inherited, gen in rows}

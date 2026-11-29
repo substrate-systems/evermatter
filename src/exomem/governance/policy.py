@@ -40,8 +40,9 @@ from typing import Any
 
 import yaml
 
-from .. import held_fs, memory_refs, reserved_paths
+from .. import held_fs, memory_refs, reserved_paths, sensitivity_classes
 from ..kbdir import managed_join, managed_root, managed_split_parts
+from ..vocabulary import registry
 from . import artifact_census
 from . import store as store_module
 
@@ -71,7 +72,9 @@ def is_workflow_state_path(rel_path: str) -> bool:
     Doors write these records for every caller, and no audience is served them. Nothing compiles
     them as policy. The match is exact, so a variant spelling stays a policy path.
     """
-    from .. import relation_review  # the review folder is its owner's constant; a top-level import would cycle
+    from .. import (
+        relation_review,  # the review folder is its owner's constant; a top-level import would cycle
+    )
 
     parts = tuple(str(rel_path or "").split("/"))
     # These are canonical path components and fixed storage folders, not a vocabulary or a meaning classifier.
@@ -133,7 +136,8 @@ def is_conflict_copy(name: str) -> bool:
 # fail-closed floor, not "no governance in effect". See `_blocked`.
 BLOCKED_FINGERPRINT = "blocked"
 
-_SCOPE_SELECTOR_FIELDS = ("paths", "projects", "tags", "types", "classes", "refs")
+_SCOPE_METADATA_SELECTORS = ("paths", "projects", "tags", "types", "classes", "refs")
+_SCOPE_SELECTOR_FIELDS = (*_SCOPE_METADATA_SELECTORS, sensitivity_classes.FIELD)
 _SCOPE_ALLOWED_FIELDS = frozenset(
     {
         "governance_version",
@@ -146,7 +150,7 @@ _SCOPE_ALLOWED_FIELDS = frozenset(
         *_SCOPE_SELECTOR_FIELDS,
     }
 )
-_SCOPE_EXCLUDE_ALLOWED_FIELDS = frozenset(_SCOPE_SELECTOR_FIELDS)
+_SCOPE_EXCLUDE_ALLOWED_FIELDS = frozenset(_SCOPE_METADATA_SELECTORS)
 _RULE_ALLOWED_FIELDS = frozenset(
     {
         "governance_version",
@@ -286,6 +290,7 @@ class Scope:
     exclude_types: tuple[str, ...] = ()
     exclude_classes: tuple[str, ...] = ()
     exclude_refs: tuple[str, ...] = ()
+    sensitivity: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -361,6 +366,10 @@ class Policy:
     def residual_scope_id(self) -> str | None:
         """The one scope that selects what no other scope selects, if declared."""
         return next((key for key, scope in self.scopes.items() if scope.residual), None)
+
+    @functools.cached_property
+    def sensitivity_scopes(self) -> tuple[Scope, ...]:
+        return tuple(scope for scope in self.scopes.values() if scope.sensitivity)
 
     @property
     def blocked(self) -> bool:
@@ -797,7 +806,7 @@ def canonical_compiled_bytes(policy: Policy) -> bytes:
         # field existed keeps the authority bytes its stored digest was taken over.
         "scopes": [
             {key: value for key, value in dataclasses.asdict(scope).items()
-             if key != "residual" or value}
+             if key not in {"residual", sensitivity_classes.FIELD} or value}
             for _scope_id, scope in sorted(policy.scopes.items())
         ],
         "rules": [dataclasses.asdict(rule) for rule in policy.rules],
@@ -1314,6 +1323,9 @@ def _load_unguarded(vault_root: Path) -> Policy:
         release_grants=release_grants,
         findings=tuple(findings),
     )
+    compiled = _policy_for_vault(vault_root, compiled)
+    if compiled.blocked:
+        return compiled if cached is None else dataclasses.replace(cached[1], findings=compiled.findings)
     _CACHE[key] = (signature, compiled)
     return compiled
 
@@ -1399,12 +1411,38 @@ def load(vault_root: Path) -> Policy:
     """Load policy behind a non-creating seqlock-style authoring guard."""
     snapshot = _REQUEST_POLICIES.get()
     if snapshot is None:
-        return _load_guarded(vault_root)
+        return _policy_for_vault(vault_root, _load_guarded(vault_root))
     key = str(governance_root(Path(vault_root)))
     policy = snapshot.get(key)
     if policy is None:
-        policy = snapshot[key] = _load_guarded(vault_root)
+        policy = snapshot[key] = _policy_for_vault(vault_root, _load_guarded(vault_root))
     return policy
+
+
+def _policy_for_vault(vault_root: Path, compiled: Policy) -> Policy:
+    """Check whether the vault can enforce the compiled class selectors."""
+    if not compiled.sensitivity_scopes:
+        return compiled
+    from ..vault_store import mode
+
+    available, _ = mode.store_mode_or_unreadable(vault_root)
+    if not available:
+        return _blocked((_finding(
+            "SENSITIVITY_STORE_REQUIRED", compiled.sensitivity_scopes[0].source,
+            "Set up the canonical vault store to use sensitivity selectors.",
+        ),))
+    registered = set(sensitivity_classes.active_keys(vault_root))
+    unknown = tuple(_finding(
+        sensitivity_classes.UNKNOWN_CODE, f"{scope.source}:{sensitivity_classes.FIELD}",
+        f"Register these sensitivity classes first: {', '.join(sorted(set(scope.sensitivity) - registered))}.",
+    ) for scope in compiled.sensitivity_scopes if not registered.issuperset(scope.sensitivity))
+    if unknown:
+        return _blocked(unknown)
+    # The Phase B change removes this hold when every canonical writer and restricted read has the proof.
+    return _blocked((_finding(
+        "SENSITIVITY_STORE_PENDING", compiled.sensitivity_scopes[0].source,
+        "The canonical store cannot enforce sensitivity selectors yet.",
+    ),))
 
 
 def _load_guarded(vault_root: Path) -> Policy:
@@ -1667,13 +1705,19 @@ def protective_scope_documents(compiled: Policy, scope_ids: frozenset[str]) -> d
                 "governance_version": GOVERNANCE_VERSION, "id": scope_id, "residual": True,
             }
             continue
+        if scope.sensitivity:
+            documents[scope_id] = {
+                "governance_version": GOVERNANCE_VERSION, "id": scope_id,
+                sensitivity_classes.FIELD: sorted(set(scope.sensitivity)),
+            }
+            continue
         # Selector names belong to the canonical Scope schema, not host configuration.
         documents[scope_id] = {
             "governance_version": GOVERNANCE_VERSION,
             "id": scope_id,
-            **{field: sorted(set(getattr(scope, field))) for field in _SCOPE_SELECTOR_FIELDS},
+            **{field: sorted(set(getattr(scope, field))) for field in _SCOPE_METADATA_SELECTORS},
             "exclude": {field: sorted(set(getattr(scope, f"exclude_{field}")))
-                        for field in _SCOPE_SELECTOR_FIELDS},
+                        for field in _SCOPE_METADATA_SELECTORS},
         }
     return documents
 
@@ -1764,7 +1808,7 @@ def compile_prospective(
     return ProspectiveCompile(
         snapshot=snapshot,
         target_documents=target,
-        policy=compile_documents(target_documents),
+        policy=_policy_for_vault(vault_root, compile_documents(target_documents)),
     )
 
 
@@ -1934,6 +1978,16 @@ def _parse_scope(data: dict[str, Any], rel: str) -> tuple[Scope | None, list[dic
                 _finding("invalid_field", f"{rel}:residual", "residual must be a boolean")
             )
 
+    sensitivity: tuple[str, ...] = ()
+    if sensitivity_classes.FIELD in data:
+        field_path = f"{rel}:{sensitivity_classes.FIELD}"
+        raw = _as_str_tuple(data[sensitivity_classes.FIELD], rel, sensitivity_classes.FIELD, findings)
+        sensitivity = tuple(dict.fromkeys(map(registry.token, raw)))
+        if not sensitivity or "" in sensitivity:
+            findings.append(_finding("invalid_field", field_path, "sensitivity must name at least one class key"))
+        if any(field in data for field in (*_SCOPE_METADATA_SELECTORS, "exclude")):
+            findings.append(_finding("invalid_field", field_path, "sensitivity must be the only selector"))
+
     if doc_id is None:
         return None, findings
 
@@ -1956,6 +2010,7 @@ def _parse_scope(data: dict[str, Any], rel: str) -> tuple[Scope | None, list[dic
         exclude_types=_as_str_tuple(exclude.get("types"), rel, "exclude.types", findings),
         exclude_classes=_as_str_tuple(exclude.get("classes"), rel, "exclude.classes", findings),
         exclude_refs=_as_str_tuple(exclude.get("refs"), rel, "exclude.refs", findings),
+        sensitivity=sensitivity,
     )
     # Authoring foot-gun, reported rather than guessed at. A binary carries no
     # frontmatter, so `tags`/`types`/`classes`/`projects` cannot select one —

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 from contextlib import closing
 
 import pytest
@@ -15,9 +16,20 @@ from test_vault_store_rederive import settle_to_the_end
 
 from exomem import epistemic_graph, find, find_corpus, published_admission
 from exomem.collection_store import connection
-from exomem.governance import egress
+from exomem.governance import egress, membership, page_admission, policy
 from exomem.governance.principal import request_scope
-from exomem.vault_store import ownership, projector, read, rederive, verify, write
+from exomem.vault_store import (
+    derivation,
+    lineage_bindings,
+    lineage_pending,
+    ownership,
+    page_lifetimes,
+    projector,
+    read,
+    rederive,
+    verify,
+    write,
+)
 
 
 def participants(root):
@@ -34,6 +46,53 @@ def test_admission_default_batch_keeps_the_scalar_contract():
     assert admission.decide_many(["open", "closed"], True) == {
         "open": (True, True), "closed": (False, True),
     }
+
+
+def test_pinned_class_membership_changes_without_reparsing_the_dependent_page(
+    stored, writer, monkeypatch,  # noqa: F811
+):
+    class_scope, residual = "01ARZ3NDEKTSV4RRFFQ69G5FAV", "01ARZ3NDEKTSV4RRFFQ69G5FB0"
+    compiled = policy.compile_documents({
+        "scopes/classes.yaml": f"governance_version: 1\nid: {class_scope}\nsensitivity: [health]\n".encode(),
+        "scopes/rest.yaml": f"governance_version: 1\nid: {residual}\nresidual: true\n".encode(),
+    })
+    source, citer = "Knowledge Base/Notes/Seed.md", "Knowledge Base/Notes/Report.md"
+    write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "create pages", puts=(
+        write.PagePut(source, b"---\ntype: note\n---\n# Seed\n"),
+        write.PagePut(citer, b"---\ntype: note\n---\n# Report\n"),
+    )))
+    with read.request_snapshot(stored), read.snapshot(stored) as view:
+        identities = {path: lifetime.identity for path, lifetime in page_lifetimes.by_path(view.connection, [source, citer]).items()}
+        initial = view.page(citer)
+        parsed = find_corpus.parse_page(stored / citer, 0, stored, content=initial.body, resolved_relative=citer)
+        assert page_admission.scopes_many(stored, [citer], compiled) == {citer: frozenset({residual})}
+        assert membership.evaluate_snapshot(parsed, compiled, content_hash=initial.meta.sha256) == {residual}
+
+    preparation = lineage_pending.Preparation(0, "classify-source")
+    binding = lineage_bindings.Binding(identities[citer], "authored-source", identities[source])
+    with derivation.scope(stored), writer.handle.transaction() as tx:
+        lineage_pending.begin_preparation(tx, preparation)
+        lineage_pending.stage_members(tx, preparation, [identities[source]])
+        lineage_pending.stage_bindings(tx, preparation, [lineage_bindings.Change(binding)])
+        lineage_pending.stage_commit_work(tx, preparation, [source])
+        assert lineage_pending.advance_preparation(tx, preparation)
+    with monkeypatch.context() as stopped:
+        stopped.setattr(derivation, "drain", lambda *_args, **_kwargs: None)
+        write.commit(writer, put(source, b"---\ntype: note\nsensitivity: [health]\n---\n# Seed\n",
+                                 lineage_preparation=preparation))
+
+    with read.request_snapshot(stored):
+        assert page_admission.scopes_many(stored, [citer], compiled) == {}
+        with pytest.raises(membership.MembershipUnresolved, match="current sensitivity classes"):
+            membership.evaluate_snapshot(parsed, compiled, content_hash=initial.meta.sha256)
+        derivation.drain(stored, writer)
+        assert page_admission.scopes_many(stored, [citer], compiled) == {}
+
+    with read.request_snapshot(stored), read.snapshot(stored) as view:
+        assert view.page_meta(citer).revision == initial.meta.revision
+        assert view.page_meta(citer).sha256 == initial.meta.sha256
+        assert page_admission.scopes_many(stored, [citer], compiled) == {citer: frozenset({class_scope, residual})}
+        assert membership.evaluate_snapshot(parsed, compiled, content_hash=initial.meta.sha256) == {class_scope, residual}
 
 
 def test_ordinary_hub_uses_facts_after_a_commit_and_during_a_registry_pass(stored, writer, monkeypatch):  # noqa: F811
@@ -293,21 +352,19 @@ def test_an_armed_binding_prepares_its_storage_once_per_store_request(stored, mo
 
 def test_normalized_subject_has_a_versioned_stable_format(tmp_path):
     """Changing facts without changing their version must not let old stores supply a new kernel's inputs."""
-    from dataclasses import asdict
-
-    from exomem.find_types import ParsedPage
-    from exomem.governance import membership, page_admission
-
-    page = ParsedPage(
-        path=tmp_path / "Example.md", rel_path="Knowledge Base/Notes/Example.md", body="", title="", mtime=0,
-        frontmatter={"exomem_id": "12345678-1234-4abc-8def-123456789abc", "type": "Note",
-                     "project": "Coast", "projects": ["Harbour"], "tags": ["Sea"], "classes": ["Internal"]},
-    )
-    assert page_admission.FACTS_VERSION == 1
-    assert asdict(membership.markdown_subject(page)) == {
-        "path": "Knowledge Base/Notes/Example.md",
-        "refs": ("exomem://memory/12345678-1234-4abc-8def-123456789abc",),
-        "projects": ("coast", "harbour"), "tags": ("sea",), "types": ("note",), "classes": ("internal",),
+    path = "Knowledge Base/Notes/Example.md"
+    raw = (b"---\nexomem_id: 12345678-1234-4abc-8def-123456789abc\ntype: Note\nproject: Coast\n"
+           b"projects: [Harbour]\ntags: [Sea]\nclasses: [Internal]\n---\n# Example\n")
+    page = find_corpus.parse_page(tmp_path / path, 0, tmp_path, content=raw, resolved_relative=path)
+    with closing(sqlite3.connect(":memory:")) as conn:
+        page_admission.create_schema(conn)
+        page_admission.replace_row(conn, path, raw, page)
+        version, encoded = conn.execute("SELECT facts_version, subject FROM page_admission").fetchone()
+    assert version == 1
+    assert json.loads(encoded) == {
+        "path": path,
+        "refs": ["exomem://memory/12345678-1234-4abc-8def-123456789abc"],
+        "projects": ["coast", "harbour"], "tags": ["sea"], "types": ["note"], "classes": ["internal"],
         "frontmatter_valid": True, "identity_valid": True,
     }
 

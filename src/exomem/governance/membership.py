@@ -15,14 +15,16 @@ import fnmatch
 import hashlib
 import json
 import os
+import sqlite3
 import time
 from collections import OrderedDict
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from functools import lru_cache
+from itertools import islice
 from pathlib import Path
 from threading import Lock
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from .. import document_containers, find_corpus, held_fs, memory_refs, originals, reserved_paths
 from ..find_types import ParsedPage
@@ -30,6 +32,9 @@ from ..kbdir import managed_root_rel, managed_split_parts
 from . import companions
 from .policy import Policy, Scope
 from .policy import load as load_policy
+
+if TYPE_CHECKING:
+    from ..vault_store.page_sensitivity import Current
 
 _MEMO_MAX = 4096
 _ASSIGNMENT_UNSET = object()
@@ -70,6 +75,7 @@ class MembershipOutcome:
         "descriptor_invalid",
         "artifact_mismatch",
         "companion_ambiguous",
+        "class_proof_required",
     ] | None = None
 
     def require_classified(self) -> frozenset[str]:
@@ -124,6 +130,7 @@ class MetadataSubject:
     tags: tuple[str, ...] = ()
     types: tuple[str, ...] = ()
     classes: tuple[str, ...] = ()
+    sensitivity: frozenset[str] | None = field(default=None, kw_only=True)
 
 
 @lru_cache(maxsize=128)
@@ -222,9 +229,32 @@ def _scope_matches(scope: Scope, subject: MetadataSubject) -> bool:
     return not excluded
 
 
+def _metadata_selectors(subject: MetadataSubject, policy: Policy) -> frozenset[str]:
+    return frozenset(key for key, scope in policy.scopes.items() if _scope_matches(scope, subject))
+
+
+def _sensitivity_selectors(subject: MetadataSubject, policy: Policy) -> frozenset[str]:
+    if not policy.sensitivity_scopes:
+        return frozenset()
+    classes = subject.sensitivity
+    if classes is None:
+        raise MembershipUnresolved("current sensitivity classes are unavailable")
+    return frozenset(scope.id for scope in policy.sensitivity_scopes if classes.intersection(scope.sensitivity))
+
+
+def _split_assignment(
+    assigned: frozenset[str] | None, policy: Policy,
+) -> tuple[frozenset[str] | None, frozenset[str]]:
+    """A binding to a class scope can add a restriction without selecting the residual away."""
+    if not assigned or not policy.sensitivity_scopes:
+        return assigned, frozenset()
+    class_scopes = assigned.intersection(scope.id for scope in policy.sensitivity_scopes)
+    return (assigned - class_scopes) or None, class_scopes
+
+
 def evaluate_metadata_selectors(subject: MetadataSubject, policy: Policy) -> frozenset[str]:
     """The scopes whose selectors match `subject`; the residual scope selects nothing here."""
-    return frozenset(key for key, scope in policy.scopes.items() if _scope_matches(scope, subject))
+    return _metadata_selectors(subject, policy) | _sensitivity_selectors(subject, policy)
 
 
 def _complete(
@@ -245,7 +275,7 @@ def _complete(
 
 def evaluate_metadata(subject: MetadataSubject, policy: Policy) -> frozenset[str]:
     """An item's membership from established identity metadata, including residual completion."""
-    return _complete(policy, evaluate_metadata_selectors(subject, policy))
+    return _complete(policy, _metadata_selectors(subject, policy)) | _sensitivity_selectors(subject, policy)
 
 
 def _path_ref_excludes(scope: Scope, rel_path: str) -> bool:
@@ -323,15 +353,18 @@ def evaluate_subject(
     """The page's own scopes, current registry assignment and residual completion."""
     if policy.empty or not policy.scopes:
         return frozenset()
+    restrictive = _sensitivity_selectors(subject, policy)
     if assigned is _ASSIGNMENT_UNSET:
         assigned = _registry_assignment(root, subject.path, policy)
+    assigned, class_assignment = _split_assignment(assigned, policy)
+    restrictive |= class_assignment
     matched = _evaluate_markdown_scopes(subject, policy) | (assigned or frozenset())
     if policy.residual_scope_id is None or matched:
-        return matched
+        return matched | restrictive
     return _complete(
         policy, matched,
         classified=_classified_by_registry(root, subject.path, assigned, policy),
-    )
+    ) | restrictive
 
 
 def subject_inputs(root: Path, policy: Policy) -> tuple:
@@ -348,9 +381,33 @@ def subject_inputs(root: Path, policy: Policy) -> tuple:
 
 
 def _page_membership(
-    page: ParsedPage, policy: Policy, assigned: frozenset[str] | None,
+    page: ParsedPage, policy: Policy, assigned: frozenset[str] | None, *, content_hash: str | None = None,
 ) -> frozenset[str]:
-    return evaluate_subject(page.vault_root, markdown_subject(page), policy, assigned)
+    subject = markdown_subject(page)
+    if policy.sensitivity_scopes and page.vault_root is not None:
+        digest = content_hash or page.snapshot_hash
+        if digest is not None:
+            proof = sensitivity_proofs(page.vault_root, {page.rel_path: digest}).get(page.rel_path)
+            if proof is not None:
+                subject = replace(subject, sensitivity=proof.classes.effective)
+    return evaluate_subject(page.vault_root, subject, policy, assigned)
+
+
+def sensitivity_proofs(root: Path, hashes: Mapping[str, str]) -> dict[str, Current]:
+    """Prove class facts for a bounded batch in the caller's pinned store snapshot."""
+    from ..collection_store.connection import CollectionStoreError
+    from ..vault_store import page_sensitivity, read
+
+    try:
+        with read.snapshot(root) as view:
+            memo = view.memo.setdefault((__name__, "sensitivity"), {})
+            needed = ((path, digest) for path, digest in hashes.items() if (path, digest) not in memo)
+            while batch := dict(islice(needed, read.KEYS_PER_QUERY)):
+                found = page_sensitivity.for_representations(view.connection, batch)
+                memo.update({(path, digest): found.get(path) for path, digest in batch.items()})
+            return {path: proof for path, digest in hashes.items() if (proof := memo[path, digest]) is not None}
+    except (CollectionStoreError, OSError, sqlite3.Error) as error:
+        raise MembershipUnresolved("the store could not prove current sensitivity classes") from error
 
 
 def _evaluate_markdown_scopes(subject: MarkdownSubject, policy: Policy) -> frozenset[str]:
@@ -362,7 +419,7 @@ def _evaluate_markdown_scopes(subject: MarkdownSubject, policy: Policy) -> froze
             # Only identity selectors require valid identity; legacy IDs must
             # not block unrelated path or metadata membership.
             raise MembershipUnresolved("malformed governed identity leaves membership unresolved")
-        return evaluate_metadata_selectors(subject, policy)
+        return _metadata_selectors(subject, policy)
 
     matched: set[str] = set()
     for scope_id, scope in policy.scopes.items():
@@ -389,7 +446,7 @@ def evaluate_path_selectors(vault_root: Path, rel_path: str, policy: Policy) -> 
     """
     if policy.empty or not policy.scopes:
         return frozenset()
-    assigned = _registry_assignment(vault_root, rel_path, policy)
+    assigned, class_assignment = _split_assignment(_registry_assignment(vault_root, rel_path, policy), policy)
     matched = frozenset(
         {key for key, scope in policy.scopes.items()
          if not _path_ref_excludes(scope, rel_path) and _path_ref_matches(scope, rel_path)}
@@ -398,7 +455,7 @@ def evaluate_path_selectors(vault_root: Path, rel_path: str, policy: Policy) -> 
     return _complete(
         policy, matched, classified=_classified_by_registry(vault_root, rel_path, assigned, policy),
         directory=lambda: _is_directory(vault_root, rel_path),
-    )
+    ) | class_assignment
 
 
 def prospective_scopes(
@@ -470,6 +527,8 @@ def evaluate_path_only(
     """
     if policy.empty or not policy.scopes:
         return MembershipOutcome("classified", frozenset())
+    if policy.sensitivity_scopes:
+        return MembershipOutcome("unresolved", frozenset(), "class_proof_required")
 
     dependency = None
     inherited = frozenset()
@@ -847,6 +906,10 @@ def evaluate(page: ParsedPage, policy: Policy) -> frozenset[str]:
     """Return the set of scope ids `page` belongs to under `policy`, memoized."""
     if policy.empty or not policy.scopes:
         return frozenset()
+    if policy.sensitivity_scopes:
+        if page.snapshot_hash is None:
+            raise MembershipUnresolved("the parsed page has no exact representation for sensitivity")
+        return evaluate_snapshot(page, policy, content_hash=page.snapshot_hash)
     edge = _edge_of(page)
     inherited = _inherited_page_scopes(page, edge, policy) if edge is not None else frozenset()
     if edge is not None and edge.kind == PART_EDGE:
@@ -904,7 +967,7 @@ def cached_snapshot_membership(
     vault_root: Path, rel_path: str, policy: Policy, *, content_hash: str,
 ) -> frozenset[str] | None:
     """Reuse byte-bound membership, with current registry assignment, or miss."""
-    if policy.empty or not policy.scopes:
+    if policy.empty or not policy.scopes or policy.sensitivity_scopes:
         return None
     if document_containers.in_payload_tree(rel_path):
         return None  # Parent authority is mutable even when child bytes are unchanged.
@@ -933,10 +996,13 @@ def evaluate_snapshot(
             return inherited
         return inherited | _page_membership(
             page, policy, _registry_assignment(page.vault_root, page.rel_path, policy),
+            content_hash=content_hash,
         )
     inherited = _container_membership(page, policy)
-    if inherited is not None:
-        return inherited | _page_membership(page, policy, _registry_assignment(page.vault_root, page.rel_path, policy))
+    if inherited is not None or policy.sensitivity_scopes:
+        return (inherited or frozenset()) | _page_membership(
+            page, policy, _registry_assignment(page.vault_root, page.rel_path, policy), content_hash=content_hash,
+        )
     key = _snapshot_key(page.vault_root, page.rel_path, policy, content_hash)
     cached = _SNAPSHOT_MEMO.get(key)
     if cached is not None:
