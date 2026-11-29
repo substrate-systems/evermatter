@@ -589,6 +589,7 @@ def _receipt_bytes(vault_root: Path, rel_path: str) -> bytes | None:
 def emit_boundary_receipt(
     collector: DisclosureCollector, *, admit: Callable[[], AbstractContextManager[None]] | None = None,
     on_disclosure_commit: Callable[[], None] | None = None,
+    bounded_evidence: bool = False,
 ) -> bool:
     """Synchronously append evidence. Report whether the disclosure receipt committed."""
     owners = _DISCLOSURE_BOUNDARY_OWNERS.get()
@@ -607,6 +608,8 @@ def emit_boundary_receipt(
         with ExitStack() as commit:
             if admit is not None:
                 event["admit"] = lambda: commit.enter_context(admit())
+            if bounded_evidence:
+                event["bounded_evidence"] = True
             receipts.append_event(collector.vault_root, **event)
 
     try:

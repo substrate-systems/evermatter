@@ -1568,6 +1568,7 @@ def append_event(
     critical: bool = False,
     admit: Callable[[], None] | None = None,
     on_commit: Callable[[], None] | None = None,
+    bounded_evidence: bool = False,
 ) -> dict[str, Any]:
     """Append one validated receipt, failing closed if its anchor is stale."""
     _validate_event(event_type, phase, payload)
@@ -1582,7 +1583,7 @@ def append_event(
         if not critical and event_type in ("disclosure", "credential_block")
         else None
     )
-    prepare_check = _bounded_evidence_check(check) if admit is not None and check is not None else check
+    prepare_check = _bounded_evidence_check(check) if bounded_evidence and check is not None else check
 
     def admit_append(conn: sqlite3.Connection) -> None:
         if check is not None:

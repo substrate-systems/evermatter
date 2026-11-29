@@ -72,7 +72,9 @@ class RecordsRelease:
             raise request_budget.ReadBudgetExhausted() from None
         if not active:
             raise AuthorizationContextUnavailable()
-        with state_paths.outside_resolution_scope():
+        from .policy import outside_request_policy_snapshot
+
+        with state_paths.outside_resolution_scope(), outside_request_policy_snapshot():
             revision, unrestricted = self.boundary_view()
         before_revision, before_unrestricted = self.before
         if revision != before_revision and not (unrestricted and before_unrestricted):

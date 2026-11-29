@@ -9680,9 +9680,14 @@ def invoke_command(
     # the way out, so an except-block outside it records credential blocks into
     # a collector that is already gone, and emits no receipt for a governed read
     # that touched withheld items before failing.
-    from . import published_admission
+    from . import access, published_admission
     from .collection_store import preview as store_preview
-    from .governance import companions
+    from .governance import companions, lifecycle, policy
+    from .governance.authorization_request import (
+        AuthorizationContextUnavailable,
+        current_records_release,
+    )
+    from .governance.principal import OWNER_AUDIENCE, effective_principal
     from .vault_store import mode as vault_store_mode
     from .vault_store import read as vault_store_read
 
@@ -9692,7 +9697,6 @@ def invoke_command(
             disclosure_boundary(injected[0], command.name) as collector, \
             published_admission.deciding(), companions.request_byte_proofs():
         from .cli_ops import _AuditBudgetExhausted
-        from .governance.authorization_request import current_records_release
         from .query_engine.runtime import current_queued_checkpoint
 
         preview_checkpoint = None
@@ -9726,11 +9730,21 @@ def invoke_command(
         records_proof = None
         records_ready = False
         transport_release = current_records_release()
+        queued_access = None
 
         @contextmanager
         def admit_disclosure():
+            if detached is not None:
+                detached.verify_release_writer()
             if transport_release is not None:
                 transport_release.require_current()
+                if queued_access is not None:
+                    root = Path(injected[0])
+                    with policy.bounded_empty_release_policy(root) as empty:
+                        access_now = access.publication_policy_snapshot(root)
+                        if (not empty or access_now is None or access_now.fingerprint != queued_access
+                                or not lifecycle.receipt_markers_absent(root, request_budget.checkpoint)):
+                            raise AuthorizationContextUnavailable()
             with admit_release() if admit_release is not None else nullcontext():
                 yield
 
@@ -9747,9 +9761,6 @@ def invoke_command(
 
         @contextmanager
         def admit_records_release():
-            from .governance import lifecycle
-
-            detached.verify_release_writer()
             with detached.pin_release():
                 detached.admit_release()
                 if not lifecycle.receipt_markers_absent(Path(injected[0]), request_budget.checkpoint):
@@ -9760,9 +9771,21 @@ def invoke_command(
 
         try:
             try:
+                if queued_checkpoint is not None and transport_release is not None:
+                    # Restricted and delegated reads keep the ordinary transport gate.
+                    root = Path(injected[0])
+                    who = effective_principal()
+                    scoped = (who.audience_id != OWNER_AUDIENCE or who.authorization_session_id is not None
+                              or who.verified_authorization_session is not None or not transport_release.before[1])
+                    if not scoped:
+                        with policy.bounded_empty_release_policy(root) as empty:
+                            state = access.bounded_policy_state(root) if empty else None
+                            if (state is not None and not state[1]["excluded"]
+                                    and lifecycle.receipt_markers_absent(root, request_budget.checkpoint)):
+                                queued_access = state[0]
+                    if queued_access is None:
+                        transport_release = None
                 if detached:
-                    from .governance import lifecycle
-
                     empty = snapshot_scope.enter_context(lifecycle.marker_free_records(
                         Path(injected[0]), request_budget.checkpoint,
                     ))
@@ -9882,11 +9905,12 @@ def invoke_command(
                         record_release_check()
                     if records_ready:
                         appended = emit_boundary_receipt(collector, admit=admit_disclosure,
-                                                         on_disclosure_commit=disclosure_committed)
+                                                         on_disclosure_commit=disclosure_committed,
+                                                         bounded_evidence=detached is not None)
                     else:
                         appended = emit_boundary_receipt(collector)
                     if record_release_check is not None and not appended:
-                        with admit_release() if admit_release is not None else nullcontext():
+                        with admit_disclosure() if records_ready else nullcontext():
                             record_release_check()
             except store_governance._StaleQueryHistoryProjection:
                 collector.discard_release_outcomes()

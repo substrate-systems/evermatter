@@ -718,7 +718,7 @@ def subject_factory(conn: sqlite3.Connection, cid: str, logical_vault_id: str):
 
 def iter_subjects(conn: sqlite3.Connection, cid: str, logical_vault_id: str, *, identity=None,
                   view_path=None, row_key=None, row_ids=None, include_held=True, batch_size=128,
-                  query_order=False, retained=False) -> Iterator[CanonicalSubject]:
+                  query_order=False, retained=False, record_visits=None) -> Iterator[CanonicalSubject]:
     """Stream canonical metadata; a row key or a set of row ids selects no manifest or held candidate.
 
     ``row_ids`` selects the rows of a set from one statement, so a reader that decides many known rows
@@ -730,6 +730,22 @@ def iter_subjects(conn: sqlite3.Connection, cid: str, logical_vault_id: str, *, 
         raise ValueError("canonical subject batches must contain 1 to 128 rows")
     if sum(selector is not None for selector in (identity, view_path, row_key, row_ids)) > 1:
         raise ValueError("canonical subject lookup must have one selector")
+
+    def batches(cursor):
+        if record_visits is None:
+            yield from iter(partial(cursor.fetchmany, batch_size), [])
+            return
+        from .. import request_budget
+
+        deadline, limit = record_visits
+        while True:
+            request_budget.checkpoint()
+            count = min(batch_size, deadline.remaining_record_visits(limit) + 1)
+            if not (batch := cursor.fetchmany(count)):
+                return
+            deadline.charge_record_visits(len(batch), limit)
+            yield batch
+
     contract = subject_factory(conn, cid, logical_vault_id)
     (path, source_path, layout, view_mode, manifest_meta, declared, make,
      metadata, version, content_hash) = contract
@@ -756,7 +772,7 @@ def iter_subjects(conn: sqlite3.Connection, cid: str, logical_vault_id: str, *, 
         "FROM " + ("item_rows" if retained else "items") + " WHERE collection_id=?" + item_filter + " ORDER BY " + item_order,
         (cid, *item_args),
     )) as cursor:
-        while batch := cursor.fetchmany(batch_size):
+        for batch in batches(cursor):
             for row in batch:
                 yield _row_subject(cid, contract, row)
     if not include_held or row_key is not None or row_ids is not None:
@@ -771,7 +787,7 @@ def iter_subjects(conn: sqlite3.Connection, cid: str, logical_vault_id: str, *, 
         "WHERE collection_id=?" + held_filter + " ORDER BY held_id",
         (cid, *held_args),
     )) as cursor:
-        while batch := cursor.fetchmany(batch_size):
+        for batch in batches(cursor):
             for held_id, path, raw_metadata, payload, quarantined in batch:
                 yield make(f"exomem://collection-held/{cid}/{held_id}", held_id, path,
                            "held-record", raw_metadata, 1, payload, "held", quarantined)
@@ -1151,7 +1167,7 @@ class ReleaseCache:
             raise ValueError("canonical subject is unavailable")
         return row
 
-    def state(self, cid, *, full=False):
+    def state(self, cid, *, full=False, record_visits=None):
         """The collection's release state; ``full`` callers also need every row subject."""
         self.check()
         epoch = self.epoch(cid)
@@ -1163,7 +1179,9 @@ class ReleaseCache:
         unexplained = self.pending is not None and self.unmanaged
         if current is None or current.epoch != epoch or unexplained:
             self.inspections.discard(cid)
-            entries = {s.basis.identity: s for s in subjects(self.conn, cid, "unbound")}
+            stream = (subjects(self.conn, cid, "unbound") if record_visits is None else
+                      iter_subjects(self.conn, cid, "unbound", record_visits=record_visits))
+            entries = {s.basis.identity: s for s in stream}
             occupied = Counter(collections._portable_path_key(subject.basis.subject.path)
                                for subject in entries.values() if isinstance(subject.row_id, int))
             current = _CollectionState(epoch, entries, OrderedDict(), occupied)
@@ -1175,6 +1193,9 @@ class ReleaseCache:
                 self.replacements[cid] = current
             else:
                 self._remember_state(cid, current)
+        elif record_visits is not None:
+            deadline, limit = record_visits
+            deadline.charge_record_visits(len(current.subjects) - 1, limit)  # Exclude the manifest.
         return current
 
     def overlay(self, cid):
@@ -1823,9 +1844,9 @@ class OperationAuthorization:
         manifest = self.manifest_subject(cid)
         return manifest, self.decision(manifest)
 
-    def _release_selection(self, cid: str, *, full=False):
+    def _release_selection(self, cid: str, *, full=False, record_visits=None):
         """Reuse base policy work, then overlay this operation's fresh grants."""
-        state = self.cache.state(cid, full=full)
+        state = self.cache.state(cid, full=full, record_visits=record_visits)
         self._load_grants()
         dependency = self._release_dependency()
         if dependency not in state.summaries and not state.complete:
@@ -1908,6 +1929,15 @@ class OperationAuthorization:
             self.refuse()
         if head is not None:  # Its manifest is withheld from this caller.
             self.refuse_manifest(head[0])
+        if not complete:
+            from ..query_engine.runtime import current_queued_checkpoint
+
+            if current_queued_checkpoint() is not None:
+                # Admit the manifest by point read. The adapter pays for the catalog when it reads rows.
+                manifest = self.manifest_subject(cid)
+                if self.decision(manifest).level < 6:
+                    self.refuse()
+                return (manifest,)
         if complete:
             try:
                 state, denied, overlay, _manifest, _decision = self._release_selection(cid)
@@ -1941,10 +1971,12 @@ class OperationAuthorization:
             self.refuse()
         return catalog
 
-    def released_subjects(self, cid: str) -> tuple[CanonicalSubject, ...]:
+    def released_subjects(self, cid: str, *, record_visits=None) -> tuple[CanonicalSubject, ...]:
         """Current released identities, without loading payloads or rebinding every row."""
         try:
-            state, denied, overlay, _manifest, _decision = self._release_selection(cid, full=True)
+            state, denied, overlay, _manifest, _decision = self._release_selection(
+                cid, full=True, record_visits=record_visits,
+            )
             return self._released_subjects(state, denied, overlay)[1]
         except (ValueError, TypeError, sqlite3.Error,
                 authorization_session_lifecycle.AuthorizationSessionUnavailable):
@@ -2788,24 +2820,27 @@ class OperationAuthorization:
 
     def authorized_rows(self, cid: str) -> tuple[list[dict[str, Any]], str, set[str]]:
         """Decode only released rows; the manifest is an independent L6 gate."""
-        from ..query_engine.runtime import charge_queued_record_visits, current_queued_checkpoint
+        from ..query_engine import runtime
 
         release = self._release_or_refuse(cid)
         if release is not None:
             return self._summary_rows(cid, release)
-        allowed = self.released_subjects(cid)
+        record_visits = None
+        if runtime.current_queued_checkpoint() is not None and (deadline := runtime.current_deadline()) is not None:
+            record_visits = deadline, runtime.PROFILES["records"]["max_row_visits"]
+        allowed = self.released_subjects(cid, record_visits=record_visits)
         rows = []
         row_ids = [subject.row_id for subject in allowed if isinstance(subject.row_id, int)]
-        charge_queued_record_visits(len(row_ids))
+        runtime.charge_queued_record_visits(len(row_ids))
         for offset in range(0, len(row_ids), 512):
             batch = row_ids[offset:offset + 512]
             cursor = self.conn.execute(f"SELECT * FROM items WHERE row_id IN ({','.join('?' for _ in batch)})", batch)
             names = [column[0] for column in cursor.description]
             rows.extend(dict(zip(names, row, strict=True)) for row in cursor)
-        if current_queued_checkpoint() is not None:
+        if record_visits is not None:
             from . import typed_storage
 
-            charge_queued_record_visits(sum(row["encoding"] != typed_storage.JSON_V1 for row in rows))
+            runtime.charge_queued_record_visits(sum(row["encoding"] != typed_storage.JSON_V1 for row in rows))
         rows, snapshot = self.field_rows(cid, rows, self.visible_snapshot(cid, allowed))
         rows.sort(key=_view_order)
         return rows, snapshot, {
@@ -2872,12 +2907,22 @@ class OperationAuthorization:
         if release.released:
             charge_queued_record_visits(release.rows)
             uniform = release.released == release.rows
+            batch_subjects = not uniform and query is not None and current_queued_checkpoint() is not None
+            if batch_subjects:
+                # The filtered payload pass revisits canonical policy metadata for each row.
+                charge_queued_record_visits(release.rows)
             with closing(self.conn.execute("SELECT * FROM items WHERE collection_id=? ORDER BY row_id", (cid,))) as cursor:
                 names = [column[0] for column in cursor.description]
                 while batch := cursor.fetchmany(512):
                     check()
                     batch = [dict(zip(names, row, strict=True)) for row in batch]
-                    if not uniform:
+                    if batch_subjects:
+                        with closing(iter_subjects(
+                            self.conn, cid, self.logical_vault_id, row_ids=[row["row_id"] for row in batch],
+                        )) as subjects:
+                            allowed = {subject.row_id for subject in subjects if self.decision(subject).level >= 6}
+                        batch = [row for row in batch if row["row_id"] in allowed]
+                    elif not uniform:
                         batch = [row for row in batch if self._summary_row_released(release, row)]
                     rows.extend(batch)
         rows.sort(key=_key_order)

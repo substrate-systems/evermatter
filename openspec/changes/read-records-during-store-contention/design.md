@@ -22,6 +22,6 @@ Discard a page whose contributors changed before release. Try one fresh snapshot
 
 Bound Access reads during detached admission. Recheck the final Access fingerprint after proving the contributors. Apply the same bounds before a fresh snapshot opens. If the store queues the fallback, charge selection and whole-read work to one allowance. A cost refusal ends the query.
 
-Check the live wire origin and connector before admitting a successful page's disclosure receipt. Record the page's outcome at the sidecar commit. The caller's cutoff and receipt admission share one gate. After a committed receipt, return the page even if receipt cleanup fails.
+For an unrestricted owner, check the live wire origin and connector after the last coordinator sample. Recheck Access and lifecycle before admitting disclosure. Keep the ordinary final wire checks for delegated or restricted reads. Record the page's outcome at the sidecar commit. The caller's cutoff and receipt admission share one gate. After a committed receipt, return that page even if receipt cleanup fails.
 
 The Records load target calls for filtered pages at p95 within 300 ms at 5,000 rows and one second at 100,000 rows. Compare the same public query before and after at both sizes. Hold the store thread in a separate run to show that the query can still answer. Pause a query after it establishes its source proof, append a row, and verify that the query and its snapshot stay together.

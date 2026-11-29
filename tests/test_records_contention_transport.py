@@ -21,7 +21,7 @@ from test_local_ingress_worker import (
     managed,  # noqa: F401 - shared ingress fixture
 )
 
-from exomem import auth_sessions, local_ingress, server, server_auth
+from exomem import access, auth_sessions, local_ingress, server, server_auth
 from exomem.collection_store import runtime
 from exomem.governance import receipts
 
@@ -31,7 +31,7 @@ from exomem.governance import receipts
     "    count: {type: integer}\n", "    target_path: {type: string}\n",
 ))], indirect=True)
 @pytest.mark.parametrize("surface", ["mcp", "rest"])
-@pytest.mark.parametrize("cut", ["before-admission", "after-commit"])
+@pytest.mark.parametrize("cut", ["before-admission", "during-writer-check", "after-commit", "queued-access-change"])
 async def test_records_wire_disclosure_matches_the_sidecar_commit(
     managed, service, monkeypatch, tmp_path, surface, cut,  # noqa: F811 - shared pytest fixtures
 ):
@@ -64,6 +64,7 @@ async def test_records_wire_disclosure_matches_the_sidecar_commit(
                 why="record the witness")["outcome"] == "committed"
     query = {"action": "query", "collection": CID, "columns": ["title", "target_path"]}
     entered, finish, retired = (threading.Event() for _ in range(3))
+    prepared = threading.Event()
     real_origin_check = auth_sessions.origin_session_active
     committed_disclosures = []
 
@@ -72,18 +73,35 @@ async def test_records_wire_disclosure_matches_the_sidecar_commit(
         assert finish.wait(10)
 
     async def live_origin(who):
-        return not retired.is_set() and await real_origin_check(who)
+        return (cut == "queued-access-change" or not retired.is_set()) and await real_origin_check(who)
 
     real_append = receipts.append_event
+    target = receipts._receipt_append_target
+    check_writer = service.manager.validate_fencing_token
+
+    def prepare(*args, **kwargs):
+        path = target(*args, **kwargs)
+        prepared.set()
+        return path
+
+    def verify_writer(token):
+        result = check_writer(token)
+        if cut == "during-writer-check" and prepared.is_set():
+            retired.set()
+        return result
 
     def append(root, **event):
         if event["event_type"] != "disclosure":
             return real_append(root, **event)
-        if cut == "before-admission":
+        if cut != "after-commit":
             original = event.get("admit")
 
             def deny_release():
-                retired.set()
+                if cut == "before-admission":
+                    retired.set()
+                elif cut == "queued-access-change":
+                    access.access_config_path(root).write_text("excluded: ['Records/**']\n", encoding="utf-8")
+                    retired.set()
                 if original is not None:
                     original()
 
@@ -103,6 +121,14 @@ async def test_records_wire_disclosure_matches_the_sidecar_commit(
 
     monkeypatch.setattr(auth_sessions, "origin_session_active", live_origin)
     monkeypatch.setattr(receipts, "append_event", append)
+    monkeypatch.setattr(receipts, "_receipt_append_target", prepare)
+    monkeypatch.setattr(service.manager, "validate_fencing_token", verify_writer)
+    if cut == "queued-access-change":
+        def queue_instead():
+            finish.set()
+            return False
+
+        monkeypatch.setattr(store_server, "permits_records_snapshot", queue_instead)
     async with app.router.lifespan_context(app), _real_doors(_RealWorker(app, local, public)) as doors:
         holding = asyncio.create_task(asyncio.to_thread(store_server.call, hold_writer, wake_maintenance=False))
         try:
