@@ -294,11 +294,12 @@ include = [
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-ra -m 'not frame_codecs'"
+addopts = "-ra -m 'not frame_codecs and not lineage_load'"
 timeout = 60
 timeout_method = "thread"
 markers = [
     "frame_codecs: mandatory native frame proof; run with --extra frame-codecs -m frame_codecs",
+    "lineage_load: class inheritance measured at the store's load target; run alone with -m lineage_load",
     # Heavy tests that load the real bge/reranker models (needs `--extra embeddings`
     # and the HF model cache). Excluded from the lean matrix; run in the dedicated
     # `retrieval-eval` CI job via `pytest -m embeddings`.
