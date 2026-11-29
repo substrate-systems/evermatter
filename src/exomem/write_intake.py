@@ -2771,6 +2771,7 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
                     "JOIN intake USING (seq) WHERE scope_row.receipt_scope = ? AND scope_row.state = ? "
                     "ORDER BY scope_row.seq DESC LIMIT ?", (scope, FAILED, _UNSETTLED_LIMIT),
                 ).fetchall()
+                # Literal states, not parameters: SQLite uses the partial open-age index only for its own predicate.
                 queued_rows += conn.execute(
                     f"SELECT {columns} FROM intake_scoped_receipts AS scope_row JOIN intake USING (seq) "
                     "WHERE scope_row.receipt_scope = ? AND scope_row.state IN ('queued', 'applying') "
@@ -2781,10 +2782,18 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
                     "SELECT COALESCE(SUM(n), 0) FROM intake_receipt_counts WHERE scope = ? AND state = ?",
                     (scope, FAILED),
                 ).fetchone()[0]
-                own_queued += conn.execute(
-                    "SELECT COUNT(*) FROM intake_scoped_receipts WHERE receipt_scope = ? "
-                    "AND state IN ('queued', 'applying') AND accepted_at <= ?", (scope, queued_before),
+                # The counts table gives the open total; only saves still inside the wait are counted row by
+                # row, so the read never grows with an old backlog.
+                open_total = conn.execute(
+                    "SELECT COALESCE(SUM(n), 0) FROM intake_receipt_counts WHERE scope = ? AND state IN (?, ?)",
+                    (scope, *_OPEN_STATES),
                 ).fetchone()[0]
+                waiting = conn.execute(
+                    "SELECT COUNT(*) FROM intake_scoped_receipts INDEXED BY intake_receipt_open_age "
+                    "WHERE receipt_scope = ? AND state IN ('queued', 'applying') AND accepted_at > ?",
+                    (scope, queued_before),
+                ).fetchone()[0]
+                own_queued += max(0, open_total - waiting)
             all_failed = conn.execute(
                 "SELECT COALESCE(SUM(n), 0) FROM intake_receipt_counts WHERE state = ?", (FAILED,),
             ).fetchone()[0]

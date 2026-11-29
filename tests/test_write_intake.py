@@ -508,7 +508,7 @@ def test_acceptance_keeps_a_claim_created_after_the_scout(vault, managers, drain
         monkeypatch.setattr(request_budget, "bounded_blocking_call", fail_issuer_start)
         monkeypatch.setattr(drainer, "has_backlog", lambda: True)
 
-    def claim_before_insert(admission, reason, *, create):
+    def claim_before_insert(admission, reason, *, create, **options):
         nonlocal claim_written
         now = time.time()
         with write_intake._write(vault, create=True) as database:
@@ -521,7 +521,7 @@ def test_acceptance_keeps_a_claim_created_after_the_scout(vault, managers, drain
                  now + 600, now if settled else None),
             )
         claim_written = True
-        return original_insert(admission, reason, create=create)
+        return original_insert(admission, reason, create=create, **options)
 
     monkeypatch.setattr(write_intake.Admission, "_insert", claim_before_insert)
     ref = write_intake.ref_for(existing)
@@ -4492,11 +4492,11 @@ def test_an_acceptance_that_meets_a_busy_store_is_retried_and_queues_the_save(
     real_insert = write_intake.Admission._insert
     calls: list[int] = []
 
-    def busy_once(self, reason, *, create):
+    def busy_once(self, reason, *, create, **options):
         calls.append(1)
         if len(calls) == 1:
             raise OpError("MUTATION_BUSY", "intake store busy", "retry", details={"committed": False})
-        return real_insert(self, reason, create=create)
+        return real_insert(self, reason, create=create, **options)
 
     monkeypatch.setattr(write_intake.Admission, "_insert", busy_once)
     _writer, holder = managers
