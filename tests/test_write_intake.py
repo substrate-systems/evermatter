@@ -4034,7 +4034,9 @@ def test_a_retry_takes_the_replacement_that_settles_before_readmission(vault, ma
                 clock.setattr(write_intake, "time", SimpleNamespace(**{**vars(time), "time": lambda: rollback}))
                 write_intake._apply(vault, replacement_claim)
                 resume.set()
-                assert first.result(timeout=5)["queued_write"] == {"ref": expected, "state": "applied"}
+                assert first.result(timeout=5)["queued_write"] == {
+                    "ref": expected, "state": "applied", "status": "committed",
+                }
         finally:
             resume.set()
     assert len(_pages_titled(vault, "Queued save 39")) == 1
