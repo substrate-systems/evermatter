@@ -697,6 +697,9 @@ _DECLARED_FALLBACK_DISPOSITIONS = {
     # Not a race: a cold process-local resolver cache. The delta is proven
     # complete when it fires, so the queue owns the repair.
     "resolver_snapshot_unavailable": "defer",
+    # An Entity's names changed: the changed Entity paths bound the repair, and
+    # the name dependencies and lexical candidates find the pages that use them.
+    "entity_names_changed": "defer",
     # Unknown scope: the sidecar or the delta cannot be trusted to bound it.
     "checkpoint_scope_is_not_paths": "rebuild",
     "graph_snapshot_unavailable": "rebuild",
@@ -1195,6 +1198,66 @@ def _write_without_graph_repair(
     assert checkpoint is not None
     assert _acknowledged(root) < int(checkpoint.generation)
     return int(checkpoint.generation)
+
+
+def test_entity_name_repair_stays_pending_and_survives_a_superseding_edit(
+    vault: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    entity = "Knowledge Base/Entities/Libraries/Amber Registry.md"
+    (vault / entity).parent.mkdir(parents=True)
+    active = "---\ntitle: Amber Registry\ntype: entity\nentity_type: library\nstatus: active\n---\n"
+    sources = {f"Knowledge Base/Notes/Insights/mention-{i:02}.md" for i in range(21)}
+    for rel in sources:
+        (vault / rel).write_text(_page("Earlier note", "Amber Registry replied."), encoding="utf-8")
+    _seed_live_freshness(vault)
+    graph = EpistemicGraphIndex(vault)
+    graph.rebuild_all()
+
+    def mentions() -> set[str]:
+        with closing(sqlite3.connect(graph.path)) as conn:
+            return {rel for (rel,) in conn.execute("SELECT source_path FROM graph_edges WHERE origin = 'name_mention'")}
+
+    assert mentions() == set()
+    _write_without_graph_repair(vault, monkeypatch, {entity: active})
+    index_sync.drain_graph_work(vault)
+    assert 0 < len(mentions()) <= 20
+    assert not graph.available()
+    assert deferred_index.list_graph_paths(vault) == [entity]
+
+    _write_without_graph_repair(vault, monkeypatch, {entity: active.replace("active", "retired")})
+    epistemic_graph.clear_publication_memos()
+    for _ in range(8):
+        if not deferred_index.list_graph_paths(vault):
+            break
+        index_sync.drain_graph_work(vault)
+    assert not deferred_index.list_graph_paths(vault)
+    assert graph.available()
+    assert not mentions()
+
+
+def test_standalone_entity_creation_leaves_only_scoped_graph_repair(
+    vault: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    entity = "Knowledge Base/Entities/Libraries/Amber Registry.md"
+    (vault / entity).parent.mkdir(parents=True)
+    (vault / PAGE_B).write_text(_page("Earlier note", "Amber Registry replied."), encoding="utf-8")
+    _seed_live_freshness(vault)
+    graph = EpistemicGraphIndex(vault)
+    graph.rebuild_all()
+    _write_without_graph_repair(vault, monkeypatch, {
+        entity: "---\ntitle: Amber Registry\ntype: entity\nentity_type: library\nstatus: active\n---\n",
+    })
+
+    def unexpected_rebuild(*_args, **_kwargs):
+        pytest.fail("a new Entity name rebuilt the graph")
+
+    monkeypatch.setattr(EpistemicGraphIndex, "rebuild_all", unexpected_rebuild)
+    index_sync.upsert_after_write(vault, [vault / entity], created_paths=[vault / entity])
+    assert deferred_index.graph_full_rebuild_pending(vault) is None
+    if deferred_index.list_graph_paths(vault):
+        index_sync.drain_graph_work(vault)
+    assert graph.available()
+    assert any(edge["origin"] == "name_mention" for edge in graph.edges(source_path=PAGE_B))
 
 
 def test_a_drain_records_the_topology_it_derived_under(

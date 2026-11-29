@@ -29,6 +29,7 @@ _KEY_RE = re.compile(r"^[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*$")
 _LABEL_RE = re.compile(r"^[a-z][a-z0-9_.-]*$")
 _STATUSES = {"active", "deprecated"}
 _DIRECTIONS = {"directed", "symmetric"}
+NAME_MENTION_ORIGIN = "name_mention"
 _ORIGINS = {
     "semantic_relation",
     "markdown_relation",
@@ -36,6 +37,7 @@ _ORIGINS = {
     "semantic_unit",
     "frontmatter",
     "wikilink",
+    NAME_MENTION_ORIGIN,
     # A Records or Planning `link` field declares the relation its values carry
     # (`structured-collections`).
     "collection_link",
@@ -261,6 +263,11 @@ class RelationRegistry:
         return next(
             key for key, definition in self.core.items() if "wikilink" in definition.origins
         )
+
+    @cached_property
+    def name_mention_key(self) -> str:
+        """The core relation that derives from an Entity name in prose."""
+        return next(key for key, definition in self.core.items() if NAME_MENTION_ORIGIN in definition.origins)
 
     @cached_property
     def active_keys_by_label(self) -> dict[str, tuple[str, ...]]:

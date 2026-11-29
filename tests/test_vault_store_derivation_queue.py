@@ -174,6 +174,44 @@ class Killed(BaseException):
     """The process stopping mid-transaction: no handler of ordinary errors catches it."""
 
 
+def test_name_mention_dependency_receipt_survives_an_interrupted_batch(stored, writer, monkeypatch):  # noqa: F811
+    entity = "Knowledge Base/Entities/Libraries/Amber Registry.md"
+    active = b"---\ntitle: Amber Registry\ntype: entity\nentity_type: library\nstatus: active\n---\n"
+    source = b"---\ntype: insight\n---\n\nAmber Registry replied.\n"
+    write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "test", puts=tuple(
+        write.PagePut(f"Knowledge Base/Notes/Name repair {number}.md", source) for number in range(21)
+    )))
+
+    def queue_entity(raw):
+        with monkeypatch.context() as patch:
+            patch.setattr(derivation, "drain", lambda *_args, **_kwargs: None)
+            write.commit(writer, write.StoreChange(
+                write.Origin.GOVERNED, "test", puts=(write.PagePut(entity, raw),),
+            ))
+
+    queue_entity(active)
+    real = derive.resume_dependencies
+
+    def interrupted(*args, **kwargs):
+        real(*args, **kwargs)
+        raise Killed
+
+    with monkeypatch.context() as patch:
+        patch.setattr(derive, "resume_dependencies", interrupted)
+        with pytest.raises(Killed):
+            derivation.drain(stored, writer)
+    count = "SELECT COUNT(*) FROM graph_edges WHERE origin = 'name_mention'"
+    assert store_rows(stored, count) == [(20,)]
+    assert store_rows(stored, "SELECT path FROM store_derivation_queue") == [(entity,)]
+
+    queue_entity(active.replace(b"active", b"retired"))
+    derivation.started(stored, writer)
+    derivation.drain(stored, writer)
+    assert store_rows(stored, count) == [(0,)]
+    assert store_rows(stored, "SELECT path FROM graph_dependency_pass") == []
+    assert store_rows(stored, "SELECT path FROM store_derivation_queue") == []
+
+
 @pytest.mark.parametrize("rename_title", [False, True])
 def test_a_hub_edit_resumes_both_fragment_projections_after_an_interrupted_batch(
     served, writer, monkeypatch, tmp_path, rename_title,  # noqa: F811

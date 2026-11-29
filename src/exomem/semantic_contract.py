@@ -2359,10 +2359,26 @@ class PublishedCorpusSnapshot:
     checkpoint: freshness.FreshnessCheckpoint | None
     _owns: Callable[[str], bool] | None = field(default=None, repr=False)
 
-    def pages(self) -> Iterator[tuple[str, SemanticPageState]]:
+    @property
+    def store_revision(self) -> int | None:
+        """The canonical store revision that the published page facts cover."""
+        return _store_census_revision(self.census) if self._owns is not None else None
+
+    def pages(self, *, path_prefix: str = "") -> Iterator[tuple[str, SemanticPageState]]:
         """Expose only pages covered by this publication's proof."""
-        for path, page in self._corpus.pages.items():
-            if self._owns is None or self._owns(path):
+        if not path_prefix:
+            for path, page in self._corpus.pages.items():
+                if self._owns is None or self._owns(path):
+                    yield path, page
+            return
+        entries = self._corpus.resolver_entries
+        start = bisect.bisect_left(entries, path_prefix, key=operator.itemgetter(0))
+        for index in range(start, len(entries)):
+            path, _title = entries[index]
+            if not path.startswith(path_prefix):
+                break
+            page = self._corpus.pages.get(path)
+            if page is not None and (self._owns is None or self._owns(path)):
                 yield path, page
 
     def source_hash(self, path: str) -> str | None:

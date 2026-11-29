@@ -950,7 +950,7 @@ _POPULATION_SQL = (
     "exomem_edge_status({columns}) AS registry_status, "
     "exomem_edge_behaves({columns}, 'plain_link') AS plain_link "
     "FROM graph_edges AS e "
-    "WHERE e.origin NOT IN ('semantic_unit', 'semantic_block', 'wikilink') "
+    "WHERE e.origin NOT IN ('semantic_unit', 'semantic_block', 'wikilink', ?) "
     "AND exomem_census_eligible(e.source_path)) AS e {{join}}"
     "JOIN graph_nodes AS s ON s.node_key = e.src_key "
     "JOIN graph_nodes AS d ON d.node_key = e.dst_key "
@@ -1110,7 +1110,7 @@ class _Reader:
             f"{population.format(join='')} "
             "AND e.relation_type IN (SELECT value FROM json_each(?)) "
             "GROUP BY min(s.path, d.path), max(s.path, d.path), e.relation_type)",
-            (json.dumps(directed),),
+            (relation_registry.NAME_MENTION_ORIGIN, json.dumps(directed)),
         ).fetchone()
         # Each inverse-bearing relation maps to (class, representative?, counted?):
         # an edge typed by the non-representative member is the same fact as the
@@ -1137,7 +1137,7 @@ class _Reader:
             "FROM (SELECT SUM(counted) AS n, SUM(rep) AS reps, SUM(1 - rep) AS others "
             "FROM oriented GROUP BY CASE WHEN rep THEN a ELSE b END, "
             "CASE WHEN rep THEN b ELSE a END, grp)",
-            (json.dumps(inverses),),
+            (json.dumps(inverses), relation_registry.NAME_MENTION_ORIGIN),
         ).fetchone()
         return (
             {"applicable": int(both[0]), "violations": int(both[1])},
@@ -1238,6 +1238,7 @@ def _census_payload(
 
     by_status = dict.fromkeys(_STATUS_KEYS, 0)
     authored_edges = 0
+    derived_name_mentions = 0
     unresolved_target_edges = 0
     fragment_edges = dict.fromkeys(_FRAGMENT_OUTCOMES, 0)
     fragment_listing: list[tuple[str, str, str, str, str]] = []
@@ -1271,6 +1272,9 @@ def _census_payload(
     for row in reader.rows():
         request_budget.checkpoint()
         source = row.source_path
+        if row.origin == relation_registry.NAME_MENTION_ORIGIN:
+            derived_name_mentions += int(row.in_view and source in eligible)
+            continue
         if not row.in_view:
             if source in eligible and row.origin in _AUTHORED_ORIGINS:
                 unresolved_target_edges += 1
@@ -1356,6 +1360,7 @@ def _census_payload(
 
     metrics: dict[str, Any] = {
         "authored_edges": authored_edges,
+        "derived_name_mentions": derived_name_mentions,
         "unresolved_target_edges": unresolved_target_edges,
         # A `[[Page#unit]]` target that did not land on a unit keeps its page
         # edge. `unresolved_fragment_edges` counts a unit address that names

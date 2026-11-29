@@ -3965,6 +3965,108 @@ def test_inbound_links_withheld_matches_the_no_links_shape(vault: Path) -> None:
     assert withheld == never_existed
 
 
+@pytest.mark.parametrize("withhold_entity", [False, True])
+def test_inbound_name_mention_requires_both_pages(vault: Path, withhold_entity: bool) -> None:
+    from exomem import epistemic_graph
+
+    entity = "Knowledge Base/Entities/Libraries/Flint Registry.md"
+    (vault / entity).parent.mkdir(parents=True, exist_ok=True)
+    (vault / entity).write_text(
+        "---\ntitle: Flint Registry\ntype: entity\nentity_type: library\nstatus: active\n---\n",
+        encoding="utf-8",
+    )
+    source = "Knowledge Base/Notes/Patterns/registry-use.md"
+    (vault / source).write_text("---\ntype: pattern\n---\n\nFlint Registry recorded this.\n", encoding="utf-8")
+    write_scope(vault, paths="Entities/**" if withhold_entity else PATTERNS_GLOB)
+    write_rule(vault, ceiling=egress.LEVEL_NONE)
+    _reset_caches()
+    epistemic_graph.EpistemicGraphIndex(vault).rebuild_all()
+
+    owner = _inbound(vault, entity, owner_principal())
+    assert [row["path"] for row in owner["derived_mentions"]["mentions"]] == [source]
+    restricted = _inbound(vault, entity, _external())
+    if withhold_entity:
+        assert restricted == _inbound(vault, "Knowledge Base/Entities/Libraries/Absent.md", _external())
+    else:
+        assert restricted["derived_mentions"] == {"status": "partial", "mentions": []}
+
+
+def test_inbound_mentions_keep_an_unreleased_entity_indistinguishable_from_absence(vault: Path) -> None:
+    from exomem import epistemic_graph
+
+    folder = vault / "Knowledge Base/Entities/Libraries"
+    folder.mkdir(parents=True, exist_ok=True)
+    entity = folder / "__exomem_raw_v1__hidden.md"
+    entity.write_text(
+        "---\ntitle: Sable Registry\ntype: entity\nentity_type: library\nstatus: active\n---\n",
+        encoding="utf-8",
+    )
+    epistemic_graph.EpistemicGraphIndex(vault).rebuild_all()
+    principal = RequestPrincipal("principal:" + "ab" * 32, surface="mcp", issuer_family="mcp-oauth:synthetic")
+    held, absent = (path.relative_to(vault).as_posix() for path in (
+        entity, folder / "__exomem_raw_v1__absent.md",
+    ))
+    with request_scope(principal):
+        visible = egress.visible_page_filter(vault)
+        assert visible is not None and not visible(held)
+        assert commands.op_list_inbound_links(vault, held) == commands.op_list_inbound_links(vault, absent)
+
+
+def test_restricted_inbound_mentions_seek_past_withheld_paths(vault: Path) -> None:
+    from exomem import epistemic_graph
+
+    entity = vault / "Knowledge Base/Entities/Libraries/Sable Registry.md"
+    entity.parent.mkdir(parents=True, exist_ok=True)
+    entity.write_text("---\ntitle: Sable Registry\ntype: entity\nentity_type: library\nstatus: active\n---\n")
+    notes = vault / "Knowledge Base/Notes"
+    first = notes / "A-first.md"
+    last = notes / "z-last.md"
+    for source in (first, last):
+        source.write_text("---\ntype: insight\n---\n\nSable Registry received the message.\n")
+    index = epistemic_graph.EpistemicGraphIndex(vault)
+    index.rebuild_all()
+    who = RequestPrincipal("principal:" + "ab" * 32, surface="mcp", issuer_family="mcp-oauth:synthetic")
+    with request_scope(who):
+        original = commands.op_list_inbound_links(vault, "Sable Registry", limit=1)
+
+    hidden = notes / "__exomem_raw_v1__example"
+    hidden.mkdir()
+    (hidden / entity.name).write_text("---\ntype: insight\n---\n\nAn unrelated note.\n")
+    index.rebuild_all()
+    with request_scope(who):
+        assert commands.op_list_inbound_links(vault, "Sable Registry", limit=1) == original
+
+    for n in range(12):
+        (notes / f"middle-{n:02d}.md").write_text("---\ntype: insight\n---\n\nSable Registry received the message.\n")
+    index.rebuild_all()
+    target, first_path, last_path = (path.relative_to(vault).as_posix() for path in (entity, first, last))
+    admitted = {target, first_path, last_path}.__contains__
+    page = index.inbound_name_mentions(target, after="", limit=1, reader=admitted)
+    assert page["continuation"] == first_path
+    rest = index.inbound_name_mentions(target, after=page["continuation"], limit=1, reader=admitted)
+    assert [mention["path"] for mention in rest["mentions"]] == [last_path]
+    assert "continuation" not in rest
+
+    # The read budget runs out inside the withheld run: the page resumes after
+    # the admitted row it holds, and no withheld path becomes the cursor.
+    from exomem import request_budget
+
+    calls = []
+
+    def exhaust_on_the_second_batch() -> None:
+        calls.append(None)
+        if len(calls) >= 3:  # the snapshot open, the first batch, then the second batch
+            raise request_budget.ReadBudgetExhausted
+
+    with request_budget.checking(exhaust_on_the_second_batch):
+        cut = index.inbound_name_mentions(target, after="", limit=1, reader=admitted)
+    assert cut == {
+        "status": "partial",
+        "mentions": [{"path": first_path, "body_line": cut["mentions"][0]["body_line"], "origin": "name_mention"}],
+        "continuation": first_path,
+    }
+
+
 def test_inbound_links_never_echo_the_target_to_a_restricted_caller(vault: Path) -> None:
     """The echo of a target is the one field that names what the caller asked about.
 

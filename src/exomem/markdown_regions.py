@@ -2,7 +2,9 @@
 
 markdown-it owns code: fenced and indented blocks and inline code spans, at
 exact original offsets. It is used only to say where code is; wikilink
-scanning keeps its own line-regex masker on every page.
+scanning keeps its own line-regex masker on every page. `markup_regions` widens
+the same locations to links, images and HTML, for a reader of prose that must
+leave all of those alone.
 
 `outside` is the one rule for "not code and not backslash-escaped". Origin
 carriers apply it to each reserved opener directly (see `provenance`), so no
@@ -17,11 +19,13 @@ from bisect import bisect_right
 from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
+from functools import partial
+from html.parser import HTMLParser
 from urllib.parse import unquote, urlsplit
 
 from markdown_it import MarkdownIt
 from markdown_it.parser_inline import ParserInline
-from markdown_it.rules_inline import backtick, image
+from markdown_it.rules_inline import autolink, backtick, html_inline, image, link
 
 Span = tuple[int, int]
 
@@ -55,16 +59,21 @@ def _may_have_code(text: str) -> bool:
 
 
 class _Locations:
-    def __init__(self, text: str) -> None:
+    def __init__(self, text: str, *, every_inline: bool = False) -> None:
         self.text = text
+        # This parse also binds source positions for inline links, images and HTML.
+        self.every_inline = every_inline
         self.starts, self.ends = line_bounds(text)
         self.code: list[Span] = []
-        self.offsets: tuple[Span, ...] | None = None
+        self.inert: list[Span] = []
+        self.headings: list[Span] = []
+        self.html_tags: list[Span] = []
+        self.offsets: tuple[Span | None, ...] | None = None
         self.inline_views = iter(())
-        self.images: list[tuple[str, int, tuple[Span, ...] | None]] = []
+        self.images: list[tuple[str, int, tuple[Span | None, ...] | None]] = []
 
-    def content_offsets(self, content: str, lines: list[int]) -> tuple[Span, ...]:
-        """Align pre-inline source within its own original physical lines only."""
+    def content_offsets(self, content: str, lines: list[int]) -> tuple[Span | None, ...]:
+        """Align positions that have a unique match on their original physical line."""
         offsets = []
         pieces = content.split("\n")
         for index, piece in enumerate(pieces):
@@ -85,12 +94,15 @@ class _Locations:
                 column = physical.find(stripped) if stripped else len(physical)
                 selected = stripped
             if column < 0 or (selected and physical.find(selected, column + 1) >= 0):
-                raise MarkdownPositionError("parser content has no unique line-local position")
-            offsets.extend((begin + column, begin + column) for _ in range(padding))
-            offsets.extend(
-                (begin + column + char, begin + column + char + 1)
-                for char in range(len(piece) - padding)
-            )
+                # A list marker may duplicate its first line. A later span can still
+                # have exact endpoints on lines that align independently.
+                offsets.extend([None] * len(piece))
+            else:
+                offsets.extend((begin + column, begin + column) for _ in range(padding))
+                offsets.extend(
+                    (begin + column + char, begin + column + char + 1)
+                    for char in range(len(piece) - padding)
+                )
             if index < len(pieces) - 1:
                 if line + 1 >= len(self.starts):
                     raise MarkdownPositionError("parser newline has no original line ending")
@@ -102,31 +114,40 @@ class _Locations:
     def span(self, start: int, end: int) -> Span:
         if self.offsets is None or not 0 <= start < end <= len(self.offsets):
             raise MarkdownPositionError("inline region has no original position")
-        return self.offsets[start][0], self.offsets[end - 1][1]
+        first, last = self.offsets[start], self.offsets[end - 1]
+        if first is None or last is None:
+            raise MarkdownPositionError("inline region endpoints have no unique original position")
+        return first[0], last[1]
 
 
-def _record_code(rule):
+def _recorded(rule, token_types: frozenset[str], sink: str):
+    """`rule`, noting the original span of what it parsed in `Locations.<sink>` when it made one of `token_types`."""
+
     def wrapped(state, silent):
         start, count = state.pos, len(state.tokens)
         matched = rule(state, silent)
-        if (
-            matched
-            and not silent
-            and any(token.type == "code_inline" for token in state.tokens[count:])
-        ):
-            state.env["locations"].code.append(state.env["locations"].span(start, state.pos))
+        if matched and not silent and any(token.type in token_types for token in state.tokens[count:]):
+            locations = state.env["locations"]
+            getattr(locations, sink).append(locations.span(start, state.pos))
         return matched
 
     return wrapped
 
 
+_record_code = partial(_recorded, token_types=frozenset({"code_inline"}), sink="code")
+
+
 def _record_image(state, silent):
     locations = state.env["locations"]
+    start = state.pos
     locations.images.append((state.src, state.pos + 2, locations.offsets))
     try:
-        return image(state, silent)
+        matched = image(state, silent)
     finally:
         locations.images.pop()
+    if matched and not silent and locations.every_inline:
+        locations.inert.append(locations.span(start, state.pos))
+    return matched
 
 
 class _RegionInline(ParserInline):
@@ -149,22 +170,51 @@ class _RegionInline(ParserInline):
             locations.offsets = previous
 
 
+def _block_span(locations: _Locations, token) -> Span:
+    if token.map is None:
+        raise MarkdownPositionError("block has no source lines")
+    start, end = token.map
+    return (
+        locations.starts[start],
+        locations.starts[end] if end < len(locations.starts) else len(locations.text),
+    )
+
+
+class _InlineHtmlSpans(HTMLParser):
+    """Pair the inline HTML tags that CommonMark located, using the HTML parser's tag names."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.spans: list[Span] = []
+        self._span: Span = (0, 0)
+        self._open: dict[str, list[int]] = {}
+
+    def record(self, text: str, span: Span) -> None:
+        self._span = span
+        self.feed(text[span[0] : span[1]])
+        self.reset()  # Each fragment is one token. Keep the open tag positions across fragments.
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self._open.setdefault(tag, []).append(self._span[0])
+
+    def handle_endtag(self, tag: str) -> None:
+        if opened := self._open.get(tag):
+            self.spans.append((opened.pop(), self._span[1]))
+
+
 def _prepare_regions(state) -> None:
     locations = state.env["locations"]
     views = []
     for token in state.tokens:
         if token.type in {"code_block", "fence"}:
-            if token.map is None:
-                raise MarkdownPositionError("code block has no source lines")
-            start, end = token.map
-            locations.code.append(
-                (
-                    locations.starts[start],
-                    locations.starts[end] if end < len(locations.starts) else len(locations.text),
-                )
-            )
+            locations.code.append(_block_span(locations, token))
+        elif token.type in {"html_block", "definition"} and locations.every_inline:
+            locations.inert.append(_block_span(locations, token))
+        elif token.type == "heading_open" and locations.every_inline:
+            locations.headings.append(_block_span(locations, token))
         elif token.type == "inline":
-            if "`" in token.content:
+            # Bind only inline syntax that can own a span. A plain list item can duplicate its marker.
+            if "`" in token.content or (locations.every_inline and ("[" in token.content or "<" in token.content)):
                 if token.map is None:
                     raise MarkdownPositionError("inline content has no source lines")
                 views.append(locations.content_offsets(token.content, token.map))
@@ -173,17 +223,27 @@ def _prepare_regions(state) -> None:
     locations.inline_views = iter(views)
 
 
-def _parser() -> MarkdownIt:
-    parser = MarkdownIt("commonmark", {"html": True})
+def _parser(*, links: bool = False) -> MarkdownIt:
+    parser = MarkdownIt("commonmark", {"html": True, "inline_definitions": links})
     parser.inline = _RegionInline()
     parser.inline.ruler.at("backticks", _record_code(backtick))
     parser.inline.ruler.at("image", _record_image)
+    if links:
+        for name, rule, kinds in (
+            ("link", link, {"link_open"}),
+            ("autolink", autolink, {"link_open"}),
+        ):
+            parser.inline.ruler.at(name, _recorded(rule, frozenset(kinds), "inert"))
+        parser.inline.ruler.at(
+            "html_inline", _recorded(html_inline, frozenset({"html_inline"}), "html_tags")
+        )
     parser.core.ruler.before("inline", "regions", _prepare_regions)
     parser.core.ruler.disable("text_join")
     return parser
 
 
 _PARSER = _parser()
+_SPAN_PARSER = _parser(links=True)
 
 
 def _merge(spans: list[Span]) -> tuple[Span, ...]:
@@ -210,6 +270,32 @@ def code_spans(text: str) -> tuple[Span, ...]:
     locations = _Locations(text)
     _PARSER.parse(text, {"locations": locations})
     return _merge(locations.code)
+
+
+@dataclass(frozen=True, slots=True)
+class MarkupRegions:
+    prose_exclusions: tuple[Span, ...]
+    wikilink_exclusions: tuple[Span, ...]
+
+
+def markup_regions(text: str) -> MarkupRegions:
+    """Read the exact source regions that prose scanning and wikilink detection skip.
+
+    Both skip code, links, images, raw HTML and comments. Prose also skips headings,
+    where an authored wikilink can still resolve. Raises `MarkdownPositionError`
+    when a parser position cannot be bound to the original text.
+    """
+    if not text.strip():
+        return MarkupRegions((), ())
+    locations = _Locations(text, every_inline=True)
+    _SPAN_PARSER.parse(text, {"locations": locations})
+    code = _merge(locations.code)
+    comments = _comments(text, code) if "<!--" in text else ()
+    html = _InlineHtmlSpans()
+    for span in locations.html_tags:
+        html.record(text, span)
+    excluded = _merge([*code, *locations.inert, *locations.html_tags, *html.spans, *comments])
+    return MarkupRegions(_merge([*excluded, *locations.headings]), excluded)
 
 
 def outside(text: str, index: int, code: tuple[Span, ...]) -> bool:

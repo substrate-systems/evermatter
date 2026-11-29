@@ -1272,7 +1272,7 @@ def test_prospective_selector_never_overrides_canonical_destination(private_inst
 
 
 def test_entity_creation_selects_instance_before_type_derived_folder(private_instances, vault):
-    from exomem import commands
+    from exomem import commands, epistemic_graph
     from exomem.governance import principal
 
     with principal.request_scope(private_instances("full")):
@@ -1305,6 +1305,14 @@ def test_entity_creation_selects_instance_before_type_derived_folder(private_ins
         )
     assert Path(public["path"]).parent.name == "Public Venues"
     assert Path(private["path"]).parent.name == "Private Venues"
+    source = "Knowledge Base/Notes/scoped-venue-reference.md"
+    (vault / source).write_text("---\ntype: insight\nproject: private-project\n---\n\nPrivate venue opened.\n")
+    with principal.request_scope(private_instances("full")):
+        index = epistemic_graph.EpistemicGraphIndex(vault)
+        index.rebuild_all()
+    assert [edge["dst_key"] for edge in index.edges(source_path=source) if edge["origin"] == "name_mention"] == [
+        f"file:{private['path']}",
+    ]
 
 
 def test_legacy_armed_registry_requires_explicit_assignment(configured_boundary, vault):

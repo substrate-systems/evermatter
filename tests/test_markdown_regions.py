@@ -51,3 +51,15 @@ def test_inline_tags_are_read_from_prose_only(text: str, expected: tuple[str, ..
     from exomem.markdown_regions import inline_tags
 
     assert inline_tags(text) == expected
+
+
+@pytest.mark.parametrize("prefix", ["1. 1\n\nA ", "1. 1\n   "])
+def test_plain_list_item_equal_to_its_marker_keeps_the_next_link(prefix: str) -> None:
+    from exomem.markdown_regions import markup_regions
+
+    text = prefix + "[linked passage](https://example.test/path).\n"
+    regions = markup_regions(text)
+
+    assert [text[start:end] for start, end in regions.prose_exclusions] == [
+        "[linked passage](https://example.test/path)",
+    ]

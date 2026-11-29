@@ -12,6 +12,7 @@ import heapq
 import json
 import logging
 import os
+import posixpath
 import re
 import secrets
 import sqlite3
@@ -19,11 +20,14 @@ import stat
 import threading
 import time
 import weakref
+from bisect import bisect_right
+from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import ExitStack, closing, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
+from functools import partial
 from pathlib import Path
 from typing import Any, Literal, NamedTuple, TypeVar
 
@@ -31,6 +35,7 @@ from . import (
     access,
     call_spans,
     deferred_index,
+    entity_recurrence,
     entity_types,
     foreground_priority,
     freshness,
@@ -38,9 +43,11 @@ from . import (
     graph_read_publication,
     graph_sync,
     lifecycle_statuses,
+    markdown_regions,
     markdown_relations,
     memory_refs,
     mutation_lock,
+    name_mentions,
     note_types,
     recall_policy,
     relation_registry,
@@ -105,7 +112,8 @@ def _sqlite_connect_owned(
 
 # Generation16 adds authored resolver targets and ordinary-body dependency presence;
 # rebuild old rows before publishing them.
-SCHEMA_VERSION = 17
+SCHEMA_VERSION = 18
+_ENTITY_MENTION_NAMES = "entity_mention_names"
 _DEPENDENCY_FORMAT = 2
 UNIT_SEED_MAX_BATCHES = 4
 #: Page cache for a private whole-vault rebuild connection, in KiB (see `_connect_retained`).
@@ -300,6 +308,7 @@ _FALLBACK_DISPOSITIONS = {
     "incremental_marker_refused": "defer",
     "unreachable": "defer",
     "resolver_snapshot_unavailable": "defer",
+    "entity_names_changed": "defer",
     "checkpoint_scope_is_not_paths": "rebuild",
     "graph_snapshot_unavailable": "rebuild",
     "recall_checkpoint_absent_or_registry_not_live": "rebuild",
@@ -2473,6 +2482,15 @@ def _dependency_lookup_keys(raw_target: str) -> set[str]:
     return keys
 
 
+def name_mention_dependency_key(name: str) -> str:
+    return f"{relation_registry.NAME_MENTION_ORIGIN}:{entity_recurrence.identity_key(name)}"
+
+
+def dependency_key_matches(key: str, raw_target: str) -> bool:
+    """Whether an authored target or derived name can produce this dependency key."""
+    return key == name_mention_dependency_key(raw_target) or key in _dependency_lookup_keys(raw_target)
+
+
 def _dependency_records(
     body: str, candidates: semantic_units.SemanticUnitCandidates
 ) -> list[tuple[str, str, bool]]:
@@ -2798,6 +2816,91 @@ def graph_registry_stamps(vault_root: Path) -> tuple[tuple[str, str], ...]:
     )
 
 
+def _file_pass_entity_names(
+    vault_root: Path, resolver: vault_module.WikilinkResolver,
+) -> name_mentions.NameIndex:
+    """Build one Entity name index from the pages the file pass can already resolve."""
+    from . import semantic_contract
+
+    prefix = entity_recurrence.entities_prefix()
+
+    def frontmatter() -> Iterator[tuple[str, Mapping[str, Any]]]:
+        for spelling in sorted(path for path in resolver.full_paths if path.startswith(prefix)):
+            rel = _page_rel(spelling)
+            try:
+                raw, _ = vault_module.read_guarded_text(vault_root, vault_root / rel)
+            except (OSError, UnicodeError, vault_module.PathGuardError):
+                continue
+            yield rel, vault_module.parse_frontmatter(raw)[0]
+
+    snapshot = semantic_contract.borrow_published_corpus(vault_root)
+    pages = (
+        ((path, page.frontmatter) for path, page in snapshot.pages(path_prefix=prefix)
+         if path.removesuffix(".md") in resolver.full_paths)
+        if snapshot is not None else frontmatter()
+    )
+    return name_mentions.index_frontmatter(vault_root, pages)
+
+
+def _indexed_entity_name_spellings(conn: sqlite3.Connection) -> dict[str, frozenset[str]]:
+    prefix = f"file:{entity_recurrence.entities_prefix()}"
+    return {
+        path: frozenset(json.loads(spellings))
+        for path, spellings in conn.execute(
+            "SELECT path, json_extract(metadata, ?) FROM graph_nodes WHERE node_key >= ? AND node_key < ?",
+            (f"$.{STRUCTURAL_METADATA}.{_ENTITY_MENTION_NAMES}", prefix, prefix[:-1] + "0"),
+        ) if spellings is not None
+    }
+
+
+def _refresh_entity_name_spellings(
+    root: Path, conn: sqlite3.Connection, paths: Collection[str], resolver: vault_module.WikilinkResolver,
+) -> tuple[name_mentions.NameIndex, dict[str, set[str]], dict[str, str]]:
+    """Use the graph's committed Entity generation plus the pages selected for this batch."""
+    before = _indexed_entity_name_spellings(conn)
+    touched = {path for path in paths if path.startswith(entity_recurrence.entities_prefix())}
+    if not touched:
+        return name_mentions.index_spellings(before.items()), {}, {}
+    facts = []
+    witnesses = {}
+    for rel in sorted(touched):
+        if rel.removesuffix(".md") not in resolver.full_paths:
+            continue
+        raw, _ = vault_module.read_guarded_text(root, root / rel)
+        facts.append((rel, vault_module.parse_frontmatter(raw)[0]))
+        witnesses[rel] = vault_module.content_hash(raw)
+    current = name_mentions.index_frontmatter(root, facts).names_by_path
+    changed = {
+        path: keys for path in touched if (keys := name_mentions.changed_keys(
+            {path: before.get(path, frozenset())}, {path: current.get(path, frozenset())},
+        ))
+    }
+    names = {path: spellings for path, spellings in before.items() if path not in touched}
+    names.update(current)
+    return name_mentions.index_spellings(names.items()), changed, witnesses
+
+
+def _file_name_mention_candidates(
+    root: Path, conn: sqlite3.Connection, key: str, after: str, limit: int,
+) -> list[tuple[str, str]]:
+    from . import lexstore
+
+    mode, _, position = after.partition(":")
+    resolved = lexstore.get_store(root).file_name_mention_candidates(
+        key, after=after, limit=limit,
+    )
+    if resolved is not None:
+        return resolved
+    # The open graph probe holds the complete previous page membership. A new
+    # page is independently queued and derives with the latest Entity names.
+    prefix = f"file:{managed_join('')}"
+    seek = f"file:{position}" if mode == "scan" else prefix
+    return [(path, f"scan:{path}") for (path,) in conn.execute(
+        "SELECT path FROM graph_nodes WHERE node_key > ? AND node_key < ? ORDER BY node_key LIMIT ?",
+        (seek, prefix[:-1] + "0", limit),
+    )]
+
+
 def page_graph_rows(
     vault_root: Path,
     rel: str,
@@ -2812,6 +2915,8 @@ def page_graph_rows(
     prepared_structure: Mapping[str, Any] | None = None,
     prepared_unit_rows: Sequence[unit_rows.UnitRow] | None = None,
     prepared_dependencies: tuple[tuple[str, str, bool], ...] | None = None,
+    entity_names: name_mentions.NameIndex | None = None,
+    prepared_mention_regions: name_mentions.ProseRegions | None = None,
     unit_links: bool = True,
 ) -> PageGraphRows | None:
     """The graph rows of one page, derived from ``raw`` and the inputs below.
@@ -2837,6 +2942,7 @@ def page_graph_rows(
     file_node = _file_node(
         vault_root, page, raw.decode("utf-8"), state=state, type_basis=type_basis,
         prepared_structure=prepared_structure,
+        mention_names=entity_names.names_by_path.get(rel) if entity_names is not None else None,
     )
     unit_nodes = [_candidate_node(page, row) for row in prepared_unit_rows]
     edges = _structural_edges_for_page(
@@ -2848,19 +2954,104 @@ def page_graph_rows(
         target_exists=target_exists,
         landing=landing,
     )
+    dependencies = (
+        tuple(_dependency_records(state.body, state.candidates))
+        if prepared_dependencies is None else prepared_dependencies
+    )
+    if entity_names is not None:
+        derived, names = _name_mention_rows(
+            vault_root, page, state, resolver, edges, entity_names, prepared_mention_regions,
+        )
+        edges.extend(derived)
+        dependencies += names
     return PageGraphRows(
         rel=rel,
         nodes=(file_node, *unit_nodes),
         parent_ref=state.parent_ref,
         edges=tuple(edges),
-        dependencies=(tuple(_dependency_records(state.body, state.candidates))
-                      if prepared_dependencies is None else prepared_dependencies),
+        dependencies=dependencies,
         source_hash=file_node.source_hash,
         unit_links=(
             _unit_link_rows(vault_root, state, rel, resolver, landing)
             if unit_links else ()
         ),
     )
+
+
+def _name_mention_rows(
+    vault_root: Path,
+    page: ParsedPage,
+    state: semantic_index.SemanticParentIndexState,
+    resolver: vault_module.WikilinkResolver,
+    authored_edges: Sequence[GraphEdge],
+    index: name_mentions.NameIndex,
+    regions: name_mentions.ProseRegions | None,
+) -> tuple[list[GraphEdge], tuple[tuple[str, str, bool], ...]]:
+    """Derive one row per Entity from the location of its first unlinked mention."""
+    if not index.owners:
+        return [], ()
+    try:
+        if regions is None:
+            regions = name_mentions.page_prose_regions(state.body, state.prose_carriers)
+    except markdown_regions.MarkdownPositionError:
+        return [], ()
+    matches = name_mentions.find_mentions(state.body, index, regions.mask)
+    if not matches:
+        return [], ()
+
+    rel = page.rel_path
+    own_key = _file_key(rel)
+    linked = {own_key}
+    linked.update(
+        edge.dst_page_key or edge.dst_key for edge in authored_edges
+        if edge.origin in relation_registry.AUTHORED_ORIGINS
+    )
+    frontmatter_targets = {
+        (edge.dst_key if edge.src_key == own_key else edge.src_key).removeprefix("file:")
+        for edge in authored_edges if edge.origin == "frontmatter"
+    }
+    for target in frontmatter_targets.union(regions.wikilinks):
+        resolved, warning = vault_module.normalize_wikilink(target, vault_root, resolver=resolver)
+        if resolved and not warning:
+            linked.add(_file_key(_page_target(resolved)))
+    linked.update(
+        _file_key(posixpath.normpath(posixpath.join(posixpath.dirname(rel), link.target)))
+        for link in markdown_regions.local_links(state.body) if not link.image
+    )
+
+    units = sorted(state.document.units, key=lambda unit: unit.span.start_offset)
+    starts = [unit.span.start_offset for unit in units]
+    line_starts, _ = markdown_regions.line_bounds(state.body)
+    first: dict[str, tuple[name_mentions.Mention, str, str | None, int]] = {}
+    counts: Counter[tuple[str, str]] = Counter()
+    dependencies = {
+        (key, target, False)
+        for target in frontmatter_targets for key in _dependency_lookup_keys(target)
+    }
+    for mention in matches:
+        dst = _file_key(mention.path)
+        if dst in linked:
+            continue
+        at = bisect_right(starts, mention.start) - 1
+        unit = units[at] if at >= 0 and mention.end <= units[at].span.end_offset else None
+        src = _unit_candidate_key(rel, unit) if unit is not None else own_key
+        anchor = _unit_anchor(unit) if unit is not None else None
+        line = bisect_right(line_starts, mention.start)
+        first.setdefault(dst, (mention, src, anchor, line))
+        counts[(src, dst)] += 1
+        dependencies.add((name_mention_dependency_key(mention.written), mention.written, False))
+
+    registry = relation_registry.core_registry()
+    edges = [
+        _edge(
+            src, dst, registry.name_mention_key, relation_registry.NAME_MENTION_ORIGIN,
+            source_path=rel, source_anchor=anchor, registry=registry,
+            page_type=page.page_type, source_hash=state.parent_source_hash,
+            metadata={"name": mention.written, "count": counts[(src, dst)], "line": first_line},
+        )
+        for dst, (mention, src, anchor, first_line) in first.items()
+    ]
+    return edges, tuple(sorted(dependencies))
 
 
 def write_page_graph_rows(
@@ -3345,6 +3536,11 @@ class EpistemicGraphIndex:
             "CREATE INDEX IF NOT EXISTS idx_graph_edges_dst_page ON graph_edges(dst_page_key)"
         )
         conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_graph_name_mentions "
+            "ON graph_edges(dst_page_key, source_path) "
+            f"WHERE origin = '{relation_registry.NAME_MENTION_ORIGIN}'"
+        )
+        conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_graph_edges_source_path ON graph_edges(source_path)"
         )
         conn.execute(
@@ -3409,6 +3605,9 @@ class EpistemicGraphIndex:
             if "dependency_proof" in name and name not in current:
                 conn.execute(f'DROP TRIGGER "{name}"')
         if publication:
+            from .vault_store import dependency_pass
+
+            dependency_pass.create_schema(conn)
             graph_publication.install(conn)
 
     def _connect_existing(
@@ -7264,6 +7463,7 @@ class EpistemicGraphIndex:
         kb = managed_root(self.vault_root)
         type_basis = producer_type_basis(self.vault_root)
         registry_stamps = graph_registry_stamps(self.vault_root)
+        names = _file_pass_entity_names(self.vault_root, resolver)
         if kb.is_dir():
             for md in find_module._walk_md(kb):
                 # The pass writes only its private sidecar, so a
@@ -7277,6 +7477,7 @@ class EpistemicGraphIndex:
                     commit=False,
                     type_basis=type_basis,
                     registry_stamps=registry_stamps,
+                    entity_names=names,
                 ):
                     indexed += 1
         return indexed
@@ -8535,6 +8736,7 @@ class EpistemicGraphIndex:
                 replayed=replayed,
             )
         drain_scope = report.pop("_drain_after_release", None)
+        scoped_repair = report.pop("_scoped_repair_pending", False)
         if drain_scope:
             # Proved stale replayed pages, queued with the delta: repair them BY
             # the drain, O(changed), now that the hold is released. Its rules
@@ -8570,6 +8772,8 @@ class EpistemicGraphIndex:
                     if marker_stands:
                         report["whole_vault"] = 1
                     return report
+                if scoped_repair:
+                    return {"indexed_files": 0, "deferred": 1, "queued": 1, "scoped_repair_pending": 1}
                 log.info("graph replay drain left its repair queued; rebuilding")
             report["_rebuild_after_release"] = 1
             report["_durable_before_rebuild"] = 1
@@ -8987,6 +9191,26 @@ class EpistemicGraphIndex:
             for path in set(delta.changed | delta.deleted)
             if (rel := _vault_rel(self.vault_root, Path(path))) is not None
         }
+        prepared_names = None
+        name_witnesses: dict[str, str] = {}
+        if any(rel.startswith(entity_recurrence.entities_prefix()) for rel in delta_rels):
+            name_snapshot = self._open_read_snapshot(require_current_projection=False)
+            if name_snapshot is None:
+                return fallback("graph_snapshot_unavailable")
+            with closing(name_snapshot):
+                prepared_names, changed_names, name_witnesses = _refresh_entity_name_spellings(
+                    self.vault_root, name_snapshot, delta_rels, resolver,
+                )
+            if changed_names:
+                deferred_scope.update(delta_rels)
+                pending = defer("entity_names_changed")
+                if pending is not None:
+                    if graph_checkpoint is None:
+                        return {"indexed_files": 0, "_drain_after_release": sorted(deferred_scope),
+                                "_scoped_repair_pending": True}
+                    pending["scoped_repair_pending"] = 1
+                    return pending
+                return fallback("entity_names_changed")
         resolver_fingerprint: str | None = None
         topology_affected: set[str] = set()
         if topology_changed:
@@ -9106,6 +9330,8 @@ class EpistemicGraphIndex:
                     _incremental_projection_identity(self.vault_root) == before
                     and self._delta_target_still_current(delta)
                     and set(indexed_versions) == expected_refresh_rels
+                    and all(rel in indexed_versions and indexed_versions[rel][3] == witness
+                            for rel, witness in name_witnesses.items())
                     and self._source_versions_current(indexed_versions)
                     and registry_describes_affected()
                     and freshness.recall_checkpoint(self.vault_root, "vault") == checkpoint
@@ -9124,6 +9350,7 @@ class EpistemicGraphIndex:
                 indexed_versions=indexed_versions,
                 resolver_fingerprint=resolver_fingerprint,
                 before_commit=publish_incremental if graph_checkpoint is not None else None,
+                entity_names=prepared_names,
             )
             if graph_checkpoint is not None:
                 self._note_graph_published()
@@ -9512,6 +9739,7 @@ class EpistemicGraphIndex:
         drain_sources: dict[str, _DrainedSource] | None = None,
         repaired: set[str] | None = None,
         commit_publication: Callable[[sqlite3.Connection], None] | None = None,
+        entity_names: name_mentions.NameIndex | None = None,
     ) -> dict[str, int]:
         conn = self._connect()
         indexed = 0
@@ -9521,6 +9749,8 @@ class EpistemicGraphIndex:
             rel for path in paths if (rel := _vault_rel(self.vault_root, Path(path))) is not None
         }
         try:
+            if entity_names is None:
+                entity_names = name_mentions.index_spellings(_indexed_entity_name_spellings(conn).items())
             with conn:
                 with self._keeping_dependency_proof(conn, touched):
                     for path in paths:
@@ -9548,6 +9778,7 @@ class EpistemicGraphIndex:
                             indexed_versions=indexed_versions,
                             type_basis=type_basis,
                             registry_stamps=registry_stamps,
+                            entity_names=entity_names,
                             preserve_on_failure=drain_sources is not None,
                         ):
                             indexed += 1
@@ -9646,8 +9877,8 @@ class EpistemicGraphIndex:
             affected.update(
                 str(row[0])
                 for row in conn.execute(
-                    "SELECT DISTINCT source_path FROM graph_edges WHERE dst_page_key = ?",
-                    (_file_key(rel),),
+                    "SELECT DISTINCT source_path FROM graph_edges WHERE dst_page_key = ? AND origin != ?",
+                    (_file_key(rel), relation_registry.NAME_MENTION_ORIGIN),
                 )
             )
         keys = _dependency_changed_keys(moved, resolver) | {
@@ -9697,6 +9928,7 @@ class EpistemicGraphIndex:
     def drain_paths(self, paths: list[Path]) -> dict[str, Any]:
         """Repair one scoped batch and commit exact checkpoint coverage with its rows."""
         from . import graph_drain, index_sync
+        from .vault_store import dependency_pass
         from .writer_lease import read_commit_generation
 
         report: dict[str, Any] = {"indexed_files": 0, "published": False, "indexed": ()}
@@ -9779,6 +10011,10 @@ class EpistemicGraphIndex:
         later: set[str] = set()
         topology_sources: set[str] = set()
         widened = set(input_paths)
+        entity_names = None
+        name_witnesses: dict[str, str] = {}
+        name_progress: dict[str, dependency_pass.DependencyPass | None] = {}
+        name_dependents: set[str] = set()
         with closing(self._connect_existing(readonly=True)) as probe:
             probe.execute("BEGIN")
             version = probe.execute(
@@ -9826,6 +10062,30 @@ class EpistemicGraphIndex:
                     if affected is not None:
                         affected.difference_update(later)
                         topology_sources.difference_update(later)
+                        entity_names, changed_names, name_witnesses = _refresh_entity_name_spellings(
+                            self.vault_root, probe, widened, resolver,
+                        )
+                        previous = dependency_pass.for_paths(probe, sorted(widened))
+                        covered = widened | affected | later
+                        remaining = dependency_pass.NAME_MENTION_BATCH
+                        name_lookups = dependency_pass.NameLookups()
+                        for path in sorted(previous.keys() | changed_names.keys()):
+                            cursor = previous.get(path) or dependency_pass.DependencyPass(
+                                path, checkpoint.generation, (), False,
+                            )
+                            if keys := changed_names.get(path):
+                                cursor = replace(cursor, key_offset=0, after="", name_keys=tuple(
+                                    sorted(keys | set(cursor.name_keys)),
+                                ))
+                            named, name_progress[path] = cursor.batch(
+                                probe, remaining, covered=covered,
+                                name_candidates=partial(_file_name_mention_candidates, self.vault_root),
+                                name_lookups=name_lookups,
+                            )
+                            affected.update(named)
+                            name_dependents.update(named)
+                            covered.update(named)
+                            remaining -= len(named)
         if affected is None:
             # The topology or schema cannot explain the rows. Check the
             # settled negative under the boundary before scheduling recovery.
@@ -9862,6 +10122,8 @@ class EpistemicGraphIndex:
                 sources[rel] = self._drain_source(rel)
             except (OSError, UnicodeDecodeError, vault_module.PathGuardError):
                 continue
+        if any(rel not in sources or sources[rel].witness != witness for rel, witness in name_witnesses.items()):
+            return {**report, "moved": 1}
         batch = [self.vault_root / rel for rel in sorted(batch_rels)]
         previously_covered: dict[str, _DrainedSource] = {}
         restored: set[str] = set()
@@ -9928,6 +10190,7 @@ class EpistemicGraphIndex:
             withheld: str | None = None
             coverage: _DrainCoverage | None = None
             moved_coverage: set[str] = set()
+            pending_names = {path for path, following in name_progress.items() if following is not None}
 
             def retirable() -> dict[str, int]:
                 return {
@@ -9946,6 +10209,8 @@ class EpistemicGraphIndex:
                     raise _DrainPublicationMoved("projection_changed_during_derivation")
                 if target_topology != stored_topology and not topology_sources <= repaired:
                     raise _DrainPublicationMoved("incomplete_topology_derivation")
+                if not name_dependents <= repaired:
+                    raise _DrainPublicationMoved("incomplete_name_mention_derivation")
                 witnesses = {
                     **{rel: source.witness for rel, source in previously_covered.items()},
                     **{rel: sources[rel].witness for rel in repaired & required},
@@ -9974,6 +10239,8 @@ class EpistemicGraphIndex:
                     self.vault_root, paths=input_paths, deadline=time.monotonic() + 0.05,
                 ) != selected_receipts:
                     withheld = "receipt_revision"
+                elif pending_names:
+                    withheld = "name_mention_dependencies"
                 elif deferred_index.graph_repair_owed_outside(
                     self.vault_root, repaired, deadline=time.monotonic() + 0.05,
                 ):
@@ -9984,6 +10251,13 @@ class EpistemicGraphIndex:
                     withheld = "checkpoint_paths"
                 if target_topology != stored_topology:
                     self._write_resolver_topology(conn, target_topology)
+                for path, following in name_progress.items():
+                    if path not in repaired:
+                        raise _DrainPublicationMoved("entity_name_source_uncovered")
+                    if following is None:
+                        dependency_pass.discard(conn, [path])
+                    else:
+                        dependency_pass.save(conn, following)
                 if withheld is not None:
                     if (
                         committed is not None and committed.scope == "paths"
@@ -9997,7 +10271,7 @@ class EpistemicGraphIndex:
                         )
                     else:
                         conn.execute("DELETE FROM graph_meta WHERE key = ?", (_DRAIN_COVERAGE_KEY,))
-                    if ack_before != committed or freshness.external_pending(self.vault_root):
+                    if pending_names or ack_before != committed or freshness.external_pending(self.vault_root):
                         conn.execute(
                             "INSERT OR REPLACE INTO graph_meta(key, value) VALUES (?, ?)",
                             (_READ_BARRIER_KEY, "unavailable"),
@@ -10032,7 +10306,7 @@ class EpistemicGraphIndex:
                 pass_report = self._refresh_paths_pass(
                     batch, resolver=resolver, indexed_versions=indexed_versions,
                     before_commit=publish_drain, drain_sources=sources, repaired=repaired,
-                    commit_publication=commit_drain,
+                    commit_publication=commit_drain, entity_names=entity_names,
                 )
             except _StartupSourceProofPending:
                 return {**report, "startup_pending": 1}
@@ -10048,10 +10322,13 @@ class EpistemicGraphIndex:
             if published:
                 self._note_graph_published()
                 self._record_complete_read_publication(resolver)
+            elif pending_names:
+                graph_drain.note_graph_debt()
             if coverage is not None:
                 _log_drain_outcome(len(paths), withheld, coverage)
         return {
-            **pass_report, "published": published, "indexed": tuple(sorted(repaired)),
+            **pass_report, "published": published, "indexed": tuple(sorted(repaired - pending_names)),
+            **({"pending_names": tuple(sorted(pending_names))} if pending_names else {}),
             "held_paths": tuple(sorted(held_paths)),
         }
 
@@ -10222,6 +10499,75 @@ class EpistemicGraphIndex:
         finally:
             conn.close()
 
+    def count_name_mentioned_entities(self, paths: Collection[str]) -> int | None:
+        """Count Entities with a derived name mention in the current owner graph."""
+        if not paths:
+            return 0
+        conn = self._open_read_snapshot()
+        if conn is None:
+            return None
+        try:
+            return conn.execute(
+                "SELECT COUNT(*) FROM json_each(?) AS entity WHERE EXISTS ("
+                "SELECT 1 FROM graph_edges WHERE dst_page_key = entity.value AND origin = ?)",
+                (json.dumps([_file_key(path) for path in paths]), relation_registry.NAME_MENTION_ORIGIN),
+            ).fetchone()[0]
+        finally:
+            conn.close()
+
+    def inbound_name_mentions(
+        self, path: str, *, after: str, limit: int,
+        reader: Callable[[str], bool] | None,
+    ) -> dict[str, Any]:
+        """Page the admitted sources of derived mentions to an Entity."""
+        from . import request_budget
+        from .vault_store import read as store_read
+
+        conn = self._open_read_snapshot(reader=reader, check=request_budget.checkpoint)
+        if conn is None:
+            return {"status": "unavailable"}
+        # Count and continue from admitted rows. Withheld sources only move an
+        # internal seek key, which stays within the request's read budget.
+        status = "partial" if reader is not None else "available"
+        size = limit + 1
+        mentions: list[dict[str, Any]] = []
+        try:
+            view = GraphView(self.vault_root, conn, keep=reader)
+            pinned = store_read.request_memo(self.vault_root) is not None
+            if pinned:
+                view.admit([path])
+            if view.allowed(path):
+                origin = relation_registry.NAME_MENTION_ORIGIN
+                target = _file_key(path)
+                while True:
+                    request_budget.checkpoint()
+                    batch = conn.execute(
+                        "SELECT source_path, json_extract(metadata, '$.line') FROM graph_edges "
+                        "WHERE dst_page_key = ? AND origin = ? AND source_path > ? "
+                        "ORDER BY source_path LIMIT ?",
+                        (target, origin, after, size),
+                    ).fetchall()
+                    if pinned:
+                        view.admit(source for source, _line in batch)
+                    for source, line in batch:
+                        if not view.allowed(source):
+                            continue
+                        if len(mentions) == limit:
+                            return {"status": status, "mentions": mentions,
+                                    "continuation": mentions[-1]["path"]}
+                        mentions.append({"path": source, "body_line": line, "origin": origin})
+                    if len(batch) < size:
+                        break
+                    after = batch[-1][0]
+            return {"status": status, "mentions": mentions}
+        except request_budget.ReadBudgetExhausted:
+            # Resume after the last admitted row; a withheld path never becomes a cursor.
+            if mentions:
+                return {"status": "partial", "mentions": mentions, "continuation": mentions[-1]["path"]}
+            return {"status": "partial", "mentions": mentions}
+        finally:
+            conn.close()
+
     def _edges_from_snapshot(
         self,
         conn: sqlite3.Connection,
@@ -10256,6 +10602,7 @@ class EpistemicGraphIndex:
         indexed_versions: dict[str, GraphSourceSignature] | None = None,
         type_basis: note_types.Basis | None = None,
         registry_stamps: tuple[tuple[str, str], ...] | None = None,
+        entity_names: name_mentions.NameIndex | None = None,
         preserve_on_failure: bool = False,
     ) -> bool:
         """Index one file into ``conn``: the file-mode driver of `page_graph_rows`.
@@ -10316,6 +10663,7 @@ class EpistemicGraphIndex:
             type_basis=type_basis or producer_type_basis(self.vault_root),
             target_exists=_target_exists_on_disk(self.vault_root),
             landing=_landing_on_disk(self.vault_root),
+            entity_names=entity_names,
         )
         if rows is None:
             # The disk gate admitted the file, but the bytes read since are not admitted.
@@ -14938,6 +15286,7 @@ def _file_node(
     state: semantic_index.SemanticParentIndexState,
     type_basis: note_types.Basis,
     prepared_structure: Mapping[str, Any] | None = None,
+    mention_names: frozenset[str] | None = None,
 ) -> GraphNode:
     from . import activation
 
@@ -14957,6 +15306,7 @@ def _file_node(
             **structure,
             "frontmatter_link_counts": activation.frontmatter_link_counts(frontmatter),
             "body_wikilinks": len(activation.find_body_wikilinks(state.body)),
+            **({_ENTITY_MENTION_NAMES: sorted(mention_names)} if mention_names else {}),
         },
     }
     if page.page_type == "entity" and frontmatter.get("entity_type"):

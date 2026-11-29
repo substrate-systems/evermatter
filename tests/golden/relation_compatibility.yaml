@@ -27,7 +27,7 @@ relations:
   links_to: {direction: directed, origins: [collection_link, frontmatter, semantic_relation, wikilink]}
   located_at: {direction: directed, origins: [semantic_relation]}
   member_of: {direction: directed, origins: [semantic_relation]}
-  mentions: {direction: directed, origins: [semantic_relation]}
+  mentions: {direction: directed, origins: [name_mention, semantic_relation]}
   mitigates: {direction: directed, origins: [semantic_relation]}
   observed_in: {direction: directed, origins: [semantic_relation]}
   operates: {direction: directed, origins: [semantic_relation]}

@@ -9815,6 +9815,16 @@ def store_pages_named(vault_root: Path, stem: str) -> list[str] | None:
     return _at_store_snapshot(vault_root, named)
 
 
+def inbound_pages_named(vault_root: Path, stem: str) -> list[str]:
+    """Return the paths the inbound index knows by this basename."""
+    stored = store_pages_named(vault_root, stem)
+    if stored is not None:
+        return stored
+    data = _inbound_index(vault_root)
+    with _INBOUND_INDEX_LOCK:
+        return sorted(data.stem_paths.get(stem, ()))
+
+
 def _at_store_snapshot(vault_root: Path, read_rows: Callable[[Any], Any]) -> Any:
     """``read_rows(connection)`` at this request's store snapshot, or None when the vault reads
     files (or its records stopped saying store mode, so the file index decides)."""

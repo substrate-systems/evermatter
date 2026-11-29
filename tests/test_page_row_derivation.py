@@ -11,9 +11,22 @@ import hashlib
 import json
 import sqlite3
 from pathlib import Path
+from types import SimpleNamespace
 
-from exomem import epistemic_graph, find_corpus, lexstore, semantic_index, vault
+from exomem import (
+    commands,
+    entity_recurrence,
+    entity_types,
+    epistemic_graph,
+    find_corpus,
+    lexstore,
+    name_mentions,
+    relation_registry,
+    semantic_index,
+    vault,
+)
 from exomem.vault import WikilinkResolver
+from exomem.vault_store import dependency_pass
 
 ALPHA = "Knowledge Base/Notes/alpha.md"
 BETA = "Knowledge Base/Notes/beta.md"
@@ -161,3 +174,122 @@ def test_dependent_paths_name_the_pages_whose_links_a_title_re_resolves(tmp_path
     (root / HARBOUR).unlink()
     index.rebuild_all()
     assert dependents_of_the_page() == expected
+
+
+def test_lexical_candidates_hold_terms_the_search_tokenizer_discards(tmp_path: Path) -> None:
+    catalogue = sqlite3.connect(":memory:")
+    lexstore.create_catalogue_schema(catalogue)
+    for path, sentence in [(ALPHA, "™ Services replied."), (BETA, "Services replied.")]:
+        raw = f"---\ntype: insight\n---\n\n{sentence}\n".encode()
+        page = find_corpus.parse_page(tmp_path / path, 0.0, tmp_path, content=raw, resolved_relative=path)
+        state = semantic_index.current_parent_index_state(tmp_path, path, source=raw.decode())
+        lexical = lexstore.page_rows(tmp_path, path, raw, page=page, state=state, mtime_ns=0,
+                                     in_kb=True, in_vault=True)
+        lexstore.write_page_rows(catalogue, lexical)
+
+    first = lexstore.name_mention_candidates(catalogue, "tm services", after=0, limit=1, indexed=True)
+    assert [rel for _rowid, rel in first] == [ALPHA]
+    assert not lexstore.name_mention_candidates(catalogue, "tm services", after=first[0][0],
+                                               limit=1, indexed=True)
+    lexstore.delete_page_rows(catalogue, ALPHA)
+    assert not lexstore.name_mention_candidates(catalogue, "tm services", after=0, limit=1, indexed=True)
+
+
+def test_large_alias_edit_yields_even_when_names_match_no_pages() -> None:
+    conn = sqlite3.connect(":memory:")
+    epistemic_graph.create_row_schema(conn, publication=False)
+    lexstore.create_catalogue_schema(conn)
+    cursor = dependency_pass.DependencyPass(
+        HARBOUR, 1, (), False, name_keys=tuple(f"generated alias {i}" for i in range(500)),
+    )
+    lookups = []
+    conn.set_trace_callback(lookups.append)
+
+    paths, following = cursor.batch(conn, 20)
+
+    assert not paths and following is not None
+    assert 0 < len(lookups) <= dependency_pass.NAME_MENTION_BATCH
+
+
+def test_unlinked_entity_names_derive_page_and_unit_edges(tmp_path: Path) -> None:
+    fields = {"type": "entity", "entity_type": "library", "status": "active"}
+    titles = ("Sable Atlas", "Nacre Station", "Oriole Cabinet", "Juniper Ledger", "Ibis Desk", "Rose Vault",
+              "Flint Registry", "Harbour Exchange")
+    paths = {title: f"Knowledge Base/Entities/Libraries/{title}.md" for title in titles}
+    entries = [SimpleNamespace(
+        rel_path=paths[title],
+        frontmatter={**fields, "title": title, "aliases": ["Acorn"] if title in {"Ibis Desk", "Rose Vault"} else []},
+    ) for title in titles]
+    registry = entity_recurrence.registry_index(entries, entity_types=entity_types.core_registry())
+    rel = paths["Sable Atlas"]
+    raw = (
+        b"---\ntitle: Sable Atlas\ntype: entity\nentity_type: library\nstatus: active\n"
+        b"related: ['[[Flint Registry]]']\nsuperseded_by: ['[[Harbour Exchange]]']\n---\n"
+        b"# Sable Atlas\n\nNacre Station logged Sable Atlas. Juniper Ledger stays at [[Juniper Ledger]]. "
+        b"Flint Registry and Harbour Exchange already appear in the frontmatter.\n\n"
+        b"## Observations\n\n- [config] Oriole Cabinet restored Oriole Cabinet. Acorn checked it.\n\n"
+        b"<!-- Rose Vault -->\n"
+    )
+    state = semantic_index.current_parent_index_state(tmp_path, rel, source=raw.decode())
+    page = find_corpus.parse_page(tmp_path / rel, 0.0, tmp_path, content=raw, resolved_relative=rel)
+    rows = epistemic_graph.page_graph_rows(
+        tmp_path, rel, raw, page=page, state=state,
+        resolver=WikilinkResolver.from_entries(tmp_path, ((path, title) for title, path in paths.items())),
+        type_basis=epistemic_graph.producer_type_basis(tmp_path),
+        target_exists=set(paths.values()).__contains__, landing=epistemic_graph._landing_on_disk(tmp_path),
+        entity_names=name_mentions.build_index(registry.entries),
+    )
+
+    derived = {e.dst_key: e for e in rows.edges if e.origin == relation_registry.NAME_MENTION_ORIGIN}
+    page_edge = derived[f"file:{paths['Nacre Station']}"]
+    unit_edge = derived[f"file:{paths['Oriole Cabinet']}"]
+    assert len(derived) == 2
+    assert page_edge.src_key == f"file:{rel}"
+    source_unit = next(node for node in rows.nodes if node.node_key == unit_edge.src_key)
+    assert source_unit.line_start == 7 and "Oriole Cabinet" in source_unit.text
+    assert unit_edge.metadata["count"] == 2
+    assert unit_edge.metadata["line"] == 7
+    assert {key for key, _, _ in rows.dependencies if key.startswith("name_mention:")} == {
+        "name_mention:nacre station", "name_mention:oriole cabinet",
+    }
+    assert {key for key, _, _ in rows.dependencies} >= {"flint registry", "harbour exchange"}
+
+
+def test_file_mode_graph_rebuild_publishes_a_labelled_mention(tmp_path: Path) -> None:
+    entity = "Knowledge Base/Entities/Libraries/Flint Registry.md"
+    _write(tmp_path, entity, "---\ntitle: Flint Registry\ntype: entity\nentity_type: library\nstatus: active\n---\n")
+    text = "---\ntitle: New record\ntype: insight\n---\n# New record\n\nFlint Registry logged the change.\n"
+    _write(tmp_path, FRESH, text)
+    index = epistemic_graph.EpistemicGraphIndex(tmp_path)
+    index.rebuild_all()
+
+    assert [(edge["relation_type"], edge["dst_key"]) for edge in index.edges(source_path=FRESH)
+            if edge["origin"] == relation_registry.NAME_MENTION_ORIGIN] == [("mentions", f"file:{entity}")]
+    assert (tmp_path / FRESH).read_text() == text
+
+
+def test_inbound_and_orphan_audit_keep_mentions_separate_from_links(tmp_path: Path) -> None:
+    linked = "Knowledge Base/Entities/Libraries/Flint Registry.md"
+    orphan = "Knowledge Base/Entities/Libraries/Porcelain Cabinet.md"
+    for path, title in [(linked, "Flint Registry"), (orphan, "Porcelain Cabinet")]:
+        _write(tmp_path, path, f"---\ntitle: {title}\ntype: entity\nentity_type: library\nstatus: active\n---\n")
+    _write(tmp_path, ALPHA, "---\ntype: insight\n---\n\nFlint Registry and Porcelain Cabinet met.\n")
+    _write(tmp_path, BETA, "---\ntype: insight\n---\n\nFlint Registry recorded the meeting.\n")
+    _write(tmp_path, GAMMA, "---\ntype: insight\n---\n\n[[Flint Registry]] and `[[Porcelain Cabinet]]`.\n")
+    epistemic_graph.EpistemicGraphIndex(tmp_path).rebuild_all()
+
+    first = commands.op_list_inbound_links(tmp_path, target=linked, limit=1)
+    assert [(row["path"], row["origin"]) for row in first["inbound"]] == [(GAMMA, "wikilink")]
+    assert first["count"] == 1
+    mentions = first["derived_mentions"]
+    assert [(row["path"], row["origin"]) for row in mentions["mentions"]] == [(ALPHA, "name_mention")]
+    second = commands.op_connect_memory(
+        tmp_path, operation="inbound-links", target="Entities/Libraries/Flint Registry",
+        continuation=mentions["continuation"], limit=1,
+    )
+    assert [row["path"] for row in second["derived_mentions"]["mentions"]] == [BETA]
+    assert "continuation" not in second["derived_mentions"]
+
+    report = commands.op_audit(tmp_path, categories=["orphan_entity"])
+    assert {finding["path"] for finding in report["findings"]} == {orphan}
+    assert report["metadata"]["entities_with_only_name_mentions"] == {"status": "available", "count": 1}

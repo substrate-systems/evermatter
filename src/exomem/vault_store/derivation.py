@@ -601,6 +601,7 @@ class Drained:
     stopped: bool = False
     cut: bool = False
     dependency_batches: int = 0
+    name_lookup_work: bool = False
 
 
 def drain(
@@ -639,6 +640,11 @@ def drain(
                 if result.dependency_batches != dependency_batches:
                     # Leave enough of this slice for one more transaction before starting it.
                     next_dependency_cost = max(next_dependency_cost, time.monotonic() - began)
+                if deadline is not None and result.name_lookup_work:
+                    # The next name batch may have more expensive pages than this one.
+                    # Yield at a committed cursor before starting another on the store thread.
+                    yielded = True
+                    break
                 if completed or len(batch) == 1:
                     continue
                 for position, intent in enumerate(batch):
@@ -792,6 +798,7 @@ def _derive(root: Path, writer: CollectionWriter, batch: list[_Intent], result: 
         _record_failure(writer, batch, error, result)
         return False
     result.batches += 1
+    result.name_lookup_work |= delta.name_lookup_work
     _forget([intent.path for intent in batch])
     # After the transaction: a reader that meets the advanced catalogue must see this revision.
     resident_catalogue.remember(root, after, delta.catalogue)
@@ -843,6 +850,7 @@ def _derive_dependency_pass(
     resident_catalogue.advance(root, before, after)
     find.on_store_commit(root, before, after, (), (), ())
     result.dependency_batches += 1
+    result.name_lookup_work |= bool(cursor.name_keys)
     _signal()
     return True
 

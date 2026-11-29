@@ -1375,7 +1375,8 @@ def _drain_graph_receipts(
     if covered:
         done = [receipt for receipt in receipts if receipt.rel_path in covered]
         processed += deferred_index.clear_graph_receipts(vault_root, done)
-    stalled = [receipt for receipt in receipts if receipt.rel_path not in covered]
+    resumed = set(report.get("pending_names", ()))
+    stalled = [receipt for receipt in receipts if receipt.rel_path not in covered | resumed]
     if not stalled:
         if not deferred_index.snapshot_graph(vault_root, limit=1):
             _republish_graph_availability(index)

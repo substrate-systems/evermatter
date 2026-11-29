@@ -727,7 +727,7 @@ _REMAINING = {
         _row("suggest-relations", "read_connections", ("path", "draft_title", "draft_body", "include_model_suggestions", "limit")),
         _row("context", "read_connections", ("path", "query", "unit_ref", "categories", "kinds", "depth", "relation_types", "node_types", "max_nodes", "max_edges", "traversal_profile", "limit", "max_body_chars", "entity_family")),
         _row("graph-context", "read_connections", ("path", "query", "unit_ref", "categories", "kinds", "depth", "relation_types", "node_types", "max_nodes", "max_edges", "traversal_profile", "limit", "max_body_chars", "entity_family")),
-        _row("inbound-links", "read_connections", ("target", "path")),
+        _row("inbound-links", "read_connections", ("target", "path", "continuation", "limit")),
         _row("resolve-entity", "read_connections", ("name", "entity_type", "entity_family", "limit"), ("name",)),
         _row("resolve-relation", "read_connections", ("path", "target", "query", "requested_relation", "limit", "continuation")),
         _row("create-entity", "change_connections", ("entity_type", "entity_family", "registry_scope", "name", "slug", "summary", "why_in_kb", "tags", "connections", "affiliation", "relationship", "domain", "language", "repo", "license", "used_in", "decided", "project", "decision_status", "aliases", "identity_decision", "facets", "relations", "ref"), ("name",), verb="saved"),  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation; only its outcome verb and the `ref` field changed.

@@ -698,7 +698,16 @@ def audit(
             findings.extend(_check_wikilinks(vault_root, pages, link_categories))
     with stage('orphan_entity') as run:
         if run:
-            findings.extend(_check_orphan_entities(vault_root, pages))
+            from . import epistemic_graph
+
+            orphans = _check_orphan_entities(vault_root, pages)
+            findings.extend(orphans)
+            count = epistemic_graph.EpistemicGraphIndex(vault_root).count_name_mentioned_entities(
+                {finding.path for finding in orphans},
+            )
+            metadata["entities_with_only_name_mentions"] = (
+                {"status": "unavailable"} if count is None else {"status": "available", "count": count}
+            )
     @lru_cache(maxsize=1)
     def backlog_resolver() -> vault_module.WikilinkResolver:
         # One snapshot, built on first use, for both backlog checks.
@@ -2125,7 +2134,7 @@ def semantic_recall_isolation_census(
         if (
             not isinstance(lookup_key, str)
             or not isinstance(raw_target, str)
-            or lookup_key not in epistemic_graph._dependency_lookup_keys(raw_target)
+            or not epistemic_graph.dependency_key_matches(lookup_key, raw_target)
         ):
             rows.append(
                 _SemanticIsolationRow(
@@ -3310,7 +3319,15 @@ def _check_orphan_entities(
 ) -> list[AuditFinding]:
     findings: list[AuditFinding] = []
 
-    # Collect every wikilink target referenced anywhere in the KB.
+    resolver = vault_module.WikilinkResolver.from_entries(
+        vault_root, ((page.rel_path, page.title) for page in pages),
+    )
+
+    @lru_cache(maxsize=4096)
+    def target_path(raw: str) -> str | None:
+        canonical, warning = vault_module.normalize_wikilink(raw, vault_root, resolver=resolver)
+        return None if warning or not canonical else canonical.split("#", 1)[0] + ".md"
+
     referenced: set[str] = set()
     for page in pages:
         # Don't count self-references and don't count from inside Entities/index.md
@@ -3321,17 +3338,19 @@ def _check_orphan_entities(
         ):
             continue
         # A carrier is recorded data, not a use of the entity it names.
-        for match in WIKILINK_PATTERN.finditer(provenance_module.without_carriers(page.body)):
+        for match in vault_module.find_body_wikilinks(provenance_module.without_carriers(page.body)):
             request_budget.checkpoint()
-            target = managed_relative(match.group(1).strip()).lstrip("/")
-            if target:
+            target = target_path(match.group(1))
+            if target and target != page.rel_path:
                 referenced.add(target)
         # Frontmatter wikilinks (sources, related, supersedes, etc.) count too.
         for value in page.frontmatter.values():
             request_budget.checkpoint()
             for link in _extract_wikilinks_from_value(value):
                 request_budget.checkpoint()
-                referenced.add(managed_relative(link).lstrip("/"))
+                target = target_path(link)
+                if target and target != page.rel_path:
+                    referenced.add(target)
 
     for page in pages:
         request_budget.checkpoint()
@@ -3340,7 +3359,7 @@ def _check_orphan_entities(
         if page.path.name == "index.md":
             continue
         self_key = _rel_kb_path_no_ext(page.path, vault_root)
-        if self_key in referenced:
+        if page.rel_path in referenced:
             continue
         findings.append(
             AuditFinding(

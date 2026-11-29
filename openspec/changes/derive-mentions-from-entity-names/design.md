@@ -1,0 +1,66 @@
+## Context
+
+The graph derives every row of a page from the page's bytes and a few inputs (`epistemic_graph.page_graph_rows`). The resolver is the input that maps a link's name to a page. A link to a page that does not exist yet is recorded in `graph_dependencies` under its lookup keys, and `dependent_paths` re-derives those pages when a page with that key appears, is renamed or is removed. In store mode a governed write commits the page's bytes and one derivation intent per path; the graph rows then derive in the derivation drain on the single store thread (`vault_store/derivation.py`), in transactions of their own, before any other store work. Dependent pages re-derive there too (`make-vault-store-canonical` task 2.3).
+
+This change introduces the shared `name_mentions` matcher. It finds the exact titles and aliases of Entities in prose and skips code, links, images, HTML, headings, block IDs and URLs. It takes the longest name match and suppresses an ambiguous match. A one-word name must match the written case of the title or alias after NFC normalisation.
+
+Architecture evidence: the "Context is wrong, bloated, stale, or missing" row of the agentic engineering routing table (Effective context engineering). A connection that exists in the store lets recall and graph context reach a note from the Entity it names, at no cost to the agent's context until a reader follows it.
+
+## Goals / Non-Goals
+
+Goals:
+
+- Every exact, unambiguous, unlinked name of an active Entity in a graph page's prose yields one labelled connection, in both modes.
+- The connection follows the Entity's names as they change, without a whole-vault pass.
+- In store mode the connection derives in the same drain batch as the page's other graph rows, so it is never behind them.
+
+Non-goals:
+
+- No page text or write receipt changes.
+- No fuzzy matching, stemming, inflection or translation.
+- No per-occurrence rejection in this change. Task 3.1 measures precision, and a low result returns the change to design.
+
+## Decisions
+
+### D1. The edge
+
+For each graph page, the derivation finds the page's Entity names with `name_mentions` and derives one edge per Entity:
+
+- Relation `mentions`, origin `name_mention`. The source is the unit whose lines hold the first mention, or the page's file node when no unit holds it. The target is the Entity's file node.
+- Metadata: the name as written, the number of mentions in that source and the first line.
+- No edge to the page's own Entity, to an Entity the page already links anywhere, or for a name that two or more active Entities answer to.
+
+`name_mention` joins the closed origin set in `relation_registry` and the `mentions` entry of the core pack. It is not an authored origin (`AUTHORED_ORIGINS`), so every reader that separates authored from derived edges already treats it as derived. The relation is the registry's existing `mentions`, so no relation key is added to code (C4).
+
+### D2. The name index is an input, not a read
+
+`page_graph_rows` takes the vault's Entity name index as an input. It holds active titles and aliases by identity key and marks ambiguous keys. A pass builds it once, as it builds the resolver. File mode and store mode derive equal rows for the same inputs. In store mode the drain uses the resident corpus after `advance_corpus_for_store_commit` when it proves the drain's canonical revision. Otherwise the drain reads Entity frontmatter from its own transaction.
+
+The index is vault-wide, never per reader. Graph rows do not depend on who reads them. A restricted reader sees a `name_mention` edge only when the existing two-ended edge admission admits both ends.
+
+### D3. The edge follows the Entity's names
+
+1. Each `name_mention` edge records a dependency under the identity key of the name. An Entity create, rename, alias edit, retirement or removal revisits pages with matching dependencies. The lexical index also supplies candidates for newly eligible matches. An existing dependency on a name does not cover pages that use an unmatched spelling, including case changes in a one-word name. Re-run the exact matcher on each candidate.
+2. Re-derive at most 20 affected pages in the Entity's own batch. File mode uses the existing graph drain for the rest. In store mode the canonical write keeps changed name keys in the Entity's existing derivation receipt before it replaces old frontmatter. A later write carries forward unfinished keys. The drain advances the receipt's existing dependency cursor across the affected pages and reports the remaining work as pending. This keeps the bound across restarts and preserves independent page receipts.
+
+### D4. Readers label and count it
+
+Edge reads, inbound links and graph context carry the origin, so an agent and a person can tell a derived mention from a link. Traversal ranks the edge by the traversal profiles' position for the `mention` family. The census counts `name_mention` edges on their own, outside the authored and plain-link shares. The `orphan_entity` audit keeps counting authored inbound links, and it reports Entities that are only mentioned as their own count, so a missing link stays visible.
+
+### D5. Cost
+
+The name scan walks registered name prefixes and stops at the first missing continuation. The name index builds once per pass or commit. The lexical catalogue indexes the matcher's normalized words from the same body as the graph. A changed name seeks candidate pages by those words, then checks each page with the exact matcher. The catalogue's normal page records supply a bounded scan when the text index is unavailable. A drain batch checks at most 20 name lookups and re-derives at most 20 candidate pages. The store thread yields after each such batch. Task 2.2 measures a whole-vault rebuild, a create and an edit, a traversal from a hub, and the drain-batch hold time when a new Entity's name matches about 500 pages. It compares before and after at the store load target of 20,000 pages, about 120,000 edges and one hub with 10,000 links.
+
+## Risks / Trade-offs
+
+- An Entity whose name is also an everyday word gets edges from unrelated uses. The edge is labelled and ranks as the `mention` family does. Task 3.1 measures precision before release.
+- The ambiguity rule is vault-wide. A restricted reader who sees one Entity, and a page that names it without an edge, can infer that another Entity shares the name. Link resolution already resolves names vault-wide, so this adds no new class of inference.
+- The matcher cuts at most four punctuation characters from each edge of a word, or leaves at most four. A registered spelling that keeps more than four edge punctuation characters inside more than four characters of decoration is not found. This loses a connection and never adds a wrong one, and it keeps the work per word constant.
+- A hub Entity named in thousands of pages gains thousands of edges. The hub case is part of the load target and of task 2.2.
+
+## Proof
+
+- One workflow test through the MCP door: a note names an Entity without a link, and the Entity's inbound links and graph context show the note with origin `name_mention`. Creating an Entity after a note names it adds the edge. Adding an alias that makes the name ambiguous removes it. A rename keeps it.
+- File mode and store mode derive equal rows for the same bytes, including after an Entity rename.
+- A restricted reader sees an edge only when both ends are admitted.
+- Task 2.2 for cost, task 3.1 for precision.

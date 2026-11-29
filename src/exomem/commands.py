@@ -213,6 +213,7 @@ from .query_compat import public_filter_annotation as _public_filter_annotation
 from .vault import (
     VaultPathError,
     admit_write_target,
+    inbound_pages_named,
     latest_operation_id,
     read_bytes_without_pinning,
     resolve_under_vault,
@@ -6812,7 +6813,12 @@ def op_recover_from_trash(
 
 
 @_reads_one_store_snapshot
-def op_list_inbound_links(vault_root: Path, target: str) -> dict:
+def op_list_inbound_links(
+    vault_root: Path,
+    target: str,
+    continuation: _OptionalRelationText = None,
+    limit: _RelationCandidateLimit = 20,
+) -> dict:
     """Tier 2: find files whose wikilinks resolve to `target`. Read-only.
 
     Useful before `move_file` (preview what update_wikilinks will touch)
@@ -6823,22 +6829,29 @@ def op_list_inbound_links(vault_root: Path, target: str) -> dict:
 
     Args:
         target: Vault-relative path or bare basename. `.md` optional.
+        continuation: Continue the target's derived mentions at the returned cursor.
+        limit: Maximum derived mentions to return in one page.
 
     Returns: {target, inbound: [{path, line_number, context, raw_target}],
-             count}. A caller that some page is withheld from gets no `target`.
+             count, derived_mentions?}. `count` measures wikilinks. An Entity
+             can also have a page of derived mentions with their own origin.
+             Continuation returns only the next page of derived mentions.
+             A caller that some page is withheld from gets no `target`.
     Errors: INVALID_TARGET; INVALID_PATH.
     """
+    relation_vocabulary_module.validate_candidate_limit(limit)
     target = _resolve_memory_identifier(vault_root, target)
     # The caller's view (`None` for the owner): a bare link counts when the
     # target's basename is unique among the pages the caller may see.
     visible = egress_module.visible_page_filter(vault_root)
     try:
-        result = list_inbound_links_module.list_inbound_links(
-            vault_root, target=target, visible=visible
-        )
+        if continuation is None:
+            result = list_inbound_links_module.list_inbound_links(vault_root, target=target, visible=visible)
+            payload = result.as_dict()
+        else:
+            payload = {"target": list_inbound_links_module.normalize_target(vault_root, target)}
     except list_inbound_links_module.ListInboundLinksError as e:
         raise ValueError(f"{e.code}: {e.reason}") from e
-    payload = result.as_dict()
     # Release gate on the TARGET (finding N2). The dispatcher's entry filter
     # cannot reach this one: every inbound row's own `path` is the PERMITTED
     # source note, so nothing about the row looks withheld — while
@@ -6863,7 +6876,16 @@ def op_list_inbound_links(vault_root: Path, target: str) -> dict:
     # links the release gate drops; the caller reads those links verbatim
     # elsewhere, so only this answer could disclose which of the two exists.
     governed = not egress_module.gate_state(Path(vault_root))[0].empty
-    pages = _link_target_pages(vault_root, target) if governed else []
+    entity_prefix = managed_join("Entities/")
+    match_target = payload["target"]
+    if match_target.startswith("Entities/"):
+        match_target = managed_join(match_target)
+    if governed or match_target.startswith(entity_prefix):
+        pages = _link_target_pages(vault_root, match_target)
+    elif "/" not in match_target:
+        pages = inbound_pages_named(vault_root, match_target.removesuffix(".md"))
+    else:
+        pages = []
     # Only a restricted caller hears a missing target as a withheld one; the filter, which a bound
     # store applies to every caller, decides the target pages that exist.
     restricted = egress_module.caller_restricted(vault_root)
@@ -6871,12 +6893,13 @@ def op_list_inbound_links(vault_root: Path, target: str) -> dict:
         (restricted and not pages)
         or (visible is not None and not all(visible(page) for page in pages))
     )
-    if unseen or (
+    refused = unseen or (
         governed and not all(_link_target_released(vault_root, page) for page in pages)
-    ):
+    )
+    if refused and continuation is None:
         payload["inbound"] = []
         payload["count"] = 0
-    elif visible is not None:
+    elif visible is not None and continuation is None:
         # The count is the length of the list the caller receives: a link from
         # a page it may not see is decided here, before counting, rather than
         # left for the entry filter to drop beside a count that still includes it.
@@ -6884,6 +6907,13 @@ def op_list_inbound_links(vault_root: Path, target: str) -> dict:
             row for row in payload["inbound"] if visible(str(row.get("path") or ""))
         ]
         payload["count"] = len(payload["inbound"])
+    for row in payload.get("inbound", ()):
+        row["origin"] = "wikilink"
+    admitted = [] if refused else [page for page in pages if visible is None or visible(page)]
+    if len(admitted) == 1 and admitted[0].startswith(entity_prefix):
+        payload["derived_mentions"] = epistemic_graph_module.EpistemicGraphIndex(
+            vault_root,
+        ).inbound_name_mentions(admitted[0], after=continuation or "", limit=limit, reader=visible)
     if restricted:
         # The echoed `target` is the normalised form, which can be strictly
         # more specific than the input (a bare basename resolves to a full
@@ -12790,7 +12820,9 @@ def op_connect_memory(
         target_path = target or path
         if not target_path:
             raise ValueError("INVALID_TARGET: inbound-links requires `target` or `path`")
-        return op_list_inbound_links(vault_root, target=target_path)
+        return op_list_inbound_links(
+            vault_root, target=target_path, continuation=continuation, limit=limit,
+        )
     if operation == "resolve-entity":
         if not name:
             raise ValueError("INVALID_TARGET: resolve-entity requires `name`")

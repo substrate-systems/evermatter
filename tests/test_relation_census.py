@@ -157,6 +157,24 @@ def census_vault(tmp_path: Path) -> Path:
     return _built(_seed_census_vault(tmp_path / "vault"))
 
 
+def test_census_counts_derived_mentions_outside_authored_coverage(census_vault: Path) -> None:
+    entity = "Knowledge Base/Entities/Libraries/Cinder Ledger.md"
+    _write(census_vault, entity, _page(
+        "entity", "Cinder Ledger", "A library.", extra="entity_type: library\nstatus: active\n",
+    ))
+    rel = f"{NOTES}/quiet.md"
+    _write(census_vault, rel, _page("insight", "Quiet Note", "The library released a correction."))
+    before = relation_census.census(_built(census_vault))["metrics"]
+    _write(census_vault, rel, _page("insight", "Quiet Note", "Cinder Ledger released a correction."))
+    after = relation_census.census(_built(census_vault))["metrics"]
+
+    assert before["derived_name_mentions"] == 0
+    assert after["derived_name_mentions"] == 1
+    assert after["authored_edges"] == before["authored_edges"]
+    assert after["typed_coverage"] == before["typed_coverage"]
+    assert after["disconnected"] == before["disconnected"]
+
+
 def test_raw_write_does_not_change_external_census_freshness(census_vault: Path) -> None:
     """A content-scoped census must not expose hidden whole-vault write increments."""
     guest = RequestPrincipal("principal:" + "ab" * 32, surface="mcp", issuer_family="mcp-oauth:synthetic")

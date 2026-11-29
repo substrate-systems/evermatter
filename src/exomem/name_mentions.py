@@ -1,0 +1,380 @@
+"""Exact mentions of known Entity names in page prose.
+
+The vault defines the names: an index is built from the titles and aliases of the Entities the
+reader may see, so no word list in code decides what a person meant. A name matches after the
+registry's own normalisation (`entity_recurrence.identity_key`), on word boundaries, as the
+longest run of words that is a name. Text that is not prose (code, links, images, HTML,
+headings, wikilinks) is never read, and a name that two Entities answer to matches nothing.
+
+The caller supplies the Entity registry and decides which matches to use.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import re
+import unicodedata
+from bisect import bisect_right
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
+from functools import cache
+from pathlib import Path
+from typing import Any
+
+from linkify_it import LinkifyIt
+
+from . import entity_recurrence, markdown_regions
+from .governance.principal import owner_local_producer
+from .vocabulary import instances
+from .vocabulary.registry import RegistryError
+
+Span = tuple[int, int]
+_MAX_LITERAL_TERM_BYTES = 64
+
+#: Preserve nearby literal forms at the original edge and the stripped edge.
+_MAX_EDGE = 4
+
+#: A word is a run of non-whitespace characters. The class is fixed by Unicode, not a vocabulary.
+_WORD = re.compile(r"\S+")
+
+
+@dataclass(slots=True)
+class _NameNode:
+    children: dict[str, _NameNode] = field(default_factory=dict)
+    key: str | None = None
+
+    def follow(self, normalized: str) -> _NameNode | None:
+        if " " not in normalized:
+            return self.children.get(normalized)
+        node = self
+        for word in normalized.split(" "):
+            child = node.children.get(word)
+            if child is None:
+                return None
+            node = child
+        return node
+
+
+@dataclass(frozen=True, slots=True)
+class NameIndex:
+    """What the writer's Entities answer to, as normalised word runs."""
+
+    #: A normalised name, its words joined by one space, to the paths of the Entities that answer to it.
+    owners: Mapping[str, Sequence[str]]
+    #: Each node admits just the next words present in a registered name.
+    root: _NameNode
+    #: A one-word name to its written forms (NFC) on the Entities that answer to it.
+    forms: Mapping[str, frozenset[str]]
+    #: The spellings each Entity answers to, for comparing its old and new names.
+    names_by_path: Mapping[str, frozenset[str]]
+
+
+@dataclass(frozen=True, slots=True)
+class Mention:
+    """One exact, unambiguous mention of an Entity's name."""
+
+    path: str
+    start: int
+    end: int
+    written: str
+    words: int
+
+
+@dataclass(frozen=True, slots=True)
+class ProseRegions:
+    mask: tuple[Span, ...]
+    wikilinks: tuple[str, ...]
+
+
+def build_index(entries: Iterable[entity_recurrence.RegistryEntry]) -> NameIndex:
+    """The name index of these registry entries: every title and alias, once per Entity.
+
+    Build the search tree once per graph pass. Its cost is linear in the
+    words of the registered names.
+    """
+    return index_spellings((entry.path, entry.names) for entry in entries)
+
+
+def index_frontmatter(root: Path, pages: Iterable[tuple[str, Mapping[str, Any]]]) -> NameIndex:
+    """Derive shared name facts from each Entity's canonical vocabulary instance."""
+    with owner_local_producer(root, "entity_name_mentions"):
+        configuration = cache(lambda: instances.configuration(root))
+        definitions = instances.DefinitionsSelection(root, ("entity-types",), configured=configuration)
+        by_instance: dict[str | None, list[tuple[str, Mapping[str, Any]]]] = {}
+        for path, frontmatter in pages:
+            try:
+                scope = instances.page_scope(root, path, dict(frontmatter), configured=configuration)
+            except RegistryError:
+                continue
+            by_instance.setdefault(scope, []).append((path, frontmatter))
+        entries = []
+        for scope, members in by_instance.items():
+            try:
+                registry = definitions.snapshot("entity-types", scope).typed
+            except RegistryError:
+                continue
+            entries.extend(entity_recurrence.registry_from_frontmatter(members, entity_types=registry).entries)
+    return build_index(entries)
+
+
+def index_spellings(
+    entries: Iterable[tuple[str, Iterable[str]]],
+) -> NameIndex:
+    """Build from canonical Entity facts or from the spellings a graph held."""
+    owners: dict[str, list[str]] = {}
+    forms: dict[str, set[str]] = {}
+    names_by_path: dict[str, frozenset[str]] = {}
+    for path, names in entries:
+        by_identity: dict[str, set[str]] = {}
+        for name in names:
+            key = entity_recurrence.identity_key(name)
+            if key:
+                spelling = key if " " in key else unicodedata.normalize("NFC", name.strip())
+                by_identity.setdefault(key, set()).add(spelling)
+        names_by_path[path] = frozenset(name for forms in by_identity.values() for name in forms)
+        for key, names in by_identity.items():
+            owners.setdefault(key, []).append(path)
+            if " " not in key:
+                forms.setdefault(key, set()).update(names)
+    root = _NameNode()
+    for key in owners:
+        node = root
+        for word in key.split(" "):
+            node = node.children.setdefault(word, _NameNode())
+        node.key = key
+    return NameIndex(owners, root, {key: frozenset(held) for key, held in forms.items()}, names_by_path)
+
+
+def changed_keys(
+    before: Mapping[str, frozenset[str]], after: Mapping[str, frozenset[str]],
+) -> set[str]:
+    """Identity keys whose Entity ownership or exact single-word spelling changed."""
+    return {
+        entity_recurrence.identity_key(name)
+        for path in before.keys() | after.keys()
+        for name in before.get(path, frozenset()) ^ after.get(path, frozenset())
+    }
+
+
+def candidate_query(identity: str) -> str:
+    """An FTS all-words query where punctuation cannot become query syntax."""
+    return " ".join(_candidate_term(word) for word in identity.split())
+
+
+def _candidate_term(word: str) -> str:
+    raw = word.encode("utf-8")
+    if len(raw) <= _MAX_LITERAL_TERM_BYTES:
+        return raw.hex()
+    # A digest keeps the FTS token bounded. Only the exact matcher confirms a hit.
+    return "h" + hashlib.blake2s(raw, digest_size=16).hexdigest()
+
+
+def candidate_terms(body: str, *, regions: ProseRegions | None = None) -> str:
+    """Index a superset of the words the exact matcher can accept."""
+    try:
+        words = _visible_words(body, (regions if regions is not None else prose_regions(body)).mask)
+    except markdown_regions.MarkdownPositionError:
+        return ""
+    separated = _dash_words(body, words)
+    terms: set[str] = set()
+    for word in {body[start:end] for start, end in (*words, *separated)}:
+        trails = _trims(word, trailing=True)
+        for lead in _trims(word):
+            for trail in trails:
+                if lead + trail < len(word):
+                    key = entity_recurrence.identity_key(word[lead:len(word) - trail])
+                    terms.update(_candidate_term(part) for part in key.split())
+    return " ".join(sorted(terms))
+
+
+def page_prose_regions(text: str, carriers: Mapping[str, Sequence[Span]] | None) -> ProseRegions:
+    """The same positional prose for the graph and its candidate lookup."""
+    carriers = carriers or {}
+    return prose_regions(text, excluded=(*carriers.get("owned", ()), *carriers.get("withheld", ())))
+
+
+def prose_regions(text: str, *, excluded: Sequence[Span] = ()) -> ProseRegions:
+    """Where `text` is not prose to read: markdown-it's code, links, HTML and headings, and wikilinks.
+
+    Raises `markdown_regions.MarkdownPositionError` when a position cannot be bound; the
+    caller offers nothing for that page.
+    """
+    from . import vault
+
+    markup = markdown_regions.markup_regions(text)
+    hidden = markup.wikilink_exclusions
+    hidden_starts = [start for start, _end in hidden]
+    links = []
+    for match in vault.find_body_wikilinks(text):
+        at = bisect_right(hidden_starts, match.end() - 1) - 1
+        if at < 0 or hidden[at][1] <= match.start():
+            links.append(match)
+    markers = markdown_regions.obsidian_blocks(text).names if "^" in text else ()
+    spans = [
+        *excluded,
+        *markup.prose_exclusions,
+        *(match.span() for match in links),
+        *((marker.start, marker.end) for marker in markers),
+        *((match.index, match.last_index) for match in (LinkifyIt().match(text) or ())),
+    ]
+    return ProseRegions(merge_masks(spans), tuple(match.group(1).strip() for match in links))
+
+
+def merge_masks(spans: Iterable[Span]) -> tuple[Span, ...]:
+    """Join the masks an anchor may not cross."""
+    merged: list[Span] = []
+    for start, end in sorted(spans):
+        if merged and start <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(end, merged[-1][1]))
+        else:
+            merged.append((start, end))
+    return tuple(merged)
+
+
+def prose_mask(text: str) -> tuple[Span, ...]:
+    """Regions whose text must not become an authored link."""
+    return prose_regions(text).mask
+
+
+def find_mentions(text: str, index: NameIndex, mask: Sequence[Span]) -> list[Mention]:
+    """The unambiguous name mentions in `text`, in page order, longest match first and never overlapping.
+
+    A name that two Entities answer to takes its words (a shorter name inside it is not read) and
+    yields no mention. A name never spans a line break.
+    """
+    if not index.owners:
+        return []
+    words = _visible_words(text, mask)
+    candidates = _find_spans(text, index, words)
+    separated = _dash_words(text, words)
+    if separated != words:
+        candidates.extend(_find_spans(text, index, separated))
+    # Prefer the full registered spelling over a shorter match at the same
+    # position. An ambiguous longer spelling still occupies its words.
+    through = 0
+    mentions = []
+    for key, start, end in sorted(candidates, key=lambda match: (match[1], -match[2])):
+        if start < through:
+            continue
+        through = end
+        paths = index.owners[key]
+        if len(paths) == 1:
+            (path,) = paths
+            mentions.append(Mention(path, start, end, text[start:end], len(key.split())))
+    return mentions
+
+
+def _visible_words(text: str, mask: Sequence[Span]) -> list[Span]:
+    """Find words inside prose runs, including words adjacent to markup."""
+    position = 0
+    words = []
+    for start, end in (*mask, (len(text), len(text))):
+        for found in _WORD.finditer(text, position, start):
+            if "://" not in found.group():
+                words.append(found.span())
+        position = end
+    return words
+
+
+def _dash_words(text: str, words: Sequence[Span]) -> list[Span]:
+    """Treat typographic dash punctuation as a prose boundary, keeping hyphenated words."""
+    separated = []
+    for start, end in words:
+        word = text[start:end]
+        if word.isascii():
+            separated.append((start, end))
+            continue
+        for offset, mark in enumerate(word, start):
+            if ord(mark) > 127 and unicodedata.category(mark) == "Pd":
+                if offset > start:
+                    separated.append((start, offset))
+                start = offset + 1
+        if end > start:
+            separated.append((start, end))
+    return separated
+
+
+def _find_spans(text: str, index: NameIndex, words: Sequence[Span]) -> list[tuple[str, int, int]]:
+    @cache
+    def norm(piece: str) -> str:
+        return entity_recurrence.identity_key(piece)
+
+    @cache
+    def tail_keys(word: str) -> tuple[tuple[int, str], ...]:
+        return tuple((trail, norm(word[:len(word) - trail])) for trail in _trims(word, trailing=True))
+
+    spans = []
+    position = 0
+    while position < len(words):
+        match = _longest_match(text, words, position, index, norm, tail_keys)
+        if match is None:
+            position += 1
+            continue
+        key, start, end, length = match
+        position += length
+        spans.append((key, start, end))
+    return spans
+
+
+def _trims(word: str, *, trailing: bool = False) -> list[int]:
+    """Try the whole word, its bare core, and nearby literal punctuation.
+
+    A letter, a digit or a combining mark stops the cut. The two windows keep
+    a punctuation run from multiplying the number of slices quadratically.
+    """
+    count = 0
+    for char in reversed(word) if trailing else iter(word):
+        if char.isalnum() or unicodedata.category(char).startswith("M"):
+            break
+        count += 1
+    first = min(_MAX_EDGE, count) + 1
+    return [*range(first), *range(max(first, count - _MAX_EDGE), count + 1)]
+
+
+def _longest_match(  # noqa: ANN001 -- one helper of find_mentions
+    text, words, position, index, norm, tail_keys,
+):
+    """The longest registered name at this word, with its original offsets."""
+    first_start, first_end = words[position]
+    first = text[first_start:first_end]
+    leads = _trims(first)
+    best = _single_word(first, first_start, first_end, leads, index, norm)
+    prefixes = [
+        (lead, node) for lead in leads
+        if (node := index.root.follow(norm(first[lead:]))) is not None and node.children
+    ]
+    for at in range(position + 1, len(words)):
+        start, end = words[at]
+        gap = text[words[at - 1][1]:start]
+        if not prefixes or not gap.isspace() or "\n" in gap or "\r" in gap:
+            break
+        tails = tail_keys(text[start:end])
+        match = next(
+            ((node.key, first_start + lead, end - trail, at - position + 1)
+             for lead, prefix in prefixes for trail, tail in tails
+             if (node := prefix.follow(tail)) is not None and node.key is not None),
+            None,
+        )
+        if match is not None:
+            best = match
+        # An internal word keeps its punctuation. The final word can lose its trailing edge.
+        full = tails[0][1]
+        prefixes = [
+            (lead, node) for lead, prefix in prefixes
+            if (node := prefix.follow(full)) is not None and node.children
+        ]
+    return best
+
+
+def _single_word(first, start, end, leads, index, norm):  # noqa: ANN001 -- one helper of find_mentions
+    # The registered spelling distinguishes a one-word Entity from the ordinary word.
+    if not index.forms:
+        return None
+    for lead in leads:
+        for trail in _trims(first, trailing=True):
+            if lead + trail < len(first):
+                shown = first[lead:len(first) - trail]
+                key = norm(shown)
+                if unicodedata.normalize("NFC", shown) in index.forms.get(key, ()):
+                    return key, start + lead, end - trail, 1
+    return None
