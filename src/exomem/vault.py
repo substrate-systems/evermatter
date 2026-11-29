@@ -11031,6 +11031,54 @@ def _bare_name_matches(
     ), "prior stem"
 
 
+def _stage_candidates(
+    resolver: WikilinkResolver,
+    contains: Callable[[str], bool],
+    axis: str,
+    key: str,
+    *,
+    visible: Callable[[str], bool] | None,
+) -> list[WikilinkCandidate]:
+    """The pages that one resolution step (`wikilink_lookup_stages`) matches."""
+    if axis == "path":
+        keys: Iterable[str] = (key,) if contains(key) else ()
+    elif axis == "stem":
+        keys = resolver.stems.get(key, ())
+    else:
+        keys = resolver.titles.get(key, ())
+    return wikilink_candidates(
+        resolver.candidates_by_key, keys, title_key=key if axis == "title" else None, visible=visible,
+    )
+
+
+def wikilink_candidate_paths(target: str, vault_root: Path, resolver: WikilinkResolver) -> frozenset[str]:
+    """Every page that the wikilink `target` names for some reader.
+
+    A reader's resolution (`normalize_wikilink` with its `visible` filter) names one of these pages
+    or none: the matches of every resolution step, with no page hidden, and each live page that left
+    the link's path or file name. A link counts as linking each of them, whoever reads it.
+    """
+    cleaned = wikilink_page_key(split_wikilink_target(target)[0])
+    if not cleaned:
+        return frozenset()
+    contains = resolver.full_paths.__contains__
+    found = {
+        candidate.path for axis, key in wikilink_lookup_stages(target)
+        for candidate in _stage_candidates(resolver, contains, axis, key, visible=None)
+    }
+
+    def claimed(claims: Any) -> list[str]:
+        held = [*claims.claimants(cleaned), *claims.claimants(managed_join(cleaned))]
+        return [*held, *claims.stem_claimants(cleaned)] if "/" not in cleaned else held
+
+    # The resolver's kept claims answer the common case, a name that no page left, with no read.
+    if claimed(_kept_claims(resolver, vault_root)):
+        found.update(candidate.path for candidate in _live_claimants(
+            claimed(_current_claims(resolver, vault_root)), resolver, contains, targeted=False, visible=None,
+        ))
+    return frozenset(found)
+
+
 def _normalize_wikilink(
     target: str,
     vault_root: Path,
@@ -11106,16 +11154,7 @@ def _normalize_wikilink(
 
     if not targeted:
         def prepared(axis: str, key: str) -> WikilinkMatches:
-            if axis == "path":
-                keys = (key,) if contains(key) else ()
-            elif axis == "stem":
-                keys = resolver.stems.get(key, ())
-            else:
-                keys = resolver.titles.get(key, ())
-            return WikilinkMatches(tuple(wikilink_candidates(
-                resolver.candidates_by_key, keys,
-                title_key=key if axis == "title" else None, visible=visible,
-            )), True)
+            return WikilinkMatches(tuple(_stage_candidates(resolver, contains, axis, key, visible=visible)), True)
 
         selected = select_wikilink(target, prepared)
         if selected.status == "resolved":

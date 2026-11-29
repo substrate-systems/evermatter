@@ -4026,6 +4026,45 @@ def test_restricted_neighbours_keep_a_name_mention_beside_withheld_homonyms(vaul
         assert neighbours() == alone
 
 
+@pytest.mark.parametrize("link", [
+    "---\ntype: insight\n---\n\nFlint Registry recorded this. See [[Flint Registry]].\n",
+    "---\ntype: insight\nrelated: ['[[Flint Registry]]']\n---\n\nFlint Registry recorded this.\n",
+])
+def test_a_link_to_an_entity_keeps_its_name_unmentioned_beside_a_withheld_homonym(vault: Path, link: str) -> None:
+    """A withheld page with the Entity's file name made the owner's link ambiguous, so the owner
+    stored a mention that the restricted reader saw beside the link it resolves to the Entity."""
+    from exomem import epistemic_graph
+
+    entity = "Knowledge Base/Entities/Libraries/Flint Registry.md"
+    note = "Knowledge Base/Notes/Insights/registry-use.md"
+    for rel, text in {
+        entity: "---\ntitle: Flint Registry\ntype: entity\nentity_type: library\nstatus: active\n---\n",
+        note: link,
+    }.items():
+        (vault / rel).parent.mkdir(parents=True, exist_ok=True)
+        (vault / rel).write_text(text, encoding="utf-8")
+    write_scope(vault)
+    write_rule(vault, ceiling=egress.LEVEL_NONE)
+    index = epistemic_graph.EpistemicGraphIndex(vault)
+
+    def reads() -> tuple[list[tuple[str, str | None, str]], dict]:
+        _reset_caches()
+        index.rebuild_all()
+        with request_scope(_external()):
+            visible = egress.visible_page_filter(vault)
+            neighbours = sorted(
+                (n.other_rel, n.relation_type, n.direction) for n in index.neighbors_for([note], keep=visible)
+            )
+        return neighbours, _inbound(vault, entity, _external())
+
+    alone = reads()
+    assert "mentions" not in {relation for _other, relation, _direction in alone[0]}
+    (vault / "Knowledge Base/Notes/Patterns/Flint Registry.md").write_text(
+        "---\ntype: pattern\n---\n\nA withheld pattern.\n", encoding="utf-8",
+    )
+    assert reads() == alone
+
+
 def test_inbound_mentions_keep_an_unreleased_entity_indistinguishable_from_absence(vault: Path) -> None:
     from exomem import epistemic_graph
 

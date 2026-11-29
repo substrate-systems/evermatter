@@ -59,8 +59,15 @@ The `orphan_entity` audit SHALL count authored inbound links only, and SHALL rep
 
 ### Requirement: Deriving mentions stays cheap and discloses nothing
 
-The derivation SHALL read the Entity names as one input built once per pass or commit, with no page read beyond the page being derived and no model call.
+The derivation SHALL read the Entity names as one input built once per pass or commit, with no model call. Deriving a page SHALL read no other page; a name walk step SHALL read only the candidate pages it checks, within its bound.
 A restricted reader SHALL see a `name_mention` edge only when the existing edge admission admits both ends.
+A wikilink SHALL count as linking every page it can resolve to for some reader, so a withheld page that shares the Entity's name changes no stored row.
+
+#### Scenario: A withheld homonym changes no stored row
+
+- **WHEN** a note links `[[Flint Registry]]` and names it, and a withheld page has the file name `Flint Registry`
+- **THEN** the graph holds no `name_mention` edge from the note to the Entity
+- **AND** a restricted reader sees the same edges as before the withheld page existed
 
 #### Scenario: A withheld Entity stays withheld
 

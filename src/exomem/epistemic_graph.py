@@ -3037,10 +3037,10 @@ def _name_mention_rows(
         (edge.dst_key if edge.src_key == own_key else edge.src_key).removeprefix("file:")
         for edge in authored_edges if edge.origin == "frontmatter"
     }
+    # A link links every page that it names for some reader, so a withheld page that shares the
+    # Entity's name changes no row (stored rows never depend on what a reader may see).
     for target in frontmatter_targets.union(regions.wikilinks):
-        resolved, warning = vault_module.normalize_wikilink(target, vault_root, resolver=resolver)
-        if resolved and not warning:
-            linked.add(_file_key(_page_target(resolved)))
+        linked.update(_file_key(path) for path in vault_module.wikilink_candidate_paths(target, vault_root, resolver))
     linked.update(
         _file_key(posixpath.normpath(posixpath.join(posixpath.dirname(rel), link.target)))
         for link in markdown_regions.local_links(state.body) if not link.image
