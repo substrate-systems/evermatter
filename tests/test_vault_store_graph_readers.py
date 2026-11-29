@@ -194,7 +194,8 @@ def comparable_graph(root, value):
             if isinstance(reference, str) and (parent := semantic_units.fingerprint_bound_parent(reference)):
                 unit = document(parent).resolve_unit(reference).unit
                 assert unit is not None, f"graph returned an unavailable unit reference: {reference}"
-                result["unit_ref"] = (parent, unit.fingerprint, unit.span.start_offset)
+                if unit.anchor is None:
+                    result["unit_ref"] = (parent, unit.fingerprint, unit.span.start_offset)
             return result
         if isinstance(item, list):
             return [compare(value) for value in item]
