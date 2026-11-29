@@ -7466,6 +7466,15 @@ _SELECTOR_ADAPTERS: dict[tuple[str, str], dict[str, str]] = {
         "apply-proposal": "mutation",
         "acknowledge": "mutation",
     },
+    ("transfer_artifact", "operation"): {
+        # An upload prepares a held or saving send of new bytes: a write.
+        "upload": "mutation",
+        # A download changes no page: it holds the stored original open and returns a handoff whose bytes
+        # `release_allows_download` gates, the same gate as the explicit `download` tombstone route.
+        "download": "binary",
+        # A cancellation releases this session's held uploads; `invocation_writes_outside_writer` keeps it off the lease.
+        "cancel": "mutation",
+    },
     ("process_media", "operation"): {
         "process": "mutation",
         "status": "structure",
