@@ -2811,6 +2811,27 @@ def test_a_save_recovers_scope_after_the_first_acceptance_rolls_back(vault, mana
     assert len(_pages_titled(vault, "Queued save 978")) == 1
 
 
+def test_a_refreshable_login_without_older_access_identifiers_gets_complete_coverage_and_position(
+    vault, managers, drainer, monkeypatch,
+):
+    _, holder = managers
+    sender = replace(local_owner_principal(surface="mcp"), issuer_family="mcp-oauth:fixture",
+                     client_binding=ClientBinding("https://issuer.invalid", "client-one"),
+                     origin_session=OriginSessionBinding("current-access", "1", "mcp"))
+    monkeypatch.setattr(auth_sessions, "origin_login_state_sync",
+                        lambda _who, **_kwargs: auth_sessions.OriginLogin.VALID)
+    monkeypatch.setattr(auth_sessions, "current_receipt_family", lambda _who: "family-a")
+    remember, review = _command("remember"), _command("review_memory")
+    with _Hold(holder, vault):
+        refs = [_send(remember, vault, _remember_kwargs(vault, marker), principal=sender)["queued_write"]["ref"]
+                for marker in (955, 956)]
+        listing = _send(review, vault, {"mode": "queued-write"}, principal=sender, scope=None)
+        assert "coverage" not in listing
+        assert {item["ref"] for item in listing["items"]} == set(refs)
+        latest = _send(review, vault, {"mode": "queued-write", "ref": refs[1]}, principal=sender, scope=None)
+        assert latest["queued_write"]["position"] == 2
+
+
 def test_another_login_does_not_consume_a_failure_notice(
     vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
