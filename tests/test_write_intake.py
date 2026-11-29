@@ -330,6 +330,103 @@ def test_disabling_intake_stops_new_acceptance_and_keeps_existing_retries(
     assert len(_pages_titled(vault, "Queued save 2")) == 1
 
 
+def test_a_restart_with_unreadable_intake_cannot_repeat_an_unresolved_effect(
+    vault, managers, drainer, monkeypatch,
+):
+    _, holder = managers
+    remember = _command("remember")
+    arguments = _remember_kwargs(vault, 22)
+    with _Hold(holder, vault):
+        ref = _send(remember, vault, arguments)["queued_write"]["ref"]
+    _wait_for_state(vault, ref, "applied")
+    write_intake.stop(vault)
+    key = ref.removeprefix(write_intake.REF_PREFIX)
+    with write_intake._write(vault) as database:
+        database.execute(
+            "UPDATE intake SET state='failed', commit_reached=1, error_code='MUTATION_OUTCOME_UNKNOWN', "
+            "outcome=NULL, finished_at=accepted_at-origin_ttl-1 WHERE id=?",
+            (key,),
+        )
+
+    def unreadable(*_args, **_kwargs):
+        raise sqlite3.OperationalError("fixture intake unavailable")
+
+    monkeypatch.setenv("EXOMEM_BUSY_INTAKE", "0")
+    monkeypatch.setattr(write_intake.Drainer, "_loop", lambda self: self._stop.wait())
+    with monkeypatch.context() as outage:
+        outage.setattr(write_intake.Drainer, "_load", unreadable)
+        outage.setattr(write_intake, "_bounded_receipt_snapshot", unreadable)
+        write_intake.start(vault)
+        with pytest.raises(OpError) as withheld:
+            _send(remember, vault, arguments)
+        assert withheld.value.code == "QUEUED_WRITE_STATUS_UNAVAILABLE"
+    assert _send(remember, vault, arguments)["queued_write"]["ref"] == ref
+    assert len(_pages_titled(vault, "Queued save 22")) == 1
+
+
+def test_a_v1_intake_reopens_uncertain_history_without_rebuilding_its_indexes(
+    vault, managers, drainer, monkeypatch,
+):
+    _, holder = managers
+    remember = _command("remember")
+    old_args = _remember_kwargs(vault, 23)
+    with _Hold(holder, vault):
+        ref = _send(remember, vault, old_args)["queued_write"]["ref"]
+    _wait_for_state(vault, ref, "applied")
+    write_intake.stop(vault)
+    key = ref.removeprefix(write_intake.REF_PREFIX)
+    with write_intake._write(vault) as database:
+        database.execute(
+            "UPDATE intake SET state='failed', commit_reached=1, error_code='MUTATION_OUTCOME_UNKNOWN', "
+            "outcome=NULL, finished_at=accepted_at-origin_ttl-1 WHERE id=?",
+            (key,),
+        )
+        # A newer, confirmed refusal keeps the unknown effect outside the one-row startup sample.
+        database.execute(
+            "INSERT INTO intake (id, origin, origin_ttl, command, principal, state, accepted_at, updated_at, "
+            "next_attempt_at, finished_at, error_code) "
+            "SELECT ?, 'newer-origin', origin_ttl, command, principal, 'failed', accepted_at, updated_at, "
+            "next_attempt_at, finished_at, 'SCHEMA_ENUM' FROM intake WHERE id=?",
+            ("4" * 32, key),
+        )
+
+    def no_rebuild(_database):
+        pytest.fail("the published retry indexes already cover this intake")
+
+    monkeypatch.setattr(write_intake, "_UNRESOLVED_CACHE_LIMIT", 1)
+    monkeypatch.setattr(write_intake, "_add_retry_indexes", no_rebuild)
+    write_intake.start(vault)
+    assert _send(remember, vault, _remember_kwargs(vault, 24))["path"]
+    resent = _send(remember, vault, old_args)
+    assert resent["queued_write"]["ref"] == ref and resent["committed"] is None
+    assert len(_pages_titled(vault, "Queued save 23")) == 1
+
+
+def test_acceptance_cannot_replace_a_claim_that_settled_after_the_scout(vault, managers, drainer, monkeypatch):
+    _, holder = managers
+    original_insert = write_intake.Admission._insert
+    existing = "5" * 32
+
+    def settle_before_insert(admission, reason, *, create):
+        now = time.time()
+        with write_intake._write(vault, create=True) as database:
+            database.execute(
+                "INSERT INTO intake (id, origin, origin_ttl, command, principal, state, accepted_at, "
+                "updated_at, next_attempt_at, finished_at, error_code, commit_reached) "
+                "VALUES (?, ?, ?, ?, ?, 'failed', ?, ?, ?, ?, 'MUTATION_OUTCOME_UNKNOWN', 1)",
+                (existing, admission.origin, admission.origin_ttl, admission.command.name,
+                 json.dumps(admission.principal), now, now, now, now),
+            )
+        return original_insert(admission, reason, create=create)
+
+    monkeypatch.setattr(write_intake.Admission, "_insert", settle_before_insert)
+    with _Hold(holder, vault):
+        with pytest.raises(OpError) as refused:
+            _send(_command("remember"), vault, _remember_kwargs(vault, 25))
+    assert refused.value.code == "QUEUED_WRITE_STATUS_UNAVAILABLE"
+    assert [row["ref"] for row in write_intake.read(vault)["items"]] == [write_intake.ref_for(existing)]
+
+
 @pytest.mark.parametrize("terminal", ["private", "legacy", "expired", "blocked-before-dispatch", "unreadable-terminal"])
 def test_a_replay_after_a_stop_that_followed_the_commit_writes_nothing_new(
     vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch, terminal,
@@ -1209,8 +1306,9 @@ def test_a_busy_save_reads_no_more_of_the_queue_behind_a_longer_backlog(
     assert queue_reads_of_a_refused_append() == refused_behind_two
 
 
+@pytest.mark.parametrize("hold_rollback_incomplete", [False, True])
 def test_a_refusal_whose_queue_answers_after_the_budget_queues_the_save(
-    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch, hold_rollback_incomplete: bool,
 ) -> None:
     """Defect: the budget bounded only the query, not the wait to open the queue, so a slow open still gave a definite
     answer after the budget had run out, and the save was refused late."""
@@ -1235,10 +1333,24 @@ def test_a_refusal_whose_queue_answers_after_the_budget_queues_the_save(
     receipt = _send(record, vault, _status_call(collection, "append", "resolved"), scope="principal:session-b")
     slow.clear()
     assert receipt["state"] == "queued"
+    if hold_rollback_incomplete:
+        from exomem import records
+        from exomem.vault import BatchTargetSummary, BatchWriteError
+
+        def preserve_partial_hold(*_args, **_kwargs):
+            writer_lease.validate_active_write_fence()
+            raise BatchWriteError("BATCH_ROLLBACK_INCOMPLETE",
+                                  BatchTargetSummary(1, ("Records/pending.md",), 0), False)
+
+        monkeypatch.setattr(records, "hold_candidate", preserve_partial_hold)
     paused.set()
     failed = _wait_for_state(vault, receipt["queued_write"]["ref"], "failed")
-    assert failed["error"]["code"] == "SCHEMA_ENUM"
-    write_intake.dismiss(vault, receipt["queued_write"]["ref"])
+    if hold_rollback_incomplete:
+        assert failed["error"]["code"] == "MUTATION_OUTCOME_UNKNOWN"
+        assert failed["error"]["committed"] is None
+    else:
+        assert failed["error"]["code"] == "SCHEMA_ENUM"
+        write_intake.dismiss(vault, receipt["queued_write"]["ref"])
 
 
 def test_a_refusal_whose_queue_open_spends_most_of_the_budget_queues_the_save_within_it(

@@ -22,7 +22,7 @@ import sqlite3
 import time
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from dataclasses import asdict, dataclass, field, replace
 from enum import Enum
 from functools import partial
@@ -63,6 +63,17 @@ class _ValidationCacheWorker:
 
 
 _VALIDATION_CACHE_WORKER = RunVar[_ValidationCacheWorker]("exomem_validation_cache_worker")
+_DEFER_CACHE = contextvars.ContextVar("exomem_defer_session_cache", default=False)
+
+
+@contextmanager
+def defer_validation_cache():
+    """Allow verified ingress to reply while optional outage evidence is published."""
+    token = _DEFER_CACHE.set(True)
+    try:
+        yield
+    finally:
+        _DEFER_CACHE.reset(token)
 
 
 def _validation_cache_worker() -> _ValidationCacheWorker:
@@ -1464,7 +1475,7 @@ class SessionAuthority:
                     record.to_dict(),
                     validated_at=float(self.clock()),
                     best_effort=True,
-                    defer=defer_cache,
+                    defer=defer_cache or _DEFER_CACHE.get(),
                     wait=False,
                 )
             except (OSError, sqlite3.Error, ValueError):

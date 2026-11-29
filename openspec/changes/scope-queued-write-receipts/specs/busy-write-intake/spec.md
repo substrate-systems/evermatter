@@ -69,7 +69,12 @@ The drainer SHALL build the legacy scope projection in bounded transactions and 
 
 ### Requirement: A resend of a queued save runs nothing
 
-On a matching resend, the intake SHALL keep the execution claim of an open save, an unresolved effect, or a confirmed outcome within its retry window. Turning acceptance off SHALL preserve existing claims. Only current receipt authority can obtain the reference and outcome. An unreadable legacy store with no known claim keeps its existing fallback. The same identity with a different payload SHALL remain a different save.
+On a matching resend, the intake SHALL keep the claim of an open save, an unresolved effect, or a confirmed outcome within its retry window. Turning acceptance off SHALL preserve existing claims. Only current receipt authority can obtain the reference and outcome. The same identity with a different payload SHALL remain a different save.
+
+#### Scenario: Startup cannot establish claim coverage
+
+- **WHEN** the intake has no verified coverage and a resend cannot check durable claims
+- **THEN** it returns a retryable refusal without executing the save
 
 #### Scenario: A resend while queued runs nothing
 

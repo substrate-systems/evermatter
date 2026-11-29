@@ -36,6 +36,7 @@ from .auth_sessions import (
     SessionAuthority,
     SessionIdentity,
     SessionStoreUnavailable,
+    defer_validation_cache,
 )
 from .governance.principal import OriginSessionBinding
 
@@ -183,7 +184,8 @@ class ExomemSessionOAuthProxy(OAuthProxy):
         # dying server-side, the second is a client that has stopped
         # presenting one. Without this line, silence is ambiguous rather than
         # reassuring.
-        record = await self._session_authority.validate(token, defer_cache=True)
+        with defer_validation_cache():
+            record = await self._session_authority.validate(token)
         if record is None:
             logger.info("event=credential_presented outcome=rejected")
             return None

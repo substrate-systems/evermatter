@@ -894,7 +894,8 @@ class Drainer:
         """Durable unresolved effects and backward clock steps require an indexed lookup."""
         with self._condition:
             cutoff = self._terminal_coverage_from
-            return self._unresolved_missing or (cutoff is not None and checked_at < cutoff)
+            return (not self._indexed or self._retry_indexes_needed or self._unresolved_missing
+                    or (cutoff is not None and checked_at < cutoff))
 
     def begin_insert(self) -> None:
         with self._condition:
@@ -970,8 +971,7 @@ class Drainer:
                     retry_indexes_needed = not _has_retry_index(conn)
                     scope_index_needed = not write_intake_access.indexed(conn)
                     rows = _load_origins(conn, now, include_failures=not retry_indexes_needed)
-                    if not retry_indexes_needed:
-                        unresolved_origins = _load_recent_unresolved(conn)
+                    unresolved_origins = _load_recent_unresolved(conn)
                     terminal_coverage_from = now
             except FileNotFoundError:
                 if expect_store:
@@ -1000,6 +1000,7 @@ class Drainer:
                 self._terminal_coverage_from = terminal_coverage_from
                 self._unresolved_origins = {
                     entry["origin"]: entry["id"] for entry in reversed(unresolved_origins[:_UNRESOLVED_CACHE_LIMIT])
+                    if entry["unresolved"] and entry["origin"] is not None
                 }
                 self._unresolved_missing = len(unresolved_origins) > _UNRESOLVED_CACHE_LIMIT
                 self._retry_indexes_needed = retry_indexes_needed
@@ -1647,7 +1648,7 @@ class Admission:
             try:
                 # Behind earlier queued saves: run after them, never before.
                 return self._accept(reason="queue_not_empty", started=started)
-            except _ReceiptUnavailable:
+            except (_ReceiptUnavailable, _ScopedRetryUnavailable):
                 raise
             except Exception:  # noqa: BLE001 - an intake that cannot write runs the save now
                 log.warning("write intake could not queue a %s save behind its queue", self.command.name,
@@ -1665,7 +1666,7 @@ class Admission:
                 # The refusal's cause when it names one (a spent call budget, a moved auxiliary), so
                 # the queued row says why it waited and the cause can be counted.
                 return self._accept(reason=str(error.details.get("cause") or error.code), started=started)
-            except _ReceiptUnavailable:
+            except (_ReceiptUnavailable, _ScopedRetryUnavailable):
                 raise
             except Exception:  # noqa: BLE001 - an intake that cannot write leaves today's refusal
                 log.warning("write intake could not accept a %s save", self.command.name, exc_info=True)
@@ -1821,6 +1822,13 @@ class Admission:
             # Only the create path runs the schema, so an existing store from before the marker gains it here.
             _add_declaration_marker(conn)
             _add_retry_indexes(conn)
+            try:
+                claimed = write_intake_access.latest_retained_retry_sequence(conn, self.origin, now)
+            except (OSError, sqlite3.Error) as error:
+                raise _scoped_retry_unavailable() from error
+            if claimed is not None:
+                # A receipt settled on another worker between the scout and this transaction.
+                raise _scoped_retry_unavailable()
             if not write_intake_access.indexed(conn):
                 if conn.execute("SELECT 1 FROM intake LIMIT 1").fetchone() is None:
                     write_intake_access.ensure_index(conn)
@@ -1846,9 +1854,10 @@ _STORE_RETRIES = 5
 
 def _add_retry_indexes(conn: sqlite3.Connection) -> None:
     # Startup seeks by expiry, while a resend after dismissal seeks by origin first.
-    deadline = write_intake_access.retry_deadline_sql()
-    conn.execute(f"CREATE INDEX IF NOT EXISTS {write_intake_access.RETRY_DEADLINE_INDEX} ON intake({deadline})")
-    conn.execute(f"CREATE INDEX IF NOT EXISTS {write_intake_access.RETRY_ORIGIN_INDEX} ON intake(origin, {deadline})")
+    conn.execute(f"CREATE INDEX IF NOT EXISTS {write_intake_access.RETRY_DEADLINE_INDEX} "
+                 "ON intake(finished_at + origin_ttl)")
+    conn.execute(f"CREATE INDEX IF NOT EXISTS {write_intake_access.RETRY_ORIGIN_INDEX} "
+                 "ON intake(origin, finished_at + origin_ttl)")
 
 
 def _has_retry_index(conn: sqlite3.Connection) -> bool:
@@ -1857,10 +1866,9 @@ def _has_retry_index(conn: sqlite3.Connection) -> bool:
 
 
 def _load_recent_unresolved(conn: sqlite3.Connection) -> list[sqlite3.Row]:
-    deadline = write_intake_access.retry_deadline_sql()
     return conn.execute(
-        f"SELECT origin, id FROM intake INDEXED BY {write_intake_access.RETRY_DEADLINE_INDEX} "
-        f"WHERE {deadline} = 1e999 ORDER BY seq DESC LIMIT ?",  # noqa: S608 - fixed schema
+        f"SELECT origin, id, {write_intake_access.unresolved_effect_sql()} AS unresolved "
+        "FROM intake INDEXED BY intake_state WHERE state = 'failed' ORDER BY seq DESC LIMIT ?",
         (_UNRESOLVED_CACHE_LIMIT + 1,),
     ).fetchall()
 
@@ -1868,7 +1876,8 @@ def _load_recent_unresolved(conn: sqlite3.Connection) -> list[sqlite3.Row]:
 def _load_origins(conn: sqlite3.Connection, now: float, *, include_failures: bool) -> list[sqlite3.Row]:
     deadline = write_intake_access.retry_deadline_sql()
     fields = f"seq, id, origin, state, {deadline} AS retry_deadline"
-    terminals = f"{deadline} > ? AND {deadline} < 1e999 AND origin IS NOT NULL"
+    terminals = ("finished_at + origin_ttl > ? AND origin IS NOT NULL AND NOT "
+                 + write_intake_access.unresolved_effect_sql())
     parameters = (*_OPEN_STATES, now)
     if not include_failures:
         # Legacy idle startup uses the state index. Its first save installs the expiry index.

@@ -34,8 +34,9 @@ _RECENT_RETRY_ROWS = 16
 # An expiry range can still contain many older live duplicates. Keep its proof bounded.
 _RETRY_EXPIRY_ROWS = 256
 UNKNOWN_EFFECT = "MUTATION_OUTCOME_UNKNOWN"
-RETRY_ORIGIN_INDEX = "intake_retry_origin_v2"
-RETRY_DEADLINE_INDEX = "intake_retry_deadline_v2"
+RETRY_ORIGIN_INDEX = "intake_retry_origin"
+RETRY_DEADLINE_INDEX = "intake_retry_deadline"
+_SCOPED_EXPIRY_INDEX = "intake_receipt_origin_expiry"
 # Use a small pool for authoritative checks, separate from the service's request workers.
 _ISSUER_RELEASE_SECONDS = 0.25
 _ISSUER_RELEASE_CAPACITY = 4
@@ -334,8 +335,8 @@ def _check_newer_unresolved_aliases(
     """An unresolved newer login may supersede the newest verified receipt."""
     live = conn.execute(f"""
         WITH terminal AS MATERIALIZED (
-            SELECT seq FROM intake INDEXED BY {RETRY_ORIGIN_INDEX}
-            WHERE origin = ? AND {retry_deadline_sql()} > ? LIMIT ?
+            SELECT seq FROM intake_scoped_receipts INDEXED BY {_SCOPED_EXPIRY_INDEX}
+            WHERE origin = ? AND expires_at > ? LIMIT ?
         ), candidates AS (
             SELECT seq FROM terminal UNION ALL
             SELECT seq FROM intake INDEXED BY intake_open_origin
@@ -391,12 +392,24 @@ def latest_retained_retry_sequence(conn: sqlite3.Connection, origin: str, now: f
         sequence = _recent_retry_sequence(conn, "intake_receipt_origin_sequence", "origin = ?", (origin,), now)
         if sequence is not None:
             return sequence
-    if conn.execute("SELECT 1 FROM sqlite_schema WHERE name = ?", (RETRY_ORIGIN_INDEX,)).fetchone() is not None:
         return _bounded_expiry_sequence(
-            conn, f"SELECT seq FROM intake INDEXED BY {RETRY_ORIGIN_INDEX} "
-            f"WHERE origin = ? AND {retry_deadline_sql()} > ? LIMIT ?", (origin, now),  # noqa: S608 - fixed schema
+            conn, f"SELECT seq FROM intake_scoped_receipts INDEXED BY {_SCOPED_EXPIRY_INDEX} "
+            "WHERE origin = ? AND expires_at > ? LIMIT ?", (origin, now),  # noqa: S608 - fixed schema
         )
-    raise TimeoutError("the retained receipt expiry index is still warming")
+    if conn.execute("SELECT 1 FROM sqlite_schema WHERE name = ?", (RETRY_ORIGIN_INDEX,)).fetchone() is None:
+        raise TimeoutError("the retained receipt expiry index is still warming")
+    # An older store can match an unresolved effect even after its ordinary expiry.
+    # Seek only the caller's origin and never infer absence from an incomplete scan.
+    count, newest = conn.execute(f"""
+        WITH retained AS MATERIALIZED (
+            SELECT seq, {retry_deadline_sql()} AS expires_at FROM intake INDEXED BY {RETRY_ORIGIN_INDEX}
+            WHERE origin = ? LIMIT ?
+        )
+        SELECT COUNT(*), MAX(CASE WHEN expires_at > ? THEN seq END) FROM retained
+    """, (origin, _RETRY_EXPIRY_ROWS + 1, now)).fetchone()  # noqa: S608 - fixed schema
+    if count > _RETRY_EXPIRY_ROWS:
+        raise TimeoutError("the older receipt history for this save is still warming")
+    return newest
 
 
 def _bounded_expiry_sequence(conn: sqlite3.Connection, seek: str, parameters: tuple) -> int | None:
@@ -498,6 +511,7 @@ def _install_scope_schema(conn: sqlite3.Connection) -> None:
                  "ON intake_scoped_receipts(origin, receipt_scope, expires_at DESC, seq DESC)")
     conn.execute("CREATE INDEX intake_receipt_retry_sequence ON intake_scoped_receipts(origin, receipt_scope, seq DESC)")
     conn.execute("CREATE INDEX intake_receipt_origin_sequence ON intake_scoped_receipts(origin, seq DESC)")
+    conn.execute(f"CREATE INDEX {_SCOPED_EXPIRY_INDEX} ON intake_scoped_receipts(origin, expires_at DESC, seq DESC)")
     conn.execute("CREATE INDEX intake_alias_retry_expiry ON intake_scoped_receipts(origin, alias_scope, expires_at DESC, "
                  "seq DESC) WHERE alias_scope IS NOT NULL")
     conn.execute("CREATE INDEX intake_alias_retry_sequence ON intake_scoped_receipts(origin, alias_scope, seq DESC) "

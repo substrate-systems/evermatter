@@ -7541,11 +7541,10 @@ class LeaseManager:
 
             def run_source_idempotent() -> Any:
                 def record_definite_validation_refusal(error: Exception) -> None:
-                    from .records import _CANDIDATE_CONTENT_CODES
+                    from .records import _DefiniteCandidateRejection
 
-                    # These fixed schema refusals arise while validating a proposed row,
-                    # before any canonical row can commit. A failed file rollback is different.
-                    if isinstance(error, OpError) and error.code in _CANDIDATE_CONTENT_CODES:
+                    # The record writer attested both validation and the optional held copy.
+                    if isinstance(error.__cause__, _DefiniteCandidateRejection):
                         intake_replay.rolled_back_error = error
 
                 return self.idempotency.run(

@@ -14,6 +14,8 @@ Keep the receipt when dismissal would discard an unresolved effect. A later pre-
 
 Load only a bounded recent set of unresolved receipts into memory. Use an indexed lookup when admission misses an older claim. Publish optional hosted stale-grace evidence after authentication. Order cache reads and invalidations after accepted publications, and discard proofs superseded by invalidation.
 
+Reuse the published retry indexes. Backfill the new scope projection in batches. During backfill, bound the raw lookup to the caller's origin and refuse a lookup whose evidence is incomplete. An uninitialized cache cannot establish claim absence. Verify absence again inside the acceptance transaction.
+
 The hosted OAuth connector keeps its implicit retry identity on refresh. The managed local issuer provisions long-lived access credentials and has no refresh endpoint. Retain its existing implicit namespace. Qualify any future local refresh flow with a stable retry identity before enabling it.
 
 Keep the existing local administrative recovery command. This phase restricts signed personal connector receipts and leaves the existing policy for receipts from unbound ingresses in place. A signed connector cannot use that legacy policy to look up an unbound receipt. An unbound request cannot read a receipt with a signed origin. Treat a partially bound personal connector as unable to release a receipt. Cloud issuer revocation and legacy owner credential separation require their own ingress proof.

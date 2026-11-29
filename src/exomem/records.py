@@ -5574,6 +5574,10 @@ def _holding_enabled(manifest: collections.CollectionManifest, hold: bool) -> bo
     return hold and manifest.semantic_profile == "records"
 
 
+class _DefiniteCandidateRejection(collections.CollectionError):
+    """Validation refused the record and any requested held copy reached a known outcome."""
+
+
 def _hold_refusal(
     root: Path,
     manifest: collections.CollectionManifest,
@@ -5588,8 +5592,10 @@ def _hold_refusal(
     target_item_key: str | None = None,
 ) -> collections.CollectionError:
     """Attach a held reference to a candidate-content refusal, or a warning."""
-    if not _holding_enabled(manifest, hold) or error.code not in _CANDIDATE_CONTENT_CODES:
+    if error.code not in _CANDIDATE_CONTENT_CODES:
         return error
+    if not _holding_enabled(manifest, hold):
+        return _DefiniteCandidateRejection(error.code, error.reason, error.details)
     details = dict(error.details)
     try:
         held = hold_candidate(
@@ -5603,6 +5609,8 @@ def _hold_refusal(
             held_id=held_id,
             target_item_key=target_item_key,
         )
+    except vault.BatchWriteError:
+        raise
     except _HOLD_FAILURES as failure:
         log.warning("held candidate was not written: %s", type(failure).__name__)
         details["warnings"] = [_HOLD_FAILED_WARNING]
@@ -5610,7 +5618,7 @@ def _hold_refusal(
     details["held"] = held
     details["fate"] = HELD_FATE
     details["retry_with"] = resume_with(attempted_action, held["held_id"], details.get("issues") or ())
-    return collections.CollectionError(error.code, error.reason, details)
+    return _DefiniteCandidateRejection(error.code, error.reason, details)
 
 
 def resume_with(action: str, held_id: str, issues: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
