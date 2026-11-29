@@ -12,7 +12,7 @@ import os
 import sqlite3
 import threading
 import time
-from contextlib import ExitStack, closing
+from contextlib import ExitStack, closing, nullcontext
 from datetime import timedelta
 from itertools import zip_longest
 from types import SimpleNamespace
@@ -44,6 +44,7 @@ from exomem.vault_store import (
     lineage_bindings,
     lineage_pending,
     lineage_receipts,
+    lineage_stage,
     page_lifetimes,
     page_sensitivity,
     projection,
@@ -385,6 +386,8 @@ def test_staging_keeps_exact_preexisting_graph_work_when_its_queue_row_is_replac
             lineage_receipts.create_schema(tx)
             lineage_pending.create_schema(tx)
             lineage_pending.begin_preparation(tx, prep)
+            # A live write holds the slot, as lineage_stage leaves it, so no later write discards it.
+            lineage_pending.touch(tx, prep, lineage_stage.TENURE, 1e18)
             lineage_pending.stage_members(tx, prep, ["citer"])
             with pytest.raises(lineage_pending.PreparationChanged, match="no queue entry or receipt"):
                 lineage_pending.stage_work(tx, prep, [(ALPHA, first.revision + 1)])
@@ -473,7 +476,7 @@ def test_lineage_drain_resumes_overlapping_intents_while_an_older_receipt_stalls
 
     server = SimpleNamespace(
         root=served, runtime=writer.handle, _idle_released=lambda: False, _requests=(), _slice_cut=False,
-        _derivation_tenure=None, _derive_failing=False,
+        _derivation_tenure=None, _derive_failing=False, _competing_maintenance=nullcontext,
     )
     retry_at = derivation._stamp(derivation._now() + timedelta(days=1))
     with monkeypatch.context() as sliced:

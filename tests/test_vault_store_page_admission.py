@@ -141,9 +141,9 @@ def test_a_proof_follows_an_edit_and_a_move_that_change_no_class_input(stored, w
     assert scopes(page) == proven
     write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "rename", moves=(write.PageMove(page, moved),)))
     assert scopes(moved) == {moved: frozenset({class_scope, residual})}
-    # Dropping the class changes a class input: the proof is not carried, and the page reads as missing.
+    # Dropping the class changes a class input: the write re-derives the proof, so only the residual scope holds.
     write.commit(writer, put(moved, b"---\ntype: note\n---\n# Plain\n\nEdited.\n"))
-    assert scopes(moved) == {}
+    assert scopes(moved) == {moved: frozenset({residual})}
 
 
 def test_a_held_original_cannot_release_when_its_evidence_class_becomes_pending(

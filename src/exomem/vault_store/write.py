@@ -1139,11 +1139,9 @@ def commit(
         if change.lineage_preparation is not None:
             try:
                 generation = lineage_pending.activate(tx, change.lineage_preparation, graph_revision=revision)
-            except lineage_pending.PreparationChanged:
-                raise StoreConflict(
-                    change.lineage_subject or change.paths[0],
-                    "the lineage work this write prepared changed before it committed",
-                ) from None
+            except lineage_pending.PreparationChanged as error:
+                # The lineage work this write prepared changed before it committed: the write is stale.
+                raise StoreConflict(change.lineage_subject or change.paths[0], str(error)) from None
             page_sensitivity.drop_unbound_tombstones(tx, [target for (target,) in tx.execute(
                 "SELECT DISTINCT target FROM lineage_bindings WHERE retired = ? AND target IS NOT NULL", (generation,),
             )])

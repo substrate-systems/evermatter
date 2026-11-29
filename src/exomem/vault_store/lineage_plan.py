@@ -190,6 +190,11 @@ def plan(
     wanted.update(removed_identities)
     effective, pending, proven = _effective(tx, root, sorted(wanted), reads)
 
+    # A page derive still owes keeps its proof coming without a walk; only an unowed, unproven page needs one.
+    queued = {path for path, in tx.execute(
+        "SELECT path FROM store_derivation_queue WHERE path IN (SELECT value FROM json_each(?))",
+        (json.dumps(sorted({write.moved_from or write.path for write, *_rest in drafts})),),
+    )} if tx.execute("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'store_derivation_queue'").fetchone() else set()
     pages, all_changes, all_rekeys, roots, births = {}, [], [], [], {}
     removed_classes = frozenset().union(*(effective.get(identity, frozenset()) for identity in removed_identities))
     for (write, identity, claims, mechanical, floor_before, floor_after, class_change,
@@ -210,7 +215,7 @@ def plan(
         if changes or class_change:
             quiet = not class_change and required <= effective.get(identity, frozenset())
             roots.append(Root(identity, walk=not quiet))
-        elif identity not in proven and identity not in pending:
+        elif identity not in proven and identity not in pending and (write.moved_from or write.path) not in queued:
             # A page with no current proof derives again when it is written, so a re-save repairs it.
             roots.append(Root(identity, walk=True))
     # The raw proof generation of every input, current or not: the commit compares the row as it stands.
