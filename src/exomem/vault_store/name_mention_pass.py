@@ -399,16 +399,23 @@ class StoreCandidates:
         return texts
 
 
-def canonical_name_spellings(conn: Connection, root: Path, paths: Sequence[str]) -> dict[str, frozenset[str]]:
-    """The names of the Entities among ``paths``, read from this transaction's canonical image."""
-    from .. import entity_recurrence, name_mentions
+def entity_paths(paths: Sequence[str]) -> list[str]:
+    """The paths among ``paths`` where an Entity page lives."""
+    from .. import entity_recurrence
 
-    candidates = [path for path in paths if path.startswith(entity_recurrence.entities_prefix())]
-    if not candidates or not present(conn):
+    prefix = entity_recurrence.entities_prefix()
+    return [path for path in paths if path.startswith(prefix)]
+
+
+def canonical_name_spellings(conn: Connection, root: Path, entities: Sequence[str]) -> dict[str, frozenset[str]]:
+    """The names of the Entities at ``entities`` (``entity_paths``), read from this transaction's canonical image."""
+    from .. import name_mentions
+
+    if not entities:
         return {}
     rows = conn.execute(
         "SELECT path, frontmatter_json FROM store_pages WHERE path IN (SELECT value FROM json_each(?))",
-        (json.dumps(candidates),),
+        (json.dumps(list(entities)),),
     )
     index = name_mentions.index_frontmatter(
         root, ((path, json.loads(frontmatter or "{}")) for path, frontmatter in rows),
@@ -416,14 +423,23 @@ def canonical_name_spellings(conn: Connection, root: Path, paths: Sequence[str])
     return dict(index.names_by_path)
 
 
-def retain(conn: Connection, before: Mapping[str, frozenset[str]], after: Mapping[str, frozenset[str]]) -> None:
-    """Walk again each name key whose Entity this commit changed; every other key keeps its progress."""
+def retain(
+    conn: Connection, entities: Sequence[str],
+    before: Mapping[str, frozenset[str]], after: Mapping[str, frozenset[str]],
+) -> None:
+    """Renew the Entity name generation for a commit that touches ``entities``, and walk again each
+    name key whose Entity it changed; every other key keeps its progress."""
     from ..name_mentions import changed_spellings
 
-    changed = changed_spellings(before, after)
-    if not changed:
+    if not entities:
         return
+    # Every commit at an Entity path renews the generation, so no derivation reads a stale name index.
     bump_entity_generation(conn)
+    changed = changed_spellings(before, after)
+    if not changed or not present(conn):
+        # Without the table the owner pass has not run at this build's generation, so its first
+        # batch starts over and re-derives every page with the current names.
+        return
     # The owner pass keeps its cursor: the pages it has not reached derive with the current names,
     # and the walk finds the pages it has passed. A changed key starts again: its old position may
     # have passed pages that now mention it.

@@ -287,6 +287,27 @@ def test_an_entity_create_during_the_owner_pass_keeps_the_pass_cursor(stored, wr
     assert mode.status(stored)["registry"] == rederive.CURRENT
 
 
+def test_an_entity_created_before_the_upgrade_pass_reaches_every_note_naming_it(stored, writer):  # noqa: F811
+    """A store at the previous owner version has no walk table. The Entity create left the cached
+    name index in place, so the next note and the pass derived without the new name."""
+    name_amber_in_notes(writer, 1)
+    with writer.handle.transaction() as tx:
+        tx.execute("DROP TABLE graph_name_mention_pass")
+        tx.execute("UPDATE store_meta SET value = '10' WHERE key = ?", (rederive.OWNER_SCHEMA,))
+    write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "test", puts=(write.PagePut(AMBER, AMBER_TEXT),)))
+    write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "test", puts=(write.PagePut(
+        "Knowledge Base/Notes/Name repair later.md", b"---\ntype: insight\n---\n\nAmber Registry wrote back.\n",
+    ),)))
+
+    for _ in range(20):
+        if rederive.settle(stored, writer) in (rederive.DONE, rederive.IDLE):
+            break
+    assert store_rows(stored, "SELECT value FROM store_meta WHERE key = ?", rederive.OWNER_SCHEMA) == [
+        (str(rederive.OWNER_SCHEMA_VERSION),)
+    ]
+    assert store_rows(stored, MENTIONS) == [(2,)]
+
+
 @pytest.mark.parametrize("rename_title", [False, True])
 def test_a_hub_edit_resumes_both_fragment_projections_after_an_interrupted_batch(
     served, writer, monkeypatch, tmp_path, rename_title,  # noqa: F811
