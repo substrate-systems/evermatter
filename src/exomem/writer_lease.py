@@ -5486,6 +5486,7 @@ class LeaseManager:
         self._file_store_marker = None
         self._store_bound = False
         self._store_borrowers: dict[int, int] = {}
+        self._store_release_pins = 0
         self._store_handoff = False
         # A coalesced replica publication holds the handoff; arrivals wait for it instead.
         self._store_publishing = False
@@ -8422,7 +8423,7 @@ class LeaseManager:
                 if (time.monotonic() >= deadline or (cancelled is not None and cancelled())):
                     return False
                 with self._store_condition:
-                    if (not self._store_borrowers and not self._active_mutations
+                    if (not self._store_borrowers and not self._store_release_pins and not self._active_mutations
                             and not self._active_authority_guards):
                         break
                     self._store_condition.wait(min(0.05, max(0, deadline - time.monotonic())))
@@ -8730,7 +8731,7 @@ class LeaseManager:
                         if time.monotonic() >= deadline or (cancelled is not None and cancelled()):
                             self._stop.set()
                             raise OpError("COLLECTION_STORE_FLUSH_PENDING", "preview borrowers remain active")
-                        if not self._store_borrowers:
+                        if not (self._store_borrowers or self._store_release_pins):
                             break
                         self._store_condition.wait(min(0.05, max(0, deadline - time.monotonic())))
                 self._stop.set()
@@ -9719,6 +9720,8 @@ def invoke_command(
         detached = ownership_scope.records_snapshot
         body_returned = False
         record_release_check = None
+        release_pin = ExitStack()
+        admit_release = None
 
         def records_release_timeout():
             return detached.expired_query_refusal() or OpError(
@@ -9739,7 +9742,9 @@ def invoke_command(
                     snapshot_scope.close()
                     # Authority may wait on the coordinator. Recheck contributors after that wait.
                     ownership_scope.require_release_current()
-                    detached.refresh_for_release()
+                    with request_budget.checking(record_release_check):
+                        release_pin.enter_context(detached.pin_release())
+                        detached.refresh_for_release()
                 retained_report = None
                 if preview_checkpoint is not None:
                     from .reclassification_preview import RetainedReport
@@ -9767,6 +9772,8 @@ def invoke_command(
                     if retained_report is not None:
                         retained_report.require_complete_projection(result)
                 finish_ownership(checkpoint)
+                if detached:
+                    admit_release = detached.admit_release
             except BaseException as error:
                 if detached is not None:
                     collector.discard_release_outcomes()
@@ -9811,24 +9818,27 @@ def invoke_command(
                     raise _AuditBudgetExhausted() from None
                 raise
         finally:
-            if detached is not None:
-                detached.release_query_reader()
-            try:
-                with (
-                    request_budget.checking(record_release_check) if record_release_check is not None else nullcontext(),
-                    call_spans.span("command.disclosure_receipt"),
-                ):
-                    if record_release_check is not None:
-                        record_release_check()
-                    # The receipt append takes the final checkpoint before writing its evidence.
-                    appended = emit_boundary_receipt(collector)
-                    if record_release_check is not None and not appended:
-                        record_release_check()
-            except request_budget.ReadBudgetExhausted:
+            with release_pin:
                 if detached is not None:
-                    collector.discard_release_outcomes()
-                    raise records_release_timeout() from None
-                raise
+                    detached.release_query_reader()
+                try:
+                    with (
+                        request_budget.checking(record_release_check) if record_release_check is not None else nullcontext(),
+                        call_spans.span("command.disclosure_receipt"),
+                    ):
+                        if record_release_check is not None:
+                            record_release_check()
+                        appended = (emit_boundary_receipt(collector, admit=admit_release) if admit_release is not None
+                                    else emit_boundary_receipt(collector))
+                        if record_release_check is not None and not appended:
+                            if admit_release is not None:
+                                admit_release()
+                            record_release_check()
+                except request_budget.ReadBudgetExhausted:
+                    if detached is not None:
+                        collector.discard_release_outcomes()
+                        raise records_release_timeout() from None
+                    raise
         from . import call_ledger
         from .governance.egress import released_item_count
 

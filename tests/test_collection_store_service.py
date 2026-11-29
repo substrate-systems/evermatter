@@ -1668,7 +1668,7 @@ def test_a_records_query_reads_the_last_commit_while_the_store_thread_is_busy(se
     def cpu_elapsed(deadline):
         return deadline.cpu_ms + 1 if receipt_overran else elapsed_ms(deadline)
 
-    def emit(collector):
+    def emit(collector, **kwargs):
         nonlocal receipt_overran
         check = request_budget.current_checkpoint()
         if check is not None and check.bound_disclosure:
@@ -1676,7 +1676,7 @@ def test_a_records_query_reads_the_last_commit_while_the_store_thread_is_busy(se
             limits = query_runtime.QueryLimits(profile="records")
             with query_runtime.query_snapshot(path, limits=limits), query_runtime.query_snapshot(path, limits=limits):
                 receipt_after_reader.append(check.remaining())
-        appended = emit_receipt(collector)
+        appended = emit_receipt(collector, **kwargs)
         if not appended and spend_on_receipt == "empty":
             receipt_overran = True
         return appended
@@ -1872,11 +1872,15 @@ def test_records_reader_capacity_keeps_withheld_and_missing_collections_indistin
     assert replies[0] == replies[1] and replies[0]["code"] == "COLLECTION_NOT_FOUND"
 
 
-@pytest.mark.parametrize("refresh_allowed", [True, False])
-def test_records_release_rechecks_a_contributor_rewritten_during_final_authority(service, monkeypatch, refresh_allowed):
+@pytest.mark.parametrize("refresh", ["current", "authority_changed", "visit_budget_spent"])
+def test_records_release_rechecks_a_contributor_rewritten_during_final_authority(service, monkeypatch, refresh):
     from concurrent.futures import ThreadPoolExecutor
 
     from exomem import request_budget
+    from exomem.query_engine import runtime as query_runtime
+
+    if refresh == "visit_budget_spent":
+        monkeypatch.setitem(query_runtime.PROFILES["records"], "max_row_visits", 1)
 
     root, server = service.root, runtime._server(service.root)
     query = dict(action="query", collection=CID, columns=["title"])
@@ -1888,14 +1892,21 @@ def test_records_release_rechecks_a_contributor_rewritten_during_final_authority
     permits_records_snapshot = server.permits_records_snapshot
     open_query_reader = connection.open_query_reader
     refresh_timeouts = []
+    initial_timeouts = []
+    reading_thread = None
 
     def can_refresh():
-        return (refresh_allowed or not release.is_set()) and permits_records_snapshot()
+        return (refresh != "authority_changed" or not release.is_set()) and permits_records_snapshot()
 
     def open_reader(path, *, busy_timeout_ms):
-        if release.is_set() and request_budget.store_read_checkpoint() is not None:
-            refresh_timeouts.append(busy_timeout_ms)
+        if threading.get_ident() == reading_thread:
+            (refresh_timeouts if release.is_set() else initial_timeouts).append(busy_timeout_ms)
         return open_query_reader(path, busy_timeout_ms=busy_timeout_ms)
+
+    def read():
+        nonlocal reading_thread
+        reading_thread = threading.get_ident()
+        return call(root, "record_memory", **query)
 
     def occupy():
         occupied.set()
@@ -1914,7 +1925,7 @@ def test_records_release_rechecks_a_contributor_rewritten_during_final_authority
     with ThreadPoolExecutor(max_workers=2) as worker:
         active = worker.submit(server.call, occupy, wake_maintenance=False)
         assert occupied.wait(5)
-        reading = worker.submit(call, root, "record_memory", **query)
+        reading = worker.submit(read)
         try:
             assert checking_authority.wait(5)
             free_store.set()
@@ -1926,16 +1937,95 @@ def test_records_release_rechecks_a_contributor_rewritten_during_final_authority
         finally:
             free_store.set()
             release.set()
-        if refresh_allowed:
+        if refresh == "current":
             fresh = reading.result(timeout=5)
             assert [row["title"] for row in fresh["rows"]] == ["Replacement"]
             assert fresh["snapshot"] != original["snapshot"]
             assert refresh_timeouts == [0]
-        else:
+        elif refresh == "authority_changed":
             with pytest.raises(OpError) as stopped:
                 reading.result(timeout=5)
             assert stopped.value.code == "COLLECTION_STORE_BUSY" and refresh_timeouts == []
+        else:
+            with pytest.raises(OpError) as stopped:
+                reading.result(timeout=5)
+            assert stopped.value.code == "QUERY_COST_LIMIT" and refresh_timeouts == [0]
+        assert initial_timeouts == [0]
     assert call(root, "record_memory", **query)["rows"][0]["title"] == "Replacement"
+
+
+def test_a_records_query_passes_taken_work_before_the_store_checkout(service, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    root, server = service.root, runtime._server(service.root)
+    taken, release = threading.Event(), threading.Event()
+    serve = server._serve
+
+    def pause_checkout(request):
+        if not taken.is_set():
+            taken.set()
+            assert release.wait(5)
+        return serve(request)
+
+    monkeypatch.setattr(server, "_serve", pause_checkout)
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        active = worker.submit(server.call, lambda: None, wake_maintenance=False)
+        try:
+            assert taken.wait(2)
+            result = call(root, "record_memory", action="query", collection=CID, columns=["title"])
+            assert [row["title"] for row in result["rows"]] == ["Canonical"]
+            assert not active.done()
+        finally:
+            release.set()
+        active.result(timeout=5)
+
+
+@pytest.mark.parametrize("service", [sqlite_text(manifest_text().replace(
+    "    count: {type: integer}\n", "    target_path: {type: string}\n",
+))], indirect=True)
+def test_a_store_handoff_waits_for_records_receipt_admission(service, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from exomem.governance import receipts
+
+    root, manager, server = service.root, service.manager, runtime._server(service.root)
+    page = call(root, "remember", title="Release witness", slug="release-witness", suggestions=False,
+                content="# Release witness\n\n- [operating constraint] Keep the witness.\n")["path"]
+    assert call(root, "record_memory", action="append", collection=CID,
+                item={"title": "Witnessed row", "target_path": page}, why="record the witness")["outcome"] == "committed"
+    occupied, free_store, prepared, deliver = (threading.Event() for _ in range(4))
+    append_target = receipts._receipt_append_target
+    token = manager._fencing_token
+
+    def occupy():
+        occupied.set()
+        assert free_store.wait(5)
+
+    def prepare_append(*args, **kwargs):
+        path = append_target(*args, **kwargs)
+        prepared.set()
+        assert deliver.wait(5)
+        return path
+
+    monkeypatch.setattr(receipts, "_receipt_append_target", prepare_append)
+    with ThreadPoolExecutor(max_workers=3) as worker:
+        active = worker.submit(server.call, occupy, wake_maintenance=False)
+        assert occupied.wait(2)
+        reading = worker.submit(call, root, "record_memory", action="query", collection=CID,
+                                columns=["title", "target_path"])
+        try:
+            assert prepared.wait(5)
+            free_store.set()
+            active.result(timeout=2)
+            handoff = worker.submit(manager._release_collection_store, token, deadline=time.monotonic() + 5,
+                                    release=False)
+            _until(lambda: manager._store_handoff)
+            assert not handoff.done()
+        finally:
+            free_store.set()
+            deliver.set()
+        assert any(row["target_path"] == page for row in reading.result(timeout=5)["rows"])
+        assert handoff.result(timeout=5)
 
 
 def test_a_sourced_append_commits_while_a_records_query_keeps_its_snapshot(original_service, monkeypatch):

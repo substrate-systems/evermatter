@@ -78,7 +78,7 @@ class Deadline:
     of the store request's checkpoint: a query never outlives the request that runs it.
     """
 
-    __slots__ = ("cpu_ms", "wall_ms", "_thread", "_cpu", "_wall")
+    __slots__ = ("cpu_ms", "wall_ms", "records_visits", "_thread", "_cpu", "_wall")
 
     def __init__(self, cpu_ms: int) -> None:
         from .. import request_budget
@@ -88,6 +88,7 @@ class Deadline:
         if checkpoint is not None:
             wall_ms = min(wall_ms, int(checkpoint.remaining() * 1000))
         self.cpu_ms, self.wall_ms = cpu_ms, wall_ms
+        self.records_visits = 0
         self._thread = threading.get_ident()
         self._cpu, self._wall = time.thread_time(), time.monotonic()
 
@@ -97,7 +98,19 @@ class Deadline:
 
     def release_checkpoint(self):
         """Keep release checks within the same deadline as the query that produced the result."""
-        return _QueryReleaseCheckpoint(self)
+        return _QueryCheckpoint(self, releasing=True)
+
+    def admission_checkpoint(self):
+        """Bound admission without queuing another query for coordinator capacity."""
+        return _QueryCheckpoint(self, releasing=False)
+
+    def remaining_record_visits(self, limit: int) -> int:
+        return max(0, limit - self.records_visits)
+
+    def charge_record_visits(self, count: int, limit: int) -> None:
+        if count > self.remaining_record_visits(limit):
+            raise QueryError("QUERY_COST_LIMIT")
+        self.records_visits += count
 
     def limit_release_sql(self, conn: sqlite3.Connection) -> None:
         """Carry the query's CPU and wall limits into its fresh contributor read."""
@@ -115,10 +128,10 @@ class Deadline:
         return None
 
 
-class _QueryReleaseCheckpoint(request_budget.ReadCheckpoint):
-    def __init__(self, query: Deadline) -> None:
+class _QueryCheckpoint(request_budget.ReadCheckpoint):
+    def __init__(self, query: Deadline, *, releasing: bool) -> None:
         budget = request_budget.RequestBudget(seconds=query.wall_ms / 1000, entry=query._wall)
-        super().__init__(budget, bound_disclosure=True, bound_store_reads=True, wait_for_store_read_slot=True)
+        super().__init__(budget, bound_disclosure=releasing, bound_store_reads=True, wait_for_store_read_slot=releasing)
         self._query = query
 
     def __call__(self) -> None:
@@ -387,7 +400,7 @@ class ReadSession:
                 if uniform:
                     count = self.connection.execute(
                         f"SELECT count(*) FROM (SELECT 1 FROM {source.items} WHERE collection_id=? LIMIT ?)",
-                        (collection_id, self.limits.max_row_visits + 1),
+                        (collection_id, self._visits_remaining() + 1),
                     ).fetchone()[0]
                     predicate = "1"
                 else:
@@ -397,16 +410,14 @@ class ReadSession:
                         self.check()
                         if operation.decision(subject).level >= 6:
                             count += 1
-                            if count + self._estimated_visits > self.limits.max_row_visits:
+                            if count > self._visits_remaining():
                                 raise QueryError("QUERY_COST_LIMIT")
                             admitted.append(subject.row_id)
                             if len(admitted) == _ADMISSION_BATCH:
                                 self._insert_admitted(admitted)
                     self._insert_admitted(admitted)
                     predicate = "EXISTS (SELECT 1 FROM temp.query_admitted AS admitted WHERE admitted.row_id=i.row_id)"
-                self._estimated_visits += count
-                if self._estimated_visits > self.limits.max_row_visits:
-                    raise QueryError("QUERY_COST_LIMIT")
+                self.charge_visits(count)
                 self.check_temp()
                 layout = source.layout or self.typed_layout(collection_id)
                 result = AdmittedCollection(self, collection_id, fields, count, order, predicate, layout,
@@ -447,9 +458,16 @@ class ReadSession:
     def charge_visits(self, count: int) -> None:
         """Count row visits against this session's bound; the visit that passes the bound is refused."""
         self.check()
-        self._estimated_visits += count
-        if self._estimated_visits > self.limits.max_row_visits:
+        if self.limits.profile == "records":
+            self._deadline.charge_record_visits(count, self.limits.max_row_visits)
+        elif count > self._visits_remaining():
             raise QueryError("QUERY_COST_LIMIT")
+        self._estimated_visits += count
+
+    def _visits_remaining(self) -> int:
+        if self.limits.profile == "records":
+            return self._deadline.remaining_record_visits(self.limits.max_row_visits)
+        return max(0, self.limits.max_row_visits - self._estimated_visits)
 
     def lookup_values(self, collection_id: str, row_id: int, fields) -> dict:
         """The named top-level values of one row of a collection admitted for lookup, under its field plan."""
@@ -547,7 +565,9 @@ def _sqlite_refusal(error: sqlite3.Error) -> QueryError:
 
 
 @contextmanager
-def query_snapshot(store_path: Path, *, limits: QueryLimits, wait_for_lock: bool = True) -> Iterator[QuerySnapshot]:
+def query_snapshot(
+    store_path: Path, *, limits: QueryLimits, deadline: Deadline | None = None, wait_for_lock: bool = True,
+) -> Iterator[QuerySnapshot]:
     """Own one reader slot and a transaction on a read-only main database."""
     target = Path(store_path).resolve()
     analytics = limits.profile == "analytics"
@@ -561,8 +581,10 @@ def query_snapshot(store_path: Path, *, limits: QueryLimits, wait_for_lock: bool
         with ExitStack() as opened:
             try:
                 conn = opened.enter_context(closing(connection.open_query_reader(
-                    target, busy_timeout_ms=limits.timeout_ms if wait_for_lock else 0,
+                    target, busy_timeout_ms=limits.timeout_ms if wait_for_lock and deadline is None else 0,
                 )))
+                if deadline is not None:
+                    deadline.limit_release_sql(conn)
                 conn.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 1024 * 1024)
                 attached = derived_rows.attach(conn, target)
                 page_size = conn.execute("PRAGMA temp.page_size").fetchone()[0]

@@ -1536,6 +1536,7 @@ def append_event(
     event_id: str | None = None,
     timestamp: str | None = None,
     critical: bool = False,
+    admit: Callable[[], None] | None = None,
 ) -> dict[str, Any]:
     """Append one validated receipt, failing closed if its anchor is stale."""
     _validate_event(event_type, phase, payload)
@@ -1650,6 +1651,10 @@ def append_event(
             path = _receipt_append_target(path, sequence=actual_seq + 1, bytes_to_append=len(encoded) + 1)
             if check is not None:
                 check()
+            if admit is not None:
+                admit()
+                if check is not None:
+                    check()
             with _open_month_fd(instance_dir, path.name, write=True, create=True) as fd:
                 output = os.fdopen(fd, "ab", closefd=False)
                 try:

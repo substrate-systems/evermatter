@@ -54,6 +54,19 @@ class StoreAdapter:
             return self._read(manifest)
 
     def _read(self, manifest: collections.CollectionManifest) -> record_formats.AdapterSnapshot:
+        if self.deadline is not None and getattr(self.writer.handle, "query_snapshot", None) is not None:
+            from ..query_engine import runtime
+
+            maximum = runtime.PROFILES["records"]["max_row_visits"]
+            remaining = self.deadline.remaining_record_visits(maximum)
+            count = self.writer.connection.execute(
+                "SELECT count(*) FROM (SELECT 1 FROM items WHERE collection_id = ? LIMIT ?)",
+                (manifest.collection_id, remaining + 1),
+            ).fetchone()[0]
+            try:
+                self.deadline.charge_record_visits(count, maximum)
+            except runtime.QueryError as error:
+                raise runtime.records_refusal(error, self.deadline) from error
         with call_spans.span("store.authorized_rows"):
             items, snapshot, _ = self.writer._operation.authorized_rows(manifest.collection_id)
         items.sort(key=governance.input_order(manifest))
@@ -106,15 +119,22 @@ class StoreAdapter:
                 yield None
                 return
             snapshot = operation.row_release(manifest.collection_id)[1]
-            with runtime.read_session(
-                self.writer.root, self.writer.handle.path, limits=runtime.QueryLimits(profile="records"),
-                deadline=runtime.current_deadline(), snapshot=getattr(self.writer.handle, "query_snapshot", None),
-            ) as session:
-                admitted = session.admit(manifest.collection_id)
-                if admitted.layout is not None and admitted.layout.encoding != typed_storage.TYPED_V2:
-                    yield None
-                    return
-                yield _Selecting(self, manifest, snapshot, admitted)
+            query_snapshot = getattr(self.writer.handle, "query_snapshot", None)
+            try:
+                with runtime.read_session(
+                    self.writer.root, self.writer.handle.path, limits=runtime.QueryLimits(profile="records"),
+                    deadline=runtime.current_deadline(), snapshot=query_snapshot,
+                ) as session:
+                    admitted = session.admit(manifest.collection_id)
+                    if admitted.layout is not None and admitted.layout.encoding != typed_storage.TYPED_V2:
+                        yield None
+                        return
+                    yield _Selecting(self, manifest, snapshot, admitted)
+            except runtime.QueryError as error:
+                if query_snapshot is not None and error.code == "QUERY_COST_LIMIT":
+                    # A detached request has already spent its shared scan allowance.
+                    raise runtime.records_refusal(error, self.deadline) from error
+                raise
 
     def refuse_mutation(self, action: str) -> None:
         raise collections.CollectionError("UNSUPPORTED_RECORD_MUTATION", f"{action} is unsupported")

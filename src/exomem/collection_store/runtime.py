@@ -489,7 +489,7 @@ class CollectionStoreRuntime:
         """Close the cached writer unless a transaction is open; callers exclude borrowers."""
         handle = self._handle
         if handle is not None:
-            if handle.connection.in_transaction:
+            if self.manager._store_release_pins or handle.connection.in_transaction:
                 return False
             # Quiescent close and the reader pool are the only cross-thread handle operations. The pool
             # has its own lock and lends one reader to one borrower at a time; close leaves a lent
@@ -1481,7 +1481,8 @@ class StoreServer:
         self.root, self.manager = root, manager
         self.session = self.runtime = None
         self.refusal = ("COLLECTION_STORE_UNAVAILABLE", "the collection store is opening")
-        self._stack = self._scope = None
+        self._stack = None
+        self._request_active = False
         self._maintenance_running = False
         self._retry_at = 0.0
         self._boundary = None  # this vault's mutation boundary, read only to see whether another thread holds it
@@ -1807,17 +1808,24 @@ class StoreServer:
             if records_query:
                 from ..query_engine import runtime as query_runtime
 
+                deadline = query_runtime.current_deadline()
                 try:
+                    request_budget.checkpoint()
                     query_scope = scope.enter_context(ExitStack())
                     query = query_scope.enter_context(query_runtime.query_snapshot(
-                        runtime.path, limits=query_runtime.QueryLimits(profile="records"), wait_for_lock=not refreshing))
-                    if refreshing:
-                        request_budget.checkpoint()
+                        runtime.path, limits=query_runtime.QueryLimits(profile="records"), deadline=deadline,
+                        wait_for_lock=False))
+                    reader = query.connection
+                    already_derived = derived_rows.is_derived(reader, entry["collection_id"])
+                    request_budget.checkpoint()
+                except sqlite3.OperationalError as error:
+                    if query_runtime._sqlite_refusal(error).code != "QUERY_BUSY":
+                        raise
+                    return ordinary(scope)
                 except query_runtime.QueryError:
                     # The ordinary route resolves visibility before it asks for a capped query reader.
                     return ordinary(scope)
-                reader = query.connection
-                if derived_rows.is_derived(reader, entry["collection_id"]):
+                if already_derived:
                     return ordinary(scope)
             else:
                 reader = scope.enter_context(connection.store_reader(runtime.path, handle.readers))
@@ -1831,12 +1839,12 @@ class StoreServer:
             )
             scope.enter_context(preview_store(self.root, snapshot, production=production))
 
-            def current_query_writer():
+            def current_query_writer(*, pinned=False):
                 with request_budget.store_read_lock(manager._lock):
                     # Publication leaves the detached snapshot valid. A true handoff does not.
                     return (manager._fencing_token == token and runtime._handle is handle
                             and not manager._stop.is_set() and not manager._store_closed
-                            and (not manager._store_handoff or manager._store_publishing))
+                            and (pinned or not manager._store_handoff or manager._store_publishing))
 
             def verify_query_authority():
                 capability.require_not_disabled(self.root)
@@ -1844,6 +1852,35 @@ class StoreServer:
                     return False
                 runtime._admit(token, reads=True)
                 return current_query_writer()
+
+            @contextmanager
+            def pin_query_release():
+                with request_budget.store_read_lock(manager._lock):
+                    if not current_query_writer():
+                        raise connection.busy("writer authority changed before the Records release")
+                    manager._store_release_pins += 1
+                try:
+                    yield
+                finally:
+                    with manager._store_condition:
+                        manager._store_release_pins -= 1
+                        manager._store_condition.notify_all()
+
+            def admit_query_release():
+                # The remote check already ran before contributor proof. A second
+                # wait here would let a write change a contributor after that proof.
+                if not manager._lock.acquire(blocking=False):
+                    raise connection.busy("writer authority could not be checked before Records release")
+                try:
+                    if (not current_query_writer(pinned=True)
+                            or manager.config.enabled and not manager._grant_fresh()):
+                        raise connection.busy("writer authority changed before the Records release")
+                finally:
+                    manager._lock.release()
+
+            if records_query:
+                snapshot.pin_release = pin_query_release
+                snapshot.admit_release = admit_query_release
 
             if initial is not None:
                 scope.enter_context(ownership.read_scope(
@@ -1862,11 +1899,9 @@ class StoreServer:
                         raise connection.busy("the collection changed again before the query could be released") from None
                     if deadline is None:
                         raise
-                    if error := deadline.expired():
-                        raise query_runtime.records_refusal(error, deadline) from None
                     # Retry on this thread so the fresh snapshot shares the original CPU and wall budget.
                     scope.close()
-                    with query_runtime.deadline_scope(deadline), request_budget.checking(deadline.release_checkpoint()):
+                    with query_runtime.deadline_scope(deadline), request_budget.checking(deadline.admission_checkpoint()):
                         try:
                             request_budget.checkpoint()
                             if not self.permits_records_snapshot():
@@ -1876,7 +1911,8 @@ class StoreServer:
                                                      queue=False, records_query=True, refreshing=True)
                         except request_budget.ReadBudgetExhausted:
                             error = deadline.expired() or query_runtime.QueryError("QUERY_TIMEOUT")
-                            raise query_runtime.records_refusal(error, deadline) from None
+                            refusal = query_runtime.records_refusal(error, deadline)
+                            raise OpError(refusal.code, refusal.reason, details=refusal.details) from None
             # One read transaction, so the job row and every check of it read the same commit.
             reader.execute("BEGIN")
             try:
@@ -1892,7 +1928,7 @@ class StoreServer:
     def has_competing_work(self):
         """Whether an active store operation or queued request would delay a new read."""
         with self._condition:
-            return self._scope is not None or self._maintenance_running or bool(self._requests)
+            return self._request_active or self._maintenance_running or bool(self._requests)
 
     def permits_records_snapshot(self):
         from ..governance.egress import unrestricted_source_access
@@ -1944,10 +1980,14 @@ class StoreServer:
                 name = self._next_tick(now)
                 request = self._take(self._idle_wait(name, now))
                 if request is not None:
-                    if request.execution == "record":
-                        self._start_record_request(request)
-                        continue
-                    self._serve(request)
+                    try:
+                        if request.execution == "record":
+                            self._start_record_request(request)
+                            continue
+                        self._serve(request)
+                    finally:
+                        with self._condition:
+                            self._request_active = False
                     served = self._served_at = time.monotonic()
                     if request.wake_maintenance:
                         # The request may have started a job, revised a declaration or left views pending.
@@ -2221,6 +2261,7 @@ class StoreServer:
                     self._condition.notify_all()
                     continue
                 request.taken = True
+                self._request_active = True
                 self._condition.notify_all()
                 return request
             return None
@@ -2319,18 +2360,14 @@ class StoreServer:
                     # After the checkout, so its own ownership reads still prove afresh. The release in
                     # `invoke_command` proves again and compares, so a change since routing withholds the read.
                     scope.enter_context(ownership.read_scope(self.root, initial=request.initial))
-                self._scope = scope
-                try:
-                    # Checkout and cleanup may maintain canonical state; only the accepted read is cancellable.
-                    with request_budget.checking(request.checkpoint):
-                        if request.checkpoint is not None:
-                            request.checkpoint()
-                        result = request.work()
-                        if request.checkpoint is not None:
-                            request.checkpoint()
-                        return result
-                finally:
-                    self._scope = None
+                # Checkout and cleanup may maintain canonical state; only the accepted read is cancellable.
+                with request_budget.checking(request.checkpoint):
+                    if request.checkpoint is not None:
+                        request.checkpoint()
+                    result = request.work()
+                    if request.checkpoint is not None:
+                        request.checkpoint()
+                    return result
 
         try:
             if self.runtime is None:
