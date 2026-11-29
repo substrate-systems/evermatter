@@ -14,6 +14,7 @@ if TYPE_CHECKING:
 
 
 TABLE = "row_sensitivity_sources"
+FLOOR_TABLE = "row_sensitivity_floor"
 _Resolved = tuple[str, str, int, str]  # stable lifetime, path, page revision, guarded hash
 _Owner = tuple[int, str]  # effect ordinal and canonical Source ref
 
@@ -32,6 +33,13 @@ def create_schema(tx: Connection) -> None:
     ) STRICT, WITHOUT ROWID""")
     tx.execute("""CREATE INDEX IF NOT EXISTS row_sensitivity_sources_by_identity
         ON row_sensitivity_sources(source_identity, row_id, row_version)""")
+    tx.execute("""CREATE TABLE IF NOT EXISTS row_sensitivity_floor (
+        row_id INTEGER NOT NULL,
+        row_version INTEGER NOT NULL,
+        classes TEXT NOT NULL CHECK (json_type(classes) = 'array'),
+        PRIMARY KEY (row_id, row_version),
+        FOREIGN KEY (row_id, row_version) REFERENCES version_identity(row_id, row_version)
+    ) STRICT, WITHOUT ROWID""")
 
 
 def capture(
@@ -95,3 +103,25 @@ def persist(
             "SELECT value->>0, value->>1, value->>2, value->>3, value->>4, value->>5 FROM json_each(?)",
             (json.dumps(packed),),
         )
+
+
+def carry_floor(tx: Connection, execute: Callable, txn_id: int) -> None:
+    """Keep the floor of the preceding version and add classes proved for the new version."""
+    if tx.execute("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?", (FLOOR_TABLE,)).fetchone() is None:
+        return
+    execute(
+        "WITH written AS ("
+        "SELECT row_id, version_before, version_after FROM audit_effects "
+        "WHERE txn_id = ? AND version_after IS NOT NULL AND version_after IS NOT version_before"
+        "), contributions AS ("
+        "SELECT w.row_id, w.version_after, class.value AS class FROM written w "
+        "CROSS JOIN row_sensitivity_floor AS p ON p.row_id = w.row_id AND p.row_version = w.version_before "
+        "CROSS JOIN json_each(p.classes) AS class "
+        "UNION "
+        "SELECT w.row_id, w.version_after, class.value FROM written w "
+        "CROSS JOIN row_sensitivity_sources AS s ON s.row_id = w.row_id AND s.row_version = w.version_after "
+        "CROSS JOIN json_each(s.floor) AS class"
+        ") INSERT INTO row_sensitivity_floor(row_id, row_version, classes) "
+        "SELECT row_id, version_after, json_group_array(class) FROM contributions GROUP BY row_id, version_after",
+        (txn_id,),
+    )

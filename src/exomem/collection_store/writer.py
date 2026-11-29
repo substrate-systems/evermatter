@@ -1120,6 +1120,8 @@ class CollectionWriter:
             warnable = valid  # The bulk receipt's existing envelope supports publication warnings.
         if not valid:
             raise RuntimeError("writer constructed an invalid collection receipt")
+        from ..vault_store import row_sensitivity
+
         data = {**txn, "receipt_json": _json(receipt)}
         bindings = getattr(self._publication, "source_bindings", {}).get(txn["txn_id"], ())
         if bindings:
@@ -1130,9 +1132,8 @@ class CollectionWriter:
             version_sources.persist(self, bindings, txn_id=txn["txn_id"], row_ids=row_ids)
             captured = getattr(self._publication, "source_sensitivity", {}).get(txn["txn_id"])
             if captured:
-                from ..vault_store import row_sensitivity
-
                 row_sensitivity.persist(self._execute, bindings, row_ids, captured, txn["transition_id"])
+        row_sensitivity.carry_floor(self.connection, self._execute, txn["txn_id"])
         from . import history
 
         through = history.verify(self.connection, txn["collection_id"],

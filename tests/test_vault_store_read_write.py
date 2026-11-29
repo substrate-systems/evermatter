@@ -100,6 +100,12 @@ def test_an_authored_record_stores_the_exact_source_incarnation_and_class_floor(
         moved = "Knowledge Base/Sources/Moved.md"
         write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "move source", moves=(write.PageMove(source, moved),)))
         write.commit(writer, put(source, b"---\ntype: source\n---\n# Different source\n"))
+        updated = writer.update_record(
+            collection_id, item_key=KEY, changes={"title": "Corrected finding"}, why="correct finding",
+            expected_container_hash=receipt["after_container_hash"],
+            expected_item_version=receipt["after_item_hash"],
+        )
+        assert updated["outcome"] == "committed"
 
     with read.snapshot(stored) as view:
         lifetimes = page_lifetimes.by_path(view.connection, [source, moved])
@@ -110,6 +116,9 @@ def test_an_authored_record_stores_the_exact_source_incarnation_and_class_floor(
             "FROM row_sensitivity_sources s JOIN version_source_bindings b "
             "ON b.row_id = s.row_id AND b.row_version = s.row_version AND b.canonical_ref = s.source_ref",
         ).fetchall() == [(1, f"exomem://memory/{source_id}", initial.identity, initial.revision, '["health"]')]
+        assert view.connection.execute(
+            "SELECT row_version, classes FROM row_sensitivity_floor ORDER BY row_version",
+        ).fetchall() == [(1, '["health"]'), (2, '["health"]')]
 
 
 @pytest.mark.parametrize("committed", [False, True])
