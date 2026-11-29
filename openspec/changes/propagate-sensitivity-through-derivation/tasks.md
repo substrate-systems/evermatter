@@ -7,8 +7,8 @@
 
 ## 1. Registry and fields
 
-- [ ] 1.1 Add the closed relation behaviour `inherits_sensitivity` and assign it in the core pack to `derived_from`, `evidenced_by`, `cites`, `refines`, `duplicates` and `supersedes`.
-- [ ] 1.2 Hold `inherited_sensitivity` as a protocol-owned key in `page_fields.py`. Declare `sensitivity_mask` in the `page-fields` pack as a list pointer field with writer `classify`.
+- [x] 1.1 Add the closed relation behaviour `inherits_sensitivity` and assign it in the core pack to `derived_from`, `evidenced_by`, `cites`, `refines`, `duplicates` and `supersedes`.
+- [x] 1.2 Hold `inherited_sensitivity` as a protocol-owned key in `page_fields.py`. Declare `sensitivity_mask` in the `page-fields` pack as a list pointer field with writer `classify`.
 - [ ] 1.3 Extend classify to clear a floor and to set or clear a mask, each with a reason and a revert, owner principal only. A mask names only a class the page holds now.
 - [ ] 1.4 Guard removals of own classes at the page and row write boundary when a class policy is active.
 

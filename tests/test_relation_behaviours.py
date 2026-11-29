@@ -102,6 +102,19 @@ def test_keys_with_refuses_a_behaviour_the_schema_does_not_declare(tmp_path: Pat
         _registry(tmp_path).keys_with("settle")
 
 
+def test_sensitivity_inheritance_follows_the_relation_and_extension_parent(tmp_path: Path) -> None:
+    registry = _registry(tmp_path, """\
+schema_version: 1
+extensions:
+  x.uses_source: {parent: cites, description: Uses a source}
+""")
+
+    assert registry.keys_with("inherits_sensitivity") == {
+        "derived_from", "evidenced_by", "cites", "refines", "duplicates", "supersedes",
+        "x.uses_source",
+    }
+
+
 def test_has_reads_a_behaviour_and_refuses_one_the_schema_does_not_declare(
     tmp_path: Path,
 ) -> None:
@@ -161,7 +174,9 @@ def test_the_registry_schema_read_shows_a_core_entrys_behaviours_and_bindings(
 ) -> None:
     entries = vocabulary_registry.load(relation_registry.SPEC, tmp_path).entries
 
-    assert entries["supersedes"].attributes["behaviours"] == ["corrects", "replaces"]
+    assert entries["supersedes"].attributes["behaviours"] == [
+        "corrects", "inherits_sensitivity", "replaces",
+    ]
     assert entries["supersedes"].attributes["frontmatter_fields"] == {
         "supersedes": "forward",
         "superseded_by": "reverse",
@@ -257,11 +272,17 @@ def test_a_saved_overlay_that_carries_the_field_loads_with_a_warning_and_inherit
 # --------------------------------------------------------------------------- #
 
 
+def _add_undeclared_behaviour(text: str) -> str:
+    pack = yaml.safe_load(text)
+    pack["relations"]["duplicates"]["behaviours"].append("gathers")
+    return yaml.safe_dump(pack, sort_keys=False)
+
+
 @pytest.mark.parametrize(
     ("edit", "message"),
     [
         (
-            lambda text: text.replace("behaviours: [lifts]}", "behaviours: [lifts, gathers]}", 1),
+            _add_undeclared_behaviour,
             r"'duplicates' behaviours: \['gathers'\] are not declared",
         ),
         (

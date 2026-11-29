@@ -198,11 +198,12 @@ def test_a_revert_record_of_another_operation_is_not_a_classify_revert(vault: Pa
     assert pointer_write.load_record(vault, other.pointer_write)["page"] == SOURCE
 
 
-def test_the_page_field_registry_declares_sensitivity_as_a_classify_owned_list() -> None:
+@pytest.mark.parametrize("field", ["sensitivity", "sensitivity_mask"])
+def test_sensitivity_pointer_fields_are_classify_owned_lists(field: str) -> None:
     """A pack entry whose writer or shape drifts, which would let a plain write change the
     field or store one class as a string."""
-    assert page_fields.writers(None)["sensitivity"] == page_fields.WRITER_CLASSIFY
-    assert "sensitivity" in page_fields.list_fields(None)
+    assert page_fields.writers(None)[field] == page_fields.WRITER_CLASSIFY
+    assert field in page_fields.list_fields(None)
 
 
 @pytest.mark.usefixtures("owner_scope")
