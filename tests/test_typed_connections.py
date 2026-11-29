@@ -265,7 +265,27 @@ def test_graph_lane_surfaces_ranked_connections_as_pointers(vault: Path, monkeyp
     )
     assert [item.path for item in items] == [note]
     assert items[0].ref == note and items[0].why.startswith("refines (inbound)")
-    assert items[0].provenance == {"source": "graph"}
+    assert items[0].provenance == {"source": "graph", "origin": "semantic_relation"}
+
+
+def test_a_served_connection_names_the_origin_of_its_edge(vault: Path) -> None:
+    """A mention derived from an Entity's name and a relation a page wrote both reach the Entity.
+    Each served connection says which, so an agent never reads the mention as a written relation."""
+    entity = "Knowledge Base/Entities/Libraries/Harbour Crane Registry.md"
+    _write(vault, entity, (
+        "---\ntitle: Harbour Crane Registry\ntype: entity\nentity_type: library\nstatus: active\n---\n\n"
+        "The registry of harbour cranes.\n"
+    ))
+    named = _page(vault, "crane-log", body="The Harbour Crane Registry lists the heavy lifts.\n")
+    written = _page(vault, "crane-note", body=f"{UNRELATED}\n- refines [[Harbour Crane Registry]]\n")
+    _built(vault).close()
+    epistemic_graph.EpistemicGraphIndex(vault).rebuild_all()
+    role = context_roles.load_roles().roles["connections"]
+    resolved = type("Anchor", (), {"status": "resolved", "path": entity, "ref": entity})()
+    items = working_set._graph_lane(vault, role, anchors=[resolved])
+    assert {item.path: item.provenance.get("origin") for item in items} == {
+        named: "name_mention", written: "semantic_relation",
+    }
 
 
 def test_recall_profile_neighbourhood_includes_plain_links(vault: Path) -> None:

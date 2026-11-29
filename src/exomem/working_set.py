@@ -1801,6 +1801,7 @@ def attach_task_links(
             candidate["links"] = [
                 {
                     "relation": connection.relation, "direction": connection.direction,
+                    "origin": connection.origin,
                     "target_ref": connection.target_ref, "title": connection.title,
                     "tier": connection.tier, "build_why": timed(connection.build_why),
                 }
@@ -1817,12 +1818,15 @@ class Connection:
     """One ranked graph connection of a seed page, ready to serve.
 
     `relation` is the relation key, else its label, else "". `direction` is
-    relative to the seed. `tier` is the ranking the connection won by
-    (`_connection_tier`), kept so the served record can count what was offered.
+    relative to the seed. `origin` is the edge's stored origin, so a reader can
+    tell a mention derived from an Entity's name from a relation a page wrote.
+    `tier` is the ranking the connection won by (`_connection_tier`), kept so
+    the served record can count what was offered.
     """
 
     relation: str
     direction: str
+    origin: str
     target_path: str
     target_ref: str
     title: str
@@ -2107,6 +2111,7 @@ def read_connections(
         connection = Connection(
             relation=relation,
             direction=direction,
+            origin=str(neighbor.origin or ""),
             target_path=target,
             target_ref=str(getattr(entry, "ref", None) or target),
             title=str(getattr(entry, "title", "") or ""),
@@ -3131,7 +3136,7 @@ def _graph_lane(
                     lifecycle="active",
                     updated="",
                     anchor=anchor_ref_of.get(seed, seed),
-                    provenance={"source": "graph"},
+                    provenance={"source": "graph", "origin": connection.origin},
                     why=connection.why,
                 )
             )
