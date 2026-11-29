@@ -511,8 +511,9 @@ def recheck_records_query_release(root: Path, handle, evidence: _CanonicalInspec
             if access_state is None or access_state[1]["excluded"]:
                 OperationAuthorization.refuse(_StaleQueryHistoryProjection)
             reader.execute("BEGIN")
-            with closing(OperationAuthorization(root, reader, mutation=False, tombstones=frozenset(),
-                                                access_state=access_state)) as operation:
+            with (access.bind_bounded_policy(root, access_state),
+                  closing(OperationAuthorization(root, reader, mutation=False, tombstones=frozenset(),
+                                                 access_state=access_state)) as operation):
                 operation._validate_evidence_binding(handle, evidence)
                 state = evidence.query_sources
                 if (state is None or state.summary_release_basis is None
@@ -522,6 +523,9 @@ def recheck_records_query_release(root: Path, handle, evidence: _CanonicalInspec
                         or operation.uniform_summary_snapshot(state.collection_id) is None):
                     operation.refuse(_StaleQueryHistoryProjection)
                 operation._require_query_sources(state, owner_only=True)
+            current_access = access.publication_policy_snapshot(root)
+            if current_access is None or current_access.fingerprint != access_state[0]:
+                OperationAuthorization.refuse(_StaleQueryHistoryProjection)
     except _StaleQueryHistoryProjection:
         raise
     except (collections.CollectionError, connector_boundary.BoundaryUnavailable):
@@ -1567,12 +1571,25 @@ class OperationAuthorization:
                                      uniform_rows_complete, derived_rows)
 
     def _materialize_summary_release(self, cid, selection, memo):
-        rows = (selection.derived_rows if selection.derived_rows is not None else
-                self.conn.execute("SELECT COUNT(*) FROM items WHERE collection_id=?", (cid,)).fetchone()[0])
+        from ..query_engine import runtime
+
+        query = runtime.current_deadline() if runtime.current_queued_checkpoint() is not None else None
+        if selection.derived_rows is not None:
+            rows = selection.derived_rows
+        elif query is None:
+            rows = self.conn.execute("SELECT COUNT(*) FROM items WHERE collection_id=?", (cid,)).fetchone()[0]
+        else:
+            limit = runtime.PROFILES["records"]["max_row_visits"]
+            rows = self.conn.execute(
+                "SELECT COUNT(*) FROM (SELECT 1 FROM items WHERE collection_id=? LIMIT ?)",
+                (cid, query.remaining_record_visits(limit) + 1),
+            ).fetchone()[0]
+            query.charge_record_visits(rows, limit)
         visible = hashlib.sha256(b"exomem.collection-summary-visible.v1\0" + selection.manifest.basis.fingerprint.encode())
         if selection.uniform_rows_complete is not None:
             released = rows if selection.uniform_rows_complete else 0
         else:
+            runtime.charge_queued_record_visits(rows)
             released = visited = 0
             with closing(iter_subjects(self.conn, cid, self.logical_vault_id, identity=None, view_path=None,
                                        include_held=False)) as stream:
@@ -2771,17 +2788,24 @@ class OperationAuthorization:
 
     def authorized_rows(self, cid: str) -> tuple[list[dict[str, Any]], str, set[str]]:
         """Decode only released rows; the manifest is an independent L6 gate."""
+        from ..query_engine.runtime import charge_queued_record_visits, current_queued_checkpoint
+
         release = self._release_or_refuse(cid)
         if release is not None:
             return self._summary_rows(cid, release)
         allowed = self.released_subjects(cid)
         rows = []
         row_ids = [subject.row_id for subject in allowed if isinstance(subject.row_id, int)]
+        charge_queued_record_visits(len(row_ids))
         for offset in range(0, len(row_ids), 512):
             batch = row_ids[offset:offset + 512]
             cursor = self.conn.execute(f"SELECT * FROM items WHERE row_id IN ({','.join('?' for _ in batch)})", batch)
             names = [column[0] for column in cursor.description]
             rows.extend(dict(zip(names, row, strict=True)) for row in cursor)
+        if current_queued_checkpoint() is not None:
+            from . import typed_storage
+
+            charge_queued_record_visits(sum(row["encoding"] != typed_storage.JSON_V1 for row in rows))
         rows, snapshot = self.field_rows(cid, rows, self.visible_snapshot(cid, allowed))
         rows.sort(key=_view_order)
         return rows, snapshot, {
@@ -2810,7 +2834,14 @@ class OperationAuthorization:
         Larger reads page through a collection query with its continuation;
         this never returns some of the rows as if they were all of them.
         """
-        from ..query_engine.runtime import Deadline, QueryLimits, current_deadline, records_refusal
+        from ..query_engine.runtime import (
+            Deadline,
+            QueryLimits,
+            charge_queued_record_visits,
+            current_deadline,
+            current_queued_checkpoint,
+            records_refusal,
+        )
         limits = QueryLimits()
         if release.released > limits.max_row_visits:
             raise collections.CollectionError(
@@ -2839,6 +2870,7 @@ class OperationAuthorization:
             raise refused("a whole-collection row read", repair="read its rows with a collection query: "
                           + capabilities.active_call_text("record_memory", {"action": "query", "query": {"version": 1}}))
         if release.released:
+            charge_queued_record_visits(release.rows)
             uniform = release.released == release.rows
             with closing(self.conn.execute("SELECT * FROM items WHERE collection_id=? ORDER BY row_id", (cid,))) as cursor:
                 names = [column[0] for column in cursor.description]
@@ -2850,6 +2882,10 @@ class OperationAuthorization:
                     rows.extend(batch)
         rows.sort(key=_key_order)
         held = {subject.row_id for subject, decision in release.held if decision.level >= 6}
+        if current_queued_checkpoint() is not None:
+            from . import typed_storage
+
+            charge_queued_record_visits(sum(row["encoding"] != typed_storage.JSON_V1 for row in rows))
         rows, snapshot = self.field_rows(cid, rows, release.snapshot, check=check if query else lambda: None)
         return rows, snapshot, held
 

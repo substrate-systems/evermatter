@@ -142,6 +142,7 @@ class _QueryCheckpoint(request_budget.ReadCheckpoint):
         self.disclosure_committed = False
         self._commit_gate = threading.Lock() if queued else None
         self._committing_disclosure = False
+        self._disclosure_cancelled = False
 
     def __call__(self) -> None:
         super().__call__()
@@ -158,12 +159,17 @@ class _QueryCheckpoint(request_budget.ReadCheckpoint):
             return super().begin_disclosure_commit()
         with self._commit_gate:
             self()
+            if self._disclosure_cancelled:
+                raise request_budget.ReadBudgetExhausted()
             self._committing_disclosure = True
 
     def completion_requires_wait(self) -> bool:
         if self._commit_gate is None:
             return True
         with self._commit_gate:
+            if not self._committing_disclosure:
+                # The caller is leaving. A worker that has not begun disclosure cannot start it.
+                self._disclosure_cancelled = True
             return self._committing_disclosure
 
 
@@ -171,6 +177,12 @@ def current_queued_checkpoint() -> _QueryCheckpoint | None:
     """Return the receipt-aware allowance of an ordinary Records fallback."""
     check = request_budget.current_checkpoint()
     return check if isinstance(check, _QueryCheckpoint) and check.queued else None
+
+
+def charge_queued_record_visits(count: int) -> None:
+    """Charge a whole read to the same allowance as its queued selector."""
+    if current_queued_checkpoint() is not None and (deadline := current_deadline()) is not None:
+        deadline.charge_record_visits(count, PROFILES["records"]["max_row_visits"])
 
 
 def records_refusal(error: QueryError, deadline: Deadline) -> collections.CollectionError:
@@ -274,6 +286,7 @@ class ReadSession:
     def __init__(self, root, conn, limits, cancelled, deadline, *, visit_summary_rows=True):
         self.connection = conn
         self.limits = limits
+        self.queued_records = limits.profile == "records" and current_queued_checkpoint() is not None
         self._visit_summary_rows = visit_summary_rows
         self._root = root
         self._cancelled = cancelled
@@ -421,7 +434,9 @@ class ReadSession:
             return result
         operation = self._authorization
         try:
-            with self._manifest(collection_id, visit_rows=self._visit_summary_rows) as (manifest, _, subjects, uniform):
+            with self._manifest(
+                collection_id, visit_rows=self._visit_summary_rows and not self.queued_records,
+            ) as (manifest, _, subjects, uniform):
                 fields = tuple(manifest.schema.fields)
                 grammar = record_formats.log_grammar_tokens(manifest)
                 if grammar is not None and grammar.note_field is not None and grammar.note_field not in fields:

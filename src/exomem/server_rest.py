@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import inspect
 import json
@@ -532,17 +533,26 @@ def register_rest_facade(
                                         )
                                     if retained_identity is None:
                                         raise authorization_request.AuthorizationContextUnavailable
-                        boundary_revision, unrestricted = (
+                        boundary_before = (
                             await run_in_threadpool(boundary_view) if check is not None else boundary_view()
                         )
-                        result = await run_in_threadpool(invoke_bound)
-                        final_revision, final_unrestricted = (
-                            await run_in_threadpool(boundary_view) if check is not None else boundary_view()
-                        )
-                        changed = final_revision != boundary_revision
-                        limited = not unrestricted or not final_unrestricted
-                        if not await auth_sessions.origin_session_active(bound_principal) or changed and limited:
-                            raise authorization_request.AuthorizationContextUnavailable
+                        records_release = None
+                        if _cmd.name == "record_memory" and kwargs.get("action") == "query":
+                            records_release = authorization_request.RecordsRelease(
+                                asyncio.get_running_loop(), lambda: auth_sessions.origin_session_active(bound_principal),
+                                boundary_view, boundary_before,
+                            )
+                        with authorization_request.records_release_scope(records_release) if records_release else nullcontext():
+                            result = await run_in_threadpool(invoke_bound)
+                        if records_release is None or not records_release.committed:
+                            final_revision, final_unrestricted = (
+                                await run_in_threadpool(boundary_view) if check is not None else boundary_view()
+                            )
+                            boundary_revision, unrestricted = boundary_before
+                            changed = final_revision != boundary_revision
+                            limited = not unrestricted or not final_unrestricted
+                            if not await auth_sessions.origin_session_active(bound_principal) or changed and limited:
+                                raise authorization_request.AuthorizationContextUnavailable
                         preview_response = None
                         if check is not None:
                             with request_budget.checking(check):

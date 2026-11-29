@@ -1567,6 +1567,7 @@ def append_event(
     timestamp: str | None = None,
     critical: bool = False,
     admit: Callable[[], None] | None = None,
+    on_commit: Callable[[], None] | None = None,
 ) -> dict[str, Any]:
     """Append one validated receipt, failing closed if its anchor is stale."""
     _validate_event(event_type, phase, payload)
@@ -1664,6 +1665,8 @@ def append_event(
                             (actual_seq, actual_hash, instance_id),
                         )
                     conn.commit()
+                    if on_commit is not None:
+                        on_commit()
                     return tail
                 raise ReceiptError("receipt anchor is stale; reconcile before append")
             if event_id is not None and critical:
@@ -1721,6 +1724,8 @@ def append_event(
                     (record["seq"], record["hash"], instance_id),
                 )
             conn.commit()
+            if on_commit is not None:
+                on_commit()
             _crash_point("after_sidecar_commit")
             if event_type == "critical" and phase in {"committed", "aborted"}:
                 _crash_point("after_terminal_append")

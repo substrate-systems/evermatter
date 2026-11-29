@@ -588,11 +588,20 @@ def _receipt_bytes(vault_root: Path, rel_path: str) -> bytes | None:
 
 def emit_boundary_receipt(
     collector: DisclosureCollector, *, admit: Callable[[], AbstractContextManager[None]] | None = None,
+    on_disclosure_commit: Callable[[], None] | None = None,
 ) -> bool:
     """Synchronously append evidence. Report whether the disclosure receipt committed."""
     owners = _DISCLOSURE_BOUNDARY_OWNERS.get()
     if collector.sink or not owners or not owners[-1]:
         return False
+
+    committed = False
+
+    def committed_disclosure() -> None:
+        nonlocal committed
+        committed = True
+        if on_disclosure_commit is not None:
+            on_disclosure_commit()
 
     def append(**event):
         with ExitStack() as commit:
@@ -633,9 +642,14 @@ def emit_boundary_receipt(
                 event_type="disclosure",
                 event_id=collector.boundary_id,
                 payload={"outcomes": _bounded_outcomes(collector.outcomes)},
+                **({"on_commit": committed_disclosure} if on_disclosure_commit is not None else {}),
             )
             return True
     except (receipts.ReceiptError, OSError, sqlite3.Error) as exc:
+        if committed:
+            # The sidecar already recorded this disclosure. Cleanup cannot refuse its page.
+            log.warning("Records disclosure cleanup failed after commit", exc_info=True)
+            return True
         raise ReceiptUnavailableError() from exc
     return False
 

@@ -1616,7 +1616,7 @@ class StoreServer:
         timeout = self.manager._mutation_timeout_seconds
         accepted_unit = not record_request and request_server() is self
         completion_deadline = entry + timeout if accepted_unit else (
-            entry + checkpoint.remaining() if checkpoint is not None else acknowledgement_budget_deadline(entry)
+            checkpoint.budget.deadline if checkpoint is not None else acknowledgement_budget_deadline(entry)
         )
         return accepted_unit, completion_deadline, min(completion_deadline, entry + timeout)
 
@@ -1855,8 +1855,15 @@ class StoreServer:
                 return ordinary(scope)
             scope.enter_context(state_paths.resolution_scope())
             if records_query:
-                if (not scope.enter_context(policy.bounded_empty_release_policy(self.root))
-                        or not self.permits_records_snapshot()):
+                from .. import access
+
+                if not scope.enter_context(policy.bounded_empty_release_policy(self.root)):
+                    return ordinary(scope)
+                access_state = access.bounded_policy_state(self.root)
+                if access_state is None or access_state[1]["excluded"]:
+                    return ordinary(scope)
+                scope.enter_context(access.bind_bounded_policy(self.root, access_state))
+                if not self.permits_records_snapshot():
                     return ordinary(scope)
             else:
                 scope.enter_context(policy.request_policy_snapshot())
@@ -1972,9 +1979,6 @@ class StoreServer:
                     scope.close()
                     with query_runtime.deadline_scope(deadline), request_budget.checking(deadline.admission_checkpoint()):
                         try:
-                            request_budget.checkpoint()
-                            if not self.permits_records_snapshot():
-                                raise connection.busy("the collection changed before a fresh snapshot could be admitted")
                             request_budget.checkpoint()
                             return self._read_beside(work, initial=initial, collection=collection, progress=progress,
                                                      queue=False, records_query=True, refreshing=True)

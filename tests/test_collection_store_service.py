@@ -2097,6 +2097,54 @@ def test_a_queued_records_fallback_returns_the_page_when_its_receipt_commits(ser
             occupied.result(timeout=5)
 
 
+def test_a_queued_records_read_that_stops_waiting_closes_disclosure_admission():
+    from exomem import request_budget
+    from exomem.query_engine import runtime as query_runtime
+
+    checkpoint = query_runtime.Deadline(1000).queued_checkpoint()
+    assert checkpoint.remaining() > 0
+    assert not checkpoint.completion_requires_wait()
+    with pytest.raises(request_budget.ReadBudgetExhausted):
+        checkpoint.begin_disclosure_commit()
+
+
+def test_a_held_records_query_refuses_oversized_access_before_loading_it(service, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from exomem import access
+
+    root, server = service.root, runtime._server(service.root)
+    caller = threading.get_ident()
+    entered, release = threading.Event(), threading.Event()
+    path = access.access_config_path(root)
+    read_bytes = Path.read_bytes
+
+    def occupy():
+        entered.set()
+        assert release.wait(5)
+
+    def read_file(target):
+        if target == path and threading.get_ident() == caller:
+            pytest.fail("the detached caller tried an unbounded access policy read")
+        return read_bytes(target)
+
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        active = worker.submit(server.call, occupy, wake_maintenance=False)
+        try:
+            assert entered.wait(2)
+            path.write_bytes(b"#" * (access.PUBLICATION_POLICY_MAX_BYTES + 1))
+            with monkeypatch.context() as guarded:
+                guarded.setattr(Path, "read_bytes", read_file)
+                guarded.setattr(service.manager, "_mutation_timeout_seconds", 0.3)
+                with pytest.raises(OpError) as refused:
+                    call(root, "record_memory", action="query", collection=CID, columns=["title"])
+            assert refused.value.code == "COLLECTION_STORE_BUSY"
+            assert not active.done()
+        finally:
+            release.set()
+            active.result(timeout=5)
+
+
 def test_a_queued_records_read_times_out_while_checkout_is_still_held(service, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
 
@@ -2511,7 +2559,9 @@ def test_detached_records_refuses_when_final_receipt_proof_cannot_release(servic
 @pytest.mark.parametrize("service", [sqlite_text(manifest_text().replace(
     "    count: {type: integer}\n", "    target_path: {type: string}\n",
 ))], indirect=True)
-@pytest.mark.parametrize("change", ["update", "withhold-off-page", "host-ceiling", "lifecycle-marker", "access-unreadable"])
+@pytest.mark.parametrize("change", [
+    "update", "withhold-off-page", "host-ceiling", "lifecycle-marker", "access-unreadable", "access-after-proof",
+])
 def test_records_receipt_admission_rechecks_the_page_after_filtering(service, monkeypatch, change):
     from concurrent.futures import ThreadPoolExecutor
 
@@ -2519,6 +2569,7 @@ def test_records_receipt_admission_rechecks_the_page_after_filtering(service, mo
 
     from exomem import access
     from exomem import vault as vault_files
+    from exomem.collection_store.governance import OperationAuthorization
     from exomem.governance import connector_boundary, egress, lifecycle, receipts
 
     root, server = service.root, runtime._server(service.root)
@@ -2555,17 +2606,27 @@ def test_records_receipt_admission_rechecks_the_page_after_filtering(service, mo
         occupied.set()
         assert free_store.wait(10)
 
-    def pause_emission(collector, *, admit=None):
-        if admit is not None and threading.get_ident() == reader_thread and not prepared.is_set():
+    def pause_emission(collector, **kwargs):
+        if kwargs.get("admit") is not None and threading.get_ident() == reader_thread and not prepared.is_set():
             prepared.set()
             assert deliver.wait(5)
-        return emit(collector, admit=admit)
+        return emit(collector, **kwargs)
 
     def record_release(*args, **kwargs):
         result = append_event(*args, **kwargs)
         if threading.get_ident() == reader_thread and kwargs["event_type"] == "disclosure":
             appended.append(result["event_id"])
         return result
+
+    if change == "access-after-proof":
+        prove = OperationAuthorization._require_query_sources
+
+        def replace_after_proof(operation, evidence, *, owner_only=False):
+            prove(operation, evidence, owner_only=owner_only)
+            if owner_only and threading.get_ident() == reader_thread:
+                access_file.write_text("excluded: ['Records/**']\n", encoding="utf-8")
+
+        monkeypatch.setattr(OperationAuthorization, "_require_query_sources", replace_after_proof)
 
     monkeypatch.setattr(egress, "emit_boundary_receipt", pause_emission)
     monkeypatch.setattr(receipts, "append_event", record_release)
@@ -2604,7 +2665,7 @@ def test_records_receipt_admission_rechecks_the_page_after_filtering(service, mo
 
                 monkeypatch.setattr(Path, "read_bytes", ordinary_access_read)
                 monkeypatch.setattr(vault_files, "read_bounded_guarded_bytes", current_access_read)
-            else:
+            elif change == "update":
                 changed = call(root, "record_memory", action="update", collection=CID, item_key=LATER,
                                changes={"title": "After"}, why="correct the row", expected_container_hash=container,
                                expected_item_version=row["item_version"])

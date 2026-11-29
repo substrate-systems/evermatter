@@ -36,3 +36,15 @@ When the service admits the query to an independent snapshot, it SHALL answer wi
 
 - **WHEN** a handoff retires the query's writer while the service waits for the coordinator
 - **THEN** the service withholds the page even if the coordinator still recognises the lease token
+
+#### Scenario: A fallback exhausts its Records allowance
+
+- **WHEN** a queued fallback uses the last allowed row visit
+- **AND** the query needs more row visits to complete
+- **THEN** the service returns a cost refusal without starting another scan
+
+#### Scenario: Wire authority changes around the receipt commit
+
+- **WHEN** the service observes a wire authority change before disclosure admission
+- **THEN** it withholds the page without committing its disclosure receipt
+- **AND** if the receipt already committed, the service returns the authorized page

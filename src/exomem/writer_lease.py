@@ -9692,6 +9692,7 @@ def invoke_command(
             disclosure_boundary(injected[0], command.name) as collector, \
             published_admission.deciding(), companions.request_byte_proofs():
         from .cli_ops import _AuditBudgetExhausted
+        from .governance.authorization_request import current_records_release
         from .query_engine.runtime import current_queued_checkpoint
 
         preview_checkpoint = None
@@ -9723,6 +9724,21 @@ def invoke_command(
         record_release_check = None
         admit_release = None
         records_proof = None
+        records_ready = False
+        transport_release = current_records_release()
+
+        @contextmanager
+        def admit_disclosure():
+            if transport_release is not None:
+                transport_release.require_current()
+            with admit_release() if admit_release is not None else nullcontext():
+                yield
+
+        def disclosure_committed() -> None:
+            if queued_checkpoint is not None:
+                queued_checkpoint.disclosure_committed = True
+            if transport_release is not None:
+                transport_release.committed = True
 
         def records_release_timeout():
             return detached.expired_query_refusal() or OpError(
@@ -9736,9 +9752,9 @@ def invoke_command(
             detached.verify_release_writer()
             with detached.pin_release():
                 detached.admit_release()
-                store_governance.recheck_records_query_release(Path(injected[0]), detached, records_proof)
                 if not lifecycle.receipt_markers_absent(Path(injected[0]), request_budget.checkpoint):
                     store_governance.OperationAuthorization.refuse(store_governance._StaleQueryHistoryProjection)
+                store_governance.recheck_records_query_release(Path(injected[0]), detached, records_proof)
                 detached.admit_release()
                 yield
 
@@ -9803,6 +9819,7 @@ def invoke_command(
                 finish_ownership(checkpoint)
                 if detached is not None:
                     admit_release = admit_records_release
+                records_ready = detached is not None or queued_checkpoint is not None
                 if command.name == "activate_context":
                     result = finish_profile_activation(injected[0], result, request_kwargs=kwargs)
             except BaseException as error:
@@ -9863,10 +9880,11 @@ def invoke_command(
                 ):
                     if record_release_check is not None:
                         record_release_check()
-                    appended = (emit_boundary_receipt(collector, admit=admit_release) if admit_release is not None
-                                else emit_boundary_receipt(collector))
-                    if appended and queued_checkpoint is not None:
-                        queued_checkpoint.disclosure_committed = True
+                    if records_ready:
+                        appended = emit_boundary_receipt(collector, admit=admit_disclosure,
+                                                         on_disclosure_commit=disclosure_committed)
+                    else:
+                        appended = emit_boundary_receipt(collector)
                     if record_release_check is not None and not appended:
                         with admit_release() if admit_release is not None else nullcontext():
                             record_release_check()

@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import asyncio
 import sqlite3
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Coroutine, Iterable, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
-from typing import Final
+from typing import Any, Final
 
+from .. import request_budget, state_paths
 from . import authorization_custody, authorization_session_lifecycle, store
 from .principal import RequestPrincipal
 
@@ -41,6 +45,55 @@ class AuthorizationContextUnavailable(RuntimeError):
 
     def as_public_dict(self) -> dict[str, str | None]:
         return {"code": self.code, "message": str(self), "remediation": None}
+
+
+@dataclass
+class RecordsRelease:
+    """Carry the authenticated transport's release proof to the Records receipt."""
+
+    loop: asyncio.AbstractEventLoop
+    origin_active: Callable[[], Coroutine[Any, Any, bool]]
+    boundary_view: Callable[[], tuple[tuple, bool]]
+    before: tuple[tuple, bool]
+    committed: bool = False
+
+    def require_current(self) -> None:
+        check = request_budget.current_checkpoint()
+        if check is None:
+            raise AuthorizationContextUnavailable()
+        check()
+        # The dispatcher can run on the store's own thread. Check the live request
+        # origin on its original loop and keep the wait inside the Records budget.
+        origin = asyncio.run_coroutine_threadsafe(self.origin_active(), self.loop)
+        try:
+            active = origin.result(timeout=check.remaining())
+        except TimeoutError:
+            origin.cancel()
+            raise request_budget.ReadBudgetExhausted() from None
+        if not active:
+            raise AuthorizationContextUnavailable()
+        with state_paths.outside_resolution_scope():
+            revision, unrestricted = self.boundary_view()
+        before_revision, before_unrestricted = self.before
+        if revision != before_revision and not (unrestricted and before_unrestricted):
+            raise AuthorizationContextUnavailable()
+        check()
+
+
+_RECORDS_RELEASE: ContextVar[RecordsRelease | None] = ContextVar("exomem_records_release", default=None)
+
+
+@contextmanager
+def records_release_scope(release: RecordsRelease):
+    token = _RECORDS_RELEASE.set(release)
+    try:
+        yield
+    finally:
+        _RECORDS_RELEASE.reset(token)
+
+
+def current_records_release() -> RecordsRelease | None:
+    return _RECORDS_RELEASE.get()
 
 
 ABSENT_CREDENTIAL: Final = object()

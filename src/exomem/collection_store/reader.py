@@ -54,8 +54,13 @@ class StoreAdapter:
         return runtime.deadline_scope(self.deadline)
 
     def read(self) -> record_formats.AdapterSnapshot:
-        with self._deadline_scope(), self.writer.read_collection(self.manifest) as manifest:
-            return self._read(manifest)
+        from ..query_engine import runtime
+
+        try:
+            with self._deadline_scope(), self.writer.read_collection(self.manifest) as manifest:
+                return self._read(manifest)
+        except runtime.RecordVisitLimit as error:
+            raise runtime.records_refusal(error, self.deadline) from error
 
     def _uniform_snapshot(self, manifest: collections.CollectionManifest) -> str:
         snapshot = self.writer._operation.uniform_summary_snapshot(manifest.collection_id)
@@ -119,7 +124,16 @@ class StoreAdapter:
                 yield None
                 return
             query_snapshot = getattr(self.writer.handle, "query_snapshot", None)
-            snapshot = operation.row_release(manifest.collection_id)[1] if query_snapshot is None else None
+            if query_snapshot is not None:
+                snapshot = None
+            elif runtime.current_queued_checkpoint() is not None:
+                # A whole read handles partial and non-summary snapshots under the same allowance.
+                snapshot = operation.uniform_summary_snapshot(manifest.collection_id)
+                if snapshot is None:
+                    yield None
+                    return
+            else:
+                snapshot = operation.row_release(manifest.collection_id)[1]
             try:
                 with runtime.read_session(
                     self.writer.root, self.writer.handle.path, limits=runtime.QueryLimits(profile="records"),
@@ -169,10 +183,16 @@ class _Selecting:
         if self.manifest.view_mode == governance.SUMMARY and admitted.membership_sql == "1":
             # Summary order is item key. Its two-page prefix has a fixed allowance,
             # independent of the rows evaluated by the query.
-            rows = admitted.session.connection.execute(
+            session = admitted.session
+            prefix_limit = 2 * limit
+            if session.queued_records:
+                prefix_limit = min(prefix_limit, session._visits_remaining() + 1)
+            rows = session.connection.execute(
                 "SELECT row_id, retracted_txn FROM item_rows WHERE collection_id = ? ORDER BY item_key LIMIT ?",
-                (admitted.collection_id, 2 * limit),
+                (admitted.collection_id, prefix_limit),
             ).fetchall()
+            if session.queued_records:
+                session.charge_visits(len(rows))
             leading = tuple(row_id for row_id, retracted in rows if retracted is None)[:limit]
             if len(leading) == limit or len(rows) < 2 * limit:
                 return leading
@@ -190,18 +210,27 @@ class _Selecting:
 
         def read(part):
             session.check()
+            if session.queued_records:
+                session.charge_visits(len(part))
             sql = (f"SELECT {','.join(_RECORD_COLUMNS)} FROM items "  # noqa: S608 - fixed names, bound ids
                    f"WHERE row_id IN ({','.join('?' * len(part))})")
-            return packed.rows(conn, sql, part, len(_RECORD_COLUMNS))
+            return packed.rows(conn, sql, part, len(_RECORD_COLUMNS),
+                               before_replay=session.charge_visits if session.queued_records else None)
 
         def fetch(sql, parameters, width):
             session.check()
-            return packed.rows(conn, sql, parameters, width)
+            return packed.rows(conn, sql, parameters, width,
+                               before_replay=session.charge_visits if session.queued_records else None)
+
+        def hydrate(part):
+            if session.queued_records:
+                session.charge_visits(sum(item["encoding"] != typed_storage.JSON_V1 for item in part))
+            return typed_storage.hydrate(conn, list(part), fetch=fetch)
 
         with call_spans.span("store.materialize", {"items": len(row_ids)}):
             items = [dict(zip(_RECORD_COLUMNS, row, strict=True))
                      for row in packed.in_chunks(read, list(row_ids), 128)]
-            packed.in_chunks(lambda part: typed_storage.hydrate(conn, list(part), fetch=fetch), items, 128)
+            packed.in_chunks(hydrate, items, 128)
             items.sort(key=governance.input_order(self.manifest))
             parsed = self.adapter._snapshot(self.manifest, items, self.snapshot)
         by_key = {record.identity.key: record for record in parsed.records}

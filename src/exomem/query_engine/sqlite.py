@@ -213,7 +213,7 @@ def _scan_cells(admitted: AdmittedCollection, fields: tuple[str, ...]):
               f"WHERE i.collection_id=? AND {admitted.membership_sql} AND i.row_id {{}} ? "
               "ORDER BY i.row_id LIMIT ?")
     width, size, after, grow = len(head) + len(columns), _FIRST_CHUNK, None, True
-    charge_scan = admitted.visible_count is None
+    charge_scan = admitted.visible_count is None or session.queued_records
 
     def before_replay(count: int) -> None:
         session.charge_visits(count)
