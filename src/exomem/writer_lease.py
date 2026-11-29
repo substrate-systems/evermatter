@@ -9757,6 +9757,12 @@ def invoke_command(
                 if transport_release is not None:
                     # Check the live origin after the coordinator and contributor proof.
                     transport_release.require_origin()
+                if (detached is not None and transport_release is not None
+                        and not store_governance.records_head_unchanged(detached, head)):
+                    # A compatible append may leave the selected snapshot and every contributor releasable.
+                    _head, current_stamp = store_governance.recheck_records_query_release(root, detached, records_proof)
+                    if current_stamp != access_stamp:
+                        store_governance.OperationAuthorization.refuse(store_governance._StaleQueryHistoryProjection)
                 with policy.bounded_empty_release_policy(root) as empty:
                     current_access = access.publication_policy_snapshot(root) if empty else None
                     if (current_access is None or current_access.fingerprint != access_stamp
@@ -9767,8 +9773,6 @@ def invoke_command(
                     if transport_release is not None:
                         transport_release.require_boundary()
                 if detached is not None:
-                    if transport_release is not None:
-                        store_governance.require_records_head(detached, head)
                     detached.admit_release()
                 yield
 

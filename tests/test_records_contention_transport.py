@@ -4,6 +4,7 @@ import asyncio
 import shutil
 import sqlite3
 import threading
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from conftest import FIXTURE_VAULT
@@ -33,7 +34,7 @@ from exomem.governance import receipts
 @pytest.mark.parametrize("surface", ["mcp", "rest"])
 @pytest.mark.parametrize("cut", [
     "before-admission", "during-writer-check", "after-commit", "queued-access-change", "queued-oversized-access",
-    "after-contributors", "receipt-storage-unavailable",
+    "after-contributors", "receipt-storage-unavailable", "compatible-append",
 ])
 async def test_records_wire_disclosure_matches_the_sidecar_commit(
     managed, service, monkeypatch, tmp_path, surface, cut,  # noqa: F811 - shared pytest fixtures
@@ -76,7 +77,8 @@ async def test_records_wire_disclosure_matches_the_sidecar_commit(
         assert finish.wait(10)
 
     async def live_origin(who):
-        still_live = cut.startswith("queued-") or cut == "receipt-storage-unavailable" or not retired.is_set()
+        still_live = (cut.startswith("queued-") or cut in {"receipt-storage-unavailable", "compatible-append"}
+                      or not retired.is_set())
         return still_live and await real_origin_check(who)
 
     real_append = receipts.append_event
@@ -130,17 +132,24 @@ async def test_records_wire_disclosure_matches_the_sidecar_commit(
     monkeypatch.setattr(receipts, "append_event", append)
     monkeypatch.setattr(receipts, "_receipt_append_target", prepare)
     monkeypatch.setattr(service.manager, "validate_fencing_token", verify_writer)
-    if cut == "after-contributors":
+    if cut in {"after-contributors", "compatible-append"}:
         from exomem.collection_store.governance import OperationAuthorization
 
         prove = OperationAuthorization._require_query_sources
 
-        def retire_after_proof(operation, evidence, *, owner_only=False):
+        def change_after_proof(operation, evidence, *, owner_only=False):
             prove(operation, evidence, owner_only=owner_only)
-            if owner_only and prepared.is_set():
-                retired.set()
+            if not owner_only or not prepared.is_set() or retired.is_set():
+                return
+            retired.set()
+            if cut == "compatible-append":
+                finish.set()
+                with ThreadPoolExecutor(max_workers=1) as writer:
+                    append = writer.submit(call, root, "record_memory", action="append", collection=CID,
+                                           item={"title": "Later row"}, why="record the later row")
+                    assert append.result(timeout=5)["outcome"] == "committed"
 
-        monkeypatch.setattr(OperationAuthorization, "_require_query_sources", retire_after_proof)
+        monkeypatch.setattr(OperationAuthorization, "_require_query_sources", change_after_proof)
     if cut.startswith("queued-"):
         def queue_instead(*_args):
             finish.set()
@@ -185,9 +194,9 @@ async def test_records_wire_disclosure_matches_the_sidecar_commit(
                 response = await doors.local.post("/api/record_memory", headers={"Authorization": f"Bearer {local}"},
                                                   json=query)
             assert retired.is_set(), response.text
-            if cut == "after-commit":
+            if cut in {"after-commit", "compatible-append"}:
                 assert response.status_code == 200
-                assert "Witnessed row" in response.text
+                assert "Witnessed row" in response.text and "Later row" not in response.text
                 assert len(committed_disclosures) == 1
             elif cut == "receipt-storage-unavailable":
                 if surface == "rest":

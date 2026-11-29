@@ -539,12 +539,11 @@ def recheck_records_query_release(
         raise
 
 
-def require_records_head(handle, expected: tuple[int, str | None]) -> None:
-    """Verify no canonical change overtook the bounded wire authority check."""
+def records_head_unchanged(handle, expected: tuple[int, str | None]) -> bool:
+    """Check whether the contributor proof needs to be refreshed after the wire authority read."""
     try:
         with connection.store_reader(handle.path) as reader:
-            if store_chain.recorded_head(reader) != expected:
-                OperationAuthorization.refuse(_StaleQueryHistoryProjection)
+            return store_chain.recorded_head(reader) == expected
     except sqlite3.Error as error:
         connection.refuse_locked_release(error)
         raise
@@ -1908,7 +1907,7 @@ class OperationAuthorization:
             )
             return
         deadline, limit = record_visits
-        ids = [subject.row_id for subject in subjects if subject.basis.domain == "held-record"]
+        ids = [subject.row_id for subject in subjects if isinstance(subject.row_id, str)]
         deadline.charge_record_visits(len(ids), limit)
         for offset in range(0, len(ids), 128):
             request_budget.checkpoint()
