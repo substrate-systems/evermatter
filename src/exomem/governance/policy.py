@@ -1547,11 +1547,7 @@ def _policy_for_vault(vault_root: Path, compiled: Policy) -> Policy:
     ) for scope in compiled.sensitivity_scopes if not registered.issuperset(scope.sensitivity))
     if unknown:
         return _blocked(unknown)
-    # The Phase B change removes this hold when every canonical writer and restricted read has the proof.
-    return _blocked((_finding(
-        "SENSITIVITY_STORE_PENDING", compiled.sensitivity_scopes[0].source,
-        "The canonical store cannot enforce sensitivity selectors yet.",
-    ),))
+    return compiled
 
 
 def _load_guarded(vault_root: Path) -> Policy:
