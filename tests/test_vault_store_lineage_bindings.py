@@ -1,0 +1,90 @@
+"""Check that only the sealed write can change the committed binding snapshot."""
+
+from __future__ import annotations
+
+import sqlite3
+from contextlib import closing
+
+import pytest
+
+from exomem.vault_store import derivation, lineage_bindings, lineage_pending
+
+
+def test_an_authorized_binding_change_and_pending_identity_commit_together(tmp_path):
+    database = tmp_path / "store.sqlite3"
+    first = lineage_pending.Preparation(0, "new-citer")
+    citation = lineage_bindings.Binding("citer", "source-claim", "source-a")
+    unresolved = lineage_bindings.Binding("citer", "typed-claim", None)
+    with closing(sqlite3.connect(database)) as writer, closing(sqlite3.connect(database)) as reader:
+        writer.execute("PRAGMA journal_mode = WAL")
+        with writer:
+            lineage_pending.create_schema(writer)
+            lineage_pending.begin_preparation(writer, first)
+            lineage_pending.stage_bindings(writer, first, [lineage_bindings.Change(citation), lineage_bindings.Change(unresolved)])
+            lineage_pending.seal_preparation(writer, first)
+            lineage_pending.activate(writer, first)
+
+        # Model the previous result's successful publication so this scenario proves the new mutation.
+        with writer:
+            writer.execute("BEGIN IMMEDIATE")
+            assert lineage_pending.ready_to_publish(writer, 1, 1, ["citer"])
+            lineage_pending.retire_published(writer, 1, ["citer"])
+        changed = lineage_pending.Preparation(1, "replace-citation")
+        replacement = lineage_bindings.Binding("citer", "source-claim", "source-b")
+        with writer:
+            lineage_pending.begin_preparation(writer, changed)
+            delta = [lineage_bindings.Change(replacement)]
+            lineage_pending.stage_bindings(writer, changed, delta)
+            lineage_pending.stage_bindings(writer, changed, delta)
+            with pytest.raises(ValueError, match="same binding change"):
+                lineage_pending.stage_bindings(writer, changed, [lineage_bindings.Change(citation)])
+            lineage_pending.seal_preparation(writer, changed)
+
+        reader.execute("BEGIN")
+        assert lineage_bindings.current(reader, ["citer"]) == (citation, unresolved)
+        assert lineage_pending.pending_members(reader, ["citer"]) == frozenset()
+        with writer:
+            writer.execute("BEGIN IMMEDIATE")
+            lineage_pending.activate(writer, changed)
+            lineage_pending.begin_preparation(writer, lineage_pending.Preparation(2, "check-next-write"))
+        assert lineage_bindings.current(reader, ["citer"]) == (citation, unresolved)
+        reader.commit()
+        reader.execute("BEGIN")
+        assert lineage_bindings.current(reader, ["citer"]) == (replacement, unresolved)
+        assert lineage_pending.pending_members(reader, ["citer", "other"]) == {"citer"}
+
+
+def test_discarding_half_a_binding_batch_keeps_the_committed_claims(monkeypatch):
+    monkeypatch.setattr(derivation, "BATCH_PAGES", 2)
+    first = lineage_pending.Preparation(0, "new-citer")
+    citation = lineage_bindings.Binding("citer", "first", "source-a")
+    other = lineage_bindings.Binding("citer", "second", "source-b")
+    with closing(sqlite3.connect(":memory:")) as conn:
+        conn.execute("PRAGMA foreign_keys = ON")
+        with conn:
+            lineage_pending.create_schema(conn)
+            lineage_pending.begin_preparation(conn, first)
+            lineage_pending.stage_bindings(conn, first, [lineage_bindings.Change(citation), lineage_bindings.Change(other)])
+            lineage_pending.seal_preparation(conn, first)
+            lineage_pending.activate(conn, first)
+
+        abandoned = lineage_pending.Preparation(1, "abandoned-edit")
+        replacement = lineage_bindings.Binding("citer", "second", "source-c")
+        with conn:
+            lineage_pending.begin_preparation(conn, abandoned)
+            lineage_pending.stage_bindings(conn, abandoned, [lineage_bindings.Change(citation, retire=True),
+                                                            lineage_bindings.Change(replacement)])
+            lineage_pending.seal_preparation(conn, abandoned)
+        with conn:
+            assert not lineage_pending.discard_preparation(conn, abandoned)
+            assert lineage_bindings.current(conn, ["citer"]) == (citation, other)
+            with pytest.raises(lineage_pending.PreparationChanged, match="being discarded"):
+                lineage_pending.activate(conn, abandoned)
+        with conn:
+            assert lineage_pending.discard_preparation(conn, abandoned)
+            retained = lineage_pending.Preparation(1, "retire-one-claim")
+            lineage_pending.begin_preparation(conn, retained)
+            lineage_pending.stage_bindings(conn, retained, [lineage_bindings.Change(other, retire=True)])
+            lineage_pending.seal_preparation(conn, retained)
+            lineage_pending.activate(conn, retained)
+            assert lineage_bindings.current(conn, ["citer"]) == (citation,)

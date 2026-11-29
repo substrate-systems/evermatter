@@ -7,7 +7,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from sqlite3 import Connection
 
-from . import derivation, lineage_receipts
+from . import derivation, lineage_bindings, lineage_receipts
 
 
 @dataclass(frozen=True, slots=True)
@@ -54,6 +54,7 @@ def create_schema(tx: Connection) -> None:
         revision INTEGER NOT NULL,
         PRIMARY KEY (generation, path, revision)
     ) STRICT, WITHOUT ROWID""")
+    lineage_bindings.create_schema(tx)
 
 
 def begin_preparation(tx: Connection, prep: Preparation) -> None:
@@ -64,6 +65,7 @@ def begin_preparation(tx: Connection, prep: Preparation) -> None:
         (prep.fingerprint, prep.base_generation),
     )
     _prepared(tx, prep)
+    lineage_bindings.compact(tx, prep.base_generation, derivation.BATCH_PAGES)
 
 
 def _state(conn: Connection, prep: Preparation) -> str:
@@ -95,6 +97,17 @@ def stage_members(tx: Connection, prep: Preparation, identities: Sequence[str]) 
         "INSERT OR IGNORE INTO lineage_pending(identity, generation) VALUES (?, ?)",
         ((identity, prep.generation) for identity in identities),
     )
+
+
+def stage_bindings(tx: Connection, prep: Preparation, changes: Sequence[lineage_bindings.Change]) -> None:
+    """Stage a slice of authored claim changes and add the changed pages to the affected set."""
+    keys = {(entry.binding.dependent, entry.binding.claim) for entry in changes}
+    if len(changes) > derivation.BATCH_PAGES or len(keys) != len(changes):
+        raise ValueError("A binding batch needs distinct claims within the store's page limit.")
+    if _prepared(tx, prep):
+        raise PreparationChanged("The lineage preparation is already sealed.")
+    changed = lineage_bindings.stage(tx, prep.generation, changes)
+    stage_members(tx, prep, sorted(changed))
 
 
 def stage_work(tx: Connection, prep: Preparation, receipts: Sequence[lineage_receipts.Receipt]) -> None:
@@ -137,12 +150,14 @@ def discard_preparation(tx: Connection, prep: Preparation) -> bool:
         (prep.generation, prep.generation, derivation.BATCH_PAGES),
     ).rowcount
     if removed < derivation.BATCH_PAGES:
-        tx.execute(
+        removed += tx.execute(
             "DELETE FROM lineage_intent_work WHERE (generation, path, revision) IN ("
             "SELECT generation, path, revision FROM lineage_intent_work WHERE generation = ? "
             "ORDER BY path, revision LIMIT ?)",
             (prep.generation, derivation.BATCH_PAGES - removed),
-        )
+        ).rowcount
+    if not lineage_bindings.discard_slice(tx, prep.generation, derivation.BATCH_PAGES - removed):
+        return False
     freed = tx.execute(
         "DELETE FROM lineage_intents WHERE generation = ?1 AND NOT EXISTS ("
         "SELECT 1 FROM lineage_pending WHERE generation = ?1) AND NOT EXISTS ("
