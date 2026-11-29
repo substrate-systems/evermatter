@@ -3280,7 +3280,8 @@ def _iter_generic_tree_held(
                 select([(record.relative_path, record.identity.kind) for record, _ in candidates])
             )
             selected_versions: dict[str, held_fs.FileVersion] = {}
-            for record, child in candidates:
+            # Bulk readers yield before taking a file handle and parser reservation.
+            for record, child in foreground_priority.yielding_in_bulk(candidates):
                 if checkpoint is not None:
                     checkpoint()
                 if chosen is not None and record.relative_path not in chosen:

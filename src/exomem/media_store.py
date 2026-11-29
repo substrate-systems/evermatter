@@ -1286,7 +1286,6 @@ def enqueue_offloads(vault: Path) -> int:
             media_allowance.ALLOWANCE_REFUSAL_CODES)
         # With no allowance each refusal stays unknown whatever the census counts (`_refusal_code`).
         allowance = media_allowance.configured((originals.configuration(vault) or {}).get("allowance_bytes"))
-    usage = media_allowance.advisory_reference_usage(vault) if rows and allowance is not None else None
     # The census and the candidate walk read the vault outside the boundary. Each enqueue re-reads its
     # original under a brief hold. The advisory census only decides what is queued: offload admission
     # takes its own guarded census before publishing.
@@ -1294,6 +1293,7 @@ def enqueue_offloads(vault: Path) -> int:
     # next scan, instead of taking a whole-vault census inside an enqueue's hold.
     queued = 0
     with foreground_priority.bulk():  # the progress floor keeps a busy foreground from parking every item
+        usage = media_allowance.advisory_reference_usage(vault) if rows and allowance is not None else None
         for path in foreground_priority.yielding(_offload_candidates(vault)):
             with get_manager().consistency_guard(vault, operation="media_offload_scan", holder_kind="background"):
                 queued += _enqueue_offload(vault, path, usage=usage, census=usage is not None)
