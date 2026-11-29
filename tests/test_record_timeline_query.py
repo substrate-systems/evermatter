@@ -397,6 +397,45 @@ def test_a_withheld_row_leaves_no_span_total_or_continuation_trace(lamps):
         without(span) for span in others if span["effective_from"] >= "2026-03-01"]
 
 
+PUBLIC_MANUAL = "11111111-1111-4111-8111-111111111111"
+RESTRICTED_MANUAL = "22222222-2222-4222-8222-222222222222"
+
+
+@pytest.fixture(params=["json-v1", "typed"])
+def manual_lamps(request, tmp_path):
+    """The stocked lamps with a `manual` link field, and two manual pages: one open, one in a folder guests may not read."""
+    text = manifest(request.param).replace("    status: {type: string}\n", "    status: {type: string}\n"
+                                           "    manual: {type: link}\n")
+    with stocked(tmp_path, request.param, text=text) as writer:
+        for path, title, identity in (("Manuals/Open Guide.md", "Open Guide", PUBLIC_MANUAL),
+                                      ("Manuals/Withheld/Restricted Guide.md", "Restricted Guide", RESTRICTED_MANUAL)):
+            page = writer.root / "Knowledge Base" / path
+            page.parent.mkdir(parents=True, exist_ok=True)
+            page.write_text(f"---\nexomem_id: {identity}\ntitle: {title}\n---\n# {title}\n")
+        yield writer
+
+
+def test_a_link_to_a_page_the_caller_may_not_read_reads_as_absent_in_past_and_current_spans(manual_lamps):
+    """A span that named a withheld manual, long past or current, would leak a page the caller cannot open."""
+    writer = manual_lamps
+    open_ref, restricted_ref = f"exomem://memory/{PUBLIC_MANUAL}", f"exomem://memory/{RESTRICTED_MANUAL}"
+    key = add(writer, {"asset_tag": "L-20", "manual": "Restricted Guide"}, "2026-03-02")
+    edit(writer, key, {"manual": "Open Guide"}, effective_at="2026-03-05")
+    edit(writer, key, {"manual": "Restricted Guide"}, effective_at="2026-03-08")
+    write_scope(writer.root, paths="Manuals/Withheld/**")
+    write_rule(writer.root, ceiling=0)
+    asking = {"filters": [{"column": "asset_tag", "op": "eq", "value": "L-20"}], "timeline": {"field": "manual"}}
+
+    owner = query(writer, **asking)
+    guest = query(writer, who=_external(), **asking)
+
+    assert [(span.get("value"), span["effective_from"]) for span in owner["spans"]] == [
+        (restricted_ref, "2026-03-02"), (open_ref, "2026-03-05"), (restricted_ref, "2026-03-08")]
+    assert [(span.get("value"), span.get("missing"), span["effective_from"]) for span in guest["spans"]] == [
+        (None, True, "2026-03-02"), (open_ref, None, "2026-03-05"), (None, True, "2026-03-08")]
+    assert not [trace for trace in (RESTRICTED_MANUAL, "Restricted Guide", "Withheld") if trace in str(guest)]
+
+
 # --- 5.4 the span index ---------------------------------------------------------------------------------------
 
 
