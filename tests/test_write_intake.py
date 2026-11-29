@@ -1649,6 +1649,9 @@ def test_only_the_owner_can_read_queued_saves(vault: Path, managers, drainer) ->
 def test_personal_receipt_release_uses_the_original_verified_login(
     vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    import sqlite3
+    from contextlib import contextmanager
+
     _, holder = managers
     legacy = local_owner_principal(surface="mcp")
     sender = replace(legacy, client_binding=ClientBinding("https://issuer.invalid", "client-one"),
@@ -1679,8 +1682,25 @@ def test_personal_receipt_release_uses_the_original_verified_login(
             assert failures[0] == failures[1] and failures[0]["code"] == "QUEUED_WRITE_NOT_FOUND"
             listing = _send(review, vault, {"mode": "queued-write"}, principal=caller, scope=None)
             assert listing["items"] == [] and sum(listing["counts"].values()) == 0
-        with pytest.raises(OpError) as same_key:
-            _send(remember, vault, arguments, principal=fresh_login)
+        snapshot = write_intake._bounded_receipt_snapshot
+        payload_reads = []
+
+        def watch_reads(action, table, column, *_context):
+            if action == sqlite3.SQLITE_READ and table == "intake" and column in ("arguments", "outcome", "error"):
+                payload_reads.append(column)
+            return sqlite3.SQLITE_OK
+
+        @contextmanager
+        def observed_snapshot(root):
+            with snapshot(root) as connection:
+                connection.set_authorizer(watch_reads)
+                yield connection
+
+        with monkeypatch.context() as capture:
+            capture.setattr(write_intake, "_bounded_receipt_snapshot", observed_snapshot)
+            with pytest.raises(OpError) as same_key:
+                _send(remember, vault, arguments, principal=fresh_login)
+        assert payload_reads == []
         assert same_key.value.code == "QUEUED_WRITE_NOT_FOUND"
         assert same_key.value.details["committed"] is None
         assert ref not in str(same_key.value.as_public_dict())

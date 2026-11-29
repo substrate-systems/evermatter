@@ -94,6 +94,9 @@ _MAX_INTAKE_WAIT_SECONDS = 600.0
 _STORE_TIMEOUT_SECONDS = 5.0
 _FINAL_NOTICE_SECONDS = 0.05
 _SCOPED_RETRY_SQL_SECONDS = 0.05
+_RETRY_BINDING_COLUMNS = (
+    "intake.id, intake.seq, intake.principal, intake.state, intake.accepted_at, intake.finished_at, intake.origin_ttl"
+)
 _SCOPE_BATCH_SECONDS = 0.1
 _SCOPE_BATCH_INTERVAL = 0.02
 _SCOPE_ALIAS_SECONDS = 0.25
@@ -1409,11 +1412,11 @@ class Admission:
     def receipt_scopes(self) -> tuple[str, ...]:
         return write_intake_access.scopes(self.principal)
 
-    def _check_receipt_access(self) -> None:
+    def _check_receipt_access(self, *, record_delivery: bool = True) -> None:
         from .governance.principal import effective_principal
 
         try:
-            _check_release(effective_principal())
+            _check_release(effective_principal(), record_delivery=record_delivery)
         except _ReceiptUnavailable:
             raise _receipt_unavailable(write=True) from None
 
@@ -1548,6 +1551,7 @@ class Admission:
             _WAIT_CAP.reset(token)
 
     def _known_answer(self, intake_id: str, state: str) -> dict[str, Any] | None:
+        self._check_receipt_access(record_delivery=False)
         try:
             answer = _with_store_retry(lambda: self._stored_answer(intake_id))
         except (_ReceiptUnavailable, _ScopedRetryUnavailable):
@@ -1566,7 +1570,7 @@ class Admission:
         with _bounded_receipt_snapshot(self.drainer.vault_root) as conn:
             now = time.time()
             row = conn.execute(
-                "SELECT * FROM intake WHERE id = ? AND origin = ? "
+                f"SELECT {_RETRY_BINDING_COLUMNS} FROM intake WHERE id = ? AND origin = ? "
                 "AND (state IN ('queued', 'applying') OR finished_at + origin_ttl > ?)",
                 (intake_id, self.origin, now),
             ).fetchone()
@@ -1575,7 +1579,7 @@ class Admission:
             if row is None:
                 # The partial unique index matches these two closed intake states.
                 row = conn.execute(
-                    "SELECT * FROM intake WHERE origin = ? AND state IN ('queued', 'applying')",
+                    f"SELECT {_RETRY_BINDING_COLUMNS} FROM intake WHERE origin = ? AND state IN ('queued', 'applying')",
                     (self.origin,),
                 ).fetchone()
             if row is None:
@@ -1590,20 +1594,23 @@ class Admission:
             )
             position = _position(conn, row["seq"], scopes) if exact and row["state"] in _OPEN_STATES else None
             if not owned:
-                row = write_intake_access.latest_scoped_retry(conn, self.principal, self.origin, now)
-        if row is None:
-            # The claim remains known even when none of its receipts can be released.
-            raise _receipt_unavailable(write=True)
+                sequence = write_intake_access.latest_scoped_retry_sequence(conn, self.principal, self.origin, now)
+                row = conn.execute(f"SELECT {_RETRY_BINDING_COLUMNS} FROM intake WHERE seq = ?", (sequence,)).fetchone()
+                if not write_intake_access.exact_lookup_matches(conn, row, self.principal, scopes):
+                    # The claim remains known even when none of its receipts can be released.
+                    raise _receipt_unavailable(write=True)
+            payload = conn.execute("SELECT outcome, error FROM intake WHERE seq = ?", (row["seq"],)).fetchone() \
+                if row["state"] in (APPLIED, FAILED) else None
         if row["state"] in _OPEN_STATES:
             return _receipt(row, position=position)
         if row["finished_at"] is None or row["finished_at"] + (row["origin_ttl"] or 0.0) <= now:
             return None
         if row["state"] == APPLIED:
             # The original identity never committed; the queued replay did.
-            outcome = json.loads(row["outcome"]) if row["outcome"] else {}
+            outcome = json.loads(payload["outcome"]) if payload["outcome"] else {}
             return {**outcome, "queued_write": {"ref": ref_for(row["id"]), "state": APPLIED}}
         if row["state"] == FAILED:
-            failure = json.loads(row["error"]) if row["error"] else {}
+            failure = json.loads(payload["error"]) if payload["error"] else {}
             committed = failure.get("committed")
             return _index_answer(row["id"], FAILED, committed=committed if isinstance(committed, bool) else None)
         return None
@@ -1611,7 +1618,8 @@ class Admission:
     def _latest_retained_retry(self, conn: sqlite3.Connection, now: float) -> sqlite3.Row | None:
         if not write_intake_access.indexed(conn):
             return conn.execute(
-                "SELECT * FROM intake WHERE origin = ? AND finished_at + origin_ttl > ? ORDER BY seq DESC LIMIT 1",
+                f"SELECT {_RETRY_BINDING_COLUMNS} FROM intake WHERE origin = ? "
+                "AND finished_at + origin_ttl > ? ORDER BY seq DESC LIMIT 1",
                 (self.origin, now),
             ).fetchone()
         pivot = conn.execute(
@@ -1622,7 +1630,8 @@ class Admission:
             return None
         # The expiry seek supplies a live floor. The arrival index avoids sorting duplicates above it.
         return conn.execute(
-            "SELECT intake.* FROM intake_scoped_receipts AS scope_row INDEXED BY intake_receipt_origin_sequence "
+            f"SELECT {_RETRY_BINDING_COLUMNS} FROM intake_scoped_receipts AS scope_row "
+            "INDEXED BY intake_receipt_origin_sequence "
             "JOIN intake USING (seq) WHERE scope_row.origin = ? AND scope_row.seq >= ? "
             "AND scope_row.expires_at > ? ORDER BY scope_row.seq DESC LIMIT 1",
             (self.origin, pivot["seq"], now),
@@ -1660,7 +1669,8 @@ class Admission:
         now = time.time()
         with _write(self.drainer.vault_root, create=create) as conn:
             row = conn.execute(
-                "SELECT * FROM intake WHERE origin = ? AND state IN (?, ?)", (self.origin, *_OPEN_STATES)
+                "SELECT id, seq, principal, accepted_at FROM intake WHERE origin = ? AND state IN (?, ?)",
+                (self.origin, *_OPEN_STATES),
             ).fetchone()
             if row is not None:
                 if not write_intake_access.row_matches(row, self.receipt_scopes):

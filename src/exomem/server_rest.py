@@ -506,14 +506,6 @@ def register_rest_facade(
                                 **kwargs,
                             )
 
-                    def receipt_notice(delivery: write_intake.ReceiptDelivery) -> write_intake.PendingFailureNotice | None:
-                        with capabilities.active_surface(surface_descriptor), principal_module.request_scope(bound_principal):
-                            return delivery.authorized_notice(bound_principal)
-
-                    def render_notice(notice: write_intake.PendingFailureNotice, result: Any) -> Any:
-                        with capabilities.active_surface(surface_descriptor), principal_module.request_scope(bound_principal):
-                            return write_intake.render_failure_notice(notice, result)
-
                     try:
                         if _cmd.name == "manage_memory_file":
                             from .reclassify_source import is_preview_call, managed_preview_stop
@@ -573,14 +565,22 @@ def register_rest_facade(
                             result = await run_in_threadpool(invoke_bound)
                         if not await auth_sessions.origin_session_active(bound_principal):
                             raise authorization_request.AuthorizationContextUnavailable
-                        notice = await run_in_threadpool(receipt_notice, delivery) if delivery.needs_release else None
-                        final_revision, final_unrestricted = (
-                            await run_in_threadpool(boundary_view) if check is not None else boundary_view()
-                        )
-                        changed = final_revision != boundary_revision
-                        limited = not unrestricted or not final_unrestricted
-                        if changed and (limited or delivery.needs_release):
-                            raise authorization_request.AuthorizationContextUnavailable
+                        if delivery.needs_release:
+                            def finish_receipt():
+                                with (capabilities.active_surface(surface_descriptor),
+                                      principal_module.request_scope(bound_principal)):
+                                    notice = delivery.authorized_notice(bound_principal)
+                                    if boundary_view()[0] != boundary_revision:
+                                        raise authorization_request.AuthorizationContextUnavailable
+                                    return write_intake.render_failure_notice(notice, result) if notice is not None else result
+
+                            result = await run_in_threadpool(finish_receipt)
+                        else:
+                            final_revision, final_unrestricted = (
+                                await run_in_threadpool(boundary_view) if check is not None else boundary_view()
+                            )
+                            if final_revision != boundary_revision and (not unrestricted or not final_unrestricted):
+                                raise authorization_request.AuthorizationContextUnavailable
                         preview_response = None
                         if check is not None:
                             with request_budget.checking(check):
@@ -593,8 +593,6 @@ def register_rest_facade(
                             check()
                             preview_response = RestJSONResponse(cli_ops.envelope(True, data=result))
                             check()
-                        if notice is not None:
-                            result = await run_in_threadpool(render_notice, notice, result)
                     except request_budget.ReadBudgetExhausted:
                         if check is None:
                             raise

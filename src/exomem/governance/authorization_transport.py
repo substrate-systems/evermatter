@@ -767,21 +767,23 @@ class AuthorizationSessionMiddleware(Middleware):
                 try:
                     if not await auth_sessions.origin_session_active(bound):
                         raise AuthorizationContextUnavailable
-                    notice = None
                     if delivery.needs_release:
-                        surface = (capabilities.active_surface(self.surface_descriptor)
-                                   if self.surface_descriptor is not None else nullcontext())
-                        with surface, principal_module.request_scope(bound):
-                            notice = await anyio.to_thread.run_sync(delivery.authorized_notice, bound)
-                    # A result computed under changed admission cannot expose its old
-                    # contributors. Verify host scope after all issuer I/O and before naming a notice.
-                    final_revision, final_unrestricted = (
-                        await anyio.to_thread.run_sync(boundary_view) if check is not None else boundary_view()
-                    )
-                    changed = final_revision != boundary_revision
-                    limited = not unrestricted or not final_unrestricted
-                    if changed and (limited or delivery.needs_release):
-                        raise AuthorizationContextUnavailable
+                        def finish_receipt():
+                            surface = (capabilities.active_surface(self.surface_descriptor)
+                                       if self.surface_descriptor is not None else nullcontext())
+                            with surface, principal_module.request_scope(bound):
+                                notice = delivery.authorized_notice(bound)
+                                if boundary_view()[0] != boundary_revision:
+                                    raise AuthorizationContextUnavailable
+                                return _notice_on_delivery(notice, result) if notice is not None else result
+
+                        result = await anyio.to_thread.run_sync(finish_receipt)
+                    else:
+                        final_revision, final_unrestricted = (
+                            await anyio.to_thread.run_sync(boundary_view) if check is not None else boundary_view()
+                        )
+                        if final_revision != boundary_revision and (not unrestricted or not final_unrestricted):
+                            raise AuthorizationContextUnavailable
                     if check is not None and await anyio.to_thread.run_sync(
                         managed_preview_stop, self.vault_root, bound,
                     ) is None:
@@ -791,11 +793,6 @@ class AuthorizationSessionMiddleware(Middleware):
                     ):
                         raise AuthorizationContextUnavailable
                     request_budget.checkpoint()
-                    if notice is not None:
-                        surface = (capabilities.active_surface(self.surface_descriptor)
-                                   if self.surface_descriptor is not None else nullcontext())
-                        with surface, principal_module.request_scope(bound):
-                            result = await anyio.to_thread.run_sync(_notice_on_delivery, notice, result)
                 except (AuthorizationContextUnavailable, connector_boundary.BoundaryUnavailable, write_intake._ReceiptUnavailable):
                     raise ToolError("request authority changed before result consumption") from None
                 phase = "complete"

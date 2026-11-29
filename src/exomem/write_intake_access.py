@@ -243,9 +243,9 @@ def same_legacy_family(
     return proof is not None and proof[0] == recorded_scope(current)
 
 
-def latest_scoped_retry(
+def latest_scoped_retry_sequence(
     conn: sqlite3.Connection, current: Mapping[str, Any], origin: str, now: float,
-) -> sqlite3.Row | None:
+) -> int | None:
     """Seek a live receipt under the current login or one of its verified older aliases."""
     if not indexed(conn):
         return None
@@ -260,7 +260,7 @@ def latest_scoped_retry(
     newest = max((_live_retry_sequence(conn, origin, scope, now) for scope in allowed), default=0)
     if family is not None:
         newest = max(newest, _live_retry_sequence(conn, origin, family, now, alias=True))
-    return conn.execute("SELECT * FROM intake WHERE seq = ?", (newest,)).fetchone() if newest else None
+    return newest or None
 
 
 def _live_retry_sequence(
