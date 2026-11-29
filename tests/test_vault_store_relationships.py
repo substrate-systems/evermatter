@@ -91,6 +91,11 @@ def test_relationship_only_commit_queues_both_pages_without_changing_their_bytes
         recovered = relationship_files.parse(encoded)
     assert recovered.relationships[0].id == "edge-id"
     assert recovered.target_units[0].anchor == "lamp"
+    with library_scope(), pytest.raises(OpError, match="REFERENCED_UNIT_CHANGED.*#lamp"):
+        semantic_writes.preflight_existing(
+            served, path=BETA, after_source=second.decode().replace(" ^lamp", ""), operation="edit",
+        )
+    assert stored_body(served, BETA) == second
 
 
 def test_a_relationship_commit_with_a_missing_end_leaves_page_and_identity_unchanged(

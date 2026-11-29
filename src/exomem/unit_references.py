@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from sqlite3 import Connection
 
-from . import epistemic_graph, memory_refs, semantic_index, semantic_units, vault
+from . import context_refs, epistemic_graph, memory_refs, semantic_index, semantic_units, vault
 from .cli_ops import OpError
 from .governance import egress
 from .vault_store import mode, read, relationships, unit_anchors
@@ -118,6 +118,9 @@ def _stored_referrer(
     anchors = {item.unit.anchor: item.unit.unit_ref for item in removed if item.fragments is None and item.unit.anchor}
     if not anchors:
         return None
+    # A page without a memory ID has a public path reference and a null stored parent.
+    if parent == context_refs.vault_ref(path):
+        parent = None
     with read.snapshot(root) as snapshot:
         tx = snapshot.connection
         if not tx.execute("SELECT 1 FROM sqlite_schema WHERE name = 'store_relationships'").fetchone():
@@ -127,13 +130,13 @@ def _stored_referrer(
         if not by_id:
             return None
         referrers = tx.execute(
-            "SELECT DISTINCT source.parent_path, edge.target_unit_id "
+            "SELECT source.parent_path, edge.target_unit_id "
             "FROM json_each(?) AS wanted CROSS JOIN store_relationships AS edge "
             "ON edge.target_unit_id = wanted.value AND edge.retired_revision IS NULL "
-            "JOIN store_unit_ids AS source ON source.id = edge.source_unit_id "
-            "ORDER BY source.parent_path, edge.target_unit_id",
+            "JOIN store_unit_ids AS source ON source.id = edge.source_unit_id",
             (json.dumps(list(by_id)),),
         )
+        # One visible witness is enough. The release check deduplicates paths within each batch.
         while batch := referrers.fetchmany(read.KEYS_PER_QUERY):
             visible = egress.full_release_among(root, [path for path, _ in batch])
             if reference := next((by_id[key] for referrer, key in batch if referrer in visible), None):
