@@ -526,9 +526,11 @@ def register_rest_facade(
                     retained_identity = None
                     injected = (vault_root, source_schema) if _cmd.needs_schema else (vault_root,)
 
-                    def boundary_view(bound) -> tuple[tuple, bool]:
+                    def boundary_view(bound, require_details: bool = False) -> tuple[tuple, bool]:
                         with request_budget.checking(check) if check is not None else nullcontext():
-                            return authorization_transport.connector_release_view(vault_root, bound)
+                            return authorization_transport.connector_release_view(
+                                vault_root, bound, require_details=require_details,
+                            )
 
                     def invoke_bound(bound, arguments) -> Any:
                         # Canonical audience at the REST boundary (design D5): a
@@ -592,7 +594,7 @@ def register_rest_facade(
                                     candidate = None
                             response = (await run_exact_receipt_work(RestJSONResponse, cli_ops.envelope(True, data=candidate))
                                         if delivery.reference_found else None)
-                            if (await run_exact_receipt_work(boundary_view, bound))[0] != revision:
+                            if (await run_exact_receipt_work(boundary_view, bound, delivery.stored_details))[0] != revision:
                                 return None
                             if not await run_exact_receipt_work(write_intake_access.can_release, bound):
                                 return None
@@ -654,7 +656,7 @@ def register_rest_facade(
                         protected_delivery = signed and delivery.needs_release
 
                         def check_boundary() -> None:
-                            final_revision, final_unrestricted = boundary_view(bound_principal)
+                            final_revision, final_unrestricted = boundary_view(bound_principal, delivery.stored_details)
                             if final_revision != boundary_revision and (
                                 delivery.needs_release or not unrestricted or not final_unrestricted
                             ):

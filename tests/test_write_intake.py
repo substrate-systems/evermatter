@@ -311,31 +311,54 @@ def test_a_resend_while_queued_returns_the_same_receipt_and_commits_once(
     assert len(_pages_titled(vault, "Queued save 2")) == 1
 
 
+@pytest.mark.parametrize("terminal", ["private", "legacy", "expired"])
 def test_a_replay_after_a_stop_that_followed_the_commit_writes_nothing_new(
-    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch, terminal,
 ) -> None:
-    _writer, holder = managers
+    writer, holder = managers
     real_claim, real_finish = write_intake._claim_head, write_intake._finish_applied
     paused = threading.Event()
     paused.set()
     # Hold the drainer, so the test can stop a replay between its commit and its record.
     monkeypatch.setattr(write_intake, "_claim_head", lambda root: 0.05 if paused.is_set() else real_claim(root))
+    command = _command("remember")
+    arguments = _remember_kwargs(vault, 3)
     with _Hold(holder, vault):
-        ref = _send(_command("remember"), vault, _remember_kwargs(vault, 3))["queued_write"]["ref"]
+        ref = _send(command, vault, arguments)["queued_write"]["ref"]
 
     def stop_after_commit(*_args, **_kwargs):
         raise SystemExit("service stopped after the commit, before the intake row was marked")
 
     monkeypatch.setattr(write_intake, "_finish_applied", stop_after_commit)
-    with pytest.raises(SystemExit):
-        write_intake._apply(vault, real_claim(vault))
+    claim = real_claim(vault)
+    with monkeypatch.context() as old_release:
+        if terminal == "legacy":
+            derive = writer_lease._namespaced_idempotency_key
+            old_release.setattr(writer_lease, "_namespaced_idempotency_key", lambda kind, *parts:
+                                derive("explicit" if kind == "intake" else kind, *parts))
+        with pytest.raises(SystemExit):
+            write_intake._apply(vault, claim)
     assert write_intake.read(vault, ref=ref)["queued_write"]["state"] == "applying"
     assert len(_pages_titled(vault, "Queued save 3")) == 1
 
+    with pytest.raises(OpError) as reserved:
+        _send(command, vault, {
+            **arguments, "idempotency_key": write_intake._replay_identity(claim),
+            "idempotency_principal_scope": local_owner_principal(surface="mcp").audience_id,
+        }, scope=None)
+    assert reserved.value.code == "INVALID_IDEMPOTENCY_KEY"
+    if terminal == "expired":
+        now = time.time()
+        monkeypatch.setattr(writer.idempotency, "clock", lambda: now + writer_lease._EXPLICIT_RETRY_TTL_SECONDS + 1)
+
     monkeypatch.setattr(write_intake, "_finish_applied", real_finish)
     paused.clear()
-    applied = _wait_for_state(vault, ref, "applied")
-    assert applied["attempts"] == 2
+    result = _wait_for_state(vault, ref, "failed" if terminal == "expired" else "applied")
+    assert result["attempts"] == 2
+    if terminal == "expired":
+        assert result["error"]["code"] == "MUTATION_OUTCOME_UNKNOWN"
+        assert result["error"]["committed"] is None
+        assert result["arguments"]["content"] == arguments["content"]
     assert len(_pages_titled(vault, "Queued save 3")) == 1
 
 
@@ -1722,13 +1745,21 @@ def test_signed_receipt_counts_keep_their_slot_until_final_authority(vault, monk
     assert write_intake_access.can_release(sender)
 
 
-def test_exact_polling_leaves_capacity_to_accept_and_release_a_new_save(vault, managers, drainer, monkeypatch):
+@pytest.mark.parametrize("clock_rollback", [False, True])
+def test_exact_polling_leaves_capacity_to_accept_and_release_a_new_save(
+    vault, managers, drainer, monkeypatch, clock_rollback,
+):
     _, holder = managers
     sender = replace(local_owner_principal(surface="mcp"),
                      client_binding=ClientBinding("https://issuer.invalid", "client-one"),
                      origin_session=OriginSessionBinding("login-a", "1", "mcp"))
     monkeypatch.setattr(auth_sessions, "origin_login_state_sync",
                         lambda _who, **_kwargs: auth_sessions.OriginLogin.VALID)
+    if clock_rollback:
+        with write_intake._write(vault, create=True) as database:
+            write_intake._add_retry_indexes(database)
+            assert write_intake_access.ensure_index(database)
+        monkeypatch.setattr(drainer, "retry_index_may_miss", lambda: True)
 
     def send_during_poll():
         with write_intake.receipt_delivery() as delivery:
@@ -2842,7 +2873,9 @@ def test_an_unknown_outcome_keeps_its_receipt_after_restart_and_the_queue_moves_
     assert "was not saved" not in noticed["user_summary"]
 
 
-@pytest.mark.parametrize(("different_login", "clock_rollback"), [(False, False), (True, False), (False, True)])
+@pytest.mark.parametrize(("different_login", "clock_rollback"), [
+    (False, None), (True, None), (False, "cache"), (False, "read"),
+])
 def test_a_dismissed_legacy_duplicate_leaves_the_older_receipt_addressable(
     vault, managers, drainer, monkeypatch, different_login, clock_rollback,
 ):
@@ -2886,9 +2919,23 @@ def test_a_dismissed_legacy_duplicate_leaves_the_older_receipt_addressable(
             origin, expiry = database.execute(
                 "SELECT origin, finished_at + origin_ttl FROM intake WHERE id = ?", (first_id,),
             ).fetchone()
-        with monkeypatch.context() as forward:
-            forward.setattr(write_intake, "time", SimpleNamespace(**{**vars(time), "time": lambda: expiry + 1}))
-            assert write_intake.drainer_for(vault).retained_origin(origin) is None
+        future = SimpleNamespace(**{**vars(time), "time": lambda: expiry + 1})
+        if clock_rollback == "cache":
+            with monkeypatch.context() as forward:
+                forward.setattr(write_intake, "time", future)
+                assert write_intake.drainer_for(vault).retained_origin(origin) is None
+        else:
+            read_answer = write_intake.Admission._stored_answer
+
+            def briefly_expired(admission):
+                monkeypatch.setattr(write_intake.Admission, "_stored_answer", read_answer)
+                with monkeypatch.context() as forward:
+                    forward.setattr(write_intake, "time", future)
+                    answer = read_answer(admission)
+                    assert answer is None
+                    return answer
+
+            monkeypatch.setattr(write_intake.Admission, "_stored_answer", briefly_expired)
         monkeypatch.setattr(write_intake, "time", SimpleNamespace(**{**vars(time), "time": lambda: now - 45}))
     later_ref = write_intake.ref_for(later_id)
     assert _send(remember, vault, arguments, principal=later)["queued_write"]["ref"] == later_ref
@@ -3272,7 +3319,7 @@ def test_a_requeue_whose_work_may_still_commit_keeps_its_identity_marked(vault: 
     assert (state, marked) == ("queued", 1)
 
 
-def test_an_uncertain_replay_marks_its_identity_before_it_ends(
+def test_an_uncertain_replay_marks_its_identity_and_waits_for_proof_before_another_execution(
     vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # The store may still commit the replay's work after the replay ends; the mark must already be
@@ -3302,6 +3349,9 @@ def test_an_uncertain_replay_marks_its_identity_before_it_ends(
         holder, vault, lambda: _send(_command("remember"), vault, _remember_kwargs(vault, 32)),
         monkeypatch=monkeypatch, then=install,
     )
-    _wait_for_state(vault, receipt["queued_write"]["ref"], "applied")
+    failed = _wait_for_state(vault, receipt["queued_write"]["ref"], "failed")
     assert marked_at_requeue[0] == 1
-    assert len(_pages_titled(vault, "Queued save 32")) == 1
+    assert failed["error"]["code"] == "MUTATION_OUTCOME_UNKNOWN"
+    assert failed["error"]["committed"] is None
+    assert failed["arguments"]["title"] == "Queued save 32"
+    assert not _pages_titled(vault, "Queued save 32")

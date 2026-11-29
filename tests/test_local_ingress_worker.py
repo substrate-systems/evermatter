@@ -869,7 +869,9 @@ async def test_signed_rest_checks_receipt_authority_at_delivery(
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("revoke_during", ["observer", "render", "boundary", "exact-boundary", "body", "lifecycle"])
+@pytest.mark.parametrize("revoke_during", [
+    "observer", "render", "boundary", "exact-boundary", "body", "lifecycle", "policy-rollback",
+])
 async def test_signed_rest_receipts_use_live_authority_and_send_before_telemetry(
     real_worker: _RealWorker, vault: Path, monkeypatch: pytest.MonkeyPatch, revoke_during: str,
 ) -> None:
@@ -878,6 +880,7 @@ async def test_signed_rest_receipts_use_live_authority_and_send_before_telemetry
     import threading
 
     from exomem import (
+        access,
         auth_sessions,
         latency_watch,
         server_rest,
@@ -892,10 +895,15 @@ async def test_signed_rest_receipts_use_live_authority_and_send_before_telemetry
     ref = write_intake.ref_for(identifier)
     revoked, observing, resume_observer = threading.Event(), threading.Event(), threading.Event()
     rendered = threading.Event()
+    detail_prepared = threading.Event()
     bodies = []
     render, observe = server_rest.RestJSONResponse.render, latency_watch.observe
     revalidate = auth_sessions.origin_login_state_sync
     cache_identity = connector_boundary.cache_identity
+    access_file = access.access_config_path(vault)
+    restricted = "excluded: ['Unrelated/**']\n"
+    if revoke_during == "policy-rollback":
+        access_file.write_text(restricted, encoding="utf-8")
 
     def authority(who, *, require_owner=False):
         if require_owner and revoked.is_set():
@@ -903,13 +911,16 @@ async def test_signed_rest_receipts_use_live_authority_and_send_before_telemetry
         return revalidate(who, require_owner=require_owner)
 
     def read_receipts(_command, vault, **kwargs):
+        if revoke_during == "policy-rollback":
+            access_file.write_text("excluded: []\n", encoding="utf-8")
         caller = principal_module.effective_principal()
         with write_intake._write(vault, create=True) as database:
             assert write_intake_access.ensure_index(database)
             database.execute(
-                "INSERT OR IGNORE INTO intake (id, command, principal, state, accepted_at, updated_at, next_attempt_at) "
-                "VALUES (?, 'remember', ?, 'queued', 1, 1, 1)",
-                (identifier, json.dumps(write_intake.principal_record(caller))),
+                "INSERT OR IGNORE INTO intake "
+                "(id, command, principal, state, accepted_at, updated_at, next_attempt_at, arguments) "
+                "VALUES (?, 'remember', ?, 'queued', 1, 1, 1, ?)",
+                (identifier, json.dumps(write_intake.principal_record(caller)), '{"title":"Prior fixture detail"}'),
             )
         return write_intake.read(vault, ref=kwargs.get("ref"), principal=caller)
 
@@ -922,6 +933,9 @@ async def test_signed_rest_receipts_use_live_authority_and_send_before_telemetry
             marker_dir = lifecycle._tombstone_root(vault)
             marker_dir.mkdir(parents=True, exist_ok=True)
             (marker_dir / "fixture.json").write_text("{}", encoding="utf-8")
+        if revoke_during == "policy-rollback" and "Prior fixture detail" in json.dumps(content):
+            detail_prepared.set()
+            access_file.write_text(restricted, encoding="utf-8")
         return render(response, content)
 
     def host_identity(vault, caller):
@@ -953,7 +967,7 @@ async def test_signed_rest_receipts_use_live_authority_and_send_before_telemetry
     monkeypatch.setattr(connector_boundary, "cache_identity", host_identity)
     monkeypatch.setattr(latency_watch, "observe", observe_list)
     async with _real_doors(real_worker) as doors:
-        exact = revoke_during in {"exact-boundary", "body", "lifecycle"}
+        exact = revoke_during in {"exact-boundary", "body", "lifecycle", "policy-rollback"}
         arguments = {"mode": "queued-write"}
         if exact:
             arguments["ref"] = ref
@@ -984,6 +998,8 @@ async def test_signed_rest_receipts_use_live_authority_and_send_before_telemetry
             elif exact:
                 assert initial.json()["error"]["code"] == "QUEUED_WRITE_NOT_FOUND"
                 assert ref not in initial.text
+                if revoke_during == "policy-rollback":
+                    assert detail_prepared.is_set()
             elif revoke_during != "observer":
                 assert initial.json()["error"]["code"] == "AUTHORIZATION_SESSION_UNAVAILABLE"
                 assert ref not in initial.text

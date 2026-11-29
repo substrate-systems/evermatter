@@ -28,7 +28,6 @@ from mcp.shared.message import ServerMessageMetadata, SessionMessage
 from mcp.types import jsonrpc_message_adapter
 
 from .. import (
-    access,
     auth_sessions,
     capabilities,
     request_budget,
@@ -43,7 +42,7 @@ from ..command_surface import (
     mcp_request_correlation,
 )
 from ..log_events import log_event
-from . import authorization_sessions, connector_boundary, lifecycle, policy
+from . import authorization_sessions, connector_boundary, policy
 from . import principal as principal_module
 from .authorization_request import (
     INVALID_CREDENTIAL,
@@ -692,16 +691,17 @@ def submit_exact_observation(observation: Callable[[], None]) -> None:
         pass
 
 
-def connector_release_view(root: Path, principal: principal_module.RequestPrincipal) -> tuple[tuple, bool]:
+def connector_release_view(
+    root: Path, principal: principal_module.RequestPrincipal, *, require_details: bool = False,
+) -> tuple[tuple, bool]:
     request_budget.checkpoint()
     with (
         state_paths.outside_resolution_scope(), state_paths.resolution_scope(),
         policy.outside_request_policy_snapshot(), policy.request_policy_snapshot(),
     ):
         revision = connector_boundary.cache_identity(root, principal)
-        if write_intake_access.needs_authoritative_release(principal):
-            revision += (policy.load(root).fingerprint, access.publication_policy_exclusions(root),
-                         lifecycle.receipt_markers_absent(root, request_budget.checkpoint))
+        if require_details and not write_intake.stored_receipt_details_admitted(root, principal):
+            raise AuthorizationContextUnavailable
         view = revision, connector_boundary.unrestricted(root, principal)
     request_budget.checkpoint()
     return view
@@ -784,8 +784,8 @@ class AuthorizationSessionMiddleware(Middleware):
                             raise AuthorizationContextUnavailable
                         scopes.enter_context(retained_report_admission(retained_identity))
 
-                    def boundary_view() -> tuple[tuple, bool]:
-                        return connector_release_view(self.vault_root, bound)
+                    def boundary_view(*, require_details: bool = False) -> tuple[tuple, bool]:
+                        return connector_release_view(self.vault_root, bound, require_details=require_details)
 
                     boundary_revision, unrestricted = await anyio.to_thread.run_sync(boundary_view)
                 except AuthorizationContextUnavailable as error:
@@ -815,7 +815,7 @@ class AuthorizationSessionMiddleware(Middleware):
                             with surface, principal_module.request_scope(bound):
                                 notice = delivery.pending_notice()
                                 may_name = delivery.check_release(bound, has_notice=notice is not None)
-                                if boundary_view()[0] != boundary_revision:
+                                if boundary_view(require_details=delivery.stored_details)[0] != boundary_revision:
                                     raise AuthorizationContextUnavailable
                                 if may_name:
                                     may_name = delivery.check_release(bound, has_notice=notice is not None)
@@ -898,7 +898,7 @@ class AuthorizationSessionMiddleware(Middleware):
                 ) as delivery,
             ):
                 candidate = await call_next(context.copy(message=sanitized_message))
-            if (await run_exact_receipt_work(boundary))[0] != revision:
+            if (await run_exact_receipt_work(partial(boundary, require_details=delivery.stored_details)))[0] != revision:
                 return None
             if not await run_exact_receipt_work(write_intake_access.can_release, bound):
                 return None

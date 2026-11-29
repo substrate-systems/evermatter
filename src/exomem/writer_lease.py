@@ -3644,6 +3644,11 @@ class IdempotencyStore:
             return None
         return terminal if isinstance(terminal, Mapping) else None
 
+    def has_identity(self, key: str) -> bool:
+        """Choose an existing replay namespace without reserving or decoding it."""
+        with self._connect() as conn:
+            return conn.execute("SELECT 1 FROM mutations WHERE key = ?", (key,)).fetchone() is not None
+
     def _validate_existing_runtime_paths(self) -> None:
         """Reject attacker-controlled SQLite/pickle paths before opening them."""
         if os.name == "nt":
@@ -3819,6 +3824,7 @@ class IdempotencyStore:
         commit_evidence=None,  # noqa: ANN001
         legacy_graph_pending_proof=None,  # noqa: ANN001
         reconcile_abandoned: bool = False,
+        existing_only: Callable[[], bool] | None = None,
     ) -> Any:
         from . import source_result_custody
 
@@ -3846,6 +3852,7 @@ class IdempotencyStore:
                     commit_evidence=commit_evidence,
                     legacy_graph_pending_proof=legacy_graph_pending_proof,
                     reconcile_abandoned=reconcile_abandoned,
+                    existing_only=existing_only,
                 )
             if disposition == "owner":
                 break
@@ -3857,6 +3864,7 @@ class IdempotencyStore:
                     commit_evidence=commit_evidence,
                     legacy_graph_pending_proof=legacy_graph_pending_proof,
                     reconcile_abandoned=reconcile_abandoned,
+                    existing_only=existing_only,
                 )
                 if waited is _RETRY_IDEMPOTENCY_CLAIM:
                     # The waiter already acquired the new attempt under the SQLite transaction.
@@ -4085,6 +4093,7 @@ class IdempotencyStore:
         commit_evidence=None,
         legacy_graph_pending_proof=None,
         reconcile_abandoned: bool = False,
+        existing_only: Callable[[], bool] | None = None,
     ) -> tuple[str, Any]:
         now = self.clock()
         with self._connect() as conn:
@@ -4121,6 +4130,8 @@ class IdempotencyStore:
                         return disposition
                     if row[4] and _probe_owner_liveness(self.state_dir, row[4]):
                         return disposition
+            if existing_only is not None and existing_only():
+                return "outcome_unknown", None
             self._ensure_private_runtime_state()
             attempt = _new_attempt()
             attempt.reconciling = row is not None
@@ -4491,6 +4502,7 @@ class IdempotencyStore:
         commit_evidence=None,  # noqa: ANN001
         legacy_graph_pending_proof=None,  # noqa: ANN001
         reconcile_abandoned: bool = False,
+        existing_only: Callable[[], bool] | None = None,
     ) -> Any:
         _log_mutation_event("pending", receipt=_receipt_tag(key))
         deadline = self.monotonic() + self.wait_seconds
@@ -4504,6 +4516,7 @@ class IdempotencyStore:
                 commit_evidence=commit_evidence,
                 legacy_graph_pending_proof=legacy_graph_pending_proof,
                 reconcile_abandoned=reconcile_abandoned,
+                existing_only=existing_only,
             )
             if disposition == "owner":
                 return _RETRY_IDEMPOTENCY_CLAIM
@@ -4883,6 +4896,7 @@ def _effective_idempotency_key(
     idempotency_key: str | None,
     principal_scope: str | None,
     implicit_idempotency_scope: str | None = None,
+    intake_replay: bool = False,
 ) -> tuple[str | None, float | None, Any]:
     from .governance.principal import effective_principal
 
@@ -4897,11 +4911,15 @@ def _effective_idempotency_key(
         ).encode()).hexdigest()
         namespace = f"{namespace}\0client:v1:{client}"
     if idempotency_key:
+        # The retired drainer used this exact wire shape in the public explicit namespace.
+        if not intake_replay and re.fullmatch(r"intake:[0-9a-f]{32}(?::[1-9][0-9]*)?", idempotency_key):
+            raise OpError("INVALID_IDEMPOTENCY_KEY", "this idempotency key belongs to the queued-save service",
+                          "Use your original client key or check the queued save by its receipt reference.")
         explicit_namespace = (
             f"{namespace}\0principal:{principal_scope}" if principal_scope else namespace
         )
         return (
-            _namespaced_idempotency_key("explicit", explicit_namespace, idempotency_key),
+            _namespaced_idempotency_key("intake" if intake_replay else "explicit", explicit_namespace, idempotency_key),
             _EXPLICIT_RETRY_TTL_SECONDS,
             None,
         )
@@ -6451,6 +6469,9 @@ class LeaseManager:
                 _ACTIVE_LEASE_MANAGER.reset(manager_token)
         mutation_subject = self._mutation_subject(injected)
         receipt_vault_root = self._receipt_vault_root(injected)
+        from . import write_intake
+
+        intake_replay = write_intake.internal_replay(receipt_vault_root, command.name, idempotency_key)
         digest = _command_digest(command, kwargs)
         if bypass_generic_replay:
             key, expires_after, on_replay = None, None, None
@@ -6463,7 +6484,12 @@ class LeaseManager:
                 idempotency_key=idempotency_key,
                 principal_scope=idempotency_principal_scope,
                 implicit_idempotency_scope=implicit_idempotency_scope,
+                intake_replay=intake_replay is not None,
             )
+            if key is not None and intake_replay is not None and intake_replay.commit_reached:
+                if not self.idempotency.has_identity(key):
+                    # Old drainer attempts hashed the same inputs in the public explicit namespace.
+                    key = f"explicit:{key.partition(':')[2]}"
         # The receipt hooks below are reached only through the idempotent
         # state-machine path; unkeyed writes bypass `IdempotencyStore.run`'s
         # durable receipt protocol.
@@ -7535,6 +7561,7 @@ class LeaseManager:
                         commit_evidence=exact_commit_evidence,
                         legacy_graph_pending_proof=legacy_graph_pending_proof,
                         reconcile_abandoned=command.name == "adoption_studio" and kwargs.get("action") in ("apply", "file"),
+                        existing_only=(lambda: intake_replay.commit_reached) if intake_replay is not None else None,
                 )
 
             result = self._run_absorbing_capture_contention(

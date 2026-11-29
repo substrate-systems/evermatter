@@ -480,6 +480,7 @@ class _Claim:
     generation: int
     origin: str | None
     origin_ttl: float | None
+    commit_reached: bool = False
 
 
 @dataclass
@@ -1126,6 +1127,14 @@ def _replay_identity(claim: _Claim) -> str:
     return f"intake:{claim.id}" if claim.generation == 0 else f"intake:{claim.id}:{claim.generation}"
 
 
+def internal_replay(vault_root: Path | None, command: str, key: str | None) -> _Replay | None:
+    replay = _REPLAY.get()
+    if (replay is not None and replay.vault_root == vault_root and replay.claim.command == command
+            and key == _replay_identity(replay.claim)):
+        return replay
+    return None
+
+
 def _decoded(row: sqlite3.Row) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any] | None]:
     arguments = json.loads(row["arguments"])
     principal = json.loads(row["principal"])
@@ -1200,6 +1209,7 @@ def _claim_head(vault_root: Path) -> _Claim | float | None:
                     generation=generation,
                     origin=row["origin"],
                     origin_ttl=row["origin_ttl"],
+                    commit_reached=bool(row["commit_reached"]) and generation == row["generation"],
                 )
                 break
     except FileNotFoundError:
@@ -1242,9 +1252,9 @@ def _replay(vault_root: Path, claim: _Claim, *, stop: threading.Event | None = N
     Every step from the command lookup to the dispatcher sits in one try, so any error ends
     in a recorded outcome and the row never stays applying behind the queue.
     """
-    from . import auth_sessions, cli_ops
+    from . import auth_sessions, cli_ops, writer_lease
 
-    replay = _Replay(vault_root, claim, stop=stop)
+    replay = _Replay(vault_root, claim, commit_reached=claim.commit_reached, stop=stop)
     token = _REPLAY.set(replay)
     stack = ExitStack()
     try:
@@ -1257,6 +1267,8 @@ def _replay(vault_root: Path, claim: _Claim, *, stop: threading.Event | None = N
         if login is auth_sessions.OriginLogin.UNREADABLE:
             return (QUEUED, LOGIN_UNREADABLE)
         if login is auth_sessions.OriginLogin.NOT_VALID:
+            if claim.commit_reached:
+                raise writer_lease._mutation_outcome_unknown_error()
             return (FAILED, LOGIN_REVOKED, {
                 "code": LOGIN_REVOKED,
                 "message": "the login that sent this save has ended, so the service did not apply it",
@@ -1280,6 +1292,7 @@ def _replay(vault_root: Path, claim: _Claim, *, stop: threading.Event | None = N
             command,
             *injected,
             idempotency_key=_replay_identity(claim),
+            public_idempotency_key=None,
             idempotency_principal_scope=principal.audience_id,
             # Receipts require a UUID request id; one per attempt, derived from the save.
             mutation_request_id=str(uuid.uuid5(_REQUEST_NAMESPACE, f"{claim.id}:{claim.attempts}")),
@@ -1503,11 +1516,14 @@ class Admission:
             # A known receipt must still answer if the legacy database is temporarily unavailable.
             self.drainer.prepare_retained_origins(retry_deadline, work_deadline=retry_work_deadline)
             retained = self.drainer.retained_origin(self.origin)
-            if retained is not None and retained != known:
+            if retained is not None:
                 answer = self._known_answer(*retained)
                 if answer is not None:
                     return answer
-            elif retained is None and self.drainer.retry_index_may_miss():
+                if retained == known:
+                    # The store and cache disagreed twice about this claim's expiry.
+                    raise _scoped_retry_unavailable()
+            elif retained is None and self.drainer.retry_index_may_miss() and self._durable_claim_exists():
                 answer = self._known_answer(None, None)
                 if answer is not None:
                     return answer
@@ -1616,23 +1632,34 @@ class Admission:
             self._check_receipt_access()
         return answer
 
+    def _durable_claim_exists(self) -> bool:
+        """Check retry identity before borrowing capacity to read a receipt."""
+        try:
+            with _bounded_receipt_snapshot(self.drainer.vault_root) as conn:
+                return self._latest_retained_sequence(conn, time.time()) is not None
+        except (OSError, sqlite3.Error, OpError) as error:
+            raise _scoped_retry_unavailable() from error
+
+    def _latest_retained_sequence(self, conn: sqlite3.Connection, now: float) -> int | None:
+        open_row = conn.execute(
+            "SELECT seq FROM intake WHERE origin = ? AND state IN ('queued', 'applying')", (self.origin,),
+        ).fetchone()
+        # The first read pins the WAL snapshot. Later statements need no lock wait.
+        conn.execute("PRAGMA busy_timeout=0")
+        if open_row is not None:
+            return open_row["seq"]
+        return write_intake_access.latest_retained_retry_sequence(conn, self.origin, now)
+
     def _stored_answer(self) -> dict[str, Any] | None:
         # A missing database leaves the indexed receipt as the only available evidence.
         with _bounded_receipt_snapshot(self.drainer.vault_root) as conn:
             now = time.time()
             # A cached claim proves that executing again is unsafe. Its terminal can
             # be stale after a dismissal, another settlement or a wall-clock rollback.
-            row = conn.execute(
-                f"SELECT {_RETRY_BINDING_COLUMNS} FROM intake WHERE origin = ? AND state IN ('queued', 'applying')",
-                (self.origin,),
-            ).fetchone()
-            # The first read pins the WAL snapshot. Later statements need no lock wait.
-            conn.execute("PRAGMA busy_timeout=0")
-            if row is None:
-                sequence = write_intake_access.latest_retained_retry_sequence(conn, self.origin, now)
-                row = conn.execute(f"SELECT {_RETRY_BINDING_COLUMNS} FROM intake WHERE seq = ?", (sequence,)).fetchone()
-            if row is None:
+            sequence = self._latest_retained_sequence(conn, now)
+            if sequence is None:
                 return None
+            row = conn.execute(f"SELECT {_RETRY_BINDING_COLUMNS} FROM intake WHERE seq = ?", (sequence,)).fetchone()
             scopes = self.receipt_scopes
             exact = write_intake_access.row_matches(row, scopes)
             owned = exact or write_intake_access.row_matches(
@@ -1944,6 +1971,7 @@ class ReceiptDelivery:
     notice: Admission | None = None
     reference_started: float | None = None
     reference_found: bool = False
+    stored_details: bool = False
     reference_renderer: Callable[[Any], Any] | None = None
     read_reservation: write_intake_access._ReferenceIssuerReservation | None = None
     counts: bool = False
@@ -2147,14 +2175,27 @@ def _stored_details_admitted(root: Path, who: RequestPrincipal | None) -> bool:
     """Stored display text carries no disclosure proof for a restricted login."""
     if who is None or who.administrative_ingress or who.origin_session is None:
         return True
-    from . import access, state_paths
-    from .governance import egress, lifecycle, policy
+    from . import state_paths
+    from .governance import policy
 
     with state_paths.outside_resolution_scope(), policy.outside_request_policy_snapshot():
-        exclusions = access.publication_policy_exclusions(root)
-        return (exclusions is not None and not exclusions[1]
-                and lifecycle.receipt_markers_absent(root, request_budget.checkpoint)
-                and egress.unrestricted_source_access(root, purpose=who.purpose, principal=who))
+        admitted = stored_receipt_details_admitted(root, who)
+    delivery = _RECEIPT_DELIVERY.get()
+    if admitted and delivery is not None and write_intake_access.needs_authoritative_release(who):
+        delivery.stored_details = True
+    return admitted
+
+
+def stored_receipt_details_admitted(root: Path, who: RequestPrincipal) -> bool:
+    """Opaque stored details need a current unrestricted disclosure basis."""
+    from . import access
+    from .governance import egress, lifecycle, policy
+
+    exclusions = access.publication_policy_exclusions(root)
+    return (exclusions is not None and not exclusions[1]
+            and lifecycle.receipt_markers_absent(root, request_budget.checkpoint)
+            and egress.policy_empty_without_writer(root, policy.load(root))
+            and egress.unrestricted_content_access(root, who))
 
 
 def _receipt_columns(*, full: bool, details: bool) -> str:
