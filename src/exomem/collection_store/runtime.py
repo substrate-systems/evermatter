@@ -2695,19 +2695,21 @@ class StoreServer:
         try:
             if not store_mode.store_mode_for_reads(self.root):
                 return IMPORT_RETRY_SECONDS
+            if self._anchor_inbox.pending():
+                with (principal.library_scope(), preview_store(self.root, self.runtime) as writer,
+                      projector._holding_boundary(self.root, "retain-unit-anchors")):
+                    unit_anchors.persist(self._anchor_inbox, writer)
             if self._anchor_check is not None and self._anchor_check[1].done():
                 request, check = self._anchor_check
                 checked, authority = check.result()
                 if time.monotonic() - checked > self.manager._mutation_timeout_seconds:
                     authority = unit_anchors.Outcome.RETRY
                 with principal.library_scope(), preview_store(self.root, self.runtime) as writer:
-                    unit_anchors.run(writer, request, authority)
+                    landed = unit_anchors.run(writer, request, authority)
+                if landed:
+                    self._anchor_batch = deque(item for item in self._anchor_batch if item.unit_ref not in landed)
                 self._anchor_check = None
                 return 0.0
-            if self._anchor_inbox.pending():
-                with (principal.library_scope(), preview_store(self.root, self.runtime) as writer,
-                      projector._holding_boundary(self.root, "retain-unit-anchors")):
-                    unit_anchors.persist(self._anchor_inbox, writer)
             if self._anchor_check is not None:
                 return IMPORT_IDLE_SECONDS
             if not self._anchor_batch:

@@ -148,8 +148,8 @@ def note_written_pages(root: Path, pages: Iterable[tuple[str, PlannedWrite]]) ->
 
 
 def persist(inbox: AnchorInbox, writer) -> bool:
-    """Retain one batch in the owner store before releasing its mailbox slots."""
-    if not (requests := inbox.batch(BATCH_LIMIT)):
+    """Retain one mailbox snapshot without splitting an accepted hand-off."""
+    if not (requests := inbox.batch(HANDOFF_LIMIT)):
         return False
     if not writer.connection.execute(
         "SELECT 1 FROM sqlite_schema WHERE name = 'store_unit_anchor_requests'",
@@ -241,7 +241,6 @@ class PendingAnchor:
 
 
 class Outcome(Enum):
-    LANDED = auto()
     ENDED = auto()
     EXPIRED = auto()
     RETRY = auto()
@@ -309,8 +308,8 @@ def _session_failure(root: Path, who: RequestPrincipal, now: int) -> Outcome | N
     return None
 
 
-def run(writer: CollectionWriter, request: PendingAnchor, authority: RequestPrincipal | Outcome) -> None:
-    """Settle one admitted request, leaving an unsuccessful retry durably scheduled."""
+def run(writer: CollectionWriter, request: PendingAnchor, authority: RequestPrincipal | Outcome) -> frozenset[str] | None:
+    """Settle one due attempt and return refs landed by its commit."""
     from ..collection_store.edit_back import SETTLE_SECONDS
     from . import projector
 
@@ -321,6 +320,7 @@ def run(writer: CollectionWriter, request: PendingAnchor, authority: RequestPrin
         return  # A different saver could have landed this same anchor.
     now = time.time()
     (expires_at,) = current
+    outcome: Outcome | tuple[AnchorLanding, ...]
     if expires_at is not None and expires_at <= now:
         outcome = Outcome.EXPIRED
     elif authority is Outcome.EXPIRED:
@@ -328,9 +328,12 @@ def run(writer: CollectionWriter, request: PendingAnchor, authority: RequestPrin
     elif isinstance(authority, Outcome):
         outcome = authority
     else:
-        outcome = _apply(writer, request.unit_ref, authority, now)
-    if outcome is Outcome.LANDED:
-        return
+        outcome = _apply(writer, request, authority, now)
+    if isinstance(outcome, tuple):
+        return frozenset(
+            reference for landing in outcome for reference in (landing.old_ref, landing.legacy_ref)
+            if reference is not None
+        )
     with (projector._holding_boundary(writer.root, "settle-unit-anchor"),
           writer.handle.transaction(collection_free=True) as tx):
         if outcome is Outcome.RETRY:
@@ -349,15 +352,19 @@ def run(writer: CollectionWriter, request: PendingAnchor, authority: RequestPrin
                     INSERT INTO store_meta (key, value) VALUES (?, '1')
                     ON CONFLICT(key) DO UPDATE SET value = CAST(value AS INTEGER) + 1
                 """, (_TERMINAL_COUNTER_PREFIX + outcome.name.lower(),))
+    return None
 
 
-def _apply(writer: CollectionWriter, unit_ref: str, who: RequestPrincipal, now: float) -> Outcome:
+def _apply(
+    writer: CollectionWriter, request: PendingAnchor, who: RequestPrincipal, now: float,
+) -> Outcome | tuple[AnchorLanding, ...]:
     from .. import held_fs, memory_refs, request_budget, vault
     from ..collection_store.edit_back import SETTLE_SECONDS
     from ..governance import egress, policy
     from . import batch, ownership, projector, read, write
 
     root = writer.root
+    unit_ref = request.unit_ref
     parent = semantic_units.fingerprint_bound_parent(unit_ref)
     if parent is None or writer.connection.execute(
         "SELECT 1 FROM store_unit_aliases WHERE old_ref = ?", (unit_ref,),
@@ -394,10 +401,10 @@ def _apply(writer: CollectionWriter, unit_ref: str, who: RequestPrincipal, now: 
             with policy.request_policy_snapshot():
                 if not egress.quick_page_visible(root, rel):
                     return Outcome.ENDED
-                prepared = _prepare(root, writer.connection, rel, unit_ref, page.body, page.meta.revision)
+                prepared = _prepare(root, writer.connection, rel, request, page.body, page.meta.revision, now)
             if prepared is None:
                 return Outcome.ENDED
-            text, landing = prepared
+            text, landings = prepared
             with projector._holding_boundary(root, "unit-anchor"):
                 if failure := _session_failure(root, who, int(time.time())):
                     return failure
@@ -405,7 +412,7 @@ def _apply(writer: CollectionWriter, unit_ref: str, who: RequestPrincipal, now: 
                     return Outcome.RETRY
                 batch.commit_batch(
                     writer, [vault.PlannedWrite(root / rel, text)], vault_root=root,
-                    lifecycle=batch.Lifecycle(expect={rel: expect}), anchor_landings=(landing,),
+                    lifecycle=batch.Lifecycle(expect={rel: expect}), anchor_landings=landings,
                     post_commit_fanout=False, commit_point=False,
                 )
     except (held_fs.HeldFsError, OSError, projector.BoundaryBusy, write.StoreConflict,
@@ -417,29 +424,53 @@ def _apply(writer: CollectionWriter, unit_ref: str, who: RequestPrincipal, now: 
         if error.code != "DUPLICATE_SEMANTIC_ANCHOR":
             raise
         return Outcome.ENDED
-    return Outcome.LANDED
+    return landings
 
 
 def _prepare(
-    root: Path, tx: Connection, rel: str, unit_ref: str, raw: bytes, revision: int,
-) -> tuple[str, AnchorLanding] | None:
+    root: Path, tx: Connection, rel: str, request: PendingAnchor, raw: bytes, revision: int, now: float,
+) -> tuple[str, tuple[AnchorLanding, ...]] | None:
     from .. import observe_memory, semantic_index
 
     text = raw.decode("utf-8")
     state = semantic_index.selected_parent_index_state(root, rel, source=text)
     # A queued request may use only a reference issued from these exact bytes.
     # The legacy resolver can still read a fingerprint, which may have renumbered.
-    unit = next((unit for unit in state.document.units if unit.unit_ref == unit_ref), None)
-    if unit is None or unit.anchor is not None:
+    unanchored = {unit.unit_ref: unit for unit in state.document.units if unit.unit_ref and unit.anchor is None}
+    if request.unit_ref not in unanchored:
         return None
+    # An anchor changes the page image. Land other retained refs that the same
+    # authority saved from this image before any of their addresses become stale.
+    siblings = tx.execute("""
+        SELECT pending.unit_ref FROM json_each(?) AS wanted
+        CROSS JOIN store_unit_anchor_requests AS pending
+            ON pending.unit_ref = wanted.value AND pending.principal_key = ?
+        LEFT JOIN store_unit_aliases AS alias ON alias.old_ref = pending.unit_ref
+        WHERE pending.unit_ref != ? AND alias.old_ref IS NULL
+          AND (pending.expires_at IS NULL OR pending.expires_at > ?)
+        ORDER BY pending.next_attempt_at, pending.requested_at, pending.unit_ref
+        LIMIT ?
+    """, (json.dumps(list(unanchored)), request.principal_key, request.unit_ref, now, HANDOFF_LIMIT - 1))
+    refs = {request.unit_ref, *(ref for (ref,) in siblings)}
+    selected = tuple((ref, unit) for ref, unit in unanchored.items() if ref in refs)
     names = NameReservations(revision, lambda proposed: reserved_names(tx, state.document.parent_ref, proposed))
     page = observe_memory._RelationshipPage(text, state, historical_names=names)
     # Existing orphan identities still own their anchor names.
     page.reserve_names(relationships.anchor_names(tx, (rel,)).get(rel, set()))
-    anchor = page.anchor(unit)
-    landing = AnchorLanding.proposed(unit_ref, rel, anchor, state.parent_ref, require_projected=True,
-                                     semantic_fingerprint=unit.fingerprint)
-    return observe_memory._splice_relationship_anchors(page), landing
+    try:
+        anchors = page.anchor_many(tuple(unit for _, unit in selected))
+    except OpError as error:
+        if len(selected) == 1 or error.code != "DUPLICATE_SEMANTIC_ANCHOR":
+            raise
+        # Allocation has not staged any edits. Let the due request try its own name.
+        selected = ((request.unit_ref, unanchored[request.unit_ref]),)
+        anchors = page.anchor_many((unanchored[request.unit_ref],))
+    landings = tuple(
+        AnchorLanding.proposed(ref, rel, anchor, state.parent_ref, require_projected=True,
+                               semantic_fingerprint=unit.fingerprint)
+        for (ref, unit), anchor in zip(selected, anchors, strict=True)
+    )
+    return observe_memory._splice_relationship_anchors(page), landings
 
 
 def land(tx: Connection, landings: tuple[AnchorLanding, ...]) -> None:
