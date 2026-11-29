@@ -1045,6 +1045,43 @@ def test_a_note_citing_a_classified_source_carries_and_then_inherits_its_classes
     assert stored_note()[1] == frozenset({"health", "financial", "identity"})
 
 
+def test_a_rename_that_repairs_its_citers_links_keeps_them_bound(served, writer):  # noqa: F811
+    """The link repair re-keys the binding instead of dropping it, so a later class still reaches the citer."""
+    from exomem.governance.principal import library_scope
+    from exomem.vault_store import page_lifetimes, page_sensitivity
+
+    cited, renamed = "Knowledge Base/Notes/Assay.md", "Knowledge Base/Notes/Assay results.md"
+    citer = "Knowledge Base/Notes/Assay summary.md"
+    with library_scope():
+        vault_module.batch_atomic_write(
+            [planned(served, cited, "---\ntype: note\nsensitivity: [health]\n---\n# Assay\n")],
+            vault_root=served, post_commit_fanout=False)
+        derivation.drain(served, writer)
+        vault_module.batch_atomic_write(
+            [planned(served, citer, "---\ntype: note\nsources: ['[[Assay]]']\n---\n# Assay summary\n")],
+            vault_root=served, post_commit_fanout=False)
+        derivation.drain(served, writer)
+        moved = commands.op_move_file(served, cited, renamed)
+        assert moved.get("outcome", "committed") != "refused", moved
+        derivation.drain(served, writer)
+
+    def citer_state():
+        with read.request_snapshot(served), read.snapshot(served) as view:
+            body = view.page(citer).body.decode()
+            identity = page_lifetimes.by_path(view.connection, [citer])[citer].identity
+            proof = page_sensitivity.current(view.connection, [(citer, identity)]).get((citer, identity))
+        return body, None if proof is None else proof.classes.effective
+
+    body, effective = citer_state()
+    assert "[[Assay results]]" in body and effective == frozenset({"health"}), body
+    with library_scope():
+        classified = commands.op_classify_page(served, path=renamed, sensitivity=["health", "financial"],
+                                               reason="add the billing class")
+        assert classified.get("outcome", "committed") != "refused", classified
+        derivation.drain(served, writer)
+    assert citer_state()[1] == frozenset({"health", "financial"})
+
+
 def test_a_class_on_a_page_the_graph_does_not_index_is_refused(served, writer):  # noqa: F811
     """No dependent could inherit it, so the write says where to save the page instead."""
     import pytest

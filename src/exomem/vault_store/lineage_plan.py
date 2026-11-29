@@ -131,10 +131,11 @@ def plan(
 
     def target_of(claim: str) -> str | None:
         if claim not in resolved:
-            path = visibility.locate(claim)
+            # The snapshot predates the batch's moves: a page is still held at the path it moves from.
+            path = _held_path(visibility, moves, claim)
             resolved[claim] = None
             if path is not None and visibility.readable(path):
-                page = page_lifetimes.by_path(tx, [moves.get(path, path)]).get(moves.get(path, path))
+                page = page_lifetimes.by_path(tx, [path]).get(path)
                 if page is not None:
                     resolved[claim] = page.identity
                     reads.setdefault(page.identity, page)
@@ -295,13 +296,27 @@ def _mechanical(
     return True
 
 
+def _held_path(visibility: Visibility, moves: Mapping[str, str], reference: str) -> str | None:
+    """The path at this snapshot of the page a reference names once the batch's moves land.
+
+    A name the batch gives a page resolves to the page's current path, so a link a move repairs names the
+    page that moved.
+    """
+    arriving = {new: old for old, new in moves.items()}
+    path = visibility.locate(reference)
+    if path is None and arriving:
+        wanted = lineage_claims.key(reference)
+        path = next((new for new in arriving if wanted in {
+            lineage_claims.key(new.removesuffix(".md")), lineage_claims.key(new.removesuffix(".md").rsplit("/", 1)[-1]),
+        }), None)
+    return None if path is None else arriving.get(path, path)
+
+
 def _identity_for(tx: Connection, visibility: Visibility, moves: Mapping[str, str], reference: str) -> str | None:
     """The store identity a reference names at this snapshot, following the batch's moves."""
-    path = visibility.locate(reference)
-    if path is None:
+    held = _held_path(visibility, moves, reference)
+    if held is None:
         return None
-    arriving = {new: old for old, new in moves.items()}
-    held = arriving.get(path, path)
     page = page_lifetimes.by_path(tx, [held]).get(held)
     return page.identity if page is not None else None
 

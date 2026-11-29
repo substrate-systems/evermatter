@@ -14,7 +14,7 @@
 
 ## 2. Carry-over at authored writes
 
-- [ ] 2.1 Add carry-over to every authored write: one plan, applied to the planned bytes in the store batch path before the access gates, so validation and commit judge the same bytes. Bind only authorized resolutions. Resolve claims that have no target again on each authored write.
+- [x] 2.1 Add carry-over to every authored write: one plan, applied to the planned bytes in the store batch path before the access gates, so validation and commit judge the same bytes. Bind only authorized resolutions. Resolve claims that have no target again on each authored write.
 - [x] 2.2 Accept `sources` on `add_record` and `edit_record`, within each tool's schema byte ceiling.
 - [x] 2.3 Add the one-line `sources` prompt to read results that release a page with effective classes.
 - [x] 2.4 Teach agents, in the scaffold references and the capture skill, to name in `sources` or `links` every page whose content a write uses.
@@ -29,7 +29,7 @@
 - [ ] 3.5 Check current class scopes and exact representation availability before projected ranking or reduction.
 - [x] 3.6 Refuse a class on a page outside the graph with `SENSITIVITY_PAGE_UNTRACKED`; list already-classified pages outside the graph in the release check.
 - [x] 3.7 Report unresolved legacy derivation claims and withhold them from class-policy reads until owner verification.
-- [ ] 3.8 Make `write.commit` plan, carry over and stage any change that no planner planned, so every writer (importer, held-item resolution, repairs) gets the producer; the importer defers on the retryable pending code. Prove that alias repair, initialization and binary moves either change no class input or prepare.
+- [x] 3.8 Make `write.commit` plan, carry over and stage any change that no planner planned, so every writer (importer, held-item resolution, repairs) gets the producer; the importer defers on the retryable pending code. Prove that alias repair, initialization and binary moves either change no class input or prepare.
 - [x] 3.9 Bind each input's identity, path, revision and class generation, the lineage head, the policy revision and the claim-rule digest. Recheck them inside every commit and raise the store conflict that the batch maps.
 - [x] 3.10 Give the preparation slot a tenure and a lease that runs from the seal or last touch, never during a walk, and a named in-boundary staging budget of about 30 ms. The requester discards on refusal, the runner discards abandoned slots and advances walking slots between requests.
 - [x] 3.11 Build carry-forward as a compare-and-set of path and revision in the transaction that runs the pending check. Count pages it leaves unresolved in status, and give maintenance a per-page re-derive.

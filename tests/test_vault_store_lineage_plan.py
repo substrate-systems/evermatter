@@ -249,3 +249,25 @@ def test_the_runner_walks_a_slot_its_requester_left_unsealed(stored, writer):  #
             pass
     write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "raise", lineage_preparation=staged.preparation,
                                            puts=(write.PagePut(SOURCE, raised.encode()),), lineage_planned=True))
+
+
+def test_a_claim_with_no_target_resolves_again_on_the_next_authored_write(stored, writer):  # noqa: F811
+    from exomem.vault_store import lineage_stage
+
+    with read.request_snapshot(stored), read.snapshot(stored) as view:
+        base, = view.connection.execute("SELECT generation FROM lineage_head").fetchone()
+    early = _plan(stored, [lineage_plan.PageWrite(NOTE, None, _note("Clinic visit"))], visibility=_visibility([]))
+    assert early.births == {NOTE: ((lineage_claims.key("Clinic visit"), None),)}
+    with derivation.scope(stored):
+        staged = lineage_stage.prepare(writer.handle.transaction, early, base_generation=base, commit_paths=[NOTE],
+                                       budget_seconds=5)
+    write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "early", lineage_preparation=staged.preparation,
+                                           puts=(write.PagePut(NOTE, _note("Clinic visit").encode()),),
+                                           lineage_planned=True))
+    write.commit(writer, put(SOURCE, b"---\ntype: source\nsensitivity: [health]\n---\n# Clinic visit\n"))
+    derivation.drain(stored, writer)
+
+    edited = _plan(stored, [lineage_plan.PageWrite(NOTE, _note("Clinic visit"), _note("Clinic visit", prose="More."))],
+                   visibility=_visibility([SOURCE]))
+    assert edited.refusals() == {NOTE: frozenset({"health"})}
+    assert edited.needs_preparation
