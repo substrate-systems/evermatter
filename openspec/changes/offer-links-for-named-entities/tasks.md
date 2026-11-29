@@ -15,8 +15,8 @@ Each task names its check. Run the scoped suites while building and the full cor
 
 ## 2. Observe relevant due delivery
 
-- [x] 2.1 Record on the `working_set.relevant_due` span whether activation attached a due candidate and the candidate's category, as integer span fields. Check: a ledger row for an activation that attached an ownership question shows it, and one without a candidate shows none. This supplies the server half of `surface-relevant-due-items` task 3.2.
-  Evidence: `tests/test_activate_context_surface.py::test_the_ledger_row_shows_whether_activation_attached_a_due_candidate_and_its_category` reads the `working_set.relevant_due` span of the call ledger after an activation that attached a due prediction check. The span fields are `{"attached": 1, "attached_prediction_window": 1}`. After the candidate is withheld, the span has neither key. The test uses a prediction check, because an ownership question needs the ownership fixtures; the field key is derived from the category, so both categories take the same path.
+- [x] 2.1 Record whether the final activation response carries a due item and its category, in the call ledger’s `activation_result`. This supplies the server half of `surface-relevant-due-items` task 3.2.
+  Evidence: `test_the_ledger_row_shows_whether_activation_delivered_a_due_item_and_its_category` checks a delivered prediction check and a response with no due item. `test_final_egress_withdraws_due_advice_when_only_its_state_source_disappears` checks that the ledger records no delivery even when the general anchor remains visible.
 
 ## 3. Measurement
 

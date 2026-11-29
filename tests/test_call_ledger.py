@@ -1064,13 +1064,13 @@ def activation_owner():
 
 @pytest.mark.parametrize("packet,outcome,observation", [
     ({"abstained": True, "abstention": {"reason": "unresolved"}}, "abstained",
-     {"abstained": True, "reason": "unresolved", "budget_limited": False}),
+     {"abstained": True, "reason": "unresolved", "budget_limited": False, "due_delivered": False}),
     ({"abstained": True, "abstention": {"reason": "private text"}}, "abstained",
-     {"abstained": True, "reason": None, "budget_limited": False}),
+     {"abstained": True, "reason": None, "budget_limited": False, "due_delivered": False}),
     ({"abstained": True, "request_budget": {"applied": "true"}}, "abstained", None),
     ({"abstained": "true"}, "ok", None),
     ({"abstained": False, "request_budget": {"applied": True}}, "ok",
-     {"abstained": False, "reason": None, "budget_limited": True}),
+     {"abstained": False, "reason": None, "budget_limited": True, "due_delivered": False}),
 ])
 def test_activation_wrapper_thread_stores_strict_final_flags(
     vault, ledger_dir, activation_owner, packet, outcome, observation

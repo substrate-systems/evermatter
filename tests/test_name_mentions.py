@@ -78,7 +78,9 @@ def test_text_that_is_not_prose_is_never_read() -> None:
     text = "\n".join([
         "---", "note: Marin Holt", "---", "# Marin Holt", "",
         "- `Marin Holt` in code, [Marin Holt](a.md), ![Marin Holt](b.png), <b>Marin Holt</b>,",
+        "- Keep <span> Marin Holt </span> out of the note text search.",
         "- [[Marin Holt]] and [[Marin Holt|Marin]] and https://example.org/Marin_Holt and https://Marin.example/x",
+        "", '[reference]: details.md "Marin Holt"', '[reference]: duplicate.md "Marin Holt"',
         "", "```", "Marin Holt", "```", "", "<!-- Marin Holt -->", "", "Plain Marin Holt.",
     ])
     assert _found(text) == [("Marin Holt", "Marin Holt")]
@@ -102,6 +104,19 @@ def test_a_repeated_name_grows_just_enough_context_to_occur_once() -> None:
     edits = _edits(text, [0])
     assert edits == [("Marin Holt asked.", "[[E/Marin Holt.md|Marin Holt]] asked.")]
     assert text.count(edits[0][0]) == 1
+
+
+def test_a_repeated_name_uses_a_short_left_anchor_when_the_right_word_is_too_long() -> None:
+    text = f"Anchor Marin Holt {'x' * 401}\n\nMarin Holt arrived."
+    assert _edits(text, [0]) == [
+        ("Anchor Marin Holt", "Anchor [[E/Marin Holt.md|Marin Holt]]"),
+    ]
+
+
+def test_overlapping_anchor_matches_do_not_redirect_a_link_to_another_word() -> None:
+    text = "Signals grow. Signals grow. Signal"
+    (old, new), = _edits(text, [0])
+    assert text.replace(old, new, 1) == "Signals grow. Signals grow. [[E/Signal.md|Signal]]"
 
 
 def test_edits_run_from_the_last_mention_so_each_anchor_stays_unique_after_the_one_before() -> None:

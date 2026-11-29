@@ -27,7 +27,7 @@ from test_governance_egress import (
     write_scope,
 )
 
-from exomem import context_refs
+from exomem import activation_result, context_refs
 from exomem.governance import egress
 from exomem.governance.principal import library_scope, owner_principal, request_scope
 
@@ -153,6 +153,10 @@ def test_final_egress_withdraws_due_advice_when_only_its_state_source_disappears
         absent = egress.postfilter("activate_context", without_advice, vault)
 
     assert "relevant_due_refs" not in final
+    observed = activation_result.Observation()
+    observed.capture(final)
+    assert observed.result["due_delivered"] is False
+    assert "due_category" not in observed.result
     assert final == absent
     assert final["missing"] == ([{"role": "current_state", "reason": "withheld"}] if ceiling else [])
 UNIT_REF_WIKILINK = _unit_ref(OPEN_PATH, "wikilink")

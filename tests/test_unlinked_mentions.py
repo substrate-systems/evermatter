@@ -171,6 +171,32 @@ def test_a_repeated_name_gets_a_unique_anchor_and_a_page_edited_in_between_refus
     assert linked.index(f"[[{MARIN}|") < linked.index("Later Harbour"), "the first mention is the one linked"
 
 
+def test_an_existing_link_to_a_moved_entity_suppresses_a_second_offer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    vault, call = _served(tmp_path, monkeypatch)
+    _as(monkeypatch, "session-a")
+    _entity(call, "concept", "Marin Holt")
+    _entity(call, "organization", "Harbour Supply Co")
+    old_link = f"[[{MARIN}|the supervisor]]"
+    _note(call, "Pier review", f"{old_link} checked the plans.")
+    note = next(vault.rglob("Pier review.md")).relative_to(vault).as_posix()
+    move = {
+        "operation": "move",
+        "old_path": f"{MARIN}.md", "new_path": f"{MARIN} Archive.md", "update_wikilinks": False,
+    }
+    preview = call("manage_memory_file", {**move, "validate_only": True})
+    moved = call("manage_memory_file", {**move, "preview_digest": preview["preview_digest"]})
+    assert "error" not in moved, moved
+    assert old_link in _read(vault, note)
+
+    edited = _replace_text(call, note, "checked the plans.",
+                           "checked the plans. Marin Holt met Harbour Supply Co.")
+
+    assert "error" not in edited, edited
+    assert _offers(edited) == [("Harbour Supply Co", HARBOUR)]
+
+
 def _quiet_the_family(call) -> None:
     quieted = call("triage_memory", {
         "ref": f"exomem://review/family/{FAMILY}", "action": "quiet", "why": "too_frequent: links are chosen by hand.",

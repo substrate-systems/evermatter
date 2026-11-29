@@ -51,9 +51,12 @@ from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from .kbdir import managed_relative, managed_root
+
+if TYPE_CHECKING:
+    from .vault import TitleLinkView, WikilinkResolver
 
 log = logging.getLogger(__name__)
 
@@ -682,10 +685,12 @@ def _unlinked_group(
     """One page's offer: `{"note", "mentions", "edits"}`, or None when nothing is raised and still open."""
     from collections import Counter
 
-    from . import name_mentions
-    from .vault import writer_link_visibility
+    from . import name_mentions, vault
+    from .governance import egress
 
-    visible = writer_link_visibility(root)
+    body = body.replace("\r\n", "\n")
+    previous = previous.replace("\r\n", "\n") if previous is not None else None
+    visible = vault.writer_link_visibility(root)
     registry = _registry_index(corpus, visible)
     if registry is None or not registry.entries:
         return None
@@ -706,13 +711,23 @@ def _unlinked_group(
     )
     # The page's own Entity is never offered to itself.
     raised = {path for path in first if path != page and after[path] > before[path]}
-    raised -= _linked_paths(corpus, visible, body, raised)
     candidates = []
     for path in raised:
         written = first[path].written
         link = _link_text(root, path, written) if len(written) <= MAX_UNLINKED_NAME_CHARS else None
         if link is not None:
             candidates.append((first[path], link))
+    if not candidates:
+        return None
+    resolver = corpus.link_resolver()
+    targets = {match.group(1).strip() for match in vault.find_body_wikilinks(body)}
+    if visible is not None:
+        # The resolver can use a title or previous path. Admit possible owners of the
+        # existing and offered links together, and reuse that view across simulated edits.
+        paths = vault.title_link_candidate_paths(root, resolver, targets | {link[0] for _, link in candidates})
+        visible = egress.admitted(visible, paths).__contains__
+    linked = _linked_paths(root, resolver, visible, targets, raised)
+    candidates = [(mention, link) for mention, link in candidates if mention.path not in linked]
     # Longer names first: they are the least likely to be a common word.
     candidates.sort(key=lambda item: (-item[0].words, -len(item[0].written), item[0].start))
     offered = _offered(
@@ -736,7 +751,7 @@ def _unlinked_group(
         [link[1] for _mention, link in chosen],
         mask,
         max_chars=MAX_UNLINKED_ANCHOR_CHARS,
-        shown=_title_view(root, corpus, visible),
+        shown=_title_view(root, resolver, visible),
     )
     # An Entity whose name has no unique anchor within bounds is not listed: the page's call must link
     # exactly the Entities its block lists.
@@ -751,7 +766,9 @@ def _unlinked_group(
     }
 
 
-def _title_view(root: Path, corpus: Any, visible: Callable[[str], bool] | None) -> Callable[[str], str]:
+def _title_view(
+    root: Path, resolver: WikilinkResolver, visible: Callable[[str], bool] | None,
+) -> Callable[[str], TitleLinkView]:
     """A page as a surface that shows links by title reads it, in the writer's view.
 
     The ready call works on either surface only if each `old_text` occurs once in the stored bytes and
@@ -759,32 +776,28 @@ def _title_view(root: Path, corpus: Any, visible: Callable[[str], bool] | None) 
     """
     from . import vault
 
-    resolver = corpus.link_resolver()
-
-    def shown(text: str) -> str:
+    def shown(text: str) -> TitleLinkView:
         if "[[" not in text:
-            return text
-        return vault.render_title_links(text, root, resolver=resolver, visible=visible).text
+            return vault.TitleLinkView(text)
+        return vault.render_title_links(text, root, resolver=resolver, visible=visible)
 
     return shown
 
 
 def _linked_paths(
-    corpus: Any, visible: Callable[[str], bool] | None, body: str, wanted: set[str]
+    root: Path, resolver: WikilinkResolver, visible: Callable[[str], bool] | None,
+    targets: set[str], wanted: set[str],
 ) -> set[str]:
-    """Which of the `wanted` page paths the body links anywhere, relation rows included, in the writer's view."""
-    from . import semantic_contract, vault
+    """Which wanted pages the existing links reach under the writer's current resolver."""
+    from . import semantic_contract
 
     linked: set[str] = set()
-    seen: set[str] = set()
-    for match in vault.find_body_wikilinks(body):
-        target = match.group(1).strip()
-        if target in seen:
-            continue
-        seen.add(target)
-        resolution = semantic_contract._resolve_reference_wikilink_from_context(corpus, target, visible)
-        if resolution.status == "resolved" and resolution.path in wanted:
-            linked.add(resolution.path)
+    for target in targets:
+        state, resolved, _, _ = semantic_contract._resolve_target(root, target, resolver, visible)
+        if state == "resolved" and resolved is not None:
+            path, _, _ = resolved.partition("#")
+            if path in wanted:
+                linked.add(path)
             if linked >= wanted:
                 break
     return linked

@@ -420,7 +420,7 @@ def test_mcp_due_omission_reaches_the_response_and_final_observation(
     ledger = [json.loads(line) for line in (logs / "ledger.jsonl").read_text().splitlines()]
     assert len(ledger) == 1 and ledger[0]["outcome"] == "ok"
     assert ledger[0]["activation_result"] == {
-        "abstained": False, "reason": None, "budget_limited": True,
+        "abstained": False, "reason": None, "budget_limited": True, "due_delivered": False,
     }
     assert ledger[0]["budget"]["skipped"] == budget.skipped
     assert call_ledger.verify(logs / "ledger.jsonl") == []
@@ -431,7 +431,7 @@ def test_mcp_due_omission_reaches_the_response_and_final_observation(
 
 
 @pytest.mark.usefixtures("anchors_packet")  # relevant-due advice is anchors-only until the maps packet carries turn-relevant material; see Amendment 12
-def test_the_ledger_row_shows_whether_activation_attached_a_due_candidate_and_its_category(
+def test_the_ledger_row_shows_whether_activation_delivered_a_due_item_and_its_category(
     vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The server half of checking relevant-due delivery: the call ledger, not the packet, shows what went out."""
@@ -469,26 +469,23 @@ def test_the_ledger_row_shows_whether_activation_attached_a_due_candidate_and_it
             result = await client.call_tool(*public_call("activate_context", {"turn": TURN, "anchor": page}))
             return result.structured_content
 
-    def relevant_due_fields() -> dict | None:
+    def activation_observation() -> dict:
         rows = [json.loads(line) for line in (logs / "ledger.jsonl").read_text().splitlines()]
-        spans = [span for span in rows[-1].get("spans", []) if span["name"] == "working_set.relevant_due"]
-        assert len(spans) == 1, "the span is recorded whether or not a candidate went out"
-        return spans[0].get("fields")
+        return rows[-1]["activation_result"]
 
     try:
         attached = asyncio.run(activate())
-        with_candidate = relevant_due_fields()
+        with_candidate = activation_observation()
         monkeypatch.setattr(due_state, "served_entries", lambda *args, **kwargs: [])
         withheld = asyncio.run(activate())
-        without_candidate = relevant_due_fields()
+        without_candidate = activation_observation()
     finally:
         call_ledger.reset_chain_cache()
 
     assert [item["ref"] for item in attached["relevant_due_refs"]] == [row["ref"]]
-    category_key = "attached_" + row["category"].replace("-", "_")
-    assert with_candidate["attached"] == 1 and with_candidate[category_key] == 1
+    assert with_candidate["due_delivered"] is True and with_candidate["due_category"] == row["category"]
     assert "relevant_due_refs" not in withheld
-    assert "attached" not in without_candidate and not any(key.startswith("attached_") for key in without_candidate)
+    assert without_candidate["due_delivered"] is False and "due_category" not in without_candidate
     assert call_ledger.verify(logs / "ledger.jsonl") == []
 
 

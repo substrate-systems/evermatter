@@ -18,6 +18,7 @@ import re
 from bisect import bisect_right
 from dataclasses import dataclass
 from functools import partial
+from html.parser import HTMLParser
 from urllib.parse import unquote, urlsplit
 
 from markdown_it import MarkdownIt
@@ -64,6 +65,7 @@ class _Locations:
         self.starts, self.ends = line_bounds(text)
         self.code: list[Span] = []
         self.inert: list[Span] = []
+        self.html_tags: list[Span] = []
         self.offsets: tuple[Span, ...] | None = None
         self.inline_views = iter(())
         self.images: list[tuple[str, int, tuple[Span, ...] | None]] = []
@@ -170,13 +172,35 @@ def _block_span(locations: _Locations, token) -> Span:
     )
 
 
+class _InlineHtmlSpans(HTMLParser):
+    """Pair the inline HTML tags that CommonMark located, using the HTML parser's tag names."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.spans: list[Span] = []
+        self._span: Span = (0, 0)
+        self._open: dict[str, list[int]] = {}
+
+    def record(self, text: str, span: Span) -> None:
+        self._span = span
+        self.feed(text[span[0] : span[1]])
+        self.reset()  # Each fragment is one token. Keep the open tag positions across fragments.
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self._open.setdefault(tag, []).append(self._span[0])
+
+    def handle_endtag(self, tag: str) -> None:
+        if opened := self._open.get(tag):
+            self.spans.append((opened.pop(), self._span[1]))
+
+
 def _prepare_regions(state) -> None:
     locations = state.env["locations"]
     views = []
     for token in state.tokens:
         if token.type in {"code_block", "fence"}:
             locations.code.append(_block_span(locations, token))
-        elif token.type in {"html_block", "heading_open"} and locations.every_inline:
+        elif token.type in {"html_block", "heading_open", "definition"} and locations.every_inline:
             locations.inert.append(_block_span(locations, token))
         elif token.type == "inline":
             if locations.every_inline or "`" in token.content:
@@ -189,7 +213,7 @@ def _prepare_regions(state) -> None:
 
 
 def _parser(*, links: bool = False) -> MarkdownIt:
-    parser = MarkdownIt("commonmark", {"html": True})
+    parser = MarkdownIt("commonmark", {"html": True, "inline_definitions": links})
     parser.inline = _RegionInline()
     parser.inline.ruler.at("backticks", _record_code(backtick))
     parser.inline.ruler.at("image", _record_image)
@@ -197,9 +221,11 @@ def _parser(*, links: bool = False) -> MarkdownIt:
         for name, rule, kinds in (
             ("link", link, {"link_open"}),
             ("autolink", autolink, {"link_open"}),
-            ("html_inline", html_inline, {"html_inline"}),
         ):
             parser.inline.ruler.at(name, _recorded(rule, frozenset(kinds), "inert"))
+        parser.inline.ruler.at(
+            "html_inline", _recorded(html_inline, frozenset({"html_inline"}), "html_tags")
+        )
     parser.core.ruler.before("inline", "regions", _prepare_regions)
     parser.core.ruler.disable("text_join")
     return parser
@@ -249,7 +275,10 @@ def inert_spans(text: str) -> tuple[Span, ...]:
     _SPAN_PARSER.parse(text, {"locations": locations})
     code = _merge(locations.code)
     comments = _comments(text, code) if "<!--" in text else ()
-    return _merge([*code, *locations.inert, *comments])
+    html = _InlineHtmlSpans()
+    for span in locations.html_tags:
+        html.record(text, span)
+    return _merge([*code, *locations.inert, *locations.html_tags, *html.spans, *comments])
 
 
 def outside(text: str, index: int, code: tuple[Span, ...]) -> bool:

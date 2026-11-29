@@ -17,8 +17,12 @@ import unicodedata
 from bisect import bisect_left, bisect_right
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from . import entity_recurrence, markdown_regions
+
+if TYPE_CHECKING:
+    from .vault import TitleLinkView
 
 Span = tuple[int, int]
 
@@ -226,7 +230,7 @@ def edits_for(
     mask: Sequence[Span],
     *,
     max_chars: int,
-    shown: Callable[[str], str] | None = None,
+    shown: Callable[[str], TitleLinkView] | None = None,
 ) -> list[tuple[int, Edit]]:
     """`(index into mentions, edit)` in the order a `replace_text` call applies them; a mention with no unique anchor is left out.
 
@@ -237,31 +241,45 @@ def edits_for(
     is counted against the page as the edits before it left it, so no edit can find its text moved
     or doubled by another. A span longer than `max_chars` is never used.
 
-    A surface that shows links by title counts the span there, not in the stored bytes. `shown` maps a
-    page to the form that surface reads, and the span must occur once in both.
+    The span must occur once at the intended position in the stored page and its title-rendered body.
     """
     current = raw.replace("\r\n", "\n")
-    view = shown(current) if shown else None
+    if not current.endswith(text):
+        return []  # Without the same body, its mention positions do not identify stored bytes.
+    body_start = len(current) - len(text)
+    view = shown(current[body_start:]) if shown else None
+
+    def unique(start: int, end: int) -> bool:
+        old = text[start:end]
+        if not _only_at(current, old, body_start + start):
+            return False
+        if view is None:
+            return True
+        shown_start, shown_end = view.shown_range(start, end)
+        return shown_end - shown_start == len(old) and _only_at(view.text, old, shown_start)
+
     limit = len(text)
     edits: list[tuple[int, Edit]] = []
     for at in sorted(range(len(mentions)), key=lambda i: mentions[i].start, reverse=True):
-        found = _anchor(text, mentions[at], replacements[at], mask, current, view, limit, max_chars)
+        found = _anchor(text, mentions[at], replacements[at], mask, unique, limit, max_chars)
         if found is not None:
             edit, limit = found
-            current = current.replace(edit.old, edit.new, 1)
-            view = shown(current) if shown else None
+            stored = body_start + limit
+            current = current[:stored] + edit.new + current[stored + len(edit.old):]
+            view = shown(current[body_start:]) if shown else None
             edits.append((at, edit))
     return edits
 
 
 def _anchor(
-    text: str, mention: Mention, replacement: str, mask: Sequence[Span], current: str, view: str | None,
+    text: str, mention: Mention, replacement: str, mask: Sequence[Span], unique: Callable[[int, int], bool],
     limit: int, max_chars: int,
 ) -> tuple[Edit, int] | None:
-    """The edit for one mention and where its span starts, or None when no span within bounds occurs once.
-
-    `current` is the page in stored bytes and `view` the same page as a title-showing surface reads it.
-    """
+    """The shortest unique anchor in the visible prose around the mention, within the edit limit."""
+    if mention.end - mention.start > max_chars:
+        return None
+    if unique(mention.start, mention.end):
+        return Edit(text[mention.start:mention.end], replacement), mention.start
     line_end = text.find("\n", mention.end)
     low, high = text.rfind("\n", 0, mention.start) + 1, min(len(text) if line_end < 0 else line_end, limit)
     owner = bisect_right([end for _start, end in mask], mention.start) - 1
@@ -273,28 +291,27 @@ def _anchor(
     words = [found.span() for found in _WORD.finditer(text, low, high)]
     lefts = [mention.start, *sorted({a for a, _b in words if a < mention.start}, reverse=True)]
     rights = [mention.end, *sorted({b for _a, b in words if b > mention.end})]
-    for left, right in _growth(len(lefts), len(rights)):
-        old = text[lefts[left] : rights[right]]
-        if len(old) > max_chars:
-            return None
-        if current.count(old) == 1 and (view is None or view.count(old) == 1):
-            new = text[lefts[left] : mention.start] + replacement + text[mention.end : rights[right]]
-            return Edit(old, new), lefts[left]
-    return None
+    best: Span | None = None
+    right = len(rights) - 1
+    for start in lefts:
+        # After moving left, a wider right edge cannot beat the shortest anchor already found.
+        # Each edge moves in one direction, so there is no cross product of word pairs.
+        while right >= 0 and rights[right] - start > max_chars:
+            right -= 1
+        while right >= 0 and unique(start, rights[right]):
+            end = rights[right]
+            if best is None or end - start < best[1] - best[0]:
+                best = (start, end)
+            right -= 1
+        if right < 0:
+            break
+    if best is None:
+        return None
+    start, end = best
+    new = text[start:mention.start] + replacement + text[mention.end:end]
+    return Edit(text[start:end], new), start
 
 
-def _growth(lefts: int, rights: int) -> Iterable[tuple[int, int]]:
-    """Indexes into the left and right edges, from the mention alone, one more word on each side in turn.
-
-    The right edge grows first: edits run from the last mention, and a later edit that stays to its
-    own right leaves the earlier mentions their room.
-    """
-    left = right = 0
-    yield left, right
-    while left + 1 < lefts or right + 1 < rights:
-        if right + 1 < rights:
-            right += 1
-            yield left, right
-        if left + 1 < lefts:
-            left += 1
-            yield left, right
+def _only_at(text: str, fragment: str, start: int) -> bool:
+    """Check the intended occurrence even when two copies of the fragment overlap."""
+    return text.find(fragment) == start and text.find(fragment, start + 1) < 0

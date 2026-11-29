@@ -3619,24 +3619,10 @@ def for_activation(
         except Exception:  # noqa: BLE001 - missing advice never prevents current context
             log.debug("relevant due advice unavailable", exc_info=True)
             return
-        # A started read cannot be interrupted; late advice is truncated, never skipped.
-        if budget is not None and budget.remaining() <= 0:
-            budget.note_truncated("working_set.relevant_due")
-            return
-        category = _attach_relevant_due(packet, rows, direct, associated)
-        if category is not None:
-            # The ledger row carries integers only: whether a candidate went out, and under which category.
-            fields["attached"] = 1
-            fields[_attached_category_field(category)] = 1
-
-
-def _attach_relevant_due(
-    packet: dict[str, Any], rows: list[dict[str, Any]], direct: dict[str, str], associated: dict[str, str],
-) -> str | None:
-    """Put the first served finding on current material into the packet, and return its category.
-
-    A finding on released material comes before one on a linked page.
-    """
+    # A started read cannot be interrupted; late advice is truncated, never skipped.
+    if budget is not None and budget.remaining() <= 0:
+        budget.note_truncated("working_set.relevant_due")
+        return
     for material in (direct, associated):
         for row in rows:
             anchor = material.get(str(row.get("path") or ""))
@@ -3649,19 +3635,7 @@ def _attach_relevant_due(
                     "id": review_ids.item_id(row),
                     "category": row["category"], "due_since": row["due_since"], "anchor": anchor,
                 }]
-                return str(row["category"])
-    return None
-
-
-def _attached_category_field(category: str) -> str:
-    """The span field key that counts an attached candidate of this category.
-
-    The category comes from the attention registry, so the key is derived from it rather than listed
-    here. A span key is `[a-z_]{1,32}` (`call_spans.FIELD_KEY_PATTERN`), so every other character
-    becomes `_` and the key is cut to length.
-    """
-    slug = "".join(char if "a" <= char <= "z" else "_" for char in category.casefold())
-    return f"attached_{slug}"[:32]
+                return
 
 
 def filter_relevant_refs(packet: dict[str, Any]) -> dict[str, Any]:

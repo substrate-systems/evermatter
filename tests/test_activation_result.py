@@ -16,7 +16,9 @@ def test_unknown_reason_cannot_enter_the_observation(flag):
     observation.capture(packet)
     packet["abstained"] = not flag
     assert observation.abstained is flag
-    assert observation.result == {"abstained": flag, "reason": None, "budget_limited": False}
+    assert observation.result == {
+        "abstained": flag, "reason": None, "budget_limited": False, "due_delivered": False,
+    }
 
 
 @pytest.mark.parametrize("budget", [None, {"applied": 1}, {"applied": "true"}, {}])
