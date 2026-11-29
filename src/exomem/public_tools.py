@@ -886,15 +886,15 @@ def _spell_download(arguments: Mapping[str, Any]) -> dict[str, Any] | None:
 
 
 class QueryRecords(Wire):
-    collection: str | None = Field(default=None, description="Omit to list collections or search all eligible collections by title.")
+    collection: str | None = None
     title: str | None = Field(default=None, description="Exact work title. Use with collection, limit or more only.")
     filters: Filters = None
-    columns: list[str] | None = Field(default=None, description="Columns to return; every row keeps its `id`.")
+    columns: list[str] | None = Field(default=None, description="Columns to return.")
     sort_by: str | None = None
     descending: bool | None = None
     limit: int | None = None
     more: str | None = Field(default=None, description="Continuation token.")
-    options: dict[str, Any] | None = Field(default=None, description="Rare knobs: aggregate, date_from, date_to, view, output_format, query (a typed version-1 query).")
+    options: dict[str, Any] | None = Field(default=None, description="Options: aggregate, date_from, date_to, view, output_format, query (typed v1).")
 
 
 def _query_collection(command: str, tool: str, key: str | None):
@@ -1234,8 +1234,7 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
           CancelUploads, "write", _cancel_uploads,
           [Route("transfer_artifact", when={"operation": "cancel"}, inverse={"response_detail": "detail"})]),
     _tool("query_records", "Query records",
-          "Read the person's Records. Use `title` to find an exact work title across eligible collections. "
-          "With `collection` alone, query that collection. Omit both to list collections and their fields.",
+          "Find an exact title across Records, query one collection, or list collections with no arguments.",
           QueryRecords, "read", _query_records,
           [Route("record_memory", when={"action": "query"}, inverse={"continuation": "more"}, bag="options"),
            Route("record_memory", when={"action": "find_title"}, inverse={"continuation": "more"}),
