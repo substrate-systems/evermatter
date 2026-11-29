@@ -306,15 +306,55 @@ def _current(writer, manifest, row_ids: list[int], snapshot: str, links) -> list
     return found
 
 
+def _scanned(writer, manifest, filters, strings: frozenset[str]) -> list[int] | None:
+    """The ids of the rows that `filters` select, from the query engine's scan of the fields they name, or None.
+
+    The gate is the one `query_records` takes before it selects rows this way (`record_formats._selection_roots`
+    and `StoreAdapter.selecting`): None for a caller other than the owner, a link field or a system column,
+    whose filters only the rows as that caller reads them decide.
+    """
+    from ..query_engine import runtime, sqlite
+    from .reader import StoreAdapter
+
+    roots = record_formats._selection_roots(manifest, filters=filters, sort_by=None, date_column=None,
+                                            date_from=None, date_to=None, aggregate=None, expand_children=False,
+                                            expand_child=None)
+    if roots is None or roots & record_formats._profile_system_fields(manifest):
+        return None
+    adapter = StoreAdapter(writer, manifest, None)
+    adapter.begin_query()
+    try:
+        with adapter.selecting() as store:
+            if store is None:
+                return None
+            return sqlite.selected_rows(store.admitted, legacy.normalize(columns_available=(), filters=filters,
+                                                                         string_columns=strings))
+    except runtime.QueryError as error:
+        if error.code in {"QUERY_TIMEOUT", "QUERY_CANCELLED"}:
+            raise runtime.records_refusal(error, adapter.deadline) from error
+        return None  # busy readers or a value past the decode cap: the rows as read decide, as query_records does
+
+
 def _selection(writer, manifest, filters, released: Callable[[int, str], bool], snapshot: str,
                links) -> list[tuple[int, int]]:
-    """(row_id, row_version) of each current row the caller may read that `filters` select, by row id."""
-    rows = [(row_id, version) for row_id, key, version in writer.connection.execute(
-        "SELECT row_id,item_key,row_version FROM items WHERE collection_id=? ORDER BY row_id",
-        (manifest.collection_id,)) if released(row_id, key)]
+    """(row_id, row_version) of each current row the caller may read that `filters` select, by row id.
+
+    The rows' current values are read only where the query engine cannot select them (`_scanned`).
+    """
+    conn = writer.connection
+
+    def readable(where: str, parameter) -> list[tuple[int, int]]:
+        return [(row_id, version) for row_id, key, version in conn.execute(
+            f"SELECT row_id,item_key,row_version FROM items WHERE {where} ORDER BY row_id",  # noqa: S608 - fixed
+            (parameter,)) if released(row_id, key)]
+
     if not filters:
-        return rows
-    strings = {name for name, spec in manifest.schema.fields.items() if spec.type == "string"}
+        return readable("collection_id=?", manifest.collection_id)
+    strings = frozenset(name for name, spec in manifest.schema.fields.items() if spec.type == "string")
+    scanned = _scanned(writer, manifest, filters, strings)
+    if scanned is not None:
+        return readable("row_id IN (SELECT value FROM json_each(?))", json.dumps(scanned))
+    rows = readable("collection_id=?", manifest.collection_id)
     checks = [(predicate, predicate["column"] in strings)
               for predicate in json.loads(legacy.normalize(columns_available=(), filters=filters).filters_json)]
     versions = dict(rows)
