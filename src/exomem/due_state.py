@@ -2976,7 +2976,15 @@ def _apply_recurrence_delta(
                 "title": str((frontmatter or {}).get("title") or "") or Path(group).stem,
                 "ref": audit_module._page_ref(frontmatter),
             }
-    index_row["groups"] = group_info
+    referenced = {
+        str(group)
+        for row in rows
+        if isinstance(row, Mapping)
+        for group in (row.get("groups") or ())
+    }
+    index_row["groups"] = {
+        group: info for group, info in group_info.items() if group in referenced
+    }
     pages = dict(categories.get(_RECURRENCE_FAMILY) or {})
     for group in sorted(old_groups | set(new_facts.groups)):
         members = [row for row in rows if group in (row.get("groups") or ())]
@@ -3584,6 +3592,27 @@ def recurrence_advisory(
         (row for row in rows if row.path == str(path) and row.key == str(key)), None
     )
     if mine is None:
+        return None
+    # The advisory may speak only for state this write's delta applied. When
+    # the delta skipped (a stale index, an invalid binding, a title or stem
+    # link no resident resolver could decide), the index row holds PRE-write
+    # facts, and repeating them would name the row's old group. Verify the
+    # stored facts against the row as written; a mismatch or an unreadable
+    # row means the delta did not apply and there is no advisory.
+    from . import audit as audit_module
+
+    written = audit_module._page_frontmatter(Path(vault_root), str(path))  # noqa: SLF001
+    if not isinstance(written, Mapping):
+        return None
+    resolve = audit_module._linked_page_reader(vault_root)  # noqa: SLF001
+    expected = recurrence_module.row_facts(
+        binding, path=str(path), key=str(key), values=written, resolve=resolve
+    )
+    if (
+        mine.occurred != expected.occurred
+        or mine.outcome != expected.outcome
+        or tuple(mine.groups) != tuple(expected.groups)
+    ):
         return None
     group_info = index_row.get("groups") or {}
     pages = dict(

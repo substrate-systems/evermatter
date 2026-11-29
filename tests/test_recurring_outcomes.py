@@ -1101,3 +1101,128 @@ def test_a_served_manifest_the_collection_does_not_bind_qualifies_nothing(
     packet = _packet(candidates=({"source_ref": other},))
 
     assert _recurrence_block(tmp_path, _caller(projects=False), packet) is None
+
+
+# --- review fixes, round 2 ---------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "target",
+    ["{type: 5}", "{type: true}", "{type: {nested: x}}"],
+)
+def test_a_malformed_target_is_unevaluated_and_never_fails_the_pass(
+    tmp_path: Path, target: str
+) -> None:
+    """One malformed binding reports itself; it cannot take down the audit,
+    reconcile, or the valid bound collection beside it."""
+    from exomem import records
+
+    seed_vault(tmp_path, manifest=incident_manifest().replace(
+        "{type: [failure]}", target
+    ))
+    other = "Knowledge Base/Records/Faults/_collection.md"
+    records.create_collection(
+        tmp_path,
+        other,
+        incident_manifest().replace(
+            "title: Incidents", "title: Faults"
+        ).replace(INCIDENTS_ID, "9e8d7c6b-5a4f-4e3d-8c2b-1a0f9e8d7c6b"),
+        why="log faults",
+    )
+    page = _note(tmp_path, "diagnosis-a")
+    for index in range(1, 4):
+        records.append_record(
+            tmp_path, other,
+            item={
+                "occurred_on": f"2026-09-0{index}", "summary": f"fault {index}",
+                "status": "open", "related_notes": [page],
+            },
+            why=f"record fault {index}",
+        )
+
+    report = _report(tmp_path)
+
+    assert len(report.findings) == 1
+    assert (report.findings[0].meta or {})["records_collection"] == other
+    unevaluated = (report.metadata or {})[FAMILY]["unevaluated"]
+    assert [entry["collection"] for entry in unevaluated] == [INCIDENTS_PATH]
+    assert unevaluated[0]["reason"] == "invalid_target"
+    # Reconcile completes and projects the valid collection's finding.
+    due_state_module.reconcile(tmp_path)
+    assert len(_projection(tmp_path)) == 1
+
+
+def test_an_update_with_an_undecidable_link_carries_no_stale_advisory(
+    tmp_path: Path,
+) -> None:
+    """The delta skipped, so the advisory must not repeat the row's OLD group."""
+    seed_vault(tmp_path)
+    page_a = _note(tmp_path, "diagnosis-a")
+    page_b = _note(tmp_path, "diagnosis-b")
+    _open_group(tmp_path, page_a, 3)
+    _open_group(tmp_path, page_b, 3)
+    moved = file_incident(tmp_path, "the mover", occurred_on="2026-09-20", links=(page_a,))
+    due_state_module.reconcile(tmp_path)
+    _evict_resolver(tmp_path)
+
+    receipt = _update_row(
+        tmp_path, moved["item_key"], {"related_notes": ["diagnosis-b"]}
+    )
+
+    assert "recurrence" not in receipt, (
+        "the delta could not decide the title link, so no advisory may speak"
+    )
+    due_state_module.reconcile(tmp_path)
+
+    # With the resolver resident the same update carries the new group.
+    rebuilt = file_incident(tmp_path, "second mover", occurred_on="2026-09-21", links=(page_a,))
+    _findings(tmp_path)  # a full pass rebuilds the resident resolver
+    receipt = _update_row(
+        tmp_path, rebuilt["item_key"], {"related_notes": ["diagnosis-b"]}
+    )
+    advisory = receipt.get("recurrence")
+    assert advisory is not None
+    assert advisory["kind"] == "joined_group"
+    assert advisory["group_path"] == page_b
+    # the first mover was healed into diagnosis-b by the reconcile: open row 5
+    assert advisory["position"] == 5
+
+
+def test_a_dead_group_leaves_the_index_and_the_advisory_ranking(
+    tmp_path: Path,
+) -> None:
+    """group_info entries no row references are dropped: dead groups never rank."""
+    seed_vault(tmp_path)
+    page_a = _note(tmp_path, "diagnosis-a")
+    page_b = _note(tmp_path, "diagnosis-b")
+    _open_group(tmp_path, page_a, 3)
+    b_rows = _open_group(tmp_path, page_b, 3)
+    due_state_module.reconcile(tmp_path)
+    assert set(
+        (due_state_module.load(tmp_path) or {})["recurrence"][INCIDENTS_PATH]["groups"]
+    ) == {page_a, page_b}
+
+    for receipt in b_rows:
+        _update_row(tmp_path, receipt["item_key"], {"related_notes": [page_a]})
+
+    index = (due_state_module.load(tmp_path) or {})["recurrence"][INCIDENTS_PATH]
+    assert set(index["groups"]) == {page_a}, "diagnosis-b is dead and pruned"
+
+    receipt = file_incident(tmp_path, "orphan", occurred_on="2026-09-30")
+    advisory = receipt.get("recurrence")
+    assert advisory is not None
+    assert [row["title"] for row in advisory["largest_groups"]] == ["diagnosis-a"]
+
+
+def test_the_pointer_line_says_on_for_a_single_date() -> None:
+    from exomem import recurrence as recurrence_module
+
+    group = {
+        "title": "diagnosis-a",
+        "open_count": 3,
+        "first_open": "2026-09-05",
+        "last_open": "2026-09-05",
+    }
+    assert recurrence_module.pointer_line(group) == (
+        "'diagnosis-a' has 3 open rows on 5 Sep; read them before you start again."
+    )

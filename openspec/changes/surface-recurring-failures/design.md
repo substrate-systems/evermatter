@@ -130,7 +130,7 @@ The shipped guidance records a tried approach as an `experiment` note with a ver
 2. A vault owner adds a binding to a collection. The next reconcile builds the projection from the links that rows already carry. Later writes keep it current.
 3. The vault owner may link older rows to diagnosis pages through governed curation.
 
-Rollback: remove the binding. The findings resolve on the next read.
+Rollback: remove the binding. The findings resolve on the next reconcile.
 
 ## Open Questions
 

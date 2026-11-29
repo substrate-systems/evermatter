@@ -6707,7 +6707,17 @@ def _recurrence_bindings(
     for manifest in discovered:
         if getattr(manifest, "recurrence", None) is None:
             continue
-        parsed = recurrence_module.parse_binding(manifest)
+        try:
+            parsed = recurrence_module.parse_binding(manifest)
+        except Exception as error:  # noqa: BLE001 - one bad manifest never fails the pass
+            unevaluated.append(
+                {
+                    "collection": str(manifest.path),
+                    "reason": "invalid_binding",
+                    "error": str(error),
+                }
+            )
+            continue
         if isinstance(parsed, recurrence_module.Binding):
             bindings.append((manifest, parsed))
         elif parsed is not None:

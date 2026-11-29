@@ -101,6 +101,22 @@ def _unevaluated(collection: str, reason: str, **extra: Any) -> dict[str, Any]:
     return {"collection": collection, "reason": reason, **extra}
 
 
+def _target_value(value: object) -> bool:
+    """One declared `target` value: a non-empty string, or a list of scalars.
+
+    Anything else (a bare number, a bool, a nested mapping, an empty list) is
+    malformed and must be refused BEFORE `normalize_match`, which iterates
+    whatever it is given and would raise or silently misfold.
+    """
+    if isinstance(value, str):
+        return bool(value.strip())
+    if isinstance(value, (list, tuple)):
+        return bool(value) and all(
+            type(item) in {str, int, float, bool} for item in value
+        )
+    return False
+
+
 def parse_binding(manifest: Any) -> Binding | dict[str, Any] | None:
     """The manifest's `recurrence` binding, or why it cannot be evaluated.
 
@@ -135,6 +151,9 @@ def parse_binding(manifest: Any) -> Binding | dict[str, Any] | None:
     unknown = sorted(str(key) for key in target_raw if key not in collection_claims.MATCH_KEYS)
     if unknown:
         return _unevaluated(collection, "invalid_target", field=unknown[0])
+    for name, value in target_raw.items():
+        if not _target_value(value):
+            return _unevaluated(collection, "invalid_target", field=name, value=value)
     target = collection_claims.normalize_match(target_raw)
     if not target or len(target) != len(target_raw):
         return _unevaluated(collection, "invalid_target", value=target_raw)
@@ -342,9 +361,10 @@ def pointer_line(group: Mapping[str, Any]) -> str:
     count = int(group.get("open_count") or 0)
     first = _date_text(group.get("first_open"))
     last = _date_text(group.get("last_open"))
+    span = f"on {first}" if first == last else f"from {first} to {last}"
     line = (
         f"{title!r} has {count} open row{'s' if count != 1 else ''} "
-        f"from {first} to {last}; read them before you start again."
+        f"{span}; read them before you start again."
     )
     if group.get("regressed"):
         settled = _date_text(group.get("latest_settled"))
