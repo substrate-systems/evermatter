@@ -2,7 +2,7 @@
 
 ### Requirement: The recall reply leads with its outcome
 
-A `recall_context` reply SHALL lead with `user_summary`: at most two plain sentences, composed from the packet's closed states, that the agent can repeat to the person. They SHALL tell apart three outcomes: recall found leads (naming up to three by title), found nothing in the part of memory it searched, or did not search (with the plain reason). A reply SHALL NOT state or imply that the person has none of something. MCP, REST and CLI replies SHALL all carry it.
+A `recall_context` reply SHALL lead with `user_summary`: at most two plain sentences, plus one sentence saying memory could not search everything when `limits` is not empty, composed from the packet's closed states. They SHALL tell apart three outcomes: found leads (up to three titles), found nothing in the searched part, or did not search (with the plain reason). A reply SHALL NOT state or imply that the person has none of something. MCP, REST and CLI replies SHALL all carry it.
 
 #### Scenario: Leads are found
 - **WHEN** recall finds task-context candidates, turn-slice items or recorded positions

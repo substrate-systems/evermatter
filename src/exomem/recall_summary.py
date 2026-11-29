@@ -167,11 +167,11 @@ DUE_ITEM_KEEP = frozenset({"id", "category"})
 #: compact (`relevant_due_refs` keeps its own DUE_ITEM_KEEP instead). These are
 #: the refs `next_action` points at: the ambiguous anchor choices, the anchor
 #: candidates and the related pages.
-_TOP_LEVEL_ITEM_LISTS = frozenset({"ambiguity", "anchors", "related"})
+_TOP_LEVEL_ITEM_LISTS = frozenset({"ambiguity", "anchors", "related"})  # nosemgrep: ep-word-set -- closed packet keys of the recall protocol.
 
 #: The diagnostics key a dropped non-Mapping block is stored under, where a real
 #: block's field dict can never reach.
-_SCALAR_BLOCK = "scalar"  # nosemgrep: ep-word-set -- closed packet keys of the recall protocol.
+_SCALAR_BLOCK = "scalar"
 
 
 def _join_names(titles: list[str]) -> str:
@@ -251,8 +251,8 @@ def _limits(packet: Mapping[str, Any]) -> list[str]:
         or (abstained and "budget" in reasons)
         or "task_lookup_budget" in reasons
     )
-    fired["did_not_fit"] = not fired["out_of_time"] and bool(
-        "task_candidates_truncated" in reasons or (not abstained and reasons & _FIT_REASONS)
+    fired["did_not_fit"] = not fired["out_of_time"] and not abstained and bool(
+        "task_candidates_truncated" in reasons or reasons & _FIT_REASONS
     )
 
     unavailable_words = []
