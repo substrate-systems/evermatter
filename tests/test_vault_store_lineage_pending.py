@@ -7,7 +7,7 @@ from contextlib import closing
 
 import pytest
 
-from exomem.vault_store import lineage_pending
+from exomem.vault_store import derivation, lineage_pending, lineage_receipts
 from exomem.vault_store.derivation import BATCH_PAGES
 
 
@@ -112,3 +112,27 @@ def test_partial_cleanup_cannot_publish_an_incomplete_affected_set():
             assert lineage_pending.advance_preparation(conn, replacement)
             lineage_pending.activate(conn, replacement)
         assert lineage_pending.pending_members(conn, ["first", "different-citer"]) == {"different-citer"}
+
+
+def test_proof_slices_scan_past_stalled_receipts_without_consuming_them(monkeypatch):
+    monkeypatch.setattr(derivation, "BATCH_PAGES", 1)
+    with closing(sqlite3.connect(":memory:")) as conn, conn:
+        lineage_pending.create_schema(conn)
+        lineage_receipts.create_schema(conn)
+        conn.execute("CREATE TABLE store_derivation_queue (path TEXT PRIMARY KEY, revision INTEGER)")
+        stalled, finished = ("a-stalled.md", 6), ("z-finished.md", 5)
+        lineage_receipts.track(conn, [stalled, finished])
+        lineage_receipts.finish_local(conn, [finished])
+        assert lineage_receipts.settle(conn)
+        prep = lineage_pending.Preparation(0, "prove-across-stall")
+        lineage_pending.begin_preparation(conn, prep)
+        lineage_pending.stage_work(conn, prep, [stalled])
+        lineage_pending.stage_work(conn, prep, [finished])
+        assert lineage_pending.advance_preparation(conn, prep)
+        lineage_pending.activate(conn, prep)
+
+        first = lineage_pending.prove_work(conn, prep.generation)
+        assert first == lineage_pending.WorkSlice(stalled, 0)
+        assert lineage_pending.prove_work(conn, prep.generation, stalled) == lineage_pending.WorkSlice(finished, 1)
+        assert lineage_pending.prove_work(conn, prep.generation, finished) == lineage_pending.WorkSlice(None, 0)
+        assert conn.execute("SELECT path, revision FROM lineage_intent_work").fetchall() == [stalled]

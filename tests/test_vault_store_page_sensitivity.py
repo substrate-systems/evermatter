@@ -14,12 +14,16 @@ from exomem.vault_store import (
     page_lifetimes,
     page_sensitivity,
     sensitivity_flow,
+    sensitivity_inputs,
 )
+from exomem.vocabulary import instances
 
 
 def _schema(conn: sqlite3.Connection) -> None:
-    conn.execute("CREATE TABLE store_pages (path TEXT PRIMARY KEY, revision INTEGER NOT NULL, frontmatter_json TEXT)")
+    conn.execute("CREATE TABLE store_pages (path TEXT PRIMARY KEY, revision INTEGER NOT NULL, frontmatter_json TEXT, "
+                 "body BLOB NOT NULL DEFAULT X'23204e6f74650a')")
     conn.execute("CREATE INDEX store_pages_meta ON store_pages(path, revision, frontmatter_json)")
+    conn.execute("CREATE TABLE store_derivation_queue (path TEXT PRIMARY KEY, revision INTEGER)")
     page_lifetimes.create_schema(conn)
     lineage_pending.create_schema(conn)
     lineage_receipts.create_schema(conn)
@@ -59,17 +63,17 @@ def test_pinned_read_transitions_from_pending_to_proven_after_the_graph_receipt(
         with writer:
             _schema(writer)
             _pages(writer, source, result.version)
+            writer.execute("INSERT INTO store_derivation_queue VALUES (?, ?)", receipt)
             intent = _intent(writer, 0, "citer", work=(receipt,))
-            assert not lineage_pending.prove_work(writer, intent)
+            assert lineage_pending.prove_work(writer, intent).proved == 0
             assert not page_sensitivity.publish(writer, intent=intent, snapshot=intent, results=[result], inputs=[source])
         reader.execute("BEGIN")
         assert page_sensitivity.current(reader, [subject]) == {}
 
         with writer:
-            lineage_receipts.track(writer, [receipt])
             lineage_receipts.finish_local(writer, [receipt])
             assert lineage_receipts.settle(writer)
-            assert lineage_pending.prove_work(writer, intent)
+            assert lineage_pending.prove_work(writer, intent).proved == 1
             assert page_sensitivity.publish(writer, intent=intent, snapshot=intent, results=[result], inputs=[source])
         assert page_sensitivity.current(reader, [subject]) == {}
         reader.commit()
@@ -225,7 +229,7 @@ def test_removal_recomputes_a_cycle_and_preserves_the_floor_and_mask():
     assert after["first"] == after["second"] == after["mask"] == page_sensitivity.Classes(financial, financial)
 
 
-def test_unresolved_inputs_publish_an_unknown_proof_without_hiding_a_proven_empty_page():
+def test_unresolved_inputs_publish_an_unknown_proof_without_hiding_a_proven_empty_page(tmp_path):
     with closing(sqlite3.connect(":memory:")) as conn, conn:
         _schema(conn)
         members = ("unverified", "citer", "safe", "waiting", "wait-citer", "known")
@@ -256,9 +260,12 @@ def test_unresolved_inputs_publish_an_unknown_proof_without_hiding_a_proven_empt
                 break
         intent = lineage_pending.activate(conn, prep)
         boundary = page_sensitivity.source_proofs(conn, ["retired", "known-input", "pending-input"])
-        flow = sensitivity_flow.Flow(
-            pages, lineage_bindings.current(conn, members), boundary,
+        authorized = lineage_bindings.current(conn, members)
+        canonical = sensitivity_inputs.load_pages(
+            conn, tmp_path, members, instances.DefinitionsSelection(tmp_path, ("categories", "relations")),
+            bound={binding.dependent for binding in authorized},
         )
+        flow = sensitivity_flow.Flow(canonical, authorized, boundary)
         with pytest.raises(ValueError, match="still pending"):
             flow.results(list(pages))
         results = _calculated(flow, list(pages))
@@ -271,4 +278,44 @@ def test_unresolved_inputs_publish_an_unknown_proof_without_hiding_a_proven_empt
         assert known == {
             ("safe.md", "safe"): page_sensitivity.Current(page_sensitivity.Classes(frozenset(), frozenset()), intent),
             ("known.md", "known"): page_sensitivity.Current(page_sensitivity.Classes(classes, classes), intent),
+        }
+
+
+def test_canonical_inputs_keep_a_legacy_claim_unknown_even_when_its_title_exists(tmp_path):
+    with closing(sqlite3.connect(":memory:")) as conn, conn:
+        _schema(conn)
+        source = page_lifetimes.Stamp("source", "source.md", 1)
+        legacy = page_lifetimes.Stamp("legacy", "legacy.md", 1)
+        cited = page_lifetimes.Stamp("cited", "cited.md", 1)
+        _pages(conn, source, legacy, cited)
+        conn.execute("UPDATE store_pages SET body = ? WHERE path = ?", (
+            b"---\ntitle: Source\ntype: note\nsensitivity: [health]\n---\n# Source\n", source.path,
+        ))
+        conn.execute("UPDATE store_pages SET body = ? WHERE path = ?", (
+            b"---\ntype: note\nsources: ['[[Source]]']\n---\n# Legacy\n", legacy.path,
+        ))
+        conn.execute("UPDATE store_pages SET frontmatter_json = ? WHERE path = ?", (
+            '{"sensitivity_mask": ["health"]}', cited.path,
+        ))
+        prep = lineage_pending.Preparation(0, "bind-cited")
+        lineage_pending.begin_preparation(conn, prep)
+        binding = lineage_bindings.Binding("cited", "source", "source")
+        lineage_pending.stage_bindings(conn, prep, [lineage_bindings.Change(binding)])
+        assert lineage_pending.advance_preparation(conn, prep)
+        lineage_pending.activate(conn, prep)
+
+        members = ["source", "legacy", "cited"]
+        authorized, cursor = lineage_bindings.current_slice(conn, "cited", limit=2)
+        assert cursor is None
+        inputs = sensitivity_inputs.load_pages(
+            conn, tmp_path, members, instances.DefinitionsSelection(tmp_path, ("categories", "relations")),
+            bound={binding.dependent for binding in authorized},
+        )
+        results = {item.version.identity: item.classes for item in _calculated(
+            sensitivity_flow.Flow(inputs, authorized, {}), members,
+        )}
+        assert results == {
+            "source": page_sensitivity.Classes(frozenset({"health"}), frozenset()),
+            "legacy": None,
+            "cited": page_sensitivity.Classes(frozenset(), frozenset({"health"})),
         }

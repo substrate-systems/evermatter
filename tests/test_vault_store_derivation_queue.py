@@ -356,11 +356,48 @@ def test_canonical_write_binds_the_sealed_intent_to_its_actual_graph_revision(
             assert store_rows(served, "SELECT path, revision FROM store_derivation_queue") == [(ALPHA, changed.revision)]
 
     with derivation.scope(served), writer.handle.transaction() as tx:
-        assert not lineage_pending.prove_work(tx, prep.generation)
+        assert lineage_pending.prove_work(tx, prep.generation).proved == 0
     derivation.drain(served, writer)
     assert lineage_receipts.complete(writer.connection, [original])
     with derivation.scope(served), writer.handle.transaction() as tx:
-        assert lineage_pending.prove_work(tx, prep.generation)
+        assert lineage_pending.prove_work(tx, prep.generation).proved == 1
+
+
+def test_staging_keeps_exact_preexisting_graph_work_when_its_queue_row_is_replaced(
+    served, writer, monkeypatch  # noqa: F811
+):
+    with monkeypatch.context() as patch:
+        patch.setattr(derivation, "drain", lambda *_args, **_kwargs: None)
+        with writer_lease.get_manager().mutation_guard(served):
+            first = write.commit(writer, write.StoreChange(
+                write.Origin.GOVERNED, "edit source", puts=(write.PagePut(ALPHA, b"# Alpha\n\nFirst edit.\n"),),
+            ))
+        original = (ALPHA, first.revision)
+        prep = lineage_pending.Preparation(0, "reuse-existing-graph-work")
+        with derivation.scope(served), writer.handle.transaction() as tx:
+            lineage_receipts.create_schema(tx)
+            lineage_pending.create_schema(tx)
+            lineage_pending.begin_preparation(tx, prep)
+            lineage_pending.stage_members(tx, prep, ["citer"])
+            with pytest.raises(lineage_pending.PreparationChanged, match="no queue entry or receipt"):
+                lineage_pending.stage_work(tx, prep, [(ALPHA, first.revision + 1)])
+            lineage_pending.stage_work(tx, prep, [original])
+
+        with writer_lease.get_manager().mutation_guard(served):
+            replaced = write.commit(writer, write.StoreChange(
+                write.Origin.GOVERNED, "edit source again", puts=(write.PagePut(ALPHA, b"# Alpha\n\nNext edit.\n"),),
+            ))
+        successor = (ALPHA, replaced.revision)
+        assert store_rows(served, "SELECT path, revision FROM store_derivation_queue") == [successor]
+
+    with derivation.scope(served), writer.handle.transaction() as tx:
+        assert lineage_pending.advance_preparation(tx, prep)
+        lineage_pending.activate(tx, prep)
+        assert lineage_pending.prove_work(tx, prep.generation).proved == 0
+    derivation.drain(served, writer)
+    assert lineage_receipts.complete(writer.connection, [original, successor])
+    with derivation.scope(served), writer.handle.transaction() as tx:
+        assert lineage_pending.prove_work(tx, prep.generation).proved == 1
 
 
 def test_a_drain_stopped_inside_its_transaction_leaves_its_intents_for_the_next_start(

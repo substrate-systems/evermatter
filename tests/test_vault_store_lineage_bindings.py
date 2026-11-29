@@ -88,3 +88,31 @@ def test_discarding_half_a_binding_batch_keeps_the_committed_claims(monkeypatch)
             assert lineage_pending.advance_preparation(conn, retained)
             lineage_pending.activate(conn, retained)
             assert lineage_bindings.current(conn, ["citer"]) == (citation,)
+
+
+def test_binding_slices_advance_across_unpublished_rows_and_replacement_versions():
+    with closing(sqlite3.connect(":memory:")) as conn, conn:
+        lineage_pending.create_schema(conn)
+        original = lineage_bindings.Binding("citer", "middle", "original")
+        last = lineage_bindings.Binding("citer", "z-last", None)
+        initial = lineage_pending.Preparation(0, "initial")
+        lineage_pending.begin_preparation(conn, initial)
+        lineage_pending.stage_bindings(conn, initial, [lineage_bindings.Change(original), lineage_bindings.Change(last)])
+        assert lineage_pending.advance_preparation(conn, initial)
+        lineage_pending.activate(conn, initial)
+
+        unpublished = lineage_bindings.Binding("citer", "draft", "new-source")
+        replacement = lineage_bindings.Binding("citer", "middle", "replacement")
+        changed = lineage_pending.Preparation(1, "change")
+        lineage_pending.begin_preparation(conn, changed)
+        lineage_pending.stage_bindings(conn, changed, [lineage_bindings.Change(unpublished),
+                                                      lineage_bindings.Change(replacement)])
+        assert lineage_pending.advance_preparation(conn, changed)
+
+        assert lineage_bindings.current_slice(conn, "citer", limit=1) == ((), ("draft", 2))
+        assert lineage_bindings.current_slice(conn, "citer", ("draft", 2), limit=1) == ((original,), ("middle", 1))
+        assert lineage_bindings.current_slice(conn, "citer", ("middle", 1), limit=1) == ((), ("middle", 2))
+        assert lineage_bindings.current_slice(conn, "citer", ("middle", 2), limit=2) == ((last,), None)
+
+        lineage_pending.activate(conn, changed)
+        assert lineage_bindings.current_slice(conn, "citer", limit=4) == ((unpublished, replacement, last), None)

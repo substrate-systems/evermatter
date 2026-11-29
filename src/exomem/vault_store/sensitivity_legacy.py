@@ -103,10 +103,21 @@ def classes_for_unbound_page(
         if relation.target and registry.has(resolved.canonical or "", _INHERITS):
             return None
 
+    local = local_fields(root, fields)
+    if local is None:
+        return None
+    own, floor, mask = local
+    return page_sensitivity.Classes(own | (floor - mask), frozenset())
+
+
+def local_fields(
+    root: Path, fields: Mapping[str, object],
+) -> tuple[frozenset[str], frozenset[str], frozenset[str]] | None:
+    """Read the three authored class sets through the active class registry."""
     try:
         own = frozenset(sensitivity_classes.validated(root, fields.get(sensitivity_classes.FIELD)))
         floor = frozenset(sensitivity_classes.validated(root, fields.get(page_fields.INHERITED_SENSITIVITY_FIELD)))
         mask = frozenset(sensitivity_classes.validated(root, fields.get("sensitivity_mask")))
     except sensitivity_classes.SensitivityError:
         return None
-    return page_sensitivity.Classes(own | (floor - mask), frozenset())
+    return own, floor, mask

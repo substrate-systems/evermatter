@@ -16,6 +16,7 @@ class Page:
     own: frozenset[str] = frozenset()
     floor: frozenset[str] = frozenset()
     mask: frozenset[str] = frozenset()
+    unresolved: bool = False
 
 
 class _Proof(Enum):
@@ -84,6 +85,9 @@ class Flow:
                 raise ValueError("A sensitivity input must name its canonical page identity.")
             state = self._classes[identity] = _Classes()
             if page.version.path is not None:
+                if page.unresolved:
+                    state.missing_proof.add(_Proof.UNRESOLVED)
+                    facts.append((identity, _Proof.UNRESOLVED))
                 for key in page.own:
                     state.effective.add(key)
                     facts.append((identity, key))

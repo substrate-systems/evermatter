@@ -128,9 +128,23 @@ def stage_bindings(tx: Connection, prep: Preparation, changes: Sequence[lineage_
 
 def stage_work(tx: Connection, prep: Preparation, receipts: Sequence[lineage_receipts.Receipt]) -> None:
     """Add required graph work that already has a canonical revision."""
-    if any(revision <= _THIS_WRITE for _, revision in receipts):
-        raise ValueError("Existing lineage work requires a canonical graph revision.")
+    if not receipts:
+        return
+    if not tx.in_transaction or len(receipts) > derivation.BATCH_PAGES:
+        raise ValueError("Existing lineage work requires a bounded batch in a store transaction.")
+    unavailable = tx.execute(
+        "SELECT 1 FROM json_each(?) AS wanted "
+        "LEFT JOIN lineage_receipts AS proof ON proof.path = wanted.value->>0 AND proof.revision = wanted.value->>1 "
+        "LEFT JOIN store_derivation_queue AS queued ON queued.path = wanted.value->>0 "
+        "AND queued.revision = wanted.value->>1 "
+        "WHERE wanted.value->>1 <= 0 OR (proof.path IS NULL AND queued.path IS NULL) LIMIT 1",
+        (json.dumps(receipts),),
+    ).fetchone()
+    if unavailable is not None:
+        raise PreparationChanged("An existing graph revision has no queue entry or receipt. Prepare the write again.")
     _stage_work(tx, prep, receipts)
+    # Adopt the old queue row now so a replacement during staging must transfer its proof.
+    lineage_receipts.track(tx, receipts)
 
 
 def _stage_work(tx: Connection, prep: Preparation, receipts: Sequence[lineage_receipts.Receipt]) -> None:
@@ -256,21 +270,35 @@ def discard_preparation(tx: Connection, prep: Preparation) -> bool:
     return freed.rowcount == 1
 
 
-def prove_work(tx: Connection, generation: int) -> bool:
+@dataclass(frozen=True, slots=True)
+class WorkSlice:
+    next_after: lineage_receipts.Receipt | None
+    proved: int
+
+
+def prove_work(tx: Connection, generation: int, after: lineage_receipts.Receipt = ("", 0)) -> WorkSlice:
     """Consume one bounded slice of positively proved work for a committed intent."""
-    removed = tx.execute(
-        "WITH batch AS MATERIALIZED (SELECT generation, path, revision FROM lineage_intent_work "
-        "WHERE generation = ?1 AND generation <= (SELECT generation FROM lineage_head WHERE singleton = 1) "
-        "ORDER BY path, revision LIMIT ?2) "
-        "DELETE FROM lineage_intent_work WHERE (generation, path, revision) IN ("
-        "SELECT batch.generation, batch.path, batch.revision FROM batch "
-        "JOIN lineage_intents AS intent ON intent.generation = batch.generation "
-        "JOIN lineage_receipts AS receipt ON receipt.path = batch.path "
-        "AND receipt.revision = CASE WHEN batch.revision = ?3 THEN intent.graph_revision ELSE batch.revision END "
-        "WHERE receipt.complete = 1) RETURNING 1",
-        (generation, derivation.BATCH_PAGES, _THIS_WRITE),
+    if not tx.in_transaction:
+        raise ValueError("A proof slice requires a store transaction.")
+    rows = tx.execute(
+        "SELECT required.path, required.revision, receipt.complete FROM lineage_intent_work AS required "
+        "JOIN lineage_intents AS intent ON intent.generation = required.generation "
+        "LEFT JOIN lineage_receipts AS receipt ON receipt.path = required.path "
+        "AND receipt.revision = CASE WHEN required.revision = ?1 THEN intent.graph_revision ELSE required.revision END "
+        "WHERE required.generation = ?2 AND (required.path, required.revision) > (?3, ?4) "
+        "AND required.generation <= (SELECT generation FROM lineage_head WHERE singleton = 1) "
+        "ORDER BY required.path, required.revision LIMIT ?5",
+        (_THIS_WRITE, generation, *after, derivation.BATCH_PAGES),
     ).fetchall()
-    return bool(removed)
+    proved = [(path, revision) for path, revision, complete in rows if complete == 1]
+    if proved:
+        tx.execute(
+            "DELETE FROM lineage_intent_work WHERE (generation, path, revision) IN "
+            "(SELECT ?1, value->>0, value->>1 FROM json_each(?2))",
+            (generation, json.dumps(proved)),
+        )
+    cursor = (rows[-1][0], rows[-1][1]) if len(rows) == derivation.BATCH_PAGES else None
+    return WorkSlice(cursor, len(proved))
 
 
 def required_queue_work(conn: Connection, receipts: Sequence[lineage_receipts.Receipt]) -> list[lineage_receipts.Receipt]:

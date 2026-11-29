@@ -98,6 +98,28 @@ def current(conn: Connection, identities: Sequence[str]) -> tuple[Binding, ...]:
     return tuple(Binding(*row) for row in rows)
 
 
+def current_slice(
+    conn: Connection, dependent: str, after: tuple[str, int] = ("", 0), *, limit: int,
+) -> tuple[tuple[Binding, ...], tuple[str, int] | None]:
+    """Page through both binding indexes before discarding unpublished claims."""
+    if not conn.in_transaction or limit < 1:
+        raise ValueError("Binding slices require a pinned store snapshot and a positive limit.")
+    generation, = conn.execute("SELECT generation FROM lineage_head WHERE singleton = 1").fetchone()
+    window = conn.execute(
+        "SELECT claim, born, target FROM lineage_bindings INDEXED BY lineage_binding_live "
+        "WHERE dependent = ?1 AND retired IS NULL AND (claim, born) > (?2, ?3) "
+        "UNION ALL "
+        "SELECT claim, born, target FROM lineage_bindings INDEXED BY lineage_binding_retired "
+        "WHERE retired = ?4 AND retired IS NOT NULL AND dependent = ?1 AND (claim, born) > (?2, ?3) "
+        "ORDER BY claim, born LIMIT ?5",
+        (dependent, *after, generation + 1, limit),
+    ).fetchall()
+    # A claim can have a committed and a draft version on opposite sides of the cursor.
+    bindings = tuple(Binding(dependent, claim, target) for claim, born, target in window if born <= generation)
+    cursor = (window[-1][0], window[-1][1]) if len(window) == limit else None
+    return bindings, cursor
+
+
 def discard_slice(tx: Connection, generation: int, limit: int) -> bool:
     """Undo one bounded slice from a withdrawn slot, restoring its old versions."""
     removed = tx.execute(
