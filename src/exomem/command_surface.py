@@ -177,6 +177,9 @@ def exact_receipt_worker_tool(bound: Callable[..., typing.Any]) -> Callable[...,
             return await run_exact_receipt_work(bound, **arguments)
         return await to_thread.run_sync(functools.partial(bound, **arguments))
 
+    # Python 3.14 wraps copies __annotate__, while bind_vault publishes resolved
+    # annotations explicitly for FastMCP's schema adapter.
+    run.__annotations__ = dict(bound.__annotations__)
     return run
 
 
