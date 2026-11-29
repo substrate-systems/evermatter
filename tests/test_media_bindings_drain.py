@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import hashlib
 import io
+import json
 import sqlite3
 from contextlib import closing
+from dataclasses import replace
 from datetime import UTC, datetime
 
 import pytest
@@ -122,11 +124,12 @@ def test_a_frontier_change_during_physical_probes_cannot_publish_zero(vault, sel
     assert not media_drain_record.record_path(vault).exists()
 
 
+@pytest.mark.parametrize("scenario", ["absent", "same-bytes", "different-bytes", "previous-drain", "pool-first",
+                                     "both-local", "corrupt-local", "legacy-erased"])
 def test_a_page_moved_alone_from_its_withheld_original_still_counts_toward_the_drain(
-    vault, selected_store, monkeypatch,  # noqa: F811
+    vault, selected_store, monkeypatch, scenario,  # noqa: F811
 ):
-    """Catches a drain census that drops the page a confined move carried alone, away from its withheld evicted
-    original: the store holds that original's only copy, and a count without it would let a drain release the store."""
+    """A pool fold keeps the moved filing's exact receipt. Drain only uses a represented physical object."""
     from exomem import media_processing, move_file, originals
     from exomem.governance import egress, principal
 
@@ -137,20 +140,89 @@ def test_a_page_moved_alone_from_its_withheld_original_still_counts_toward_the_d
     media_processing.reconcile_media(vault, path)
     preserve.update_sidecar_extraction(vault, path.with_name(path.name + ".md"), text="extracted text", engine="text")
     media_jobs.MediaJobStore(vault).retire_ocr(path, "text")
-    _offload(vault, path)
+    digest = hashlib.sha256(content).hexdigest()
+    monkeypatch.setattr(artifact_lifecycle, "_supported", frozenset(artifact_lifecycle.LIFECYCLE_IDS))
+    if scenario == "pool-first":
+        original_pool.enable(vault)
+        with original_pool.prepare(vault, digest, len(content), held_fs.Chunks(lambda: [content])) as prepared:
+            with media_store._guard(vault, "test_pool_publication"):
+                prepared.publish()
+                path.unlink()
+        assert media_bindings.rebuild(vault)
+    reference = _offload(vault, path)
+    assert reference is not None
     assert media_store.evict(vault, path)
+    if scenario == "legacy-erased":
+        with monkeypatch.context() as legacy:
+            legacy.setattr(media_bindings, "preserve_drain_cache_witnesses", lambda _conn: None)
+            assert media_store.drain_census(vault) == (1, len(content))
+    elif scenario == "previous-drain":
+        assert media_store.drain_census(vault) == (1, len(content))
     original = path.relative_to(vault).as_posix()
+    moved = "Knowledge Base/Notes/Media/renamed.md"
     with monkeypatch.context() as confined:
         confined.setattr(egress, "restricted_release_filter",
                          lambda *_args, **_kwargs: lambda candidate: candidate != original)
         with principal.request_scope(principal.most_restrictive_principal(surface="mcp")):
-            move_file.move_file(vault, old_path=original + ".md", new_path="Knowledge Base/Notes/Media/renamed.md")
+            move_file.move_file(vault, old_path=original + ".md", new_path=moved)
     assert originals.original_state(vault, path).state == "missing"
-    monkeypatch.setattr(artifact_lifecycle, "_supported", frozenset(artifact_lifecycle.LIFECYCLE_IDS))
     original_pool.enable(vault)
     _retained(selected_store, vault)
 
+    binding = originals.BinaryBinding(original, digest, len(content))
+    recovered = io.BytesIO()
+    media_store.write_stored_original(vault, reference, recovered)
+    assert recovered.getvalue() == content
+    if scenario == "legacy-erased":
+        with pytest.raises(media_store.MediaStoreError, match="MEDIA_CENSUS_UNKNOWN"):
+            media_store.drain_census(vault)
+        assert media_store.drain_record(vault).blocked_by == (moved,)
+        assert media_store.recorded_versions(vault, [(binding, reference)]) == [False]
+        return
     assert media_store.drain_census(vault) == (1, len(content))
+    if scenario in ("same-bytes", "different-bytes"):
+        size = len(content)
+        new_digest = digest if scenario == "same-bytes" else hashlib.sha256(b"different bytes").hexdigest()
+        replacement = replace(reference, version="different-version")
+        (vault / (original + ".md")).write_text(
+            f"---\nevidence_file: {original}\nbinary_sha256: {new_digest}\nbinary_size: {size}\n"
+            f"stored_object: {json.dumps(replacement.fields())}\n---\n",
+            encoding="utf-8",
+        )
+    if scenario in ("both-local", "corrupt-local"):
+        with original_pool.prepare(vault, digest, len(content), held_fs.Chunks(lambda: [recovered.getvalue()])) as staged:
+            with media_store._guard(vault, "test_restore_pool_bytes"):
+                staged.publish()
+        if scenario == "corrupt-local":
+            original_pool.object_path(vault, digest).write_bytes(b"X" * len(content))
+        path.write_bytes(b"a different original")
+        media_processing.reconcile_media(vault, path)
+    if scenario == "both-local":
+        assert media_store.drain_census(vault) == (0, 0)
+    elif scenario in ("different-bytes", "corrupt-local"):
+        with pytest.raises(media_store.MediaStoreError, match="MEDIA_CENSUS_UNKNOWN"):
+            media_store.drain_census(vault)
+        assert media_store.drain_record(vault).blocked_by == (original,)
+    else:
+        assert media_store.drain_census(vault) == (1, len(content))
+    unrelated = replace(reference, version="unrecorded-version")
+    assert media_store.recorded_versions(vault, [(binding, reference), (binding, unrelated)]) == [True, False]
+    assert media_store.evicted_bytes(vault) == (0 if scenario == "both-local" else len(content))
+
+
+def test_drain_only_cache_row_does_not_confirm_a_displaced_filing(vault):
+    """A row copied from a companion during inventory has no independently acquired filing receipt."""
+    from exomem import originals
+
+    binary = originals.BinaryBinding("Knowledge Base/Notes/archive.bin", "a" * 64, 10)
+    reference = originals.StoredObject(1, "store", "key", "archive", "version", 20, "b" * 64)
+    ledger = media_jobs.MediaJobStore(vault)
+    with closing(ledger._connect()) as conn, conn:
+        conn.execute("INSERT INTO media_cache(binary_rel, reference, sha256, identity, last_read, size, evicted) "
+                     "VALUES (?, ?, ?, '', 0, ?, 1)",
+                     (binary.path, json.dumps(reference.fields(), sort_keys=True), binary.sha256, binary.size))
+
+    assert media_store.recorded_versions(vault, [(binary, reference)]) == [False]
 
 
 def test_a_legacy_reference_only_zero_does_not_survive_ledger_upgrade(vault):

@@ -208,6 +208,7 @@ ALL_CATEGORIES: tuple[str, ...] = (
     "entity_facet_unaddressed",
     "unreflected_outcomes",
     "unreflected_observations",
+    "recurring_outcomes",
     "note_cohesion",
     "ownership_review",
     "name_drift",
@@ -775,6 +776,12 @@ def audit(
             findings.extend(outcome_findings)
             if outcome_metadata:
                 metadata["unreflected_outcomes"] = outcome_metadata
+    with stage('recurring_outcomes') as run:
+        if run:
+            recurring_findings, recurring_metadata = _check_recurring_outcomes(vault_root)
+            findings.extend(recurring_findings)
+            if recurring_metadata:
+                metadata["recurring_outcomes"] = recurring_metadata
     with stage('unreflected_observations') as run:
         if run:
             findings.extend(
@@ -6657,6 +6664,289 @@ def _check_unreflected_outcomes(
         findings.extend(pair_findings)
     findings.sort(key=lambda finding: (finding.path, str((finding.meta or {}).get("plan_item"))))
     return findings, ({"unevaluated": unevaluated} if unevaluated else {})
+
+
+# ---------------- check: recurring_outcomes ----------------
+
+
+def recurrence_component(component: Mapping[str, Any], rows: Iterable[Any]) -> AuditFinding | None:
+    """The family's one composer; delegates to the deterministic module.
+
+    Named here rather than re-exported so the audit, the write delta and the
+    serve filter all reach the SAME callable this pass composes findings with.
+    """
+    from . import recurrence
+
+    return recurrence.recurrence_component(component, rows)
+
+
+def _recurrence_bindings(
+    vault_root: Path, *, authorize: Any = None
+) -> tuple[list[tuple[Any, Any]], list[dict[str, Any]]]:
+    """Every valid `recurrence` binding, plus the declarations that failed.
+
+    A binding the pass could not evaluate is reported with the offending name or
+    value, exactly like an unresolvable outcome binding: not a finding, and
+    never silence. `unevaluated` therefore also carries unreadable manifests.
+    """
+    from . import recurrence as recurrence_module
+    from . import structured_collections as collections_module
+
+    authorize = authorize or _release_filter(vault_root)
+    try:
+        discovered, unreadable = collections_module.discover_collections_with_errors(
+            vault_root, authorize_path=authorize
+        )
+    except collections_module.CollectionError:
+        return [], []
+    bindings: list[tuple[Any, Any]] = []
+    unevaluated: list[dict[str, Any]] = [
+        {"collection": row.path, "reason": "unreadable_manifest", "error_code": row.code}
+        for row in unreadable
+    ]
+    for manifest in discovered:
+        if getattr(manifest, "recurrence", None) is None:
+            continue
+        try:
+            parsed = recurrence_module.parse_binding(manifest)
+        except Exception as error:  # noqa: BLE001 - one bad manifest never fails the pass
+            unevaluated.append(
+                {
+                    "collection": str(manifest.path),
+                    "reason": "invalid_binding",
+                    "error": str(error),
+                }
+            )
+            continue
+        if isinstance(parsed, recurrence_module.Binding):
+            bindings.append((manifest, parsed))
+        elif parsed is not None:
+            unevaluated.append(parsed)
+    return bindings, unevaluated
+
+
+def _page_frontmatter(vault_root: Path, path: str) -> Mapping[str, Any] | None:
+    """A linked page's frontmatter, or None when it cannot be read."""
+    from . import vault
+
+    try:
+        raw = (Path(vault_root) / path).read_text(encoding="utf-8", errors="replace")
+        frontmatter, _body, _raw = vault.parse_frontmatter(raw)
+    except (OSError, ValueError):
+        return None
+    return frontmatter if isinstance(frontmatter, Mapping) else None
+
+
+def _page_ref(frontmatter: Mapping[str, Any] | None) -> str | None:
+    """The linked page's stable reference, when it carries one."""
+    from . import memory_refs
+
+    exomem_id = str((frontmatter or {}).get("exomem_id") or "")
+    if not exomem_id:
+        return None
+    try:
+        return memory_refs.memory_ref(exomem_id)
+    except ValueError:
+        return None
+
+
+def _link_needs_resolver(vault_root: Path, value: str) -> bool:
+    """Whether this link value needs the broad page resolver to decide.
+
+    A path spelling or a memory ref resolves from the filesystem alone. A
+    title, stem or short id needs the resolver: without a resident one the
+    verdict is undecidable, and a caller that cannot build must leave the
+    family untouched rather than count the row unlinked (determinism: the
+    same row reads the same way in every context).
+    """
+    from . import vault
+
+    page, _anchor = vault.split_wikilink_target(str(value or ""))
+    raw = page.strip()
+    if not raw or raw.lower().startswith("exomem://"):
+        return False
+    return "/" not in raw and not raw.endswith(".md")
+
+
+def _linked_page_reader(
+    vault_root: Path,
+    *,
+    build: bool = False,
+) -> Any:
+    """`resolve(link_value) -> (path, frontmatter) | None`, memoised per pass.
+
+    Resolution goes through the existing link resolver: a path or a ref needs
+    no index. A title or a stem needs the broad resolver, and `build` decides
+    which: the full pass (audit, reconcile) may build it so a title-linked row
+    reads the same in every context; the bounded write delta borrows the
+    resident one and, when none is, treats a resolver-needing value as
+    undecidable (its caller leaves the family untouched until reconcile).
+    """
+    from . import capture_method as capture_method_module
+    from . import find as find_module
+
+    root = Path(vault_root)
+    resolved: dict[str, str | None] = {}
+    read: dict[str, Mapping[str, Any] | None] = {}
+
+    def resolver() -> Any | None:
+        if build:
+            return find_module._get_query_resolver(root)  # noqa: SLF001
+        return find_module.borrow_query_resolver(root, schedule_rebuild=False)
+
+    def resolve(value: str) -> tuple[str, Mapping[str, Any]] | None:
+        if value not in resolved:
+            resolved[value] = capture_method_module.locate(
+                root,
+                value,
+                resolver_for=resolver,
+            )
+        path = resolved[value]
+        if path is None:
+            return None
+        if path not in read:
+            read[path] = _page_frontmatter(root, path)
+        frontmatter = read[path]
+        return (path, frontmatter) if frontmatter is not None else None
+
+    return resolve
+
+
+def _recurrence_row_facts(
+    binding: Any,
+    records: Iterable[Any],
+    resolve: Any,
+) -> list[Any]:
+    from . import recurrence as recurrence_module
+
+    return [
+        recurrence_module.row_facts(
+            binding,
+            path=str(record.source.path),
+            key=str(record.identity.key),
+            values=record.values,
+            resolve=resolve,
+        )
+        for record in records
+    ]
+
+
+def _recurrence_finding(
+    manifest: Any,
+    binding: Any,
+    group_path: str,
+    rows: list[Any],
+    frontmatter: Mapping[str, Any] | None,
+) -> AuditFinding | None:
+    from . import recurrence as recurrence_module
+
+    title = str((frontmatter or {}).get("title") or "") or Path(group_path).stem
+    component = recurrence_module.component_for(
+        manifest,
+        binding,
+        group_path,
+        group_title=title,
+        group_ref=_page_ref(frontmatter),
+    )
+    return recurrence_module.recurrence_component(component, rows)
+
+
+@call_spans.timed("audit.recurring_outcomes")
+@canonical_read
+def _check_recurring_outcomes(
+    vault_root: Path,
+) -> tuple[list[AuditFinding], dict[str, Any]]:
+    """Rows recording the same failure again, grouped by the page they link.
+
+    The binding is authored in the collection's manifest; the count is what the
+    rows already carry. Rows that link no qualifying page are measured in audit
+    metadata (`unlinked`), never as a due-state entry, so the share of rows
+    without a group is visible without pinning a permanent advisory.
+    """
+    from . import recurrence as recurrence_module
+    from . import structured_collections as collections_module
+
+    authorize = _release_filter(vault_root)
+    bindings, unevaluated = _recurrence_bindings(vault_root, authorize=authorize)
+    resolve = _linked_page_reader(vault_root, build=True)
+    findings: list[AuditFinding] = []
+    unlinked: list[dict[str, Any]] = []
+    for manifest, binding in bindings:
+        request_budget.checkpoint()
+        snapshot = _outcome_snapshot(vault_root, manifest, authorize)
+        if snapshot is None:
+            continue
+        rows = _recurrence_row_facts(binding, snapshot.records, resolve)
+        # A withheld group page forms no group for this reader: its rows count
+        # as unlinked to them, and no finding names a page they cannot see.
+        rows = [
+            replace(
+                row, groups=tuple(group for group in row.groups if authorize(group))
+            )
+            for row in rows
+        ]
+        for group_path, group in recurrence_module.group_rows(rows).items():
+            frontmatter = _page_frontmatter(vault_root, group_path)
+            finding = _recurrence_finding(manifest, binding, group_path, group, frontmatter)
+            if finding is not None:
+                findings.append(finding)
+        ungrouped = [row for row in rows if not row.groups]
+        if ungrouped:
+            latest = max(ungrouped, key=lambda row: recurrence_module.order_key(binding, row))
+            unlinked.append(
+                {
+                    "collection": str(manifest.path),
+                    "count": len(ungrouped),
+                    "latest": collections_module.record_ref(
+                        str(manifest.collection_id), latest.key
+                    ),
+                }
+            )
+    findings.sort(key=lambda finding: finding.path)
+    metadata: dict[str, Any] = {}
+    if unevaluated:
+        metadata["unevaluated"] = unevaluated
+    if unlinked:
+        metadata["unlinked"] = unlinked
+    return findings, metadata
+
+
+def recurrence_index(vault_root: Path) -> dict[str, dict[str, Any]]:
+    """The per-collection recurrence index the projection stores, keyed by manifest path.
+
+    Server-internal truth, unfiltered like `claims` and `bindings`: disclosure is
+    decided once at serve, so the index holds every row's facts and every group's
+    page identity for the write delta to recompose from without re-reading the
+    collection. `unlinked` counts rows that resolve to no qualifying group; it is
+    a measurement, never a due-state entry.
+    """
+    from . import record_formats
+    from . import recurrence as recurrence_module
+    from . import structured_collections as collections_module
+
+    index: dict[str, dict[str, Any]] = {}
+    bindings, _unevaluated = _recurrence_bindings(vault_root)
+    resolve = _linked_page_reader(vault_root, build=True)
+    for manifest, binding in bindings:
+        request_budget.checkpoint()
+        try:
+            snapshot = record_formats.load_adapter(vault_root, manifest).read()
+        except (collections_module.CollectionError, OSError, ValueError):
+            continue
+        rows = _recurrence_row_facts(binding, snapshot.records, resolve)
+        groups: dict[str, dict[str, Any]] = {}
+        for group_path in recurrence_module.group_rows(rows):
+            frontmatter = _page_frontmatter(vault_root, group_path)
+            groups[group_path] = {
+                "title": str((frontmatter or {}).get("title") or "") or Path(group_path).stem,
+                "ref": _page_ref(frontmatter),
+            }
+        index[str(manifest.path)] = {
+            "manifest_stable_hash": str(manifest.manifest_stable_hash),
+            "rows": [row.to_dict() for row in rows],
+            "groups": groups,
+        }
+    return index
 
 
 # ---------------- check: question_aging ----------------

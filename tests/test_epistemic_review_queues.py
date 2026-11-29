@@ -300,6 +300,10 @@ def test_default_attention_union_is_pinned() -> None:
     an item the vault still holds open while events about it have already landed,
     which is a discrepancy to read, not an obligation that has expired.
 
+    `recurring_outcomes` joins beside `unreflected_observations` by the
+    surface-recurring-failures `attention-queue` delta: the same authored-binding
+    argument — a vault with no `recurrence` declaration never sees it.
+
     Claims-derived observation gaps join after their 24-hour grace window.
     Collection-candidate suggestions remain opt-in. Authored role and current-state
     review join by the surface-artifact-role-and-transient-state-review contract.
@@ -338,6 +342,7 @@ def test_default_attention_union_is_pinned() -> None:
         "entity_type_unregistered",
         "unreflected_outcomes",
         "unreflected_observations",
+        "recurring_outcomes",
         "artifact_role_promotion",
         "transient_state_review",
         "collection_view_corrections",
