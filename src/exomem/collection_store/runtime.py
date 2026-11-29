@@ -1833,10 +1833,9 @@ class StoreServer:
                     return self.call(work, wake_maintenance=False, read_only=True, initial=initial)
             from ..query_engine import runtime as query_runtime
 
-            # A fallback after charged row visits shares their allowance. Earlier, the store thread's take
-            # starts its own, as it did for every ordinary query, so queue wait never spends query time.
-            deadline = query_runtime.current_deadline()
-            with request_budget.checking(deadline.queued_checkpoint(from_take=not deadline.records_visits)):
+            # Every caller falls back before charging a row visit. The store thread's take starts the
+            # fallback's allowance, as it did for every ordinary query, so queue wait never spends query time.
+            with request_budget.checking(query_runtime.current_deadline().queued_checkpoint()):
                 return self.call(work, wake_maintenance=False, read_only=True, initial=initial)
 
         with ExitStack() as scope:

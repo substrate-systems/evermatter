@@ -9,7 +9,6 @@ import time
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, closing, contextmanager, nullcontext
 from contextvars import ContextVar
-from copy import copy
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -105,20 +104,13 @@ class Deadline:
         """Bound admission without queuing another query for coordinator capacity."""
         return _QueryCheckpoint(self, releasing=False)
 
-    def queued_checkpoint(self, *, from_take: bool = False):
-        """Carry the request's remaining allowance into an ordinary Records read.
+    def queued_checkpoint(self):
+        """The allowance of an ordinary Records read that queues for the store thread.
 
-        With ``from_take`` the read gets its own allowance of this profile, which starts when the store
-        thread takes it; until then the queue bounds its wait as it bounds any unchecked read.
+        The read gets this profile's own allowance, which starts when the store thread takes it; until
+        then the queue bounds its wait as it bounds any unchecked read.
         """
-        return _QueryCheckpoint(self, releasing=False, queued=True, from_take=from_take)
-
-    def _continue_on_thread(self, elapsed_ms: float) -> Deadline:
-        """Carry elapsed CPU onto this thread's clock and keep the wall and visit bounds."""
-        continued = copy(self)
-        continued._thread = threading.get_ident()
-        continued._cpu = time.thread_time() - elapsed_ms / 1000
-        return continued
+        return _QueryCheckpoint(self, releasing=False, queued=True)
 
     def remaining_record_visits(self, limit: int) -> int:
         return max(0, limit - self.records_visits)
@@ -145,14 +137,13 @@ class Deadline:
 
 
 class _QueryCheckpoint(request_budget.ReadCheckpoint):
-    def __init__(self, query: Deadline, *, releasing: bool, queued: bool = False, from_take: bool = False) -> None:
+    def __init__(self, query: Deadline, *, releasing: bool, queued: bool = False) -> None:
         budget = request_budget.RequestBudget(seconds=query.wall_ms / 1000, entry=query._wall)
         super().__init__(budget, bound_disclosure=releasing or queued, bound_store_reads=True,
                          wait_for_store_read_slot=releasing)
         self._query = query
-        self._queued_cpu_ms = query.elapsed_ms() if queued and not from_take else 0
         self.queued = queued
-        self.starts_on_take = from_take
+        self.starts_on_take = queued
         self.disclosure_committed = False
         self._commit_gate = threading.Lock() if queued else None
         self._committing_disclosure = False
@@ -197,7 +188,7 @@ class _QueryCheckpoint(request_budget.ReadCheckpoint):
             return self._committing_disclosure
 
     def worker_deadline(self) -> Deadline:
-        return self._query._continue_on_thread(self._queued_cpu_ms)
+        return self._query
 
 
 def current_queued_checkpoint() -> _QueryCheckpoint | None:
