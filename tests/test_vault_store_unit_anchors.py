@@ -286,7 +286,7 @@ def test_update_pins_an_unanchored_reference_in_the_page_commit(served, writer):
     path = "Knowledge Base/Notes/Observations/Ferry.md"
     original = (
         b"---\ntitle: Ferry\ntype: insight\nstatus: active\n---\n\n# Ferry\n\n"
-        b"- [rule] Check the tide.\n"
+        b"- [rule] Check the tide.\n- [rule] Inspect the pier.\n"
         b"\n## Claim\n- category: rule\n- id: dock-old\n\nUse the west dock.\n"
         b"\n## Claim\n- category: rule\n- id: dock-current\n- relations: supersedes: [[#^dock-old]]\n"
         b"\nUse the east dock.\n"
@@ -295,7 +295,7 @@ def test_update_pins_an_unanchored_reference_in_the_page_commit(served, writer):
         write.Origin.GOVERNED, "Record the ferry rules.", puts=(write.PagePut(path, original),),
     ))
     with principal.library_scope():
-        old = semantic_index.selected_parent_index_state(served, path).document.units[0]
+        old, stale, *_ = semantic_index.selected_parent_index_state(served, path).document.units
         before = commands.read_memory_stored(served, path=path, unit_ref=old.unit_ref)
         assert before["unit"]["anchor"] is None
         revision = before["parent"]["revision"]
@@ -333,6 +333,37 @@ def test_update_pins_an_unanchored_reference_in_the_page_commit(served, writer):
         )),
     ))
     with principal.library_scope():
+        anchored_ref = found["unit"]["unit_ref"]
+        for text in ("Check the incoming tide.", "Check the spring tide before departure."):
+            updated = commands.op_observe_memory(
+                served, path=path, unit_ref=anchored_ref, operation="update", content=text,
+                category="rule", kind="claim", reason="Clarify the tide rule.",
+                relations=[{"kind": "supports", "target": "[[Beta]]"}],
+            )
+            assert updated["unit_ref"] == anchored_ref
+        with pytest.raises(ValueError, match="STALE_UNIT_REFERENCE"):
+            commands.op_observe_memory(
+                served, path=path, operation="update", unit_ref=stale.unit_ref, category="rule",
+                content="Inspect the old pier.", reason="Clarify the pier rule.",
+            )
+        write.commit(writer, write.StoreChange(
+            write.Origin.GOVERNED, "Refer to the tide rule.", puts=(
+                write.PagePut(BETA, stored_body(served, BETA) + f"\nSee [[Ferry#^{anchor}]].\n".encode()),
+            ),
+        ))
+        moved = commands.op_observe_memory(
+            served, ALPHA, operation="move", unit_ref=anchored_ref, reason="Keep departure rules together.",
+        )
+        saved = commands.read_memory_stored(served, path, unit_ref=old.unit_ref)
+        assert saved["unit"]["unit_ref"] == moved["unit_ref"]
+        assert saved["unit"]["content"] == "Check the spring tide before departure."
+        assert f"Alpha#^{saved['unit']['anchor']}".encode() in stored_body(served, BETA)
+        assert rows(served, """
+            SELECT source_unit_id FROM store_relationships WHERE id = ? AND retired_revision IS NULL
+        """, "tide-table") == [(unit_id,)]
+        commands.op_observe_memory(
+            served, path, operation="move", unit_ref=moved["unit_ref"], reason="Return the rule to its guide.",
+        )
         commands.op_observe_memory(
             served, path=path, unit_ref=old.unit_ref, operation="remove", reason="Retire the tide rule.",
         )
@@ -425,6 +456,27 @@ def test_embedding_a_rich_unit_changes_its_block_name_but_not_its_identity(serve
     assert same.ref == item.ref and same.fingerprint == item.fingerprint and same.state == "dismissed"
     with principal.request_scope(principal.most_restrictive_principal(surface="mcp")):
         assert attention._decided_findings(served, [conflict]) == []
+
+
+def test_a_rich_unit_without_a_paragraph_needs_a_link(served, writer):  # noqa: F811
+    home = "Knowledge Base/Notes/Observations/Supplies.md"
+    source = (
+        b"---\ntitle: Supplies\ntype: insight\nstatus: active\n---\n\n# Supplies\n\n"
+        b"## Claim\n- id: supplies\n- category: rule\n\n"
+        b"| Item | Place |\n| --- | --- |\n| Lamp | Shelf |\n"
+    )
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Record the supplies table.", puts=(write.PagePut(home, source),),
+    ))
+    destination = stored_body(served, BETA)
+    with principal.library_scope():
+        [unit] = semantic_index.selected_parent_index_state(served, home).document.units
+        with pytest.raises(OpError, match="UNIT_EMBED_NO_PARAGRAPH") as refused:
+            commands.op_observe_memory(
+                served, BETA, operation="embed", unit_ref=unit.unit_ref, reason="Cite the supplies.",
+            )
+    assert "unit-level link" in refused.value.remediation
+    assert stored_body(served, home) == source and stored_body(served, BETA) == destination
 
 
 def test_public_mcp_embeds_an_unanchored_unit_by_reference(stored, monkeypatch):  # noqa: F811
@@ -573,6 +625,23 @@ def test_page_edit_requires_explicit_retirement_to_drop_an_embedded_block_name(s
     assert finding.path == home and finding.meta["unit_fragment"] == "^marked"
     assert finding.meta["referring_pages"]["paths"] == [ALPHA, BETA]
     assert repaired["resolved"] and restored["items"][0]["unit_ref"] == unit.unit_ref
+    with monkeypatch.context() as scoped, principal.library_scope():
+        scoped.setattr(egress, "restricted_release_filter", lambda _root, **_kwargs: lambda path: path != BETA)
+        preview = commands.op_edit_memory(
+            served, home, "Remove the marker.", operation=edit, validate_only=True,
+        )["semantic"]
+        committed = commands.op_edit_memory(
+            served, home, "Remove the marker.",
+            operation={
+                **edit, "transition_token": preview["transition_token"],
+                "relation_disposition": "reviewed_none", "relation_review_hash": preview["relation_review_hash"],
+                "relation_review_reason": "The marker has no independent semantic relation.",
+            },
+        )
+    with principal.library_scope():
+        [owner_item] = audit._unit_referrer_findings(served, owner=True)
+    assert BETA not in json.dumps(committed)
+    assert owner_item.paths == [BETA]
 
 
 def test_same_page_supersession_is_a_hard_reference_but_a_saved_locator_is_soft(served, writer):  # noqa: F811

@@ -314,6 +314,43 @@ def test_assess_keeps_an_exact_anonymous_end_on_its_edited_page(served, writer):
         WHERE edge.relation_type = 'supports' AND edge.retired_revision IS NULL
     """) == [(target_read["unit"]["anchor"],)]
 
+
+def test_same_page_relationship_does_not_rebind_a_legacy_duplicate(served, writer):  # noqa: F811
+    path = "Knowledge Base/Notes/Observations/Lamp.md"
+    source = (
+        b"---\ntitle: Lamp\ntype: insight\nstatus: active\n"
+        b"exomem_id: 1e553224-341b-48d3-99a5-037ce6db7798\n---\n\n# Lamp\n\n"
+        b"- [rule] Keep the spare lamp handy.\n- [rule]  Keep the spare lamp handy.\n"
+    )
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Record both copies of the lamp rule.", puts=(write.PagePut(path, source),),
+    ))
+    with library_scope():
+        first, second = semantic_index.selected_parent_index_state(served, path).document.units
+        assert first.content == second.content and first.fingerprint != second.fingerprint
+        assert first.source_hash != second.source_hash
+        fragment = second.unit_ref.rpartition("#")[2]
+        arguments = dict(
+            path=path, unit_ref=first.unit_ref, expected_fingerprint=first.fingerprint,
+            kind="claim", category="rule", content="Use the lantern after dusk.",
+            relations=[{"kind": "supports", "target": f"[[#{fragment}]]"}],
+            reason="Clarify the first rule and retain the supporting rule.",
+        )
+        preview = commands.op_observe_memory(served, operation="validate", **arguments)
+        commands.op_observe_memory(
+            served, operation="update", transition_token=preview["semantic"]["transition_token"], **arguments,
+        )
+        original_first = f"{first.parent_ref}#unit-{first.fingerprint}"
+        original_second = f"{second.parent_ref}#unit-{second.fingerprint}"
+        for reference in (first.unit_ref, original_first):
+            assert commands.read_memory_stored(served, path, unit_ref=reference)["unit"]["content"] == (
+                "Use the lantern after dusk."
+            )
+        for reference in (second.unit_ref, original_second):
+            assert commands.read_memory_stored(served, path, unit_ref=reference)["unit"]["content"] == (
+                "Keep the spare lamp handy."
+            )
+
 def test_relation_file_carries_locators_and_keeps_managed_block_out_of_page_bytes():
     page = b"\xef\xbb\xbf---\r\ntitle: Tide\r\n---\r\n\r\n# Tide\r\n\r\nThe tide is high."
     projected = relationship_files.splice_block(page, ["### Stored relationships", "- Outgoing: 1"])

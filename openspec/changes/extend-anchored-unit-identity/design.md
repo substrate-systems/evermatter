@@ -159,7 +159,7 @@ Stage 2 retains a removed unit's ID and active relationships. The owner-only rel
 
 The graph derivation retains a witness when a previously resolved authored link loses its unit or resolves through a move alias. It records the former target and referring page before replacing the graph row. The witness persists until the author changes the link or the original binding resolves again. Attention rechecks both ends in the reader's current view before it counts the referring pages.
 
-The importer looks up the references of a changed file's removed units and anchors with one batched, indexed query per file. It imports a changed file of a page that holds referenced units only after its bytes stay the same for the settle window. An editor saves while a person types, and the window keeps a half-typed state from opening a review item.
+The importer checks indexed incoming unit links and active relationships while a file is inside the settle window. It defers a referenced page until its bytes stay unchanged for that window. When a committed import removes a unit name, the derivation pass reads the former bindings in one indexed batch per referring page before it replaces the graph rows.
 
 ### A8. Cross-page answers apply the existing visibility rules
 

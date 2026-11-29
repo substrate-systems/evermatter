@@ -1554,10 +1554,13 @@ class _RelationshipPage:
                 self.used.update(marker.name for marker in markdown_regions.obsidian_blocks(self.state.body).names)
         self.used.update(extra)
 
-    def anchor(self, unit: semantic_units.SemanticUnit, *, reference: str | None = None) -> str:
+    def anchor(
+        self, unit: semantic_units.SemanticUnit, *, before: semantic_units.SemanticUnit | None = None,
+    ) -> str:
         if unit.anchor is not None:
             return unit.anchor
-        reference = reference or unit.unit_ref
+        binding = before if before is not None else unit
+        reference = binding.unit_ref
         assert reference is not None
         if reference not in self.anchored:
             self.reserve_names(set())
@@ -1567,14 +1570,14 @@ class _RelationshipPage:
                 anchor_revision=self.anchor_revision,
             )
             self.edits.extend(resolved.edits)
-            self.anchored[reference] = resolved.anchor, unit.fingerprint
+            self.anchored[reference] = resolved.anchor, binding.fingerprint
             self.used.add(resolved.anchor)
         return self.anchored[reference][0]
 
 
 def _unchanged_staged_end(
     current: semantic_units.SemanticUnitDocument, staged: semantic_units.SemanticUnitDocument, fragment: str,
-) -> tuple[semantic_units.SemanticUnit | None, str | None]:
+) -> tuple[semantic_units.SemanticUnit | None, semantic_units.SemanticUnit | None]:
     """Carry an admitted anonymous end through an edit of a different occurrence."""
     original = current.resolve_fragment(fragment).unit
     if original is None or original.unit_ref is None:
@@ -1583,7 +1586,7 @@ def _unchanged_staged_end(
     if sum((unit.form, unit.source_hash) == identity for unit in current.units) != 1:
         return None, None
     matches = [unit for unit in staged.units if (unit.form, unit.source_hash) == identity]
-    return (matches[0], original.unit_ref) if len(matches) == 1 else (None, None)
+    return (matches[0], original) if len(matches) == 1 else (None, None)
 
 
 def _plan_stored_relationships(
@@ -1669,13 +1672,13 @@ def _plan_stored_relationships(
                 # Use one batch of revisions for all new ends. Preflight checks their exact names.
                 page.anchor_revision = meta.revision
             unit = None
-            issued = None
+            target_before = None
             if alias is not None:
                 unit = unit_anchors.resolve(page.state.document, reference, alias).unit
             elif fragment is not None:
                 if (path == source_path and page.state is not current and reference is not None
                         and semantic_units.fingerprint_bound_parent(reference)):
-                    unit, issued = _unchanged_staged_end(current.document, page.state.document, fragment)
+                    unit, target_before = _unchanged_staged_end(current.document, page.state.document, fragment)
                 else:
                     unit = page.state.document.resolve_fragment(fragment).unit
             if fragment is not None and unit is None:
@@ -1689,7 +1692,7 @@ def _plan_stored_relationships(
                 raise ObserveMemoryError(
                     "INVALID_SEMANTIC_RELATION", "the relation type is unavailable for these ends",
                 )
-            target_anchor = page.anchor(unit, reference=issued) if unit is not None else None
+            target_anchor = page.anchor(unit, before=target_before) if unit is not None else None
             targets.append((
                 definition.canonical, unit_edges.End(path, target_anchor, page.state.parent_ref),
             ))
