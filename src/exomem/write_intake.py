@@ -2392,7 +2392,7 @@ class Admission:
                 if not write_intake_access.row_matches(row, self.receipt_scopes):
                     raise _receipt_unavailable()
                 return _receipt(row, position=_position(conn, row["seq"], self.receipt_scopes)), None
-            claimed = self._insert_row(conn, intake_id, now, reason, encoded=self._stored_arguments(),
+            claimed = self._insert_row(conn, intake_id, now, reason, encoded=self.encoded,
                                        title=_stored_title(self.arguments))
             if claimed is not None:
                 try:
@@ -2413,15 +2413,6 @@ class Admission:
             row = conn.execute("SELECT * FROM intake WHERE id = ?", (intake_id,)).fetchone()
             position = _position(conn, row["seq"], self.receipt_scopes) if self.early_origin is None else None
             return _receipt(row, position=position), intake_id
-
-    def _stored_arguments(self) -> str:
-        """The arguments the receipt keeps. A fetched Source settles through its identical claim and never fetches
-        again, so it keeps its file ids and none of the caller's signed download links."""
-        if self.source_schema is None:
-            return self.encoded
-        from .write_intake_inputs import without_download_links
-
-        return _json(without_download_links(self.arguments))
 
     def _enforce_capacity(self, conn: sqlite3.Connection) -> None:
         from . import write_intake_capacity
