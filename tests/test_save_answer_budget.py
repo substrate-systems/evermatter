@@ -243,13 +243,14 @@ def test_early_receipts_mode_keeps_its_queued_receipt_outside_the_budget(
     _writer, holder = managers
     caller, retry = test_write_intake._remote_owner(tmp_path, monkeypatch)  # noqa: SLF001
     monkeypatch.setenv("EXOMEM_EARLY_WRITE_RECEIPTS", "1")
-    kwargs = _remember_kwargs(vault, 59)
+    page = "Knowledge Base/Notes/Insights/early-receipt-outside-the-budget.md"
+    save = {"path": page, "operation": "add", "category": "operating_constraint", "content": "Receipted before dispatch"}
     with _Hold(holder, vault):
         deadline = time.monotonic() + 10
         while True:
             try:
                 with write_intake.receipt_delivery(managed_receipts=True):
-                    receipt = _send(_command("remember"), vault, kwargs, principal=caller, scope=retry)
+                    receipt = _send(_command("observe_memory"), vault, save, principal=caller, scope=retry)
                 break
             except OpError as error:
                 # The drainer's capacity accounting starts with the process; a client retries that, and only that.
@@ -258,9 +259,8 @@ def test_early_receipts_mode_keeps_its_queued_receipt_outside_the_budget(
                 time.sleep(0.05)
         assert receipt["queued_write"]["ref"].startswith(write_intake.REF_PREFIX)
         assert "kept" not in _intake_states(vault)
-    ref = receipt["queued_write"]["ref"]
-    assert test_write_intake._wait_for_state(vault, ref, "applied")["state"] == "applied"  # noqa: SLF001
-    assert len(_pages_titled(vault, "Queued save 59")) == 1
+    test_write_intake._wait_for_state(vault, receipt["queued_write"]["ref"], "applied")  # noqa: SLF001
+    assert (vault / page).read_text(encoding="utf-8").count("Receipted before dispatch") == 1
 
 
 def test_a_boundary_held_longer_than_the_budget_answers_busy_without_waiting(vault: Path, monkeypatch) -> None:
