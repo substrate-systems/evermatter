@@ -100,7 +100,7 @@ A recall connections read SHALL fetch at most a bound of admitted derived edges 
 #### Scenario: Withheld mentions leave a restricted reader's share unchanged
 
 - **WHEN** pages that a restricted reader may not see name an Entity, and they come first in neighbour order
-- **THEN** the reader's connections read serves the same mentions of the Entity as before those pages existed
+- **THEN** the reader's connections read serves the same mentions of the Entity as before those pages existed, while the read finishes within its budget and its cap on rows examined
 
 ### Requirement: A derived mention discloses no more than a shared name
 
@@ -118,3 +118,13 @@ A restricted reader who sees an Entity and a page that names it without an edge 
 
 - **WHEN** a restricted reader reads the inbound links of a note that names an Entity the reader may not see
 - **THEN** the reader sees no edge to that Entity
+
+### Requirement: Withheld mentions cost a restricted reader a bounded seek
+
+A recall connections read SHALL stop seeking an Entity's derived edges at its read budget or at a fixed cap on the rows it examines per seed and direction, whichever comes first. A read that stops SHALL serve the mentions it admitted and mark the seed truncated. A restricted reader MAY therefore miss a visible mention that more than the cap's worth of withheld mentions precede in neighbour order, as with a budget stop.
+
+#### Scenario: A seek that reaches its cap reads as truncated
+
+- **WHEN** more withheld mentions than the cap come first in neighbour order, and a visible mention follows them
+- **THEN** the restricted reader's connections read serves the mentions it admitted before the cap
+- **AND** a task lead for the Entity carries `links_truncated: true` beside its omitted count
