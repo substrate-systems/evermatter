@@ -12,7 +12,7 @@ from datetime import date
 from functools import cached_property
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any
+from typing import Any, Protocol
 
 from . import call_spans, recall_timing, temporal
 
@@ -279,6 +279,47 @@ class ParsedPage:
 def emitted_parent(parent_media: str | None, part_of: str | None) -> str | None:
     """The page a hit on a page is emitted as: a scene frame's video, or a part's Source."""
     return parent_media + ".md" if parent_media else part_of
+
+
+class RankingInputs(Protocol):
+    """What ranking reads of one admitted page generation.
+
+    A `RankingPage` holds all of it. A stored row holds the fields that order a candidate and decodes
+    the page's text on first read, so a pool that is only ordered never pays for it.
+    """
+
+    @property
+    def frontmatter(self) -> Mapping[str, Any]: ...
+    @property
+    def page_type(self) -> str | None: ...
+    @property
+    def updated(self) -> str: ...
+    @property
+    def media_type(self) -> str | None: ...
+    @property
+    def parent_media(self) -> str | None: ...
+    @property
+    def media_file(self) -> str | None: ...
+    @property
+    def frame_ts(self) -> float | None: ...
+    @property
+    def title_norm(self) -> str: ...
+    @property
+    def body_norm(self) -> str: ...
+    @property
+    def stem_set(self) -> frozenset[str]: ...
+    @property
+    def letter_script(self) -> str | None: ...
+    @property
+    def outbound_targets(self) -> tuple[str, ...]: ...
+    @property
+    def title(self) -> str: ...
+    @property
+    def superseded_by(self) -> tuple[str, ...]: ...
+    @property
+    def part_of(self) -> str | None: ...
+    @property
+    def emitted_parent(self) -> str | None: ...
 
 
 @dataclass(frozen=True)

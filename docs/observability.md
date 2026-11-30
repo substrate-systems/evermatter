@@ -691,6 +691,8 @@ reserved-state holds, and holds in a file-mode vault, are not in it. `doctor` re
 `hold-ring`; a breach names the operations that held longest. `read_instructions` never
 reports it, because a hold belongs to no client.
 
+A store-mode vault's reads have load bars of their own: `store-load-owner-first-read` (300 ms), `store-load-caller-first-read` (2 s), `store-load-caller-later-read` (1 s) and `store-load-warm-up` (30 s). The bars are provisional and never label live traffic. The store load drill (`.github/workflows/store-load-drill.yml`, run by manual dispatch at most weekly) builds a vault of 20,000 pages with a hub of 10,000 links. It runs `find`, the hub's relation read and `recall_context` as an owner and as restricted callers, and judges the median of each `find` and relation-read cell against its bar. `recall_context` has no store-load bar, because its activation bars judge it, so its drill cells are reported as `unbudgeted`. The bar's reference lists the callers and states that it covers; a cell that no bar covers, such as an owner's later request, is reported as `unbudgeted`. The cold service state runs the warm-up that a service runs at its start, the background warm and then the request-path warm, in a new process. A run below the target size reports `target_reached: false` and certifies nothing.
+
 `read_instructions` (the `bootstrap` command) reports only the calling client's breaches. Structured breach events
 omit caller identities. `doctor` reads the ledger and activation log independently,
 including their archived or rotated segments, and also reports the process ring.
