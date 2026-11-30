@@ -2622,9 +2622,10 @@ def _accept_capture(vault: Path, caller: RequestPrincipal, retry: str, capture: 
                              injected=(schema_module.load_source_schema(vault),))
         except OpError as error:
             # While the drainer starts and enrolls its capacity accounting, the queue answers that it cannot
-            # check yet; a client retries those, and only those.
+            # check yet, or that its store is busy with nothing accepted; a client retries those, and only those.
             unchecked = error.code == "QUEUED_WRITE_STATUS_UNAVAILABLE" or (
-                error.details.get("cause") == "write_intake_capacity_unavailable")
+                error.details.get("cause") == "write_intake_capacity_unavailable") or (
+                error.code == "MUTATION_BUSY" and error.details.get("coordinator_name") == "write-intake-store")
             if not unchecked or time.monotonic() > deadline:
                 raise
             time.sleep(0.05)
