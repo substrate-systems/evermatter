@@ -85,7 +85,7 @@ Each covered operation SHALL declare on its operation entry that it keeps its in
 
 ### Requirement: A refused save's reply names its kept reference
 
-The reply to a refused covered save SHALL lead with "Not saved: <reason>. Your input is kept as <ref>." It SHALL carry `kept` with that reference and the complete `review.redeem_save` call. It SHALL NOT say that the save was saved or queued. Codes, request ids and the row's state SHALL go in the diagnostics part.
+The reply to a refused covered save SHALL lead with "Not saved: <reason>. Your input is kept as <ref>." It SHALL carry `kept` with that reference and the complete `review.redeem_save` call, which for an edit that named its row by a key alone leaves the `record` or `plan_item` override to fill with the row's current `id`. It SHALL NOT say that the save was saved or queued. Codes, request ids and the row's state SHALL go in the diagnostics part.
 
 #### Scenario: A note refusal on an idle vault names the kept input
 
@@ -342,7 +342,7 @@ The sweep SHALL check commit evidence first, with the invocation's own check; ve
 
 ### Requirement: Snapshot checks run before queueing
 
-Before a Records or store-owned Planning save queues, the service SHALL check unknown and required fields and the named row and its stated version against the served snapshot, except on a Cloud cell whose switch is off. It SHALL refuse only when a snapshot is served and no open save in any scope could change the answer. A save adding fields or a collection SHALL count as a declaration change, and an add with no derivable item key as creating the named row. Each refusal SHALL keep the save.
+Before a Records or store-owned Planning save queues, the service SHALL check unknown and required fields and the named row and its stated version against the served snapshot, except on a Cloud cell whose switch is off. It SHALL refuse only when a snapshot is served and no open save in any scope could change the answer. A save adding fields or a collection SHALL count as a declaration change, and a save naming the row as a change of its stated version. Each refusal SHALL keep the save.
 
 #### Scenario: An unknown field behind the queue is refused at once
 
@@ -353,7 +353,7 @@ Before a Records or store-owned Planning save queues, the service SHALL check un
 
 #### Scenario: An edit of a row that does not exist is refused at once
 
-- **WHEN** earlier saves are queued and no open save in any scope could create the named row
+- **WHEN** earlier saves are queued
 - **AND** the owner sends `edit_record` naming, by a versioned row id or `{record_id, item_version}` JSON text, a row that the snapshot does not hold
 - **THEN** the call returns `ITEM_NOT_FOUND` with a kept reference
 - **AND** the save is not queued
@@ -365,23 +365,11 @@ Before a Records or store-owned Planning save queues, the service SHALL check un
 - **THEN** the call returns `STALE_ITEM` with the current id and a kept reference
 - **AND** the save is not queued
 
-#### Scenario: An edit of a row that a queued add creates still queues
-
-- **WHEN** a queued `add_record` from any login of the owner will create a row
-- **AND** the owner sends an edit that names that row
-- **THEN** the edit is queued behind the add, not refused for the missing row
-
 #### Scenario: A queued add with new fields lets a save that uses them queue
 
 - **WHEN** a queued `add_record` declares a new field through `new_fields`
 - **AND** the owner sends an `add_record` that sets that field
 - **THEN** the save queues and is not refused for an unknown field
-
-#### Scenario: A queued add whose key is not derivable keeps an edit queued
-
-- **WHEN** a queued `add_record` to a collection has an item key that cannot be derived before replay
-- **AND** the owner sends an `edit_record` that names a missing row of that collection
-- **THEN** the edit queues, and its replay checks the binding
 
 #### Scenario: A save with no served snapshot is checked at replay
 
@@ -517,14 +505,30 @@ An `update` row SHALL record its resolved target and guard values. A redeem that
 
 ### Requirement: A redeem never turns a key into a version
 
-A kept edit that named its row by a key alone, such as a record id, stated no version. Its row SHALL record the version that one read finds at keep time, only to check the overrides. Its redeem SHALL write no version into the call, so a key alone SHALL meet the refusal of a key again, and overrides that state a version other than the recorded one SHALL be refused as another version of the target.
+A kept edit that named its row by a key alone, such as a record id, stated no version. Its `kept.redeem` SHALL leave the `record` or `plan_item` override for the agent to fill with the row's current `id`, which the key refusal points to and `query_records` returns. The redeem SHALL write no version into the call, so a call without that override meets the key refusal again, and it SHALL commit only if the row is unchanged since it was kept.
 
-#### Scenario: A kept edit by key redeems only with a stated version
+#### Scenario: The reply leaves the row id for the agent to fill
+
+- **WHEN** an `edit_record` that named its row by its record id is refused and kept
+- **THEN** the reply's `kept.redeem` names the `record` override as the slot to fill and says where the row's current `id` is
+- **AND** the reply offers no call that still sends the key in `record`
+
+#### Scenario: A redeem with the row's id commits when the row is unchanged
 
 - **WHEN** a kept `edit_record` named its row by its record id, and the row has not changed since
-- **AND** the agent redeems it with no overrides
-- **THEN** the redeem writes no version into the call, the call meets the refusal of a key again, and the row stays kept
-- **AND** a redeem whose overrides name the row by its versioned id at the recorded version commits on that version
+- **AND** the agent redeems it with `record` set to the row's current versioned id
+- **THEN** the edit commits on that version
+
+#### Scenario: A redeem without the row's id meets the key refusal again
+
+- **WHEN** the agent redeems that kept edit with no `record` override
+- **THEN** the redeem writes no version into the call, the call meets the refusal of a key, and the row stays kept
+
+#### Scenario: A redeem after the row changed writes nothing
+
+- **WHEN** another save changed the row after the edit was kept
+- **AND** the agent redeems it with `record` set to the row's current versioned id
+- **THEN** nothing is written, and the reply says that the row changed after the save was kept and shows its current values
 
 ### Requirement: A refused redeem shows the current values
 
@@ -1161,13 +1165,19 @@ Every recall reply, and every reply to a save the intake admits, to an owner cal
 
 ### Requirement: The unsettled block names how to clear a failed save
 
-The `unsettled_writes` block SHALL say how each row clears. `kept` rows and `failed` rows with `committed: false` SHALL name the full `review.redeem_save` call or, holding no arguments, ask for one resend. An outcome-unknown row SHALL ask for a check that the save landed, then the settlement. A personal install SHALL name `evermatter intake dismiss <ref>` on the vault host. A Cloud cell SHALL name no local command; while its switch is off, outcome-unknown rows SHALL ask for the check alone.
+Each `unsettled_writes` entry SHALL say how it clears. A `kept` row, or a `failed` one with `committed: false`, SHALL name its `review.redeem_save` call, leaving a key-only edit's `record` or `plan_item` override to fill, or with no arguments ask for one resend. An outcome-unknown row SHALL ask for a landing check, then the settlement. A personal install SHALL name `evermatter intake dismiss <ref>`. A Cloud cell SHALL name no local command and, while its switch is off, ask for the check alone.
 
 #### Scenario: A login with a failed save learns how it is cleared
 
 - **WHEN** a login's queued edit has failed with `committed: false` on a personal install
 - **THEN** that login's replies name the `review.redeem_save` call for it
 - **AND** they name `evermatter intake dismiss <ref>` on the machine that hosts the vault
+
+#### Scenario: A key-only edit's entry leaves its row id to fill
+
+- **WHEN** a login's kept `edit_record` named its row by a record id
+- **THEN** that login's replies name its `review.redeem_save` call with the `record` override left to fill
+- **AND** they say where the row's current `id` is
 
 #### Scenario: A row stored without arguments asks for the save again
 
