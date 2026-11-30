@@ -7,6 +7,12 @@ import sqlite3
 from dataclasses import dataclass
 
 _ENVELOPE_COLUMNS = ("arguments", "principal", "surface", "input_manifest")
+#: The columns whose change moves a row's admission charge. The kept-custody mark, the superseded mark and the
+#: pinned bytes are listed because SQLite runs an `AFTER UPDATE OF` trigger only when a listed column is set.
+_CHARGE_COLUMNS = ("seq", "state", *_ENVELOPE_COLUMNS, "kept_custody", "superseded_at", "pinned_bytes")
+#: The admission charge formula. Version 1, before kept saves, has no column; a row with the kept-custody mark
+#: charges nothing from version 2. A store at another version gets the current triggers and a batched recount.
+FORMULA_VERSION = 2
 
 
 class CapacityNotReady(RuntimeError):
@@ -57,11 +63,13 @@ def fits(conn: sqlite3.Connection, *, max_open: int, max_bytes: int) -> bool:
 
 
 def _open_charge(row: str, open_states: str) -> str:
-    return f"({row}.state IN (SELECT value FROM json_each({open_states})))"
+    # A kept row counts in the kept totals instead (`write_intake_kept`).
+    return f"({row}.kept_custody = 0 AND {row}.state IN (SELECT value FROM json_each({open_states})))"
 
 
 def _envelope_charge(row: str) -> str:
-    return " + ".join(f"COALESCE(length(CAST({row}.{column} AS BLOB)), 0)" for column in _ENVELOPE_COLUMNS)
+    total = " + ".join(f"COALESCE(length(CAST({row}.{column} AS BLOB)), 0)" for column in _ENVELOPE_COLUMNS)
+    return f"(CASE WHEN {row}.kept_custody = 0 THEN {total} ELSE 0 END)"
 
 
 def _enrolled_charge(row: str, charge: str) -> str:
@@ -73,12 +81,18 @@ def _install(conn: sqlite3.Connection, open_states: str) -> None:
         "CREATE TABLE intake_admission_totals ("
         "id INTEGER PRIMARY KEY CHECK(id = 1), cursor INTEGER NOT NULL, ceiling INTEGER NOT NULL, "
         "open_states TEXT NOT NULL, open_saves INTEGER NOT NULL CHECK(open_saves >= 0), "
-        "envelope_bytes INTEGER NOT NULL CHECK(envelope_bytes >= 0))"
+        "envelope_bytes INTEGER NOT NULL CHECK(envelope_bytes >= 0), version INTEGER NOT NULL DEFAULT 1)"
     )
     conn.execute(
-        "INSERT INTO intake_admission_totals (id, cursor, ceiling, open_states, open_saves, envelope_bytes) "
-        "VALUES (1, 0, COALESCE((SELECT MAX(seq) FROM intake), 0), ?, 0, 0)", (open_states,),
+        "INSERT INTO intake_admission_totals (id, cursor, ceiling, open_states, open_saves, envelope_bytes, version) "
+        "VALUES (1, 0, COALESCE((SELECT MAX(seq) FROM intake), 0), ?, 0, 0, ?)", (open_states, FORMULA_VERSION),
     )
+    _install_triggers(conn)
+
+
+def _install_triggers(conn: sqlite3.Connection) -> None:
+    for name in ("intake_admission_insert", "intake_admission_update", "intake_admission_delete"):
+        conn.execute(f"DROP TRIGGER IF EXISTS {name}")
     # All newer writes count immediately. The backfill charges each older row once at its current value.
     new_open = _enrolled_charge("NEW", _open_charge("NEW", "open_states"))
     old_open = _enrolled_charge("OLD", _open_charge("OLD", "open_states"))
@@ -91,7 +105,7 @@ def _install(conn: sqlite3.Connection, open_states: str) -> None:
         f"envelope_bytes = envelope_bytes + {new_bytes} WHERE id = 1; END"
     )
     conn.execute(  # SQL column names come from the fixed intake schema.
-        f"CREATE TRIGGER intake_admission_update AFTER UPDATE OF seq, state, {', '.join(_ENVELOPE_COLUMNS)} "
+        f"CREATE TRIGGER intake_admission_update AFTER UPDATE OF {', '.join(_CHARGE_COLUMNS)} "
         "ON intake BEGIN "
         f"UPDATE intake_admission_totals SET open_saves = open_saves + {new_open} - {old_open}, "
         f"envelope_bytes = envelope_bytes + {new_bytes} - {old_bytes} WHERE id = 1; END"
@@ -103,13 +117,45 @@ def _install(conn: sqlite3.Connection, open_states: str) -> None:
     )
 
 
+def formula_current(conn: sqlite3.Connection) -> bool:
+    """Do the admission totals charge by this release's formula? True while they are not installed."""
+    if not _installed(conn):
+        return True
+    try:
+        row = conn.execute("SELECT version FROM intake_admission_totals WHERE id = 1").fetchone()
+    except sqlite3.OperationalError:
+        return False
+    return row is not None and row[0] == FORMULA_VERSION
+
+
+def upgrade_formula(conn: sqlite3.Connection) -> None:
+    """Replace the admission triggers of an older formula and restart the batched recount, in one transaction.
+
+    Until the recount reaches the ceiling, `ready` is False, so early receipts mode answers that the intake is
+    checking its retained capacity.
+    """
+    if formula_current(conn):
+        return
+    if "version" not in {row[1] for row in conn.execute("PRAGMA table_info(intake_admission_totals)")}:
+        conn.execute("ALTER TABLE intake_admission_totals ADD COLUMN version INTEGER NOT NULL DEFAULT 1")
+    _install_triggers(conn)
+    conn.execute(
+        "UPDATE intake_admission_totals SET cursor = 0, ceiling = COALESCE((SELECT MAX(seq) FROM intake), 0), "
+        "open_saves = 0, envelope_bytes = 0, version = ? WHERE id = 1", (FORMULA_VERSION,),
+    )
+
+
 def advance(conn: sqlite3.Connection, open_states: tuple[str, ...], *, batch_rows: int = 16) -> bool:
     """Install the accounting and enrol up to one batch inside the caller's write transaction."""
+    from . import write_intake_kept
+
     if not conn.in_transaction:
         raise RuntimeError("intake capacity enrollment requires a write transaction")
     if batch_rows < 1:
         raise ValueError("intake capacity batch size must be positive")
     states = json.dumps(sorted(open_states))
+    # The formula reads the kept-custody mark, so the kept columns come first; an older formula is replaced here.
+    write_intake_kept.ensure_schema(conn)
     if not _installed(conn):
         _install(conn, states)
     cursor, ceiling, recorded_states = conn.execute(

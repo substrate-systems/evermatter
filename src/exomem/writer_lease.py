@@ -3515,6 +3515,11 @@ class IdempotencyStore:
                         conn.execute("ALTER TABLE mutations ADD COLUMN commit_token TEXT")
                     if "commit_secret" not in columns:
                         conn.execute("ALTER TABLE mutations ADD COLUMN commit_secret BLOB")
+                    # A keyed covered save keeps its input on its claim until the outcome is known.
+                    if "arguments" not in columns:
+                        conn.execute("ALTER TABLE mutations ADD COLUMN arguments TEXT")
+                    if "receipt_root" not in columns:
+                        conn.execute("ALTER TABLE mutations ADD COLUMN receipt_root TEXT")
                 if not path.exists():  # pragma: no cover - sqlite always creates the database
                     raise RuntimeError("idempotency runtime database was not created")
                 if os.name != "nt":

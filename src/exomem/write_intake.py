@@ -366,6 +366,9 @@ def _open(
                 "WHERE origin IS NOT NULL AND state IN ('queued', 'applying')"
             )
             _add_declaration_marker(conn)
+            from . import write_intake_kept
+
+            write_intake_kept.ensure_schema(conn)
             conn.commit()
         reserved_paths._publish_sqlite_owner_family(root, path, STORE_ID, conn)  # noqa: SLF001
     except BaseException:
@@ -839,6 +842,7 @@ class Drainer:
         self.capacity_limits = _AdmissionLimits.configured()
         self._capacity_ready = False
         self._capacity_retry_at = 0.0
+        self._kept_schema_ready = False
         self._condition = threading.Condition()
         self._stop = threading.Event()
         #: The head wait lives in this drainer only: `stop` discards it, so a restart counts the wait again.
@@ -1230,11 +1234,19 @@ class Drainer:
         """Enroll old retained inputs a short transaction at a time while they can still settle."""
         from . import write_intake_capacity
 
-        if self.capacity_limits is None or self._capacity_ready:
-            return math.inf
         now = time.monotonic()
         if self._capacity_retry_at > now:
             return self._capacity_retry_at - now
+        if not self._kept_schema_ready:
+            # The kept caps hold in every mode, so their totals are installed whether or not admission is capped.
+            try:
+                self._kept_schema_ready = _install_kept_schema(self.vault_root)
+            except (OSError, sqlite3.Error, OpError):
+                log.debug("write intake could not install the kept totals", exc_info=True)
+                self._capacity_retry_at = time.monotonic() + _SCOPE_INDEX_RETRY_SECONDS
+                return _SCOPE_INDEX_RETRY_SECONDS
+        if self.capacity_limits is None or self._capacity_ready:
+            return math.inf
         try:
             with _attachment_intake_schema(self.vault_root) as conn:
                 ready = write_intake_capacity.advance(conn, _OPEN_STATES)
@@ -2745,6 +2757,20 @@ def _add_retry_indexes(conn: sqlite3.Connection) -> None:
                  "ON intake(finished_at + origin_ttl)")
     conn.execute(f"CREATE INDEX IF NOT EXISTS {write_intake_access.RETRY_ORIGIN_INDEX} "
                  "ON intake(origin, finished_at + origin_ttl)")
+
+
+def _install_kept_schema(vault_root: Path) -> bool:
+    """Bring an existing store to the kept schema; a store created later gets it at creation."""
+    from . import write_intake_kept
+
+    # One scan per new index on a legacy store; later opens find the schema current with two point reads.
+    deadline = time.monotonic() + _STORE_TIMEOUT_SECONDS
+    try:
+        with _write(vault_root, deadline=deadline, work_deadline=deadline) as conn:
+            write_intake_kept.ensure_schema(conn)
+    except FileNotFoundError:
+        pass
+    return True
 
 
 @contextmanager
