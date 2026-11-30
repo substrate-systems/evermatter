@@ -166,6 +166,10 @@ A span SHALL carry the row `id`, the value, the previous span's value unless it 
 - **WHEN** two edits on 1 March state `effective_at` `2026-03-01`, first Shelf B and then Shelf C
 - **THEN** the timeline keeps a zero-length Shelf B span and a Shelf C span, and a change query for March lists both changes
 
+#### Scenario: A move that orders after its own time shows when it takes effect
+- **WHEN** a lamp moved to Shelf B at 09:00 on 12 March, and a later edit states `effective_at` `2026-03-12` for Shelf C
+- **THEN** the Shelf C span starts, and the Shelf B span ends, at `2026-03-12T09:00:00Z`, the instant at which Shelf C is placed
+
 ### Requirement: Timeline reads follow field and row governance
 A timeline on a field withheld from the caller SHALL be refused `QUERY_FIELD_UNKNOWN`, identical to the refusal for a field the collection does not declare. A withheld row SHALL contribute no span, count or continuation state. A span's transition id, `why` and sources SHALL go only to a caller who reads the whole row. A caller who reads the field but not the whole row SHALL receive the value and the effective and write times.
 

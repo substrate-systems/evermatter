@@ -79,6 +79,11 @@ def instant(moment: dt.datetime) -> Effective:
                      (delta.days * 86_400 + delta.seconds) * 1_000_000 + delta.microseconds)
 
 
+def ordered_at(micros: int) -> Effective:
+    """The instant of an order: UTC microseconds since the Unix epoch."""
+    return instant(dt.datetime(1970, 1, 1, tzinfo=dt.UTC) + dt.timedelta(microseconds=micros))
+
+
 def written(committed_at: str) -> Effective:
     """The effective time of a write that stated none: its commit time."""
     return instant(dt.datetime.fromisoformat(committed_at.replace("Z", "+00:00")))
@@ -256,6 +261,14 @@ def spans(points: list[Point]) -> list[Span]:
         found.append(Span(point.field, point.value, point, None,
                           found[-1].value if found else MISSING, not found))
     return found
+
+
+def shown(point: Point) -> str:
+    """The effective time that a span shows for `point`: its own, unless `fold` ordered it later, after the point it
+    follows, where it is the instant it orders at. A span then never shows an end before its start."""
+    if point.order[0] == point.effective.order:
+        return point.effective.text
+    return ordered_at(point.order[0]).text
 
 
 def value_at(points: list[Point], effective: Effective) -> Any:

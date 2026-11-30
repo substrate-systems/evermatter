@@ -9,7 +9,6 @@ warming while the store builds the index. Both paths decide a value predicate as
 
 from __future__ import annotations
 
-import datetime as dt
 import json
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
@@ -37,7 +36,6 @@ DIRECT_BOUND = 2_500
 RETRY_AFTER_MS = 2_000
 #: Rows read in one statement while `filters` select rows by their current values.
 _SELECT_BATCH = 500
-_EPOCH = dt.datetime(1970, 1, 1, tzinfo=dt.UTC)
 _DAY_US = 86_400 * 1_000_000
 # The filter grammar's closed operators that take a list (`query_compat.OPS`).
 _LISTS = frozenset({"in", "nin"})  # nosemgrep: ep-word-set -- closed filter operators fixed by the query grammar
@@ -115,7 +113,7 @@ class Request:
 
 
 def _instant(micros: int) -> str:
-    return timeline.instant(_EPOCH + dt.timedelta(microseconds=micros)).text
+    return timeline.ordered_at(micros).text
 
 
 def _time(argument: str, value: Any) -> timeline.Effective:
@@ -613,8 +611,8 @@ def _read(writer, readable, request: Request, deadline, *, filters, columns, des
         else:
             previous = shown.value(span.previous)
             found.update({"previous_missing": True} if previous is timeline.MISSING else {"previous": previous})
-        found.update({"effective_from": span.start.effective.text,
-                      "effective_to": None if span.end is None else span.end.effective.text,
+        found.update({"effective_from": timeline.shown(span.start),
+                      "effective_to": None if span.end is None else timeline.shown(span.end),
                       "effective_basis": span.start.basis, "written_at": span.start.written_at})
         if row_id in whole:
             refs = sources.get((row_id, span.start.row_version), [])
