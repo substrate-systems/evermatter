@@ -24,6 +24,7 @@ from markdown_it import MarkdownIt
 
 from . import (
     context_refs,
+    date_precision,
     markdown_regions,
     markdown_relations,
     memory_refs,
@@ -160,6 +161,10 @@ class SemanticUnit:
     check_by: str | None = None
     as_of: str | None = None
     until: str | None = None
+    # The written precision of each date, or None when the row is absent or invalid: a reader
+    # applies `date_precision.effective`, so an absent precision means the default.
+    as_of_precision: str | None = None
+    until_precision: str | None = None
     # A belief unit's rows. `credence` is the matched value: a belief-level key, or the stated
     # probability exactly as written. `metadata` keeps the stated text.
     credence: str | None = None
@@ -555,6 +560,8 @@ class UnitStructure:
     fingerprint: str | None = None
     as_of: str | None = None
     until: str | None = None
+    as_of_precision: str | None = None
+    until_precision: str | None = None
     verdict: str | None = None
     check_by: str | None = None
     # The projected `UNIT_ROW_KEYS`, read from the stored rows as the parser reads them.
@@ -848,6 +855,8 @@ def interpret_structural_summary(
             row["start_offset"], unit_ref, fingerprint,
             as_of=calendar_date(row.get("metadata", {}).get("as_of")),
             until=calendar_date(row.get("metadata", {}).get("until")),
+            as_of_precision=precision_value("as_of", row.get("metadata", {}).get("as_of_precision")),
+            until_precision=precision_value("until", row.get("metadata", {}).get("until_precision")),
             verdict=language_registry.resolve_label(
                 semantic_labels.VERDICTS, row.get("metadata", {}).get("verdict", "")
             ),
@@ -1409,6 +1418,12 @@ def _rich_unit(
     rich_check_by, check_by_error = _rich_date(block, key="check_by", path=path, line_by_number=line_by_number)
     rich_as_of, as_of_error = _rich_date(block, key="as_of", path=path, line_by_number=line_by_number)
     rich_until, until_error = _rich_date(block, key="until", path=path, line_by_number=line_by_number)
+    rich_as_of_precision, as_of_precision_error = _rich_precision(
+        block, row="as_of", date_value=rich_as_of, path=path, line_by_number=line_by_number,
+    )
+    rich_until_precision, until_precision_error = _rich_precision(
+        block, row="until", date_value=rich_until, path=path, line_by_number=line_by_number,
+    )
     rows, row_problems = _governed_rows(
         block.metadata, kind=block.type,
         language=language or semantic_language_registry.core_registry(),
@@ -1451,12 +1466,17 @@ def _rich_unit(
         check_by=rich_check_by,
         as_of=rich_as_of,
         until=rich_until,
+        as_of_precision=rich_as_of_precision,
+        until_precision=rich_until_precision,
         **rows,
     )
     return unit, [
         *(
             error
-            for error in (category_error, tags_error, context_error, verdict_error, check_by_error, as_of_error, until_error, order_error)
+            for error in (
+                category_error, tags_error, context_error, verdict_error, check_by_error, as_of_error,
+                until_error, as_of_precision_error, until_precision_error, order_error,
+            )
             if error is not None
         ),
         *(
@@ -2383,6 +2403,51 @@ def calendar_date(raw: object) -> str | None:
     except ValueError:
         pass
     return None
+
+
+def precision_value(row: str, raw: object) -> str | None:
+    """The precision a date row's precision row states, or None when it states none that the row accepts."""
+    value = raw.strip() if isinstance(raw, str) else None
+    return value if date_precision.accepts(row, value) else None
+
+
+def _rich_precision(
+    block: semantic_blocks.SemanticBlock, *, row: str, date_value: str | None, path: str,
+    line_by_number: dict[int, _SourceLine],
+) -> tuple[str | None, SemanticUnitDiagnostic | None]:
+    """Validate a date row's precision row against the date-precision pack.
+
+    A value the pack does not accept for this row is an error that names the accepted values. A
+    precision beside no date states nothing, so it is a warning that a clearing edit never trips. A
+    precision beside an invalid date is not reported again: the date's own error says what to fix.
+    A month or year that its date does not close is a warning that names the date to write.
+    """
+    key = f"{row}_precision"
+    raw = block.metadata.get(key)
+    if raw is None:
+        return None, None
+    value = precision_value(row, raw)
+    if value is None:
+        return None, _invalid_rich_metadata(
+            block, key=key, path=path, line_by_number=line_by_number,
+            message=f"invalid rich semantic-unit {key}",
+            remediation=f"Use one of: {', '.join(date_precision.keys_for(row))}.",
+        )
+    if date_value is not None:
+        expected = date_precision.expected_date(row, date_value, value)
+        if expected is None or expected.isoformat() == date_value:
+            return value, None
+        return value, replace(_invalid_rich_metadata(
+            block, key=key, path=path, line_by_number=line_by_number,
+            message=f"{row} {date_value} does not match {key} {value}: a {value} {row} is {expected.isoformat()}",
+            remediation=f"Set {row} to {expected.isoformat()}, or change {key}.",
+        ), code=f"{key}_date_mismatch", severity="warning")
+    if block.metadata.get(row) is not None:
+        return None, None
+    return None, replace(_invalid_rich_metadata(
+        block, key=key, path=path, line_by_number=line_by_number,
+        message=f"{key} has no {row} date to qualify", remediation=f"Add an {row} row, or remove {key}.",
+    ), code=f"{key}_without_date", severity="warning")
 
 
 def _rich_date(

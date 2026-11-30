@@ -32,7 +32,15 @@ from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
-from . import dreamer_store, episode_capture, find_corpus, lifecycle_statuses, note_types, temporal
+from . import (
+    date_precision,
+    dreamer_store,
+    episode_capture,
+    find_corpus,
+    lifecycle_statuses,
+    note_types,
+    temporal,
+)
 from .vocabulary_fold import fold_term
 
 #: Every served item says this, the vocabulary advisory's exact phrase.
@@ -2244,8 +2252,8 @@ def _curation_state(ctx: Context, rel_path: str) -> Any | None:
     return semantic_contract.build_page_state(ctx.vault_root, rel_path, source)
 
 
-def _unit_page(ctx: Context, rel_path: str) -> tuple[object, tuple[tuple[str, str, str, str], ...]] | None:
-    """A live page's `topics` and its units as `(ref, category, as_of, until)`, parsed once per tick.
+def _unit_page(ctx: Context, rel_path: str) -> tuple[object, tuple[tuple[str, str, str, str, str], ...]] | None:
+    """A live page's `topics` and its units as `(ref, category, as_of, until, until_precision)`, parsed once per tick.
 
     None when the page cannot be read, is not a live compiled page, or is superseded. Only these fields are
     kept, so a tick that reads many pages holds no parsed documents.
@@ -2259,7 +2267,7 @@ def _unit_page(ctx: Context, rel_path: str) -> tuple[object, tuple[tuple[str, st
             else (
                 state.frontmatter.get("topics"),
                 tuple(
-                    (unit.unit_ref, unit.category, unit.as_of or "", unit.until or "")
+                    (unit.unit_ref, unit.category, unit.as_of or "", unit.until or "", unit.until_precision or "")
                     for unit in state.document.units
                     if unit.unit_ref
                 ),
@@ -2428,8 +2436,9 @@ def _new_units(
                 continue
             refs = sorted(
                 ref
-                for ref, category, as_of, until in units
-                if category in categories and _unit_newer(as_of, page_date, since) and not _past(until, today)
+                for ref, category, as_of, until, until_precision in units
+                if category in categories and _unit_newer(as_of, page_date, since)
+                and not date_precision.is_history(until, until_precision, today)
             )
             if not refs:
                 continue
@@ -2455,7 +2464,7 @@ def _dated_lines(ctx: Context, subject: str, today: date) -> frozenset[tuple[str
         for unit in state.document.units if state is not None else ():
             if not unit.unit_ref:
                 continue
-            if _past(unit.until, today):
+            if date_precision.is_history(unit.until, unit.until_precision, today):
                 lines.add(("expired", unit.unit_ref, str(unit.until)))
             elif _past(unit.check_by, today):
                 lines.add(("review_due", unit.unit_ref, str(unit.check_by)))

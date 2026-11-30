@@ -728,6 +728,48 @@ def test_typed_currency_precedence(lifecycle, until, check_by, history, review):
     assert working_set_currency.state(unit, today=date(2026, 11, 2)) == (history, review)
 
 
+@pytest.mark.parametrize(
+    ("until", "precision", "history"),
+    [
+        ("2026-11-01", None, True),
+        ("2026-11-02", None, False),
+        ("2026-11-01", "day", True),
+        ("2026-11-30", "month", True),
+        ("2026-12-31", "year", True),
+        ("2026-11-02", "on_or_before", True),
+        ("2026-11-03", "on_or_before", False),
+        ("2027-01-31", "month", False),
+        ("2026-11-01", "no-such-precision", True),
+    ],
+)
+def test_a_unit_ends_by_the_precision_of_its_until(until, precision, history):
+    unit = _item("unit", "Keep the source", provenance={"until": until, "until_precision": precision})
+    assert working_set_currency.state(unit, today=date(2026, 11, 2)) == (history, None)
+
+
+def test_real_unit_lane_carries_the_precision_rows_into_currency(tmp_path, monkeypatch):
+    class Clock(date):
+        @classmethod
+        def today(cls):
+            return cls(2026, 11, 5)
+
+    monkeypatch.setattr(working_set_currency, "date", Clock)
+    _write(tmp_path, PAGE, (
+        "---\ntype: insight\nstatus: active\ntitle: Relay trial\n---\n\n"
+        "## Decision\n- id: ended-in-month\n- until: 2026-11-30\n- until_precision: month\n\n"
+        "Keep the source with the release.\n\n"
+        "## Decision\n- id: still-current\n- until: 2026-11-30\n\n"
+        "Keep the source with the release too.\n"
+    ))
+    lexstore.ensure_fresh(tmp_path)
+    items = _lane_items(tmp_path, PAGE, "recent_change")
+    by_ref = {item.ref.rsplit("#", 1)[-1]: item for item in items}
+    assert by_ref["ended-in-month"].provenance["until_precision"] == "month"
+    assert "until_precision" not in by_ref["still-current"].provenance
+    history = {unit["ref"].rsplit("#", 1)[-1]: unit.get("history") for unit in _packet(items)["units"]}
+    assert history == {"ended-in-month": True, "still-current": None}
+
+
 def test_real_unit_lane_keeps_typed_dates_for_currency(tmp_path, monkeypatch):
     class Clock(date):
         @classmethod

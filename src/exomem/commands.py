@@ -68,6 +68,7 @@ from . import corpus_aware as corpus_aware_module
 from . import create_directory as create_directory_module
 from . import create_file as create_file_module
 from . import dataset_values as dataset_values_module
+from . import date_precision as date_precision_module
 from . import deferred_write_advisory as deferred_write_advisory_module
 from . import delete_directory as delete_directory_module
 from . import delete_file as delete_file_module
@@ -1683,6 +1684,13 @@ def op_bootstrap(
             "until": (
                 "Last current date (YYYY-MM-DD); activation marks it expired afterward "
                 "and omits it from stance."
+            ),
+            # The accepted values come from the shipped pack, so this line never drifts from it.
+            "date_precision": (
+                "`as_of_precision` and `until_precision` say how much of a date is known: "
+                f"{', '.join(date_precision_module.keys_for('as_of'))} for as_of, "
+                f"{', '.join(date_precision_module.keys_for('until'))} for until; day when omitted. "
+                "Ended to a month or year is expired from its first day; on_or_before from until itself."
             ),
             # Names the list above rather than repeating it, so the rule costs no bytes per key.
             "metadata_form": (

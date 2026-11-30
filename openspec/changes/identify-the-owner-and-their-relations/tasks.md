@@ -7,17 +7,17 @@
 
 ## 2. The full record of a relation (decision 5)
 
-- [ ] 2.1 Add the core date-precision pack and the `as_of_precision` and `until_precision` unit rows; keep `as_of` and `until` strict ISO dates; add the rows to the governed unit metadata keys and the precision to `find` unit results.
-- [ ] 2.1a Apply one history rule by precision in every reader of `until` (working-set currency, dreamer families, graph reader, `find` filter).
-- [ ] 2.2 Store the unit's dates and their precision on each edge that a rich unit authors; bump the graph sidecar schema version.
-- [ ] 2.3 Mark ended edges as history in reads and in the `find` relation filter.
-- [ ] 2.4 Measure the one-time graph rebuild on a generated vault of production size, before and after.
+- [x] 2.1 Add the core date-precision pack and the `as_of_precision` and `until_precision` unit rows; keep `as_of` and `until` strict ISO dates; add the rows to the governed unit metadata keys and the precision to `find` unit results.
+- [x] 2.1a Apply one history rule by precision in every reader of `until` (working-set currency, dreamer families, graph reader, `find` filter).
+- [x] 2.2 Give each edge that a rich unit authors the unit's dates and their precision, read from the unit when the edge is read (no graph schema change).
+- [x] 2.3 Mark ended edges as history in reads and in the `find` relation filter.
+- [x] 2.4 Confirm that no graph rebuild is needed: the graph schema version is unchanged.
 
 ## 3. Kin relations (decision 6)
 
 - [ ] 3.1 Add `parent_of`, `child_of` and `sibling_of` to the core relations pack.
 
-## 4. Teaching (decisions 3, 4 and 8)
+## 4. Teaching (decisions 3, 4, 8 and 9)
 
 - [ ] 4.1 Teach the owner's page, the relation direction, the full record and the `find` lookup in the skill scaffold's People section and relation guidance.
 - [ ] 4.2 Change the untyped-relation refusal remediation in `relation_barrier.py` to name the owner's page.

@@ -24,12 +24,14 @@ from contextlib import ExitStack, closing, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
+from datetime import date
 from pathlib import Path
 from typing import Any, Literal, NamedTuple, TypeVar
 
 from . import (
     access,
     call_spans,
+    date_precision,
     deferred_index,
     entity_types,
     foreground_priority,
@@ -495,6 +497,11 @@ class GraphEdge:
         }
 
 
+def edge_is_history(edge: Mapping[str, Any]) -> bool:
+    """Whether `GraphView.edge` marked this edge as ended: its authoring unit's `until` has passed."""
+    return (edge.get("metadata") or {}).get("history") is True
+
+
 @dataclass(frozen=True)
 class GraphNeighbor:
     """One typed edge touching a find-lane seed, resolved to file endpoints.
@@ -510,6 +517,8 @@ class GraphNeighbor:
     direction: str
     plain_link: bool
     relation_label: str | None = None
+    #: The authoring unit has ended: a reader marks the edge history and does not count it as current.
+    history: bool = False
 
     @property
     def typed(self) -> bool:
@@ -534,6 +543,13 @@ class RelationMatch:
     matched_via: str
     requested_relation: str | None = None
     resolved_relation: str | None = None
+    # The dates of the unit that authors the edge, as it states them, and whether their end makes the
+    # edge history. All empty for an edge that no dated unit authors.
+    as_of: str | None = None
+    as_of_precision: str | None = None
+    until: str | None = None
+    until_precision: str | None = None
+    history: bool = False
 
 
 @dataclass(frozen=True)
@@ -10588,6 +10604,7 @@ class EpistemicGraphIndex:
                                     if definition
                                     else None
                                 ),
+                                history=edge_is_history(edge),
                             ),
                         )
                     )
@@ -10844,6 +10861,7 @@ class EpistemicGraphIndex:
             cand_dir: str,
             matched_via: str,
             matched_key: str | None,
+            edge: Mapping[str, Any],
         ) -> None:
             if (
                 (anchor_rel is not None and page == anchor_rel)
@@ -10852,9 +10870,13 @@ class EpistemicGraphIndex:
             ):
                 return
             paths.add(page)
-            if page in provenance:
+            facts = edge.get("metadata") or {}
+            ended = edge_is_history(edge)
+            held = provenance.get(page)
+            # The first admitted match owns page provenance. A current edge replaces an ended one, so
+            # a page with both is not described by the relation that has ended.
+            if held is not None and not (held.history and not ended):
                 return
-            # The first admitted match owns page provenance.
             requested_relation, resolved_relation = _query_identity(
                 matched_key, matched_via
             )
@@ -10865,9 +10887,14 @@ class EpistemicGraphIndex:
                 matched_via,
                 requested_relation,
                 resolved_relation,
+                as_of=facts.get("as_of"),
+                as_of_precision=facts.get("as_of_precision"),
+                until=facts.get("until"),
+                until_precision=facts.get("until_precision"),
+                history=ended,
             )
 
-        for src_path, dst_path, relation_type, matched_via, matched_key, symmetric, _edge in rows:
+        for src_path, dst_path, relation_type, matched_via, matched_key, symmetric, edge in rows:
             if src_path == dst_path:
                 continue
             if anchor_rel is not None:
@@ -10896,6 +10923,7 @@ class EpistemicGraphIndex:
                     cand_dir,
                     matched_via,
                     matched_key,
+                    edge,
                 )
             else:
                 if symmetric or direction in ("any", "outbound"):
@@ -10906,6 +10934,7 @@ class EpistemicGraphIndex:
                         "outbound",
                         matched_via,
                         matched_key,
+                        edge,
                     )
                 if symmetric or direction in ("any", "inbound"):
                     _add(
@@ -10915,6 +10944,7 @@ class EpistemicGraphIndex:
                         "inbound",
                         matched_via,
                         matched_key,
+                        edge,
                     )
 
         return RelationFilterResult(
@@ -17301,6 +17331,8 @@ class GraphView:
                     kind=unit.kind, category=unit.category,
                     **({"block_kind": unit.kind} if unit.form == "rich" else {}),
                 )
+                # A unit's relation takes the unit's dates; its end makes the edge history, by the shared rule.
+                metadata.update(date_precision.record(unit, date.today()))
             row = {
                 **row,
                 "relation_type": resolution.canonical,
