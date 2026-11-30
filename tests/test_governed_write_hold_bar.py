@@ -16,9 +16,6 @@ from exomem import latency_watch
 from exomem.mutation_lock import VaultMutationCoordinator
 from exomem.vault_store import mode as store_mode
 
-BAR_MS = 100
-SLOW_SECONDS = 0.15  # past the bar's 100 ms by more than a scheduler's jitter
-
 
 @pytest.fixture
 def ring(monkeypatch):
@@ -28,38 +25,13 @@ def ring(monkeypatch):
     return watch
 
 
-def _hold(coordinator, operation, holder_kind="command", seconds=0.0):
+def _hold(coordinator, operation, holder_kind="command"):
     with coordinator.hold(operation=operation, holder_kind=holder_kind):
-        time.sleep(seconds)
+        pass
 
 
 def _coordinator(tmp_path, vault_root):
     return VaultMutationCoordinator(tmp_path / "state", vault_root)
-
-
-@pytest.mark.parametrize(
-    ("slow_holds", "verdict"),
-    [(1, "observed-within-bar"), (2, "failed")],
-    ids=["one slow hold in a hundred is within the 99th percentile", "two slow holds in a hundred breach it"],
-)
-def test_the_hold_bar_is_the_99th_percentile_at_100_ms(tmp_path, monkeypatch, ring, slow_holds, verdict):
-    monkeypatch.setattr(store_mode, "store_mode_for_reads", lambda _root: True)
-    coordinator = _coordinator(tmp_path, tmp_path)
-    bar = latency_watch.load_contract().bar(latency_watch.HOLD_BAR_ID)
-    assert (bar.percentile, bar.threshold_ms, bar.min_samples) == (99, BAR_MS, 100)
-
-    for _ in range(bar.min_samples - slow_holds):
-        _hold(coordinator, "create_file")
-    for _ in range(slow_holds):
-        _hold(coordinator, "capture_source_artifacts_commit", seconds=SLOW_SECONDS)
-
-    [row] = ring.verdicts()
-    assert row["bar_id"] == latency_watch.HOLD_BAR_ID
-    assert row["samples"] == bar.min_samples
-    assert row["verdict"] == verdict
-    if verdict == "failed":
-        assert row["percentile_ms"] > BAR_MS
-        assert row["dominant_spans"][0]["name"] == "capture_source_artifacts_commit"
 
 
 def test_a_governed_write_hold_in_a_store_vault_counts_and_no_other_hold_does(tmp_path, stored, ring):

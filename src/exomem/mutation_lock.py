@@ -2743,6 +2743,7 @@ class VaultMutationCoordinator:
         if not entered:
             raise _Contended() if probe else self._refused(wait_start)
         released_work: tuple[Callable[[], None], ...] = ()
+        released_hold: tuple[str | None, str, float] | None = None
         try:
             handle = self._open_lock_file(self.lock_path)
             metadata_handle = self._open_lock_file(self.metadata_lock_path)
@@ -2901,12 +2902,15 @@ class VaultMutationCoordinator:
                         operation, holder_kind, wait_ms=wait_ms, hold_ms=hold_ms
                     )
                 _observe_boundary_ms("exomem_boundary_hold_ms", hold_ms)
-                self._feed_hold_bar(operation, holder_kind, hold_ms)
+                released_hold = (operation, holder_kind, hold_ms)
         finally:
             state.guard.release()
             # A waiting borrower waits on `turn`, not on the guard (`_enter_or_borrow`).
             with state.turn:
                 state.turn.notify_all()
+            # After the guard: the bar's scan of its samples must never make a waiting thread wait longer.
+            if released_hold is not None:
+                self._feed_hold_bar(*released_hold)
             for work in released_work:
                 try:
                     work()

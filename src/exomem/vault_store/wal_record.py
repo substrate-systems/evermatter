@@ -50,3 +50,18 @@ def read(conn: Connection) -> dict | str | None:
     except ValueError:
         return mode.UNKNOWN
     return found if isinstance(found, dict) else mode.UNKNOWN
+
+
+def holds_frames(found: dict | str | None) -> bool:
+    """Whether a record says that frames wait past the limit; one that cannot be read counts as saying so.
+
+    A record that cannot be read is replaced by the next turn's own state, as a record that waits is.
+    """
+    if found is None:
+        return False
+    if not isinstance(found, dict):
+        return True
+    try:
+        return found["pending_frames"] > found["limit_frames"]
+    except (KeyError, TypeError):
+        return True

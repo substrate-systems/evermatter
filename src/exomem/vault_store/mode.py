@@ -265,7 +265,9 @@ def status(vault_root: Path) -> dict:
     (a tool's name) with its age in seconds among the read snapshots that the service holds. It is
     written while frames wait past the limit and once more when they are back under it, so
     ``pending_frames`` at or below the limit says the log is clear and None says the service never recorded
-    one. A null ``oldest_pin`` beside waiting frames means a reader outside the service holds them.
+    one. A store thread that starts after a stop that left frames waiting writes the clear record on its
+    first turns. A null ``oldest_pin`` beside waiting frames means a reader outside the service holds
+    them, or a records query reader of the service, which the registry of read snapshots does not name.
     ``vault_marker`` is what the replica under the vault says: ``store`` makes a file-mode start
     on another state root refuse. ``vault_decision`` is the newest store-mode decision that this
     root's store or the replica carries (``n``, ``mode``, ``id``, ``at`` and its ``source``), and

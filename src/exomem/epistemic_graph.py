@@ -10409,7 +10409,7 @@ class EpistemicGraphIndex:
         from .vault_store import read as store_read
 
         with ExitStack() as scope:
-            scope.enter_context(store_read.request_snapshot(self.vault_root))
+            scope.enter_context(store_read.request_snapshot(self.vault_root, holder="epistemic_graph"))
             if not mode.store_mode_for_reads(self.vault_root):
                 return None
             conn = store_read.lend(self.vault_root)
@@ -11113,7 +11113,7 @@ class EpistemicGraphIndex:
 
         if not store_mode.store_mode_for_reads(self.vault_root):
             return self._unit_edges(keys, pages, keep, resolver, reader, stored=False, check=check)
-        with store_read.request_snapshot(self.vault_root):
+        with store_read.request_snapshot(self.vault_root, holder="epistemic_graph"):
             return self._unit_edges(keys, pages, keep, resolver, reader, stored=True, check=check)
 
     def _unit_edges(

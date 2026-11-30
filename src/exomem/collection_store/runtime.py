@@ -697,7 +697,7 @@ class CollectionStoreRuntime:
                             # so a commit under the vault boundary never copies the WAL in its COMMIT.
                             # The first write after a reset cuts the file back to the frame limit, so a
                             # peak that a reader caused does not stay on disk for good.
-                            for pragma in ("wal_autocheckpoint=0", f"journal_size_limit={CHECKPOINT_WAL_PAGES * 4096}"):
+                            for pragma in ("wal_autocheckpoint=0", f"journal_size_limit={wal_limit_bytes()}"):
                                 self._handle.connection.execute(f"PRAGMA {pragma}")
                             self._writer_token = token
             handle, changed = self._handle, False
@@ -941,6 +941,14 @@ STOP_DERIVATION_SECONDS = 10.0
 #: It is also the limit on the frames that a reader on an older snapshot may keep in the WAL before the
 #: store thread tries to empty it (``StoreServer._checkpoint``), and the size that a reset cuts the file to.
 CHECKPOINT_WAL_PAGES = 1000
+WAL_PAGE_BYTES = 4096
+
+
+def wal_limit_bytes() -> int:
+    """The WAL size at which the store thread looks at it, and the size that a reset cuts the file to."""
+    return CHECKPOINT_WAL_PAGES * WAL_PAGE_BYTES
+
+
 #: While frames wait in the WAL past that limit: how soon the store thread tries to copy them again, and
 #: how often it renews its status record (``vault_store.wal_record``).
 WAL_RETRY_SECONDS = 1.0
@@ -1539,6 +1547,7 @@ class StoreServer:
         self._wal_pending = 0  # the frames that the last WAL copy left, which a reader's snapshot holds
         self._wal_retry_at = 0.0  # when frames pending past the limit are tried again
         self._wal_recorded = None  # when the status record last said frames wait past the limit, else None
+        self._wal_seen: object = None  # the writer handle whose stored record seeded ``_wal_recorded``
         self._derived_pass = None  # the running rebuild's bulk pass budget, across its steps
         self._derived_retry = DERIVED_RETRY_SECONDS
         self._views_after = None  # where the current pass over pending views continues
@@ -2179,22 +2188,28 @@ class StoreServer:
         from ..vault_store import derivation
         from .preview import preview_store
 
+        now = time.monotonic()
+        # A turn that is due to try the frames past the limit again moves the next try on first, so a
+        # turn that cannot reach the WAL never makes ``_idle_wait`` spin.
+        retry_due = self._wal_pending > CHECKPOINT_WAL_PAGES and now >= self._wal_retry_at
+        if retry_due:
+            self._wal_retry_at = now + WAL_RETRY_SECONDS
         runtime = self.runtime
         handle = None if runtime is None else runtime._handle
         if runtime is None or handle is None or handle._closed:
             return
         try:
+            self._seed_wal_record(handle, now)
             wal = runtime.path.with_name(runtime.path.name + "-wal")
-            small = not wal.exists() or wal.stat().st_size <= CHECKPOINT_WAL_PAGES * 4096
+            small = not wal.exists() or wal.stat().st_size <= wal_limit_bytes()
             if small and self._wal_recorded is None:
                 return
-            now = time.monotonic()
             changes = handle.connection.total_changes
             over = self._wal_pending > CHECKPOINT_WAL_PAGES
             # SQLite reuses a checkpointed WAL without shrinking it, so its size alone would repeat a
             # copy that has nothing left to do: only a turn with new changes looks at it, and a turn
             # that is due to try the frames past the limit again.
-            if not small and changes == self._checkpointed_changes and not (over and now >= self._wal_retry_at):
+            if not small and changes == self._checkpointed_changes and not retry_due:
                 return
             with (self._competing_maintenance(), preview_store(self.root, runtime) as writer,
                   derivation.scope(self.root)):
@@ -2202,12 +2217,25 @@ class StoreServer:
                     self._wal_pending = 0  # a file this small holds no frames past the limit
                 else:
                     _, self._wal_pending = writer.handle.checkpoint_frames(passive=not over)
-                    self._wal_retry_at = now + WAL_RETRY_SECONDS
                 self._record_wal(writer.handle, runtime.path, now)
             # Read after the record's own commit, which is no change that the next copy is owed for.
             self._checkpointed_changes = handle.connection.total_changes
         except Exception:  # noqa: BLE001 - the WAL keeps every commit; the next turn copies it
             logger.debug("the store WAL could not be copied this turn", exc_info=True)
+
+    def _seed_wal_record(self, handle, now):
+        """On the first turn with a writer, treat a stored record that says frames wait as ours to clear.
+
+        An earlier run of the store thread wrote it for a reader that has since gone, so the turn that
+        sees a small WAL replaces it with the real state (``_record_wal``).
+        """
+        from ..vault_store import wal_record
+
+        if self._wal_seen is handle:
+            return
+        if wal_record.holds_frames(wal_record.read(handle.connection)):
+            self._wal_recorded = now
+        self._wal_seen = handle
 
     def _record_wal(self, handle, store_path, now):
         """Record the frames that wait past the limit, whose snapshot is the oldest, and when none does."""
@@ -2371,6 +2399,8 @@ class StoreServer:
 
         owed = None if self._idle_released() else derivation.owed_in(self.root)
         wait = self._tick_wait(name, now)
+        if self._wal_pending > CHECKPOINT_WAL_PAGES:
+            wait = min(wait, max(0.0, self._wal_retry_at - now))
         return wait if owed is None else min(wait, owed)
 
     def _tick_wait(self, name, now):

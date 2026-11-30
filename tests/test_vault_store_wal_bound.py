@@ -107,3 +107,40 @@ def test_a_store_that_no_reader_holds_never_reports_frames_waiting(stored):
         server.call(lambda: None)
 
     assert store_mode.status(stored)["wal"] is None
+
+
+def test_a_restarted_store_thread_clears_the_frames_that_the_stopped_one_reported(stored):
+    opened, release = threading.Event(), threading.Event()
+
+    def slow_reader():
+        with read.request_snapshot(stored, holder="slow_tool"):
+            opened.set()
+            release.wait(60)
+
+    reader = threading.Thread(target=slow_reader)
+    reader.start()
+    try:
+        with store_thread(stored):
+            assert opened.wait(30), "the reader did not open its snapshot"
+            _save_pages(stored, 12)
+            _until(
+                lambda: (record := _wal_record(stored)) and record["pending_frames"] > LIMIT and record,
+                "status never reported frames waiting past the limit",
+            )
+        # The store thread has stopped while the reader still holds the frames.
+    finally:
+        release.set()
+        reader.join(30)
+
+    with store_thread(stored):
+        _save_pages(stored, 1)
+        # A turn ends with its WAL check, so the later requests are served after the first one's check.
+        server = runtime._SERVERS[stored.resolve()]
+        server.call(lambda: None)
+        server.call(lambda: None)
+        cleared = _until(
+            lambda: (record := _wal_record(stored)) and record["pending_frames"] <= LIMIT and record,
+            "status kept reporting the frames that the stopped store thread left waiting",
+        )
+
+    assert cleared["oldest_pin"] is None
