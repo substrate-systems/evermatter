@@ -1522,14 +1522,32 @@ def _apply_in_context(
         if not _with_store_retry(lambda: _requeue(vault_root, claim, outcome[1], head_wait=head_wait)):
             _with_store_retry(lambda: _finish_gave_up(vault_root, claim, outcome[1]))
     elif claim.progress is not None and not isinstance(outcome[2].get("files"), list):
-        # Earlier passes proved the files they stored; a pass that rolled back or reports no commit wrote nothing.
-        proved = bool(len(outcome) > 3 and outcome[3]) or write_intake_access.failure_commit_status(outcome[2]) is False
-        _with_store_retry(lambda: _finish_failed(
-            vault_root, claim, *_failed_with_progress(claim, outcome[1], outcome[2], proved=proved), *outcome[3:],
-            effect_proved=proved,
-        ))
+        _with_store_retry(lambda: _finish_failed_pass(vault_root, claim, outcome))
     else:
         _with_store_retry(lambda: _finish_failed(vault_root, claim, *outcome[1:]))
+
+
+def _finish_failed_pass(vault_root: Path, claim: _Claim, outcome: tuple[Any, ...]) -> None:
+    """Settle a later pass of a partly stored batch that failed as a whole, naming each file."""
+    status = write_intake_access.failure_commit_status(outcome[2])
+    # Earlier passes proved the files they stored. This pass wrote nothing when it rolled back, says it committed
+    # nothing, or recorded its own refusal without its commit gate marking it; a refusal that leaves `committed`
+    # out is common, so the gate's marker, not that field, decides.
+    proved = status is False or (len(outcome) > 3 and (
+        bool(outcome[3]) or (status is None and not _commit_marked(vault_root, claim))))
+    _finish_failed(vault_root, claim, *_failed_with_progress(claim, outcome[1], outcome[2], proved=proved),
+                   *outcome[3:], effect_proved=proved)
+
+
+def _commit_marked(vault_root: Path, claim: _Claim) -> bool:
+    """Whether the claim's current attempt reached its commit gate, from the marker the gate wrote.
+
+    The gate refuses to mark a closed replay, so once the replay returned the marker is final.
+    """
+    with _store(vault_root, mode="read") as conn:
+        marker = conn.execute("SELECT commit_reached FROM intake WHERE id = ? AND generation = ?",
+                              (claim.id, claim.generation)).fetchone()
+    return claim.commit_reached if marker is None else bool(marker["commit_reached"])
 
 
 def _busy_source_files(claim: _Claim, result: Any) -> list[int]:
@@ -1819,11 +1837,7 @@ def _requeue(vault_root: Path, claim: _Claim, code: str, *, head_wait: _HeadWait
 
 def _finish_gave_up(vault_root: Path, claim: _Claim, code: str) -> None:
     """Record a give-up from the commit marker as the attempt left it; the attempt can set it after the claim."""
-    with _store(vault_root, mode="read") as conn:
-        marker = conn.execute("SELECT commit_reached FROM intake WHERE id = ? AND generation = ?",
-                              (claim.id, claim.generation)).fetchone()
-    reached = claim.commit_reached if marker is None else bool(marker["commit_reached"])
-    if reached or code in UNCERTAIN_REFUSALS:
+    if _commit_marked(vault_root, claim) or code in UNCERTAIN_REFUSALS:
         unknown = _unproved_replay_effect()
         failure = unknown.code, unknown.as_public_dict()
         if claim.progress is not None:
@@ -1899,22 +1913,32 @@ def _failed_with_progress(
     return _incomplete_batch(
         code, _source_progress(earlier, retried, _UNCONFIRMED_FILE_REASON, write_intake_access.UNKNOWN_EFFECT),
         "it could not confirm the rest", "Check the files that the service could not confirm before sending them again.",
+        unconfirmed=retried,
     )
 
 
 def _incomplete_batch(
-    cause: str, progress: Mapping[str, Any], rest: str, remediation: str,
+    cause: str, progress: Mapping[str, Any], rest: str, remediation: str, *, unconfirmed: Sequence[int] = (),
 ) -> tuple[str, dict[str, Any]]:
-    """The failure of a partly stored batch: `SAVE_INCOMPLETE` with each file's outcome, the files it did not
-    store in `unapplied`, and the code of the refusal that ended it in `cause`."""
+    """The failure of a partly stored batch: `SAVE_INCOMPLETE` with each file's outcome, the files that no attempt
+    stored in `unapplied`, the files the last pass may have stored in `unconfirmed`, and the code of the refusal
+    that ended it in `cause`."""
     from .client_artifacts import unapplied_files
+    from .mutation_terminal import unapplied_parts
 
     stored, total = _stored_files(progress) or (0, 0)
     failure = {key: value for key, value in progress.items() if key != "unapplied"}
     failure.update(code=INCOMPLETE_SAVE, cause=cause, message=f"the service stored {stored} of {total} files; {rest}",
                    remediation=remediation, committed=stored > 0)
-    if (unapplied := unapplied_files(progress["files"])) is not None:
+    failed = unapplied_files(progress["files"])
+    # An earlier pass's `unapplied` named the files the last pass sent again as not stored; that pass may have
+    # stored them, so they move to `unconfirmed` and `unapplied` keeps only the files that no attempt stored.
+    sent_again = set(unconfirmed)
+    unstored = [index for index in (failed["positions"] if failed is not None else ()) if index not in sent_again]
+    if (unapplied := unapplied_parts(unstored)) is not None:
         failure["unapplied"] = unapplied
+    if (maybe := unapplied_parts(unconfirmed)) is not None:
+        failure["unconfirmed"] = maybe
     return INCOMPLETE_SAVE, failure
 
 
@@ -3415,7 +3439,10 @@ def _receipt_columns(*, full: bool, details: bool) -> str:
     columns = ("intake.id, intake.seq, intake.principal, intake.command, intake.state, intake.attempts, "
                "intake.accepted_at, intake.error_code, intake.finished_at, intake.commit_reached, "
                f"{write_intake_access.unresolved_effect_sql('intake')} AS unresolved_effect, "
-               f"{write_intake_access.queues_again_sql('intake')} AS queues_again")
+               f"{write_intake_access.queues_again_sql('intake')} AS queues_again, "
+               # The cause of a partly stored batch's failure is a refusal code, which a restricted view keeps.
+               f"(CASE WHEN intake.error_code = '{INCOMPLETE_SAVE}' AND json_valid(intake.error) "
+               "THEN json_extract(intake.error, '$.cause') END) AS incomplete_cause")
     if details:
         columns += ", intake.error"
         if full:
@@ -3459,9 +3486,10 @@ def _view(
             recorded = json.loads(row["error"]) if details and row["error"] else None
             if row["error_code"] == INCOMPLETE_SAVE:
                 # A partly stored batch: earlier passes proved the files they stored, and its own failure names the
-                # files whose outcome the last pass left unconfirmed.
+                # files whose outcome the last pass left unconfirmed. Its cause is a code, not content, so a login
+                # without the details still reads why it ended.
                 view["committed"] = True
-                view["error"] = recorded if recorded is not None else {"code": INCOMPLETE_SAVE}
+                view["error"] = recorded if recorded is not None else _restricted_error(row)
             else:
                 view["committed"] = None
                 view["error"] = (
@@ -3478,7 +3506,7 @@ def _view(
         elif row["error_code"] == write_intake_access.CONFIRMED_CLEANUP:
             view["error"] = {"code": write_intake_access.COMMITTED_FAILURE_CODE, "outcome": {"committed": True}}
         else:
-            view["error"] = {"code": row["error_code"]}
+            view["error"] = _restricted_error(row)
     if row["state"] == APPLIED:
         view["finished_at"] = _iso(row["finished_at"])
         if full and details:
@@ -3486,6 +3514,13 @@ def _view(
     if full and details and row["arguments"] is not None:
         view["arguments"] = json.loads(row["arguments"])
     return view
+
+
+def _restricted_error(row: sqlite3.Row) -> dict[str, Any]:
+    """A failed save's refusal for a login without its details: its code, and the code of a partly stored
+    batch's cause, which names no content."""
+    cause = row["incomplete_cause"]
+    return {"code": row["error_code"], **({"cause": cause} if isinstance(cause, str) else {})}
 
 
 def _stored_files(outcome: Any) -> tuple[int, int] | None:
