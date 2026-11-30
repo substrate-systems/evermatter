@@ -861,7 +861,17 @@ def audit(
             findings.extend(_check_duplicated_sidecars(vault_root))
     with stage('semantic_recall_isolation') as run:
         if run:
-            findings.extend(_check_semantic_recall_isolation(vault_root))
+            from .governance import egress
+
+            # The census reads every persisted sidecar row and names a page by an identity that no path
+            # filter reads, so only the owner gets it, as with the relation census (`owner_only_aggregate`).
+            refusal = egress.owner_only_aggregate(vault_root)
+            if refusal is None:
+                findings.extend(_check_semantic_recall_isolation(vault_root))
+            else:
+                metadata.setdefault("coverage", {})['semantic_recall_isolation'] = {
+                    "status": "unavailable", "reason": refusal["reason"],
+                }
     with stage('path_variants') as run:
         if run:
             findings.extend(_check_path_variants(vault_root))

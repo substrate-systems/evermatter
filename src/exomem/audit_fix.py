@@ -373,7 +373,7 @@ class _Rewrite:
 
 
 def _plan_sidecar_repairs(
-    vault_root: Path, report: AuditFixReport
+    vault_root: Path, report: AuditFixReport, admitted: Callable[[str], bool] | None
 ) -> list[_Rewrite]:
     """Plan one canonical rewrite per media sidecar that nested copies of itself.
 
@@ -388,6 +388,8 @@ def _plan_sidecar_repairs(
     rewrites: list[_Rewrite] = []
     for sidecar in foreground_priority.yielding_in_bulk(sidecar_repair.iter_media_sidecars(vault_root)):
         rel = sidecar.relative_to(vault_root).as_posix()
+        if admitted is not None and not admitted(rel):
+            continue
         # Evidence/ is `append-only`, not `read-write`, and that is the tier these
         # sidecars are supposed to have: the extraction worker rewrites them on
         # every pass through the same write layer. Refuse exactly what the write
@@ -541,13 +543,20 @@ def _list_reviewed_layer(rewrites: list[_Rewrite], report: AuditFixReport) -> No
 
 def _plan_content(vault_root: Path, report: AuditFixReport, today_iso: str) -> list[_Rewrite]:
     """Plan every content rewrite: compiled pages (passes 1 and 2) and media sidecars (pass 2b)."""
+    from .governance import egress
+
     kb = kb_root(vault_root)
+    # A caller plans only the pages it may read, so a page it cannot read adds no row, no total and
+    # no byte to the plan id: the admission that the audit's own page walk applies (`audit._parse_all`).
+    admitted = egress.restricted_release_filter(vault_root)
 
     # ---- Pass 1: canonicalize wikilinks across all compiled material ----
     resolver = find_module.shared_resolver(vault_root)
     rewrites: list[_Rewrite] = []
 
     for md in foreground_priority.yielding_in_bulk(_walk_compiled_pages(vault_root, kb)):
+        if admitted is not None and not admitted(md.relative_to(vault_root).as_posix()):
+            continue
         # A `readonly` subtree refuses every write with no override, so a
         # canonicalisation planned for one can never be applied. Planning it
         # anyway broke this pass twice: the dry run reported the page as
@@ -664,7 +673,7 @@ def _plan_content(vault_root: Path, report: AuditFixReport, today_iso: str) -> l
     # ---- Pass 2b: collapse media sidecars that nested copies of themselves ----
     # Evidence/ is skipped by the compiled-page passes above (append-only), so
     # this walks the media sidecars directly.
-    rewrites.extend(_plan_sidecar_repairs(vault_root, report))
+    rewrites.extend(_plan_sidecar_repairs(vault_root, report, admitted))
     return rewrites
 
 
