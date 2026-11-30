@@ -166,6 +166,8 @@ def test_a_store_from_the_previous_release_upgrades_in_place(vault: Path) -> Non
         conn.execute("INSERT INTO intake_admission_totals VALUES (1, 1, 1, ?, 1, 4)",
                      (json.dumps(sorted(write_intake._OPEN_STATES)),))  # noqa: SLF001
 
+    # The drainer's capacity step: the kept schema first, then the admission enrolment.
+    assert write_intake._install_kept_schema(vault)  # noqa: SLF001
     _admission_store(vault)
 
     with write_intake._write(vault) as conn:  # noqa: SLF001

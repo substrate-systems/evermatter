@@ -282,19 +282,29 @@ def keep(vault_root: Path, attempt: Attempt, *, bound: float = WRITE_BOUND_SECON
         _count_miss("too_large")
         return Keeping(None, not_kept="too_large")
     limits = limits or Limits.configured()
-    deadline = time.monotonic() + bound
     try:
-        return _keep(vault_root, attempt, encoded, size, deadline, limits)
+        try:
+            return _keep(vault_root, attempt, encoded, size, time.monotonic() + bound, limits)
+        except _NotPrepared:
+            # Once in a store's life: creating it or adding the kept schema takes longer than the bound, and
+            # failing open there would lose the first refused input of every new store.
+            _prepare(vault_root)
+            return _keep(vault_root, attempt, encoded, size, time.monotonic() + bound, limits)
     except Exception:  # noqa: BLE001 - keeping fails open: the refusal still answers
         log.debug("a refused save's input could not be kept", exc_info=True)
         _count_miss("unavailable")
         return Keeping(None, not_kept="unavailable")
 
 
-@contextmanager
-def _transaction(vault_root: Path, deadline: float) -> Iterator[sqlite3.Connection]:
+class _NotPrepared(Exception):
+    """The store does not exist yet, or lacks this release's kept schema."""
+
+
+def _prepare(vault_root: Path) -> None:
+    """Create the store or bring it to the kept schema, under the intake's own store wait."""
     from . import write_intake
 
+    deadline = time.monotonic() + write_intake._STORE_TIMEOUT_SECONDS  # noqa: SLF001
     with ExitStack() as active:
         try:
             conn = active.enter_context(write_intake._write(vault_root, deadline=deadline,  # noqa: SLF001
@@ -302,6 +312,22 @@ def _transaction(vault_root: Path, deadline: float) -> Iterator[sqlite3.Connecti
         except FileNotFoundError:
             conn = active.enter_context(write_intake._write(vault_root, create=True, deadline=deadline,  # noqa: SLF001
                                                             work_deadline=deadline))
+        ensure_schema(conn)
+
+
+@contextmanager
+def _transaction(vault_root: Path, deadline: float) -> Iterator[sqlite3.Connection]:
+    """A bounded write transaction on a store at this release's kept schema."""
+    from . import write_intake, write_intake_capacity
+
+    with ExitStack() as active:
+        try:
+            conn = active.enter_context(write_intake._write(vault_root, deadline=deadline,  # noqa: SLF001
+                                                            work_deadline=deadline))
+        except FileNotFoundError:
+            raise _NotPrepared from None
+        if not (ready(conn) and write_intake_capacity.formula_current(conn)):
+            raise _NotPrepared
         yield conn
 
 
@@ -310,7 +336,6 @@ def _keep(vault_root: Path, attempt: Attempt, encoded: str, size: int, deadline:
     from . import write_intake
 
     with _transaction(vault_root, deadline) as conn:
-        ensure_schema(conn)
         now = time.time()
         argument_digest = digest(attempt.arguments)
         told_at = now if attempt.told else None
