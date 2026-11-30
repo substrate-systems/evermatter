@@ -7711,6 +7711,13 @@ class LeaseManager:
                     error.details.setdefault("retry_after_ms", 750)
                 elif error.code == "MUTATION_ACKNOWLEDGEMENT_PENDING":
                     error.details.update(status="uncertain", committed=None)
+                    if curation_module.continues_when_repeated(command.name, kwargs):
+                        # Its caller holds no replay identity (each call has its own), and the
+                        # same call made again is what goes on from the progress kept.
+                        error.remediation = curation_module.CONTINUES_WHEN_REPEATED_REMEDIATION
+                        error.details.update(
+                            fate=curation_module.CONTINUES_WHEN_REPEATED_FATE, retryable=True
+                        )
                 error.details.update(request_id=request_id, receipt_id=receipt)
                 error.details.pop("idempotency_key", None)
                 if effective_public_idempotency_key is not None:
@@ -9720,12 +9727,8 @@ def invoke_command(
         # stored handle for 600 s after a cancel would hand back a dead job.
         implicit_idempotency_scope = None
         dispatch_command = replace(command, leaf=maintenance_jobs.start_leaf(command, injected, kwargs))
-    if (
-        implicit_idempotency_scope is not None
-        and command.name == "maintain_memory"
-        and kwargs.get("mode") == "curation"
-        and isinstance(kwargs.get("curation_action"), str)
-        and kwargs["curation_action"] in curation_module.CONTINUING_ACTIONS
+    if implicit_idempotency_scope is not None and curation_module.continues_when_repeated(
+        command.name, kwargs
     ):
         # A continuing action (resume, relocate) advances as far as one call's budget allows, and
         # every call carries the same arguments, so the call's own request id joins the scope: a

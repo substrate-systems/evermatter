@@ -64,6 +64,14 @@ READ_ONLY_ACTIONS: Final[frozenset[str]] = frozenset({"work-item", "preview", "s
 #: repeat of one runs the next steps, so the writer lease must not replay the last reply for it.
 # nosemgrep: ep-word-set -- members of the closed curation action enum above, decided per action's code.
 CONTINUING_ACTIONS: Final[frozenset[str]] = frozenset({"resume", "relocate"})
+#: What a caller is told when the outcome of such a call is not confirmed
+#: (`MUTATION_ACKNOWLEDGEMENT_PENDING`). The caller cannot present a replay identity, because each
+#: call carries its own request id, and the same call made again is what continues the work.
+CONTINUES_WHEN_REPEATED_FATE: Final[str] = "Its progress is kept, so the same call made again goes on from it."
+CONTINUES_WHEN_REPEATED_REMEDIATION: Final[str] = (
+    "Make the same call again with the same arguments: it goes on from the progress kept, "
+    "and no replay identity is needed."
+)
 #: The actions that hold the vault mutation boundary themselves, one canonical seam at a time
 #: (`guards_own_boundary`). `relocate` prepares read-only and seals through `seal_proposal`, as
 #: `propose` does. `revert` is absent: it still relies on the command's boundary.
@@ -531,6 +539,17 @@ def _step_boundary(vault_root: Path, operation: str) -> Iterator[None]:
         holder_kind="command",
     ):
         yield
+
+
+def continues_when_repeated(command_name: str, arguments: Mapping[str, Any]) -> bool:
+    """Whether these arguments call a curation action that its caller repeats until the work ends."""
+    action = arguments.get("curation_action")
+    return (
+        command_name == "maintain_memory"
+        and arguments.get("mode") == "curation"
+        and isinstance(action, str)
+        and action in CONTINUING_ACTIONS
+    )
 
 
 def guards_own_boundary(kwargs: Mapping[str, Any]) -> bool:
@@ -7060,6 +7079,9 @@ __all__ = [
     "CURATION_ACTIONS",
     "READ_ONLY_ACTIONS",
     "CONTINUING_ACTIONS",
+    "CONTINUES_WHEN_REPEATED_FATE",
+    "CONTINUES_WHEN_REPEATED_REMEDIATION",
+    "continues_when_repeated",
     "STEP_KINDS",
     "MAX_PLAN_BYTES",
     "MAX_SEALED_BYTES",
