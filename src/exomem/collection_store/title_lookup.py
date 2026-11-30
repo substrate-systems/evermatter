@@ -49,7 +49,7 @@ _FILTER_INSTEAD = "Query one collection with a filter on its title field instead
 # Outcomes that a retry cannot change name the change that would. Any other code is transient.
 _SUMMARIES = {  # nosemgrep: ep-word-dict -- keyed by the closed refusal codes this module raises, not vocabulary.
     "TITLE_LOOKUP_NOT_SET_UP": "No Records collection here is set up for exact-title lookup. " + _FILTER_INSTEAD
-                               + " To set one up, add title_lookup and a one-field index on its title to the manifest.",
+                               + " To set one up, declare title_lookup in the manifest with a one-field index on its title.",
     "TITLE_LOOKUP_INCOMPLETE": "No Records collection set up for exact-title lookup could be checked in full. "
                                + _FILTER_INSTEAD,
     "TITLE_LOOKUP_UNSUPPORTED": "Exact-title lookup is not available for this collection or connection. "
@@ -175,7 +175,8 @@ def _scope(session, request, store_path):
         catalogue.update((f"file:{path}", "not_supported") for _title, path, _cid in files())
     declared = []
     for manifest, contract, key_scheme in _visible_manifests(session, proof, request.selector, files):
-        if manifest.title_lookup is None:
+        # The exact lookup reads a one-field title index, so a declaration without one is not set up yet.
+        if manifest.title_lookup is None or not manifest.title_lookup.indexed:
             catalogue[manifest.collection_id] = "not_set_up"
         else:
             declared.append((manifest, contract, key_scheme))
