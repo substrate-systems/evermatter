@@ -481,7 +481,7 @@ def test_a_save_after_an_access_policy_change_rebuilds_the_corpus_before_it_hold
 
     # More pages than a preflight patches by (`semantic_contract._PAGE_DELTA_LIMIT`), so a rebuild shows.
     commit(stored, puts=tuple(
-        write.PagePut(f"{NOTES}/Filler {number}.md", f"# Filler {number}\n\nNear [[Alpha]].\n")
+        write.PagePut(f"{NOTES}/Filler {number}.md", f"# Filler {number}\n\nNear [[Alpha]].\n".encode())
         for number in range(120)
     ))
     probe = call(stored, "remember", **{**QUOKKA, "title": "Probe census"})["path"]
