@@ -4005,10 +4005,10 @@ def read(
             summary = (f"Partly saved: {progress[0]} of {progress[1]} files are stored. "
                        "Send the failed files again; dismiss this receipt to free the copies it keeps.")
         outcome = view.get("outcome")
-        unresolved = outcome.get("unresolved_links") if view["state"] == APPLIED and isinstance(outcome, dict) else None
+        unresolved = outcome.get("links_without_page") if view["state"] == APPLIED and isinstance(outcome, dict) else None
         if isinstance(unresolved, list) and unresolved and isinstance(unresolved[0], str):
-            # The agent repeats the lead to the user, so a link value that reads will not show comes first.
-            summary = f"Saved. {unresolved[0]} names no page yet, so reads will not show it until that page exists."
+            # The agent repeats the lead to the user, so a link value that is not yet a link comes first.
+            summary = f"Saved. {unresolved[0]} names no page yet, so it is stored as text and links once a page with that name exists."
             if len(unresolved) > 1:
                 summary += " Its outcome lists the other link values like it."
         if view["state"] == APPLIED and isinstance(outcome, dict) and outcome.get("mutated") is False:

@@ -106,7 +106,7 @@ A Records write that another write or a native edit overtakes between preparatio
 
 The commit compares only the write's own basis (`_own_basis` in `source_dependencies.py`): the Sources it cites and the native bytes of its own row's views. The collection's summary, log and history pages belong to the whole collection, and another row's commit publishes them again whatever this row holds. The commit therefore publishes against its final observation of those pages, and a change to them no longer refuses the write.
 
-A queued save whose commit warns that a link value names no page carries the fields in its outcome's `unresolved_links` list. The receipt read leads from that list, not from the warning text.
+A queued save whose commit warns that a link value names no page carries the fields in its outcome's `links_without_page` list. The receipt read leads from that list, not from the warning text.
 
 ## Decided policy
 

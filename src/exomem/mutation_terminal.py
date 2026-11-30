@@ -2991,10 +2991,10 @@ def project_terminal(
     related_pages = _related_pages_projection(leaf)
     if related_pages is not None:
         compact["related_pages"] = related_pages
-    unresolved_links = leaf.get("unresolved_links") if isinstance(leaf, Mapping) else None
-    if isinstance(unresolved_links, list) and unresolved_links and all(isinstance(name, str) for name in unresolved_links):
-        # The writer bounds the list; a queued save's read-back leads with it, as reads will not show such a value.
-        compact["unresolved_links"] = unresolved_links
+    links_without_page = leaf.get("links_without_page") if isinstance(leaf, Mapping) else None
+    if isinstance(links_without_page, list) and links_without_page and all(isinstance(name, str) for name in links_without_page):
+        # The writer bounds the list; a queued save's read-back leads with it, so the owner knows the value is not yet a link.
+        compact["links_without_page"] = links_without_page
     entity_candidate = _entity_candidate_projection(leaf)
     if entity_candidate is not None:
         compact["entity_candidate"] = entity_candidate
