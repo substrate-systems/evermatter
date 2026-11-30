@@ -26,13 +26,14 @@ A keyed write's place in the arrival-order queue SHALL end when its attempt hold
 - **AND** the handed-off publication is not republished inside the boundary and mints no full-index receipt
 - **AND** the boundary is not held for a cold whole-vault corpus build beyond that bound
 
-#### Scenario: A lookup or an offload admission under the boundary does not walk the whole vault
+#### Scenario: A lookup, an offload admission or a corpus rebuild does not walk the whole vault under the boundary
 
 - **WHEN** a background offload counts the vault's owner references for its admission
 - **AND** a keyed write arrives while the count runs
 - **THEN** the write acquires the boundary within the batch hold bound
 - **AND** an offload whose count spans a commit returns to its queue without admitting, and its next try counts again
 - **AND** a duplicate lookup under a door's boundary applies again only the pages whose payload commit failed, and never rebuilds the whole lexical index
+- **AND** a save after a change to the access policy rebuilds the corpus context before it takes the boundary, and under the boundary enriches only the pages it changes
 
 ### Requirement: Media publication lands in whole bounded batches
 
