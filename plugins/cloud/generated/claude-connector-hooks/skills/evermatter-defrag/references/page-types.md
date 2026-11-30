@@ -584,6 +584,12 @@ registry; [vocabulary](vocabulary.md) covers saving a new type.
 Optional fields: `affiliation`, `relationship` (for example colleague, public-figure, source-author) and
 `aliases` for reviewed alternate spellings or names.
 
+`relationship` is relative to the vault's owner: `relationship: mother` says that this person is the owner's
+mother. Write the role as the owner's relative, never as the person's role towards someone else. Recall reads
+a value that equals a role in the `relationship-roles` registry as a name for the person ("my mother"), so a
+wrong role makes recall resolve the wrong person. [Recall](recall.md#relatives-named-by-role) covers the phrases,
+and [vocabulary](vocabulary.md#relationship-roles) covers adding a role.
+
 ```markdown
 # Jordan Lee
 

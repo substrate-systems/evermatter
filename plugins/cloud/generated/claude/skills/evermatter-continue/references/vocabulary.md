@@ -81,6 +81,28 @@ live envelope.
   `decide_review_item(review_item=..., decision="accept", vocabulary_ref=..., vocabulary_fingerprint=...)`. When
   the suggestion already offers the relation, pass `relation=<option key>` instead.
 
+## Relationship roles
+
+The `relationship-roles` registry lists the roles that a person page's `relationship` value can name, each
+relative to the vault's owner. An entry's key, label and aliases are the forms that name the role: write each as
+one to three words, and add inflected and plural forms as aliases. A value that equals no form names no role. A
+value such as `mother-in-law` is not a form of `mother`.
+
+1. Read the roles with `inspect_memory(operation="schema.inspect", arguments={"subject": "relationship-roles"})`.
+2. To add a form to a shipped role, propose `alias` for its key. A shipped role keeps its label and its forms.
+3. To add a role, propose `upsert` with a new key and a label.
+4. A form that names two roles is refused. Choose the role that the form means.
+5. To let a form name the owner's relative with no owner marker, propose `attributes: {bare: [<form>]}` on the
+   role. The form must be one word and a form of that role.
+
+A bare form matches wherever it appears: in "soccer mom", after another person's name ("Mari's mom") and, in
+languages that mark possession without an apostrophe, after any noun. The shipped roles set none. Add one only
+after the owner has seen that risk.
+
+`audit` reports each `relationship` value that names no role once, as the attention item
+`relationship_role_unmapped`, and its `fix` carries the call that adds the value as a role. Many values
+("colleague", "public-figure") are not family roles on purpose: dismiss those items.
+
 ## Recorded positions
 
 Recall carries a unit as the person's recorded position only when its category or its kind has the trait
