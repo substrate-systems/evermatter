@@ -11004,7 +11004,7 @@ class EpistemicGraphIndex:
                             _derived_neighbours_seen, seed_of, _serves, admits,
                             view if pinned and keep is not None else None, want,
                         ),
-                        seed_of, want=want, size=size, examine=max(size, _DERIVED_SEEK_EXAMINED),
+                        seed_of, want=want, size=size,
                     )
                     for seek_key, found_rows in found.items():
                         batches[direction].extend(found_rows)
@@ -16347,7 +16347,6 @@ def _seek_admitted(
     *,
     want: int,
     size: int,
-    examine: int | None = None,
 ) -> tuple[dict[str, list[tuple[Any, ...]]], set[str]]:
     """Up to `want` rows per key that the reader may see, read in keyset order `size` rows at a time.
 
@@ -16355,15 +16354,12 @@ def _seek_admitted(
     (None before the first), each page in keyset order. `admitted` returns the rows of those pages that
     the reader may see, in the same order. A withheld row only moves its key's seek position, and the
     reads stay within the request's read budget: the keys still open when it runs out come back second,
-    with the rows found so far. `examine`, when given, stops a key once that many of its rows have been
-    read, a whole page at a time, and the key comes back second too.
+    with the rows found so far.
     """
     from . import request_budget
 
     found: dict[str, list[tuple[Any, ...]]] = {key: [] for key in keys}
     after: dict[str, tuple[Any, ...] | None] = dict.fromkeys(found)
-    examined = dict.fromkeys(found, 0)
-    stopped: set[str] = set()
     try:
         while after:
             request_budget.checkpoint()
@@ -16372,17 +16368,13 @@ def _seek_admitted(
             for key in list(after):
                 page = pages.get(key, [])
                 found[key].extend(kept.get(key, [])[: want - len(found[key])])
-                examined[key] += len(page)
                 if len(found[key]) >= want or len(page) < size:
                     del after[key]
-                elif examine is not None and examined[key] >= examine:
-                    del after[key]
-                    stopped.add(key)
                 else:
                     after[key] = page[-1]
     except request_budget.ReadBudgetExhausted:
-        return found, stopped | set(after)
-    return found, stopped
+        return found, set(after)
+    return found, set()
 
 
 def _hash(value: str) -> str:
@@ -18568,8 +18560,6 @@ class GraphView:
 
 #: Rows per statement of a seed's derived seek: a larger page no longer speeds a withheld seek and slows the owner's.
 _DERIVED_SEEK_ROWS = 256
-#: Rows a seed's derived seek examines per direction before it stops as at the read budget: a small share of 1,000 ms.
-_DERIVED_SEEK_EXAMINED = 4096
 #: Rows a reader's view reads before re-applying the caller's inspection cap.
 _VIEW_ROW_LIMIT = 100_000
 #: Rows (and node keys) per statement of a reader's bounded read, under SQLite's variable limit.

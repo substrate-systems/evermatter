@@ -4269,57 +4269,10 @@ def test_thousands_of_withheld_mentions_cost_a_restricted_reader_a_few_statement
     *owner, _ = connections(None)
     assert owner == [[(first_withheld, "name_mention")], 3, {entity}]
     *crowded, crowded_reads = connections(_external())
-    # The 4,001 mentions are within the rows the seek reads before it stops.
+    # The seek reads past every withheld mention to the visible one.
     assert crowded == alone
     # A seek page holds hundreds of rows; a statement per few rows read was the defect.
     assert crowded_reads - alone_reads < 50
-
-
-def test_a_seek_that_reaches_its_row_cap_serves_what_it_admitted_and_reads_truncated(
-    vault: Path, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A restricted reader's seek stops at its cap on rows examined. It must serve the mentions it
-    admitted before the cap and mark the seed truncated, as a budget stop does, so that the reader
-    never takes a short list for the whole."""
-    from test_context_catalogue import _graph
-
-    from exomem import epistemic_graph, working_set
-
-    # A small cap stands for the shipped one, which needs thousands of withheld mentions to reach.
-    monkeypatch.setattr(epistemic_graph, "_DERIVED_SEEK_ROWS", 16, raising=False)
-    monkeypatch.setattr(epistemic_graph, "_DERIVED_SEEK_EXAMINED", 32, raising=False)
-    entity = "Knowledge Base/Entities/Libraries/Flint Registry.md"
-    early = "Knowledge Base/Notes/Alpha/registry-start.md"
-    late = "Knowledge Base/Notes/Insights/registry-use.md"
-    pages = {
-        entity: "---\ntitle: Flint Registry\ntype: entity\nentity_type: library\nstatus: active\n---\n",
-        early: "---\ntype: insight\n---\n\nFlint Registry started here.\n",
-        late: "---\ntype: insight\n---\n\nFlint Registry recorded this.\n",
-    }
-    # 40 withheld notes sort between the two visible ones, past the cap of 32 rows.
-    pages.update(dict.fromkeys(
-        (f"Knowledge Base/Notes/Decisions/d-{n:02d}.md" for n in range(40)),
-        "---\ntype: decision\n---\n\nFlint Registry decided this.\n",
-    ))
-    for rel, text in pages.items():
-        (vault / rel).parent.mkdir(parents=True, exist_ok=True)
-        (vault / rel).write_text(text, encoding="utf-8")
-    write_scope(vault, paths="Notes/Decisions/**")
-    write_rule(vault, ceiling=egress.LEVEL_NONE)
-    _graph(vault)
-    _reset_caches()
-    truncated: set[str] = set()
-    with request_scope(_external()):
-        by_path = {path: SimpleNamespace(status="active", ref=path, title=path) for path in (entity, early, late)}
-        served = working_set.read_connections(
-            vault, [entity], by_path=by_path, visible=egress.visible_page_filter(vault), per_seed=1,
-            truncated=truncated,
-        )
-
-    listed, omitted = served[entity]
-    assert ([(c.target_path, c.origin) for c in listed], omitted, truncated) == (
-        [(early, "name_mention")], 0, {entity},
-    )
 
 
 def test_written_edge_reads_get_no_name_mention_for_a_restricted_reader_beside_a_withheld_homonym(
