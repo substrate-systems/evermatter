@@ -313,7 +313,7 @@ def _allocation_unit(vault: Path) -> int:
     return sectors.value * bytes_per_sector.value
 
 
-def metered_chunks(vault: Path, device: int, chunks: Iterator[bytes], *, upload_size: int | None = None) -> Iterator[bytes]:
+def metered_chunks(vault: Path, device: int, chunks: Iterator[bytes], *, upload_size: int | None) -> Iterator[bytes]:
     """Keep the allocation lock through one synchronous write, with no read or network wait under it."""
     offset = 0
     for chunk in chunks:
