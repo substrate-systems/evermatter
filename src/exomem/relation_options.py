@@ -52,7 +52,16 @@ def ranked_options(
     """
     usage = usage or {}
     fits = sorted(
-        (tier, -usage.get(definition.key, 0), rank, order, definition)
+        (
+            tier,
+            # A fallback relation stays last in its tier: usage would otherwise lift the weakest
+            # answer above the named ones once agents start writing it.
+            registry.has(definition.key, "fallback"),
+            -usage.get(definition.key, 0),
+            rank,
+            order,
+            definition,
+        )
         for tier, rank, order, definition in _admissible(registry, subject, target, types, accepts)
     )
     options: list[dict[str, Any]] = []

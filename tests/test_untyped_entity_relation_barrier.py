@@ -309,3 +309,17 @@ def test_a_prose_link_between_two_people_is_accepted_only_as_a_named_relation(
 
     assert "error" not in accepted, accepted
     assert f"- friend_of [[{ben}]]" in _page(vault, cy)
+
+
+def test_usage_never_lifts_knows_above_the_named_person_relations() -> None:
+    registry = relation_registry.core_registry()
+    types = entity_types.core_registry()
+    person = relation_endpoints.page_kind(relation_endpoints.ENTITY_ROLE, "person", types)
+
+    options = relation_options.ranked_options(
+        registry, person, person, types, usage={"knows": 9, "friend_of": 1}
+    )
+
+    keys = [option["key"] for option in options]
+    assert keys[0] == "friend_of"
+    assert keys[: len(PERSON_RELATIONS)][-1] == "knows"
