@@ -188,6 +188,133 @@ clients to authorize again. If startup fails, leave the unit stopped and
 inspect the journal and retained state before another change; do not silently
 start an older release over migrated state.
 
+## Refresh the launcher unattended
+
+The offline procedure above restarts the unit, so it needs an operator at the terminal. When
+the launcher has drifted from the release that serves, `scripts/upgrade.sh` can run the same
+procedure as one command, with the same proofs, and then hand off the target release.
+
+```sh
+bash scripts/upgrade.sh --unattended
+bash scripts/upgrade.sh --refresh-launcher
+bash scripts/upgrade.sh --refresh-launcher --resume-stopped-transition
+bash scripts/upgrade.sh --resume
+```
+
+`--unattended` refreshes the launcher only when a trigger below fires. With no trigger, it
+stages and hands off the target release as a plain `scripts/upgrade.sh` does, and stops
+nothing. `--refresh-launcher` skips the trigger check and always refreshes. Both options take
+the same `--profile`, `--package-version` and `--unit-file` as an ordinary upgrade, and both
+are for managed units only. The launcher receives the release that serves now, with the
+extras of `--profile`. The target release is staged after the refresh.
+
+Either option starts the run as a transient user unit named
+`exomem-unattended-upgrade-<service id>.service`, so a closed terminal does not end it
+between the stop and the start. The script runs `systemctl --user reset-failed` on that unit
+before each run, and starts it without `--collect`. A run that stops leaves its unit failed
+until the next run resets it. A second run is refused while the first is active.
+
+### Triggers
+
+A refresh is due when any one of these holds. The script reads each from its own source.
+
+- `upgrade_blocker`: the supervisor's `--status` reports one, as "A supervisor older than the
+  vault's state" describes.
+- `supervisor_revision`: the serving release is newer than the launcher's, and the installed
+  `service_manager.py`, `service_ingress.py`, `service_upgrade.py`, `local_ingress.py` and
+  `artifact_lifecycle.py` differ between the two venvs. The script digests the files without
+  importing them. A rollback to an older worker never refreshes the launcher downward.
+- `launcher_support_unproven`: the worker's `/health/ready` reports `original_storage` held for
+  that reason.
+
+A fix outside those five modules reaches a host through `--refresh-launcher`.
+
+### Preconditions
+
+The script checks these in order. A failed check stops nothing, writes the report and exits
+1.
+
+1. The supervisor is ready, with no pending transition and no transition receipt left by an
+   earlier run.
+2. The active worker runs from its own intact release directory, not the launcher.
+3. The unit's main process is the only listener on its port.
+4. No full lexical repair is running.
+5. The serving release resolves as a launcher install (`uv pip install --dry-run`).
+6. The launcher's frozen package set installs from the local uv cache with `uv pip install
+   --offline` into a throwaway venv under the run's scratch directory, which the script then
+   deletes. The venv needs disk for the launcher's packages. A failure here means the
+   rollback would not work, so the run does not stop the unit.
+7. The vault backup is configured and a new backup run completes with no findings. The script
+   exports `EXOMEM_VAULT_PATH`, `EXOMEM_STATE_ROOT` and `EXOMEM_VAULT_BACKUP_CONFIG` from
+   `service.env` for it, under any of their names, and runs it with the active worker's
+   interpreter.
+8. The quiet check: consecutive status reads over a bounded window show no active and no
+   queued request. A request in flight keeps the window busy and the run stops.
+
+### The stop and the refresh
+
+1. Create the transition receipt and capture the main process.
+2. Run `systemctl --user kill --kill-whom=main --signal=SIGTERM` for the unit.
+3. Wait for that process to exit, within a bounded time.
+4. Run `systemctl --user stop` for the unit at once. The unit has `Restart=always` and
+   `RestartSec=5`, so a late stop meets a new supervisor.
+5. Prove the process, the listener and the unit's cgroup are gone.
+6. Copy `service.env` and the unit to `.before-maintenance` files.
+7. Install the serving release into the launcher, then start the unit.
+8. Check `--status`, `/health/ready` and that unauthenticated `/mcp` answers 401.
+9. Wait for the full warm: the lexical repair is done and the readiness `matrix_warm` field
+   is no longer `running`.
+10. Stage the target release and hand off through the managed upgrade path.
+
+A serving release that predates `matrix_warm` cannot report that state. The script waits for
+the lexical repair, then for a settle window, and records the warm state as `unknown`.
+The window, `EXOMEM_UNATTENDED_SETTLE`, has a floor value that no measurement set. Size it
+from a rehearsal on a large vault before you rely on it.
+
+When the launcher install fails, the script reinstalls the frozen set with `uv pip install
+--offline`, starts the unit and verifies it. The report names the failed install and the
+version restored. When the reinstall fails too, or the start or the check fails, the script
+leaves the unit stopped and exits 1. It never starts an older worker and never resumes on
+its own. The failure leaves the receipt with its process proof. Correct the cause, then run
+`--refresh-launcher --resume-stopped-transition`, which proves the stop again and continues
+from the install. A failure of the target handoff after a refresh leaves the unit serving:
+read `--status`, then run `bash scripts/upgrade.sh --resume` as for any failed handoff.
+
+### Where a stopped run shows
+
+Nothing pushes an alert. The run leaves these local surfaces, and an operator or a scheduled
+job must read them.
+
+- The transient unit stays failed. `systemctl --user status
+  exomem-unattended-upgrade-<service id>.service` shows it, and its journal holds the run's
+  output.
+- The report, `unattended-install.json` in the managed runtime directory, is an owner-only
+  file (0600) in an owner-only directory. It names the outcome (`running`, `completed` or
+  `failed`), the step or check that failed, the state of the unit (`unchanged`, `serving`,
+  `stopped` or `unknown`), the next step and the warm state. The next run replaces it, so a
+  later success clears an old failure.
+- `evermatter doctor` shows the report as `upgrade.unattended`: `fail` while a run has left
+  the service stopped, `warn` for a refusal that changed nothing or a run that never wrote
+  its end, `pass` otherwise.
+
+A report with `unit_state: stopped` means the service is down. Read the journal of the
+service id named in the report, then follow `next_step`.
+
+### Settings
+
+The waits below are for rehearsal and tests. The defaults are safe for a host.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `EXOMEM_UNATTENDED_QUIET_READS` | 5 | Consecutive quiet status reads that the quiet check needs. |
+| `EXOMEM_UNATTENDED_QUIET_INTERVAL` | 2 | Seconds between those reads. |
+| `EXOMEM_UNATTENDED_QUIET_WINDOW` | 60 | Seconds the quiet check waits, in whole intervals. |
+| `EXOMEM_UNATTENDED_TERM_WAIT` | 30 | Seconds to wait for the main process after SIGTERM. |
+| `EXOMEM_UNATTENDED_SETTLE` | 120 | Seconds to settle when the release has no `matrix_warm` field. |
+| `EXOMEM_UNATTENDED_POLL` | 2 | Seconds between readiness reads while waiting. |
+
+The warm and verify waits use the unit's `EXOMEM_COLD_START_SECONDS`.
+
 ## Rehearse a release on a copy
 
 Rehearse each release on a copy of the live vault and state before you install
@@ -803,7 +930,8 @@ Shared original storage and held-upload cancellation also require lifecycle
 support from the launcher and the upgrade operator. A new worker alone cannot
 activate either format. The worker accepts support only through its launch
 arguments; an inherited environment setting cannot supply it. Update an older
-launcher through the offline maintenance procedure before you convert
+launcher through the offline maintenance procedure, or with
+`bash scripts/upgrade.sh --unattended` ("Refresh the launcher unattended"), before you convert
 originals or cancel held uploads. Until then, a conversion refuses with
 `ORIGINAL_POOL_LIFECYCLE_REQUIRED` and moves nothing.
 
@@ -883,8 +1011,9 @@ interpreter verification failed; current admission unchanged".
 
 To recover in both cases:
 
-1. Install the serving release into the launcher venv through the offline maintenance described above.
-2. Run `bash scripts/upgrade.sh` again with the release you want.
+1. Install the serving release into the launcher venv. Run `bash scripts/upgrade.sh --unattended`, which does it and then
+   runs the upgrade, or follow the offline maintenance described above by hand.
+2. If you refreshed by hand, run `bash scripts/upgrade.sh` again with the release you want.
 
 The upgrade then runs, and `--status` shows `upgrade_blocker` as `null`.
 
