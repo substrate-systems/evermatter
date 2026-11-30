@@ -436,6 +436,7 @@ class _CanonicalInspectionEvidence:
     inventory: bool = False
     history: _QueryHistoryState | None = None
     query_sources: _QuerySourceState | None = None
+    title_lookup: object | None = None
 
     def __reduce__(self) -> object:
         raise TypeError("canonical inspection evidence is process-local")
@@ -680,19 +681,28 @@ def _below(folder: str, path: str | None) -> bool:
 _BELOW_SQL = "coalesce(substr(view_path,1,?)=? AND substr(view_path,-3)='.md',0)"
 
 
+_SUBJECT_COLUMNS = (
+    "c.manifest_path,c.source_path,c.layout,c.manifest_version,m.manifest_hash,m.governance_json,"
+    "c.type_name,c.type_version,t.declaration_hash,t.declaration_json,ct.builtin,c.view_mode"
+)
+_SUBJECT_TABLES = (
+    "FROM collections c JOIN collection_manifests m "
+    "ON m.collection_id=c.collection_id AND m.manifest_version=c.manifest_version "
+    "JOIN collection_type_versions t ON t.name=c.type_name AND t.version=c.type_version "
+    "JOIN collection_types ct ON ct.name=c.type_name"
+)
+
+
 def subject_factory(conn: sqlite3.Connection, cid: str, logical_vault_id: str):
     """Load one canonical contract for streamed or selected subject construction."""
-    row = conn.execute(
-        "SELECT c.manifest_path,c.source_path,c.layout,c.manifest_version,m.manifest_hash,m.governance_json,"
-        "c.type_name,c.type_version,t.declaration_hash,t.declaration_json,ct.builtin,c.view_mode "
-        "FROM collections c JOIN collection_manifests m "
-        "ON m.collection_id=c.collection_id AND m.manifest_version=c.manifest_version "
-        "JOIN collection_type_versions t ON t.name=c.type_name AND t.version=c.type_version "
-        "JOIN collection_types ct ON ct.name=c.type_name WHERE c.collection_id=?", (cid,),
-    ).fetchone()
-    store_identity = conn.execute("SELECT value FROM store_meta WHERE key='store_id'").fetchone()
-    if row is None or store_identity is None or not store_identity[0]:
+    row = conn.execute(f"SELECT {_SUBJECT_COLUMNS} {_SUBJECT_TABLES} WHERE c.collection_id=?", (cid,)).fetchone()
+    identity = conn.execute("SELECT value FROM store_meta WHERE key='store_id'").fetchone()
+    if row is None or identity is None or not identity[0]:
         raise ValueError("canonical subject is unavailable")
+    return _subject_contract(cid, logical_vault_id, identity[0], row)
+
+
+def _subject_contract(cid, logical_vault_id, store_id, row):
     (path, source_path, layout, version, content_hash, metadata, name, type_version, declaration_hash,
      declaration, builtin, view_mode) = row
     declared = types.parse_declaration(json.loads(declaration), builtin=bool(builtin))
@@ -708,12 +718,32 @@ def subject_factory(conn: sqlite3.Connection, cid: str, logical_vault_id: str):
             policy_path, (ref,), tuple(meta["projects"]), tuple(meta["tags"]),
             (item_type.lower(),), tuple(meta["classes"]),
         )
-        basis = CanonicalGrantBasis(logical_vault_id, store_identity[0], ref, row_version, payload,
+        basis = CanonicalGrantBasis(logical_vault_id, store_id, ref, row_version, payload,
                                     subject, audience, version, content_hash,
                                     name, type_version, declaration_hash, domain, bool(quarantined))
         return CanonicalSubject(cid, row_id, basis)
 
     return path, source_path, layout, view_mode, manifest_meta, declared, make, metadata, version, content_hash
+
+
+def manifest_catalogue(operation, collection_ids, *, store_id, check):
+    """Read the manifest subjects and exact declaration bytes in one bounded catalogue batch."""
+    rows = operation.conn.execute(
+        f"SELECT c.collection_id,m.manifest_text,c.item_key_scheme,{_SUBJECT_COLUMNS} {_SUBJECT_TABLES} "
+        "WHERE c.collection_id IN (SELECT value FROM json_each(?)) ORDER BY c.collection_id",
+        (_json(collection_ids),),
+    )
+    remaining = set(collection_ids)
+    logical_vault_id = operation.logical_vault_id
+    for cid, text, key_scheme, *row in rows:
+        check()
+        remaining.remove(cid)
+        contract = _subject_contract(cid, logical_vault_id, store_id, row)
+        path, _, _, _, _, _, make, metadata, version, content_hash = contract
+        subject = make(path, None, path, "collection", metadata, version, content_hash, "manifest")
+        yield subject, contract, text, key_scheme
+    if remaining:
+        operation.refuse()
 
 
 def _subject_batches(cursor, batch_size, record_visits):
@@ -1697,6 +1727,56 @@ class OperationAuthorization:
             yield from subjects(self.conn, cid, self.logical_vault_id,
                                 identity=f"exomem://collection-held/{cid}/{held_id}")
 
+    def admits_all_native_summary_rows(self, manifest, contract, *, check, row_metadata: bool) -> bool:
+        """Prove a native summary's committed row admission without reading any of its rows or holds.
+
+        It runs the reporting proof (`_summary_row_variation`, `_every_placement_released`) on a
+        synthetic row in place of the first committed one, so an empty collection proves alike.
+        ``row_metadata`` is this collection's answer from `collections_declaring_row_metadata`.
+        """
+        if (manifest.view_mode != "summary" or manifest.derived or manifest.storage.strategy != collections.SQLITE_STORAGE
+                or self.context is not None or self.failed or self.policy.blocked or self.mutation):
+            return False  # A write reads its capture membership as a whole, so only a read is proved here.
+        path, _source, _layout, mode, metadata, declaration, make = contract[:7]
+        if mode != "summary" or path != manifest.path:
+            return False
+        cid = manifest.collection_id
+        prefix = f"exomem://{declaration.item_type}/{cid}/"
+        # Rows carry tags and classes only from declared fields; `_summary_row_variation` treats any
+        # such selector as varying when some manifest version declared one, so the sample omits them.
+        sample = make(prefix, 0, path, declaration.item_type,
+                      _json({"projects": metadata["projects"], "tags": [], "classes": []}), 1, "", "row")
+        if self.decision(sample, session=False, mutation=False).level < egress.LEVEL_FULL:
+            return False
+        check()
+        varying, named = self._summary_row_variation(cid, prefix, row_metadata=row_metadata)
+        return not named and (not varying or self._every_placement_released(sample, varying))
+
+    def collections_declaring_row_metadata(self, cids: Iterable[str]) -> frozenset[str]:
+        """Those of ``cids`` where some manifest version declared a ``tags`` or ``classes`` field.
+
+        Only such rows can carry tags or classes (``row_metadata``). One statement answers every
+        collection, and none runs while no scope selects by tag or class.
+        """
+        if not any(scope.tags or scope.classes or scope.exclude_tags or scope.exclude_classes
+                   for scope in self.policy.scopes.values()):
+            return frozenset()
+        return frozenset(cid for (cid,) in self.conn.execute(
+            "SELECT DISTINCT collection_id FROM collection_manifests WHERE collection_id IN "
+            "(SELECT value FROM json_each(?)) AND (json_type(schema_json,'$.fields.tags') IS NOT NULL "
+            "OR json_type(schema_json,'$.fields.classes') IS NOT NULL)", (_json(sorted(set(cids))),)))
+
+    def _summary_row_variation(self, cid: str, prefix: str, *, row_metadata: bool | None = None,
+                               ) -> tuple[tuple[str, ...], bool]:
+        """Every decision input that can tell one summary row from another.
+
+        The varying scopes, and whether a grant or tombstone names rows of this collection. Reporting
+        and title lookup both read row admission from this one list.
+        """
+        named = (any(identity.startswith(prefix) for identity in self.grants)
+                 or any(cid in tombstone.casefold() for tombstone in self.tombstones))
+        return self._summary_varying_scopes(cid, prefix, row_metadata=row_metadata), named
+
     def _summary_policy_release(self, cid, head):
         """Share row variation, held decisions and representative admission with reporting."""
         manifest, decision = head
@@ -1718,9 +1798,7 @@ class OperationAuthorization:
             held = tuple((subject, decisions[subject.basis.identity][0]) for subject in held_subjects)
         container = tokens.container_hash(cid, generation, audit_head)
         prefix = f"exomem://{item_type}/{cid}/"
-        varying = self._summary_varying_scopes(cid, prefix)
-        named = (any(identity.startswith(prefix) for identity in self.grants)
-                 or any(cid in tombstone.casefold() for tombstone in self.tombstones))
+        varying, named = self._summary_row_variation(cid, prefix)
         varies = bool(varying) or named
         derived = self.conn.execute("SELECT derived FROM collections WHERE collection_id=?", (cid,)).fetchone()[0]
         derived_rows = None
@@ -1806,23 +1884,22 @@ class OperationAuthorization:
         return (selection.uniform_rows_complete
                 and all(decision.level >= 6 for _subject, decision in selection.held))
 
-    def _summary_varying_scopes(self, cid: str, prefix: str) -> tuple[str, ...]:
+    def _summary_varying_scopes(self, cid: str, prefix: str, *, row_metadata: bool | None = None) -> tuple[str, ...]:
         """The configured scopes that can select some summary rows and not others.
 
         Rows share the manifest's path, projects and type. They differ only by
         their own ref, and by tags or classes taken from a declared ``tags`` or
         ``classes`` field (``row_metadata``), so a tag or class selector varies
-        only where some manifest version of this collection declared one.
+        only where some manifest version of this collection declared one. A caller that read that
+        for many collections at once passes it as ``row_metadata``.
         """
         scopes = self.policy.scopes
         varying = {scope_id for scope_id, scope in scopes.items()
                    if any(ref.startswith(prefix) for ref in (*scope.refs, *scope.exclude_refs))}
         selecting = {scope_id for scope_id, scope in scopes.items()
                      if scope.tags or scope.classes or scope.exclude_tags or scope.exclude_classes}
-        if selecting - varying and self.conn.execute(
-                "SELECT 1 FROM collection_manifests WHERE collection_id=? AND (json_type(schema_json,'$.fields.tags') "
-                "IS NOT NULL OR json_type(schema_json,'$.fields.classes') IS NOT NULL) LIMIT 1", (cid,),
-        ).fetchone() is not None:
+        if selecting - varying and (cid in self.collections_declaring_row_metadata((cid,))
+                                    if row_metadata is None else row_metadata):
             varying |= selecting
         return tuple(sorted(varying))
 
@@ -1845,8 +1922,13 @@ class OperationAuthorization:
         if first is None:
             return True
         sample = next(iter(subjects(self.conn, cid, self.logical_vault_id, identity=prefix + first[0])))
-        if self.decision(sample).level < 6:
-            return False
+        return self.decision(sample).level >= 6 and self._every_placement_released(sample, varying)
+
+    def _every_placement_released(self, sample, varying: tuple[str, ...]) -> bool:
+        """Whether a row decided like ``sample`` is released in each scope placement that ``varying`` allows.
+
+        Callers decide only reads: a write reads its capture membership as a whole.
+        """
         residual = self.policy.residual_scope_id
         alone = sorted({*self.cache.scopes(sample, self.policy), *varying, *((residual,) if residual else ())})
         return all(self._scopes_released(sample.basis, scope_ids)
@@ -2396,12 +2478,14 @@ class OperationAuthorization:
             current.append((key, row_source(manifest, row), public_version))
         return current_manifest, tuple(current)
 
-    def _inspection_proof(self, handle, selections, references, *, inventory=False, history=None, query_sources=None):
+    def _inspection_proof(self, handle, selections, references, *, inventory=False, history=None, query_sources=None,
+                          title_lookup=None):
         from . import views
 
         return _CanonicalInspectionEvidence(
             self.root.resolve(), handle._inspection_identity, tuple(sorted(views.store_identity(self.conn).items())),
             self.who, self.purpose, selections, references, "", _METADATA_SEAL, inventory, history, query_sources,
+            title_lookup,
         )
 
     def validate_inspection_projection(self, payload, handle, *, writer=None):
