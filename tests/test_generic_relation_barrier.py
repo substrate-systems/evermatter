@@ -491,7 +491,7 @@ def test_relations_whose_endpoints_name_both_pages_come_before_those_that_name_n
     ]
     # `knows` is a fallback, so the eight slots hold the first eight named person relations.
     assert person_to_person == [
-        "kin_of", "parent_of", "child_of", "sibling_of", "spouse_of", "partner_of", "friend_of", "colleague_of",
+        "kin_of", "spouse_of", "partner_of", "friend_of", "colleague_of", "parent_of", "child_of", "sibling_of",
     ]
     assert "kin_of" not in person_to_organization
     assert len(person_to_organization) <= 8

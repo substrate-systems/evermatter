@@ -31,13 +31,13 @@ CODE = "UNTYPED_ENTITY_RELATION_REFUSED"
 # them. The rest (`manages`, `reports_to`, `supplies`, and the fallback `knows`) are on the full list.
 PERSON_RELATIONS = [
     "kin_of",
-    "parent_of",
-    "child_of",
-    "sibling_of",
     "spouse_of",
     "partner_of",
     "friend_of",
     "colleague_of",
+    "parent_of",
+    "child_of",
+    "sibling_of",
 ]
 
 
