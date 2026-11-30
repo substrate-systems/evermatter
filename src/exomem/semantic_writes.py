@@ -146,6 +146,11 @@ def rewrite_wikilinks_for_move(text: str, old_rel: str, new_rel: str) -> tuple[s
     old_stripped = managed_relative(old_full)
     new_stripped = managed_relative(new_full)
     old_basename = old_no_ext.rsplit("/", 1)[-1]
+    if old_basename not in text:
+        # Each target this move rewrites ends in the old basename, so a text without it holds none.
+        # A batch asks this of every referring page for every move, and the link grammar below
+        # costs more than this check.
+        return text, 0
     new_basename = new_no_ext.rsplit("/", 1)[-1]
     changed = 0
     pieces: list[str] = []
