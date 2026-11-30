@@ -15,6 +15,21 @@
 - **WHEN** the agent sends `edit_plan_item` with a versioned item id after another save changed the item
 - **THEN** the call is refused with `STALE_ITEM` and the item's current id
 
+### Requirement: A plan item reference sent as JSON object text binds as its plan id
+
+`edit_plan_item.plan_item` SHALL stay a string. A `plan_item` string that names no item in the three forms and is JSON text of an object with the Planning profile's item id key and an optional `item_version` key SHALL be read as that object. Without a version it SHALL bind as the `plan_id` does; with one, it SHALL keep the versioned id's strict guard. JSON text with any other key, and a non-string `plan_item`, SHALL be refused with `INVALID_ARGUMENT`, name the three accepted forms and be kept.
+
+#### Scenario: JSON text naming a plan id binds the current item
+
+- **WHEN** another save changed a plan item after the agent read it
+- **AND** the agent sends `edit_plan_item` with `plan_item` set to the text `{"plan_id": "<the item's plan id>"}`
+- **THEN** the edit commits on the current version of the item
+
+#### Scenario: JSON text with another key is refused with the accepted forms
+
+- **WHEN** the agent sends `edit_plan_item` with `plan_item` set to the text `{"plan_id": ..., "status": ...}`
+- **THEN** the call is refused with `INVALID_ARGUMENT`, names the three accepted forms, and the save is kept
+
 ### Requirement: Plan item edits bound by a stable identity land field by field
 
 An edit by `plan_id` or natural key SHALL carry no item-version or container-hash guard. The writer SHALL bind the current item inside its commit, under the vault mutation boundary, and apply the sent fields, with no retry. A status move SHALL pass the transition rule against that item. Unsent fields SHALL keep their values. Two edits of one field SHALL land in commit order, the later winning. A list sent whole SHALL replace the stored one.
