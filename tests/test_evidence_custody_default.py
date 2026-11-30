@@ -120,7 +120,8 @@ def test_an_upload_ticket_with_a_destination_saves_the_file_on_arrival_and_leave
             vault, operation="upload", lane="evidence", scope="northwind-hp7", category="warranty",
             description="Box label of the HP-7 headphones",
         )
-    assert [step["step"] for step in ticket["next"]] == ["send", "page"]
+    # The attachment route leads, and the status read follows the page; no save step follows the send.
+    assert [step["step"] for step in ticket["next"]] == ["attachments", "send", "page", "status"]
     assert ticket["saves_to"] == {"scope": "northwind-hp7", "category": "warranty",
                                   "description": "Box label of the HP-7 headphones"}
 
