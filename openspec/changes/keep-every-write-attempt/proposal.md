@@ -28,15 +28,15 @@ The operator's requirements (2026-11-30) are:
 - Bound kept rows with a row cap and a byte cap per caller scope. At either cap, the reply says that the input was not kept.
 - Repair a Records or Planning scalar whose conversion is exact. Report the repair as `coerced` in the reply.
 - Name every failing field when a typed tool refuses a call, not only the first.
-- Ship custody, redeem, the wait, the new snapshot checks, settlement, dismissal and the notice switched off on Cloud cells, which keep today's replies until the gateway can confirm the person's decision.
+- On Cloud cells, keep refused saves, redeem and supersede from the start. Hold the notice, the wait, the new snapshot checks, settlement and dismissal behind one Cloud switch until the gateway can confirm the person's decision.
 
 ## Capabilities
 
 ### Modified Capabilities
 
 - `busy-write-intake` owns kept rows, the commit-or-fail wait, open receipts for uncertain outcomes, snapshot checks before queueing, claim custody, the dead-owner sweep, redeem, the owner's settlement and dismissal, supersede by target, pinned holds, the notice and the caps.
-- `records` owns exact scalar coercion, edit identity for Records and the ids in Records replies.
-- `planning` owns edit identity for plan items and the ids in plan item replies.
+- `records` owns exact scalar coercion, edit identity for Records, the guard-free `record_memory` update and the ids in Records replies.
+- `planning` owns edit identity for plan items, the guard rule of Planning mutations and the ids in plan item replies.
 - `command-surface` owns the typed refusal that names every failing field.
 
 ## Impact
