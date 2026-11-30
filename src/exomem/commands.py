@@ -7434,7 +7434,7 @@ def op_activate_context(
     response_detail: Literal["compact", "full"] = "compact",
     pending_write_refs: list[str] | None = None,
 ) -> dict:
-    """Recall what memory holds for the user's message; call it before answering about their own life or work. user_summary says what was found and limits what was not checked. Open leads with read_page. Records rows are not read here: check query_records before saying what the person has.
+    """Recall what memory holds for the user's message; call it before answering about their own life or work. user_summary says what was found and limits what was not checked. Open leads with read_page. The records block holds the newest rows of the Records collections the turn names, with when they were read; a header without rows was not read, so run its call before saying what the person has.
 
     Args:
         turn: The user's message, word for word; never a summary.
