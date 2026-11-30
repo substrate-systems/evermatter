@@ -974,8 +974,8 @@ def _hook_cadence_for_context(context: str) -> dict | None:
     }
 
 
-def configuration_route(plain_settings: bool | None = None) -> str:
-    """The identity-scoped setting route for surfaces exposing configure_memory.
+def configuration_route(plain_settings: bool) -> str:
+    """The identity-scoped setting route: `memory_settings` when the surface lists it, else configure_memory.
 
     Deliberately terse: this string rides in the COMPACT bootstrap ahead of the
     action catalogue, where `test_record_public_surface` pins how early `record`
@@ -984,12 +984,8 @@ def configuration_route(plain_settings: bool | None = None) -> str:
     """
     from . import capabilities
 
-    # `plain_settings` comes from a caller that knows which surface it describes (bootstrap).
-    # Otherwise only a public-shape surface lists memory_settings, a typed tool; a grouped surface
-    # (REST, CLI) answers any name from active_tools and keeps configure_memory.
-    if plain_settings is None:
-        plain_settings = (capabilities.current_tool_shape() == "public"
-                          and bool(capabilities.active_tools("memory_settings")))
+    # The caller knows which surface it describes: bootstrap asks whether the surface lists
+    # memory_settings; configure_memory's own reply describes configure_memory, so it passes False.
     if plain_settings:
         return "memory_settings: show settings first; change only on an explicit user request."
     return (

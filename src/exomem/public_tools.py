@@ -22,6 +22,7 @@ from typing import Annotated, Any, Literal, get_args
 from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field
 from pydantic_core import PydanticCustomError
 
+from . import prominence
 from .held_uploads import HOLD_MAX_COUNT
 from .query_compat import public_filter_annotation
 from .speech_tracks import MAX_TRACKS
@@ -1232,9 +1233,8 @@ class MemorySettings(Wire):
         default=None,
         description='Settings to change, by name, such as {"involvement": "light"}. Only when the person asks.')
     reset: list[str] | None = Field(default=None, description="Settings to return to their defaults, by name.")
-    # Same order as prominence.CONTEXTS: typing caches a Literal union by its members, so a
-    # different order here would reorder the command parameter's choices on Python 3.11-3.13.
-    context: Literal["coding", "conversation"] | None = Field(
+    # prominence.CONTEXTS is the one list, so this field and configure_memory's cannot drift.
+    context: Literal[prominence.CONTEXTS] | None = Field(
         default=None,
         description="conversation or coding: change only that context's involvement; without it the change applies everywhere.")
     why: str | None = Field(default=None, description="Why the person wants it, in their words; kept with a notice change.")
