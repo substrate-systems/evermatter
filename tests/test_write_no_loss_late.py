@@ -1,0 +1,112 @@
+"""A refusal that reaches a save after its caller left is kept, once, with the content that save carried.
+
+The collection store's queue lets a caller leave on `MUTATION_ACKNOWLEDGEMENT_PENDING` while the accepted request still
+runs. When that request later ends refused before any commit, nothing else holds the input.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+import threading
+
+import pytest
+
+# The store service fixture is the one real store in the suite; it needs its module's helpers.
+from test_collection_store_service import CID, LATER, call, service  # noqa: F401
+from test_write_no_loss import _kept_rows
+
+from exomem import request_budget, write_intake
+from exomem.cli_ops import OpError
+from exomem.collection_store.writer import CollectionWriter
+
+_APPEND = dict(action="append", collection=CID, item={"title": "Late refused"}, item_key=LATER, why="late refusal")
+
+
+def _attempt_counts(root) -> list[int]:
+    with sqlite3.connect(write_intake.store_path(root)) as conn:
+        return [row[0] for row in conn.execute("SELECT attempt_count FROM intake WHERE state = 'kept' ORDER BY seq")]
+
+
+def _leave_then_end(service, monkeypatch, outcome: str, **arguments) -> None:
+    """Send `arguments` as a save whose leaf ends `outcome` only after its caller left with a pending refusal."""
+    release, finished = threading.Event(), threading.Event()
+    append = CollectionWriter.append_record
+
+    def late(writer, *args, **kwargs):
+        assert release.wait(10), "the test did not release the accepted save"
+        try:
+            if outcome == "refused":
+                raise OpError("INVALID_ARGUMENT", "the late refusal comes before any commit")
+            return append(writer, *args, **kwargs)
+        finally:
+            finished.set()
+
+    monkeypatch.setattr(CollectionWriter, "append_record", late)
+    token = request_budget.set_current(request_budget.RequestBudget(
+        seconds=request_budget.DELIVERY_RESERVE_SECONDS + 2.0))
+    try:
+        with pytest.raises(OpError) as pending:
+            call(service.root, "record_memory", **arguments)
+    finally:
+        request_budget.reset_current(token)
+        release.set()
+    assert pending.value.code == "MUTATION_ACKNOWLEDGEMENT_PENDING"
+    assert finished.wait(10), "the accepted save did not end"
+
+
+def _until_kept(root, count: int) -> None:
+    pause = threading.Event()
+    for _ in range(100):
+        if len(_kept_rows(root)) >= count:
+            return
+        pause.wait(0.1)
+
+
+def test_a_keyed_save_refused_after_its_caller_left_is_kept_at_the_claim_site(service, monkeypatch) -> None:
+    """A late uncommitted refusal of an abandoned keyed request leaves one row holding the save's arguments."""
+    _leave_then_end(service, monkeypatch, "refused", idempotency_key="late-refused-key", **_APPEND)
+    _until_kept(service.root, 1)
+    (row,) = _kept_rows(service.root)
+    assert row["command"] == "record_memory"
+    assert row["arguments"]["item"] == {"title": "Late refused"}
+    assert row["attempts"] == 1
+    # The claim was deleted with its request, and no claim anywhere still holds an input.
+    with service.manager.idempotency._connect() as conn:  # noqa: SLF001
+        assert conn.execute("SELECT COUNT(*) FROM mutations WHERE arguments IS NOT NULL").fetchone()[0] == 0
+
+
+def test_an_unkeyed_save_refused_after_its_caller_left_is_kept_by_the_completion_hook(service, monkeypatch) -> None:
+    """With no claim, the hook that follows the request's end writes the row, and a second write changes nothing."""
+    from exomem import writer_lease
+
+    seen: list = []
+    keep = writer_lease.keep_abandoned_request
+
+    def twice(attempt, error):
+        seen.append(attempt)
+        keep(attempt, error)
+        keep(attempt, error)
+
+    monkeypatch.setattr(writer_lease, "keep_abandoned_request", twice)
+    _leave_then_end(service, monkeypatch, "refused", **_APPEND)
+    _until_kept(service.root, 1)
+    (row,) = _kept_rows(service.root)
+    assert row["arguments"]["item"] == {"title": "Late refused"}
+    assert seen and _attempt_counts(service.root) == [1]
+
+
+def test_a_save_that_commits_after_its_caller_left_keeps_nothing(service, monkeypatch) -> None:
+    _leave_then_end(service, monkeypatch, "committed", idempotency_key="late-commit-keeps-none", **_APPEND)
+    assert _kept_rows(service.root) == []
+
+
+def test_a_refusal_the_caller_waits_for_is_kept_once_by_the_seam(service, monkeypatch) -> None:
+    """The claim site writes no row for a request that nobody abandoned: the seam's row is the only one."""
+
+    def refuse(*_args, **_kwargs):
+        raise OpError("INVALID_ARGUMENT", "refused at once")
+
+    monkeypatch.setattr(CollectionWriter, "append_record", refuse)
+    with pytest.raises(OpError):
+        call(service.root, "record_memory", idempotency_key="refused-in-wait", **_APPEND)
+    assert _attempt_counts(service.root) == [1]
