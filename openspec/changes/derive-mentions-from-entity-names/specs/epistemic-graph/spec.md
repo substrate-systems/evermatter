@@ -38,8 +38,8 @@ One derivation batch SHALL re-derive at most 20 such pages. It SHALL keep the re
 
 ### Requirement: An Entity's inbound read reports mentions that are still pending
 
-While pending name work exists for one of an Entity's current names, or for a name that the Entity's own change started, the Entity's inbound read SHALL report its mention list as `pending`, with an outcome that says so, and SHALL serve the mentions that exist.
-Once such work has failed on a page, the read SHALL report the state `incomplete` instead, with an outcome that says some pages could not be checked yet and the list may be incomplete.
+While name work runs for one of an Entity's current names, or for a name that its own change started, the Entity's inbound read SHALL report `pending` and serve the mentions that exist.
+Once that work has failed on a page, the read SHALL report `incomplete` instead. Each state SHALL carry an outcome that says so.
 A restricted reader SHALL hear either state only for work that an Entity it may see started or restarted.
 
 #### Scenario: The mention list says it is still being built
