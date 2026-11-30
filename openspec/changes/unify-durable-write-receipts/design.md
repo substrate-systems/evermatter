@@ -84,7 +84,7 @@ List open saves in arrival order, then failed saves with the most recently accep
 
 ### Give an acknowledgement-pending covered save a reference
 
-On a covered save, `MUTATION_ACKNOWLEDGEMENT_PENDING` means that an earlier claim on the same identity is still executing. The service records a receipt for that identity, marked as possibly committed, and returns that receipt in place of the refusal. The drainer resolves the receipt through the same canonical identity, so it reads the earlier claim's terminal and never executes a second write. Stdio, the CLI, REST calls without an idempotency key, Cloud cells, delegated sessions and a refusal raised by a check after the write returned are outside this change and keep their current refusal.
+On a covered save, `MUTATION_ACKNOWLEDGEMENT_PENDING` means that an earlier claim on the same identity is still executing. The service records a receipt for that identity, marked as possibly committed, and returns that receipt in place of the refusal. The drainer resolves the receipt through the same canonical identity, so it reads the earlier claim's terminal and never executes a second write. The receipt of a fetched Source keeps each file by its id alone, without the caller's signed links. Its replay names the earlier claim by that claim's own argument digest, so it reads that terminal without the links and never fetches one. Stdio, the CLI, REST calls without an idempotency key, Cloud cells, delegated sessions and a refusal raised by a check after the write returned are outside this change and keep their current refusal.
 
 ### Retry the busy files of an accepted Source batch on its receipt
 

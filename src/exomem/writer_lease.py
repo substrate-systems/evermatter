@@ -6599,8 +6599,10 @@ class LeaseManager:
                 intake_replay=intake_replay is not None,
             )
             if key is not None and intake_replay is not None and intake_replay.claim.replay_key is not None:
-                # Accepted while an identical claim still executed: settle through that claim's identity.
+                # Accepted while an identical claim still executed: settle through that claim's identity. A receipt
+                # that keeps its arguments without signed links names the claim by the claim's own digest.
                 key = intake_replay.claim.replay_key
+                digest = intake_replay.claim.replay_digest or digest
             elif key is not None and intake_replay is not None and intake_replay.commit_reached:
                 if not self.idempotency.has_identity(key):
                     # Old drainer attempts hashed the same inputs in the public explicit namespace.
