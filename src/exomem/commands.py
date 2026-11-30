@@ -2565,11 +2565,11 @@ def op_bootstrap(
 
 
 def _attach_owner_page(vault_root: Path, packet: dict) -> None:
-    """Add the owner's page block to a recall packet for the owner audience. Never raises."""
+    """Add the compact owner's page block to a recall packet for the owner audience. Never raises."""
     try:
         from . import owner_identity as owner_identity_module
 
-        block = owner_identity_module.block_for_caller(vault_root)
+        block = owner_identity_module.block_for_caller(vault_root, compact=True)
     except Exception:  # noqa: BLE001 — the owner's page never breaks a recall
         log.debug("owner page unavailable for recall", exc_info=True)
         return

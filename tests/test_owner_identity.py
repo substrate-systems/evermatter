@@ -139,14 +139,33 @@ def test_a_guest_gets_no_owner_page(vault: Path) -> None:
         assert "owner_page" not in commands.op_activate_context(vault, turn="Who is the owner of this vault?")
 
 
-def test_recall_carries_the_owner_page_for_the_owner(vault: Path) -> None:
-    _mark_by_hand(vault, ADA)
+def test_recall_carries_only_the_title_and_ref_of_the_owner_page(vault: Path) -> None:
+    _page(vault, ADA, entity_type="person", frontmatter=f"exomem_id: {ADA_ID}\n")
+    _mark(vault, ADA)
     _built(vault)
 
     packet = commands.op_activate_context(vault, turn="Who is the owner of this vault?")
 
-    assert packet["owner_page"]["state"] == "identified"
-    assert packet["owner_page"]["title"] == "Ada Lovelace"
+    assert packet["owner_page"] == {"state": "identified", "title": "Ada Lovelace", "ref": f"exomem://memory/{ADA_ID}"}
+
+
+def test_recall_carries_only_the_state_when_no_page_is_marked(vault: Path) -> None:
+    _built(vault)
+
+    packet = commands.op_activate_context(vault, turn="Who is the owner of this vault?")
+
+    assert packet["owner_page"] == {"state": "unidentified"}
+
+
+def test_recall_names_the_pages_that_claim_the_mark(vault: Path) -> None:
+    _mark_by_hand(vault, ADA, GRACE)
+    _built(vault)
+
+    packet = commands.op_activate_context(vault, turn="Who is the owner of this vault?")
+
+    assert packet["owner_page"]["state"] == "ambiguous"
+    assert {page["title"] for page in packet["owner_page"]["pages"]} == {"Ada Lovelace", "Grace Hopper"}
+    assert "summary" not in packet["owner_page"]
 
 
 def test_a_second_mark_is_refused_and_the_refusal_names_the_holder(vault: Path) -> None:

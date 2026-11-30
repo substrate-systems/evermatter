@@ -47,18 +47,17 @@ class OwnerPage:
             (page,) = self.pages
             return {"summary": f"The owner's own page is {page.title}.", "state": IDENTIFIED, **_page(page)}
         if self.state == AMBIGUOUS:
-            named = self.pages[:MAX_NAMED]
-            names = ", ".join(page.title for page in named)
-            if len(self.pages) > len(named):
-                names += f" and {len(self.pages) - len(named)} more"
+            claimants = self._claimants()
+            names = ", ".join(page["title"] for page in claimants["pages"])
+            if "pages_total" in claimants:
+                names += f" and {claimants['pages_total'] - len(claimants['pages'])} more"
             return {
                 "summary": (
                     f"Several pages claim to be the owner's own: {names}. "
                     "Ask the owner which one is theirs, then remove the mark from the others."
                 ),
                 "state": AMBIGUOUS,
-                "pages": [_page(page) for page in named],
-                **({"pages_total": len(self.pages)} if len(self.pages) > len(named) else {}),
+                **claimants,
             }
         if self.state == UNIDENTIFIED:
             return {
@@ -70,6 +69,26 @@ class OwnerPage:
                 "set_with": mark_call(vault_root, "<the owner's page path>", True),
             }
         return {"summary": "The owner's own page is not loaded yet.", "state": UNKNOWN}
+
+    def compact(self) -> dict[str, Any]:
+        """The per-turn form for a recall packet: the state, and only the page or pages that it names.
+
+        The route that sets the mark and the sentences the agent repeats stay in the bootstrap block.
+        """
+        if self.state == IDENTIFIED:
+            (page,) = self.pages
+            return {"state": IDENTIFIED, "title": page.title, **({"ref": page.ref} if page.ref else {})}
+        if self.state == AMBIGUOUS:
+            return {"state": AMBIGUOUS, **self._claimants()}
+        return {"state": self.state}
+
+    def _claimants(self) -> dict[str, Any]:
+        """The capped list of claimant pages, with their total when the cap cut it."""
+        named = self.pages[:MAX_NAMED]
+        return {
+            "pages": [_page(page) for page in named],
+            **({"pages_total": len(self.pages)} if len(self.pages) > len(named) else {}),
+        }
 
 
 def _page(entry: context_catalogue.Entry) -> dict[str, Any]:
@@ -116,11 +135,15 @@ def resolve(vault_root: Path) -> OwnerPage:
     return OwnerPage(IDENTIFIED, live) if live else OwnerPage(UNIDENTIFIED)
 
 
-def block_for_caller(vault_root: Path) -> dict[str, Any] | None:
-    """The `owner_page` block for the calling audience, or None for a caller that something could be withheld from."""
+def block_for_caller(vault_root: Path, *, compact: bool = False) -> dict[str, Any] | None:
+    """The `owner_page` block for the calling audience, or None for a caller that something could be withheld from.
+
+    `compact` is the form a recall packet carries on every turn; the default is the bootstrap block.
+    """
     from .governance import egress
 
     root = Path(vault_root)
     if egress.caller_restricted(root):
         return None
-    return resolve(root).wire(root)
+    resolved = resolve(root)
+    return resolved.compact() if compact else resolved.wire(root)

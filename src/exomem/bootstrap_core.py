@@ -54,7 +54,7 @@ SECTIONS: dict[str, tuple[tuple[str, ...], str]] = {
         "choosing among tools beyond the core routing table; find knobs and score reading",
     ),
     # `owner_page` is vault-derived and its states differ in size, so the full-size core (which holds a
-    # populated vault under a hard ceiling) leaves it here; a session client and every recall carry it whole.
+    # populated vault under a hard ceiling) leaves it here; a session client carries it whole and a recall carries its compact form.
     "adoption": (
         ("knowledge_packs", "memory_model", "workflow_skills", "owner_page"),
         "first run, adopting a vault, choosing a knowledge pack; whose page is the owner's",
