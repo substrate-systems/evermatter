@@ -86,7 +86,7 @@ The conversion SHALL apply only to the fields that an append or update writes. E
 
 ### Requirement: Edits bound by a stable identity land field by field
 
-When a row bound by record id or natural key changes between the bind and the commit, the writer SHALL bind it once more and apply the sent fields over the newer row. Fields that the edit does not send SHALL keep the newer row's values. Two edits of one field SHALL land in commit order, and the later SHALL win. A list or body field sent whole SHALL replace the stored one.
+An edit that names its row by record id or natural key SHALL carry no item-version or container-hash guard. The writer SHALL bind the row's current version inside its own commit, under the vault mutation boundary, and apply the sent fields to it, with no retry loop. Fields that the edit does not send SHALL keep their stored values. Two edits of one field SHALL land in commit order, and the later SHALL win. A list or body field sent whole SHALL replace the stored one.
 
 #### Scenario: Two edits of different fields both land
 
@@ -97,6 +97,13 @@ When a row bound by record id or natural key changes between the bind and the co
 
 - **WHEN** two agents edit the same field of a row by its record id at the same time
 - **THEN** the row holds the value of the edit that committed last
+
+#### Scenario: A queued edit by record id applies after the wait
+
+- **WHEN** an `edit_record` that names its row by record id queued behind a store hold
+- **AND** another save changed the row before the replay
+- **THEN** the replay applies the edit's fields to the current row
+- **AND** it is not refused with `ITEM_ID_IS_KEY` or `STALE_ITEM`
 
 #### Scenario: A whole list replaces the stored list
 

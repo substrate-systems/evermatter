@@ -33,8 +33,8 @@ Non-goals:
 - **Retention.** A refused save's content is kept until the owner dismisses it in review. Identical attempts collapse into one entry. A per-login cap stops new entries, and the reply says "input not kept".
 - **Commit or fail.** The serving process waits up to 8 s from entry for the save's own outcome, holding no tool worker.
 - **Edit identity.** Field-level last-writer-wins. `edit_record` and `edit_plan_item` accept a versioned row id, a record id or a single-field natural key value. For the last two, the server binds the current version. Two edits of one field land in commit order and the later wins. A list or body field sent whole replaces the stored one.
-- **Tool surface.** Add and edit replies carry the stable id (`record_id`, or `plan_id` for a plan item) and `id`. Every owner reply carries a one-line failure notice. Redeem is an operation on `manage_memory`, and settling is a decision on `decide_review_item`. No listed tool is added.
-- **Real-model check.** Approved: about US$5-10, run on the built change before release (task 9.1).
+- **Tool surface.** Add and edit replies carry the stable id (`record_id`, or `plan_id` for a plan item) and `id`. Every owner reply carries a one-line notice that counts failed and unconfirmed saves. Redeem is an operation on `manage_memory`, and settling is a decision on `decide_review_item`. No listed tool is added.
+- **Real-model check.** Approved: about US$5-10, run on the built change before release (task 10.1).
 
 ## Decisions
 
@@ -48,7 +48,7 @@ Custody covers the knowledge-save commands that the intake already serves, and `
 
 No second command list exists in code. `_BUSY_INTAKE_COMMANDS` (`commands.py:16317`) is an existing hand-kept list that `custody` can replace. Other writes keep today's refusals.
 
-Custody starts after authorization. Today a typed write tool's wire refusal returns before authorization (`server.py:166-178`). The wire refusal will carry its grouped command, so it reaches `RenderedRefusalMiddleware`, which runs inside authorization (`server.py:194-200`, middleware order `server.py:1300-1314`). That middleware hands the refusal to the seam. A tool with two routes names the route that its raw arguments select, or keeps nothing. A translate refusal (`public_surface.py:232-236`) raises before the grouped command exists, so it keeps nothing. That is a named gap.
+Custody starts after authorization. Today a typed write tool's wire refusal returns before authorization (`server.py:166-178`). The wire refusal will carry its grouped command, so it reaches `RenderedRefusalMiddleware`, which runs inside authorization (`server.py:194-200`, middleware order `server.py:1300-1314`). That middleware hands the refusal to the seam. A tool with two routes names the route that its raw arguments select, or keeps nothing. A translate refusal (`public_surface.py:232-236`) carries the tool's command in the same way, so custody covers it too.
 
 Authority refusals keep nothing: an invalid credential, the owner check, a session grant, egress and Cloud read-only (`writer_lease.py:9220-9238`). Stored arguments drop `authorization_session_credential` (`governance/authorization_transport.py:62`). Rows stay owner-only (`write_intake.py:467-474`). A delegated session's refusal keeps nothing, because `recorded_scope` gives a non-owner no scope (`write_intake_access.py:149-162`).
 
@@ -70,7 +70,8 @@ The seam `_busy_write_intake` (`writer_lease.py:9244`) writes every synchronous 
 | `MUTATION_OUTCOME_UNKNOWN` | The target check (decision 9), else `failed`, outcome unknown, with its arguments |
 | A partly applied save | `failed` with `unapplied` and its arguments, as the pending-batch work specifies |
 | Any exit inside an intake replay | None: the replay's own row is the only entry |
-| An authority refusal, a delegated session, a translate refusal | None |
+| An authority refusal, a delegated session | None |
+| Any covered exit on a Cloud cell, until decision 19's switch is on | None: today's reply |
 
 No delivery signal decides an ending. `release_receipt` passes even for calls that the edge abandoned (`governance/authorization_transport.py:766-790`), and the CLI has no release point.
 
@@ -94,19 +95,31 @@ Each client login holds at most 2 waits, and the process at most 64. A save past
 
 | Outcome inside the wait | Reply |
 |---|---|
-| Applied | The save's own success reply, with no reference to poll |
+| Applied | The save's own success reply, rendered from the full result, with no reference to poll |
 | Refused | "Not saved: <reason>. Your input is kept as <ref>." with the redeem call. The row is marked told |
 | None yet | "Not saved yet. Evermatter will try again and tell you the outcome on your next call." One reference, no queue position |
+
+**The reply on success is the full reply.** `note_finished` hands each waiter the full result of the replay, held in memory, not the compact stored outcome, which is cut to 16 KiB (`write_intake.py:145`, `write_intake.py:1704-1740`). The async layer renders that result as the reply of the caller's own request: its surface, its envelope and its egress filter. The replay ran as the stored principal, and nothing it rendered is reused. So a successful `add_record` inside the wait carries `record_id` and `id`, as a direct call does. When no full result is in memory, the reply gives the stored compact outcome and its reference.
 
 Stdio and the CLI run no drainer, so they get no wait and no notice. A busy save there gets the synchronous busy refusal, now with its content kept. Early receipts mode (`EXOMEM_EARLY_WRITE_RECEIPTS`, off by default) queues every covered save before dispatch, so every such save takes the wait. The measurement covers that mode.
 
 ### 5. Uncertain outcomes in the serving process
 
-`MUTATION_ACKNOWLEDGEMENT_PENDING` and `MUTATION_COMMITTED_ACKNOWLEDGEMENT_UNCERTAIN` become an open receipt bound to the idempotency origin, as `unify-durable-write-receipts` defines. The same wait of decision 4 resolves the receipt.
+`MUTATION_ACKNOWLEDGEMENT_PENDING` and `MUTATION_COMMITTED_ACKNOWLEDGEMENT_UNCERTAIN` become an open receipt bound to the idempotency origin, as `unify-durable-write-receipts` defines. The receipt's row carries `replay_key`, the identity of the original claim. The same wait of decision 4 resolves the receipt.
 
-**Receipt-first ordering.** The seam writes the open receipt before it marks the store request abandoned. Then it checks, under the store's condition, whether the request finished. If it finished, the caller settles the receipt with that outcome. If not, the request records the receipt's id, and the late outcome settles that receipt. A late writer therefore always finds the receipt, and one attempt never gets two rows.
+**One settler per open receipt.** Two paths could settle the receipt: the store request that still runs in this process, and the drainer. The drainer replays the receipt through the original identity (`writer_lease.py:6601-6603`). The retry path blocks a new execution only when the row is marked `commit_reached` (`existing_only`, `writer_lease.py:4212`, `writer_lease.py:7694`). So:
 
-Past the wait, the reply reads "Not confirmed yet: Evermatter is still finishing <title> and will tell you the outcome on your next call." It carries the one reference. It does not say "will try again", because an uncertain save is never replayed. One call resolves it: `inspect_memory(operation="review.queued_write", arguments={"ref": ...})`.
+1. The seam writes the open receipt before it marks the store request abandoned. Then it checks, under the store's condition, whether the request finished. The request records the receipt's id.
+2. The drainer skips a receipt whose request still runs in this process.
+3. A late commit of the request settles the receipt as applied.
+4. A late uncommitted refusal settles nothing. Its claim is deleted, and the drainer's replay runs the save again under the same identity. That is safe, because nothing committed. A replay refusal ends `failed` with `committed: false` and its arguments, which an agent can redeem.
+5. Every settlement is a conditional update on the row's state and generation, as the drainer's transitions already are (`write_intake.py:1666-1675`, `write_intake.py:1722-1730`). The first one wins, and a later one changes nothing.
+
+Take the race in which the drainer claims the row just before the late commit settles it. The commit's update then misses. The drainer's replay finds the completed claim through the retry path and settles the row as applied from it. Either way the save writes once and settles once.
+
+Step 2 also keeps the replay able to run. Were the drainer to replay while the request runs, the replay would meet that request's own acknowledgement-pending refusal. That refusal marks the row `commit_reached` (`write_intake.py:1666-1673`), and from then on the replay only reads an existing outcome (`existing_only`). A receipt whose earlier claim runs in another process, such as the CLI, can still take that path. If that claim then refuses uncommitted, the receipt ends outcome unknown, for the owner (decision 12).
+
+Past the wait, the reply reads "Not confirmed yet: Evermatter is still finishing <title> and will tell you the outcome on your next call." It carries the one reference. It promises the outcome, not a retry: the save runs again only when its first run is proven not to have committed. One call resolves it: `inspect_memory(operation="review.queued_write", arguments={"ref": ...})`.
 
 ### 6. A refusal after the caller stopped waiting
 
@@ -118,6 +131,7 @@ The claim site writes a `kept` row only when the running store request is marked
 - a queued busy save;
 - an authority refusal;
 - an intake replay;
+- a request with an open receipt, which the drainer replays (decision 5);
 - any refusal that the caller still waits for, which the seam writes.
 
 An abandonment can race the delete site. The store request then runs a completion hook after it sets `done` (`collection_store/runtime.py:2575`, and `collection_store/runtime.py:2302` for acquisition requests). The hook writes the `kept` row from the arguments that the caller captured, through the same upsert, so a second write is a no-op. Covered unkeyed saves use only the hook, because they have no claim.
@@ -130,7 +144,12 @@ Before a save queues, the service checks what it can from the `read_served` snap
 - required fields;
 - the binding of the named row (decision 10).
 
-A check refuses only when a snapshot is available and no open save could change the answer. Open saves that could change it include a declaration change and an add that creates the named row. Otherwise the save queues and the replay runs the check, with the content kept in the queued row. A row that a queued `add_record` will create is never refused. Every refusal here keeps its content (decision 2), and implementation adds no new check before kept rows exist.
+A check refuses only when a snapshot is available and no open save could change the answer. Two kinds of open save could change it:
+
+- **A declaration change.** `may_change_declaration` (`write_intake.py:366-382`) decides it when the save is accepted. This change extends it to a queued Records save that declares new fields or a new collection, such as an `add_record` with `new_fields` or `new_collection`.
+- **An add that could create the named row.** The check looks across every scope, because another login's queued add can create the row. An open add to the same collection counts when its derived item key equals the named key, or when its item key cannot be derived before replay. The lookup uses the target index of decision 15.
+
+Otherwise the save queues and the replay runs the check, with the content kept in the queued row. A row that a queued `add_record` will create is never refused. Every refusal here keeps its content (decision 2), and implementation adds no new check before kept rows exist.
 
 ### 8. Crash cover and the sweep
 
@@ -197,7 +216,11 @@ An inferred `applied` keeps the arguments, because a match does not prove that t
 2. A record id, or a plan item's `plan_id`. A plan item's `plan_id` plays the role of a record id.
 3. A single-field natural key value. Natural-key twins are refused, and the refusal names both ids.
 
-For a record id or a natural key, the server binds the current version through the stale-ok path of `bound_row` (`collection_refs.py:144-161`), instead of raising `ITEM_ID_IS_KEY`. Plan items do the same through `_bound_item` (`plan_memory.py:251`). If the row moves between the bind and the commit, the writer binds once more and applies the sent fields over the newer row. A list or body field sent whole replaces the stored one.
+For a record id or a natural key, the call carries the identity to the writer with no item-version or container-hash guard, instead of raising `ITEM_ID_IS_KEY` (`collection_refs.py:134-143`). The writer binds the row's current version inside its own commit, under the vault mutation boundary, with the lookup of the stale-ok path of `bound_row` (`collection_refs.py:144-161`). It applies the sent fields to that version. No retry loop exists: a concurrent edit commits wholly before or wholly after. Plan items do the same in place of `_bound_item` (`plan_memory.py:251`).
+
+A Planning status move is checked against the item it applies to. The transition rule runs inside the commit on the current item, so a move that the newer item no longer allows is refused, and the refused save is kept.
+
+A list or body field sent whole replaces the stored one. An edit that changes a row's natural key leaves an edit that named the old value with no row. That edit is refused as not found, and it is kept.
 
 The replies of `add_record` and `edit_record` carry `record_id` and `id`. The replies of `add_plan_item` and `edit_plan_item` carry `plan_id` and `id`.
 
@@ -209,6 +232,7 @@ Redeem is an operation of the review write command, so it renders as `manage_mem
 - Each row stores one argument form and records which. A row stores the wire form wherever a typed tool spells the call (`WireTool.spell`, `public_tools.py:96`). The typed tool layer puts the spelled wire arguments in the request context, where the claim insert and the seam read them. A row stores the leaf form only for calls that no typed tool spells: the CLI, REST and door operations. `retry_with` and the overrides use the row's names, so wire and leaf names never mix.
 - The server merges the overrides, and a null removes a field (`records.py:5652`). It validates the merged call with the tool's own wire model and argument rules.
 - A refusal names every failing field, not only the first. Today `_wire_refusal` reports only `errors()[0]` (`public_surface.py:404`).
+- The merged call dispatches through `invoke_command` (`writer_lease.py:9629`) as the target command. It passes that command's own authorization, the Cloud read-only guard and the egress filter, as a direct call does. Redeem adds no path around them.
 
 **The merged call never queues.** It runs as a keyed save with queueing switched off. A busy refusal returns the row to `kept` with that refusal. So a redeem cannot leave a queued copy behind that later writes a second time.
 
@@ -253,10 +277,10 @@ An agent cannot redeem an outcome-unknown row. Take an append or update that can
 1. **The agent prepares.** `decide_review_item` takes the row's reference, the decision `settle` with an outcome (`landed` or `not_landed`) or the decision `dismiss`, and `why`. The call records a prepared decision on the row and changes nothing else. Its reply gives a sentence for the person and a confirmation link. The link is single-use, bound to the row id, the row version and the decision, and expires after 24 hours. A new prepare issues a new link.
 2. **The person completes it** on a surface that the agent's credential does not reach. No MCP tool, REST command or bearer credential completes a decision.
    - A personal service serves the confirmation page. The page requires a fresh browser sign-in: the upstream sign-in and consent binding cookie that a new connector grant needs (`session_oauth.py:463-471`). The completing request is a form post bound to that browser transaction. The route refuses MCP tokens and REST keys.
-   - A Cloud cell has no browser sign-in of its own. The person confirms in Cloud Home under the Cloud sign-in. The cell accepts the decision only with a gateway-set confirmation assertion for that row, version and decision. The gateway never forwards a caller's copy. The grant identity `x-exomem-app-id` grants no authority (`cloud_cell.py:45`) and stays that way.
+   - A Cloud cell has no browser sign-in of its own. Once the gateway confirmation assertion exists, the person confirms in Cloud Home under the Cloud sign-in. The cell accepts the decision only with a gateway-set confirmation assertion for that row, version and decision. The gateway never forwards a caller's copy. The grant identity `x-exomem-app-id` grants no authority (`cloud_cell.py:45`) and stays that way.
    - A local install also has the CLI: `evermatter intake settle <ref> --landed` or `--not-landed`, and today's `evermatter intake dismiss <ref>` (`write_intake.py:3792-3837`).
 
-**Cloud dependency.** The gateway confirmation assertion does not exist yet, and no owner has taken it on. The Cloud part ships switched off until the gateway sets the assertion. Until then, a Cloud reply says that the save is kept and that review in Cloud Home will settle it. A Cloud reply never tells the person to run a local command.
+**Cloud dependency.** The gateway confirmation assertion does not exist yet, and no owner has taken it on. Until it exists, this change is off on Cloud cells (decision 19).
 
 The page shows the row's title, the command, the stored arguments, the agent's `why` and the target's current state, read when the page renders. It escapes every agent-written and stored value as text. The outcomes are:
 
@@ -296,7 +320,7 @@ A successful covered save computes its target key:
 - for Records, from the result's `collection_id` and `item_key` (`records.py:847-849`);
 - for other operations, from the declared target fields.
 
-It then runs one point lookup on the intake index (scope, state, target key). It writes to the intake only on a match. A short-lived process first stats the intake store and makes no lookup when it does not exist. A kept row's target key is computed from its arguments when the row is written: the item key, or the natural key that the collection's schema derives. When neither can be derived, the row has no target key, and only a redeem or a dismissal closes it.
+It then runs one point lookup on the intake's target index (target collection, target item key, state, scope). The same index serves the could-create check of decision 7, which looks across scopes. It writes to the intake only on a match. A short-lived process first stats the intake store and makes no lookup when it does not exist. A kept or queued row's target key is computed from its arguments when the row is written: the item key, or the natural key that the collection's schema derives. When neither can be derived, the row keeps only its target collection. No save supersedes it, so only a redeem or a dismissal closes it. A queued add in that state counts as could-create for every row of its collection.
 
 A match supersedes the row; it does not apply it. A later save to the same target need not carry the refused content: a refused edit that adds observation A can be followed by a successful edit that adds B. The superseded row keeps its arguments, leaves `unsettled_writes` and the notice, and stays in owner review as "a later save wrote the same target". A lookup that misses a row, for example because the row commits during the lookup, leaves the row open. Its entry then reads: "Not saved earlier: <title>. A later save may already hold it; check before you redeem."
 
@@ -336,24 +360,50 @@ Each reply leads with a sentence that the agent can repeat to the person as it s
 
 None of these replies says saved or queued.
 
-**The notice.** Every owner reply from the serving process, reads included, carries `save_notice` while the caller has unresolved failed saves. Unresolved failed saves are:
+**The notice.** Every owner reply from the serving process, reads included, carries `save_notice` while the caller has unresolved saves. It counts two groups:
 
-- failed rows;
-- `kept` rows past their grace;
-- outcome-unknown rows.
+- failed saves: failed rows whose outcome is known, and `kept` rows past their grace;
+- saves not confirmed: outcome-unknown rows.
 
-Applied, superseded and dismissed rows are not counted.
+Applied, superseded and dismissed rows are not counted. The line names a group only when its count is not zero:
 
-- With one such save, it reads "1 save failed: <title>. See review."
-- With more, it reads "N saves failed and are kept; see review."
+- "1 save failed; see review."
+- "N saves failed and are kept; see review."
+- "1 save not confirmed; see review." or "N saves not confirmed; see review."
+- Both groups: "N saves failed and are kept, 1 save not confirmed; see review."
 
 Rows that existed before this change count the same way, so they show until the owner dismisses them.
 
-The notice is level-triggered. It comes from per-scope counts and the latest title that the drainer keeps in memory. The drainer loads them once at start with one bounded grouped query, and updates them on each row change. A reply therefore makes no intake read when nothing changed, which keeps reads inside `records-query`. There is no per-caller delivery mark: a notice given once would be lost with a reply that never arrived. If the start load fails, the notice reads "Evermatter could not check for failed saves; see review." The full `unsettled_writes` block stays on save replies and recall. Delegated sessions, stdio and the CLI get no notice.
+The notice carries counts only: no title, reference, argument or time. So a read needs no login check and no disclosure check to carry it. The notice goes to the same callers and scopes as the full block (`_unsettled_scopes`), and a delegated session gets neither. Titles stay in the full `unsettled_writes` block, which keeps today's login check (`write_intake.py:3111-3123`) and stored-detail disclosure check (`write_intake.py:3143-3158`). That block stays on save replies and recall, under its own 100 ms read bound (`write_intake.py:117`).
+
+**Where the counts come from.** The notice is level-triggered and records no delivery: a notice given once would be lost with a reply that never arrived. The serving process keeps per-scope counts in memory, with the grace deadline of each `kept` row still in its grace:
+
+1. At start it loads them with one grouped count on the intake's state index. The kept-row cap of each scope bounds that read.
+2. A notice counter keeps one read connection on the intake store open. Before each owner reply it reads `PRAGMA data_version` on that connection, which changes when any other connection commits. That includes `evermatter intake dismiss` and `evermatter intake settle`, which run in their own CLI process (`__main__.py:2914`).
+3. When the version changed, it runs the same grouped count again, bounded at 20 ms. When the version did not change, the reply runs no query.
+4. A `kept` row enters the count when its grace deadline passes. The counter moves it from the deadline list to the count on the next reply, with no store read.
+
+If the start load or a reload fails or misses its bound, the line reads "Evermatter could not check for failed saves; see review." until a later reload succeeds. Delegated sessions, stdio and the CLI get no notice.
+
+Against `records-query` (p95 under 100 ms): a read with unchanged counts adds one pragma on an open connection and a check of the deadline list. A read after an intake change adds one bounded grouped count. Neither adds a login check, a disclosure check or a row read.
 
 ### 18. Tool surface
 
 Redeem adds one value to `manage_memory`'s listed operation enum. `settle` adds one value to the decision literal of `decide_review_item` (`public_tools.py:1154`), and the tool gains an optional `outcome` field. The `edit_record.record` and `edit_plan_item.plan_item` descriptions name the new identity forms. The listed tool surface has almost no room left in its byte budget (`src/exomem/tool_surface_contract.json`). The change trims other listed text by at least the bytes it adds, and the contract check proves it.
+
+### 19. Cloud cells ship with the change off
+
+This decision is open to challenge. On a Cloud cell, the change ships switched off until the gateway confirmation assertion of decision 12 exists. The switch covers:
+
+- kept rows and redeem;
+- the commit-or-fail wait;
+- the snapshot checks before queueing;
+- settlement and dismissal;
+- the notice.
+
+Cloud keeps today's replies, and no Cloud reply promises settlement in Cloud Home. Edit identity (decision 10) and exact coercion (decision 16) change no custody, so they ship on Cloud too.
+
+The parts go together. A kept row that nobody can settle or dismiss would grow until the cap. A wait that ends in "Not saved yet" promises an outcome on the next call, which only the notice delivers. A snapshot refusal before queueing loses the content when nothing keeps it. The alternative is to ship kept rows and redeem on Cloud now, with only settlement and dismissal off. Its cost is Cloud rows that the person can neither settle nor dismiss.
 
 ### Vocabulary
 
@@ -363,42 +413,43 @@ Redeem adds one value to `manage_memory`'s listed operation enum. `settle` adds 
 
 The product's load target is 20,000 pages (`make-vault-store-canonical`, restated in `adopt-root-vault-layout/design.md:285`). The budgets come from `src/exomem/request_latency_contract.json`:
 
-- `ordinary-write-warm`: p95 under 1000 ms over all terminal outcomes, contended and refused saves included (line 20);
-- `records-query`: p95 under 100 ms, which the notice must keep.
+- `ordinary-write-warm` (line 20): p95 under 1000 ms over all terminal outcomes of ordinary warm writes. Its owning requirement keeps cold start, contended requests and explicit heavy work as separate populations (`bound-request-latency-across-surfaces`, "Ordinary warm public writes meet the subsecond target"). This change adds work to that population, so it must hold the bar.
+- `records-query`: p95 under 100 ms, which the notice must keep (decision 17).
 
-This change trades contended-save latency for an outcome: a contended save may now take up to 8 s to answer. The measurement reports that change in p95; it does not hide it.
+Contended saves are their own population. This change trades their latency for an outcome: a contended save may now take up to 8 s to answer. The measure for that population is the share of contended saves that settle inside the 8 s wait.
 
-Added work per request:
+Added work per uncontended request:
 
 - A successful keyed save writes its arguments into a claim insert that already happens, and clears them in a terminal update that already happens. It makes one indexed point lookup when an intake store exists.
 - A refused covered save makes one intake upsert, bounded at 200 ms.
-- A reply reads the notice from memory.
+- A reply reads the notice from memory, after one pragma.
 - The sweep runs off the request path, in bounded batches.
 
-The intake gains indexes on (scope, command, argument digest), on (scope, state, target key) and on the claim key. A reply never scans rows.
+The intake gains indexes on (scope, command, argument digest), on (target collection, target item key, state, scope) and on the claim key. A reply never scans rows.
 
 The gate is a measurement:
 
 1. Measure concurrent covered saves, with the drainer active, on a generated vault of 20,000 pages, with and without early receipts mode.
 2. Group the saves into argument-size buckets up to 4 MiB. Include refused saves in the mix.
-3. Measure before and after on the same instrument: `ordinary-write-warm` over all terminal outcomes, and `records-query` with the notice present.
-4. Under the same load, count kept-write misses. The ceiling is 0.1% of refused covered saves. Above it, fix the bound or the store before release.
-5. Keep the chosen shape (exit-time custody plus claim arguments plus the target lookup) when its p95 stays inside the budget.
-6. Switch to synced write-ahead (an intake row before every covered call) if that stays within the same p95 margin, because it also covers unkeyed saves.
-7. Drop the claim arguments or the target lookup if either moves p95 beyond the run's noise, and name the coverage that this loses.
-8. If crash rows turn out common, measure a durable commit-gate marker for inline keyed saves. The gate already marks replays (`writer_lease.py:8937-8939`). The marker would give crash rows `committed: false`, at the cost of one synced write per save.
+3. Measure before and after on the same instrument: `ordinary-write-warm` over all terminal outcomes of uncontended saves, and `records-query` with the notice present.
+4. Report the outcome metric for contended saves: the share that settle inside 8 s. Run it under a generated held-store profile: repeated holds longer than the wait and one much longer hold.
+5. Report the drainer backoff's share of the misses. A replay refused for contention waits `min(30 s, 1 s × 2^(attempts − 1))` before its next attempt (`write_intake.py:105-106`, `write_intake.py:1666`). So a save can miss the wait after the hold has ended. If the backoff causes most misses, retry a row with a live waiter when the boundary frees, and measure again.
+6. Under the same load, count kept-write misses. The ceiling is 0.1% of refused covered saves. Above it, fix the bound or the store before release.
+7. Keep the chosen shape (exit-time custody plus claim arguments plus the target lookup) when its p95 stays inside the budget.
+8. Switch to synced write-ahead (an intake row before every covered call) if that stays within the same p95 margin, because it also covers unkeyed saves.
+9. Drop the claim arguments or the target lookup if either moves p95 beyond the run's noise, and name the coverage that this loses.
+10. If crash rows turn out common, measure a durable commit-gate marker for inline keyed saves. The gate already marks replays (`writer_lease.py:8937-8939`). The marker would give crash rows `committed: false`, at the cost of one synced write per save.
 
 ## Known gaps
 
 - The exit-time write fails open. A miss says `kept: unavailable` and is counted.
 - A covered save between 4 MiB and the 64 MiB MCP request limit (`governance/authorization_transport.py:64`, `write_intake.py:102`) is refused with nothing kept. Its reply says the input was not kept because it is too large to keep.
-- A translate refusal (`public_surface.py:232-236`) raises before authorization and keeps nothing.
 - An unkeyed save that crashes mid-call has no claim to carry its arguments.
 - An unkeyed save's refusal is written by the seam on exit. A process death in between loses it, but the caller's connection dies too, so the caller keeps its copy.
 - Crash rows of appends and updates wait for the owner.
 - A file whose link was never fetched before a kept row's grace ends cannot be redeemed; the row asks for the file again.
 - On a local install, an agent with shell access as the owner's OS user can run the settlement and dismissal commands.
-- Cloud settlement and dismissal wait for the gateway's confirmation assertion.
+- On a Cloud cell the change is off, apart from edit identity and coercion, until the gateway's confirmation assertion exists (decision 19). A Cloud reply keeps today's text, which still names the local `evermatter intake dismiss` command; that text is old debt.
 - Under a store hold longer than 8 s, a save answers "Not saved yet".
 
 ## Alternatives rejected
