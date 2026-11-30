@@ -19,11 +19,11 @@
 - [x] 4.1 Add failing coverage: status moves from `not_received` to `arriving` to `saved`, `held` or `refused`; another session and an unknown name get one identical answer; reading status leaves a claimed ticket spent.
 - [x] 4.2 Add the status store and its writes at issue, claim, refusal, hold and save; return the status name in the destination ticket reply; add `inspect_memory` `uploads.status`.
 
-- [ ] 4.3 Store the ticket expiry in the status record, report `expired`, and sweep expired records on write.
+- [x] 4.3 Store the ticket expiry in the status record, report `expired`, and sweep expired records on write.
 
 ## 5. Delivery
 
-- [ ] 5.1 Add a user note; regenerate the tool-schema baseline and plugin artifacts; run the scoped suites, lint, the privacy gate and the strict gate.
+- [x] 5.1 Add a user note; regenerate the tool-schema baseline and plugin artifacts; run the scoped suites, lint, the privacy gate and the strict gate.
 - [x] 5.2 Add the OpenAI actor's HTTP mode and the four incident cases to the incidents suite, with no-model tests of the connection and the digest check.
 - [ ] 5.3 Confirm the cost, then run base against change, three draws per case, and record the per-case difference, pass^3 and the cost in the eval-runs collection.
 

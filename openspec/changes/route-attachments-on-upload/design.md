@@ -38,6 +38,7 @@ Only the page route hides the send from the agent. A destination ticket's reply 
 - at claim: `arriving`;
 - on a refused send: `refused` with its code;
 - on completion: `held` with the held `file` and its `hold_until` time, or `saved` with the stored receipt.
+- when the send breaks without a reply: `unknown`, because the break may come after the save committed.
 
 The record stores the ticket's expiry and lives until that expiry plus the hold TTL. A read reports `expired` for a record whose ticket expired before any send. The record cannot see a later save of a held file, so `held` shows the hold's window and the save's own receipt reports the save. Each write removes expired records, so the store stays bounded by live tickets. `inspect_memory(operation="uploads.status", arguments={"status": …})` reads it for the session that the ticket binds. Another session, an unknown name, or a name past its record's lifetime, gets one identical not-found answer. A Cloud destination ticket has no page and records no status.
 
@@ -74,4 +75,4 @@ The actor has no shell, and it receives the handles in the prompt rather than th
 
 ### Status vocabularies
 
-`uploads.status` reports a transfer (`not_received`, `arriving`, `refused`, `held`, `saved`, `expired`), not a write. Its `saved` state carries the save's own receipt, which reports the write's state in that receipt's vocabulary. The transfer states do not duplicate the write states.
+`uploads.status` reports a transfer (`not_received`, `arriving`, `refused`, `held`, `saved`, `unknown`, `expired`), not a write. Its `saved` state carries the save's own receipt, which reports the write's state in that receipt's vocabulary. The transfer states do not duplicate the write states.

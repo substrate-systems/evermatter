@@ -1704,7 +1704,7 @@ def test_a_stray_argument_names_itself_and_its_fix(upload_env, monkeypatch, tmp_
 
 
 def test_a_busy_second_file_after_a_stored_one_claims_no_loss(upload_env, tmp_path, monkeypatch):
-    """The first file is stored before the second meets a busy store, so "nothing was saved" would be false."""
+    """One store refusal does not cover a capture's other files, so the reply must not say nothing was saved."""
     from exomem import client_artifacts, commands
     from exomem.cli_ops import OpError
 
@@ -1851,6 +1851,23 @@ def test_a_failed_arrival_save_leaves_a_held_status_with_the_handle(upload_env, 
     record = _status(upload_env, who, ticket["status"])
     assert record["state"] == "held"
     assert record["file"]["download_url"].startswith(held_uploads.HELD_SCHEME)
+
+
+def test_a_send_that_breaks_reads_unknown_not_refused(upload_env, monkeypatch):
+    """A break may come after the save committed, so "refused" could tell the person a kept file was lost."""
+    from exomem import commands
+
+    _, who, *_ = upload_env
+    ticket = _destination_ticket(upload_env)
+
+    def broken(*_args, **_kwargs):
+        raise RuntimeError("the worker went away")
+
+    monkeypatch.setattr(commands, "op_preserve_artifacts", broken)
+    with pytest.raises(RuntimeError):
+        _post(upload_env, ticket, lane="evidence")
+    record = _status(upload_env, who, ticket["status"])
+    assert record["state"] == "unknown" and record["code"] == "UPLOAD_SEND_FAILED"
 
 
 def test_uploads_status_reaches_the_inspect_door_for_the_bound_session(upload_env, monkeypatch, tmp_path):

@@ -890,9 +890,11 @@ async def _receive_ticket_upload(vault_root: Path, request: Request, ticket: dic
     try:
         status, body = await _hold_ticket_upload(vault_root, request, ticket)
     except BaseException:
-        # The claim spent the ticket, so a send that broke must not leave its status at arriving.
+        # The claim spent the ticket, and the break may come after the save committed: the state is unknown.
         if "destination" in ticket:
-            _record_send_outcome(vault_root, ticket, 500, {"code": "UPLOAD_SEND_FAILED"})
+            upload_handoff.update_status(
+                vault_root, hashlib.sha256(ticket["nonce"].encode("ascii")).hexdigest(),
+                state="unknown", code="UPLOAD_SEND_FAILED")
         raise
     if "destination" in ticket:
         _record_send_outcome(vault_root, ticket, status, body)

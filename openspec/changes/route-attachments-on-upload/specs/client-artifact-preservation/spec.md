@@ -79,7 +79,7 @@ A destination ticket's reply on a personal server SHALL carry a `status` name th
 
 ### Requirement: uploads.status reads a page ticket's record
 
-`inspect_memory` operation `uploads.status` SHALL report, for the session that the ticket binds, one of `not_received`, `arriving`, `refused` with its code, `held` with the held `file` and the time its hold lasts until, `saved` with the stored receipt, or `expired` once an unused ticket's expiry passes. Any other session, an unknown name, and a name past its ticket expiry plus the hold TTL SHALL get one identical not-found answer.
+`inspect_memory` operation `uploads.status` SHALL report, for the session that the ticket binds, one of `not_received`, `arriving`, `refused` with its code, `held` with the held `file` and the time its hold lasts until, `saved` with the stored receipt, `unknown` when the send broke without a reply, or `expired` once an unused ticket's expiry passes. Any other session, an unknown name, and a name past its ticket expiry plus the hold TTL SHALL get one identical not-found answer.
 
 #### Scenario: The agent sees the person's send land
 
