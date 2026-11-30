@@ -3752,13 +3752,17 @@ def _count_censuses(monkeypatch) -> list[int]:
     from exomem import media_allowance
 
     reads: list[int] = []
-    read = media_allowance.reference_usage
 
-    def counted(*args, **kwargs):
-        reads.append(1)
-        return read(*args, **kwargs)
+    def counting(read):
+        def counted(*args, **kwargs):
+            reads.append(1)
+            return read(*args, **kwargs)
 
-    monkeypatch.setattr(media_allowance, "reference_usage", counted)
+        return counted
+
+    # A batch reads its census with no boundary held (`advisory_reference_usage`), a direct publication under its hold.
+    for name in ("reference_usage", "advisory_reference_usage"):
+        monkeypatch.setattr(media_allowance, name, counting(getattr(media_allowance, name)))
     return reads
 
 
@@ -3923,7 +3927,7 @@ def test_a_census_that_could_not_count_replaces_an_older_known_figure_in_the_sta
 
     _recorded_by_a_batch(vault)
     unreadable = media_allowance.ReferenceUsage(None, "2026-11-01T08:00:00+00:00")
-    monkeypatch.setattr(media_allowance, "reference_usage", lambda *args, **kwargs: unreadable)
+    monkeypatch.setattr(media_allowance, "advisory_reference_usage", lambda *args, **kwargs: unreadable)
     next_member = _filed(vault, 2, category="next")[1]
 
     with pytest.raises(media_store.MediaStoreError) as refused:
