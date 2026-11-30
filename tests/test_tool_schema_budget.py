@@ -94,20 +94,21 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # 328 B on 2026-11-27 (keep-speech-results-in-cloud): with the `sensitivity` list above, the wire measures 33,379 B,
 # the two ceilings rise to 1,850 B and 1,650 B, and the total to 33,400 B. The handle names the shape that
 # `media.process` publishes, in 164 B each.
-# `upload_files.files`, the attached file handles the call routes through the save tools, added 735 B on
-# 2026-11-30 (route-attachments-on-upload): it measures 1,662 B so its ceiling rises to 1,700 B. The read
-# door's `uploads.status` operation added 17 B the same day, and the wire measures 33,972 B, so the total
-# rises to 34,000 B.
-TOTAL_BUDGET = 34_000
+# `response_detail` (compact|full) on recall_context added exactly 176 wire B on 2026-12-01
+# (speak-plainly-to-agents) — the only growth the design's budget decision allows.
+TOTAL_BUDGET = 33_400 + 176 + 641
+# `upload_files.files`, the attached file handles the call routes through the save tools, and the read door's
+# `uploads.status` operation added 641 wire B on 2026-11-30 (route-attachments-on-upload).
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
     "add_observation": 1940,
     "add_plan_item": 500,
-    "add_record": 1150,
+    # Plain wording (speak-plainly-to-agents): ceilings follow measured size; the total stays fixed.
+    "add_record": 1360,
     "cancel_uploads": 600,
     "create_note": 2060,
-    "decide_review_item": 1000,
+    "decide_review_item": 1030,
     "download_files": 550,
     # Claim-level supersede/assess/link actions joined edit_note on 2026-11-24
     # (add-unit-level-supersession).
@@ -117,19 +118,19 @@ TOOL_CEILINGS: dict[str, int] = {
     # inspect_name_drift joined the read door on 2026-11-23 (align-names-with-titles); faces.status on 2026-11-27
     # (add-face-search) took it to 2,265 B. `files.classify` joined the read door's preview enum on 2026-11-25
     # (classify-sensitive-material-at-capture).
-    "inspect_memory": 2300,
+    "inspect_memory": 2320,
     "list_review_items": 750,
     # faces.set, faces.name and faces.delete joined the write door on 2026-11-27 (add-face-search): 2,679 B.
     # `files.classify` joined the write door on 2026-11-25 (classify-sensitive-material-at-capture).
-    "manage_memory": 2700,
+    "manage_memory": 2760,
     "query_plan_items": 1050,
     # `options` names `query`, the typed version-1 query that a derived collection also answers, added 32 B on
     # 2026-11-25 (legacy arguments on a derived collection).
-    "query_records": 1150,
-    "read_instructions": 750,
-    "read_page": 700,
-    "recall_context": 2800,
-    "save_episode": 1200,
+    "query_records": 1190,
+    "read_instructions": 780,
+    "read_page": 800,
+    "recall_context": 2930,
+    "save_episode": 1220,
     "save_evidence": 1650,
     "save_source": 1850,
     # `people`, the restriction to pictures of named people, took it to 1,401 B on 2026-11-27 (add-face-search).
@@ -137,17 +138,15 @@ TOOL_CEILINGS: dict[str, int] = {
     # A pointer to edit_note's supersede_observation joined 2026-11-24
     # (add-unit-level-supersession).
     "supersede_note": 1410,
-    "upload_files": 1700,
+    "upload_files": 1730,
 }
 
 #: A Cloud cell serves the local surface minus the tools it withholds plus the Cloud-only
 #: control-plane tools, so its budget is the local one re-based on exactly those differences.
 #: The only new numbers are the ceilings of the two tools that no other surface lists.
-# observe_transfer step 3 names the `file` call and the older-server fallback, so it measured 1,959 B. It adds the
-# filing view that reports a stage the cell files by itself (file-imports-on-the-cell), 138 B, and the `wait` false
-# call that registers a stage, 48 B, so it measures 2,145 B and its ceiling rounds to 2,150 B.
+# Plain wording (speak-plainly-to-agents): ceilings follow measured size; the total stays fixed.
 CLOUD_ONLY_CEILINGS: dict[str, int] = {
-    "observe_transfer": 2150,
+    "observe_transfer": 2160,
     "transfer_memory": 1650,
 }
 

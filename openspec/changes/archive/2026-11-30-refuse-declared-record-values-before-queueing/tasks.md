@@ -12,4 +12,4 @@
 
 ## 2. Release
 
-- [ ] 2.1 After the release, check that a busy Records add with an undeclared value and a busy add to a store-owned Planning collection with an undeclared status are refused at once. Confirm that neither enters the intake.
+- [x] 2.1 After the release, check that a busy Records add with an undeclared value and a busy add to a store-owned Planning collection with an undeclared status are refused at once. Confirm that neither enters the intake.

@@ -226,7 +226,7 @@ async def converse(
 
             async def ask() -> dict:
                 return warmup.answer_of(
-                    await server.call_tool("recall_context", {"turn": warmup.WARM_TURN})
+                    await server.call_tool("recall_context", {"turn": warmup.WARM_TURN, "response_detail": "full"})
                 )
 
             await warmup.await_warm(ask, record)

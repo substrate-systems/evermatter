@@ -4826,6 +4826,27 @@ class DirectoryCensusGuard:
     admission: Callable[[str], bool] | None = None
     # Destructive undo must bind retained internal history; ordinary scans still omit it.
     include_internal_state: bool = False
+    # None for a census of the disk. A folder that the store owns has no disk census: this says
+    # whether the store held a page below it when it was read, and the guard binds nothing on disk.
+    stored_held: bool | None = None
+
+    @classmethod
+    def of_stored(cls, target: str, *, held: bool, max_entries: int) -> DirectoryCensusGuard:
+        """The census of a folder that the store owns, read in the caller's own store snapshot.
+
+        The store thread serializes writers and the commit binds each exact page that the caller
+        names, so the guard rechecks nothing on disk, where the projection trails the store.
+        """
+        return cls(
+            "/".join(_safe_guard_target(target)), (), (), None, (), max_entries, stored_held=held
+        )
+
+    @property
+    def exists(self) -> bool:
+        """Whether the folder exists: on disk, or below a stored page."""
+        if self.stored_held is not None:
+            return self.stored_held
+        return self.directory_identity is not None
 
     @classmethod
     def capture(
@@ -4899,6 +4920,8 @@ class DirectoryCensusGuard:
 
     def recheck_identity(self, vault_root: Path) -> None:
         """Re-prove retained directories without admission or child enumeration."""
+        if self.stored_held is not None:
+            return
         root = Path(vault_root)
         for expected in self.ancestors:
             path = root if expected.relative_path == "." else root / expected.relative_path
@@ -4933,6 +4956,8 @@ class DirectoryCensusGuard:
         *,
         allowed_changes: Iterable[Path] = (),
     ) -> None:
+        if self.stored_held is not None:
+            return
         root = Path(vault_root)
         self.recheck_identity(root)
         if self.directory_identity is None:

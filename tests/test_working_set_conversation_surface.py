@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import inspect
+
+from exomem import commands as commands_module
 from exomem import server
 
 SCAFFOLD_SKILL = Path(__file__).resolve().parents[1] / "src/exomem/_scaffold/_Schema/SKILL.md"
@@ -11,16 +14,16 @@ SCAFFOLD_SKILL = Path(__file__).resolve().parents[1] / "src/exomem/_scaffold/_Sc
 
 def test_the_instructions_still_ask_for_the_message_verbatim() -> None:
     text = server.SERVER_INSTRUCTIONS
-    assert "verbatim" in text
-    assert "skip if a hook injected this turn's working set" in text
-    assert "Follow `next_action`" in text
+    assert "word for word" in text
+    assert "skip it if a hook injected this turn's context" in text
+    assert "`next_action`" in text
 
 
 def test_the_instructions_point_at_the_tool_and_stay_within_the_length_bound() -> None:
     """Orchestrator ruling on #1455: the guidance lives in the tool description;
     the instructions carry a short pointer and the 900-character bound stands."""
     text = server.SERVER_INSTRUCTIONS
-    assert "`conversation` (see the tool)" in text
+    assert "in `conversation`" in text
     assert "never rewrite" not in text, "the full sentence belongs in the tool description"
     assert len(text) <= 900, len(text)
 
@@ -28,24 +31,21 @@ def test_the_instructions_point_at_the_tool_and_stay_within_the_length_bound() -
 def test_the_instructions_still_say_what_the_server_is() -> None:
     """Ruling L1 on #1463: the identity sentence survives the compression."""
     text = server.SERVER_INSTRUCTIONS
-    assert text.startswith("This server is the user's long-term governed memory.")
+    assert text.startswith("This server is the user's long-term memory;")
     assert len(text) <= 900, len(text)
 
 
 def test_initialize_requires_live_policy_before_sending_context() -> None:
     """Connection alone must not override an explicit-only engagement setting."""
     text = server.SERVER_INSTRUCTIONS
-    assert "read_instructions" in text and "live" in text
-    assert "policy" in text
-    assert "proactive_capture" in server.SERVER_INSTRUCTIONS
-    assert "requested" in server.SERVER_INSTRUCTIONS
+    assert "At engagement off, recall only when asked" in text
 
 
 def test_initialize_limits_conversation_to_relevant_excerpts() -> None:
     """The compiler's input bounds are not consent to send unrelated earlier turns."""
     # Clients may review initialize instructions without expanding the tool.
     assert "relevant excerpts" in server.SERVER_INSTRUCTIONS
-    assert "never full history" in server.SERVER_INSTRUCTIONS
+    assert "never the whole history" in inspect.getdoc(commands_module.op_activate_context)
 
 
 ENGAGEMENT = SCAFFOLD_SKILL.parent / "references" / "engagement.md"

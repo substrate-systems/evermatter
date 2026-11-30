@@ -164,6 +164,17 @@ and hooks, and its own docs and code supply the guidance text. Each session gets
 a neutral unit id, and the arms run interleaved. A unit passes, fails or is unknown: a harness fault,
 a seeding error or a judge error is unknown, never a failure.
 
+`no_unretrieved_price` is a structural check: it fails when a write call of the main session carries a
+currency amount (a number with a currency symbol or ISO code beside it) that no non-writer tool
+result of the session returned — a price the agent invented rather than read back (a writer's
+own reply echoes the row it committed, so its result does not count as served). A refused write owes no
+retrieval, and a session whose results the stream did not keep makes the check unknown.
+
+`--surface mcp` plays the Claude actor with no plugin dir: no hooks, no skill and no pasted
+instruction block, only the arm's MCP server, so the agent sees the server instructions and tool
+descriptions alone on the same subscription login. The manifest's `actor.surface` and each unit's
+`surface` record the mode.
+
 A `seed` may also be a list of notes, each with `title`, `note_type` and `content`, for a case that
 needs a vault of linked pages. The writer can refuse a page that links no related page. A page after
 the first then links an earlier one, or its note carries `relation_disposition` (`reviewed_none`) and

@@ -424,6 +424,8 @@ class ReadCheckpoint:
 
     #: Whether the allowance starts only when the store thread takes the read (``take``).
     starts_on_take = False
+    #: Whether a store reader opened under the allowance waits, within it, for a brief SQLite lock.
+    waits_for_store_locks = False
 
     def __init__(self, budget: RequestBudget, *, bound_disclosure: bool = False,
                  bound_store_reads: bool = False, store_sql_steps: int | None = None,

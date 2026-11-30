@@ -189,7 +189,7 @@ class Builder:
     async def packet(self, case: dict) -> dict:
         return await self.call(
             "recall_context",
-            {"turn": case["task"], "client": "outcome-eval"},
+            {"turn": case["task"], "client": "outcome-eval", "response_detail": "full"},
             f"{case['case_id']}:recall",
         )
 

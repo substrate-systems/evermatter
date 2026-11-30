@@ -392,7 +392,7 @@ def record_memory(
             return collection_refs.mark_rows(record_governance.project_query_result(
                 result,
                 manifest,
-                output_format="json" if output_format is None else output_format,
+                output_format=_query_output_format(output_format),
                 agent_history=history,
             ), profile="records")
         if action == "history":
@@ -512,6 +512,20 @@ def record_memory(
 
         refusal = route.details(error)
         raise OpError(error.code, error.message, refusal["repair"], details=refusal) from error
+
+
+def _query_output_format(output_format: str | None) -> str | None:
+    """None means no rendering on the surface that never serves `rendered`.
+
+    The MCP seam drops `rendered` on a default query_records reply, so rendering — and the
+    response bound it carries — applies only where the reply serves it. Direct and grouped
+    calls keep their rendered default.
+    """
+    if output_format is not None:
+        return output_format
+    from . import command_surface
+
+    return None if command_surface.serves_no_rendered() else "json"
 
 
 def _append_creating(vault_root: Path, values: dict[str, Any], declared: dict[str, Any]) -> dict[str, Any]:
