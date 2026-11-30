@@ -15,6 +15,27 @@ For each unlinked Entity name in prose, the graph SHALL derive one `mentions` ed
 - **WHEN** a note names `Marin`, which two active Entities list as an alias, and names `Kestrel`, an active Entity, in prose while it links `Kestrel` elsewhere in its body
 - **THEN** the graph holds no `name_mention` edge for either name
 
+### Requirement: A page that holds media-extracted text derives no mention
+
+A page whose frontmatter `media_type` is a kind that a model reads (image, audio or video) holds text that a model extracted from the media. It SHALL derive no name mention. The graph rows, the lexical candidate terms and a name walk's check SHALL all read the page's text through the one function that decides this, in file mode and in store mode.
+
+#### Scenario: A screenshot's text names an Entity and derives nothing
+
+- **WHEN** the extracted text of an image companion page holds the exact title of an active Entity, and an authored note holds the same words
+- **THEN** the graph holds a `name_mention` edge from the note to the Entity
+- **AND** the graph holds no `name_mention` edge from the companion page
+- **AND** a name walk for that title offers the companion page no candidate key
+
+### Requirement: An Entity type decides whether its names derive mentions
+
+The entity-types registry SHALL give each type the closed attribute `name_mentions`, either `derive` or `skip`, `derive` by default. The core pack SHALL set `skip` for `concept`. The names of an Entity whose type is `skip` SHALL derive no mention. A vault SHALL set the value of any active type in its entity-types overlay; the overlay value replaces the pack's. Code SHALL branch on the attribute value, never on a type key.
+
+#### Scenario: A concept titled with an ordinary word derives nothing until the overlay says so
+
+- **WHEN** a Concept Entity is titled `Surface`, and a note holds the word `Surface` in ordinary text
+- **THEN** the graph holds no `name_mention` edge from the note to that Entity, while it holds one to a Library Entity that the note also names
+- **AND** after the overlay sets `concept` to `derive`, the graph holds the edge to the Concept Entity as well
+
 ### Requirement: The connection follows the Entity's names
 
 When an Entity is created, renamed, retired or removed, or its aliases change, the graph SHALL re-derive affected pages. It SHALL use existing name dependencies and lexical candidates for matches whose eligibility changed.

@@ -10,7 +10,7 @@ Architecture evidence: the "Context is wrong, bloated, stale, or missing" row of
 
 Goals:
 
-- Every exact, unambiguous, unlinked name of an active Entity in a graph page's prose yields one labelled connection, in both modes.
+- Every exact, unambiguous, unlinked name of an active Entity whose type derives mentions, in the authored prose of a graph page, yields one labelled connection, in both modes (D7).
 - The connection follows the Entity's names as they change, without a whole-vault pass.
 - In store mode the connection derives in the same drain batch as the page's other graph rows, so it is never behind them.
 
@@ -29,13 +29,14 @@ For each graph page, the derivation finds the page's Entity names with `name_men
 - Relation `mentions`, origin `name_mention`. The source is the unit whose lines hold the first mention, or the page's file node when no unit holds it. The target is the Entity's file node.
 - Metadata: the name as written, the number of mentions in that source and the first line.
 - No edge to the page's own Entity, to an Entity the page already links anywhere, or for a name that two or more active Entities answer to.
+- No edge from a page that holds media-extracted text, and none to an Entity whose type sets `name_mentions: skip` (D7).
 - A wikilink in the body or the frontmatter links every page that it can resolve to for some reader: each match of each resolution step, and each page that left its path or file name. A link that is ambiguous for the owner because a withheld page shares the Entity's file name still links the Entity, so the stored rows do not depend on which pages a reader may see.
 
 `name_mention` joins the closed origin set in `relation_registry` and the `mentions` entry of the core pack. It is the one member of `relation_registry.DERIVED_ORIGINS`, the set that every edge reader excludes when it means written links. This change taught these readers to exclude it: find ranking, find's graph hits and referent corroboration (through `neighbors_for`), the dreamer's link families, the sensed model's page neighbours, and the census's authored and plain-link shares. A reader that re-resolves links in its own view carries the stored derived rows unchanged. The relation is the registry's existing `mentions`, so no relation key is added to code (C4).
 
 ### D2. The name index is an input, not a read
 
-`page_graph_rows` takes the vault's Entity name index as an input. It holds active titles and aliases by identity key and marks ambiguous keys. A pass builds it once, as it builds the resolver. File mode and store mode derive equal rows for the same inputs. In store mode the drain uses the resident corpus after `advance_corpus_for_store_commit` when it proves the drain's canonical revision. Otherwise the drain reads Entity frontmatter from its own transaction.
+`page_graph_rows` takes the vault's Entity name index as an input. It holds the active titles and aliases of the Entities whose type derives mentions (D7), by identity key, and marks ambiguous keys. A pass builds it once, as it builds the resolver. File mode and store mode derive equal rows for the same inputs. In store mode the drain uses the resident corpus after `advance_corpus_for_store_commit` when it proves the drain's canonical revision. Otherwise the drain reads Entity frontmatter from its own transaction.
 
 The index is vault-wide, never per reader. Graph rows do not depend on who reads them. A restricted reader sees a `name_mention` edge only when the existing two-ended edge admission admits both ends.
 
@@ -60,18 +61,30 @@ The name scan walks registered name prefixes and stops at the first missing cont
 
 A reader could instead find unlinked names when it reads, as an unlinked-mentions panel does. That serves one page's own view, but four consumers need stored edges. Multi-hop graph context follows mentions from pages it has not read. An Entity's inbound read pages a hub's mentions through a partial index on the Entity and the source path, so an owner's page costs about its size. The census counts mentions across the vault. File mode and store mode must agree row for row. A read-time scan would read every candidate page on each request, and it would leave the census and the parity check nothing to count.
 
+### D7. Two exclusions that keep one-word matches precise
+
+A one-word name goes wrong in two ways. Text that a model extracted from an image or a recording gives no context, so a short alias, a one-letter name or an interface label matches a screen fragment: an Entity aliased "Ky" matches a cropped chat header. A Concept Entity titled with an ordinary word matches that word in ordinary use: a concept named "Surface" matches a table column headed "Surface". People, organizations and libraries carry proper names, which these failures do not reach. Each rule below answers one way and reads data that a registry or a page declares, never a word list.
+
+- A page that holds media-extracted text derives no name mention. The page declares it in its `media_type`: a closed kind that `media_types` fixes, whose reading engine runs a model (`media_engines.MODEL_ENGINES`: image, audio and video). `name_mentions.page_prose_regions` decides it from the page's frontmatter. The graph rows, the lexical candidate terms and a name walk's check all read their text through that function, so file mode and store mode agree. A companion page records no section boundary in its frontmatter, only marker lines in its text, so the whole page is skipped. A note that the owner adds to a companion page derives no mention either.
+- The entity-types registry decides whether a type's names derive mentions. Each type carries the closed attribute `name_mentions`, `derive` or `skip`, `derive` by default. The core pack sets `skip` for `concept`. `name_mentions.index_frontmatter` reads the attribute where it builds the name index, so a skipped type's Entities contribute no name key to any derivation or walk. The overlay `_Schema/entity-types.yaml` cannot patch a shipped type, so it carries a top-level map `name_mentions: {<type id>: derive | skip}` for any active type, as `facets` does. The value is `skip`, not `off`, because YAML 1.1 reads a bare `off` as false. Code branches on the attribute value only, never on a type key (C4 absent).
+- A proper name filed as a concept stops deriving until the owner types it as what it is, or sets `derive` for `concept` in the overlay. A vault type that has `concept` as its parent derives by default, because a type does not inherit the mode.
+
+Alternatives set aside: a per-occurrence stop-list or heading rule, which a person's next screenshot or ordinary word defeats; and a minimum name length, which drops short proper names that are right. Task 3.1 round 2 measures the result on fresh seeds.
+
 ## Risks / Trade-offs
 
-- An Entity whose name is also an everyday word gets edges from unrelated uses. The edge is labelled, recall connections rank it last by its `associative` behaviour, activation's `recall` profile leaves it out, and find ignores it. Task 3.1 measures precision before release.
+- A Person, Organization, Library or Decision Entity whose name is also an everyday word still gets edges from unrelated uses. The edge is labelled, recall connections rank it last by its `associative` behaviour, activation's `recall` profile leaves it out, and find ignores it. Concepts derive nothing unless the overlay says `derive`. Task 3.1 measures precision before release.
 - The ambiguity rule is vault-wide. A restricted reader who sees one Entity, and a page that names it without an edge, can infer that another Entity shares the name. Link resolution already resolves names vault-wide, so this adds no new class of inference.
 - A restricted connections read that runs out of its read budget serves fewer mentions with no mark. From a visible mention that the inbound read shows and the connections read leaves out, the reader may infer a lower bound on the withheld mentions that sort before it. A mark would disclose the withheld fan-in itself.
 - The matcher cuts at most four punctuation characters from each edge of a word, or leaves at most four. A registered spelling that keeps more than four edge punctuation characters inside more than four characters of decoration is not found. This loses a connection and never adds a wrong one, and it keeps the work per word constant.
 - A hub Entity named in thousands of pages gains thousands of edges. The hub case is part of the load target and of task 2.2.
-- In file mode an overlay change does not renew the Entity names. The graph keeps each Entity's stored spellings until that Entity's page re-derives or the graph rebuilds, so file mode can trail store mode in that window. Store mode renews the names with the overlay change and its owner pass.
+- In file mode an overlay change does not renew the Entity names, and that includes a change of `name_mentions`. The graph keeps each Entity's stored spellings until that Entity's page re-derives or the graph rebuilds, so file mode can trail store mode in that window. Store mode renews the names with the overlay change and its owner pass.
 
 ## Proof
 
 - One workflow test through the MCP door: a note names an Entity without a link, and the Entity's inbound links and graph context show the note with origin `name_mention`. Creating an Entity after a note names it adds the edge. Adding an alias that makes the name ambiguous removes it. Moving the Entity's page to a new path keeps it.
 - Store mode's rows equal a file-mode rebuild of the same bytes, including after an Entity title change.
 - A restricted reader sees an edge only when both ends are admitted.
+- A companion page of an image names an Entity's exact name in its extracted text, and an authored note holds the same words: only the note gets the edge, and a name walk offers the companion no key.
+- A Concept Entity's title in ordinary text derives no edge, and the same vault with the overlay setting `concept: derive` does.
 - Task 2.2 for cost, task 3.1 for precision.

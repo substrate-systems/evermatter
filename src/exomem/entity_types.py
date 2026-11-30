@@ -830,7 +830,7 @@ def _parse_name_mentions(
     active: set[str],
     findings: list[dict[str, str]],
 ) -> dict[str, str]:
-    """Validate `name_mentions: {type_id: derive | off}`.
+    """Validate `name_mentions: {type_id: derive | skip}`.
 
     The overlay grammar cannot patch a shipped type, so this map is how a vault sets the mode of
     any active type, shipped or its own. A bad entry is skipped and reported; the rest apply.
