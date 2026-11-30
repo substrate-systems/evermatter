@@ -1274,9 +1274,11 @@ def test_a_save_its_own_arguments_refuse_is_refused_while_the_store_is_held_not_
 ) -> None:
     """Defect: a save that its arguments alone condemn came back queued and failed only at the replay."""
     _writer, holder = managers
+    leaf = _command(command)
+    injected = (schema_module.load_source_schema(vault),) if leaf.needs_schema else ()
     with _Hold(holder, vault):
         with pytest.raises(ValueError, match=code):
-            _send(_command(command), vault, arguments)
+            _send(leaf, vault, arguments, injected=injected)
     assert write_intake.read(vault)["items"] == []
 
 
