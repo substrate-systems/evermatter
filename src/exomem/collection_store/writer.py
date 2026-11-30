@@ -2208,6 +2208,9 @@ class CollectionWriter:
             if projection:
                 index_migrations.begin_missing(accounted, manifest.collection_id, declared)
                 published = index_migrations.backfill_batch(accounted, manifest.collection_id, limit=limit)
+                # A build that just published or failed may leave a derived folded key unbuilt; a build still
+                # running makes this a no-op.
+                index_migrations.begin_folded(accounted, manifest.collection_id, declared)
             if rollup:
                 ready = rollups.backfill_batch(accounted, manifest.collection_id, limit=limit)
             if references:
@@ -2230,6 +2233,15 @@ class CollectionWriter:
                 except collections.CollectionError:
                     continue  # the collection went away; nothing to build
                 timeline_index.seed(accounted, manifest, field)
+
+    def begin_folded_build(self, collection) -> bool:
+        """Start the targeted build of a derived folded key that the collection's ready plan lacks; True when one began."""
+        with self._mutation():
+            _, manifest, declared = self._collection(collection)
+            started = index_migrations.begin_folded(
+                index_migrations.AccountedWriter(self.connection, self._execute), manifest.collection_id, declared)
+            self._precommit(manifest)
+        return started
 
     def seed_references(self) -> None:
         """Seed warming state rows for declarations a store gained outside the create path."""

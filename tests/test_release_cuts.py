@@ -1440,3 +1440,154 @@ def test_a_decision_without_a_caller_waits_for_every_unfinished_controller_run(m
     monkeypatch.setattr(cuts.evidence, "api", api)
 
     assert cuts.schedule() == {"cut": False, "reason": "release-evidence run 7 is in_progress"}
+
+
+# --------------------------------------------------------------------------
+# The reconciliation consumes the release's user notes (scripts/release_notes_asset.py changelog)
+# --------------------------------------------------------------------------
+
+PAGE = (
+    "## [1.1.0](https://example.invalid/compare/v1.0.0...v1.1.0) (2026-01-03)\n\n\n"
+    "### Features\n\n* a technical change\n"
+)
+
+
+def note(title, sentence):
+    return f"---\ntitle: {title}\n---\n{sentence}\n"
+
+
+def notes_release(tmp_path, monkeypatch, *, new_note=True):
+    """A main whose next release, 1.1.0, was cut from `source`; a note merged after the cut waits on main.
+
+    The note code runs from the repository's own scripts, as the controller runs it from main's tree.
+    """
+    root = tmp_path / "repository"
+    for name in (
+        "scripts/release_notes_asset.py",
+        "scripts/user_notes.py",
+        "src/exomem/release_notes_format.py",
+    ):
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_bytes((ROOT / name).read_bytes())
+    files = {
+        "release-please-config.json": json.dumps({"packages": {".": {}}}),
+        ".release-please-manifest.json": json.dumps({".": "1.0.0"}),
+        "CHANGELOG.md": "# Changelog\n",
+        "plugins/cloud/generated/plugin.txt": "generated\n",
+        "plugins/claude-code/plugin.txt": "generated\n",
+        "user-notes/README.md": "for authors\n",
+        "user-notes/first.md": note("First", "The first release's change."),
+    }
+    for name, content in files.items():
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text(content)
+    repository(root)
+    commit(root, "feat: first")
+    git(root, "tag", "v1.0.0")
+    if new_note:
+        (root / "user-notes/photos.md").write_text(note("Photos keep their date", "Photos keep the date they were taken."))
+    (root / "code.txt").write_text("change\n")
+    source = commit(root, "fix: dates")
+    git(root, "checkout", "--quiet", "-b", "release-cut", source)
+    (root / ".release-please-manifest.json").write_text(json.dumps({".": "1.1.0"}))
+    release = commit(root, "chore: release 1.1.0")
+    git(root, "tag", "v1.1.0")
+    git(root, "checkout", "--quiet", "main")
+    (root / "user-notes/later.md").write_text(note("Later", "A change merged after the cut."))
+    main = commit(root, "feat: later")
+    monkeypatch.chdir(root)
+    record = {"tag": "v1.1.0", "version": "1.1.0", "source": source, "release": release}
+    # Release Please's own updaters are not installed here; they are not what these cases check.
+    monkeypatch.setattr(cuts, "version_updates", lambda config, files, version: {".release-please-manifest.json": json.dumps({".": version})})
+    monkeypatch.setattr(cuts, "check_packages", lambda root, version: None)
+    original_command = cuts.evidence.command
+    monkeypatch.setattr(
+        cuts.evidence, "command", lambda *args, **kwargs: b"" if args[0] == "uv" else original_command(*args, **kwargs)
+    )
+
+    class Subprocess:
+        """The note command runs on this interpreter; the changelog writer puts the entry under the header, as Release Please does."""
+
+        def __getattr__(self, name):
+            return getattr(subprocess, name)
+
+        def run(self, args, **kwargs):
+            if args[0] == "node":
+                value = json.loads(kwargs["input"])
+                header, _, rest = value["content"].partition("\n")
+                return subprocess.CompletedProcess(args, 0, f"{header}\n\n{value['notes']}\n{rest}", "")
+            if args[:4] == ("uv", "run", "--frozen", "python"):
+                args = (sys.executable, *args[4:])
+            return subprocess.run(args, **kwargs)
+
+    monkeypatch.setattr(cuts, "subprocess", Subprocess())
+    return root, main, record
+
+
+def projected(main, record, page):
+    """The projected tree, its changelog and its note folder, read from the projection's own clone."""
+    with cuts.reconciliation_tree(main, record, page) as (clone, tree):
+        return tree, git(clone, "show", f"{tree}:CHANGELOG.md"), git(clone, "ls-tree", "--name-only", tree, "user-notes/").split()
+
+
+def test_reconciliation_writes_the_release_notes_into_its_entry_and_deletes_only_their_files(tmp_path, monkeypatch):
+    root, main, record = notes_release(tmp_path, monkeypatch)
+
+    _, changelog, files = projected(main, record, PAGE)
+
+    heading, whats_new, features = (changelog.index(text) for text in ("## [1.1.0]", "### What's new", "### Features"))
+    assert heading < whats_new < features
+    assert "Photos keep their date" in changelog and "Photos keep the date they were taken" in changelog
+    assert "First" not in changelog and "Later" not in changelog  # another release's note, and one not released yet
+    # The released notes' files go; the note merged after the cut waits for its own release.
+    assert files == ["user-notes/README.md", "user-notes/later.md"]
+
+
+def test_a_release_without_notes_gets_no_whats_new_section(tmp_path, monkeypatch):
+    root, main, record = notes_release(tmp_path, monkeypatch, new_note=False)
+
+    _, changelog, _ = projected(main, record, PAGE)
+
+    assert "What's new" not in changelog
+    assert PAGE.strip() in changelog  # the page is the entry as it was
+
+
+def test_a_page_that_already_has_its_whats_new_section_gives_no_note_twice(tmp_path, monkeypatch):
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import release_notes_asset
+
+    root, main, record = notes_release(tmp_path, monkeypatch)
+    published = release_notes_asset.page_body(
+        PAGE, json.dumps(release_notes_asset.release_document(root, "v1.1.0"))
+    )
+    assert release_notes_asset.PAGE_MARKER in published  # the publisher has written its section on the page
+
+    _, changelog, _ = projected(main, record, published)
+
+    assert changelog.count("Photos keep their date") == 1
+    assert release_notes_asset.PAGE_MARKER not in changelog
+
+
+def test_the_projection_is_the_same_tree_before_and_after_the_publisher_edits_the_page(tmp_path, monkeypatch):
+    """check-reconciliation projects again after the publisher wrote its section; a different tree would stop the release."""
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import release_notes_asset
+
+    root, main, record = notes_release(tmp_path, monkeypatch)
+    published = release_notes_asset.page_body(
+        PAGE, json.dumps(release_notes_asset.release_document(root, "v1.1.0"))
+    )
+
+    assert projected(main, record, PAGE)[0] == projected(main, record, published)[0]
+
+
+def test_a_failing_notes_step_keeps_the_release_train_moving(tmp_path, monkeypatch):
+    """A broken note step must not stop the reconciliation, which every later cut waits for."""
+    root, main, record = notes_release(tmp_path, monkeypatch)
+    (root / "scripts/release_notes_asset.py").write_text("raise SystemExit('broken notes step')\n")
+    main = commit(root, "chore: break the notes step")
+
+    _, changelog, files = projected(main, record, PAGE)
+
+    assert PAGE.strip() in changelog and "What's new" not in changelog
+    assert "user-notes/photos.md" in files  # nothing deleted; the next reconciliation deletes it

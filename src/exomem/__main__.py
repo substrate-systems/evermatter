@@ -2888,6 +2888,7 @@ def _intake_main(argv: list[str]) -> int:
     subcommands = parser.add_subparsers(dest="command", required=True)
     list_parser = subcommands.add_parser("list", help="list queued, applying and failed saves")
     list_parser.add_argument("--limit", type=int, default=50, help="most saves to list, at most 50")
+    list_parser.add_argument("--continuation", help="the continuation from the previous page")
     show_parser = subcommands.add_parser("show", help="show one save, with its arguments")
     show_parser.add_argument("ref", help="the save's exomem://queued-write/<id> ref or its id")
     dismiss_parser = subcommands.add_parser("dismiss", help="remove one failed save")
@@ -2905,7 +2906,7 @@ def _intake_main(argv: list[str]) -> int:
     root = Path(args.vault).expanduser().resolve() if args.vault else resolve_vault()
     try:
         if args.command == "list":
-            result = write_intake.read(root, limit=args.limit)
+            result = write_intake.read(root, limit=args.limit, continuation=args.continuation)
         elif args.command == "show":
             ref = args.ref if args.ref.startswith(write_intake.REF_PREFIX) else write_intake.ref_for(args.ref)
             result = write_intake.read(root, ref=ref)

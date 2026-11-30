@@ -7144,8 +7144,51 @@ def _postfilter(
 
         if cleaned != title_projection or title_lookup.release_expired():
             return title_lookup.unavailable("QUERY_RELEASE_CHANGED")
+    # Status added below is not release-filtered content, so it comes after the title projection comparison.
+    cleaned = _release_pending_write_refs(command_name, vault_root, cleaned, request_kwargs or {})
+    if command_name == "activate_context":
+        from ..write_intake import with_unsettled_writes
+
+        # A recall reply names the caller's saves that are not confirmed, as a save reply does.
+        cleaned = with_unsettled_writes(vault_root, cleaned)
     return (canonical_governance._seal_metadata_projection(cleaned, metadata_evidence)
             if metadata_evidence is not None else cleaned)
+
+
+def _release_pending_write_refs(command, vault_root, result, arguments):
+    """Append scoped status at release without adding proposed content to the read."""
+    # nosemgrep: ep-word-set -- fixed tool names in the read protocol.
+    if command not in {"ask_memory", "activate_context", "read_memory"} or not isinstance(result, dict):
+        return result
+    refs = arguments.get("pending_write_refs")
+    direct = False
+    if command == "read_memory":
+        from ..write_intake import REF_PREFIX
+
+        path = arguments.get("path")
+        if isinstance(path, str) and path.startswith(REF_PREFIX):
+            refs, direct = [path], True
+    if refs is None:
+        return result
+    from ..write_intake import MODE, pending_refs
+
+    pending = pending_refs(vault_root, refs, principal=effective_principal())
+    result = {**result, "pending_write_refs": pending}
+    if direct:
+        from .. import capabilities
+
+        # The read reports only waiting saves, so every summary names the receipt route that gives the outcome.
+        # Each summary is the same for every ref in its state, so the reply differs only where the status does.
+        route = capabilities.active_call_text("review_memory", {"mode": MODE})
+        if pending is None:
+            summary = (f"Evermatter could not read whether this save is still waiting. "
+                       f"Check it with {route} and this ref.")
+        elif pending:
+            summary = f"Evermatter accepted this save and it is still waiting. Check its outcome with {route} and this ref."
+        else:
+            summary = f"No save of yours is waiting under this ref. Check whether it landed with {route} and this ref."
+        result["user_summary"] = summary
+    return result
 
 
 #: An error's human-readable payload, wherever the codebase parks it —
@@ -7546,6 +7589,8 @@ _SELECTOR_ADAPTERS: dict[tuple[str, str], dict[str, str]] = {
         "download": "binary",
         # A cancellation releases this session's held uploads; `invocation_writes_outside_writer` keeps it off the lease.
         "cancel": "mutation",
+        # A status read returns only the bound session's own record fields.
+        "status": "structure",
     },
     ("process_media", "operation"): {
         "process": "mutation",

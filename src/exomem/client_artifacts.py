@@ -20,6 +20,7 @@ from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path, PurePosixPath
 from queue import Empty, Queue
+from typing import Any
 from urllib.parse import urljoin, urlsplit
 
 from . import (
@@ -477,6 +478,8 @@ def stage_artifact(
     vault_root: Path | None = None,
     lane: str | None = None,
     index: int = 0,
+    directory: Path | None = None,
+    reserve_bytes: Callable[[int], None] | None = None,
 ) -> StagedArtifact:
     """Download one handle to a private temporary file before vault mutation.
 
@@ -490,16 +493,25 @@ def stage_artifact(
     if diarize is not None and not isinstance(diarize, bool):
         raise SafeFetchError("INVALID_FILE", "diarize must be true or false")
     tracks = _declared_tracks(file.get("tracks"))
-    if is_held_reference(file.get("download_url")):
+    held_input = is_held_reference(file.get("download_url"))
+    cloud = not held_input and cloud_mode_enabled()
+    if directory is not None and (held_input or cloud):
+        raise SafeFetchError("INTAKE_INPUTS_UNAVAILABLE", "this original has no intake custody handoff")
+    if held_input:
         artifact = _redeem_held(file, budget, vault_root=vault_root, lane=lane)
-    elif cloud_mode_enabled():
+    elif cloud:
         from .cloud_artifact_transport import stage_cloud_artifact
 
         artifact = stage_cloud_artifact(
             file, budget, index=index, lane=lane, batch_deadline=batch_deadline
         )
-    else:
+    elif directory is None:
         artifact = stage_direct_artifact(file, budget, batch_deadline=batch_deadline)
+    else:
+        artifact = stage_direct_artifact(
+            file, budget, batch_deadline=batch_deadline, directory=directory, reserve_bytes=reserve_bytes,
+            staging_vault=vault_root,
+        )
     if diarize is not None:
         artifact = replace(artifact, diarize=diarize)
     return artifact if tracks is None else replace(artifact, tracks=tracks)
@@ -527,6 +539,9 @@ def stage_direct_artifact(
     batch_deadline: float | None = None,
     allowed_ports: frozenset[int] | None = None,
     cancelled: threading.Event | None = None,
+    directory: Path | None = None,
+    reserve_bytes: Callable[[int], None] | None = None,
+    staging_vault: Path | None = None,
 ) -> StagedArtifact:
     """Canonical safe fetch, also used by the isolated artifact broker."""
     file_id = _file_id(file)
@@ -620,7 +635,8 @@ def stage_direct_artifact(
                     if isinstance(error, SafeFetchError):
                         raise
                     raise SafeFetchError("SAFE_FETCH_FAILED", "download response is invalid") from error
-            fd, raw_path = tempfile.mkstemp(prefix="exomem-artifact-")
+            destination_dir = {} if directory is None else {"dir": directory}
+            fd, raw_path = tempfile.mkstemp(prefix="exomem-artifact-", **destination_dir)
             destination = Path(raw_path)
             try:
                 os.chmod(destination, 0o600)
@@ -631,6 +647,12 @@ def stage_direct_artifact(
             try:
                 try:
                     with os.fdopen(fd, "wb") as output:
+                        sink = output
+                        if staging_vault is not None:
+                            from .media_capacity import MeteredSink
+
+                            sink = MeteredSink(staging_vault, output, device=os.fstat(output.fileno()).st_dev,
+                                               size=declared_size or budget.max_file_bytes)
                         while True:
                             if cancelled is not None and cancelled.is_set():
                                 raise SafeFetchError("SAFE_FETCH_FAILED", "download retrieval cancelled")
@@ -646,8 +668,10 @@ def stage_direct_artifact(
                                 break
                             written += len(block)
                             budget.validate_content_length(written)
+                            if reserve_bytes is not None:
+                                reserve_bytes(len(block))
                             digest.update(block)
-                            output.write(block)
+                            sink.write(block)
                             deadline = min(
                                 budget.extended(file_deadline, written),
                                 budget.extended(call_deadline, budget.total_bytes + written),
@@ -704,6 +728,19 @@ def _refused_before_commit(error: OpError, *, body_started: bool) -> bool:
         and error.code == "MUTATION_BUSY"
         and error.details.get("committed") is False
     )
+
+
+def store_busy_refusal(error: OpError) -> OpError:
+    """Add a file capture's resend answer to a collection-store busy refusal, keeping its own remedy.
+
+    It claims nothing about what was saved: the store's `committed: false` covers its one refused
+    call, not the files that the capture committed before it, so the refusal carries `committed: null`.
+    """
+    if error.code != "COLLECTION_STORE_BUSY":
+        return error
+    resend = "Send the same files again; a file already kept comes back `already_stored`."
+    return OpError(error.code, f"{error.message} — {resend}", details={**error.details, "committed": None},
+                   remediation=" ".join(part for part in (error.remediation, resend) if part))
 
 
 #: The three terminal states one preserved file can end in. `outcome` mirrors
@@ -1770,6 +1807,55 @@ def capture_source_artifacts(
             "summary": {"stored": 0, "failed": len(files)},
         }
 
+    from .write_intake_inputs import BorrowedSource, attempt, current_source_attempt
+
+    if (manifest := current_source_attempt(vault_root)) is not None:
+        if isinstance(manifest, BorrowedSource):
+            return _commit_staged_sources(
+                vault_root, source_schema=source_schema, title=title, staged=manifest.files,
+                outcomes=manifest.refusals, source_fields=source_fields, import_key=import_key,
+            )
+        with attempt(vault_root, manifest) as prepared:
+            outcomes = _source_attempt_outcomes(files, manifest, prepared)
+            return _commit_staged_sources(
+                vault_root, source_schema=source_schema, title=title, staged=prepared,
+                outcomes=outcomes, source_fields=source_fields, import_key=import_key,
+            )
+
+    staged, outcomes = stage_source_inputs(vault_root, files)
+    return _commit_staged_sources(
+        vault_root, source_schema=source_schema, title=title, staged=staged, outcomes=outcomes,
+        source_fields=source_fields, import_key=import_key,
+    )
+
+
+def _source_attempt_outcomes(
+    files: list[Mapping[str, object]], manifest: Mapping[str, Any], prepared: Mapping[int, StagedArtifact],
+) -> list[dict | None]:
+    unavailable = SafeFetchError("INTAKE_INPUTS_UNAVAILABLE", "the retained originals do not match the save")
+    outcomes: list[dict | None] = [None] * len(files)
+    for entry in manifest.get("refused", ()):
+        index = entry.get("index")
+        if type(index) is not int or not 0 <= index < len(files) or index in prepared or outcomes[index] is not None:
+            raise unavailable
+        if entry.get("outcome") != "failed" or entry.get("file_id") != str(files[index].get("file_id") or ""):
+            raise unavailable
+        outcomes[index] = _failed(entry["file_id"], SafeFetchError(entry["code"], entry["reason"]))
+    if prepared.keys() != {index for index, outcome in enumerate(outcomes) if outcome is None} or any(
+        _file_id(files[index]) != artifact.file_id for index, artifact in prepared.items()
+    ):
+        raise unavailable
+    return outcomes
+
+
+def stage_source_inputs(
+    vault_root: Path,
+    files: list[Mapping[str, object]],
+    *,
+    directory: Path | None = None,
+    reserve_bytes: Callable[[int], None] | None = None,
+) -> tuple[dict[int, StagedArtifact], list[dict | None]]:
+    """Stage one validated list of Source handles with its file-by-file refusals."""
     budget = fetch_budget()
     batch_deadline = _monotonic() + _BATCH_DEADLINE_SECONDS
     staged: dict[int, StagedArtifact] = {}
@@ -1783,17 +1869,15 @@ def capture_source_artifacts(
             if not isinstance(file.get("download_url"), str) or not file["download_url"].strip():
                 raise SafeFetchError("INVALID_FILE", "download_url is required")
             _content_type(file.get("mime_type"))
+            target = {} if directory is None else {"directory": directory, "reserve_bytes": reserve_bytes}
             staged[index] = stage_artifact(
-                file, budget, batch_deadline=batch_deadline, vault_root=vault_root, lane="source", index=index
+                file, budget, batch_deadline=batch_deadline, vault_root=vault_root, lane="source", index=index, **target,
             )
         except SafeFetchError as error:
             file_id = str(file.get("file_id") or "") if isinstance(file, Mapping) else ""
             outcomes[index] = _failed(file_id, error)
 
-    return _commit_staged_sources(
-        vault_root, source_schema=source_schema, title=title, staged=staged, outcomes=outcomes,
-        source_fields=source_fields, import_key=import_key,
-    )
+    return staged, outcomes
 
 
 def _commit_staged_sources(

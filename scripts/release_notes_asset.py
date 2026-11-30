@@ -2,7 +2,7 @@
 
 The notes come from the same two definitions as the cell image's notes file: `scripts/user_notes.py`
 gives each note to the first release that contains it, and `src/exomem/release_notes_format.py` is the
-file format. This script adds no second assignment and no second serialiser. Two subcommands:
+file format. This script adds no second assignment and no second serialiser. Three subcommands:
 
   missing  Prints the tags of the releases that have no `release-notes.json`, one per line, at most 40 a run:
            the release `--also` names (which may be older), then the releases published since the start of
@@ -10,6 +10,9 @@ file format. This script adds no second assignment and no second serialiser. Two
            page holds only releases older than that start. What a run leaves, the next run takes.
            `--only` names one release and reads no list: a run on a release tag serves that release alone, so
            its older generator and escaping never reach a newer release's permanent file and page section.
+  changelog  Prints, as JSON, a release's changelog entry with its "What's new" section below the version
+           heading, and the note files that the release ships, which its reconciliation deletes
+           (scripts/release_cuts.py). It reads the release page's body from stdin.
   publish  For each tag given, builds that release's notes from its tag's tree, starts its page with a
            "What's new" section when it has notes, then uploads the file. Page first, so a release that
            has the file has its page. A tag that fails does not stop the others; the run then fails.
@@ -20,13 +23,14 @@ notes, so a missing file always means the notes are missing and never that there
 read from the release tag's tree, and the file is built with the code of the revision that runs this
 script, so a file healed later has the format that revision writes.
 
-`publish` needs the full history and the version tags, as `generate` does, and imports what it imports
+`publish` and `changelog` need the full history and the version tags, as `generate` does, and import what it imports
 (markdown-it-py and PyYAML read the note shape). `missing` needs only the standard library and `gh`.
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import re
 import string
@@ -66,15 +70,17 @@ def _run(*command: str) -> str:
     ).stdout
 
 
-def release_document(repo: Path, tag: str) -> dict:
+def release_document(repo: Path, tag: str, head: str | None = None) -> dict:
     """The notes file of the release at `tag`: its own entry, or an empty list when it has no notes.
 
-    `generate` reads the notes of the tag's own tree, so a release gets the notes it shipped with, and
-    ranks that release first among those with notes, so its 20-release limit never cuts it off. The
-    older releases it also returns are dropped here. The format is that of the code running this script.
+    `head` is the release's commit, by default the tag itself. `generate` reads the notes of that tree, so a
+    release gets the notes it shipped with, and ranks that release first among those with notes, so its
+    20-release limit never cuts it off. The older releases it also returns are dropped here. The format is
+    that of the code running this script.
     """
     fmt = user_notes._notes_format()
-    everything = user_notes.generate(repo, tag.removeprefix("v"), head=f"refs/tags/{tag}")  # it refuses a shallow clone
+    # keep=1: the release ranks first, so its own tree completes it and no older tag is read. It refuses a shallow clone.
+    everything = user_notes.generate(repo, tag.removeprefix("v"), head=head or f"refs/tags/{tag}", keep=1)
     own = fmt.version_text(fmt.parse_version(tag.removeprefix("v")))
     return {**everything, "releases": [entry for entry in everything["releases"] if entry["version"] == own]}
 
@@ -96,13 +102,16 @@ def _plain(text: str) -> str:
     return "".join(f"\\{char}" if char in string.punctuation else char for char in broken)  # last, so a space never comes between a backslash and its mark
 
 
-def whats_new_section(release) -> str:
-    """The section for one release of the notes format: the marker, a heading and one list item per note."""
+def whats_new_section(release, level: int = 2) -> str:
+    """The section for one release of the notes format: a heading at `level` and one list item per note.
+
+    The release page and the changelog entry both show it, so a note reads the same in both.
+    """
     items = [
         f"- **{_plain(note.title)}**\n\n  {_plain(note.text)}" if note.title else f"- {_plain(note.text)}"
         for note in release.notes
     ]
-    return "\n\n".join([PAGE_MARKER, "## What's new", *items])
+    return "\n\n".join(["#" * level + " What's new", *items])
 
 
 def page_body(body: str, notes_text: str) -> str:
@@ -113,8 +122,53 @@ def page_body(body: str, notes_text: str) -> str:
     releases = user_notes._notes_format().parse_document(notes_text)  # the cell's reader: a file it refuses starts no page
     if not releases or PAGE_MARKER in body:
         return body
-    section = whats_new_section(releases[0])  # the file holds this release alone
+    section = f"{PAGE_MARKER}\n\n{whats_new_section(releases[0])}"  # the file holds this release alone
     return f"{section}\n\n{body}" if body.strip() else f"{section}\n"
+
+
+def without_page_section(body: str) -> str:
+    """`body` without the What's new section that `page_body` put on it, or `body` itself when it has none.
+
+    The marker finds the section, as `page_body` finds it; CommonMark says where the section's list ends,
+    so no code reads the heading's words or the notes.
+    """
+    if PAGE_MARKER not in body:
+        return body
+    from markdown_it import MarkdownIt
+
+    lines = body.splitlines(keepends=True)
+    tokens = MarkdownIt("commonmark").parse(body)
+    marker = (index for index, token in enumerate(tokens) if token.type == "html_block" and token.content.strip() == PAGE_MARKER)
+    start = next(marker, None)
+    if start is None:  # the marker's text inside other content is not the section that page_body wrote
+        return body
+    end = next((token.map[1] for token in tokens[start:] if token.type == "bullet_list_open"), tokens[start].map[1])
+    before, after = "".join(lines[: tokens[start].map[0]]), "".join(lines[end:]).lstrip("\n")
+    return f"{before.rstrip()}\n\n{after}" if before.strip() else after
+
+
+def changelog_entry(repo: Path, release: str, version: str, page: str) -> str:
+    """The changelog entry of release `version` at commit `release`: its page `page`, with its What's new section below the version heading.
+
+    The section comes from git (the release's tree and history), never from the page, so every projection of the
+    entry is the same whether or not the page has its own section yet; that section is taken out, so no note shows
+    twice. A release with no notes gets no section.
+    """
+    with contextlib.redirect_stdout(sys.stderr):  # a note's warning stays out of the JSON that `changelog` prints
+        document = release_document(repo, f"v{version}", head=release)
+    entry = without_page_section(page)
+    releases = user_notes._notes_format().parse_document(json.dumps(document))
+    if not releases:
+        return entry
+    section = whats_new_section(releases[0], level=3)
+    from markdown_it import MarkdownIt
+
+    heading = next((token for token in MarkdownIt("commonmark").parse(entry) if token.type == "heading_open"), None)
+    lines = entry.splitlines(keepends=True)
+    cut = heading.map[1] if heading is not None else 0
+    top, rest = "".join(lines[:cut]).rstrip("\n"), "".join(lines[cut:]).lstrip("\n")
+    # Release Please leaves two blank lines before each section of an entry.
+    return "\n\n\n".join(part for part in (top, section, rest.rstrip("\n")) if part) + "\n"
 
 
 def previous_month_start(now: datetime) -> datetime:
@@ -261,7 +315,22 @@ def main(argv: Sequence[str] | None = None) -> int:
     build.add_argument("--directory", type=Path, default=Path("release-notes"), help="where to build each release's files")
     build.add_argument("--dry-run", action="store_true", help="build and read; write nothing to GitHub")
 
+    entry = commands.add_parser("changelog", help="print a release's changelog entry and the note files it releases, as JSON; the page body is read from stdin")
+    entry.add_argument("--repo", type=Path, default=Path("."), help="a full clone with the version tags")
+    entry.add_argument("--version", required=True, help="the release's version, X.Y.Z")
+    entry.add_argument("--release", required=True, help="the release's commit")
+    entry.add_argument("--source", required=True, help="the commit the release was cut from")
+    entry.add_argument("--base", default="HEAD", help="the tree whose released note files are listed")
+
     args = parser.parse_args(argv)
+    if args.command == "changelog":
+        page = sys.stdin.buffer.read().decode("utf-8")  # bytes, so the page's own line endings survive
+        result = {
+            "entry": changelog_entry(args.repo, args.release, args.version, page),
+            "released": user_notes.released_paths(args.repo, args.base, args.source),
+        }
+        sys.stdout.write(json.dumps(result, ensure_ascii=False) + "\n")
+        return 0
     if args.command == "missing":
         try:
             print_missing(args.only or args.also, sweep=args.only is None)

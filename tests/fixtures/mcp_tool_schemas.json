@@ -753,6 +753,7 @@
             "episodes.inspect",
             "episodes.candidates",
             "episodes.coverage",
+            "uploads.status",
             "schema.inspect",
             "schema.preview",
             "schema.history",
@@ -1137,11 +1138,10 @@
     }
   },
   "read_page": {
-    "description": "Read one page by title or id. part units lists observations with the ids the edit tools take; ids change on edit, so read again before a second edit.",
+    "description": "Read one page by title, id or save ref. part units lists observations with the ids the edit tools take; ids change on edit, so read again before a second edit.",
     "inputSchema": {
       "properties": {
         "page": {
-          "description": "Page title or id.",
           "type": "string"
         },
         "part": {
@@ -1160,7 +1160,7 @@
         },
         "options": {
           "type": "object",
-          "description": "Rare settings: links, frontmatter_only, include_raw, unit_ref, offset, expand_embeds, relationship_limit, relationship_after."
+          "description": "Rare settings: links, frontmatter_only, include_raw, unit_ref, offset, expand_embeds, relationship_limit, relationship_after, pending_write_refs."
         }
       },
       "required": [
@@ -1190,7 +1190,7 @@
         },
         "continuity": {
           "type": "string",
-          "description": "The continuity value of your last recall in this conversation, unchanged; omit in a new one."
+          "description": "Your last recall's continuity value, unchanged; omit in a new conversation."
         },
         "anchor": {
           "type": "string",
@@ -1202,15 +1202,15 @@
         },
         "client": {
           "type": "string",
-          "description": "Your application's name, lowercase. Optional."
+          "description": "Your app's name, lowercase."
         },
         "session": {
           "type": "string",
-          "description": "Your conversation id, if any. Optional."
+          "description": "Conversation id, if any."
         },
         "workspace": {
           "type": "string",
-          "description": "Your project, if any. Optional."
+          "description": "Project, if any."
         },
         "conversation": {
           "additionalProperties": false,
@@ -1248,7 +1248,7 @@
               "type": "array"
             },
             "refs": {
-              "description": "Canonical page references already read.",
+              "description": "Canonical page refs already read.",
               "items": {
                 "maxLength": 1024,
                 "type": "string"
@@ -1282,12 +1282,18 @@
         },
         "response_detail": {
           "default": "compact",
-          "description": "compact (default) returns what you need; full adds diagnostics for debugging.",
+          "description": "compact (default) fits most calls; full adds debugging diagnostics.",
           "enum": [
             "compact",
             "full"
           ],
           "type": "string"
+        },
+        "pending_write_refs": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         }
       },
       "type": "object"
@@ -1607,7 +1613,7 @@
         },
         "options": {
           "type": "object",
-          "description": "Rare settings: mode, rerank, scope, relations, categories, kinds."
+          "description": "Rare settings: mode, rerank, scope, relations, categories, kinds, pending_write_refs."
         },
         "deep": {
           "type": "boolean",
@@ -1726,7 +1732,7 @@
     }
   },
   "upload_files": {
-    "description": "Get a way to send a file too large to attach, then follow next_action. Evidence with scope and category is saved on arrival; other files wait for save_source or save_evidence.",
+    "description": "Keep attached files, or get a way to send a file too large to attach. With `files`, evidence with scope and category is saved as save_evidence saves it; other files go to save_source or save_evidence. Without `files`, follow the reply's next step.",
     "inputSchema": {
       "properties": {
         "lane": {
@@ -1763,6 +1769,47 @@
         },
         "description": {
           "type": "string"
+        },
+        "files": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "download_url": {
+                "type": "string"
+              },
+              "file_id": {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              "mime_type": {
+                "maxLength": 255,
+                "type": "string"
+              },
+              "file_name": {
+                "type": "string"
+              },
+              "diarize": {
+                "type": "boolean",
+                "description": "Request or skip speaker labels for this audio or video file."
+              },
+              "tracks": {
+                "items": {
+                  "type": "object"
+                },
+                "maxItems": 16,
+                "type": "array",
+                "description": "Separate microphones, as media.process takes `tracks`: [{name, stream, channel}]."
+              }
+            },
+            "required": [
+              "download_url",
+              "file_id"
+            ],
+            "type": "object"
+          },
+          "type": "array",
+          "description": "Attached files, up to eight."
         },
         "detail": {
           "enum": [

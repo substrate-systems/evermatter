@@ -34,7 +34,7 @@ The pull request check SHALL fail a pull request whose title type is `feat`, `fi
 
 ### Requirement: Notes belong to the release that first contains them
 
-The release build SHALL assign each note to the earliest version tag whose history contains the commit that added the note's file, and a note in no tag to the version being built. It SHALL write the notes as JSON with `schema` 2 and `releases`, each with `version`, `released_on` and `notes`, a list of `{title, text}`, newest first, keeping the 20 newest releases that have notes. No release step SHALL edit or delete a note file.
+The release build SHALL assign each note to the earliest version tag whose history contains the commit that added the note's file, and a note in no tag to the version being built. It SHALL write the notes as JSON with `schema` 2 and `releases`, each with `version`, `released_on` and `notes`, a list of `{title, text}`, newest first, keeping the 20 newest releases that have notes.
 
 #### Scenario: Two releases with notes
 
@@ -55,6 +55,20 @@ The release build SHALL assign each note to the earliest version tag whose histo
 
 - **WHEN** a release contains no new note file
 - **THEN** the file lists no entry for that release
+
+### Requirement: A release moves its notes into its changelog entry
+
+Each release's reconciliation SHALL write the release's notes into a "What's new" section below the version heading of its changelog entry, built from git, and SHALL delete their files. The release build SHALL read released notes from the release tags' trees. The pull-request check SHALL refuse a note added under a file name that the base's history already added.
+
+#### Scenario: A release with notes is reconciled
+
+- **WHEN** the reconciliation of 1.3.0 runs and two notes belong to 1.3.0
+- **THEN** its changelog entry lists both under "What's new", their files are deleted, and the notes file still lists them under 1.3.0
+
+#### Scenario: A note re-added under a released name
+
+- **WHEN** a pull request adds `user-notes/photos.md` and a released note's file had that name
+- **THEN** the check fails and tells the author to choose another file name
 
 ### Requirement: The cell image carries its notes
 

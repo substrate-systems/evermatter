@@ -48,6 +48,7 @@ from exomem import (
     freshness,
     graph_drain,
     lexstore,
+    media_bindings,
     media_jobs,
     media_replicas,
     media_store,
@@ -1472,6 +1473,8 @@ def test_a_media_store_offload_publishes_its_reference_through_the_served_door(
     boundary, so the original never records its stored copy and can never be evicted."""
     (stored / PICTURE).write_bytes(PICTURE_BYTES)
     importer.Importer(stored).import_paths([PICTURE])
+    # The watcher's reconcile thread makes the allowance's projection current; this test runs no watcher.
+    assert media_bindings.recover(stored)
 
     reference = _offload(stored, stored / PICTURE)
 
@@ -1486,6 +1489,8 @@ def test_a_quarantined_eviction_pointer_waits_for_a_busy_boundary_before_repair(
     """Preserve the pointer and bytes while the served boundary is busy, then publish a verified replacement."""
     (stored / PICTURE).write_bytes(PICTURE_BYTES)
     importer.Importer(stored).import_paths([PICTURE])
+    # The watcher's reconcile thread makes the allowance's projection current; this test runs no watcher.
+    assert media_bindings.recover(stored)
     reference = _offload(stored, stored / PICTURE)
     # The stored copy is gone. Eviction leaves its pointer for the repair worker.
     (Path(selected_store[0]["root"]) / reference.object / reference.version).unlink()

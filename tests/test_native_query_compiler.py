@@ -2,6 +2,7 @@
 
 import sqlite3
 from contextlib import closing
+from dataclasses import replace
 from uuid import UUID
 
 import pytest
@@ -9,8 +10,8 @@ from sqlalchemy.dialects.sqlite import dialect
 
 from exomem import item_keys
 from exomem.collection_store import connection, native_layout, native_metadata
-from exomem.collection_store.query_indexes import build_projection_plan
-from exomem.query_engine import typed_sql
+from exomem.collection_store.query_indexes import build_projection_plan, folded_index
+from exomem.query_engine import ir, typed_sql
 from exomem.query_engine.indexes import IndexKey, IndexSpec
 from exomem.query_engine.ordered_seeks import Seek
 from exomem.query_engine.runtime import QueryError
@@ -186,3 +187,68 @@ def test_an_ordered_table_refuses_a_key_outside_one_to_320_bytes(ordered_rows, s
     conn.execute("INSERT INTO item_rows VALUES(99)")
     with pytest.raises(sqlite3.IntegrityError, match="CHECK"):
         conn.execute(str(compiled), tuple(parameters[name] for name in compiled.positiontup))
+
+
+TITLES = {1: "The Glass Harbor", 2: "Straße", 3: "Strasse", 4: "THE  GLASS\tHARBOR ", 5: "The Glass Harbour", 6: None}
+
+
+@pytest.fixture
+def titled_rows(tmp_path):
+    """Rows with an exact title index and the folded one, plus a plan with only the exact one."""
+    fields = {"title": {"type": "string"}}
+    with closing(connection._connect(str(tmp_path / "titles.sqlite"))) as conn:
+        conn.execute("CREATE TABLE item_rows(row_id INTEGER PRIMARY KEY) STRICT")
+        native_metadata.install(conn, canonical=False)
+        layout = native_layout.build(CID, 7, {"title": FieldSpec("string")}, identity="uuid16")
+        exact = (IndexSpec("by_title", (IndexKey("title"),)),)
+        plan = build_projection_plan(CID, fields, (*exact, folded_index("title")), generation=13, payload_layout=layout)
+        compiled = plan.upsert.compile(dialect=dialect())
+        for statement in plan.ddl:
+            conn.execute(statement)
+        conn.execute("BEGIN")
+        for row_id, title in TITLES.items():
+            conn.execute("INSERT INTO item_rows VALUES(?)", (row_id,))
+            parameters = plan.parameters(conn, row_id, str(UUID(int=row_id)), 1, {} if title is None else {"title": title})
+            conn.execute(str(compiled), tuple(parameters[name] for name in compiled.positiontup))
+        conn.commit()
+        yield conn, plan, build_projection_plan(CID, fields, exact, generation=14, payload_layout=layout)
+
+
+def titled(op, value):
+    declarations = {CID: {"domain": "collections", "type": "sample", "vault": "fixture",
+                          "fields": {"item_key": {"type": "string"}, "title": {"type": "string"}}}}
+    result = normalize_query({"version": 1, "where": {"field": "title", "op": "eq", "value": value},
+                              "order_by": [{"field": "item_key"}], "page": {"limit": 10}},
+                             collection=CID, declarations=declarations)
+    assert not result.findings, result.findings
+    return replace(result.query, where=replace(result.query.where, op=op))
+
+
+def test_folded_equality_seeks_the_folded_index_and_ordinary_equality_stays_exact(titled_rows):
+    """Defect: a title lookup that misses a namesake by case or spacing, or that equates `Straße` with `Strasse`."""
+    conn, plan, _ = titled_rows
+    exact_index, folded_name = plan.index_names
+    for literal in ("The Glass Harbor", "the  glass harbor ", "THE GLASS HARBOR"):
+        compiled = typed_sql.compile_rows(titled(ir.FOLDED_EQ, literal), plan, as_of=AS_OF)
+        rows, explain = physical_page(conn, plan, compiled, limit=10)
+        assert [row[0] for row in rows] == [1, 4], literal
+        assert compiled.usable_index == folded_name and compiled.page_bound
+        assert any(folded_name in line and "SEARCH" in line for line in explain), explain
+    strasse = typed_sql.compile_rows(titled(ir.FOLDED_EQ, "Strasse"), plan, as_of=AS_OF)
+    assert [row[0] for row in physical_page(conn, plan, strasse, limit=10)[0]] == [3]
+    exact = typed_sql.compile_rows(titled("eq", "The Glass Harbor"), plan, as_of=AS_OF)
+    assert [row[0] for row in physical_page(conn, plan, exact, limit=10)[0]] == [1]
+    assert exact.usable_index == exact_index
+
+
+def test_folded_equality_has_no_other_index_to_use_and_the_public_language_refuses_it(titled_rows):
+    """Defect: `folded_eq` served from an exact key gives silently wrong matches, or reaches users as a query operator."""
+    _, _, exact_only = titled_rows
+    with pytest.raises(QueryError) as refused:
+        typed_sql.compile_rows(titled(ir.FOLDED_EQ, "The Glass Harbor"), exact_only, as_of=AS_OF)
+    assert refused.value.code == "QUERY_UNSUPPORTED"
+    declarations = {CID: {"domain": "collections", "type": "sample", "vault": "fixture",
+                          "fields": {"item_key": {"type": "string"}, "title": {"type": "string"}}}}
+    result = normalize_query({"version": 1, "where": {"field": "title", "op": ir.FOLDED_EQ, "value": "x"},
+                              "page": {"limit": 10}}, collection=CID, declarations=declarations)
+    assert result.findings and result.query is None
