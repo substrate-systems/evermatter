@@ -208,7 +208,7 @@ class Runner:
         for edge in found:
             bindings.append(edge)
             bound.add(edge.dependent)
-            if edge.target is not None and edge.target not in members:
+            if edge.target is not None and edge.target != lineage_bindings.AMBIGUOUS and edge.target not in members:
                 targets[edge.target] = None
         return bound
 

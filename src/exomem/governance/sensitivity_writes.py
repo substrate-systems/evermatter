@@ -149,16 +149,10 @@ def holds_classes(root: Path, rel: str, frontmatter: dict, content_hash: str | N
     Inherited classes come from the store's proof for this exact representation. A page the store cannot prove
     counts as holding classes, because a missing prompt would let the next write drop them.
     """
-    from .. import page_fields
-    from ..vault_store import mode
+    from ..vault_store import mode, sensitivity_legacy
     from . import membership
 
-    def listed(field: str) -> set[str]:
-        value = frontmatter.get(field)
-        return {item for item in value if isinstance(item, str)} if isinstance(value, list | tuple) else set()
-
-    mask = listed(sensitivity_classes.MASK_FIELD)
-    if listed(sensitivity_classes.FIELD) or listed(page_fields.INHERITED_SENSITIVITY_FIELD) - mask:
+    if sensitivity_legacy.authored_classes(root, frontmatter):
         return True
     if content_hash is None or not mode.store_mode_active(root):
         # Only the store derives inherited classes; a file vault has none beyond the page's own fields.

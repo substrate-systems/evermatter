@@ -330,7 +330,7 @@ def test_only_the_owner_changes_which_relations_pass_classes_on_under_a_class_po
 ) -> None:
     from types import SimpleNamespace
 
-    from exomem.governance import policy, raw_protection
+    from exomem.governance import egress, policy, raw_protection
     from exomem.vocabulary import registry, registry_spec
 
     spec = registry_spec("relations")
@@ -342,4 +342,9 @@ def test_only_the_owner_changes_which_relations_pass_classes_on_under_a_class_po
         registry._refuse_claim_rule_change(tmp_path, spec, None, inheriting)
     registry._refuse_claim_rule_change(tmp_path, spec, None, plain)
     monkeypatch.setattr(raw_protection, "is_owner", lambda _who: True)
+    # A fenced owner connector is restricted, so it cannot widen what passes classes on either.
+    monkeypatch.setattr(egress, "caller_restricted", lambda _root, principal: True)
+    with pytest.raises(registry.RegistryError, match="SENSITIVITY_CLAIM_RULE_OWNER_ONLY"):
+        registry._refuse_claim_rule_change(tmp_path, spec, None, inheriting)
+    monkeypatch.setattr(egress, "caller_restricted", lambda _root, principal: False)
     registry._refuse_claim_rule_change(tmp_path, spec, None, inheriting)

@@ -1170,22 +1170,22 @@ def _check_sensitivity_lineage(vault_root: Path | None) -> DoctorCheck | None:
             )
     except (OSError, RuntimeError, sqlite3.Error) as error:
         return _check("sensitivity_lineage", "warn", f"Sensitivity lineage could not be read: {error}")
-    counts = {"untracked": len(found.untracked), "unresolved": len(found.unresolved), "stale": len(found.stale)}
+    counts = found.counts
     if not any(counts.values()):
         return _check("sensitivity_lineage", "pass", "Every classified page is in the graph and every page's classes are proven.")
     parts = []
-    if found.untracked:
-        parts.append(f"{len(found.untracked)} classified page(s) outside the graph, whose classes reach no page that cites them")
-    if found.unresolved:
-        parts.append(f"{len(found.unresolved)} page(s) whose classes are unknown, withheld from class-policy readers")
-    if found.stale:
-        parts.append(f"{len(found.stale)} rewritten page(s) waiting to have their classes derived again")
+    if counts["untracked"]:
+        parts.append(f"{counts['untracked']} classified page(s) outside the graph, whose classes reach no page that cites them")
+    if counts["unresolved"]:
+        parts.append(f"{counts['unresolved']} page(s) whose classes are unknown, withheld from class-policy readers")
+    if counts["stale"]:
+        parts.append(f"{counts['stale']} rewritten page(s) waiting to have their classes derived again")
     return _check(
         "sensitivity_lineage", "warn", "; ".join(parts) + ".",
         "Move a classified page into an indexed Knowledge Base folder or clear its class; verify or drop an unresolved "
         "page's legacy citations; edit or re-save a page that waits, so its classes are derived again.",
-        details={**counts, "untracked_paths": list(found.untracked[:20]), "unresolved_paths": list(found.unresolved[:20]),
-                 "stale_paths": list(found.stale[:20])},
+        details={**counts, "untracked_paths": list(found.untracked), "unresolved_paths": list(found.unresolved),
+                 "stale_paths": list(found.stale)},
     )
 
 

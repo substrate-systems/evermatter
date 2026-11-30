@@ -130,8 +130,38 @@ def plan(
     identity_of = {write.path: (held.get(write.moved_from or write.path) or _NONE).identity for write in graph}
     live = _bindings(tx, [identity for identity in identity_of.values() if identity])
 
+    # Every path the plan resolves reads its lifetime from one batched lookup, so a rename across many citers
+    # costs one query, not one per link.
+    lifetimes: dict[str, page_lifetimes.Lifetime | None] = {path: page for path, page in held.items()}
+    held_paths: dict[str, str | None | vault.AmbiguousWikilinkError] = {}
+
+    def held_path(reference: str) -> str | None:
+        if reference not in held_paths:
+            try:
+                held_paths[reference] = _held_path(visibility, moves, reference)
+            except vault.AmbiguousWikilinkError as error:
+                held_paths[reference] = error
+        found = held_paths[reference]
+        if isinstance(found, vault.AmbiguousWikilinkError):
+            raise found
+        return found
+
+    def lifetime(path: str) -> page_lifetimes.Lifetime | None:
+        if path not in lifetimes:
+            lifetimes[path] = page_lifetimes.by_path(tx, [path]).get(path)
+        return lifetimes[path]
+
+    def identity_for(reference: str) -> str | None:
+        """The store identity a reference names at this snapshot, following the batch's moves."""
+        try:
+            path = held_path(reference)
+        except vault.AmbiguousWikilinkError:
+            return None
+        page = lifetime(path) if path is not None else None
+        return page.identity if page is not None else None
+
     def same_page(old_target: str, new_target: str) -> bool:
-        old, new = _identity_for(tx, visibility, moves, old_target), _identity_for(tx, visibility, moves, new_target)
+        old, new = identity_for(old_target), identity_for(new_target)
         return old is not None and old == new
 
     resolved: dict[str, str | None] = {}
@@ -141,23 +171,21 @@ def plan(
         if claim not in resolved:
             # The snapshot predates the batch's moves: a page is still held at the path it moves from.
             try:
-                path = _held_path(visibility, moves, spelled.get(claim, claim))
+                path = held_path(spelled.get(claim, claim))
             except vault.AmbiguousWikilinkError:
-                # The writer could mean either page, so the claim stays unbound: derivation leaves the page
-                # unresolved, and a class policy withholds it until a write names one page.
-                resolved[claim] = _AMBIGUOUS
-                return _AMBIGUOUS
+                # The writer could mean either page; the binding says so, beside any claim that did resolve.
+                resolved[claim] = lineage_bindings.AMBIGUOUS
+                return lineage_bindings.AMBIGUOUS
             resolved[claim] = None
             if path is not None and visibility.readable(path):
-                page = page_lifetimes.by_path(tx, [path]).get(path)
+                page = lifetime(path)
                 if page is not None:
                     resolved[claim] = page.identity
                     reads.setdefault(page.identity, page)
         return resolved[claim]
 
-    drafts = []
+    parsed = []
     for write in graph:
-        identity = identity_of[write.path]
         after_state = semantic_index.current_parent_index_state(root, write.path, source=write.after)
         after_claims = _claims(after_state, selected, spelled)
         before_claims = frozenset()
@@ -166,6 +194,21 @@ def plan(
             before_state = semantic_index.current_parent_index_state(root, write.path, source=write.before)
             before_claims = _claims(before_state, selected, spelled)
             before_front = before_state.frontmatter
+        parsed.append((write, after_state, after_claims, before_claims, before_front))
+    wanted_paths = []
+    for spelling in spelled.values():
+        try:
+            path = held_path(spelling)
+        except vault.AmbiguousWikilinkError:
+            continue
+        if path is not None and path not in lifetimes:
+            wanted_paths.append(path)
+    found = page_lifetimes.by_path(tx, wanted_paths) if wanted_paths else {}
+    lifetimes.update({path: found.get(path) for path in wanted_paths})
+
+    drafts = []
+    for write, after_state, after_claims, before_claims, before_front in parsed:
+        identity = identity_of[write.path]
         bound = live.get(identity, {}) if identity else {}
         floor_before, floor_after = _floor(before_front), _floor(after_state.frontmatter)
         own_before = _listed(before_front, sensitivity_classes.FIELD)
@@ -178,7 +221,7 @@ def plan(
         if identity is not None:
             if mechanical:
                 for claim in after_claims - before_claims:
-                    target = _identity_for(tx, visibility, moves, spelled.get(claim, claim))
+                    target = identity_for(spelled.get(claim, claim))
                     old = next((key for key in before_claims - after_claims if bound.get(key) == target), None)
                     if old is not None and target is not None:
                         rekeys.append(lineage_bindings.Change(lineage_bindings.Binding(identity, old, target), True))
@@ -187,21 +230,16 @@ def plan(
             else:
                 for claim in after_claims:
                     target = bound.get(claim) if bound.get(claim) is not None else target_of(claim)
-                    if target is _AMBIGUOUS:
-                        if claim in bound:
-                            changes.append(lineage_bindings.Change(
-                                lineage_bindings.Binding(identity, claim, bound[claim]), True))
-                        continue
                     if claim not in bound or bound[claim] != target:
                         changes.append(lineage_bindings.Change(lineage_bindings.Binding(identity, claim, target)))
-                    if target is not None:
+                    if target is not None and target != lineage_bindings.AMBIGUOUS:
                         targets.add(target)
                 for claim in set(bound) - after_claims:
                     changes.append(lineage_bindings.Change(lineage_bindings.Binding(identity, claim, bound[claim]), True))
         else:
-            bindings = tuple((claim, target) for claim in sorted(after_claims)
-                             if (target := target_of(claim)) is not _AMBIGUOUS)
-            targets = {target for _claim, target in bindings if target is not None}
+            bindings = tuple((claim, target_of(claim)) for claim in sorted(after_claims))
+            targets = {target for _claim, target in bindings
+                       if target is not None and target != lineage_bindings.AMBIGUOUS}
             changes = list(bindings)
         drafts.append((write, identity, after_claims, mechanical, floor_before, floor_after, class_change,
                        changes, rekeys, targets, own_before))
@@ -271,7 +309,6 @@ class _Absent:
 
 
 _NONE = _Absent()
-_AMBIGUOUS = "\x00ambiguous"  # a claim two readable pages answer to; never a stored identity
 
 
 def _claims(state: semantic_index.SemanticParentIndexState, selection: instances.DefinitionsSelection,
@@ -341,18 +378,6 @@ def _held_path(visibility: Visibility, moves: Mapping[str, str], reference: str)
     return None if path is None else arriving.get(path, path)
 
 
-def _identity_for(tx: Connection, visibility: Visibility, moves: Mapping[str, str], reference: str) -> str | None:
-    """The store identity a reference names at this snapshot, following the batch's moves."""
-    try:
-        held = _held_path(visibility, moves, reference)
-    except vault.AmbiguousWikilinkError:
-        return None
-    if held is None:
-        return None
-    page = page_lifetimes.by_path(tx, [held]).get(held)
-    return page.identity if page is not None else None
-
-
 def _bindings(tx: Connection, identities: Sequence[str]) -> dict[str, dict[str, str | None]]:
     bound: dict[str, dict[str, str | None]] = {identity: {} for identity in identities}
     if identities:
@@ -369,6 +394,8 @@ def _effective(
     An input without a current proof contributes what its own bytes prove: own and floor classes, less the
     mask. An input with pending work contributes nothing here; the write returns the retry outcome.
     """
+    from .sensitivity_legacy import authored_classes
+
     if not identities:
         return {}, set(), {}
     pending = set(lineage_pending.pending_members(tx, list(identities)))
@@ -387,18 +414,7 @@ def _effective(
             continue
         page = reads.get(identity)
         front = json.loads(page.frontmatter_json) if page is not None and page.frontmatter_json else {}
-        effective[identity] = _own_bytes(root, front)
+        effective[identity] = authored_classes(root, front)
     return effective, pending, generations
 
 
-def _own_bytes(root: Path, front: Mapping[str, object]) -> frozenset[str]:
-    from .sensitivity_legacy import local_fields
-
-    local = local_fields(root, front)
-    if local is None:
-        # Classes the active registry cannot validate still count: dropping them would release the page.
-        own, floor, mask = (_listed(front, name) for name in (
-            sensitivity_classes.FIELD, page_fields.INHERITED_SENSITIVITY_FIELD, sensitivity_classes.MASK_FIELD))
-    else:
-        own, floor, mask = local
-    return own | (floor - mask)

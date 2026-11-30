@@ -362,29 +362,51 @@ def _rows(conn: Connection, subjects: Sequence[Subject]) -> dict[Subject, tuple[
 
 @dataclass(frozen=True, slots=True)
 class Report:
-    """What the release check lists: classes no reader would honour, and pages a class policy withholds."""
+    """What the release check lists: classes no reader would honour, and pages a class policy withholds.
 
+    Each list counts every page and names at most `REPORT_SAMPLE` of them.
+    """
+
+    counts: dict[str, int]
     untracked: tuple[str, ...]  # classified pages outside the graph
     unresolved: tuple[str, ...]  # proven unresolved: a legacy claim awaits the owner, or an input is unknown
     stale: tuple[str, ...]  # rewritten with no carried proof and no pending work to derive one
 
 
+REPORT_SAMPLE = 20
+
+_STALE = (
+    "FROM page_sensitivity AS held "
+    "CROSS JOIN store_page_lifetimes AS live ON live.identity = held.identity "
+    "CROSS JOIN store_pages AS page INDEXED BY store_pages_meta ON page.path = live.path "
+    "WHERE (held.path != live.path OR held.page_revision != page.revision) AND NOT EXISTS ("
+    "SELECT 1 FROM lineage_pending AS pending CROSS JOIN lineage_head AS head "
+    "WHERE pending.identity = held.identity AND pending.generation <= head.generation + 1)"
+)
+
+
 def report(conn: Connection, *, own_field: str, floor_field: str, is_graph_page) -> Report:
-    """Read the release check's lists in one pinned snapshot. It scans the store, so it serves diagnostics only."""
+    """Read the release check's counts and samples in one pinned snapshot. It scans the store, so it serves
+    diagnostics only."""
     if not conn.in_transaction:
         raise ValueError("Sensitivity reads require a pinned store snapshot.")
-    classified = [path for (path,) in conn.execute(
+    untracked: list[str] = []
+    outside = 0
+    # Graph membership is a path rule in code, so the scan streams and keeps only the sample.
+    for (path,) in conn.execute(
         "SELECT path FROM store_pages WHERE path LIKE '%.md' AND (json_extract(frontmatter_json, ?) IS NOT NULL "
         "OR json_extract(frontmatter_json, ?) IS NOT NULL) ORDER BY path",
         (f'$."{own_field}"', f'$."{floor_field}"'),
-    )]
+    ):
+        if not is_graph_page(path):
+            outside += 1
+            if len(untracked) < REPORT_SAMPLE:
+                untracked.append(path)
+    unresolved_count, = conn.execute("SELECT count(*) FROM page_sensitivity WHERE effective IS NULL").fetchone()
     unresolved = tuple(path for (path,) in conn.execute(
-        "SELECT path FROM page_sensitivity WHERE effective IS NULL ORDER BY path"))
+        "SELECT path FROM page_sensitivity WHERE effective IS NULL ORDER BY path LIMIT ?", (REPORT_SAMPLE,)))
+    stale_count, = conn.execute(f"SELECT count(*) {_STALE}").fetchone()
     stale = tuple(path for (path,) in conn.execute(
-        "SELECT live.path FROM page_sensitivity AS held "
-        "CROSS JOIN store_page_lifetimes AS live ON live.identity = held.identity "
-        "CROSS JOIN store_pages AS page INDEXED BY store_pages_meta ON page.path = live.path "
-        "WHERE (held.path != live.path OR held.page_revision != page.revision) AND NOT EXISTS ("
-        "SELECT 1 FROM lineage_pending AS pending CROSS JOIN lineage_head AS head "
-        "WHERE pending.identity = held.identity AND pending.generation <= head.generation + 1) ORDER BY live.path"))
-    return Report(tuple(path for path in classified if not is_graph_page(path)), unresolved, stale)
+        f"SELECT live.path {_STALE} ORDER BY live.path LIMIT ?", (REPORT_SAMPLE,)))
+    counts = {"untracked": outside, "unresolved": unresolved_count, "stale": stale_count}
+    return Report(counts, tuple(untracked), unresolved, stale)

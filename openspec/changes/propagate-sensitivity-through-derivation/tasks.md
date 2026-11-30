@@ -25,7 +25,7 @@
 - [x] 3.1 Add `page_sensitivity` at the next free owner version. Stage affected sets from canonical bindings and publish their deltas with the intent.
 - [ ] 3.2 Give episode `about` a graph edge with the behaviour if it has none.
 - [x] 3.3 Index `item_sources` by source ref for current row versions; join row classes at decision time.
-- [x] 3.4 Key each entry of `admission_memo`, membership `_MEMO`, `_SNAPSHOT_MEMO`, `_PATH_MEMO`, the store-mode membership map and the collection view decisions on its page's and scope parents' generations.
+- [x] 3.4 Key each entry of `admission_memo`, membership `_MEMO`, `_SNAPSHOT_MEMO`, `_PATH_MEMO` and the collection view decisions on its page's and scope parents' generations. Under a class policy, leave the store-mode membership map unused and key admission verdicts on the class proofs.
 - [x] 3.5 Check current class scopes and exact representation availability before projected ranking or reduction.
 - [x] 3.6 Refuse a class on a page outside the graph with `SENSITIVITY_PAGE_UNTRACKED`; list already-classified pages outside the graph in the release check.
 - [x] 3.7 Report unresolved legacy derivation claims and withhold them from class-policy reads until owner verification.

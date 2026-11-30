@@ -19,6 +19,9 @@ from .lineage_plan import LineagePlan
 
 #: The share of a request's mutation hold that staging may spend, well under the 100 ms p99 hold bar.
 BUDGET_SECONDS = 0.030
+#: A direct citation seals in two slices: one walks its dependents, one seals. The walk always takes them, in
+#: the transaction it already holds, so a one-hop write never answers with the retry outcome on a slow host.
+MIN_SLICES = 2
 #: How long a slot stays this write's after its last touch; a retry comes well within it.
 LEASE_SECONDS = 60.0
 #: This process's store thread. A slot that another tenure left is abandoned, whatever its lease says.
@@ -75,8 +78,11 @@ def prepare(
     # Several slices share one transaction: most of a slice's cost is opening it. The walk commits its
     # progress when the budget runs out, so a retry resumes there.
     with transaction() as tx:
-        while not (sealed := lineage_pending.advance_preparation(tx, prep)) and clock() < deadline:
-            pass
+        slices = 0
+        while not (sealed := lineage_pending.advance_preparation(tx, prep)):
+            slices += 1
+            if slices >= MIN_SLICES and clock() >= deadline:
+                break
         # The lease runs from the requester's last touch, never from the start of a walk.
         lineage_pending.touch(tx, prep, TENURE, clock() + LEASE_SECONDS)
     return Staged(prep, sealed, births)

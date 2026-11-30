@@ -153,7 +153,7 @@ def _carry_batch(
         if local is None:
             continue
         own, floor, mask = local
-        if own | ((floor | row.classes.inherited) - mask) == row.classes.effective:
+        if sensitivity_classes.effective(own, floor, mask, row.classes.inherited) == row.classes.effective:
             carried.append(row)
     page_sensitivity.carry_forward(tx, carried)
 
@@ -211,8 +211,25 @@ def classes_for_unbound_page(
     local = local_fields(root, fields)
     if local is None:
         return None
-    own, floor, mask = local
-    return page_sensitivity.Classes(own | (floor - mask), frozenset())
+    return page_sensitivity.Classes(sensitivity_classes.effective(*local), frozenset())
+
+
+def authored_classes(root: Path, fields: Mapping[str, object]) -> frozenset[str]:
+    """The effective classes a page's own fields state, before anything it inherits.
+
+    Classes the active registry cannot validate still count: dropping them would release the page.
+    """
+    local = local_fields(root, fields)
+    if local is None:
+        local = tuple(_listed(fields, name) for name in (
+            sensitivity_classes.FIELD, page_fields.INHERITED_SENSITIVITY_FIELD, sensitivity_classes.MASK_FIELD))
+    return sensitivity_classes.effective(*local)
+
+
+def _listed(fields: Mapping[str, object], name: str) -> frozenset[str]:
+    value = fields.get(name)
+    # A cached page state freezes its frontmatter, so a list arrives as a tuple.
+    return frozenset(item for item in value if isinstance(item, str)) if isinstance(value, list | tuple) else frozenset()
 
 
 def local_fields(

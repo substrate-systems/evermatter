@@ -173,6 +173,16 @@ def disclosure(vault_root: Path, rel_path: str | None) -> dict[str, Any]:
     }
 
 
+def effective(
+    own: Iterable[str], floor: Iterable[str], mask: Iterable[str], inherited: Iterable[str] = (),
+) -> frozenset[str]:
+    """A page's effective classes: its own, plus its floor and inherited classes less its mask.
+
+    The one statement of the rule; `sensitivity_flow` applies it key by key as classes propagate.
+    """
+    return frozenset(own) | ((frozenset(floor) | frozenset(inherited)) - frozenset(mask))
+
+
 def classes_of(frontmatter: Mapping[str, object]) -> tuple[str, ...]:
     """The classes a page records, exactly as stored; none for a page that has no `sensitivity` field."""
     value = frontmatter.get(FIELD)

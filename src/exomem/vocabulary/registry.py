@@ -939,10 +939,11 @@ def _refuse_claim_rule_change(root: Path, spec: RegistrySpec, previous: str | No
     """Under a class policy, only the owner changes which relations pass classes on to the pages citing them."""
     if spec.name != "relations":
         return
-    from ..governance import policy, principal, raw_protection
+    from ..governance import policy, sensitivity_writes
     from ..vault_store import lineage_claims
 
-    if not policy.load(root).sensitivity_scopes or raw_protection.is_owner(principal.effective_principal()):
+    # A fenced owner connector counts as restricted here, as it does for classify and masks.
+    if not policy.load(root).sensitivity_scopes or sensitivity_writes.unrestricted_owner(root):
         return
     if lineage_claims.rule(_build(spec, previous).typed) != lineage_claims.rule(_build(spec, rendered).typed):
         raise RegistryError(

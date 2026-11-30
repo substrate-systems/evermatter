@@ -94,6 +94,42 @@ def test_a_note_citing_a_title_two_pages_share_stays_withheld(served, writer, tm
     assert "Ferritin follow-up text" not in json.dumps(_as(served, fenced, "read_memory", path=citing))
 
 
+def test_the_owner_edits_a_note_while_a_policy_selects_by_class(served, writer):  # noqa: F811
+    _health_policy(served)
+    note = "Knowledge Base/Notes/Window.md"
+    write.commit(writer, put(note, b"---\ntype: note\n---\n# Window\n\nThe window is 30 minutes.\n"))
+    _settle(served, writer)
+
+    edited = _as(served, owner_principal(surface="mcp"), "edit_memory", path=note, why="A source corrected it.",
+                 operation={"kind": "replace_string", "old_string": "30 minutes", "new_string": "45 minutes"})
+
+    assert "exception" not in edited and "refusal" not in edited, edited
+    with read.request_snapshot(served), read.snapshot(served) as view:
+        assert "45 minutes" in view.page(note).body.decode()
+
+
+def test_an_ambiguous_citation_beside_a_resolved_one_keeps_the_note_withheld(
+    served, writer, tmp_path, monkeypatch,  # noqa: F811
+):
+    _health_policy(served)
+    write.commit(writer, put("Knowledge Base/Sources/Blood Panel.md",
+                             b"---\ntype: source\nsensitivity: [health]\n---\n# Blood Panel\n\nLow ferritin.\n"))
+    write.commit(writer, put("Knowledge Base/Notes/Blood Panel.md", b"---\ntype: note\n---\n# Blood Panel\n\nA plan.\n"))
+    write.commit(writer, put("Knowledge Base/Sources/Visit Notes.md",
+                             b"---\ntype: source\n---\n# Visit Notes\n\nParking was easy.\n"))
+    _settle(served, writer)
+    citing = "Knowledge Base/Notes/Iron plan.md"
+    with library_scope():
+        write.commit(writer, put(citing, b"---\ntype: note\nsources: ['[[Blood Panel]]', '[[Visit Notes]]']\n---\n"
+                                         b"# Iron plan\n\nIron plan text.\n"))
+    _settle(served, writer)
+    fenced = _fenced(served, tmp_path, monkeypatch)
+
+    # The resolved citation binds the note, and the ambiguous one still leaves its classes unproven.
+    assert _effective(served, citing) is None
+    assert "Iron plan text" not in json.dumps(_as(served, fenced, "read_memory", path=citing))
+
+
 def test_a_restricted_writer_citing_a_shared_title_binds_the_page_it_can_read(
     served, writer, tmp_path, monkeypatch,  # noqa: F811
 ):

@@ -431,13 +431,13 @@ def _proposed_classes(page: ParsedPage) -> frozenset[str] | None:
     read, because the carry-over step writes those into the floor; a binding to a page it may not read
     already withholds the page being replaced, which the write boundary refuses before it gets here.
     """
+    from .. import sensitivity_classes
     from ..vault_store import sensitivity_legacy
 
     local = sensitivity_legacy.local_fields(page.vault_root, page.frontmatter or {})
     if local is None:
         return None
-    own, floor, mask = local
-    return own | (floor - mask)
+    return sensitivity_classes.effective(*local)
 
 
 def sensitivity_proofs(root: Path, hashes: Mapping[str, str]) -> dict[str, Current]:

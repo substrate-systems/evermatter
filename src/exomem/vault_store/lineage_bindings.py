@@ -7,6 +7,11 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from sqlite3 import Connection
 
+#: The target of a claim that more than one page the writer can read answers to. It is never a page identity, so
+#: no walk reaches it and no proof exists for it: derivation leaves the claiming page unresolved, and a class
+#: policy withholds it until a write names one page.
+AMBIGUOUS = "\x00ambiguous"
+
 
 @dataclass(frozen=True, slots=True)
 class Binding:

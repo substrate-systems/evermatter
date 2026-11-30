@@ -1,4 +1,4 @@
 ---
 title: Private labels follow what cites them
 ---
-When you mark a page as private, such as health or money, notes and summaries made from it now stay private too, so people you share with see none of it.
+A note that names a private page, such as a health or money record, as its source now carries the same private label, also when the page is marked private later.

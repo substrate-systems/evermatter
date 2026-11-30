@@ -1023,9 +1023,20 @@ def test_a_note_citing_a_classified_source_carries_and_then_inherits_its_classes
     assert "inherited_sensitivity: [health]" in body or "inherited_sensitivity:\n- health" in body, body
     assert effective == frozenset({"health"})
 
+    from exomem.vault_store import lineage_carry
+
     with library_scope():
-        classified = commands.op_classify_page(served, path=source, sensitivity=["health", "financial"],
-                                               reason="add the billing class")
+        # A raise that outruns the staging budget answers with the retry error; a caller retries after the
+        # store thread drains, and the retry resumes the sealed preparation.
+        for _ in range(50):
+            try:
+                classified = commands.op_classify_page(served, path=source, sensitivity=["health", "financial"],
+                                                       reason="add the billing class")
+                break
+            except lineage_carry.LineagePending:
+                derivation.drain(served, writer)
+        else:
+            raise AssertionError("the class raise never sealed its lineage preparation")
         assert classified.get("outcome", "committed") != "refused", classified
         derivation.drain(served, writer)
     after, effective = stored_note()

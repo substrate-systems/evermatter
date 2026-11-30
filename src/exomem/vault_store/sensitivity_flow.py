@@ -100,9 +100,14 @@ class Flow:
             yield True
         for binding in bindings:
             dependent = self._pages.get(binding.dependent)
-            # A claim with no authorized target contributes nothing; only a legacy claim, which has no
-            # binding, leaves its page unresolved, through the page's own input.
-            if dependent is not None and dependent.version.path is not None and binding.target is not None:
+            # A claim with no authorized target contributes nothing. An ambiguous claim leaves its page
+            # unresolved, as a legacy claim, which has no binding, does through the page's own input.
+            if dependent is None or dependent.version.path is None or binding.target is None:
+                pass
+            elif binding.target == lineage_bindings.AMBIGUOUS:
+                self._classes[binding.dependent].missing_proof.add(_Proof.UNRESOLVED)
+                facts.append((binding.dependent, _Proof.UNRESOLVED))
+            else:
                 reverse[binding.target].add(binding.dependent)
             yield True
         for source in reverse:

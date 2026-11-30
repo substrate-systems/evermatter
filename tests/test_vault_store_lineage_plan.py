@@ -230,9 +230,11 @@ def test_the_runner_walks_a_slot_its_requester_left_unsealed(stored, writer):  #
     from exomem.vault_store import lineage_stage
 
     write.commit(writer, put(SOURCE, b"---\ntype: source\nsensitivity: [health]\n---\n# Clinic visit\n"))
-    for index in range(3):
-        write.commit(writer, put(f"Knowledge Base/Notes/Citer {index}.md", _note("Clinic visit").encode()))
-    derivation.drain(stored, writer)
+    # A chain of citers outlasts the slices a requester always takes, so the walk is left unsealed.
+    for index in range(4):
+        cited = "Clinic visit" if index == 0 else f"Citer {index - 1}"
+        write.commit(writer, put(f"Knowledge Base/Notes/Citer {index}.md", _note(cited).encode()))
+        derivation.drain(stored, writer)
     with read.request_snapshot(stored), read.snapshot(stored) as view:
         source_before = view.page(SOURCE).body.decode()
     raised = source_before.replace("sensitivity: [health]", "sensitivity: [health, financial]")
@@ -303,3 +305,27 @@ def test_a_new_citation_that_adds_no_class_stages_a_quiet_root(stored, writer): 
     with read.request_snapshot(stored), read.snapshot(stored) as view:
         proof = page_sensitivity.current(view.connection, [(NOTE, identity)])[(NOTE, identity)]
     assert proof.classes.effective == frozenset({"health"})
+
+
+def test_planning_many_citing_notes_resolves_their_sources_in_one_lookup(stored, writer, monkeypatch):  # noqa: F811
+    sources = [f"Knowledge Base/Sources/Visit {number}.md" for number in range(12)]
+    for path in sources:
+        write.commit(writer, put(path, f"---\ntype: source\n---\n# {path.rsplit('/', 1)[-1][:-3]}\n".encode()))
+    derivation.drain(stored, writer)
+    real = page_lifetimes.by_path
+    calls = []
+
+    def counted(conn, paths):
+        calls.append(len(paths))
+        return real(conn, paths)
+
+    def lookups(count):
+        calls.clear()
+        notes = [lineage_plan.PageWrite(f"Knowledge Base/Notes/Visit note {number}.md", None,
+                                        _note(f"Visit {number}")) for number in range(count)]
+        with monkeypatch.context() as patched:
+            patched.setattr(page_lifetimes, "by_path", counted)
+            _plan(stored, notes, visibility=_visibility(sources))
+        return len(calls)
+
+    assert lookups(2) == lookups(12)

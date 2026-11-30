@@ -700,8 +700,13 @@ class PageContext:
             if not governance.content_available(path, None, self.access, self.access_blocked, self.tombstones):
                 return ()
             page = page_subject(path)
-            scopes = tuple(sorted(set(self.membership.evaluate_metadata(page, self.policy))
-                                  | set(self.membership.evaluate_metadata(self.manifest_subject.basis.subject, self.policy))))
+            try:
+                scopes = tuple(sorted(set(self.membership.evaluate_metadata(page, self.policy))
+                                      | set(self.membership.evaluate_metadata(self.manifest_subject.basis.subject,
+                                                                              self.policy))))
+            except self.membership.MembershipUnresolved:
+                # Generated history has no class proof, so a class policy projects it to no reader.
+                return ()
             self.reader_sets[path] = tuple(projections.page_reader_states(self.policy, scopes))
         self.reader_sets.move_to_end(path)
         readers = self.reader_sets[path]
@@ -739,7 +744,10 @@ class PageContext:
         if not governance.content_available(metadata.path, subject.basis.identity,
                                             self.access, self.access_blocked, self.tombstones):
             return False
-        scopes = self.membership.evaluate_metadata(metadata, self.policy)
+        try:
+            scopes = self.membership.evaluate_metadata(metadata, self.policy)
+        except self.membership.MembershipUnresolved:
+            return False  # A row whose classes are unproven is withheld, as on every other read.
         scopes, effective = governance.subject_policy(subject.basis, scopes, self.policy)
         return all(decide(scopes, audience=audience, purpose=purpose, policy=effective,
                           active_grants=self.policy.grants).level >= 6 for audience, purpose in readers)
