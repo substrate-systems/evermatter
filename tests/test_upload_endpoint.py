@@ -470,13 +470,11 @@ def test_upload_maps_mutation_lock_errors(
 
     client = _client(vault, monkeypatch, EXOMEM_UPLOAD_TOKEN="sekret")
 
-    class RejectingManager:
-        def ensure_writer(self) -> None:
-            return None
+    real_manager = writer_lease.get_manager()
 
-        @contextmanager
-        def reserved_identity_guard(self, _vault, **_kwargs):
-            yield
+    class RejectingManager:
+        def __getattr__(self, name):
+            return getattr(real_manager, name)
 
         @contextmanager
         def absorbing_mutation_guard(self, _vault, *, operation):

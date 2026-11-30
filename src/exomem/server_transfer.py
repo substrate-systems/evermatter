@@ -196,7 +196,6 @@ def _media_processing_module():
 
 
 def _preserve_under_guard(
-    manager: Any,
     vault_root: Path,
     preserve_stream: Any,
     *,
@@ -224,12 +223,36 @@ def _preserve_under_guard(
             vault_root, stream, limit=limit, too_large=lambda: preserve_module.too_large(limit),
             pooled=preserve_module.pools_evidence_original(vault_root, artifact.name),
         ) as staged:
-            with manager.absorbing_mutation_guard(vault_root, operation="upload_preserve"):
-                return preserve_stream(vault_root, staged=staged, defer_fanout_to_terminal=True, **kwargs)
+            return _commit_on_writer(
+                vault_root, "upload_preserve",
+                lambda: preserve_stream(vault_root, staged=staged, defer_fanout_to_terminal=True, **kwargs).as_dict(),
+            )
 
     with writer_lease.fanout_after_release(vault_root) as fanout:
         result = _restaged_once(attempt, stream)
-    return {**result.as_dict(), "derived_sync": fanout.derived_sync}
+    return {**result, "derived_sync": fanout.derived_sync}
+
+
+def _commit_on_writer(vault_root: Path, operation: str, commit: Any) -> Any:
+    """Run one upload's commit under the absorbing vault guard, on the thread where the vault commits.
+
+    In a store-mode vault only the store thread may commit, and a worker thread that took the guard
+    itself is refused. The command dispatcher hops there, as it does for `save_evidence`. `operation`
+    is a narrow-boundary command, so the dispatcher takes no boundary and never runs the commit again:
+    only the guard's acquire waits out contention. The caller stages the bytes first, on its own
+    thread, so the commit only plans and installs them.
+    """
+    from .command_surface import Command
+    from .writer_lease import get_manager, invoke_command
+
+    def leaf(root: Path) -> Any:
+        with get_manager().absorbing_mutation_guard(root, operation=operation):
+            return commit()
+
+    return invoke_command(
+        Command(name=operation, leaf=leaf, params=(), surfaces=frozenset(), cli_writes=True, response_detail="legacy"),
+        vault_root,
+    )
 
 
 def _restaged_once(attempt: Any, stream: Any) -> Any:
@@ -255,6 +278,7 @@ def _preserve_members_under_guard(manager: Any, vault_root: Path, **kwargs: Any)
         receipt, stored = archive_members.preserve_members(
             vault_root,
             guard=lambda: manager.absorbing_mutation_guard(vault_root, operation="upload_manifest"),
+            commit=lambda manifest_commit: _commit_on_writer(vault_root, "upload_manifest", manifest_commit),
             defer_fanout_to_terminal=True,
             **kwargs,
         )
@@ -262,7 +286,6 @@ def _preserve_members_under_guard(manager: Any, vault_root: Path, **kwargs: Any)
 
 
 def _capture_source_under_guard(
-    manager: Any,
     vault_root: Path,
     source_schema: Any,
     *,
@@ -297,28 +320,27 @@ def _capture_source_under_guard(
             too_large=lambda: ValueError("TOO_LARGE: upload exceeds the configured limit"),
             pooled=_source_pools_original(add_module, vault_root, filename),
         ) as staged:
-            with manager.absorbing_mutation_guard(vault_root, operation="upload_capture"):
-                return add_module.add(
-                    vault_root,
-                    source_schema,
-                    content="",
-                    title=title,
-                    source_type=source_type,
-                    domain=domain,
-                    artifact=add_module.SourceArtifact(
-                        staged_path=staged.path,
-                        filename=filename,
-                        content_type=content_type,
-                        staged=staged,
-                        diarize=diarize,
-                    ),
-                    raw_protection=raw_protection,
-                    defer_fanout_to_terminal=True, custody_before_commit=True, corpus_advisories=False,
-                )
+            return _commit_on_writer(vault_root, "upload_capture", lambda: add_module.add(
+                vault_root,
+                source_schema,
+                content="",
+                title=title,
+                source_type=source_type,
+                domain=domain,
+                artifact=add_module.SourceArtifact(
+                    staged_path=staged.path,
+                    filename=filename,
+                    content_type=content_type,
+                    staged=staged,
+                    diarize=diarize,
+                ),
+                raw_protection=raw_protection,
+                defer_fanout_to_terminal=True, custody_before_commit=True, corpus_advisories=False,
+            ).as_dict())
 
     with writer_lease.fanout_after_release(vault_root) as fanout:
         result = _restaged_once(attempt, stream)
-    return {**_source_upload_receipt(vault_root, result.as_dict()), "derived_sync": fanout.derived_sync}
+    return {**_source_upload_receipt(vault_root, result), "derived_sync": fanout.derived_sync}
 
 
 def _source_pools_original(add_module: Any, vault_root: Path, filename: str) -> bool:
@@ -602,7 +624,6 @@ def _commit_evidence_session(vault_root: Path, part: Path, record: dict, manager
                 return receipt
             try:
                 result = _preserve_under_guard(
-                    manager,
                     vault_root,
                     preserve_module.preserve_stream,
                     scope=target["scope"],
@@ -1115,16 +1136,23 @@ def _save_on_arrival(vault_root: Path, held: dict, destination: dict) -> dict:
     """
     from . import commands
     from .cli_ops import OpError
+    from .writer_lease import invoke_command
+
+    # The dispatcher that `save_evidence` uses: in a store-mode vault only the store thread may commit.
+    preserve = next(command for command in commands.PRODUCT_COMMANDS if command.name == "preserve_artifacts")
 
     def save(handle: dict) -> dict:
         try:
-            result = commands.op_preserve_artifacts(
-                vault_root, scope=destination["scope"], category=destination["category"],
-                files=[handle], description=destination.get("description"),
+            result = invoke_command(
+                preserve, vault_root, scope=destination["scope"], category=destination["category"],
+                files=[handle], description=destination.get("description"), response_detail="full",
             )
             return dict(result["files"][0])
-        except (OpError, ValueError, OSError) as exc:
-            return {"state": "failed", "code": getattr(exc, "code", type(exc).__name__), "reason": str(exc)[:300]}
+        except OpError as exc:
+            state = "unknown" if (exc.details or {}).get("status") == "uncertain" else "failed"
+            return {"state": state, "code": exc.code, "reason": exc.message[:300]}
+        except (ValueError, OSError) as exc:
+            return {"state": "failed", "code": type(exc).__name__, "reason": str(exc)[:300]}
 
     row = save(held["file"])
     from . import preserve as preserve_module
@@ -1517,7 +1545,6 @@ def register_transfer_routes(
                 title = str(form.get("title") or "").strip() or filename
                 result = await run_in_threadpool(
                     _capture_source_under_guard,
-                    manager,
                     vault_root,
                     schema_module.load_source_schema(vault_root),
                     title=title,
@@ -1534,7 +1561,6 @@ def register_transfer_routes(
             else:
                 result = await run_in_threadpool(
                     _preserve_under_guard,
-                    manager,
                     vault_root,
                     preserve_module.preserve_stream,
                     scope=scope,

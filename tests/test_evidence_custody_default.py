@@ -235,18 +235,19 @@ def test_a_failed_save_on_arrival_keeps_the_hold_for_save_evidence(upload_env, m
         ticket = commands.op_transfer_artifact(
             vault, operation="upload", lane="evidence", scope="northwind-hp7", category="warranty",
         )
-    real = commands.op_preserve_artifacts
+    from exomem import writer_lease
 
     def refuse(*_args, **_kwargs):
         raise OpError("WRITE_BUSY", "the writer is busy", "retry")
 
-    monkeypatch.setattr(commands, "op_preserve_artifacts", refuse)
-    reply = _send(app, ticket["token"])
+    with monkeypatch.context() as patch:
+        # The save on arrival runs through the dispatcher, where a busy writer refuses it.
+        patch.setattr(writer_lease, "invoke_command", refuse)
+        reply = _send(app, ticket["token"])
     assert reply.status_code == 201, reply.text
     body = reply.json()
     assert body["state"] == "held" and body["save"]["code"] == "WRITE_BUSY"
 
-    monkeypatch.setattr(commands, "op_preserve_artifacts", real)
     with principal.request_scope(who):
         kept = commands.op_preserve_artifacts(vault, scope="northwind-hp7", category="warranty", files=[body["file"]])
     assert kept["files"][0]["state"] == "stored"

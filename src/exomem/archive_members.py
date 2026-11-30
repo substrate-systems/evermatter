@@ -510,11 +510,14 @@ def preserve_members(
     description: str | None = None,
     sha256: str | None = None,
     defer_fanout_to_terminal: bool = False,
+    commit: Callable[[Callable[[], Any]], Any] | None = None,
 ) -> tuple[dict[str, Any], bool]:
     """Preserve a seekable zip as members; return the receipt and whether it stored.
 
     `verified` says what checked the archive's SHA-256 (`session` or `upload`).
-    `guard` opens the vault mutation guard around the manifest commit only. A
+    `guard` opens the vault mutation guard around the manifest commit only. A caller
+    off a store-mode vault's store thread passes `commit` instead, which runs the
+    manifest commit where that vault commits. A
     caller that already verified the archive passes its `sha256` to skip a pass.
     `defer_fanout_to_terminal` passes the upload doors' opt-in to `preserve`.
     A refusal leaves no new manifest. A floor refusal also removes newly unowned blobs.
@@ -602,10 +605,10 @@ def preserve_members(
             data = (json.dumps(manifest, sort_keys=True, ensure_ascii=True, indent=1) + "\n").encode("ascii")
             if len(data) > MAX_MANIFEST_BYTES:  # read_manifest refuses a larger manifest unread, so never write one
                 raise ArchiveError(TOO_LARGE, f"the archive's manifest would exceed {MAX_MANIFEST_BYTES:,} bytes")
-            with guard():
-                if (receipt := already_stored(filesystem)) is not None:
-                    return receipt
-                result = preserve_module.preserve(
+            def manifest_commit() -> Any:
+                if (stored := already_stored(filesystem)) is not None:
+                    return stored
+                return preserve_module.preserve(
                     vault_root,
                     scope=scope,
                     category=category,
@@ -618,6 +621,15 @@ def preserve_members(
                     raw_protection=True,
                     defer_fanout_to_terminal=defer_fanout_to_terminal,
                 )
+
+            if commit is not None:
+                outcome = commit(manifest_commit)
+            else:
+                with guard():
+                    outcome = manifest_commit()
+            if isinstance(outcome, tuple):
+                return outcome
+            result = outcome
         except OpError as error:
             if error.code == media_capacity.UPLOAD_SPACE_BUSY:
                 for blob, version in written.items():

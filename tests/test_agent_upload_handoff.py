@@ -1837,7 +1837,7 @@ def test_a_refused_send_records_its_code(upload_env):
 
 
 def test_a_failed_arrival_save_leaves_a_held_status_with_the_handle(upload_env, monkeypatch):
-    from exomem import commands
+    from exomem import writer_lease
 
     _, who, *_ = upload_env
     ticket = _destination_ticket(upload_env)
@@ -1845,7 +1845,7 @@ def test_a_failed_arrival_save_leaves_a_held_status_with_the_handle(upload_env, 
     def fail(*_args, **_kwargs):
         raise ValueError("PRESERVE_REFUSED: not today")
 
-    monkeypatch.setattr(commands, "op_preserve_artifacts", fail)
+    monkeypatch.setattr(writer_lease, "invoke_command", fail)
     sent = _post(upload_env, ticket, lane="evidence")
     assert sent.status_code == 201, sent.text
     record = _status(upload_env, who, ticket["status"])
@@ -1855,7 +1855,7 @@ def test_a_failed_arrival_save_leaves_a_held_status_with_the_handle(upload_env, 
 
 def test_a_send_that_breaks_reads_unknown_not_refused(upload_env, monkeypatch):
     """A break may come after the save committed, so "refused" could tell the person a kept file was lost."""
-    from exomem import commands
+    from exomem import writer_lease
 
     _, who, *_ = upload_env
     ticket = _destination_ticket(upload_env)
@@ -1863,7 +1863,7 @@ def test_a_send_that_breaks_reads_unknown_not_refused(upload_env, monkeypatch):
     def broken(*_args, **_kwargs):
         raise RuntimeError("the worker went away")
 
-    monkeypatch.setattr(commands, "op_preserve_artifacts", broken)
+    monkeypatch.setattr(writer_lease, "invoke_command", broken)
     with pytest.raises(RuntimeError):
         _post(upload_env, ticket, lane="evidence")
     record = _status(upload_env, who, ticket["status"])

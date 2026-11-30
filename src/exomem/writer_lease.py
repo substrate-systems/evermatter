@@ -142,6 +142,11 @@ _NARROW_BOUNDARY_COMMANDS = frozenset(
         "record_memory",
         "plan_memory",
         "preserve_artifacts",
+        # The HTTP upload doors' commits (`server_transfer._commit_on_writer`): each leaf takes the
+        # absorbing guard itself, so only its acquire waits and the commit body runs once.
+        "upload_preserve",
+        "upload_capture",
+        "upload_manifest",
     }
 )
 _EXPLICIT_RETRY_TTL_SECONDS = 24 * 60 * 60.0
