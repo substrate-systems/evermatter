@@ -100,9 +100,9 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # `uploads.status` operation added 641 wire B on 2026-11-30 (route-attachments-on-upload).
 # `effective_at` on `add_record` and `edit_record`, when the written values took effect, `corrects` in
 # `edit_record.options`, which names the earlier write that an edit corrects, and `query_records.timeline`, one field's
-# values over effective time, added 456 B (record-value-timeline): the wire measures 33,930 B, the three ceilings
-# rise to 1,500 B, 1,040 B and 1,310 B, and the total, which left 102 B unused before, rises 354 B to 33,930 B.
-TOTAL_BUDGET = 33_400 + 176 + 641 + 354
+# values over effective time, added 456 B (record-value-timeline): the three ceilings rise to 1,500 B, 1,040 B and
+# 1,310 B, and the total rises 455 B, the growth less the 1 B it left unused before.
+TOTAL_BUDGET = 33_400 + 176 + 641 + 455
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
