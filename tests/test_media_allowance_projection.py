@@ -1332,6 +1332,35 @@ def test_the_drain_census_rebuild_publishes_when_a_follow_publishes_during_its_c
     assert media_bindings.head_total(stored).used_bytes == 35
 
 
+def test_a_rebuild_names_its_store_snapshot_and_releases_it_before_staging(
+        stored, selected_store, store_thread, monkeypatch):
+    """Catches a rebuild whose store snapshot the WAL bound cannot name, or that holds it through staging and
+    publication, which keeps every store commit made meanwhile in the WAL."""
+    from exomem.collection_store import connection as store_connection
+
+    allow(selected_store, stored, 100)
+    bind(store_thread, range(2), size=10)
+    store = store_connection.store_path(stored).resolve()
+    confirm, fill = media_bindings._confirm_pages, media_bindings._fill_staged
+    pins = {}
+
+    def note_census_pin(*args, **kwargs):
+        pins["census"] = store_connection.oldest_pin(store)
+        return confirm(*args, **kwargs)
+
+    def note_staging_pin(*args, **kwargs):
+        pins["staging"] = store_connection.oldest_pin(store)
+        return fill(*args, **kwargs)
+
+    monkeypatch.setattr(media_bindings, "_confirm_pages", note_census_pin)
+    monkeypatch.setattr(media_bindings, "_fill_staged", note_staging_pin)
+    assert media_bindings.rebuild(stored)
+
+    assert pins["census"][1] == "media allowance"
+    assert pins["staging"] is None
+    assert media_bindings.head_total(stored).used_bytes == 20
+
+
 def save_while_parked(stored, store_thread, monkeypatch, step, publish):
     """Park ``publish`` in its ledger transaction at its call of ``step``, then run a governed save under the vault
     mutation boundary. Returns whether the save committed while the publication stayed parked, and what the
