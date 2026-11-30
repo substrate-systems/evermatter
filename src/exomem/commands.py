@@ -113,9 +113,9 @@ from . import list_directory as list_directory_module
 from . import list_inbound_links as list_inbound_links_module
 from . import list_trash as list_trash_module
 from . import memory_context as memory_context_module
-from . import memory_settings as memory_settings_module
 from . import memory_refs as memory_refs_module
 from . import memory_schema as memory_schema_module
+from . import memory_settings as memory_settings_module
 from . import move_file as move_file_module
 from . import multi_edit as multi_edit_module
 from . import mutation_terminal as mutation_terminal_module
