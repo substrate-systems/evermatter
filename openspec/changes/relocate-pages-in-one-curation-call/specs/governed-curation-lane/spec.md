@@ -166,13 +166,12 @@ The memory refs among `pages` SHALL resolve over one identity census.
 
 ### Requirement: A relocation that runs short of time goes on from its prepared steps
 
-A relocation SHALL prepare its steps under the request budget, by the rule that
-stops execution between steps. When it stops before the seal, it SHALL keep the
-steps it prepared, seal nothing, and answer `preparing` with `progress` and
-`next_action: relocate`. The same relocation made again by the same caller
-SHALL go on from the kept steps, and SHALL seal the plan that one uninterrupted
-relocation would seal. The seal SHALL check every kept step's binding against
-the vault.
+A relocation SHALL prepare its steps under the request budget, by the stop rule
+of the next requirement. When it stops before the seal, it SHALL keep the
+prepared steps, seal nothing, and answer `preparing` with `progress` and
+`next_action: relocate`. The same relocation made again by the same caller SHALL
+go on from the kept steps and seal the plan that one uninterrupted relocation
+would seal, checking every kept step's binding against the vault.
 
 #### Scenario: A long preparation seals over several calls
 
@@ -192,18 +191,25 @@ the vault.
 
 ### Requirement: A relocation answers before its caller stops waiting
 
-A relocation SHALL stop before a step or the seal when the time left to the
-deadline that the collection store waits on, less the room to keep its progress,
-would not cover the slowest step so far, and SHALL answer `preparing` with its
-progress. A call that goes on from kept progress SHALL prepare at least one step.
+A relocation SHALL stop before a step when the time left to the deadline that the
+collection store waits on, less the room to keep its progress, would not cover the
+slowest step so far, and SHALL answer `preparing` with its progress. A call that
+goes on from kept progress SHALL prepare at least one step or seal.
 
-#### Scenario: A call that spent the window answers preparing
+#### Scenario: A call whose work ended inside the window answers preparing
 
-- **WHEN** a relocation routed through the collection store spends the window
-  before its first step
-- **THEN** the caller receives `preparing` with its progress, not an unconfirmed
-  outcome
+- **WHEN** a relocation routed through the collection store ends its scan and
+  derivation inside the window, with no time left for its first step
+- **THEN** the caller receives `preparing` with its progress
 - **AND** the next identical call goes on and seals
+
+#### Scenario: A call whose scan or derivation outlasts the window is unconfirmed
+
+- **WHEN** the scan or the derivation of a relocation routed through the store
+  ends after the store stopped waiting
+- **THEN** the caller hears that the outcome is unconfirmed, with the text that
+  the same call goes on
+- **AND** the call keeps its batch, and the same call made again goes on from it
 
 ### Requirement: A relocation chooses its batch once
 
@@ -211,25 +217,38 @@ A relocation by `review_ref` that stops before its first step SHALL keep the
 batch it chose. The same relocation made again by the same caller SHALL go on
 from the kept batch without choosing it again.
 
-#### Scenario: A batch chosen by a scan that spent the window is chosen once
+#### Scenario: A batch chosen by a scan that ended inside the window is chosen once
 
-- **WHEN** a relocation by a review item's `review_ref` finds the window spent
-  after the scan that chooses its batch
+- **WHEN** a relocation by a review item's `review_ref` ends the scan that
+  chooses its batch inside the window, with no time left for its first step
 - **THEN** the call keeps the batch and answers `preparing` with its progress
 - **AND** each later identical call goes on from the kept batch without scanning
   the corpus again, until the plan seals
 
-### Requirement: A relocation that ends after its caller stopped waiting keeps its outcome
+### Requirement: A relocation keeps its seal for a caller whose wait ended
 
-A relocation that ends in a seal or a refusal after its caller stopped waiting
-SHALL keep that outcome for the same caller. The same relocation made again SHALL
-return it once, without preparing again.
+A relocation routed through the collection store that seals within the pause room
+of the store's deadline SHALL keep its seal for the same caller. The same
+relocation made again SHALL be handed that seal once, without preparing again,
+only while its run is still proposed with the same fingerprint. A relocation on
+any other route, and a refusal, SHALL keep nothing.
 
-#### Scenario: A repeat returns the seal or the refusal
+#### Scenario: A repeat is handed the seal while it is proposed
 
-- **WHEN** a relocation seals, or is refused, after its caller stopped waiting
-- **THEN** the same relocation made again returns the same run and fingerprint,
-  or the same refusal, without reading the corpus again
+- **WHEN** a store-routed relocation seals as the store stops waiting for it
+- **THEN** the same relocation made again returns the same run and fingerprint
+  without reading the corpus again
+
+#### Scenario: A repeat after the run was applied prepares afresh
+
+- **WHEN** the run of a kept seal was applied before the same relocation is made
+  again
+- **THEN** the call derives afresh and is not handed the completed run
+
+#### Scenario: A refusal is derived afresh
+
+- **WHEN** a relocation is refused and its cause is fixed
+- **THEN** the same relocation made again seals from a fresh derivation
 
 ### Requirement: A relocation refuses invalid arguments before it reads the corpus
 
