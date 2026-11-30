@@ -16,6 +16,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -328,3 +329,47 @@ def current_rows(
                 continue
             found[path] = CurrentRow(set_id)
     return found
+
+
+
+def census(conn: sqlite3.Connection, root: Path, epoch: str) -> dict:
+    """The counts of the measurement gate in D4: the distinct scope sets and the named exceptions.
+
+    `pages` are the pages the store holds. `rows` are the stored rows at `epoch`, by state, and
+    `other_epoch_rows` are the rows that an older epoch left for the pass. `distinct_scope_sets` counts
+    the sets that resolved rows at `epoch` name. A page with no row is a named exception, counted by
+    the reason that the derivation gives it (`page_admission.scope_reading`), or `raw_marked`, or
+    `multi_level_inheritance` for a child whose parent is no plain page, or `awaiting_derivation` when
+    nothing but the pass is missing. `pages` is `rows` plus `other_epoch_rows` plus the exceptions.
+
+    It reads each exception page once, so it belongs to a measurement run and never to a request.
+    """
+    states = dict(conn.execute("SELECT state, COUNT(*) FROM page_scope_set WHERE epoch = ? GROUP BY state", (epoch,)))
+    distinct = conn.execute(
+        "SELECT COUNT(DISTINCT scope_set_id) FROM page_scope_set WHERE epoch = ? AND state = ?", (epoch, RESOLVED)
+    ).fetchone()[0]
+    other = conn.execute("SELECT COUNT(*) FROM page_scope_set WHERE epoch != ?", (epoch,)).fetchone()[0]
+    # The pages whose facts say they are no plain page: a child under one of them reads a chain, not a set.
+    not_plain = {path for (path,) in conn.execute("SELECT path FROM page_admission WHERE simple = 0")}
+    exceptions: Counter[str] = Counter()
+    for path, body in conn.execute(
+        "SELECT p.path, p.body FROM store_pages p LEFT JOIN page_scope_set s ON s.path = p.path "
+        "WHERE s.path IS NULL ORDER BY p.path"
+    ):
+        parents, reason = page_admission.scope_reading(path, body, parsed_page(root, path, body))
+        if reason:
+            exceptions[reason] += 1
+        elif raw_protection.marked(path):
+            exceptions["raw_marked"] += 1
+        elif parents and parents[0] in not_plain:
+            exceptions["multi_level_inheritance"] += 1
+        else:
+            exceptions["awaiting_derivation"] += 1
+    return {
+        "epoch": epoch,
+        "pages": conn.execute("SELECT COUNT(*) FROM store_pages").fetchone()[0],
+        "rows": {RESOLVED: states.get(RESOLVED, 0), UNRESOLVED: states.get(UNRESOLVED, 0)},
+        "other_epoch_rows": other,
+        "distinct_scope_sets": distinct,
+        "named_exceptions": {"total": sum(exceptions.values()), "by_kind": dict(sorted(exceptions.items()))},
+    }

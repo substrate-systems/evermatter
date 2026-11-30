@@ -49,37 +49,48 @@ def scope_parents(path: str, raw: bytes, page: ParsedPage | None) -> tuple[str, 
     sources, collection state, or a frontmatter that the normalized parse reads differently. A RAW
     marking is not judged here: its floor reads the caller's authority, not another page.
     """
+    return scope_reading(path, raw, page)[0]
+
+
+def scope_reading(path: str, raw: bytes, page: ParsedPage | None) -> tuple[tuple[str, ...] | None, str]:
+    """`scope_parents` with the reason it gave None, named for the census that counts each kind of exception.
+
+    The reason is empty when the parents are known. Each name stands for the one condition below that
+    failed, so the census reads the same conditions the proof applies and keeps no copy of them.
+    """
     from ..collection_store import ownership as collections
     from ..vault_store import ownership
 
     if page is None:
-        return None
+        return None, "not_markdown"
     try:
         frontmatter, _, _ = vault.parse_frontmatter(raw.decode("utf-8"))
     except (UnicodeDecodeError, vault.FrontmatterError):
-        return None
+        return None, "unreadable_frontmatter"
     # Custody reads raw bytes; normalized Markdown must agree before it can prove any claim absent.
     if frontmatter != page.frontmatter:
-        return None
-    if not (
-        ownership.classify(path) is ownership.Ownership.PAGE
-        and ownership.is_markdown(path)
-        # A container claim names its parent through a stored binding, which no path names.
-        and "container_member" not in frontmatter
-        # Only the parsed bridge grammar proves absence; the byte probe is a positive cache guard.
-        and bridges.parse_bridge_frontmatter(frontmatter) == (None, None)
-        and not document_containers.in_payload_tree(path) and not collections.relevant(path)
-    ):
-        return None
+        return None, "frontmatter_disagreement"
+    if not (ownership.classify(path) is ownership.Ownership.PAGE and ownership.is_markdown(path)):
+        return None, "outside_page_ownership"
+    # A container claim names its parent through a stored binding, which no path names.
+    if "container_member" in frontmatter:
+        return None, "container_child"
+    # Only the parsed bridge grammar proves absence; the byte probe is a positive cache guard.
+    if bridges.parse_bridge_frontmatter(frontmatter) != (None, None):
+        return None, "bridge"
+    if document_containers.in_payload_tree(path):
+        return None, "payload_tree"
+    if collections.relevant(path):
+        return None, "collection_layer"
     part, frame = "part_of" in frontmatter, "parent_media" in frontmatter
     if not (part or frame):
-        return ()
+        return (), ""
     edge = membership.inheritance_edge(path, part_of=part, parent_media=page.parent_media)
     # Exactly one of these closed extraction and frame claims, with the edge membership reads for it.
     # A claim without its edge, or both claims, stays on the scalar dependency chain.
     if edge is None or part == frame or edge.kind != (membership.PART_EDGE if part else membership.FRAME_EDGE):
-        return None
-    return (edge.parent,)
+        return None, "inheritance_claim_without_its_edge"
+    return (edge.parent,), ""
 
 
 def replace_row(
@@ -137,10 +148,10 @@ def _subject(raw: str, path: str) -> membership.MarkdownSubject:
     return subject
 
 
-
 def decode_subject(text: str, path: str) -> membership.MarkdownSubject:
     """The selector facts that a `page_admission` row holds for `path`; `ValueError` or `TypeError` when malformed."""
     return _subject(text, path)
+
 
 #: Entries kept for each vault's scope sets. The bound sits above the 50,000-page case, so the load target never evicts.
 _SCOPE_ENTRIES_MAX = 65_536

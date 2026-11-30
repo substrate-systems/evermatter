@@ -66,10 +66,10 @@ from exomem import (
 from exomem import vault as vaults
 from exomem.cli_ops import OpError
 from exomem.collection_store import connection, preview
-from exomem.governance import egress, lifecycle, page_admission
+from exomem.governance import egress, lifecycle, page_admission, scope_sets
 from exomem.governance import policy as policy_module
 from exomem.governance.principal import library_scope, request_scope
-from exomem.vault_store import mode, ownership, read, rederive, targets, write
+from exomem.vault_store import mode, ownership, read, rederive, scope_pass, targets, write
 from exomem.vocabulary import instances
 
 INSIGHTS = "Knowledge Base/Notes/Insights"
@@ -2755,12 +2755,26 @@ def test_restricted_admission_drill(stored, writer):  # noqa: F811
                     [(degree, choose(sample[clock] for sample in found)) for degree, found in swept.items()]
                 )
         report_path.write_text(json.dumps(report, indent=2))
+    # The absence window of D4: how long the scope-set pass takes to cover every page under the epoch that the
+    # drill's policy edits left. The registry pass finishes first, because the scope-set pass waits for it.
+    import time
+
+    while rederive.settle(stored, writer) == rederive.ADVANCED:
+        pass
+    retry, batches, started = scope_pass.Retry(), 0, time.perf_counter()
+    while (pass_outcome := scope_pass.settle(stored, writer, retry)) == rederive.ADVANCED:
+        batches += 1
+    pass_seconds = time.perf_counter() - started
     with read.snapshot(stored) as snapshot:
         report["rows"] = {table: snapshot.connection.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
                           for table in ("store_pages", "semantic_units", "graph_nodes", "graph_edges")}
+        if snapshot.connection.execute("SELECT 1 FROM sqlite_master WHERE name = 'page_scope_set'").fetchone():
+            report["scope_sets"] = {
+                **scope_sets.census(snapshot.connection, stored, scope_sets.current_basis(stored).epoch),
+                # `covered` is false when the pass could not run to its end, and then the seconds are no window.
+                "pass": {"covered": pass_outcome == rederive.DONE, "seconds": pass_seconds, "batches": batches},
+            }
         if snapshot.connection.execute("SELECT 1 FROM sqlite_master WHERE name = 'page_admission'").fetchone():
-            import time
-
             from exomem.governance import page_admission, policy
 
             facts = snapshot.connection.execute("SELECT path, simple, subject FROM page_admission").fetchall()

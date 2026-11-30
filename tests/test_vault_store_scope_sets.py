@@ -185,3 +185,34 @@ def test_a_rollback_drops_the_scope_set_tables_with_the_store(stored, writer, tm
     with closing(connection.open_reader(connection.store_path(stored))) as reader:
         names = {name for (name,) in reader.execute("SELECT name FROM sqlite_master")}
     assert not names & set(scope_sets.TABLES)
+
+
+def test_the_census_counts_the_distinct_sets_and_names_each_exception_kind(stored, writer):  # noqa: F811
+    """Defect: a measurement that counts pages for sets, or hides the kind of each exception in one blanket count."""
+    restrict_external(stored, 'tags: ["secret"]')
+    member = "Knowledge Base/Notes/Claim.md"
+    chain = "Knowledge Base/Evidence/Video/chain.mp4.frames/scene-001.jpg.md"
+    commit(writer, {
+        SECRET: page("title: Secret\ntags: [secret]\n"),
+        VIDEO: page("title: Video\ntype: source\ntags: [secret]\n"),
+        OPEN: page("title: Open\ntype: note\n"),
+        "Knowledge Base/Notes/Other.md": page("title: Other\ntype: note\n"),
+        member: page("title: Claim\ncontainer_member: null\n"),
+        "Knowledge Base/Evidence/Video/chain.mp4.md": page("title: Chain\ncontainer_member: null\n"),
+    })
+    commit(writer, {
+        FRAME: page("title: Frame\ntype: source\nparent_media: Knowledge Base/Evidence/Video/clip.mp4\n"),
+        chain: page("title: Frame\ntype: source\nparent_media: Knowledge Base/Evidence/Video/chain.mp4\n"),
+    })
+
+    counts = scope_sets.census(writer.connection, stored, scope_sets.current_basis(stored).epoch)
+
+    # Two sets cover five pages: the one that names the secret scope and the empty one.
+    assert counts["distinct_scope_sets"] == 2
+    assert counts["rows"] == {"resolved": 5, "unresolved": 0}
+    kinds = counts["named_exceptions"]["by_kind"]
+    assert (kinds["container_child"], kinds["multi_level_inheritance"]) == (2, 1)
+    # Every page of this vault commits with its row, so none waits for the pass; the other pages are not Markdown.
+    assert "awaiting_derivation" not in kinds
+    assert counts["pages"] == sum(counts["rows"].values()) + counts["other_epoch_rows"] + counts["named_exceptions"]["total"]
+    assert counts["named_exceptions"]["total"] == sum(kinds.values())
