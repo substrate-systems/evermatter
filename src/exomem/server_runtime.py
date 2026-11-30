@@ -1046,20 +1046,27 @@ def _warm_request_path(vault_root: Path) -> None:
         return
     started = time.perf_counter()
     try:
-        from . import commands, working_set
+        from . import commands, state_paths, working_set
+        from .vault_store import read as store_read
 
-        commands._op_activate_context_body(  # noqa: SLF001 - deliberately log-free
-            vault_root,
-            _REQUEST_PATH_WARM_TURN,
-            working_set.DEFAULT_BUDGET_CHARS,
-            purpose=None,
-            continuity=None,
-            anchor=None,
-            include_timings=False,
-            client=None,
-            session=None,
-            workspace=None,
-        )
+        # The two scopes that the activation door holds around this body. Without them, each
+        # page that a rebuilt index reads resolves the state directory and opens its own reader.
+        with (
+            state_paths.resolution_scope(),
+            store_read.request_snapshot(Path(vault_root), holder="warmup"),
+        ):
+            commands._op_activate_context_body(  # noqa: SLF001 - deliberately log-free
+                vault_root,
+                _REQUEST_PATH_WARM_TURN,
+                working_set.DEFAULT_BUDGET_CHARS,
+                purpose=None,
+                continuity=None,
+                anchor=None,
+                include_timings=False,
+                client=None,
+                session=None,
+                workspace=None,
+            )
     except Exception:  # noqa: BLE001 - a warm is never load-bearing
         log.info("request-path warm skipped", exc_info=True)
         return
