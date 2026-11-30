@@ -28,7 +28,7 @@ Terms used in this change, each with one meaning:
 
 - A save answers within about a second at the load target: 20,000 pages and a hub that 10,000 pages link to (the store load drill).
 - Every check of a save costs in proportion to what changed, not to the vault.
-- A save holds the store thread for 130 ms on average, ticks that it owes included, uses at most 80 ms of worker CPU, and spends at most 250 ms at p95 on the worker after its leaf. D6 derives these figures from the one-second answer.
+- A save holds the store thread for 128 ms on average, ticks that it owes included, uses at most 80 ms of worker CPU, and spends at most 250 ms at p95 on the worker after its leaf. D6 derives these figures from the one-second answer.
 - Nothing is lost: advice that an answer cannot carry stays durable.
 
 **Non-Goals:**
@@ -109,11 +109,19 @@ So the worker runs the filter, the receipt and the advice inside one served snap
 - Cases 3 and 4 queue the work on the store thread, as `read_beside` does with its default `queue=True`.
 - In cases 1 and 2 `read_beside` raises before it runs the work. The worker catches that `COLLECTION_STORE_BUSY` and queues the same work. The queued work waits out a handoff as any request does (`await_store_admission`). Task 2.8 confirms that the refusal comes before the work runs (inferred).
 - A fallback costs store-thread time. The occupancy record shows it by call site, and the share of saves that used it is reported by reason (task 1.6).
+- The worker opens its snapshot under a read checkpoint within W (`request_budget.checking`). `_store_refused` then does not wait for a coalesced publication, because `wait_for_publication` is false when a checkpoint bounds store reads. Without one it waits up to the mutation timeout, 5 s by default, which is longer than W. A publication therefore goes to the fallback, and the fallback share counts it as its own reason (inferred: task 2.8 confirms it).
 - A reply that cannot be filtered is never sent unfiltered.
+
+**A committed save whose filter cannot run.** Three cases leave even the store-thread fallback unable to filter: a rollback has disabled the store, the store is closed, and the queued read missed its deadline. The save has committed, so the reply is its committed outcome cut down to fields that disclose nothing: `committed: true` and the result reference. It never answers busy with `committed: false`, because an unkeyed retry would then duplicate the save. Tasks 2.8 tests each case.
 
 **Advice that still cannot run is marked, never dropped.** If the queued advice is refused too (the store closes, or the handoff outlasts the deadline), the reply carries `sync: unavailable` with a reason, in the shape of `vocabulary_delivery._sync`, which marks an unreadable projection the same way. The stored outcome carries the same mark. A replay then never presents the omission as the whole advice. Empty advice means "nothing to say", never "could not run".
 
-**Steps that need no snapshot.** `promotions.record_page_write` and `take_advisory` need no bound writer. They run on the worker outside the served snapshot, under their own review-state lock, and are never skipped.
+**Steps that need no snapshot.** `promotions.record_page_write`, `take_advisory`, the due-state delta, the observation delta and the capture-sweep ledger record need no bound writer. They run on the worker beside the review-state writes, outside the served snapshot, and are never skipped (`semantic_writes.py` names them as fail-open steps that cannot break a commit). The due-state block that the delta returns is an egress decision, so it passes the filter in the snapshot with the other advice.
+
+If one of these cannot run, its state heals itself:
+
+- The due-state projection and its observation family: when a delta finds no projection to apply to, the write stays silent and the next read surface recomputes it outside any lock (`_due_state_block`). Task 2.10 confirms that the observation family is rebuilt the same way (inferred).
+- The capture-sweep ledger is in memory and records writes, not deliveries. A missed record costs at most one early advisory, and the next write records itself. A restart re-arms each caller once (`capture_sweep.py`).
 
 The filter and the advice add CPU on the worker, which shares the GIL with the store thread (inferred). D6 budgets the CPU of both threads together and gives worker-side time its own bar.
 
@@ -218,28 +226,34 @@ Such a save runs its whole leaf on the store thread. It never loops on `BASIS_MO
 - The cells are one uncontended cell, one contended cell and one conflict cell.
 - The fixed save script includes a refresh commit and an edit of a Markdown file that the store does not own.
 
-**Load derivation.** The load target (`make-vault-store-canonical`) fixes the vault (20,000 pages, a 10,000-link hub) and a one-second answer. It records no save rate. This change derives one, so the bars cannot conflict.
+**Load derivation.** The load target (`make-vault-store-canonical`, D13) fixes the vault (20,000 pages, a 10,000-link hub) and a one-second answer. This change adds the one rate to that record: a sustained 2.4 saves per second per vault, at half interpreter load. Sustained load above it is out of scope and answers retryable busy. The rate is a design decision, not a measurement of any vault. The record holds it once, and this derivation takes it as given, so the bars cannot conflict.
 
 1. A save answers within W = 1000 ms at p95. Its time is queue wait, plus store-thread service, plus worker-side time: the terminal filter, the disclosure receipt, the advice blocks and GIL contention. For these independent, light-tailed times the p95 of the sum is below the sum of the p95s. The harness also measures the sum directly.
 2. Give worker-side time its own share: 250 ms at p95. This is an allowance, not a measurement. S0's sub-spans measure the filter and advice time today. The allowance changes only on that evidence, and the derivation is then redone. The store thread keeps the other 750 ms.
-3. The interpreter is the shared resource. The store thread and the request workers run in one process under one GIL, so their CPU adds. Let c_s be the mean store-thread CPU per save, c_w the mean worker CPU per save, and U the interpreter's utilisation, in process CPU seconds per wall-clock second. At λ saves per second, U = λ·(c_s + c_w). "Half load" means U = 0.5.
-4. Budget the CPU. Treat the store thread as CPU-bound, so c_s = m, its mean service time. A worker-side p95 of 250 ms implies a mean near 250 / 3.0 = 83 ms, so budget c_w = 80 ms.
-5. Model the store thread as one server. Saves arrive at random, and service times have an exponential spread. The service p95 is m·ln 20, about 3.0 m. The wait p95 is m·ln(20ρ)/(1−ρ), with ρ = λ·m.
-6. The rate follows from the CPU budget: λ = 0.5 / (m + 80 ms). So ρ = 0.5·m / (m + 80 ms). The interpreter reaches half load before the store thread does.
-7. Solve 3.0 m + wait p95 at or under 750 ms. At m = 130 ms, λ = 0.5 / 0.210 = 2.38 saves per second and ρ = 0.31. The service p95 is 390 ms and the wait p95 is 343 ms, together 733 ms. At m = 135 ms the total is 767 ms, which is over.
-8. The bars follow: service p95 at or under 390 ms, wait p95 at or under 345 ms, worker-side p95 at or under 250 ms, and contended latency p95 at or under 1000 ms (390 + 345 + 250 = 985 ms). The CPU budget is c_s at or under 130 ms and c_w at or under 80 ms per save.
-9. The rate is 2.4 saves per second, open-loop over 8 clients. U = 2.4 × 0.210 = 0.50.
+3. The interpreter is the shared resource. The store thread and the request workers run in one process under one GIL, so their CPU adds. Let c_s be the mean store-thread CPU per save, c_w the mean worker CPU per save, and U the interpreter's utilisation, in process CPU seconds per wall-clock second. At λ saves per second, U = λ·(c_s + c_w). Half load is U = 0.5.
+4. The rate fixes the CPU budget per save across both threads: c_s + c_w = 0.5 / 2.4 = 208 ms.
+5. Split it. A worker-side p95 of 250 ms implies a mean near 250 / 3.0 = 83 ms, so budget c_w = 80 ms. That leaves c_s = 128 ms. Treat the store thread as CPU-bound, so its mean service time is m = c_s = 128 ms.
+6. Model the store thread as one server. Saves arrive at random, and service times have an exponential spread. The service p95 is m·ln 20, about 3.0 m = 384 ms. The utilisation is ρ = λ·m = 0.31. The wait p95 is m·ln(20ρ)/(1−ρ) = 335 ms.
+7. Check the store thread's share: 384 + 335 = 719 ms, at or under 750 ms.
+8. The bars follow, rounded up: service p95 at or under 385 ms, wait p95 at or under 340 ms, worker-side p95 at or under 250 ms, and contended latency p95 at or under 1000 ms (385 + 340 + 250 = 975 ms). The CPU budget is c_s at or under 128 ms and c_w at or under 80 ms per save.
+9. The drill runs open-loop at 2.4 saves per second over 8 clients. U = 2.4 × 0.208 = 0.50.
 
-The exponential spread is an assumption. The harness reports the measured mean, spread, store-thread utilisation, and process CPU per wall-clock second. If the measured coefficient of variation is above 1.5, redo steps 5 to 8 with it before judging a queue bar. The wait scales with (1 + c²) / 2.
+The exponential spread is an assumption. The harness reports the measured mean, spread, store-thread utilisation, and process CPU per wall-clock second. If the measured coefficient of variation is above 1.5, redo steps 6 to 8 with it before judging a queue bar. The wait scales with (1 + c²) / 2.
+
+**Raising the rate later.** The supported rate is λ = 0.5 / (c_s + c_w). Raising it needs one of these, each with a new derivation, a new line in the load target and a drill run at the new rate:
+
+- Cut the CPU per save on either thread, which lowers c_s + c_w.
+- Take the worker side out of the store thread's interpreter (a process pool, "what would change this design" below), so that U counts the store thread alone and λ = 0.5 / c_s.
+- Accept a higher U and re-derive the wait and latency bars at the larger ρ. The wait bar grows quickly with ρ, so this is the weakest option.
 
 **Bars.** Each is a new row in `request_latency_contract.json`, provisional until S1 passes.
 
-- Mean store-thread seconds per save at or under 130 ms in each cell. Ticks are attributed as total store-thread seconds of the cell, ticks included, divided by the saves committed in it.
-- Store-thread service time per save at or under 390 ms at p95 in the uncontended cell.
-- Request queue wait at or under 345 ms at p95 in the contended cell. After S2 it is the unit's queue wait.
+- Mean store-thread seconds per save at or under 128 ms in the uncontended cell. Ticks are attributed as total store-thread seconds of the cell, ticks included, divided by the saves committed in it.
+- Store-thread service time per save at or under 385 ms at p95 in the uncontended cell.
+- Request queue wait at or under 340 ms at p95 in the contended cell. After S2 it is the unit's queue wait.
 - Worker-side time per save (the terminal filter, the disclosure receipt, the advice blocks, GIL contention), measured from the leaf's return to the reply, at or under 250 ms at p95 in the contended cell.
 - Contended save latency at or under 1000 ms at p95.
-- CPU per save: the store thread's at or under 130 ms and the workers' at or under 80 ms, in each cell.
+- CPU per save: the store thread's at or under 128 ms and the workers' at or under 80 ms, in each cell.
 - Process CPU per wall-clock second in the contended cell, within 0.1 of 0.5. A run above 0.6 has a saturated interpreter and counts as a run whose load was not as designed (D7).
 - Measured store-thread utilisation in the contended cell, reported. The design gives 0.31.
 - `ordinary-write-warm` p95 under 1000 ms, read in the uncontended cell.

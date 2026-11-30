@@ -184,9 +184,29 @@ After a save commits, its advisory steps SHALL run on the request worker, outsid
 - **WHEN** a keyed save is replayed after its first reply carried advice
 - **THEN** the replay returns the same advice
 
+### Requirement: A Committed Save Never Answers Busy Because Its Filter Cannot Run
+
+A committed store-mode save whose terminal filter cannot run SHALL answer with its committed outcome cut down to fields that disclose nothing: `committed: true` and the result reference. It MUST NOT answer busy with `committed: false`, because an unkeyed retry would duplicate the save. This holds when a rollback has disabled the store, when the store is closed, and when the queued read missed its deadline.
+
+#### Scenario: The store is disabled by a rollback
+
+- **WHEN** a save commits and a rollback then disables the store before its filter runs
+- **THEN** the reply holds `committed: true` and the result reference, and nothing else of the result
+
+#### Scenario: The store is closed
+
+- **WHEN** a save commits and the store closes before its filter runs
+- **THEN** the reply holds `committed: true` and the result reference, and nothing else of the result
+
+#### Scenario: The queued read misses its deadline
+
+- **WHEN** a committed save's filter queues on the store thread and the read misses its deadline
+- **THEN** the reply holds `committed: true` and the result reference, and nothing else of the result
+- **AND** the save is not answered busy
+
 ### Requirement: Advice That Cannot Run Is Marked, Never Dropped
 
-Where no writer is admitted, an advice step SHALL run on the store thread, as the terminal filter does. If it still cannot run, the reply and the stored outcome SHALL mark the advice `sync: unavailable` with a reason, as the vocabulary delivery marks an unreadable projection, and a replay MUST return that mark and never present the omission as the whole advice. Steps that record review state need no snapshot and SHALL run regardless.
+Where no writer is admitted, an advice step SHALL run on the store thread, as the terminal filter does. If it still cannot run, the reply and the stored outcome SHALL mark the advice `sync: unavailable` with a reason, and a replay MUST return that mark and never present the omission as the whole advice. Steps that record review state, the due-state and observation deltas and the capture-sweep ledger need no snapshot and SHALL run regardless.
 
 #### Scenario: No writer is admitted
 
@@ -208,6 +228,7 @@ Where no writer is admitted, an advice step SHALL run on the store thread, as th
 
 - **WHEN** no snapshot can open for a committed save
 - **THEN** the steps that record review state still run under their own review-state lock
+- **AND** the due-state delta, the observation delta and the capture-sweep ledger record still run
 
 ### Requirement: Records Routing Reads The Committed Revision And Decides Release As Before
 
