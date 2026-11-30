@@ -2,11 +2,11 @@
 
 ### Requirement: A Record Key Is Refused Before Queueing
 
-edit_record and edit_plan_item SHALL refuse a `record` or `plan_item` value that is a bare record key before the write is queued. The refusal SHALL name the row `id` of the add or edit reply and of the query row, and SHALL state that nothing was saved. The check SHALL read no page and refuse no other string.
+edit_record and edit_plan_item SHALL refuse a `record` or `plan_item` value shaped like a record key or another memory id, any UUID-form value, before the write is queued. The refusal SHALL say the value looks like one, not that it is this record's key, because the check reads the value's shape and no page. It SHALL name the row `id` and say that nothing was saved. It SHALL refuse no other string.
 
 #### Scenario: The record key is refused at once while the store is busy
 - **WHEN** a client calls edit_record with a row's record key while writes are being queued
-- **THEN** the call is refused before queueing, the refusal names the row `id`, and no save is queued
+- **THEN** the call is refused before queueing, the refusal says the value looks like a record key or another memory id and names the row `id`, and no save is queued
 
 #### Scenario: A well-formed row id still queues while the store is busy
 - **WHEN** a client calls edit_record with a row id while writes are being queued
