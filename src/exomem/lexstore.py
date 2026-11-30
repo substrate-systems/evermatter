@@ -6722,7 +6722,10 @@ def page_rows(
     terms = ""
     if state is not None:
         try:
-            regions = name_mentions.page_prose_regions(state.body, state.prose_carriers)
+            regions = name_mentions.page_prose_regions(
+                state.body, state.prose_carriers,
+                frontmatter=page.frontmatter if page is not None else {},
+            )
         except markdown_regions.MarkdownPositionError:
             pass
         if regions is not None:

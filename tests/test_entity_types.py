@@ -250,6 +250,36 @@ def test_vault_type_declares_bounded_facets(tmp_path: Path) -> None:
     assert frontmatter["soils"] == ["loam", "clay: heavy"]
 
 
+def test_vault_overlay_sets_name_mentions_for_a_shipped_or_its_own_type() -> None:
+    """The shipped pack turns concept names off; the overlay map, the one way to reach a shipped
+    type, sets any active type, and a bad entry is a finding that leaves the rest in force."""
+    core = entity_types.core_registry()
+    assert {item.id: item.name_mentions for item in core.active_definitions} == {
+        "person": "derive", "organization": "derive", "concept": "skip", "library": "derive",
+        "decision": "derive",
+    }
+
+    proposal = _proposal({"site": _extension(folder="Sites", label="Site", aliases=[], parent=None)})
+    proposal["name_mentions"] = {"concept": "derive", "site": "skip"}
+    registry = entity_types.load_entity_types(proposal=proposal)
+    assert not registry.findings
+    assert {item.id: item.name_mentions for item in registry.active_definitions} == {
+        "person": "derive", "organization": "derive", "concept": "derive", "library": "derive",
+        "decision": "derive", "site": "skip",
+    }
+    assert core.by_id["concept"].name_mentions == "skip"
+
+    for declaration, code in (
+        ({"venue": "skip"}, "unknown_name_mentions_type"),
+        ({"concept": False}, "invalid_name_mentions"),
+        ({"concept": "off"}, "invalid_name_mentions"),
+    ):
+        invalid = entity_types.load_entity_types(proposal={**proposal, "name_mentions": {"site": "skip", **declaration}})
+        assert code in {item["code"] for item in invalid.findings}, declaration
+        assert invalid.by_id["site"].name_mentions == "skip"
+        assert invalid.by_id["concept"].name_mentions == "skip"
+
+
 def test_parent_may_name_a_parentless_vault_type(tmp_path: Path) -> None:
     """A vault-rooted family: `milking-machine` under a vault `equipment` root.
     Families stay one level deep, so a child's parent must itself be a root."""

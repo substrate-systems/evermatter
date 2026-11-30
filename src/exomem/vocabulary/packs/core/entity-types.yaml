@@ -25,6 +25,8 @@ entries:
     attributes:
       folder: Concepts
       optional_frontmatter: [domain]
+      # A concept is often titled with an ordinary word, so its name derives no mentions until a vault turns it on.
+      name_mentions: skip
       cue_nouns: [concept, concepts, idea, ideas]
   library:
     label: Library

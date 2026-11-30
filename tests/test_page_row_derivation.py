@@ -347,6 +347,52 @@ def test_file_mode_graph_rebuild_publishes_a_labelled_mention(tmp_path: Path) ->
     assert (tmp_path / FRESH).read_text() == text
 
 
+def _mention_targets(index: epistemic_graph.EpistemicGraphIndex, source: str) -> list[str]:
+    return [edge["dst_key"] for edge in index.edges(source_path=source)
+            if edge["origin"] == relation_registry.NAME_MENTION_ORIGIN]
+
+
+def test_a_media_companion_page_derives_no_mention_while_an_authored_note_does(tmp_path: Path) -> None:
+    entity = "Knowledge Base/Entities/Libraries/Flint Registry.md"
+    _write(tmp_path, entity, "---\ntitle: Flint Registry\ntype: entity\nentity_type: library\nstatus: active\n---\n")
+    words = "Flint Registry logged the change."
+    companion = "Knowledge Base/Sources/Images/window-capture.md"
+    _write(tmp_path, companion, (
+        "---\ntype: source\ntitle: Window capture\nmedia_type: image\nextracted_by: ocr-engine\n"
+        "evidence_file: Knowledge Base/Sources/Images/window-capture.png\n---\n"
+        f"## Extracted text\n\n{words}\n"
+    ))
+    _write(tmp_path, FRESH, f"---\ntitle: New record\ntype: insight\n---\n# New record\n\n{words}\n")
+    index = epistemic_graph.EpistemicGraphIndex(tmp_path)
+    index.rebuild_all()
+
+    assert _mention_targets(index, FRESH) == [f"file:{entity}"]
+    assert _mention_targets(index, companion) == []
+    # A name walk finds a page to re-derive by the same reading, so it offers the companion no key.
+    names = name_mentions.index_frontmatter(tmp_path, [(entity, {
+        "type": "entity", "entity_type": "library", "status": "active", "title": "Flint Registry"})])
+    assert name_mentions.keys_in_prose(FRESH, (tmp_path / FRESH).read_text(), names) == {"flint registry"}
+    assert name_mentions.keys_in_prose(companion, (tmp_path / companion).read_text(), names) == frozenset()
+
+
+def test_a_concept_title_derives_no_mention_until_the_overlay_turns_it_on(tmp_path: Path) -> None:
+    concept = "Knowledge Base/Entities/Concepts/Surface.md"
+    library = "Knowledge Base/Entities/Libraries/Flint Registry.md"
+    _write(tmp_path, concept, "---\ntitle: Surface\ntype: entity\nentity_type: concept\nstatus: active\n---\n")
+    _write(tmp_path, library, "---\ntitle: Flint Registry\ntype: entity\nentity_type: library\nstatus: active\n---\n")
+    _write(tmp_path, FRESH, "---\ntitle: New record\ntype: insight\n---\n# New record\n\n"
+                            "Surface check passed. Flint Registry logged the change.\n")
+    index = epistemic_graph.EpistemicGraphIndex(tmp_path)
+    index.rebuild_all()
+    assert _mention_targets(index, FRESH) == [f"file:{library}"]
+
+    _write(tmp_path, "Knowledge Base/_Schema/entity-types.yaml",
+           "schema_version: 1\nname_mentions:\n  concept: derive\n")
+    entity_types.clear_cache()
+    index.rebuild_all()
+    assert sorted(_mention_targets(index, FRESH)) == sorted([f"file:{concept}", f"file:{library}"])
+
+
 def test_inbound_and_orphan_audit_keep_mentions_separate_from_links(tmp_path: Path) -> None:
     linked = "Knowledge Base/Entities/Libraries/Flint Registry.md"
     orphan = "Knowledge Base/Entities/Libraries/Porcelain Cabinet.md"

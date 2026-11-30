@@ -3049,7 +3049,9 @@ def _name_mention_rows(
         return [], ()
     try:
         if regions is None:
-            regions = name_mentions.page_prose_regions(state.body, state.prose_carriers)
+            regions = name_mentions.page_prose_regions(
+                state.body, state.prose_carriers, frontmatter=page.frontmatter,
+            )
     except markdown_regions.MarkdownPositionError:
         return [], ()
     matches = name_mentions.find_mentions(state.body, index, regions.mask)

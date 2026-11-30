@@ -25,7 +25,7 @@ from typing import Any
 
 from linkify_it import LinkifyIt
 
-from . import entity_recurrence, markdown_regions
+from . import entity_recurrence, entity_types, markdown_regions, media_engines
 from .governance.principal import owner_local_producer
 from .vocabulary import instances
 from .vocabulary.registry import RegistryError
@@ -117,7 +117,12 @@ def index_frontmatter(root: Path, pages: Iterable[tuple[str, Mapping[str, Any]]]
                 registry = definitions.snapshot("entity-types", scope).typed
             except RegistryError:
                 continue
-            entries.extend(entity_recurrence.registry_from_frontmatter(members, entity_types=registry).entries)
+            # The registry's attribute decides which types' names derive mentions, never a type key.
+            entries.extend(
+                entry
+                for entry in entity_recurrence.registry_from_frontmatter(members, entity_types=registry).entries
+                if registry.by_id[entry.entity_type].name_mentions == entity_types.DERIVE_NAME_MENTIONS
+            )
     return build_index(entries)
 
 
@@ -215,8 +220,28 @@ _REGIONS: OrderedDict[bytes, ProseRegions] = OrderedDict()
 _REGIONS_LOCK = threading.Lock()
 
 
-def page_prose_regions(text: str, carriers: Mapping[str, Sequence[Span]] | None) -> ProseRegions:
-    """The same positional prose for the graph and its candidate lookup, parsed once per page."""
+def holds_extracted_text(frontmatter: Mapping[str, Any]) -> bool:
+    """Whether the page is the companion of an image, a recording or a video, so that its body is
+    text a model read out of the media (screen fragments, labels, speech), never an author's prose.
+
+    The page declares it in `media_type`, a kind that `media_types` fixes. The engine that reads
+    the kind says whether a model ran: that is the closed attribute, so no heading or word decides.
+    """
+    kind = frontmatter.get("media_type")
+    return isinstance(kind, str) and media_engines.engine_for(kind) in media_engines.MODEL_ENGINES
+
+
+def page_prose_regions(
+    text: str, carriers: Mapping[str, Sequence[Span]] | None, *, frontmatter: Mapping[str, Any],
+) -> ProseRegions:
+    """The same positional prose for the graph and its candidate lookup, parsed once per page.
+
+    This is the one place that decides which page text the matcher reads. The graph rows, the
+    lexical candidate terms and a name walk's check all come through it, in both modes, so a page
+    that holds extracted text has no prose to read in any of them.
+    """
+    if holds_extracted_text(frontmatter):
+        return ProseRegions(((0, len(text)),), ())
     carriers = carriers or {}
     excluded = (*carriers.get("owned", ()), *carriers.get("withheld", ()))
     key = hashlib.blake2b(
@@ -331,10 +356,10 @@ def keys_in_prose(rel_path: str, source: str, index: NameIndex) -> frozenset[str
     if not index.owners:
         return frozenset()
     logical = source.replace("\r\n", "\n").replace("\r", "\n")
-    _frontmatter, body, _ = vault.parse_frontmatter(logical)
+    frontmatter, body, _ = vault.parse_frontmatter(logical)
     body, carriers = semantic_contract.authored_body(body, rel_path)
     try:
-        regions = page_prose_regions(body, carriers)
+        regions = page_prose_regions(body, carriers, frontmatter=frontmatter)
     except markdown_regions.MarkdownPositionError:
         return frozenset()  # The graph offers no mention for such a page either.
     return frozenset(key for key, _start, _end in _candidate_spans(body, index, regions.mask))

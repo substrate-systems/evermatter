@@ -13,7 +13,7 @@ import json
 import re
 import unicodedata
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from pathlib import Path
 from types import MappingProxyType
@@ -51,6 +51,11 @@ MAX_FACET_TEXT_CHARS = 256
 FACET_CARDINALITIES = ("single", "multi")
 FACET_VALUE_KINDS = ("text", "wikilink", "date")
 _FACET_NAME_RE = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
+#: The closed values of a type's `name_mentions` attribute, which `name_mentions.index_frontmatter`
+#: reads: `derive` lets the type's Entity names derive mentions, `skip` keeps them out of the name
+#: index. Not `off`: YAML 1.1 reads a bare `off` in an overlay as false.
+DERIVE_NAME_MENTIONS = "derive"
+NAME_MENTIONS = (DERIVE_NAME_MENTIONS, "skip")
 #: Frontmatter keys the entity writer, graph, recall or lifecycle already own.
 #: A facet can never shadow one, so a declared facet cannot change what an
 #: existing key means.
@@ -111,6 +116,8 @@ class EntityTypeDefinition:
     status: str = "active"
     replaced_by: str | None = None
     core: bool = True
+    #: Whether this type's names derive `mentions` edges from unlinked prose (`NAME_MENTIONS`).
+    name_mentions: str = DERIVE_NAME_MENTIONS
 
 
 @dataclass(frozen=True, slots=True)
@@ -139,9 +146,21 @@ def _pack_definitions() -> tuple[EntityTypeDefinition, ...]:
                 capture_guidance=entry.guidance,
                 optional_frontmatter=tuple(attributes.get("optional_frontmatter") or ()),
                 cue_nouns=tuple(attributes.get("cue_nouns") or ()),
+                name_mentions=_pack_name_mentions(entry.key, attributes.get("name_mentions")),
             )
         )
     return tuple(out)
+
+
+def _pack_name_mentions(type_id: str, value: Any) -> str:
+    """A shipped type's `name_mentions`; a malformed pack is a build defect, not a finding."""
+    if value is None:
+        return DERIVE_NAME_MENTIONS
+    if value not in NAME_MENTIONS:
+        raise RuntimeError(
+            f"shipped entity-types pack: {type_id!r} name_mentions must be one of {NAME_MENTIONS}"
+        )
+    return str(value)
 
 
 #: The core-only definitions, read from the shipped pack.
@@ -210,6 +229,8 @@ class EntityTypeRegistry:
     by_folder: Mapping[str, EntityTypeDefinition] = field(default_factory=dict)
     by_alias: Mapping[str, EntityTypeDefinition] = field(default_factory=dict)
     facets: Mapping[str, tuple[EntityFacetDefinition, ...]] = field(default_factory=dict)
+    #: The overlay's `name_mentions` modes by type id; each also sets its definition's own mode.
+    name_mentions: Mapping[str, str] = field(default_factory=dict)
 
     def facets_for(self, type_id: str) -> tuple[EntityFacetDefinition, ...]:
         """The facets declared for one active canonical type id."""
@@ -303,8 +324,11 @@ def _registry(
     extensions: Mapping[str, EntityTypeDefinition] | None = None,
     findings: tuple[dict[str, str], ...] = (),
     facets: Mapping[str, tuple[EntityFacetDefinition, ...]] | None = None,
+    name_mentions: Mapping[str, str] | None = None,
 ) -> EntityTypeRegistry:
-    extension_map = dict(extensions or {})
+    modes = dict(name_mentions or {})
+    core = {type_id: _in_mode(item, modes) for type_id, item in core.items()}
+    extension_map = {type_id: _in_mode(item, modes) for type_id, item in (extensions or {}).items()}
     active = [
         *core.values(),
         *(item for item in extension_map.values() if item.status == "active"),
@@ -348,7 +372,13 @@ def _registry(
         facets=MappingProxyType(
             {type_id: declared for type_id, declared in (facets or {}).items() if type_id in by_id}
         ),
+        name_mentions=MappingProxyType(modes),
     )
+
+
+def _in_mode(definition: EntityTypeDefinition, modes: Mapping[str, str]) -> EntityTypeDefinition:
+    mode = modes.get(definition.id)
+    return definition if mode is None else replace(definition, name_mentions=mode)
 
 
 @lru_cache(maxsize=1)
@@ -514,7 +544,8 @@ def _parse_extension_data(
             findings=(_finding("invalid_registry", "registry", "must be an object"),),
         )
     for key in sorted(
-        set(data) - {"schema_version", "entity_types", "facets"}, key=lambda value: str(value)
+        set(data) - {"schema_version", "entity_types", "facets", "name_mentions"},
+        key=lambda value: str(value),
     ):
         findings.append(_finding("unknown_field", str(key), "unknown registry field"))
     if data.get("schema_version") != EXTENSION_SCHEMA_VERSION:
@@ -771,6 +802,14 @@ def _parse_extension_data(
         },
         findings=findings,
     )
+    declared_modes = _parse_name_mentions(
+        data.get("name_mentions"),
+        active={
+            *core.core,
+            *(type_id for type_id, item in extensions.items() if item.status == "active"),
+        },
+        findings=findings,
+    )
     ordered_findings = tuple(
         sorted(findings, key=lambda item: (item["path"], item["code"], item["detail"]))
     )
@@ -781,7 +820,51 @@ def _parse_extension_data(
         extensions,
         ordered_findings,
         declared_facets,
+        declared_modes,
     )
+
+
+def _parse_name_mentions(
+    raw: Any,
+    *,
+    active: set[str],
+    findings: list[dict[str, str]],
+) -> dict[str, str]:
+    """Validate `name_mentions: {type_id: derive | off}`.
+
+    The overlay grammar cannot patch a shipped type, so this map is how a vault sets the mode of
+    any active type, shipped or its own. A bad entry is skipped and reported; the rest apply.
+    """
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        findings.append(_finding("invalid_name_mentions", "name_mentions", "must be an object"))
+        return {}
+    declared: dict[str, str] = {}
+    for raw_type, mode in raw.items():
+        type_id = str(raw_type)
+        span = f"name_mentions.{type_id}"
+        if type_id not in active:
+            findings.append(
+                _finding(
+                    "unknown_name_mentions_type",
+                    span,
+                    "must name an active canonical entity type id",
+                    entity_type=type_id,
+                )
+            )
+        elif mode not in NAME_MENTIONS:
+            findings.append(
+                _finding(
+                    "invalid_name_mentions",
+                    span,
+                    f"must be one of {list(NAME_MENTIONS)}",
+                    entity_type=type_id,
+                )
+            )
+        else:
+            declared[type_id] = mode
+    return declared
 
 
 def _parse_facets(
@@ -980,6 +1063,8 @@ class _Adapter:
             # Cue nouns default to the aliases; only a declared list is an attribute.
             if definition.cue_nouns and definition.cue_nouns != definition.aliases:
                 attributes["cue_nouns"] = list(definition.cue_nouns)
+            if definition.name_mentions != DERIVE_NAME_MENTIONS:
+                attributes["name_mentions"] = definition.name_mentions
             out[definition.id] = vocabulary_registry.Entry(
                 key=definition.id,
                 label=definition.label,
