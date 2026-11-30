@@ -177,7 +177,7 @@ A matching resend within the retry window of a save that gave up at the head of 
 
 ### Requirement: Unsettled saves stay on every reply until their state settles
 
-Every recall reply and write reply to an owner caller SHALL carry an `unsettled_writes` block after its own outcome while that caller has unsettled saves, on every transport, because a save that failed in one conversation must reach the owner in any later one. The service SHALL spend at most 100 ms reading the block for one reply. The block SHALL list the caller's queued saves that have waited longer than the intake wait and its failed saves that are not dismissed, each with its reference and its title, or the name of the tool that sent it when it has no title, led by one sentence the agent can repeat to the user. A save SHALL leave the block only when it is applied, or failed and dismissed. The service SHALL record no delivery.
+Every recall and write reply to an owner caller with unsettled saves SHALL carry an `unsettled_writes` block, on every transport, read within 100 ms. The block SHALL list the caller's queued saves that waited past the intake wait and its undismissed failed saves, each with its reference and its title or sending tool, led by one sentence the agent can repeat to the user. A save SHALL leave the block only when applied, or failed and dismissed. The service SHALL record no delivery.
 
 #### Scenario: A failed save stays on every reply until it is dismissed
 
