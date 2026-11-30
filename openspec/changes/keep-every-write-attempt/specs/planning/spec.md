@@ -6,9 +6,9 @@
 
 #### Scenario: JSON text naming a plan id and its version binds that version
 
-- **WHEN** an `edit_plan_item` whose `plan_item` is the text `{"plan_id": ..., "item_version": ...}` queued behind a store hold that ends inside W
-- **AND** no other save changed the item before the replay
-- **THEN** the replay commits the edit on that version of the item, and the call answers applied
+- **WHEN** an `edit_plan_item` whose `plan_item` is the text `{"plan_id": ..., "item_version": ...}` meets a store hold that ends inside W
+- **AND** no other save changed the item before the store takes the edit
+- **THEN** the edit commits on that version of the item, and the call answers applied
 
 #### Scenario: JSON text with another key is refused with the accepted form
 
