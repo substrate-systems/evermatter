@@ -1425,9 +1425,9 @@ def _add_timeline_facts(conn: sqlite3.Connection) -> None:
       ready INTEGER NOT NULL CHECK(ready IN (0,1)),
       UNIQUE(collection_id,field_path)
     ) STRICT""")
-    # Times are UTC microseconds since the Unix epoch; end_at is NULL while a span is current. prior_tag and
-    # prior_key hold the value of the span before, NULL for a row's first span, so a read with no window start
-    # that merges a caller's hidden links decides each entry without a seek of the span before it.
+    # Times are UTC microseconds since the Unix epoch; end_at is NULL while a span is current. prior_tag,
+    # prior_key and prior_start_at hold the value and start of the span before, NULL for a row's first span, so
+    # a read that merges a caller's hidden links decides each entry in place.
     conn.execute("""CREATE TABLE field_spans(
       field_key INTEGER NOT NULL,
       value_tag INTEGER NOT NULL,
@@ -1438,10 +1438,13 @@ def _add_timeline_facts(conn: sqlite3.Connection) -> None:
       row_id INTEGER NOT NULL,
       prior_tag INTEGER,
       prior_key TEXT,
+      prior_start_at INTEGER,
       PRIMARY KEY(field_key,value_tag,value_key,start_at,start_seq,row_id)
     ) STRICT, WITHOUT ROWID""")
-    # end_at makes the by-start index cover a window read: a span's overlap is decided without a table seek.
-    conn.execute("CREATE INDEX field_spans_by_start ON field_spans(field_key,start_at,start_seq,row_id,end_at)")
+    # end_at makes the by-start index cover a window read: a span's overlap is decided without a table seek. The
+    # prior columns let it cover a read that merges a caller's hidden links too.
+    conn.execute("CREATE INDEX field_spans_by_start ON field_spans"
+                 "(field_key,start_at,start_seq,row_id,end_at,prior_tag,prior_key,prior_start_at)")
     conn.execute("CREATE INDEX field_spans_by_row ON field_spans(row_id,field_key,start_at,start_seq)")
     for statement in _TRIGGERS_TIMELINE:
         conn.execute(statement)

@@ -153,17 +153,32 @@ def _folded(conn, kinds: Mapping[str, str], row_ids: Iterable[int]) -> Iterator[
                 yield (field, row_id, span, *keyed(span.value, kind))
 
 
-def _entry(field_key: int, kind: str, row_id: int, span: timeline.Span, tag: int, key: str) -> tuple:
-    """One span's index entry, with the value of the span before it."""
+_INSERT = ("INSERT INTO field_spans(field_key,value_tag,value_key,start_at,start_seq,end_at,row_id,prior_tag,prior_key,"
+           "prior_start_at) VALUES(?,?,?,?,?,?,?,?,?,?)")
+
+
+def _entry(field_key: int, kind: str, row_id: int, span: timeline.Span, tag: int, key: str,
+           prior_start: int | None) -> tuple:
+    """One span's index entry, with the value and start (`prior_start`) of the span before it."""
     return (field_key, tag, key, span.start.order[0], span.start.order[1],
             None if span.end is None else span.end.order[0], row_id,
-            *((None, None) if span.first else keyed(span.previous, kind)))
+            *((None, None, None) if span.first else (*keyed(span.previous, kind), prior_start)))
+
+
+def _prior_starts(spans: Iterable[tuple]) -> Iterator[tuple]:
+    """Each (..., row_id, span, tag, key) with the start of the span before it in the same row and field."""
+    last: dict[tuple, int] = {}
+    for item in spans:
+        *head, row_id, span, tag, key = item
+        at = (*head, row_id)
+        yield (*item, None if span.first else last[at])
+        last[at] = span.start.order[0]
 
 
 def _entries(conn, field_key: int, field: str, kind: str, row_ids: Iterable[int]) -> list[tuple]:
     """The index entries of the current rows among `row_ids`."""
-    return [_entry(field_key, kind, row_id, span, tag, key)
-            for row_id, span, tag, key in folded(conn, field, kind, row_ids)]
+    return [_entry(field_key, kind, row_id, span, tag, key, prior_start)
+            for row_id, span, tag, key, prior_start in _prior_starts(folded(conn, field, kind, row_ids))]
 
 
 def _replace(conn, field_key: int, field: str, kind: str, row_ids: list[int]) -> None:
@@ -172,8 +187,7 @@ def _replace(conn, field_key: int, field: str, kind: str, row_ids: list[int]) ->
                  (field_key, json.dumps(row_ids)))
     entries = _entries(conn.connection, field_key, field, kind, row_ids)
     if entries:
-        conn.executemany("INSERT INTO field_spans(field_key,value_tag,value_key,start_at,start_seq,end_at,row_id,"
-                         "prior_tag,prior_key) VALUES(?,?,?,?,?,?,?,?,?)", entries)
+        conn.executemany(_INSERT, entries)
 
 
 def _drop(conn, field_key: int) -> None:
@@ -225,11 +239,13 @@ def maintain(conn, manifest, txn_id: int) -> None:
     keys = {field: field_key for field_key, field, *_ in indexes}
     kinds = {field: kind for _, field, kind, *_ in indexes}
     fresh: dict[tuple[int, int], list[tuple]] = {}
-    for field, row_id, span, tag, key in _folded(conn.connection, kinds, rows):
-        fresh.setdefault((keys[field], row_id), []).append(_entry(keys[field], kinds[field], row_id, span, tag, key))
+    for field, row_id, span, tag, key, prior_start in _prior_starts(_folded(conn.connection, kinds, rows)):
+        fresh.setdefault((keys[field], row_id), []).append(
+            _entry(keys[field], kinds[field], row_id, span, tag, key, prior_start))
     held: dict[tuple[int, int], list[tuple]] = {}
     for entry in conn.connection.execute(
-            "SELECT field_key,value_tag,value_key,start_at,start_seq,end_at,row_id,prior_tag,prior_key FROM field_spans "
+            "SELECT field_key,value_tag,value_key,start_at,start_seq,end_at,row_id,prior_tag,prior_key,prior_start_at "
+            "FROM field_spans "
             "WHERE row_id IN (SELECT value FROM json_each(?))", (json.dumps(rows),)):
         held.setdefault((entry[0], entry[6]), []).append(tuple(entry))
     # An entry is unique by its key, so a field's entries of a row compare as sets.
@@ -239,8 +255,7 @@ def maintain(conn, manifest, txn_id: int) -> None:
     conn.executemany("DELETE FROM field_spans WHERE field_key=? AND row_id=?", changed)
     entries = [entry for pair in changed for entry in fresh.get(pair, ())]
     if entries:
-        conn.executemany("INSERT INTO field_spans(field_key,value_tag,value_key,start_at,start_seq,end_at,row_id,"
-                         "prior_tag,prior_key) VALUES(?,?,?,?,?,?,?,?,?)", entries)
+        conn.executemany(_INSERT, entries)
 
 
 def backfill(conn, manifest, *, limit: int) -> bool:
@@ -339,13 +354,6 @@ def values(conn, field_key: int, *, lo: int | None, hi: int | None, changes: boo
                         parameters).fetchall()
 
 
-#: The span before an entry of `field_spans`, by one seek of the by-row index, which covers its value and start.
-_PRIOR = ("SELECT p.value_tag AS tag,p.value_key AS key,p.start_at AS start_at FROM field_spans AS p "
-          "INDEXED BY field_spans_by_row WHERE p.row_id=field_spans.row_id AND p.field_key=field_spans.field_key "
-          "AND (p.start_at,p.start_seq)<(field_spans.start_at,field_spans.start_seq) "
-          "ORDER BY p.start_at DESC,p.start_seq DESC LIMIT 1")
-
-
 def _reads_absent(tag: str, key: str) -> str:
     """The SQL test that a (tag, key) reads as absent to the caller: no value, or a link among `hid`."""
     return (f"({tag}={scalars.MISSING_TAG} OR ({tag}={scalars.LINK_TAG} AND {key} IN (SELECT key FROM hid)))")
@@ -384,26 +392,19 @@ def page(conn, field_key: int, *, lo: int | None, hi: int | None, changes: bool,
         where.append("(value_tag,value_key) IN "
                      "(SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]') FROM json_each(?))")
         parameters.append(json.dumps(held))
-    prefix = ""
+    prefix, continues = "", ""
     if hidden:
-        # The hidden keys are read once into a table that each check probes by key, not parsed per entry.
+        # The hidden keys are read once into a table that each check probes by key, not parsed per entry. Each
+        # entry carries the value and start of its prior span, and the by-start index covers them, so every
+        # check is decided in place.
         prefix = "WITH hid(key) AS MATERIALIZED (SELECT value FROM json_each(?)) "
-        continues, gate = [_reads_absent("value_tag", "value_key")], []
-        if lo is None:
-            # Every entry's prior span answers too, so its stored value decides the entry without a seek.
-            continues += ["prior_tag IS NOT NULL", _reads_absent("prior_tag", "prior_key")]
-        else:
-            # The prior span answers a window it overlaps or starts in, as `Request.holds` decides; a change read
-            # never answers with a continuing entry. One seek of the by-row index finds that span. An entry that
-            # starts before the window has a prior that ends before it, so it never gives way and needs no seek.
-            if not changes:
-                continues.insert(0, "start_at>=?")
-                gate = [lo]
-            answers = "" if changes else " AND (field_spans.start_at>? OR prior.start_at>=?)"
-            continues.append(f"EXISTS (SELECT 1 FROM ({_PRIOR}) AS prior "
-                             f"WHERE {_reads_absent('prior.tag', 'prior.key')}{answers})")
-        where.append(f"NOT ({' AND '.join(continues)})")
-        parameters = [json.dumps(hidden), *parameters, *gate, *([] if changes or lo is None else [lo, lo])]
+        continues = (f"{_reads_absent('value_tag', 'value_key')} AND prior_tag IS NOT NULL "
+                     f"AND {_reads_absent('prior_tag', 'prior_key')}")
+        # The prior span answers a window it overlaps or starts in, as `Request.holds` decides; a change read
+        # never answers with a continuing entry.
+        answers = "" if changes or lo is None else " AND (start_at>? OR prior_start_at>=?)"
+        where.append(f"NOT ({continues}{answers})")
+        parameters = [json.dumps(hidden), *parameters, *([] if changes or lo is None else [lo, lo])]
     condition = " AND ".join(where)
     total = conn.execute(f"{prefix}SELECT count(*) FROM {entries} WHERE {condition}",  # noqa: S608
                          parameters).fetchone()[0]
@@ -411,16 +412,11 @@ def page(conn, field_key: int, *, lo: int | None, hi: int | None, changes: bool,
     order, ordering = f"start_at{direction},start_seq{direction},row_id{direction}", []
     if hidden is not None and lo is not None and not changes:
         # For a caller whose hidden links merge, a span that began before the window sorts at the window's start,
-        # by row, so a merged span's place says nothing of a hidden change inside it (`Request.order`). An entry at
-        # the window's start that continues a hidden run answers for a run that began before the window.
-        # It seeks its prior span, which the by-row index covers: reading the stored prior would fetch every
-        # entry's row in the window.
-        began = "start_at<?"
-        if hidden:
-            began += (f" OR (start_at=? AND {_reads_absent('value_tag', 'value_key')} AND EXISTS (SELECT 1 FROM "
-                      f"({_PRIOR}) AS prior WHERE {_reads_absent('prior.tag', 'prior.key')}))")
+        # by row, so a merged span's place says nothing of a hidden change inside it (`Request.order`). A
+        # continuing entry that answers stands for a run that began before the window.
+        began = f"start_at<? OR ({continues})" if continues else "start_at<?"
         order = f"max(start_at,?){direction},CASE WHEN {began} THEN -1 ELSE start_seq END{direction},row_id{direction}"
-        ordering = [lo, lo, lo] if hidden else [lo, lo]
+        ordering = [lo, lo]
     found = conn.execute(
         f"{prefix}SELECT start_at,start_seq,row_id,end_at,value_tag,value_key FROM {entries} "  # noqa: S608 - fixed text
         f"WHERE {condition} ORDER BY {order} LIMIT ? OFFSET ?", [*parameters, *ordering, limit, offset]).fetchall()
