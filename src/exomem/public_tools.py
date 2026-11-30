@@ -831,10 +831,14 @@ class UploadFiles(Wire):
     scope: str | None = None
     category: str | None = None
     description: str | None = None
+    files: list[FileHandle] | None = Field(default=None, description="Attached files, up to eight.")
     detail: Detail | None = _DETAIL
 
 
 def _upload_files(wire: dict[str, Any], ctx: Context) -> Translated:
+    # An empty `files` list carries no attachment (a client may fill a declared file param with none), so it asks for a ticket.
+    if wire.get("files"):
+        return _upload_attachments(wire, ctx)
     # An import archive is only ever held for `imports.file`, so that lane implies the hold.
     held = True if wire["lane"] == "import" else wire.get("hold")
     return "transfer_artifact", {"operation": "upload", **_given({
@@ -843,6 +847,53 @@ def _upload_files(wire: dict[str, Any], ctx: Context) -> Translated:
         "size_bytes": wire.get("size_bytes"),
         "scope": wire.get("scope"), "category": wire.get("category"), "description": wire.get("description"),
         "response_detail": wire.get("detail")})}
+
+
+def _upload_attachments(wire: dict[str, Any], ctx: Context) -> Translated:
+    """Route an attachment handle to the save that keeps it, or refuse it before any fetch.
+
+    upload_files itself never fetches `files`: a handle reaches Evermatter through save_source or
+    save_evidence. The one case this call may fold in is an evidence destination, which reuses the
+    save_evidence translator whole, so its receipt, replay and custody come from that route.
+    """
+    for argument in ("expected_sha256", "size_bytes", "import_identity", "hold"):
+        if wire.get(argument) is not None:
+            raise Refusal(
+                "UPLOAD_FILES_USE_SAVE",
+                f"upload_files takes no `{argument}` with `files`. Call save_source with a title, or "
+                "save_evidence with scope and category, passing the same `files`.",
+            )
+    if wire["lane"] == "import":
+        raise Refusal(
+            "UPLOAD_FILES_USE_SAVE",
+            "upload_files takes no `files` with `lane` import. An archive reaches imports.file through "
+            "this call's ticket send; the files themselves go to save_source or save_evidence.",
+        )
+    from . import cloud_cell
+
+    if cloud_cell.cloud_mode_enabled():
+        raise Refusal(
+            "UPLOAD_FILES_USE_SAVE",
+            "This Evermatter Cloud cell signs attachment fetches for the save tools only. Call "
+            "save_evidence with scope and category, or save_source with a title, passing the same `files`.",
+        )
+    if wire["lane"] == "evidence" and wire.get("scope") is not None and wire.get("category") is not None:
+        return _save_evidence({
+            "scope": wire["scope"], "category": wire["category"], "files": wire["files"],
+            "description": wire.get("description"), "detail": wire.get("detail"),
+        }, ctx)
+    if wire["lane"] == "evidence":
+        missing = " and ".join(f"`{field}`" for field in ("scope", "category") if wire.get(field) is None)
+        raise Refusal(
+            "UPLOAD_FILES_USE_SAVE",
+            f"upload_files keeps no `files` on this call: add {missing}, or call save_evidence "
+            "with scope, category and the same `files`.",
+        )
+    raise Refusal(
+        "UPLOAD_FILES_USE_SAVE",
+        "upload_files keeps no `files` on this call. Call save_source with a title, or save_evidence "
+        "with scope and category, passing the same `files`.",
+    )
 
 
 #: The most pages one download call takes; the leaf's own bound is this value.
@@ -1235,19 +1286,26 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
           claims=(("episode_memory", "record"),),
           captures=True),
     _tool("upload_files", "Upload files",
-          "Get a way to send a file too large to attach, then follow next_action. Evidence with scope and category is saved on arrival; other files wait for save_source or save_evidence.",
+          "Keep attached files, or get a way to send a file too large to attach. With `files`, evidence "
+          "with scope and category is saved as save_evidence saves it; other files go to save_source or "
+          "save_evidence. Without `files`, follow the reply's next step.",
           UploadFiles, "write", _upload_files,
-          [Route("transfer_artifact", when={"operation": "upload"}, inverse={"response_detail": "detail"})],
+          [Route("transfer_artifact", when={"operation": "upload"}, inverse={"response_detail": "detail"}),
+           Route("preserve_artifacts", inverse={"response_detail": "detail"})],
+          meta=_FILES_META,
+          claims=(("transfer_artifact", "upload"),),
           # An evidence upload with a destination saves on arrival, so it can land the capture the turn needed.
           captures=True),
     _tool("download_files", "Download files",
           "Get the original files of pages back out of memory. The reply gives a link or a command that saves each.",
           DownloadFiles, "write", _download_files,
-          [Route("transfer_artifact", when={"operation": "download"}, reverse=_spell_download)]),
+          [Route("transfer_artifact", when={"operation": "download"}, reverse=_spell_download)],
+          claims=(("transfer_artifact", "download"),)),
     _tool("cancel_uploads", "Cancel waiting uploads",
           "Cancel files you sent in this session that were never saved, and free their space. The reply gives an outcome for each.",
           CancelUploads, "write", _cancel_uploads,
-          [Route("transfer_artifact", when={"operation": "cancel"}, inverse={"response_detail": "detail"})]),
+          [Route("transfer_artifact", when={"operation": "cancel"}, inverse={"response_detail": "detail"})],
+          claims=(("transfer_artifact", "cancel"),)),
     _tool("query_records", "Query records",
           "Find an exact title across Records, query one collection, or list collections with no arguments. Check here before saying what the person owns or bought.",
           QueryRecords, "read", _query_records,

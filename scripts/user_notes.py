@@ -5,11 +5,15 @@ Two subcommands share one definition of a note (openspec change tell-users-whats
   check     The pull-request check. A feat, fix or perf pull request adds a `user-notes/*.md`
             file or has the body line `User note: none`. A note that the pull request adds or
             changes must have the right shape: a title in YAML front matter and one plain
-            sentence. It never judges a note's wording.
+            sentence, under a file name that no earlier note had. It never judges a note's wording.
   generate  The release build. It gives each note to the earliest version tag whose history
             contains the commit that added the file, and a note in no tag to the version being
             built. It writes the notes file that the cell image carries, in the format that
             `src/exomem/release_notes_format.py` defines and the cell reads.
+
+Each release's reconciliation writes its notes into its changelog entry and deletes their files
+(`released_paths`, scripts/release_cuts.py), so `generate` reads released notes from the release
+tags' trees, not only from the head.
 
 A note file is front matter between two `---` lines, then the sentence:
 
@@ -251,6 +255,7 @@ class ChangedNote:
     path: str
     added: bool
     text: str | None
+    shipped: bool = False  # the pull request adds it under a name that the base's history already added
 
 
 def has_no_note_line(body: str) -> bool:
@@ -264,6 +269,9 @@ def check_pull_request(title: str, body: str, notes: Sequence[ChangedNote], deci
 
     errors = []
     for note in notes:
+        if note.shipped:
+            # A release deletes its notes' files, so a stale branch could bring one back and announce it again.
+            errors.append(f"{note.path}: an earlier note already used this file name; choose another file name")
         if note.text is None:
             errors.append(f"{note.path}: the file is not UTF-8 text")
             continue
@@ -283,10 +291,12 @@ def _git(repo: Path, *args: str) -> str:
     ).stdout
 
 
+def _git_bytes(repo: Path, *args: str) -> bytes:
+    return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True).stdout
+
+
 def _blob(repo: Path, revision: str, path: str) -> bytes:
-    return subprocess.run(
-        ["git", "-C", str(repo), "show", f"{revision}:{path}"], check=True, capture_output=True
-    ).stdout
+    return _git_bytes(repo, "show", f"{revision}:{path}")
 
 
 def _decode(data: bytes) -> str | None:
@@ -299,12 +309,22 @@ def _decode(data: bytes) -> str | None:
 def changed_notes(repo: Path, base: str, head: str) -> list[ChangedNote]:
     """The note files that `head` adds or changes against `base`, read from `head`."""
     fields = _git(repo, "diff", "--no-renames", "--name-status", "-z", base, head, "--", NOTES_DIR).split("\0")
-    changes = zip(fields[0::2], fields[1::2], strict=False)
-    return [
-        ChangedNote(path, status == "A", _decode(_blob(repo, head, path)))
-        for status, path in changes
-        if status in ("A", "M") and is_note_path(path)
+    changes = [
+        (status, path) for status, path in zip(fields[0::2], fields[1::2], strict=False) if status in ("A", "M") and is_note_path(path)
     ]
+    shipped = _ever_added(repo, base, [path for status, path in changes if status == "A"])
+    return [
+        ChangedNote(path, status == "A", _decode(_blob(repo, head, path)), shipped=path in shipped)
+        for status, path in changes
+    ]
+
+
+def _ever_added(repo: Path, revision: str, paths: Sequence[str]) -> set[str]:
+    """Which of `paths` some commit in `revision`'s history added: one `git log` for all of them."""
+    if not paths:
+        return set()
+    log = _git(repo, "--literal-pathspecs", "log", "-z", "--no-renames", "--diff-filter=A", "--name-only", "--format=", revision, "--", *paths)
+    return set(log.split("\0")) & set(paths)
 
 
 # --------------------------------------------------------------------------
@@ -325,15 +345,100 @@ def _tag_version(name: str) -> Version | None:
     return _notes_format().parse_version(name[1:]) if name.startswith("v") else None
 
 
-def _release_tags(repo: Path) -> dict[Version, int]:
-    """Each release tag's version and creation time (the commit's for a lightweight tag)."""
+@dataclass(frozen=True)
+class _Tag:
+    name: str
+    created: int  # the tag's creation time (the commit's for a lightweight tag)
+
+
+def _release_tags(repo: Path) -> dict[Version, _Tag]:
+    """Each release tag by its version."""
     tags = {}
     for line in _git(repo, "for-each-ref", "--format=%(refname:strip=2) %(creatordate:unix)", "refs/tags/v*").splitlines():
         name, _, stamp = line.partition(" ")
         version = _tag_version(name)
         if version is not None:
-            tags[version] = int(stamp)
+            tags[version] = _Tag(name, int(stamp))
     return tags
+
+
+def _notes_trees(repo: Path, revisions: Sequence[str]) -> list[str | None]:
+    """The `user-notes` tree of each revision, or None where it has none. One git call answers them all."""
+    lines = subprocess.run(
+        ["git", "-C", str(repo), "cat-file", "--batch-check=%(objectname) %(objecttype)"],
+        input="".join(f"{revision}:{NOTES_DIR}\n" for revision in revisions),
+        check=True, capture_output=True, text=True, encoding="utf-8",
+    ).stdout.splitlines()
+    return [name if kind == "tree" else None for name, _, kind in (line.rpartition(" ") for line in lines)]
+
+
+def _tree_notes(repo: Path, tree: str) -> list[tuple[str, str]]:
+    """`(path, blob)` for each note file directly in the `user-notes` tree `tree`."""
+    entries = []
+    for entry in _git(repo, "ls-tree", "-z", tree).split("\0"):
+        mode_type_blob, _, name = entry.partition("\t")
+        fields = mode_type_blob.split()
+        path = f"{NOTES_DIR}/{name}"
+        if len(fields) == 3 and fields[1] == "blob" and is_note_path(path):
+            entries.append((path, fields[2]))
+    return entries
+
+
+def _read_blobs(repo: Path, trees: Sequence[str], blobs: Sequence[str]) -> dict[str, bytes]:
+    """The bytes of each blob, read with one `cat-file --batch`.
+
+    The release jobs clone without file contents (`filter: blob:none`), and a released note lives only in
+    older tags' trees, so git would fetch each missing blob with a round trip of its own. One fetch takes
+    every blob of `trees` that the clone lacks first; a full clone lacks none and fetches nothing.
+    """
+    listing = _git(repo, "rev-list", "--objects", "--missing=print", *trees)
+    missing = [line[1:] for line in listing.splitlines() if line.startswith("?")]
+    if missing:
+        subprocess.run(
+            ["git", "-C", str(repo), "fetch", "--quiet", "--no-tags", "--no-write-fetch-head",
+             "--recurse-submodules=no", "--filter=blob:none", "--stdin", "origin"],
+            input="".join(f"{name}\n" for name in missing), check=True, capture_output=True, text=True,
+        )
+    output = subprocess.run(
+        ["git", "-C", str(repo), "cat-file", "--batch"],
+        input="".join(f"{blob}\n" for blob in blobs).encode(), check=True, capture_output=True,
+    ).stdout
+    contents: dict[str, bytes] = {}
+    position = 0
+    for blob in blobs:
+        end = output.index(b"\n", position)
+        name, _, rest = output[position:end].decode().partition(" ")
+        kind, _, size = rest.partition(" ")
+        if kind != "blob":
+            raise SystemExit(f"generate: git cannot read note blob {blob}")
+        contents[name] = output[end + 1 : end + 1 + int(size)]
+        position = end + 1 + int(size) + 1  # the content, then its newline
+    return contents
+
+
+def released_paths(repo: Path, base: str, source: str) -> list[str]:
+    """The note files in `base`'s tree whose adding commit `source` contains: the notes a release cut from `source` ships.
+
+    A release's reconciliation deletes them, after it has written them into its changelog entry.
+    """
+    tree = _notes_trees(repo, [base])[0]
+    if tree is None:
+        return []
+    added = _add_commits(repo, base)
+    shipped: dict[str, bool] = {}
+    paths = []
+    for path, _ in _tree_notes(repo, tree):
+        if path not in added:
+            continue
+        commit = added[path][0]
+        if commit not in shipped:
+            ancestry = subprocess.run(["git", "-C", str(repo), "merge-base", "--is-ancestor", commit, source], check=False)
+            if ancestry.returncode not in (0, 1):
+                raise SystemExit(f"released: git cannot tell whether {source} contains {commit}")
+            shipped[commit] = ancestry.returncode == 0
+        if shipped[commit]:
+            paths.append(path)
+    return sorted(paths)
 
 
 def _add_commits(repo: Path, head: str) -> dict[str, tuple[str, int]]:
@@ -363,16 +468,25 @@ def _date(stamp: int) -> str:
     return datetime.fromtimestamp(stamp, UTC).date().isoformat()
 
 
-def generate(repo: Path, version: str, head: str = "HEAD") -> dict:
-    """The notes of every release, newest first, from the notes in `repo`'s `head` (its HEAD by default) and its tags.
+def generate(repo: Path, version: str, head: str = "HEAD", keep: int | None = None) -> dict:
+    """The notes of the newest releases, newest first, from `repo`'s `head` (its HEAD by default) and its release tags.
 
-    `version` is the release being built: it receives the notes that no tag contains yet. Within a
-    release the newest note comes first, so a reader that wants one note takes the first. A note
+    `version` is the release being built: it receives the notes that no tag contains yet. A release's
+    reconciliation deletes its notes' files, so a released note is read from the release tags' trees:
+    the head's tree first, then each older tag's, newest first, and a note's text comes from the newest
+    tree that holds it. A note of release R always sits in R's own tree, so once the tags down to T are
+    read, every release at or above T is complete; the read stops when those releases hold
+    `keep` (by default `KEEP_RELEASES`) with notes, counting the version being built. The texts of a round
+    of trees are read in one batch: the trees until their notes' releases could hold `keep`, and another
+    round only when notes left out for their shape bring the count below it.
+
+    Within a release the newest note comes first, so a reader that wants one note takes the first. A note
     that breaks the shape rule is left out with a warning, since it may have skipped the pull-request
     check; the build never fails for it. The result is checked by the notes format's own parser, the
     one the cell uses, before it is returned.
     """
     fmt = _notes_format()
+    keep = KEEP_RELEASES if keep is None else keep
     building = fmt.parse_version(version)
     if building is None:
         raise SystemExit(f"generate: the version must read X.Y.Z, got {version!r}")
@@ -380,30 +494,64 @@ def generate(repo: Path, version: str, head: str = "HEAD") -> dict:
         raise SystemExit("generate: this clone is shallow; fetch the full history and the tags first")
     tags = _release_tags(repo)
     added = _add_commits(repo, head)
-    paths = [p for p in _git(repo, "ls-tree", "-r", "--name-only", "-z", head, "--", NOTES_DIR).split("\0") if is_note_path(p)]
+    older = sorted((release for release in tags if release < building), reverse=True)
+    reads = [(building, head), *((release, f"refs/tags/{tags[release].name}") for release in older)]
+    trees = _notes_trees(repo, [revision for _, revision in reads])
     releases: dict[Version, list[_Note]] = {}
     containing: dict[str, Version | None] = {}
-    for path in sorted(paths):
-        text = _decode(_blob(repo, head, path))
-        if path not in added or text is None or not text.strip():
-            _warning(path, "left out of the release notes: no readable text, or no commit that added it")
-            continue
-        problems, title, body = note_problems(text, require_title=False)
-        if problems:
-            _warning(path, f"left out of the release notes: {'; '.join(problems)}")
-            continue
-        commit, stamp = added[path]
+    seen: set[str] = set()
+
+    def release_of(path: str) -> Version:
+        commit = added[path][0]
         if commit not in containing:
             containing[commit] = _earliest_release_containing(repo, commit)
-        release = containing[commit] or building
-        releases.setdefault(release, []).append(_Note(path, title, body, stamp))
+        return containing[commit] or building
+
+    def complete(counted: set[Version] | dict, floor: Version) -> bool:
+        return sum(1 for release in counted if release >= floor) >= keep
+
+    index = 0
+    while index < len(reads):
+        # A round: the trees until their notes could fill `keep` releases, then one read of their texts.
+        candidates: list[tuple[str, str]] = []
+        round_trees: list[str] = []
+        possible = set(releases)
+        floor = building
+        while index < len(reads):
+            (floor, _), tree = reads[index], trees[index]
+            index += 1
+            if tree is None:
+                continue
+            round_trees.append(tree)
+            for path, blob in _tree_notes(repo, tree):
+                if path in seen:
+                    continue
+                seen.add(path)
+                candidates.append((path, blob))
+                if path in added:
+                    possible.add(release_of(path))
+            if complete(possible, floor):
+                break
+        texts = _read_blobs(repo, round_trees, [blob for _, blob in candidates]) if candidates else {}
+        for path, blob in candidates:
+            text = _decode(texts[blob])
+            if path not in added or text is None or not text.strip():
+                _warning(path, "left out of the release notes: no readable text, or no commit that added it")
+                continue
+            problems, title, body = note_problems(text, require_title=False)
+            if problems:
+                _warning(path, f"left out of the release notes: {'; '.join(problems)}")
+                continue
+            releases.setdefault(release_of(path), []).append(_Note(path, title, body, added[path][1]))
+        if complete(releases, floor):
+            break
     head_time = int(_git(repo, "log", "-1", "--format=%ct", head).strip())
-    newest_first = sorted(releases, reverse=True)[:KEEP_RELEASES]
+    newest_first = sorted(releases, reverse=True)[:keep]
     document = fmt.document(
         fmt.Release(
             fmt.version_text(release),
             release,
-            _date(tags.get(release, head_time)),
+            _date(tags[release].created if release in tags else head_time),
             tuple(
                 fmt.Note(note.title, note.text)
                 for note in sorted(releases[release], key=lambda n: (-n.added_at, n.path))

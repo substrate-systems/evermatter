@@ -6,6 +6,10 @@ check compares means one file. A small writer sets the PDFs, and Pillow draws th
 A spec is ``{"kind": "pdf", "pages": [text, ...], "title": ..., "doi": ...}`` (the title is the document
 information title and the DOI is declared in the XMP packet; both are optional), ``{"kind": "text",
 "text": ...}`` or ``{"kind": "png", "text": ...}``.
+
+A ``{"kind": "remote", "url": ..., "sha256": ...}`` spec is a file that the work directory does not hold: a chat
+client's attachment, which the user's prompt names by URL for the server to fetch. Its key is the digest the case
+states, taken from the bytes at that URL and never from a system's output.
 """
 
 from __future__ import annotations
@@ -79,13 +83,16 @@ def _text(spec: dict) -> bytes:
 
 _BUILDERS = {"pdf": _pdf, "png": _png, "text": _text}
 #: The ``kind`` values a spec may have: the builders above, which a case file cannot extend.
-KINDS = frozenset(_BUILDERS)
+KINDS = frozenset({*_BUILDERS, "remote"})
 
 
 def build_files(specs: dict[str, dict], directory: Path) -> dict[str, str]:
-    """Write each named file into ``directory``. Returns each file's SHA-256, by file name."""
+    """Write each named file into ``directory`` (a remote one is not written). Returns each file's SHA-256, by file name."""
     digests = {}
     for name, spec in specs.items():
+        if spec["kind"] == "remote":
+            digests[name] = spec["sha256"]
+            continue
         data = _BUILDERS[spec["kind"]](spec)
         (directory / name).write_bytes(data)
         digests[name] = hashlib.sha256(data).hexdigest()
