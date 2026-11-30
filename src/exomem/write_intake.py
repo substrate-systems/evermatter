@@ -2717,6 +2717,7 @@ def admission(command: Any, injected: tuple[Any, ...], kwargs: Mapping[str, Any]
         return None
     from . import writer_lease
     from .commands import (
+        accepted_before_dispatch,
         busy_intake_applies,
         declared_refusal_before_queueing,
         invocation_is_read_only,
@@ -2736,9 +2737,7 @@ def admission(command: Any, injected: tuple[Any, ...], kwargs: Mapping[str, Any]
 
         if fetched_source_request(arguments):
             source_mode = delivery.source_mode
-    early_operation = (command.name == "record_memory" and arguments.get("action") == "append"
-                       or command.name == "observe_memory" and arguments.get("operation") == "add")
-    try_early = (delivery is not None and delivery.managed_receipts and early_operation
+    try_early = (delivery is not None and delivery.managed_receipts and accepted_before_dispatch(command, arguments)
                  and kwargs.get("implicit_idempotency_scope") and not kwargs.get("idempotency_key"))
     drainer = drainer_for(injected[0])
     if source_mode == "recover" and drainer is not None and not drainer.may_hold_source_receipts():

@@ -16309,6 +16309,22 @@ _BUSY_INTAKE_COMMANDS = frozenset({
 })
 
 
+def accepted_before_dispatch(command: Command, arguments: Mapping[str, Any]) -> bool:
+    """Whether the intake may accept the write these JSON `arguments` select before dispatch.
+
+    Each operation opts in (`OperationEntry.accepted_before_dispatch`); a call that matches no write stays out.
+    """
+    from . import operation_entries
+
+    operations = operation_entries.register_operations(command.name)
+    if operations is None:
+        return False
+    action = None
+    if operations.selector is not None:
+        action = _resolved_invocation_selector(command, dict(arguments), operations.selector)
+    return operations.accepted_before_dispatch(action, arguments)
+
+
 def busy_intake_applies(command: Command, arguments: Mapping[str, Any]) -> bool:
     """Whether the write these JSON `arguments` select may be queued when the boundary is busy.
 

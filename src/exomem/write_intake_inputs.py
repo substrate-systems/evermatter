@@ -70,7 +70,8 @@ def fetched_source_request(arguments: Mapping[str, Any]) -> bool:
     from .held_uploads import is_held_reference
 
     files = arguments.get("files")
-    # Closed capture_source fields that select another execution protocol or input kind.
+    # capture_source's own fields, fixed by its schema, that select another execution protocol or input kind;
+    # only a plain fetched capture keeps its originals with the receipt, so each of these stays out.
     specialized = ("adoption", "source_identity", "correction", "passages", "capture_reservation", "import_identity")
     return bool(isinstance(files, list) and 1 <= len(files) <= MAX_FILES and not arguments.get("content")
                 and all(arguments.get(field) is None for field in specialized)

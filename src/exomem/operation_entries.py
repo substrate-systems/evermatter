@@ -93,6 +93,9 @@ class OperationEntry:
     #: The service may queue this write when the boundary is busy and apply it later (`write_intake`).
     #: False for a job start and for a protocol step whose reply the caller needs for its next step.
     queues_when_busy: bool = True
+    #: The intake may accept this write before dispatch when an owner sends it with no explicit key.
+    #: Coverage grows one proven replay-safe write at a time, so it stays opt-in.
+    accepted_before_dispatch: bool = False
 
     @property
     def kind(self) -> str:
@@ -296,6 +299,13 @@ class CommandOperations:
                 return entry.queues_when_busy
         return False
 
+    def accepted_before_dispatch(self, action: object, arguments: Mapping[str, object]) -> bool:
+        """Whether the intake may accept the selected write before dispatch; False when none matches."""
+        for entry in self.entries:
+            if entry.effect == "write" and (self.selector is None or entry.matches(action, arguments)):
+                return entry.accepted_before_dispatch
+        return False
+
     def every_field(self) -> frozenset[str]:
         """Every field some operation accepts, which is the grouped command's whole signature."""
         return frozenset().union(*(entry.fields for entry in self.entries))
@@ -349,6 +359,7 @@ def _entry(
     outcome_verb: OutcomeVerb | None = None,
     idempotent: bool = False,
     queues_when_busy: bool = True,
+    accepted_before_dispatch: bool = False,
 ) -> OperationEntry:
     return OperationEntry(
         action=action,
@@ -362,6 +373,7 @@ def _entry(
         outcome_verb=outcome_verb,
         idempotent=idempotent,
         queues_when_busy=queues_when_busy,
+        accepted_before_dispatch=accepted_before_dispatch,
     )
 
 
@@ -450,7 +462,7 @@ RECORDS = CommandOperations(
                 "collection", "item", "why", "item_key", "expected_container_hash", "body",
                 "delivery", "held", "hold", "new_collection", "new_fields",
             ),
-            ("collection", "why"), effect="write", outcome_verb="saved",  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation; only its outcome verb changed.
+            ("collection", "why"), effect="write", outcome_verb="saved", accepted_before_dispatch=True,  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation; only its outcome verb changed.
         ),
         _entry(
             "update", CHANGE_RECORDS,
@@ -628,8 +640,8 @@ def _literal(field: str, value: bool | str | None, omitted: bool = False, *, imp
     return LiteralConstraint(tuple(field.split(".")), value, allow_omitted=omitted, implied=implied)
 
 
-def _row(action, tool, fields=None, required=(), *, kind=None, constraints=(), destructive=False, verb=None, idempotent=False, queues_when_busy=True):
-    return (action, tool, fields, required, kind, constraints, destructive, verb, idempotent, queues_when_busy)
+def _row(action, tool, fields=None, required=(), *, kind=None, constraints=(), destructive=False, verb=None, idempotent=False, queues_when_busy=True, accepted_before_dispatch=False):
+    return (action, tool, fields, required, kind, constraints, destructive, verb, idempotent, queues_when_busy, accepted_before_dispatch)
 
 
 # Fields remain grouped by the leaf job that owns them. Conditional values are closed API
@@ -736,7 +748,7 @@ _REMAINING = {
     ), True),
     "observe_memory": ("operation", (
         _row("validate", "prepare_note", None, ("path",), kind="observation"),
-        _row("add", "change_observations", None, ("path", "content", "category"), verb="saved"),  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation; only its outcome verb changed.
+        _row("add", "change_observations", None, ("path", "content", "category"), verb="saved", accepted_before_dispatch=True),  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation; only its outcome verb changed.
         _row("insert", "change_observations", None, ("path", "content", "category"), verb="saved"),  # nosemgrep: ep-word-set -- closed tool-schema field names.
         _row("update", "change_observations", None, ("path",), destructive=True, verb="updated"),  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation; only its outcome verb changed.
         _row("remove", "change_observations", ("path", "unit", "unit_ref", "expected_fingerprint", "expected_hash", "expected_revision", "reason"), ("path",), destructive=True, verb="updated"),  # nosemgrep: ep-word-set -- closed tool-schema field names.
@@ -996,14 +1008,14 @@ def register_operations(command: str, parameters: Iterable[Any] | None = None) -
     available = frozenset(p.name for p in parameters if p.name != selector and p.name != "response_detail")
     signature_required = frozenset(p.name for p in parameters if p.required and p.name != selector)
     entries = []
-    for action, tool, fields, required, kind, constraints, destructive, verb, idempotent, queues_when_busy in rows:
+    for action, tool, fields, required, kind, constraints, destructive, verb, idempotent, queues_when_busy, early in rows:
         fields = (available if retain else frozenset(required) | frozenset(item.path[0] for item in constraints)) if fields is None else frozenset(fields)
         # Singletons retain their exact required fields from the original signature.
         required = signature_required if selector is None else frozenset(required)
         effect = _TOOL_HELP[tool][0]
         entries.append(_entry(action, tool, fields, required, effect=effect,
                               constraints=constraints, public_kind=kind, destructive=destructive, outcome_verb=verb,
-                              idempotent=idempotent, queues_when_busy=queues_when_busy))
+                              idempotent=idempotent, queues_when_busy=queues_when_busy, accepted_before_dispatch=early))
     specs = []
     for name in dict.fromkeys(entry.rendering for entry in entries):
         variants = [entry for entry in entries if entry.rendering == name]
