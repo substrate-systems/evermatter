@@ -11600,14 +11600,15 @@ def op_review_memory(
         from . import write_intake
         from .cli_ops import OpError
 
-        if write_intake.principal_record(principal_module.effective_principal()) is None:
+        principal = principal_module.effective_principal()
+        if not write_intake.receipt_eligible(principal):
             # Queued saves hold the owner's unpublished arguments: only a caller whose saves may queue reads them.
             raise OpError(
                 "QUEUED_WRITE_OWNER_ONLY",
                 "queued saves are visible to the vault owner only",
                 "Ask the owner to check the save, or read the page once it is saved.",
             )
-        return write_intake.read(vault_root, ref=ref, limit=limit)
+        return write_intake.read(vault_root, ref=ref, limit=limit, principal=principal)
     if mode == "procedure_approvals":
         return procedure_approval_operation_module.listing(vault_root, limit)
     if mode == held_operation_module.LIST_MODE:
@@ -15535,6 +15536,7 @@ def op_record_memory(
         "validate",
         "inspect",
         "query",
+        "find_title",
         "create",
         "append",
         "bulk_upsert",
@@ -15547,6 +15549,7 @@ def op_record_memory(
         "history",
     ],
     collection: str | None = None,
+    title: str | None = None,
     manifest_path: str | None = None,
     manifest_text: str | None = None,
     why: str | None = None,
@@ -15592,12 +15595,13 @@ def op_record_memory(
 ) -> dict[str, Any]:
     """Read or update observed state; Planning uses plan_memory; originals use Sources/Evidence.
 
-    Describe/validate/inspect/query/history and import preview/status read.
+    Describe/validate/inspect/query/find_title/history and import preview/status read.
     Create a minimal collection with automatic only under silent capture; else propose it. Others write or hold candidates.
 
     Args:
         collection: Vault-relative manifest path, collection UUID or memory reference.
             Omit for inventory or new-manifest validate/create.
+        title: Exact work title for find_title. Omit collection to search eligible Records collections.
         manifest_text: Manifest for validate/create/revise.
         expand_child: Exact declared child container.
         refresh_presentation: Rebuild managed Markdown with guards.
@@ -15626,6 +15630,7 @@ def op_record_memory(
         vault_root,
         action=action,
         collection=collection,
+        title=title,
         manifest_path=manifest_path,
         manifest_text=manifest_text,
         why=why,
@@ -15817,15 +15822,14 @@ def op_coordination_status(vault_root: Path) -> dict:
     from .writer_lease import coordination_status
 
     status = coordination_status(vault_root)
-    if write_intake.principal_record(principal_module.effective_principal()) is not None:
+    principal = principal_module.effective_principal()
+    if write_intake.principal_record(principal) is not None:
         # Saves held because the boundary was busy; `unknown` when the store cannot be read.
-        status = {**status, "write_intake": write_intake.status(vault_root)}
+        status = {**status, "write_intake": write_intake.status(vault_root, principal=principal)}
     boundary = status.get("mutation_boundary")
     # The contention counters name the last lock holder and how often writers
     # collided. Only the owner needs them, so another caller gets the boundary state alone.
-    if isinstance(boundary, Mapping) and "contention" in boundary and not is_owner(
-        principal_module.effective_principal()
-    ):
+    if isinstance(boundary, Mapping) and "contention" in boundary and not is_owner(principal):
         status = {
             **status,
             "mutation_boundary": {k: v for k, v in boundary.items() if k != "contention"},

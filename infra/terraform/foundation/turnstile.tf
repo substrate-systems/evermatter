@@ -2,12 +2,11 @@ locals {
   # Public identifier of the existing widget; it ships in the sign-in page.
   turnstile_site_key = "0x4AAAAAAFUaR73ufpHqICsr"
 
-  # The hosts the widget accepts, in the order Cloudflare returns them. The
-  # widget refuses a token solved on any other host, so a host that serves the
-  # sign-in form must be listed. This is the adopted dashboard list.
+  # The production sign-in hosts. The widget refuses tokens solved on other
+  # hosts. Keep them in alphabetical order: the adopted dashboard list came back
+  # in that order, and a list in another order shows as a change on every plan.
   turnstile_hostnames = [
-    "127.0.0.1",
-    "localhost",
+    "evermatter.ai",
     "substratesystems.io",
   ]
 }

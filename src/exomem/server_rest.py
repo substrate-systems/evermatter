@@ -11,15 +11,19 @@ import os
 import secrets
 import time
 import typing
-from contextlib import nullcontext
+from collections.abc import Awaitable, Callable
+from contextlib import ExitStack, nullcontext
+from functools import partial
 from pathlib import Path
 from typing import Any
 
 from fastmcp import FastMCP
 from pydantic import TypeAdapter
+from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
-from starlette.responses import JSONResponse
+from starlette.responses import JSONResponse, Response
+from starlette.types import Receive, Scope, Send
 
 from . import (
     capabilities,
@@ -84,6 +88,20 @@ class RestJSONResponse(JSONResponse):
 
     def render(self, content) -> bytes:  # noqa: ANN001
         return json.dumps(content, ensure_ascii=False, allow_nan=False, default=str).encode("utf-8")
+
+
+class _SignedRestResponse(Response):
+    """Hold the issuer reservation through final response selection."""
+
+    def __init__(self, finalize: Callable[[], Awaitable[JSONResponse]]) -> None:
+        super().__init__()
+        self.finalize = finalize
+        self.receipt_scope = ExitStack()
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        with self.receipt_scope:
+            response = await self.finalize()
+        await response(scope, receive, send)
 
 
 _OPENAPI_TYPES = {
@@ -278,6 +296,8 @@ def register_rest_facade(
     """Register /api routes and return whether Tier 2 is exposed."""
     rest_api_key = os.environ.get("EXOMEM_REST_API_KEY", "").strip() or None
     rest_enabled = rest_api_key is not None
+    if rest_enabled:
+        authorization_transport.start_exact_observation_worker()
     expose_tier2 = not os.environ.get("EXOMEM_DISABLE_TIER2")
     rest_commands = commands_module.product_commands_for("rest", expose_tier2=expose_tier2)
     surface_descriptor = capabilities.ActiveSurfaceDescriptor(
@@ -355,16 +375,16 @@ def register_rest_facade(
             return None
         return data if isinstance(data, dict) else None
 
-    def _observe_rest(tool: str, *, outcome: str, started: float | None,
+    def _observe_rest(tool: str, *, outcome: str, duration_ms: float | None = None,
                       request_id: str | None = None) -> None:
         try:
             from . import latency_watch
 
             latency_watch.observe(
                 tool=tool, client=None, deep=False, surface="rest", outcome=outcome,
-                total_ms=(time.perf_counter() - started) * 1000 if started is not None else None,
+                total_ms=duration_ms,
                 correlated=bool(request_id and request_id != "unknown"),
-                excluded=started is None,
+                excluded=duration_ms is None,
             )
         except Exception:  # noqa: BLE001 - observation must not change a REST response
             from . import latency_watch
@@ -373,20 +393,26 @@ def register_rest_facade(
 
     def _register_rest(cmd: commands_module.Command, exposed_name: str) -> None:
         @mcp_app.custom_route(f"/api/{exposed_name}", methods=["POST"])
-        async def _served(request: Request, _cmd: commands_module.Command = cmd) -> JSONResponse:
+        async def _served(request: Request, _cmd: commands_module.Command = cmd) -> Response:
             entered = time.monotonic()
             # Everything the handler does with a restricted refusal happens inside its floor.
-            async with projection_timing.surface_refusal_floor():
-                return await _handler(request, _cmd, entered)
+            with ExitStack() as receipt_scope:
+                async with projection_timing.surface_refusal_floor():
+                    response = await _handler(request, _cmd, entered, receipt_scope)
+                if isinstance(response, _SignedRestResponse):
+                    response.receipt_scope = receipt_scope.pop_all()
+                return response
 
-        async def _handler(request: Request, _cmd: commands_module.Command, entered: float) -> JSONResponse:
+        async def _handler(
+            request: Request, _cmd: commands_module.Command, entered: float, receipt_scope: ExitStack,
+        ) -> Response:
             # On local ingress the gate in front of this route already verified
             # a local client token; nothing else is accepted there.
             local_grant = local_ingress.current_grant()
             if local_grant is None:
                 gate, principal_scope = _rest_gate(request)
                 if gate is not None:
-                    _observe_rest(_cmd.name, outcome="refused", started=None)
+                    await run_in_threadpool(_observe_rest, _cmd.name, outcome="refused")
                     return gate
             else:
                 principal_scope = None
@@ -405,7 +431,7 @@ def register_rest_facade(
                 or "cell_id" in request.query_params
                 or "authorization_session_id" in request.query_params
             ):
-                _observe_rest(_cmd.name, outcome="refused", started=None)
+                await run_in_threadpool(_observe_rest, _cmd.name, outcome="refused")
                 return _rest_err(
                     "AUTHORIZATION_SESSION_UNAVAILABLE",
                     "authorization session is unavailable",
@@ -413,7 +439,7 @@ def register_rest_facade(
                 )
             request_carrier = authorization_transport.current_request_authorization_carrier()
             if request_carrier is None or request_carrier.is_invalid:
-                _observe_rest(_cmd.name, outcome="refused", started=None)
+                await run_in_threadpool(_observe_rest, _cmd.name, outcome="refused")
                 return _rest_err(
                     "AUTHORIZATION_SESSION_UNAVAILABLE",
                     "authorization session is unavailable",
@@ -424,25 +450,73 @@ def register_rest_facade(
             )
             t0 = time.perf_counter()
             outcome = "error"
+            observation_deferred = False
+            exact_receipt = False
+            signed = False
+            protected_delivery = False
+            send_receipt = False
+            response_errors = (
+                authorization_request.AuthorizationContextUnavailable,
+                authorization_request.AuthorizationRouteUnclassified,
+                ReceiptUnavailableError,
+                cli_ops.OpError,
+                ValueError,
+                TypeError,
+            )
+
+            def observe_after_send(response: JSONResponse, log: Callable[[float], None]) -> JSONResponse:
+                nonlocal observation_deferred
+                duration_ms = (time.perf_counter() - t0) * 1000
+
+                def record() -> None:
+                    log(round(duration_ms, 2))
+                    _observe_rest(_cmd.name, outcome=outcome, duration_ms=duration_ms, request_id=request_id)
+
+                async def submit() -> None:
+                    authorization_transport.submit_exact_observation(record)
+
+                # Send the authorized result or content-free refusal before telemetry can block.
+                response.background = BackgroundTask(submit)
+                observation_deferred = True
+                return response
+
+            async def refuse(exc: Exception, fallback_code: str) -> JSONResponse:
+                nonlocal outcome
+                outcome = "refused"
+                error = cli_ops.error_dict(exc)
+                defer = exact_receipt or protected_delivery or signed and isinstance(
+                    exc, (write_intake._ReceiptUnavailable, write_intake._ScopedRetryUnavailable),
+                )
+
+                def log_failure(duration_ms: float) -> None:
+                    _log_rest_failure(
+                        tool=_cmd.name,
+                        request_id=request_id,
+                        code=str(error.get("code") or fallback_code),
+                        duration_ms=duration_ms,
+                        message=str(error.get("message") or ""),
+                        scope=log_scope,
+                    )
+
+                if not defer:
+                    await run_in_threadpool(log_failure, round((time.perf_counter() - t0) * 1000, 2))
+                response = RestJSONResponse(
+                    cli_ops.envelope(False, error=error),
+                    status_code=cli_ops.http_status_for(error["code"]),
+                )
+                return observe_after_send(response, log_failure) if defer else response
+
             try:
                 try:
+                    from . import auth_sessions, write_intake, write_intake_access
                     from .governance import principal as principal_module
+                    from .writer_lease import invoke_command
 
                     principal = (
                         principal_module.local_owner_principal(surface="rest")
                         if local_grant is not None
                         else principal_module.resolve_rest_principal(principal_scope)
                     )
-                    admission = await run_in_threadpool(
-                        authorization_request.verify_authorization_context,
-                        vault_root,
-                        principal=principal,
-                        credential=request_carrier.consume(),
-                        now=int(time.time()),
-                    )
-                    body = await _rest_body(request)
-                    if body is None:
-                        raise cli_ops.OpError("INVALID_BODY", "request body must be a JSON object")
                     forbidden_identity_fields = {
                         "authorization_session_credential",
                         "principal",
@@ -452,42 +526,23 @@ def register_rest_facade(
                         "logical_vault_id",
                         "authorization_session_id",
                     }
-                    if forbidden_identity_fields.intersection(body):
-                        raise authorization_request.AuthorizationContextUnavailable
-                    rule = authorization_request.credential_rule(_cmd.name, body)
-                    bound_principal = authorization_request.enforce_credential_rule(
-                        admission,
-                        rule,
-                    )
-                    from . import auth_sessions
-                    from .governance import connector_boundary
-
-                    if not await auth_sessions.origin_session_active(bound_principal):
-                        raise authorization_request.AuthorizationContextUnavailable
-                    if _cmd.name == "edit_memory":
-                        body = edit_operations.normalize_edit_surface_arguments(body)
-                    kwargs = cli_ops.coerce(
-                        _cmd.params, body, guarded_fields=_cmd.guarded_fields, tool=_cmd.name
-                    )
                     check = None
                     retained_identity = None
                     injected = (vault_root, source_schema) if _cmd.needs_schema else (vault_root,)
-                    from .writer_lease import invoke_command
 
-                    def boundary_view() -> tuple[tuple, bool]:
+                    def boundary_view(bound, require_details: bool = False) -> tuple[tuple, bool]:
                         with request_budget.checking(check) if check is not None else nullcontext():
-                            request_budget.checkpoint()
-                            view = connector_boundary.release_view(vault_root, bound_principal)
-                            request_budget.checkpoint()
-                            return view
+                            return authorization_transport.connector_release_view(
+                                vault_root, bound, require_details=require_details,
+                            )
 
-                    def invoke_bound() -> Any:
+                    def invoke_bound(bound, arguments) -> Any:
                         # Canonical audience at the REST boundary (design D5): a
                         # `None` scope is the vault's own shared key (owner); a
                         # CF-Access scope folds into the shared OAuth id space.
                         with (
                             capabilities.active_surface(surface_descriptor),
-                            principal_module.request_scope(bound_principal),
+                            principal_module.request_scope(bound),
                             request_budget.checking(check) if check is not None else nullcontext(),
                             retained_report_admission(retained_identity) if retained_identity is not None else nullcontext(),
                         ):
@@ -501,9 +556,69 @@ def register_rest_facade(
                                 mutation_request_id=canonical_request_id(
                                     request.headers.get("x-exomem-request-id")
                                 ),
-                                **kwargs,
+                                **arguments,
                             )
 
+                    def verify_entry():
+                        return authorization_request.verify_authorization_context(
+                            vault_root, principal=principal, credential=request_carrier.consume(), now=int(time.time()),
+                        )
+
+                    def coerce(body):
+                        if _cmd.name == "edit_memory":
+                            body = edit_operations.normalize_edit_surface_arguments(body)
+                        return cli_ops.coerce(_cmd.params, body, guarded_fields=_cmd.guarded_fields, tool=_cmd.name)
+
+                    # Read the bounded body first only for an already authenticated signed receipt reader.
+                    review_body = (_cmd.name == "review_memory" and principal.origin_session is not None
+                                   and request_carrier.is_absent)
+                    body = await _rest_body(request) if review_body else None
+                    exact_receipt = (body is not None and not forbidden_identity_fields.intersection(body)
+                                     and write_intake.authoritative_reference_request(_cmd.name, body, principal))
+                    if exact_receipt:
+                        recognized = time.monotonic()
+                        from .command_surface import run_exact_receipt_work
+
+                        async def verify_reference():
+                            admission = await run_exact_receipt_work(verify_entry)
+                            rule = authorization_request.credential_rule(_cmd.name, body)
+                            return authorization_request.enforce_credential_rule(admission, rule), coerce(body)
+
+                        async def render_reference(candidate):
+                            return await run_exact_receipt_work(RestJSONResponse, cli_ops.envelope(True, data=candidate))
+
+                        async def prepare_reference():
+                            return await authorization_transport.prepare_exact_receipt(
+                                _cmd.name, verify_reference, boundary_view,
+                                partial(run_exact_receipt_work, invoke_bound), started=t0, render=render_reference,
+                            )
+
+                        try:
+                            result = await write_intake_access.bounded_reference_response(
+                                principal, prepare_reference, entered=recognized,
+                            )
+                        except write_intake_access.StatusUnavailable:
+                            raise write_intake.status_unavailable() from None
+                        if result is None:
+                            raise write_intake._receipt_unavailable()
+                        outcome = "ok"
+                        return observe_after_send(
+                            result, lambda duration_ms: _log_rest_success(tool=_cmd.name, duration_ms=duration_ms),
+                        )
+
+                    admission = await run_in_threadpool(verify_entry)
+                    if not review_body:
+                        body = await _rest_body(request)
+                    if body is None:
+                        raise cli_ops.OpError("INVALID_BODY", "request body must be a JSON object")
+                    if forbidden_identity_fields.intersection(body):
+                        raise authorization_request.AuthorizationContextUnavailable
+                    rule = authorization_request.credential_rule(_cmd.name, body)
+                    bound_principal = authorization_request.enforce_credential_rule(admission, rule)
+                    signed = write_intake_access.needs_authoritative_release(bound_principal)
+                    kwargs = coerce(body)
+                    if not await auth_sessions.origin_session_active(bound_principal):
+                        raise authorization_request.AuthorizationContextUnavailable
                     try:
                         if _cmd.name == "manage_memory_file":
                             from .reclassify_source import is_preview_call, managed_preview_stop
@@ -531,26 +646,47 @@ def register_rest_facade(
                                         )
                                     if retained_identity is None:
                                         raise authorization_request.AuthorizationContextUnavailable
-                        boundary_before = (
-                            await run_in_threadpool(boundary_view) if check is not None else boundary_view()
-                        )
+                        boundary_before = await run_in_threadpool(boundary_view, bound_principal)
+                        boundary_revision, unrestricted = boundary_before
+                        delivery = receipt_scope.enter_context(write_intake.receipt_delivery())
                         records_release = None
                         if _cmd.name == "record_memory" and kwargs.get("action") == "query":
                             records_release = authorization_request.RecordsRelease(
                                 asyncio.get_running_loop(), lambda: auth_sessions.origin_session_active(bound_principal),
-                                boundary_view, boundary_before,
+                                lambda: boundary_view(bound_principal), boundary_before,
                             )
                         with authorization_request.records_release_scope(records_release) if records_release else nullcontext():
-                            result = await run_in_threadpool(invoke_bound)
-                        if records_release is None or not records_release.committed:
-                            final_revision, final_unrestricted = (
-                                await run_in_threadpool(boundary_view) if check is not None else boundary_view()
-                            )
-                            boundary_revision, unrestricted = boundary_before
-                            changed = final_revision != boundary_revision
-                            limited = not unrestricted or not final_unrestricted
-                            if not await auth_sessions.origin_session_active(bound_principal) or changed and limited:
+                            result = await run_in_threadpool(invoke_bound, bound_principal, kwargs)
+                        protected_delivery = signed and delivery.needs_release
+
+                        def check_boundary() -> None:
+                            final_revision, final_unrestricted = boundary_view(bound_principal, delivery.stored_details)
+                            if final_revision != boundary_revision and (
+                                delivery.needs_release or not unrestricted or not final_unrestricted
+                            ):
                                 raise authorization_request.AuthorizationContextUnavailable
+
+                        async def check_origin() -> None:
+                            if not delivery.uses_bounded_issuer and not await auth_sessions.origin_session_active(bound_principal):
+                                raise authorization_request.AuthorizationContextUnavailable
+
+                        # A committed Records release proved origin and boundary at its disclosure;
+                        # every other result, receipt delivery included, is checked here.
+                        records_committed = records_release is not None and records_release.committed
+                        if not protected_delivery and (not records_committed or delivery.needs_release):
+                            await check_origin()
+                            if delivery.needs_release:
+                                def finish_receipt():
+                                    with (capabilities.active_surface(surface_descriptor),
+                                          principal_module.request_scope(bound_principal)):
+                                        return authorization_transport.release_receipt(
+                                            delivery, bound_principal, result, check_boundary=check_boundary,
+                                            name_notice=lambda notice: write_intake.render_failure_notice(notice, result),
+                                        )
+
+                                result = await run_in_threadpool(finish_receipt)
+                            else:
+                                await run_in_threadpool(check_boundary)
                         preview_response = None
                         if check is not None:
                             with request_budget.checking(check):
@@ -563,58 +699,85 @@ def register_rest_facade(
                             check()
                             preview_response = RestJSONResponse(cli_ops.envelope(True, data=result))
                             check()
+                    except write_intake._ReceiptCountsUnavailable:
+                        result = write_intake.withhold_receipt_counts(result)
+                        preview_response = None
+                        status_unavailable = True
                     except request_budget.ReadBudgetExhausted:
                         if check is None:
                             raise
                         from .reclassify_source import preview_warming
 
                         raise preview_warming() from None
+                    else:
+                        status_unavailable = False
                 except runtime_resources.ModelBusyError as exc:
-                    outcome = "refused"
-                    err = cli_ops.error_dict(exc)
-                    _log_rest_failure(
-                        tool=_cmd.name,
-                        request_id=request_id,
-                        code=str(err.get("code") or "MODEL_BUSY"),
-                        duration_ms=round((time.perf_counter() - t0) * 1000, 2),
-                        message=str(err.get("message") or ""),
-                        scope=log_scope,
-                    )
-                    return RestJSONResponse(
-                        cli_ops.envelope(False, error=err),
-                        status_code=cli_ops.http_status_for(err["code"]),
-                    )
-                except (
-                    authorization_request.AuthorizationContextUnavailable,
-                    authorization_request.AuthorizationRouteUnclassified,
-                    ReceiptUnavailableError,
-                    cli_ops.OpError,
-                    ValueError,
-                    TypeError,
-                ) as exc:
-                    outcome = "refused"
-                    err = cli_ops.error_dict(exc)
-                    _log_rest_failure(
-                        tool=_cmd.name,
-                        request_id=request_id,
-                        code=str(err.get("code") or "OP_ERROR"),
-                        duration_ms=round((time.perf_counter() - t0) * 1000, 2),
-                        message=str(err.get("message") or ""),
-                        scope=log_scope,
-                    )
-                    return RestJSONResponse(
-                        cli_ops.envelope(False, error=err),
-                        status_code=cli_ops.http_status_for(err["code"]),
-                    )
-                _log_rest_success(
-                    tool=_cmd.name, duration_ms=round((time.perf_counter() - t0) * 1000, 2)
+                    return await refuse(exc, "MODEL_BUSY")
+                except response_errors as exc:
+                    return await refuse(exc, "OP_ERROR")
+                if protected_delivery or status_unavailable:
+                    def log_success(duration_ms: float) -> None:
+                        _log_rest_success(tool=_cmd.name, duration_ms=duration_ms)
+
+                    outcome = "abstained" if isinstance(result, dict) and result.get("abstained") else "ok"
+                    if status_unavailable:
+                        return observe_after_send(RestJSONResponse(cli_ops.envelope(True, data=result)), log_success)
+
+                    async def finalize():
+                        def release(response):
+                            def name_notice(notice):
+                                # Count only rows won by this bounded transaction.
+                                noticed = write_intake.render_failure_notice(notice, result)
+                                return response if noticed is result else RestJSONResponse(
+                                    cli_ops.envelope(True, data=noticed),
+                                )
+
+                            with (capabilities.active_surface(surface_descriptor),
+                                  principal_module.request_scope(bound_principal)):
+                                return authorization_transport.release_receipt(
+                                    delivery, bound_principal, response, check_boundary=check_boundary,
+                                    name_notice=name_notice, check=check,
+                                )
+
+                        try:
+                            response = preview_response
+                            if response is None:
+                                response = await run_in_threadpool(RestJSONResponse, cli_ops.envelope(True, data=result))
+                            await check_origin()
+                            response = await run_in_threadpool(release, response)
+                        except write_intake._ReceiptCountsUnavailable:
+                            response = RestJSONResponse(cli_ops.envelope(
+                                True, data=write_intake.withhold_receipt_counts(result),
+                            ))
+                            return observe_after_send(response, log_success)
+                        except request_budget.ReadBudgetExhausted:
+                            if check is None:
+                                raise
+                            from .reclassify_source import preview_warming
+
+                            return await refuse(preview_warming(), "OP_ERROR")
+                        except response_errors as exc:
+                            return await refuse(exc, "OP_ERROR")
+
+                        return observe_after_send(response, log_success)
+
+                    send_receipt = observation_deferred = True
+                    return _SignedRestResponse(finalize)
+                await run_in_threadpool(
+                    _log_rest_success, tool=_cmd.name, duration_ms=round((time.perf_counter() - t0) * 1000, 2),
                 )
                 response = preview_response if preview_response is not None else RestJSONResponse(cli_ops.envelope(True, data=result))
                 outcome = "abstained" if isinstance(result, dict) and result.get("abstained") else "ok"
                 return response
 
             finally:
-                _observe_rest(_cmd.name, outcome=outcome, started=t0, request_id=request_id)
+                if not send_receipt:
+                    receipt_scope.close()
+                if not observation_deferred:
+                    await run_in_threadpool(
+                        _observe_rest, _cmd.name, outcome=outcome, duration_ms=(time.perf_counter() - t0) * 1000,
+                        request_id=request_id,
+                    )
 
         _served.__name__ = f"_api_{exposed_name}"
 

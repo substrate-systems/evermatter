@@ -152,6 +152,7 @@ SAMPLES = {
     },
     "record_memory:inspect": {"action": "inspect", "collection": DATASET},
     "record_memory:query": {"action": "query", "collection": DATASET},
+    "record_memory:find_title": {"action": "find_title", "collection": DATASET, "title": "Harbour"},
     "record_memory:import:preview": {
         "action": "import", "collection": DATASET, "import_request": {"mode": "preview"},
     },

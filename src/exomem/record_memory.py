@@ -56,6 +56,7 @@ def record_memory(
         "inspect",
         "create",
         "query",
+        "find_title",
         "append",
         "bulk_upsert",
         "update",
@@ -67,6 +68,7 @@ def record_memory(
         "history",
     ],
     collection: str | None = None,
+    title: str | None = None,
     manifest_path: str | None = None,
     manifest_text: str | None = None,
     why: str | None = None,
@@ -197,7 +199,8 @@ def record_memory(
     appending the same natural key later brings the row back. A store-routed collection
     without one view file per row takes it; any other refuses RETRACT_UNAVAILABLE.
     """
-    collection = collection_refs.resolve_collection(vault_root, collection, profile="records")
+    if action != "find_title":
+        collection = collection_refs.resolve_collection(vault_root, collection, profile="records")
     if item_id is not None:
         reads_history = action == "history"
         if reads_history:
@@ -219,6 +222,7 @@ def record_memory(
             )
     values = {
         "collection": collection,
+        "title": title,
         "manifest_path": manifest_path,
         "manifest_text": manifest_text,
         "why": why,
@@ -288,6 +292,10 @@ def record_memory(
         selected, result = preview.dispatch(vault_root, "records", action, values)
         if selected:
             return structured_collections.note_assigned_id(result, action, assigned_id)
+        if action == "find_title":
+            from .collection_store import title_lookup
+
+            return title_lookup.unavailable("TITLE_LOOKUP_UNSUPPORTED")
         if sources:
             # Only the store binds a row version to the pages it used, so a file collection would drop them.
             raise CollectionError(

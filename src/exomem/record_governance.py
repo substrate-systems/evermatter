@@ -2366,6 +2366,19 @@ def visible_collection_titles(
     return titles, unserved
 
 
+def visible_file_collections(vault_root: Path, proof, *, semantic_profile: str) -> tuple[tuple[str, str, str], ...]:
+    """The `(title, manifest_path, collection_id)` of each visible file collection of this profile.
+
+    It is the file half of `visible_collection_titles`, for a caller that already holds the ownership
+    proof and has read the store's own collections: no store collection is read again.
+    """
+    root = Path(vault_root)
+    with authorization_pass(root):
+        manifests = collections.discover_file_manifests(root, proof, lambda path: _authorize(root, path), [])
+    return tuple((manifest.title, manifest.path, manifest.collection_id) for manifest in manifests
+                 if manifest.semantic_profile == semantic_profile)
+
+
 @canonical_read(receipt_boundary="record_inspection")
 def released_manifest_paths(vault_root: Path, paths: Iterable[str]) -> tuple[str, ...]:
     """Those of `paths` whose manifest the caller may see, each recorded as the inventory records the manifests it lists."""

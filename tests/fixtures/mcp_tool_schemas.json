@@ -1041,12 +1041,15 @@
     }
   },
   "query_records": {
-    "description": "Read the person's Records. Without `collection`, list the collections and their fields; with one, filter and sort its rows.",
+    "description": "Find an exact title across Records, query one collection, or list collections with no arguments.",
     "inputSchema": {
       "properties": {
         "collection": {
+          "type": "string"
+        },
+        "title": {
           "type": "string",
-          "description": "Omit to list collections."
+          "description": "Exact work title. Use with collection, limit or more only."
         },
         "filters": {
           "items": {
@@ -1088,7 +1091,7 @@
             "type": "string"
           },
           "type": "array",
-          "description": "Columns to return; every row keeps its `id`."
+          "description": "Columns to return."
         },
         "sort_by": {
           "type": "string"
@@ -1105,7 +1108,7 @@
         },
         "options": {
           "type": "object",
-          "description": "Rare knobs: aggregate, date_from, date_to, view, output_format, query (a typed version-1 query)."
+          "description": "Options: aggregate, date_from, date_to, view, output_format, query (typed v1)."
         }
       },
       "type": "object"
