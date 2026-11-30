@@ -15,8 +15,8 @@ with the arguments of `test_vault_store_read_surface.SAMPLES` (a new door fails 
 sample), the prompts and resources from what `register_adoption_mcp` registers on a server. Each
 operation whose sample names a base page also runs against the canary of that kind, so a hidden
 page is compared with an absent one. Not covered: the stored-original resource, which `build_server`
-registers inline over its own runtime (its grant replay is proven in test_artifact_recovery), and an
-episode's `about` link.
+registers inline over its own runtime (its grant replay is proven in test_artifact_recovery), and a
+session recap's subjects (proven in test_class_policy_laundering and test_class_policy_writer_twins).
 """
 
 from __future__ import annotations

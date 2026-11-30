@@ -18,12 +18,12 @@
 - [x] 2.2 Accept `sources` on `add_record` and `edit_record`, within each tool's schema byte ceiling.
 - [x] 2.3 Add the one-line `sources` prompt to read results that release a page with effective classes.
 - [x] 2.4 Teach agents, in the scaffold references and the capture skill, to name in `sources` or `links` every page whose content a write uses.
-- [ ] 2.5 Extract the shared claims function from the legacy initializer. Once 3.2 maps episode `about` to a field, delete the source-kind branch.
+- [x] 2.5 Extract the shared claims function from the legacy initializer. A recap written before 3.2 keeps `about` on its page, which no relation maps, so the legacy initializer leaves that recap's classes unproven and a restricted reader is refused it.
 
 ## 3. Live inheritance
 
 - [x] 3.1 Add `page_sensitivity` at the next free owner version. Stage affected sets from canonical bindings and publish their deltas with the intent.
-- [ ] 3.2 Give episode `about` a graph edge with the behaviour if it has none.
+- [x] 3.2 Give episode `about` a graph edge with the behaviour if it has none. The recorder writes the `about` refs its writer can read into the recap's `recap_of` field as opaque memory refs, and the `recaps` relation maps that field with `inherits_sensitivity`.
 - [x] 3.3 Index `item_sources` by source ref for current row versions; join row classes at decision time.
 - [x] 3.4 Key each entry of `admission_memo`, membership `_MEMO`, `_SNAPSHOT_MEMO`, `_PATH_MEMO` and the collection view decisions on its page's and scope parents' generations. Under a class policy, leave the store-mode membership map unused and key admission verdicts on the class proofs.
 - [x] 3.5 Check current class scopes and exact representation availability before projected ranking or reduction.

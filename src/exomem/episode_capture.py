@@ -426,9 +426,10 @@ def prepare(
     frontmatter: dict[str, Any] = {"summary": line, "episode": key, "episode_digest": digest}
     if label is not None:
         frontmatter["client"] = label
-    # `refs` stay off the page: the recorder's ledger holds them
-    # (`EpisodeInputOwner.bind_committed_input`), and they are digested above so
-    # a changed set is still a new revision.
+    # The page names its subjects by opaque memory ref, so it carries their sensitivity classes and a reader
+    # learns no title or path. The recorder drops a ref its writer cannot read before the page is written.
+    if refs:
+        frontmatter["recap_of"] = list(refs)
     return Recap(
         key=key,
         subject=title,

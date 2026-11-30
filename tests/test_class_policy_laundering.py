@@ -174,6 +174,37 @@ def test_the_owner_reads_collection_history_after_a_cited_source_gains_a_class(s
     assert "create records" in page and "tsh-marker" not in page, page
 
 
+def test_a_session_recap_carries_the_class_of_a_page_it_is_about(
+    served, writer, tmp_path, monkeypatch,  # noqa: F811
+):
+    _health_policy(served)
+    write.commit(writer, put("Knowledge Base/Sources/Thyroid Panel.md",
+                             b"---\ntype: source\nexomem_id: 5b0f3c1e-8d2a-4f6b-9c7e-1a2b3c4d5e6f\n"
+                             b"sensitivity: [health]\n---\n# Thyroid Panel\n\nTSH reading.\n"))
+    write.commit(writer, put("Knowledge Base/Sources/Visit Notes.md",
+                             b"---\ntype: source\nexomem_id: 0c9d8e7f-6a5b-4c3d-8e2f-1a0b9c8d7e6f\n---\n"
+                             b"# Visit Notes\n\nParking was easy.\n"))
+    _settle(served, writer)
+    owner = owner_principal(surface="mcp")
+
+    def recap(subject, ref):
+        saved = _as(served, owner, "episode_memory", action="record", subject=subject, summary=f"{subject} recap.",
+                    worked_on=[f"Went over the {subject}"], about=[f"exomem://memory/{ref}"])
+        assert saved.get("about_skipped") == 0, saved
+        return saved["path"]
+
+    thyroid = recap("thyroid follow-up", "5b0f3c1e-8d2a-4f6b-9c7e-1a2b3c4d5e6f")
+    parking = recap("parking follow-up", "0c9d8e7f-6a5b-4c3d-8e2f-1a0b9c8d7e6f")
+    _settle(served, writer)
+    fenced = _fenced(served, tmp_path, monkeypatch)
+
+    # The recap names its subject by opaque ref and carries the subject's class; the control recap stays readable.
+    assert "exomem://memory/5b0f3c1e" in json.dumps(_as(served, owner, "read_memory", path=thyroid))
+    assert "health" in (_effective(served, thyroid) or ()), _effective(served, thyroid)
+    assert "thyroid follow-up" not in json.dumps(_as(served, fenced, "read_memory", path=thyroid))
+    assert "parking follow-up" in json.dumps(_as(served, fenced, "read_memory", path=parking))
+
+
 def test_an_ambiguous_citation_beside_a_resolved_one_keeps_the_note_withheld(
     served, writer, tmp_path, monkeypatch,  # noqa: F811
 ):

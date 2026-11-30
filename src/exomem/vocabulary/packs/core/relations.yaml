@@ -26,6 +26,8 @@ relations:
   about_entity: {description: Is about an entity, family: entity, direction: directed, origins: [semantic_relation], behaviours: [names_subject], endpoints: {subject: [role:compiled], object: [entity:*]}}
   relates_to: {description: Has a general meaningful relationship to, family: relation, direction: symmetric, origins: [semantic_relation], presentation_role: association, generic: true}
   links_to: {description: Links to, family: link, direction: directed, origins: [semantic_relation, wikilink, collection_link], presentation_role: association, behaviours: [associative, plain_link], frontmatter_fields: {related: forward}}
+  # A recap names the pages its session was about by opaque memory refs, so a reader learns no title or path.
+  recaps: {description: Recaps a session about, family: recap, direction: directed, origins: [semantic_relation], behaviours: [inherits_sensitivity], frontmatter_fields: {recap_of: forward}}
   cites: {description: Cites, family: citation, direction: directed, origins: [semantic_relation, collection_link], behaviours: [sources, associative, inherits_sensitivity]}
   tests: {description: Tests, family: testing, direction: directed, origins: [semantic_relation]}
   # A refusal lists at most four fitting relations: those whose endpoints name both pages by type first, then those that need `entity:*`; each group keeps this order.

@@ -54,7 +54,7 @@ An authored write calls one pre-plan carry-over step, beside the names step of `
 
 - every derivation ref the planned page holds after the write: its `sources` field, frontmatter fields that map to an `inherits_sensitivity` relation, and typed links with such a relation, however they arrived (`sources`, `links`, `set_fields` or body text);
 - a row's source refs (`add_record` and `edit_record` gain `sources`);
-- an episode's `about` refs;
+- an episode's `about` refs, which the recorder writes into the recap's `recap_of` field as opaque memory refs, keeping only the refs its writer can read;
 - the page the write edits;
 - every page the same write deletes or moves out of the graph.
 
@@ -71,7 +71,7 @@ Rejected:
 
 ### D3. Live inheritance
 
-- **Edges.** Inheritance follows authorized authored bindings whose graph relation carries `inherits_sensitivity`. The core pack assigns the behaviour to `derived_from`, `evidenced_by`, `cites`, `refines`, `duplicates` and `supersedes`. An extension relation inherits its parent's behaviours. Episode `about` gets a graph edge with the behaviour if it has none. This release covers authored page and episode bindings and current row source bindings.
+- **Edges.** Inheritance follows authorized authored bindings whose graph relation carries `inherits_sensitivity`. The core pack assigns the behaviour to `derived_from`, `evidenced_by`, `cites`, `refines`, `duplicates`, `supersedes` and `recaps`. An extension relation inherits its parent's behaviours. Episode `about` gets a graph edge with the behaviour if it has none. This release covers authored page and episode bindings and current row source bindings.
 - **D10 integration.** Independently stored relationship events are deferred. A future change must register lineage work in the canonical relationship commit for both addition and retirement, even when no page bytes or page revision change. Its proof must read before the graph drain.
 - **Recompute.** D5 marks changes to own classes, floors, masks or authorized bindings pending at the canonical commit. The store recomputes the affected pages in derivation slices. A cycle terminates because the walk keeps a set. A page's generation increases whenever its `effective` value changes.
 - **Rows.** `item_sources` gains an index on the source ref, restricted to current row versions, so an `effective` change finds the dependent rows.

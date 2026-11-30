@@ -112,3 +112,33 @@ def test_a_page_citing_a_class_withheld_source_inherits_nothing_and_answers_as_o
         proofs = page_sensitivity.current(view.connection, [(path, stamps[path].identity) for path in paths.values()])
     assert {path: proof.classes.effective for (path, _identity), proof in proofs.items()} == {
         path: frozenset() for path in paths.values()}
+
+
+
+def test_a_recap_about_a_class_withheld_page_answers_as_one_about_a_missing_page(
+        served, writer, tmp_path, monkeypatch):  # noqa: F811
+    scopes = served / "Knowledge Base/_Governance/scopes"
+    scopes.mkdir(parents=True, exist_ok=True)
+    (scopes / "health.yaml").write_text(
+        f"governance_version: 1\nid: {CLASS_SCOPE}\nsensitivity: [health]\ndefault_deny: true\n")
+    write.commit(writer, put("Knowledge Base/Sources/Clinic Notes.md",
+                             b"---\ntype: source\nexomem_id: 7d1e2c3b-4a59-4687-9a0b-1c2d3e4f5a6b\nsensitivity: [health]\n"
+                             b"---\n# Clinic Notes\n\nCaptured text.\n"))
+    with library_scope():
+        derivation.drain(served, writer)
+    recorder = grant_writer(served, tmp_path, monkeypatch, writable_paths=["Sources/Episodes/**"],
+                            capture_paths=["Knowledge Base/Sources/Episodes"], protected=[CLASS_SCOPE],
+                            vocabulary=True)("external")
+    refs = {"withheld": "exomem://memory/7d1e2c3b-4a59-4687-9a0b-1c2d3e4f5a6b",
+            "missing": "exomem://memory/2f3e4d5c-6b7a-4988-8c9d-0e1f2a3b4c5d"}
+    saved = {label: _as(served, recorder, "episode_memory", action="record", subject=f"{label} call",
+                        summary="A short call.", worked_on=["Went over the plan"], about=[ref])
+             for label, ref in refs.items()}
+    with library_scope():
+        settle_to_the_end(served, writer)
+
+    # The recorder drops a ref its writer cannot read exactly as it drops one that names no page.
+    assert {label: answer_.get("about_skipped") for label, answer_ in saved.items()} == {"withheld": 1, "missing": 1}
+    assert sorted(saved["withheld"]) == sorted(saved["missing"])
+    for answer_ in saved.values():
+        assert "recap_of" not in json.dumps(_as(served, recorder, "read_memory", path=answer_["path"]))

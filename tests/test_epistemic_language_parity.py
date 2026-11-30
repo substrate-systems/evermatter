@@ -1674,6 +1674,7 @@ def test_the_all_profile_holds_every_core_family() -> None:
         "ownership",
         "production",
         "question",
+        "recap",
         "refinement",
         "relation",
         "resolution",

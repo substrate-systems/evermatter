@@ -237,7 +237,7 @@ def _revised_text(
         if name == "episode":
             continue
         value = recap.frontmatter.get(name)
-        lines[name] = None if value is None else f"{name}: {yaml_scalar(value)}"
+        lines[name] = None if value is None else add_module.episode_field_line(name, value)
         if value is None:
             expected.pop(name, None)
         else:

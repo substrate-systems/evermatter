@@ -36,6 +36,7 @@ relations:
   precedes: {direction: directed, inverse: follows, origins: [semantic_relation]}
   produces: {direction: directed, origins: [semantic_relation]}
   raises_question: {direction: directed, origins: [semantic_relation]}
+  recaps: {direction: directed, origins: [frontmatter, semantic_relation]}
   refines: {direction: directed, origins: [semantic_relation]}
   relates_to: {direction: symmetric, generic: true, origins: [semantic_relation]}
   resolves: {direction: directed, origins: [semantic_relation]}

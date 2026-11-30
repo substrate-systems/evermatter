@@ -201,7 +201,8 @@ def classes_for_unbound_page(
         definitions = selection.page_definitions(state.path, dict(fields))
     except (OSError, ValueError):
         return None
-    # Older recaps wrote `about` on the page; task 3.2 replaces this source-kind branch.
+    # A recap written before `recap_of` named its subjects in `about`, which no relation maps, because on any
+    # other page `about` is ordinary metadata. Its classes stay unproven, so a restricted reader is refused it.
     if (fields.get("source_type") == source_taxonomy.EPISODE_KIND
             and epistemic_graph._frontmatter_links(fields.get("about"))):
         return None

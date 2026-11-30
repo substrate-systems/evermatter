@@ -22,6 +22,11 @@ A row's effective classes SHALL be the union of its own classes, its collection 
 
 Every authored write SHALL call one pre-plan step that adds to `inherited_sensitivity` the effective classes of every derivation ref the planned page holds after the write, a row's source refs, an episode's `about` refs, the page it edits, and every page the same write deletes or moves out of the graph. The plan function SHALL refuse an authored write whose floor lacks a class that the step computes.
 
+#### Scenario: A session recap is about a classified page
+
+- **WHEN** an agent records a session recap whose `about` names a `health` page that the agent can read
+- **THEN** the recap names that page in `recap_of` by its opaque memory ref, and the recap's effective classes include `health`
+
 #### Scenario: A write absorbs and deletes a classified page
 
 - **WHEN** a write moves a `health` page's text into another page and deletes the first page
