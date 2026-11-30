@@ -199,10 +199,11 @@ def bind_item(
     )
 
 
-#: The remediation of a busy save's refusal for a value its collection does not declare.
+#: The remediation of a busy save's refusal for a value its collection does not declare. The save is kept, so the
+#: reply's kept reference and redeem call follow it; at a kept cap, the reply names a resend instead.
 RESEND_WITH_A_DECLARED_VALUE = (
-    "Nothing was saved and nothing is held. Send the call again with a value the collection declares. If a change"
-    " that declares this value is still being saved, send the same value again once that change has committed."
+    "Use a value the collection declares. If a change that declares this value is still being saved, use the same"
+    " value again once that change has committed."
 )
 
 

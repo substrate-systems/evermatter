@@ -9,7 +9,7 @@ from dataclasses import dataclass
 _ENVELOPE_COLUMNS = ("arguments", "principal", "surface", "input_manifest")
 #: The columns whose change moves a row's admission charge. The kept-custody mark, the superseded mark and the
 #: pinned bytes are listed because SQLite runs an `AFTER UPDATE OF` trigger only when a listed column is set.
-_CHARGE_COLUMNS = ("seq", "state", *_ENVELOPE_COLUMNS, "kept_custody", "superseded_at", "pinned_bytes")
+_CHARGE_COLUMNS = ("seq", "state", *_ENVELOPE_COLUMNS, "kept_custody", "superseded_at", "pinned_bytes")  # nosemgrep: ep-word-set -- intake column names, fixed by its schema.
 #: The admission charge formula. Version 1, before kept saves, has no column; a row with the kept-custody mark
 #: charges nothing from version 2. A store at another version gets the current triggers and a batched recount.
 FORMULA_VERSION = 2

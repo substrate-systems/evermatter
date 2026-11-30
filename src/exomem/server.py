@@ -15,7 +15,7 @@ import logging
 import os
 import time
 from collections.abc import Callable
-from contextlib import asynccontextmanager, contextmanager, nullcontext
+from contextlib import ExitStack, asynccontextmanager, contextmanager, nullcontext
 from contextvars import ContextVar
 from copy import copy
 from dataclasses import dataclass
@@ -138,6 +138,7 @@ class PublicCommandNameMiddleware(Middleware):
     async def on_call_tool(self, context, call_next):
         from fastmcp.exceptions import ToolError
 
+        from . import write_intake_kept
         from .cli_ops import OpError, public_refusal
         from .command_surface import (
             agent_refusal_result,
@@ -183,11 +184,19 @@ class PublicCommandNameMiddleware(Middleware):
                 ))
             refusal = error
             flat = error.arguments
-            writes = rendered_call_writes(
-                command, error.rendering, getattr(error, "wire_arguments", arguments), passthrough=passthrough
+            rendering = getattr(error, "rendering", None)
+            # A refused typed save carries no rendering: its tool is a write tool (`public_surface._carry_save`).
+            writes = True if rendering is None else rendered_call_writes(
+                command, rendering, getattr(error, "wire_arguments", arguments), passthrough=passthrough
             )
         message = context.message.model_copy(update={"name": command.name, "arguments": flat})
-        with _fault_names_public_tool(command.name, name), rendering_scope(name, refusal, writes=writes):
+        with ExitStack() as scopes:
+            scopes.enter_context(_fault_names_public_tool(command.name, name))
+            scopes.enter_context(rendering_scope(name, refusal, writes=writes))
+            if name in self.surface.tools:
+                # A typed call's kept row stores the arguments as its caller spelled them.
+                body = {key: value for key, value in arguments.items() if key not in passthrough}
+                scopes.enter_context(write_intake_kept.wire_call(name, command.name, body))
             return await call_next(context.copy(message=message))
 
 
@@ -196,11 +205,15 @@ class RenderedRefusalMiddleware(Middleware):
 
     It runs innermost, inside authorization and the call trace, so the refused call is
     authorized and traced as the grouped command and never reaches the bound wrapper:
-    no writer lease, no coordinator contact and no leaf run.
+    no writer lease, no coordinator contact and no leaf run. A refused covered save that a
+    typed tool spelled keeps its input here, as the write-intake seam would.
     """
 
+    def __init__(self, vault_root=None) -> None:
+        self.vault_root = vault_root
+
     async def on_call_tool(self, context, call_next):
-        from . import cli_ops
+        from . import cli_ops, write_intake_kept
         from .command_surface import (
             _log_tool_failure,
             agent_refusal_result,
@@ -225,6 +238,9 @@ class RenderedRefusalMiddleware(Middleware):
                 explicit_key = None
             if explicit_key is not None:
                 error.details["idempotency_key"] = explicit_key
+            leaf = getattr(error, "kept_leaf", None)
+            if leaf is not None and self.vault_root is not None:
+                await to_thread.run_sync(partial(write_intake_kept.keep_exit, self.vault_root, error.command, leaf, error))
         refusal = cli_ops.public_refusal(error)
         if refusal is None:
             raise error
@@ -1311,7 +1327,7 @@ def build_server(
     mcp.add_middleware(CallTraceMiddleware(
         hosted=cloud, vault_root=runtime.vault_root, surface_descriptor=surface_descriptor,
     ))
-    mcp.add_middleware(RenderedRefusalMiddleware())
+    mcp.add_middleware(RenderedRefusalMiddleware(runtime.vault_root))
     available = {command.name for command in product_commands}
     discovery = PreferredToolDiscovery(frozenset(
         public for command, public in PASSTHROUGH_COMMANDS.items() if command in available

@@ -93,6 +93,26 @@ class WireTool:
     #: A call of this write tool can land the durable knowledge that a capture hook looks for.
     captures: bool = False
 
+    def selected_route(self, call: Mapping[str, Any]) -> Route | None:
+        """The route whose implied wire values `call` carries, the most specific one; None on a tie."""
+        fits = [route for route in self.routes if all(call.get(k) == v for k, v in route.add.items())]
+        most = max((len(route.add) for route in fits), default=-1)
+        top = [route for route in fits if len(route.add) == most]
+        return top[0] if len(top) == 1 else None
+
+    def leaf_spelling(self, route: Route, call: Mapping[str, Any]) -> dict[str, Any]:
+        """The leaf names of a call's fields under `route`, unvalidated, for reading a refused call's custody."""
+        leaf_names = {wire: leaf for leaf, wire in route.inverse.items()}
+        leaf: dict[str, Any] = {}
+        for key, value in call.items():
+            if key in route.add:
+                continue
+            if key == route.bag and isinstance(value, Mapping):
+                leaf.update(value)
+            else:
+                leaf[leaf_names.get(key, key)] = value
+        return {**leaf, **route.when}
+
     def spell(self, command: str, arguments: Mapping[str, Any]) -> dict[str, Any] | None:
         """The wire arguments of a grouped call this tool stands for, or None when it is not one."""
         for route in self.routes:

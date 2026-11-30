@@ -444,6 +444,10 @@ def error_dict(exc: Exception) -> dict:
     `OpError` carries its fields directly; a leaf-contract `ValueError`
     ("CODE: reason") is parsed into {code, message}; anything else is `INTERNAL`.
     """
+    return _with_kept(_error_dict(exc), exc)
+
+
+def _error_dict(exc: Exception) -> dict:
     semantic_payload = semantic_validation_error_dict(exc)
     if semantic_payload is not None:
         return semantic_payload
@@ -568,10 +572,19 @@ def public_refusal(exc: Exception) -> dict[str, Any] | None:
     An exception without a code is a fault and returns `None`.
     """
     if isinstance(exc, OpError):
-        return exc.as_public_dict()
+        return _with_kept(exc.as_public_dict(), exc)
     if semantic_validation_error_dict(exc) is None and leaf_contract_code(exc) is None:
         return None
     return error_dict(exc)
+
+
+def _with_kept(payload: dict[str, Any], exc: BaseException) -> dict[str, Any]:
+    """Add what the write-intake seam kept of a refused save (`write_intake_kept.mark`)."""
+    kept = getattr(exc, "kept", None)
+    if kept is None:
+        return payload
+    return {**payload, "kept": kept, "fate": exc.kept_fate,  # type: ignore[attr-defined]
+            "kept_diagnostics": exc.kept_diagnostics}  # type: ignore[attr-defined]
 
 
 def http_status_for(code: str) -> int:

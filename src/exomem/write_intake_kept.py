@@ -22,6 +22,7 @@ import time
 import uuid
 from collections.abc import Iterator, Mapping
 from contextlib import ExitStack, contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -67,7 +68,7 @@ _COLUMNS = (
     ("resolved_guard", "TEXT"),
 )
 #: The columns whose change moves a row's kept charge; SQLite runs `AFTER UPDATE OF` only for these.
-CHARGE_COLUMNS = ("seq", "state", "scope", "arguments", "kept_custody", "superseded_at", "pinned_bytes")
+CHARGE_COLUMNS = ("seq", "state", "scope", "arguments", "kept_custody", "superseded_at", "pinned_bytes")  # nosemgrep: ep-word-set -- intake column names, fixed by this schema.
 
 
 @dataclass(frozen=True, slots=True)
@@ -386,3 +387,152 @@ def _key_text(value: Any) -> str | None:
     if value is None:
         return None
     return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, sort_keys=True, default=str)
+
+
+# --------------------------------------------------------------------------- the seam's exits
+
+#: The door and operation that redeem a kept save (`review.redeem_save` of the review write command).
+REDEEM_TOOL = "manage_memory"
+REDEEM_OPERATION = "review.redeem_save"
+#: What the reply says in place of a reference when the input was not kept, by cause (a closed set, `NotKept`).
+_NOT_KEPT_BECAUSE = {  # nosemgrep: ep-word-dict -- keyed by the closed `NotKept` causes this module defines.
+    "scope_rows": "this connection already holds as many kept saves as it may",
+    "scope_bytes": "this connection's kept saves already fill the space they may use",
+    "cell_rows": "this vault already holds as many kept saves as it may",
+    "cell_bytes": "this vault's kept saves already fill the space they may use",
+    "too_large": "it is larger than the 4 MiB a kept save may hold",
+}
+_RESEND = "Send the save again with the correction."
+_FULL_ON_PERSONAL = ("Kept saves are full: the owner can review them, or run `evermatter intake list` on the "
+                     "vault's host.")
+_UNAVAILABLE = "Evermatter could not keep your input this time."
+
+_WIRE_CALL: ContextVar[tuple[str, str, dict[str, Any]] | None] = ContextVar("exomem_kept_wire_call", default=None)
+
+
+@contextmanager
+def wire_call(tool: str, command: str, arguments: Mapping[str, Any]) -> Iterator[None]:
+    """Mark this request's call as spelled by a typed tool: its kept row stores the tool's own arguments."""
+    reset = _WIRE_CALL.set((tool, command, dict(arguments)))
+    try:
+        yield
+    finally:
+        _WIRE_CALL.reset(reset)
+
+
+def redeem_call(ref: str) -> dict[str, Any]:
+    return {"tool": REDEEM_TOOL, "arguments": {"operation": REDEEM_OPERATION, "arguments": {"ref": ref}}}
+
+
+def _stored_call(command: Any, leaf: Mapping[str, Any]) -> tuple[ArgumentForm, dict[str, Any], str | None]:
+    """The call a row stores: the typed tool's arguments when one spelled it, else the grouped command's."""
+    from pydantic_core import to_jsonable_python
+
+    from .governance.authorization_transport import MCP_CREDENTIAL_PARAMETER
+
+    wire = _WIRE_CALL.get()
+    if wire is not None and wire[1] == command.name:
+        return "wire", {k: v for k, v in wire[2].items() if k != MCP_CREDENTIAL_PARAMETER}, wire[0]
+    stored = {k: v for k, v in leaf.items() if k != MCP_CREDENTIAL_PARAMETER}
+    if command.name == "edit_memory":
+        # One stored form serves the flat shim and the operation form, so the guard path `operation.*` holds.
+        from .edit_operations import normalize_edit_surface_arguments
+
+        stored = normalize_edit_surface_arguments(stored)
+    return "leaf", to_jsonable_python(stored), None
+
+
+def _committed(refusal: Mapping[str, Any]) -> bool | None:
+    """The refusal's commit state. A coded refusal without one comes before the commit."""
+    outcome = refusal.get("outcome")
+    if isinstance(outcome, Mapping) and "committed" in outcome:
+        return outcome["committed"]
+    return refusal.get("committed", False)
+
+
+def _personal() -> bool:
+    from . import cloud_cell
+
+    return not cloud_cell.cloud_mode_enabled()
+
+
+def keep_exit(vault_root: Any, command: Any, leaf: Mapping[str, Any], error: BaseException) -> None:
+    """Keep the input of one refused covered save, and mark `error` with what was kept.
+
+    The seam's one writer for a synchronous exit. It keeps nothing inside an intake replay (the replay's own row is
+    the entry), for a caller whose authority the intake may not replay (a delegated session has no stored
+    principal, so no scope), for a fault without a code, for a refusal that wrote a held candidate, and for a save
+    whose outcome is committed or not yet known, nor on a Cloud cell that serves read-only. Authority refusals
+    come before this seam (the credential and owner checks in the transport, the Cloud read-only guard outside
+    it), so a refusal that reaches it is the owner's own. Never raises.
+    """
+    try:
+        _keep_exit(vault_root, command, leaf, error)
+    except Exception:  # noqa: BLE001 - keeping never changes the refusal it rides on
+        log.warning("a refused save's exit could not be recorded", exc_info=True)
+
+
+def _keep_exit(vault_root: Any, command: Any, leaf: Mapping[str, Any], error: BaseException) -> None:
+    from . import cli_ops, cloud_cell, write_intake, write_intake_access
+    from .commands import save_custody
+    from .governance import principal as principal_module
+    from .governance.egress import is_vault_root
+
+    if getattr(error, "kept", None) is not None or write_intake._REPLAY.get() is not None:  # noqa: SLF001
+        return
+    if cloud_cell.cloud_read_only_enabled():
+        # A read-only cell refuses every write on authority; a typed refusal reaches here without that guard.
+        return
+    if not is_vault_root(vault_root) or not isinstance(error, Exception):
+        return
+    principal = write_intake.principal_record(principal_module.current_principal())
+    if principal is None:
+        return
+    scope = write_intake_access.recorded_scope(principal)
+    if not write_intake_access.scopes(principal):
+        return
+    refusal = cli_ops.public_refusal(error)
+    if refusal is None or _committed(refusal) is not False:
+        return
+    held = refusal.get("held")
+    if isinstance(held, Mapping) and held.get("held_id"):
+        return
+    custody = save_custody(command, leaf)
+    if custody is None:
+        return
+    form, stored, tool = _stored_call(command, leaf)
+    attempt = Attempt(
+        command=command.name, arguments=stored, form=form, principal=principal,
+        surface={**(write_intake.surface_record() or {}), **({"tool": tool} if tool else {})} or None,
+        scope=scope, error_code=str(refusal.get("code") or "OP_ERROR"),
+        error={key: refusal[key] for key in ("code", "message", "remediation") if refusal.get(key) is not None},
+        target=custody.target_values(leaf), title=_title(leaf),
+    )
+    mark(error, keep(Path(vault_root), attempt))
+
+
+def _title(leaf: Mapping[str, Any]) -> str | None:
+    title = leaf.get("title")
+    return title if isinstance(title, str) and title.strip() else None
+
+
+def mark(error: BaseException, keeping: Keeping) -> None:
+    """Attach what was kept to the refusal, for every surface's reply (`cli_ops.public_refusal`)."""
+    from . import write_intake
+
+    if keeping.intake_id is not None:
+        ref = write_intake.ref_for(keeping.intake_id)
+        error.kept = {"ref": ref, "redeem": redeem_call(ref)}  # type: ignore[attr-defined]
+        error.kept_fate = f"Your input is kept as {ref}."  # type: ignore[attr-defined]
+        error.kept_diagnostics = {"kept_state": KEPT, "attempts": keeping.attempts}  # type: ignore[attr-defined]
+        return
+    if keeping.not_kept == "unavailable":
+        error.kept = "unavailable"  # type: ignore[attr-defined]
+        error.kept_fate = f"{_UNAVAILABLE} {_RESEND}"  # type: ignore[attr-defined]
+    else:
+        error.kept = "not_kept"  # type: ignore[attr-defined]
+        full = f" {_FULL_ON_PERSONAL}" if keeping.not_kept != "too_large" and _personal() else ""
+        error.kept_fate = (  # type: ignore[attr-defined]
+            f"Your input was not kept, because {_NOT_KEPT_BECAUSE[keeping.not_kept]}. {_RESEND}{full}"
+        )
+    error.kept_diagnostics = {"not_kept": keeping.not_kept}  # type: ignore[attr-defined]

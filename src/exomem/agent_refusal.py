@@ -40,6 +40,8 @@ _UMBRELLA_CODE = "SEMANTIC_CONTRACT_BLOCKED"
 _BUSY_CODE = "MUTATION_BUSY"
 
 _NOTHING_SAVED = "Nothing was saved."
+#: The lead of a refused save's reply once the seam has kept its input or said why not.
+_NOT_SAVED_LEAD = "Not saved:"
 _SAVED = "The change was saved."
 _SAVE_UNKNOWN = "Whether it was saved is not known."
 _NOTHING_READ = "Nothing was read or changed."
@@ -375,16 +377,25 @@ def reply(
         fix = ""
     if fate and fate.rstrip(".").casefold() in message.casefold():
         fate = None  # a message that already says what happened to the data is not said twice
+    kept = refusal.get("kept") if write else None
+    if kept is not None:
+        # The write-intake seam kept this refused save, or said why it could not (`write_intake_kept.mark`).
+        message = f"{_NOT_SAVED_LEAD} {message}"
     sentences = (message, _at_fault(message, refusal), fix, retry_hint, fate)
     body: dict[str, Any] = {"code": code, "message": " ".join(filter(None, sentences))}
+    diagnostics = {}
     if code in _COMPOSED_REFUSALS:
         diagnostics = _busy_diagnostics(refusal)
         if producer_message:
             diagnostics["producer_message"] = producer_message
         if producer_remediation:
             diagnostics["producer_remediation"] = producer_remediation
-        if diagnostics:
-            body["diagnostics"] = diagnostics
+    if kept is not None:
+        if isinstance(kept, Mapping) or kept == "unavailable":
+            body["kept"] = kept
+        diagnostics.update(_mapping(refusal.get("kept_diagnostics")) or {})
+    if diagnostics:
+        body["diagnostics"] = diagnostics
     if retry is not None:
         body["retry"] = retry
     if candidates := _candidates(refusal):

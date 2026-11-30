@@ -9255,10 +9255,24 @@ def _busy_write_intake(
 
     The contention refusal it accepts has passed the terminal filter and the store-thread
     routing below, inside the caller's provenance scope. `write_intake.admission` decides
-    eligibility; a call it does not admit runs exactly as before.
+    eligibility; a call it does not admit runs exactly as before. A refusal that leaves here
+    keeps a covered save's input (`write_intake_kept.keep_exit`).
     """
     @wraps(function)
     def wrapped(command: Any, *injected: Any, **kwargs: Any) -> Any:
+        from . import write_intake_kept
+
+        try:
+            return _admitted(command, injected, kwargs)
+        except Exception as error:
+            # Every synchronous exit passes here once: a refused covered save keeps its input before the reply.
+            if injected:
+                control = invoke_control_arguments()
+                leaf = {key: value for key, value in kwargs.items() if key not in control}
+                write_intake_kept.keep_exit(injected[0], command, leaf, error)
+            raise
+
+    def _admitted(command: Any, injected: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
         from . import write_intake
 
         try:

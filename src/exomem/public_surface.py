@@ -224,21 +224,30 @@ class PublicSurface:
         body = {key: value for key, value in arguments.items() if key not in passthrough}
         if name in self.tools:
             tool = self.tools[name]
+            selected: tuple[Any, dict[str, Any]] | None = None
             try:
-                wire = tool.model.model_validate(body).model_dump(exclude_none=True)
-            except Exception as error:  # noqa: BLE001 - pydantic's ValidationError; its input is withheld below
-                raise _wire_refusal(name, error, tool=tool) from None
-            try:
-                command_name, leaf = tool.translate(wire, _CONTEXT)
-            except Refusal as refusal:
-                raise OpError(refusal.code, f"{name}: {refusal.message}",
-                              details={"candidates": list(refusal.candidates)} if refusal.candidates else None,
-                              ) from None
-            command = resolve_command(command_name, commands)
-            if command is None:
-                raise OpError("INVALID_OPERATION", f"{name} is not available on this server.")
-            leaf = self._checked(name, command, leaf, strict=strict)
-            return command, {**leaf, **carried}
+                try:
+                    wire = tool.model.model_validate(body).model_dump(exclude_none=True)
+                except Exception as error:  # noqa: BLE001 - pydantic's ValidationError; its input is withheld below
+                    selected = _selected_call(tool, body, commands, translate=True)
+                    raise _wire_refusal(name, error, tool=tool) from None
+                try:
+                    command_name, leaf = tool.translate(wire, _CONTEXT)
+                except Refusal as refusal:
+                    selected = _selected_call(tool, wire, commands, translate=False)
+                    raise OpError(refusal.code, f"{name}: {refusal.message}",
+                                  details={"candidates": list(refusal.candidates)} if refusal.candidates else None,
+                                  ) from None
+                command = resolve_command(command_name, commands)
+                if command is None:
+                    raise OpError("INVALID_OPERATION", f"{name} is not available on this server.")
+                selected = (command, leaf)
+                leaf = self._checked(name, command, leaf, strict=strict)
+                return command, {**leaf, **carried}
+            except OpError as error:
+                if selected is not None and tool.effect == "write":
+                    _carry_save(error, *selected, carried)
+                raise
         door = next((effect for effect, label in DOORS.items() if label == name), None)
         if door is None:
             raise OpError("INVALID_OPERATION", f"{name} is not a tool of this server.")
@@ -390,6 +399,53 @@ class PublicSurface:
 
 def _ops_of(command: str):
     return operation_entries.register_operations(command)
+
+
+def _selected_call(
+    tool: WireTool, call: Mapping[str, Any], commands: Sequence[Any], *, translate: bool,
+) -> tuple[Any, dict[str, Any]] | None:
+    """The grouped command and leaf fields that a refused typed call selects, or None when its route is unclear.
+
+    A call the wire model refused is first read by the tool's own translation, which is pure: it names the route
+    the call selects or raises, and a raise falls back to the route the call's implied wire values select.
+    """
+    from .command_surface import resolve_command
+
+    if translate:
+        try:
+            command_name, leaf = tool.translate(dict(call), _CONTEXT)
+        except Exception:  # noqa: BLE001 - an unvalidated call may fail anywhere in translation
+            pass
+        else:
+            command = resolve_command(command_name, commands)
+            return None if command is None else (command, leaf)
+    route = tool.selected_route(call)
+    command = None if route is None else resolve_command(route.command, commands)
+    return None if command is None else (command, tool.leaf_spelling(route, call))
+
+
+def _carry_save(error: Exception, command: Any, leaf: dict[str, Any], carried: Mapping[str, Any]) -> None:
+    """Carry a refused covered save's grouped command, so its refusal is authorized and then kept.
+
+    `RenderedRefusalMiddleware` answers it after authorization and hands it to the write-intake seam's exit
+    writer (`write_intake_kept.keep_exit`). A call that is no covered save keeps today's early refusal.
+    """
+    from .commands import save_custody
+
+    try:
+        custody = save_custody(command, leaf)
+    except Exception:  # noqa: BLE001 - an unreadable refused call keeps today's early refusal
+        custody = None
+    if custody is None:
+        return
+    operations = operation_entries.register_operations(command.name)
+    selector = operations.selector if operations is not None else None
+    flat = dict(carried)
+    if selector is not None and isinstance(leaf.get(selector), str):
+        flat[selector] = leaf[selector]
+    error.command = command
+    error.arguments = flat
+    error.kept_leaf = leaf
 
 
 def _wire_refusal(name: str, error: Exception, *, tool: WireTool | None = None):
