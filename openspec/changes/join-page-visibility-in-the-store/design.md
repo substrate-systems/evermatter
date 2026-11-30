@@ -213,7 +213,7 @@ The terminal postfilter keeps `_decide_path` for each path that a result names. 
 
 ### D12. New work is store-only
 
-Governed views exist only in store mode. File mode keeps its frozen function route. Task 8.1 of `make-vault-store-canonical`, at D15 step 2, deletes it. This is open question 1.
+Governed views exist only in store mode. File mode keeps its frozen function route. Task 8.1 of `make-vault-store-canonical`, at D15 step 2, deletes it. Open question 1 decided this.
 
 ## Invariants
 
@@ -225,7 +225,7 @@ Governed views exist only in store mode. File mode keeps its frozen function rou
 
 ## Deliberate differences
 
-Each difference follows from "withheld pages are absent". Open question 2 asks the owner to confirm the rule.
+Each difference follows from "withheld pages are absent". The owner confirmed the rule (open question 2).
 
 - **Candidate slots.** `find` draws its pool from `named_pages`, so withheld pages stop using candidate slots (`_OVERFETCH_CAP` at `egress.py:3447`, `pool_limit` at `egress.py:3450`). A restricted caller can get more visible hits, never a hidden one.
 - **Deadline cut.** A restricted read cut by a deadline refuses with a retry outcome and does not serve a partial result.
@@ -355,10 +355,10 @@ The sensitivity change lives on its own branch and changes different requirement
 
 ## Open Questions
 
-Questions 1 and 2 are pending. Neither is decided. Question 3 is deferred until batch 1 has a measurement.
+The owner decided questions 1 and 2 on 2026-11-30. Question 3 is deferred until batch 1 has a measurement.
 
-1. **Store-only graph and curation features.** May new graph and curation features ship for store-mode vaults only? A file-mode vault would answer that the feature needs store mode. File-mode vaults include any vault not yet migrated, and a Windows vault until native acceptance. Otherwise every batch pays for parity again.
-2. **Withheld pages are absent as the single rule.** Does the owner accept "withheld pages are absent" as the only rule? It has five effects that a restricted caller can see:
+1. **Store-only graph and curation features. Decided: yes.** New graph and curation features ship for store-mode vaults only. A file-mode vault answers that the feature needs store mode. File-mode vaults include any vault not yet migrated, and a Windows vault until native acceptance. No batch pays for file-mode parity.
+2. **Withheld pages are absent as the single rule. Decided: yes.** "Withheld pages are absent" is the only rule. It has five effects that a restricted caller can see:
    - `find` returns more visible hits.
    - A read that a deadline cuts refuses and says to retry or narrow.
    - A page whose derivation is pending stays absent until it is derived. That is normally under a second, which is unverified at the load target.

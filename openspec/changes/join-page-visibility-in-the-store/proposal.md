@@ -35,7 +35,7 @@ The single store already removes the file-system cost: `make-vault-store-canonic
 - **One rule.** In store mode, a restricted read returns what the same read returns on the vault without the caller's withheld pages. The design names the differences from today's behaviour and the four kept exceptions, and the spec states them.
 - **Ranking unchanged.** A restricted `find` keeps today's admitted statistics. FTS5 `bm25()` never ranks a filtering caller.
 - **Deletions.** In store mode, the per-path admission loop, the published verdicts and the restricted re-resolution of the graph view go as each reader family converts. D13's memo stays as the engine of the stale route.
-- **Store-only features.** New graph and curation features build on the views and ship for store-mode vaults only (an open question).
+- **Store-only features.** New graph and curation features build on the views and ship for store-mode vaults only. The owner decided this on 2026-11-30.
 
 The change adds no vocabulary in code. A level, a threshold and a flag come from the governance kernel's constants and from closed attributes that a registry schema declares.
 
