@@ -58,3 +58,7 @@ The owner's page SHALL be the one live page whose frontmatter carries `self: tru
 #### Scenario: A type that cannot be the owner
 - **WHEN** a write sets `self: true` on a page whose entity type does not set `self_identity: true`
 - **THEN** the write is refused and names the types that allow the mark
+
+#### Scenario: A mark written outside Evermatter on a type that cannot be the owner
+- **WHEN** a page whose entity type does not set `self_identity: true` carries `self: true` written outside Evermatter
+- **THEN** that page is not the owner's page, and the upkeep finding names it and the types that allow the mark
