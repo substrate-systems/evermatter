@@ -940,8 +940,11 @@ def test_a_watcher_save_burst_with_restored_stat_applies_before_the_full_pass(se
     assert server._edit_back._next_full > time.monotonic() + 40
 
 
-def test_pending_view_publication_yields_to_a_waiting_query(served, monkeypatch):
-    """A pending view window must release a reader before it starts another slow path."""
+@pytest.mark.parametrize("include_agent_history", [False, True])
+def test_pending_view_publication_serves_the_query_before_the_next_view(served, monkeypatch, include_agent_history):
+    """The next item publication yields to the queued query."""
+    from concurrent.futures import ThreadPoolExecutor
+
     from exomem.collection_store import runtime
     from exomem.collection_store.writer import CollectionWriter
 
@@ -951,8 +954,7 @@ def test_pending_view_publication_yields_to_a_waiting_query(served, monkeypatch)
     first_render = threading.Event()
     continue_first = threading.Event()
     continue_later = threading.Event()
-    query_done = threading.Event()
-    query_result, errors, first_path = [], [], []
+    first_path = []
     tick = runtime.StoreServer._views_tick
 
     def paused_tick(current):
@@ -976,36 +978,21 @@ def test_pending_view_publication_yields_to_a_waiting_query(served, monkeypatch)
                 assert continue_later.wait(10), "the later publication was not released"
         return render(writer, projection, manifest)
 
-    def query():
-        try:
-            query_result.append(owner(root, "record_memory", action="query", collection=CID))
-        except Exception as error:
-            errors.append((type(error).__name__, getattr(error, "code", None),
-                           getattr(error, "message", None), getattr(error, "details", None)))
-        finally:
-            query_done.set()
-
-    reader = threading.Thread(target=query)
     monkeypatch.setattr(CollectionWriter, "_render_view", slow_later_path)
-    try:
-        publish.set()
-        assert first_render.wait(10), "pending item publication did not start"
-        reader.start()
-        # The store thread is held in the first render, so the only queued request is the query's.
-        until(lambda: server._requests, seconds=10)
-        continue_first.set()
-        assert query_done.wait(10), "the foreground query did not complete"
-        if errors:
-            print(json.dumps({"view_publication_query_refusal": errors}, sort_keys=True), flush=True)
-        assert not errors, errors
-        assert sorted(row["title"] for row in query_result[0]["rows"]) == ["First", "Second"]
-        assert store_rows(root, "SELECT COUNT(*) FROM projection_state WHERE kind='item' AND state='pending'")[0][0] > 0
-    finally:
-        continue_first.set()
-        continue_later.set()
-        if reader.ident is not None:
-            reader.join(10)
-    assert not reader.is_alive()
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        try:
+            publish.set()
+            assert first_render.wait(10), "pending item publication did not start"
+            reader = worker.submit(owner, root, "record_memory", action="query", collection=CID,
+                                   include_agent_history=include_agent_history)
+            # Item collections keep the ordinary store route for both query shapes.
+            until(lambda: server._requests, seconds=5)
+            continue_first.set()
+            assert sorted(row["title"] for row in reader.result(timeout=5)["rows"]) == ["First", "Second"]
+            assert store_rows(root, "SELECT COUNT(*) FROM projection_state WHERE kind='item' AND state='pending'")[0][0] > 0
+        finally:
+            continue_first.set()
+            continue_later.set()
     until(lambda: store_rows(root, "SELECT COUNT(*) FROM projection_state WHERE state='pending'") == [(0,)])
     assert store_rows(root, "SELECT txn_id FROM txns ORDER BY txn_id") == before
 
@@ -1504,7 +1491,8 @@ def test_edit_back_waits_for_its_release_on_a_migrated_collection(served, monkey
     assert counted(root, "Waiting") == 1
     assert store_rows(root, "SELECT COUNT(*) FROM held_candidates") == [(0,)]
     monkeypatch.setattr(capability, "RELEASED", capability.RELEASED | {VIEWS})
-    until(lambda: counted(root, "Waiting") == 5)
+    until(lambda: store_rows(root, "SELECT COUNT(*) FROM txns WHERE operation='view_edit'") == [(1,)])
+    assert counted(root, "Waiting") == 5
 
 
 def test_an_edited_summary_page_is_held_by_the_served_publication_pass(store):

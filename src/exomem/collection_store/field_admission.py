@@ -275,7 +275,6 @@ def _canonical_basis(manifest, jobs, store_id):
 
 @dataclass(frozen=True)
 class FieldPlan:
-    basis: dict
     fields: object
     manifest: object
     owner: bool
@@ -330,16 +329,16 @@ class CatalogueFields:
 
 
 def resolve(operation, manifest, *, catalogue: CatalogueFields | None = None):
-    basis, mapped, inferred = (canonical_basis(operation.conn, manifest) if catalogue is None else
-                              _canonical_basis(manifest, catalogue.mappings, catalogue.store_id))
     who = operation.who
-    owner = raw_protection.is_owner(who) and raw_protection.has_unrestricted_access(operation.root, who)
-    if owner:
+    if raw_protection.has_unrestricted_access(operation.root, who):
+        # An owner reads the whole schema. Import mappings govern field grants for other readers.
         fields = {name: WHOLE_SUBTREE for name in manifest.schema.fields}
         grammar = record_formats.log_grammar_tokens(manifest)
         if grammar is not None and grammar.note_field is not None:
             fields[grammar.note_field] = WHOLE_SUBTREE
-        return FieldPlan(basis, MappingProxyType(fields), manifest, True, ())
+        return FieldPlan(MappingProxyType(fields), manifest, True, ())
+    basis, mapped, inferred = (canonical_basis(operation.conn, manifest) if catalogue is None else
+                              _canonical_basis(manifest, catalogue.mappings, catalogue.store_id))
     valid, purpose = raw_protection._authority(operation.root, who)
     grants = tuple(grant for grant in operation.policy.release_grants if valid and grant.field_release is not None
                    and grant.to_audience == who.audience_id
@@ -401,15 +400,15 @@ def resolve(operation, manifest, *, catalogue: CatalogueFields | None = None):
         key_scheme = catalogue.key_scheme
     key_withheld = len(visible.schema.natural_key) < len(manifest.schema.natural_key)
     spelled = key_scheme == item_keys.ORDERED_V1 and key_withheld
-    return FieldPlan(basis, MappingProxyType(selected), visible, False, grants, item_key_withheld=spelled,
+    return FieldPlan(MappingProxyType(selected), visible, False, grants, item_key_withheld=spelled,
                      natural_key_withheld=key_withheld)
 
 
 def public_basis(operation, manifest):
-    plan = resolve(operation, manifest)
-    if not plan.owner:
+    if not raw_protection.has_unrestricted_access(operation.root, operation.who):
         return None
-    return {**plan.basis, "path": manifest.path, "ref": manifest.path, "fields": list(manifest.schema.fields),
+    basis, _mapped, _inferred = canonical_basis(operation.conn, manifest)
+    return {**basis, "path": manifest.path, "ref": manifest.path, "fields": list(manifest.schema.fields),
             "release": {"tool": "govern_memory", "operations": ["propose", "commit"],
                         "kind": "collection-fields", "governance_version": policy.GOVERNANCE_VERSION,
                         "revoke": {"operation": "revoke", "scope": "standing", "grant_id": "the committed grant id"}}}

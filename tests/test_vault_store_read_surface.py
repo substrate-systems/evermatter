@@ -262,6 +262,8 @@ SAMPLES = {
     },
     "query_dataset": {"path": DATA},
     "read_media": {"path": "Knowledge Base/Notes/diagram.bin"},
+    # A test process holds no private signing authority, so each page names its refusal in the reply.
+    "transfer_artifact:download": {"operation": "download", "artifacts": ["Knowledge Base/Notes/diagram.bin"]},
     "observe_transfer": {},
     "govern_memory:list": {"operation": "list"},
     "govern_memory:explain": {"operation": "explain", "audience": "external", "path": SECRET},

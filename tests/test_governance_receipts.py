@@ -720,7 +720,7 @@ def test_receipt_connection_exception_is_evicted_and_reopened(
     path = store.sidecar_path(vault).resolve()
     failed_entry = receipts._RECEIPT_CONNECTIONS[path]
 
-    def fail_tail(_instance_dir: Path) -> None:
+    def fail_tail(_instance_dir: Path, *, checkpoint=None) -> None:
         raise RuntimeError("injected tail failure")
 
     monkeypatch.setattr(receipts, "_read_tail_record", fail_tail)

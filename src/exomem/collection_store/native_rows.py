@@ -240,7 +240,7 @@ def prepare_dense_selection(connection, layout: NativeLayout, selection, *, max_
                             page_metadata: ScalarPageMetadata | None = None):
     """Share one bounded physical decoder across an admitted scalar scan.
 
-    Returns the selected column expressions, in the order the decoder reads its row, and the decoder.
+    Returns the column expressions, decoder, and count of leading integer or NULL columns.
     A caller with a bounded page may cap selected scalar bytes even when the full row is large.
     With page metadata, also return the collector to run for each physical row before loading the pool.
     """
@@ -369,7 +369,7 @@ def prepare_dense_selection(connection, layout: NativeLayout, selection, *, max_
         return result
 
     if page_metadata is None:
-        return tuple(columns), decode
+        return tuple(columns), decode, cells_at
 
     def collect(row):
         check()
@@ -392,7 +392,7 @@ def prepare_dense_selection(connection, layout: NativeLayout, selection, *, max_
             elif codec is Codec.DATE and type(cell) is int:
                 field.collect_epoch()
 
-    return tuple(columns), decode, collect
+    return tuple(columns), decode, cells_at, collect
 
 
 def _stream_selected_json(connection, layout, row_id, column, selection, *, extent, max_bytes, check, prefix=0,
@@ -434,7 +434,7 @@ def selected_current_values(connection, layout: NativeLayout, row_id: int, selec
         raise TypedStorageError("native selected values require a byte budget")
     prepared = prepare_dense_selection(connection, layout, selection, max_bytes=max_bytes, check=check)
     if prepared is not None:
-        columns, decode = prepared
+        columns, decode, _ = prepared
         check()
         physical = connection.execute(
             f"SELECT {','.join(columns)} FROM {layout.items} i "

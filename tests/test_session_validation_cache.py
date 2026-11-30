@@ -19,7 +19,7 @@ def test_cache_persists_only_digest_key_and_encrypted_payload(tmp_path: Path) ->
         "github_login": "person",
     }
 
-    cache.upsert(token, claims, validated_at=1_800_000_000.0)
+    cache.upsert_digest(cache.token_digest(token), claims, validated_at=1_800_000_000.0)
 
     entry = cache.get(token)
     assert entry is not None
@@ -44,7 +44,7 @@ def test_cache_delete_and_wrong_key_fail_closed(tmp_path: Path) -> None:
     path = tmp_path / "session-validations.sqlite"
     token = "session-token"
     cache = SessionValidationCache(path, encryption_key=Fernet.generate_key())
-    cache.upsert(token, {"client_id": "codex"}, validated_at=1_800_000_000.0)
+    cache.upsert_digest(cache.token_digest(token), {"client_id": "codex"}, validated_at=1_800_000_000.0)
 
     wrong_key_cache = SessionValidationCache(path, encryption_key=Fernet.generate_key())
     assert wrong_key_cache.get(token) is None
@@ -60,8 +60,8 @@ def test_cache_delete_family_clears_only_matching_access_sessions(tmp_path: Path
         tmp_path / "session-validations.sqlite",
         encryption_key=Fernet.generate_key(),
     )
-    cache.upsert("family-a-token", {"family_id": "family-a"}, validated_at=1_800_000_000)
-    cache.upsert("family-b-token", {"family_id": "family-b"}, validated_at=1_800_000_000)
+    cache.upsert_digest(cache.token_digest("family-a-token"), {"family_id": "family-a"}, validated_at=1_800_000_000)
+    cache.upsert_digest(cache.token_digest("family-b-token"), {"family_id": "family-b"}, validated_at=1_800_000_000)
 
     cache.delete_family("family-a")
 
@@ -77,9 +77,10 @@ def test_cache_rejects_invalid_validation_timestamp(tmp_path: Path) -> None:
         encryption_key=Fernet.generate_key(),
     )
 
+    digest = cache.token_digest("session-token")
     for invalid in (0.0, -1.0, float("inf"), float("nan")):
         try:
-            cache.upsert("session-token", {"client_id": "codex"}, validated_at=invalid)
+            cache.upsert_digest(digest, {"client_id": "codex"}, validated_at=invalid)
         except ValueError:
             pass
         else:  # pragma: no cover - assertion branch
@@ -99,8 +100,8 @@ def test_delete_of_unknown_bearer_does_not_grow_block_list(tmp_path: Path) -> No
         cache.delete(f"garbage-bearer-{index}")
     assert cache._blocked_digests == set()
 
-    cache.upsert("real-token", {"client_id": "codex"}, validated_at=1_800_000_000.0)
-    cache.delete("real-token")
     digest = hashlib.sha256(b"real-token").hexdigest()
+    cache.upsert_digest(digest, {"client_id": "codex"}, validated_at=1_800_000_000.0)
+    cache.delete("real-token")
     assert digest in cache._blocked_digests
     assert cache.get("real-token") is None

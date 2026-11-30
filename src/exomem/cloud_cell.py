@@ -60,16 +60,16 @@ _SERVICE_NOTICE_RELAYED = ("kind", "state", "starts_at", "ends_at", "say")  # no
 _BASE64URL = re.compile(r"[A-Za-z0-9_-]+={0,2}")
 
 _TRUE = frozenset({"1", "true", "yes", "on"})
-_ISSUER_FAMILY_PREFIX = "cloud-cell:"
+ISSUER_FAMILY_PREFIX = "cloud-cell:"
 
 
 def issuer_family(cell_id: str) -> str:
     """The principal issuer family of an operation authenticated by this cell's bearer."""
-    return _ISSUER_FAMILY_PREFIX + cell_id
+    return ISSUER_FAMILY_PREFIX + cell_id
 
 
 def is_cloud_issuer_family(value: object) -> bool:
-    return isinstance(value, str) and value.startswith(_ISSUER_FAMILY_PREFIX)
+    return isinstance(value, str) and value.startswith(ISSUER_FAMILY_PREFIX)
 
 
 def canonical_app_id(value: object) -> str | None:

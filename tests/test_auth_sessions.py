@@ -591,6 +591,21 @@ async def test_a_login_revalidated_past_its_token_needs_a_refresh_family_of_its_
 
 
 @pytest.mark.anyio
+async def test_a_revoked_generation_ends_a_login_even_if_its_family_cannot_be_read() -> None:
+    raw = AtomicMemoryStore()
+    authority = _authority(raw)
+    _, record, _ = await authority.issue_offline(
+        client_id="chatgpt", scopes=("offline_access",), identity=_identity(),
+    )
+    binding = {"session_id": record.session_id, "generation": record.generation, "client_id": "chatgpt"}
+    await raw.put(record.family_id, {"broken": True}, collection=authority.refresh_families_collection)
+    with pytest.raises(SessionStoreUnavailable):
+        await authority.revalidate_login(**binding)
+    await authority.replace_generation()
+    assert await authority.revalidate_login(**binding) is None
+
+
+@pytest.mark.anyio
 async def test_validation_rejects_malformed_unknown_and_context_mismatch() -> None:
     raw = AtomicMemoryStore()
     authority = _authority(raw)

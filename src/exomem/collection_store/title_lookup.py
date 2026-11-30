@@ -333,7 +333,7 @@ def _prepare_batch(session, scopes, page, row_budget):
             max_bytes=row_budget, check=session.check, bound_selected=True, page_metadata=metadata)
         if prepared is None:
             raise QueryError("QUERY_UNAVAILABLE")
-        columns, decode, collect = prepared
+        columns, decode, _, collect = prepared
         projections[rank] = columns, decode, collect, residual
     width = max(len(columns) + bool(residual) for columns, _, _, residual in projections.values())
     arms = []

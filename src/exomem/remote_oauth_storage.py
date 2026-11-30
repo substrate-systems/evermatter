@@ -7,8 +7,10 @@ session collections bypass that cache and remain remote-canonical.
 
 from __future__ import annotations
 
+import contextvars
 import time
 from collections.abc import Mapping, Sequence
+from contextlib import asynccontextmanager
 from typing import Any, SupportsFloat
 
 import httpx
@@ -44,6 +46,9 @@ class RemoteOAuthStorage:
         self.cache_ttl = max(0.0, cache_ttl)
         self.transport = transport
         self._cache: dict[tuple[str | None, str], tuple[float, dict[str, Any]]] = {}
+        self._lookup_client: contextvars.ContextVar[httpx.AsyncClient | None] = contextvars.ContextVar(
+            "oauth_lookup_client", default=None,
+        )
 
     def _cached(self, collection: str | None, key: str) -> dict[str, Any] | None:
         if collection not in self._CACHEABLE_COLLECTIONS:
@@ -71,16 +76,31 @@ class RemoteOAuthStorage:
         lifetime = self.cache_ttl if ttl is None else min(self.cache_ttl, ttl)
         self._cache[(collection, key)] = (time.monotonic() + max(0.0, lifetime), dict(value))
 
+    @asynccontextmanager
+    async def connected_lookup(self):
+        """Reuse one HTTP connection for a proof on this event loop."""
+        async with httpx.AsyncClient(timeout=self.timeout, transport=self.transport) as client:
+            previous = self._lookup_client.set(client)
+            try:
+                yield
+            finally:
+                self._lookup_client.reset(previous)
+
     async def _request(self, operation: str, payload: dict[str, Any]) -> Any:
+        if (client := self._lookup_client.get()) is not None:
+            return await self._send(client, operation, payload)
+        async with httpx.AsyncClient(timeout=self.timeout, transport=self.transport) as client:
+            return await self._send(client, operation, payload)
+
+    async def _send(self, client: httpx.AsyncClient, operation: str, payload: dict[str, Any]) -> Any:
         headers = {"Accept": "application/json", "User-Agent": _COORDINATOR_USER_AGENT}
         if self.token:
             headers["Authorization"] = f"Bearer {self.token}"
-        async with httpx.AsyncClient(timeout=self.timeout, transport=self.transport) as client:
-            response = await client.post(
-                f"{self.url}/v1/state/{self.namespace}/{operation}",
-                json=payload,
-                headers=headers,
-            )
+        response = await client.post(
+            f"{self.url}/v1/state/{self.namespace}/{operation}",
+            json=payload,
+            headers=headers,
+        )
         response.raise_for_status()
         return response.json().get("result")
 

@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from functools import wraps
 from pathlib import Path
 
-from .. import collection_profiles, held_fs, state_migration, state_paths
+from .. import collection_profiles, held_fs, request_budget, state_migration, state_paths
 from .. import structured_collections as collections
 from ..kbdir import managed_join, managed_root_rel
 from ..planning_values import PlanningValues
@@ -431,14 +431,17 @@ _READ: ContextVar[ReadScope | None] = ContextVar("collection_ownership_read", de
 
 
 class ReadScope:
-    def __init__(self, root, *, initial=None, check=None):
+    def __init__(self, root, *, initial=None, check=None, verify=None, records_snapshot=None):
         # A decision set's resolution scope resolves the root once; `finish` proves it again.
         self.root = state_paths.resolved_vault_path(root, expanduser=False)
         # A proof the caller made earlier skips this scope's own; `finish` still proves again and compares.
         self.initial = initial
         self.check = check
+        self.verify = verify
+        self.records_snapshot = records_snapshot
         self.store_enrolled = False
         self.finished = False
+        self._release_checked = False
 
     def proof(self):
         if self.finished:
@@ -462,22 +465,36 @@ class ReadScope:
         if self.finished:
             return
         self.finished = True
-        if self.initial is None:
+        self.require_release_current()
+
+    def require_release_current(self):
+        """Recheck the binding once, before a detached reader checks its contributors."""
+        if self._release_checked or self.initial is None:
             return
+        self._release_checked = True
         from .preview import bound_writer, production_bound
 
+        check = self.records_snapshot.release_checkpoint() if self.records_snapshot is not None else None
         try:
             # A lend starts with no transaction, and fresh placement bypasses the body's resolution memo,
             # so neither this proof nor the body's WAL snapshot is reused. The binding changes only under the
             # transition guards and each component is written atomically, so an equal re-read is an unchanged
             # binding: the equality check, not exclusion, is the proof, and an unrelated holder never refuses it.
-            with state_paths.outside_resolution_scope(), state_paths.resolution_scope():
+            budget = request_budget.checking(check) if check is not None else nullcontext()
+            with budget, state_paths.outside_resolution_scope(), state_paths.resolution_scope():
+                if check is not None:
+                    check()
                 writer = bound_writer(self.root)
                 private = writer is not None and not production_bound(self.root)
                 current = resolve(self.root, private=private, path=writer.handle.path if private else None,
                                   check=self.check)
-            if current.binding == self.initial.binding:
-                return
+                if current.binding == self.initial.binding and (self.verify is None or self.verify()):
+                    if check is not None:
+                        check()
+                    return
+        except request_budget.ReadBudgetExhausted:
+            if check is None:
+                raise
         except Exception:  # noqa: BLE001 - an unresolved final binding cannot release the earlier payload
             pass
         writer = bound_writer(self.root)
@@ -488,23 +505,18 @@ class ReadScope:
 
         collector = egress._collector()
         if collector is not None:
-            # No successful-release outcome may describe the rejected whole payload.
-            # These are the disclosure receipt protocol's two successful release decisions.
-            released = ("released", "release_authorized")
-            collector.outcomes[:] = [outcome for outcome in collector.outcomes
-                                     if outcome.value.get("decision") not in released]
-            collector.path_outcomes = {outcome for outcome in collector.path_outcomes if outcome[1] not in released}
+            collector.discard_release_outcomes()
         raise unavailable()
 
 
 @contextmanager
-def read_scope(root, *, finalize=False, initial=None, check=None):
+def read_scope(root, *, finalize=False, initial=None, check=None, verify=None, records_snapshot=None):
     previous = _READ.get()
     if (previous is not None and previous.root == state_paths.resolved_vault_path(root, expanduser=False)
             and (check is None or previous.check is not None)):
         yield previous
         return
-    scope = ReadScope(root, initial=initial, check=check)
+    scope = ReadScope(root, initial=initial, check=check, verify=verify, records_snapshot=records_snapshot)
     token = _READ.set(scope)
     try:
         yield scope
