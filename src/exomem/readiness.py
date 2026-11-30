@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 COMPONENTS = (
@@ -46,9 +47,14 @@ COMPONENTS = (
     "clip",
 )
 
+#: The name of the thread that runs an `after_ready` callback, for a caller that must see one finish.
+AFTER_READY_THREAD = "readiness-after-ready"
+
 _lock = threading.Lock()
 _events: dict[str, threading.Event] = {c: threading.Event() for c in COMPONENTS}
 _deferred: dict[str, list] = {c: [] for c in COMPONENTS}
+#: One-shot callbacks that wait for a component to report ready, by component. See `after_ready`.
+_after_ready: dict[str, list] = {c: [] for c in COMPONENTS}
 _warm_active = False
 _warm_finished = False
 #: The warm's required stages (catalogue, graph handoff, semantic corpus,
@@ -114,7 +120,9 @@ def admit_retrieval_proof(generation: int) -> bool:
         _events["retrieval_catalog"].set()
         _record_proof_locked()
         _retrieval_generation += 1
-        return True
+        callbacks = _take_after_ready_locked("retrieval_catalog")
+    _start_after_ready(callbacks)
+    return True
 
 
 def begin_warm() -> None:
@@ -125,6 +133,8 @@ def begin_warm() -> None:
         for c in COMPONENTS:
             _events[c].clear()
             _deferred[c].clear()
+            # A new warm epoch repeats whatever a waiting callback was to retry.
+            _after_ready[c].clear()
         _warm_active = True
         _warm_finished = False
         _required_finished = False
@@ -175,7 +185,35 @@ def mark_ready(component: str) -> list:
             _retrieval_generation += 1
         drained = _deferred[component]
         _deferred[component] = []
-        return drained
+        callbacks = _take_after_ready_locked(component)
+    _start_after_ready(callbacks)
+    return drained
+
+
+def after_ready(component: str, callback: Callable[[], None]) -> None:
+    """Run `callback` once, on a thread of its own, the next time `component` reports ready.
+
+    For a step that failed because its component was not ready and need only repeat once it is. A report of
+    readiness is any `mark_ready` or proof that sets the event, including one that finds it set, so a
+    callback registered while the component reads ready still waits for the next report. The callback runs
+    outside `_lock` and off the reporting thread, since the reporter is a request or a proof that must not
+    wait for catalogue work. It runs once; one that must run again registers itself again. `begin_warm` and
+    `reset` drop the callbacks that wait.
+    """
+    _check(component)
+    with _lock:
+        _after_ready[component].append(callback)
+
+
+def _take_after_ready_locked(component: str) -> list:
+    callbacks = _after_ready[component]
+    _after_ready[component] = []
+    return callbacks
+
+
+def _start_after_ready(callbacks: list) -> None:
+    for callback in callbacks:
+        threading.Thread(target=callback, name=AFTER_READY_THREAD, daemon=True).start()
 
 
 def mark_unready(component: str) -> None:
@@ -258,6 +296,7 @@ def retrieval_admission(vault_root: Path | None = None) -> dict[str, object]:
     proof_current = _shared_catalog_proof(
         vault_root, proof_generation, admitted=bool(admission["admitted"])
     )
+    callbacks: list = []
     with _lock:
         if proof_generation != _retrieval_generation:
             # A watcher, warm transition, or another proof changed admission
@@ -272,10 +311,13 @@ def retrieval_admission(vault_root: Path | None = None) -> dict[str, object]:
             _events["retrieval_catalog"].set()
             _record_proof_locked()
             _retrieval_generation += 1
+            callbacks = _take_after_ready_locked("retrieval_catalog")
         elif not proof_current and admission["admitted"]:
             _events["retrieval_catalog"].clear()
             _retrieval_generation += 1
-        return _retrieval_admission_locked()
+        admitted_now = _retrieval_admission_locked()
+    _start_after_ready(callbacks)
+    return admitted_now
 
 
 class _ProofFlight:
@@ -428,6 +470,7 @@ def reset() -> None:
         for c in COMPONENTS:
             _events[c].clear()
             _deferred[c].clear()
+            _after_ready[c].clear()
         _warm_active = False
         _warm_finished = False
         _required_finished = False
