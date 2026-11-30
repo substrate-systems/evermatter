@@ -865,6 +865,33 @@ class ReviewStateStore:
             self._write(payload, vocabulary_refs=(), vocabulary_families=vocabulary_families)
         return {key: value for key, value in stored.items() if key != "_quiet_offer_carrier"}
 
+    def remove_disposition(
+        self,
+        family: str,
+        *,
+        now: dt.datetime | None = None,
+    ) -> dict[str, Any] | None:
+        """Drop `family`'s explicit record, returning the family to its default.
+
+        Unlike `set_disposition(family, "normal")` nothing is recorded: a reset
+        is the absence of a decision, not a normal one — so a shipped
+        DEFAULT_DISPOSITIONS disposition (such as the episode backlog's `off`)
+        takes the family back rather than being overridden by a stored
+        `normal`. No reason is required because no decision is being recorded.
+        """
+        moment = (now or dt.datetime.now(dt.UTC)).astimezone(dt.UTC)
+        with self.locked():
+            payload = self.load()
+            record = payload["dispositions"].pop(family, None)
+            if record is None:
+                return None
+            from .vocabulary_notifications import PROJECTION_FAMILIES
+
+            vocabulary_families = (family,) if family in PROJECTION_FAMILIES else ()
+            _compact_if_due(payload, now=moment, path=self.path)
+            self._write(payload, vocabulary_refs=(), vocabulary_families=vocabulary_families)
+        return {key: value for key, value in record.items() if key != "_quiet_offer_carrier"}
+
     def arm_quiet_offer(
         self,
         family: str,

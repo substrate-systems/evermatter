@@ -747,7 +747,9 @@ def test_cloud_tool_list_allows_staged_adoption(
         assert "media.status" in reads
         assert not {"media.video", "media.image", "media.preview"} & reads
         assert "media.process" in writes
-        assert {"settings.set"} <= writes
+        assert "memory_settings" in names
+        assert not {"settings.inspect", "settings.set", "settings.clear",
+                    "review.set_family", "review.set_envelope"} & (reads | writes)
         assert "recall_context" in names
         assert "search_memory" in names
         assert "create_note" in names

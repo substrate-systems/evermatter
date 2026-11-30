@@ -29,7 +29,7 @@ The user asks to review memory, what needs attention, or to drain the review bac
 5. Stale or contradictory note: read it with `read_page` and decide keep, `edit_note`, `supersede_note`, or `decision="competing"` when two views should both stand.
 6. Broader health checks: `inspect_memory(operation="maintenance.audit", arguments={"categories": [...]})`.
 7. Record each decision with `decide_review_item(review_item=..., decision=..., why=...)`; `why` starts with a reason code (`intentional:`, `false_positive:`, `handled:`, `deferred:`, `too_frequent:`). `snooze` takes `until`.
-8. When the user wants to stop hearing about a whole kind of signal, quiet that family with `manage_memory(operation="review.set_family", arguments={"ref": "exomem://review/family/<family>", "action": "quiet", "why": ...})` instead of lowering engagement. A quiet family is silent, not clean.
+8. When the user wants to stop hearing about a whole kind of signal, quiet that family with `memory_settings(change={"notices": {"<family>": "quiet"}}, why=...)` instead of lowering engagement. A quiet family is silent, not clean.
 
 ## Output contract
 The decisions made, the writes they led to, and the items left open.

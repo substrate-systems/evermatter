@@ -5991,6 +5991,7 @@ def _managed_page_metadata(
     include_ranking: bool = False,
     include_occurrences: bool = False,
     include_structure: bool = False,
+    ordering_only: bool = False,
     recall_checkpoint: Any | None = None,
 ) -> dict[str, Any]:
     """Resolve current page metadata without opening canonical page files.
@@ -6021,6 +6022,7 @@ def _managed_page_metadata(
             include_ranking=include_ranking,
             include_occurrences=include_occurrences,
             include_structure=include_structure,
+            ordering_only=ordering_only,
             recall_checkpoint=recall_checkpoint,
         )
         if not result.readiness.complete:
@@ -7434,7 +7436,7 @@ def _find_semantic(
     def _keyword_lane(vault_root_arg: Path, *args: Any, **kwargs: Any) -> list[str]:
         return _keyword_match_paths(vault_root_arg, *args, pending=pending, allowed_paths=eligible_paths, **kwargs)
 
-    def _ranking_metadata(paths: set[str]) -> dict[str, find_types.RankingPage | None]:
+    def _ranking_metadata(paths: set[str]) -> dict[str, find_types.RankingInputs | None]:
         # The selection owns membership; the frozen overlay owns replacements.
         # Final output still goes through `_resolve_page` and its exact hash.
         admitted = snapshot.recall_paths(recall_scope or scope)
@@ -7442,7 +7444,7 @@ def _find_semantic(
             admitted = admitted & admitted_paths
         rows = _managed_page_metadata(
             vault_root, paths & admitted, scope=scope, freshness_key=lexical_freshness,
-            pending=pending, include_ranking=True,
+            pending=pending, include_ranking=True, ordering_only=True,
         )
         return {rel: row.ranking for rel, row in rows.items() if rel in admitted}
 
@@ -7675,7 +7677,7 @@ def _find_semantic(
     chunk_refs = {path: ref for path, ref in chunk_text_by_path.items() if isinstance(ref, ChunkRef)}
     chunk_text_by_path = {path: text for path, text in chunk_text_by_path.items() if isinstance(text, str)}
 
-    def _supported_stems(page: ParsedPage | find_types.RankingPage) -> bool:
+    def _supported_stems(page: ParsedPage | find_types.RankingInputs) -> bool:
         present, total, content_present = find_policy.stem_word_coverage(
             page.stem_set, coverage_query_words
         )
@@ -8575,7 +8577,7 @@ def _find_outside_kb(
     return finish(exclude_paths)
 
 
-def _any_stem_present(page: ParsedPage | find_types.RankingPage, query_norm: str) -> bool:
+def _any_stem_present(page: ParsedPage | find_types.RankingInputs, query_norm: str) -> bool:
     """True if at least ONE query stem appears in title+body.
 
     The relaxed counterpart to `_stem_tokens_present` (which requires ALL).
@@ -8882,7 +8884,7 @@ def _keyword_match_paths(
 
 
 def _outbound_wikilink_paths(
-    page: ParsedPage | find_types.RankingPage,
+    page: ParsedPage | find_types.RankingInputs,
     vault_root: Path,
     resolver=None,
     *,
@@ -8911,9 +8913,9 @@ def _outbound_wikilink_paths(
     out: list[str] = []
     seen: set[str] = set()
     targets = (
-        page.outbound_targets
-        if isinstance(page, find_types.RankingPage)
-        else find_results.wikilink_targets(page.body)
+        find_results.wikilink_targets(page.body)
+        if isinstance(page, ParsedPage)
+        else page.outbound_targets
     )
     for target in targets:
         if not target or target.endswith("/"):

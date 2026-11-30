@@ -2186,8 +2186,13 @@ class OperationAuthorization:
         A row's body, its history and its file view can carry what any field holds, so only such a
         reader gets them; a reader of some fields gets the query's released projection instead.
         """
-        return (subject is not None and self.decision(subject).level >= egress.LEVEL_FULL
-                and self.holds_every_field(self.field_manifest(cid)))
+        return subject is not None and subject.row_id in self.whole_rows(cid, (subject,))
+
+    def whole_rows(self, cid: str, subjects: Iterable[CanonicalSubject]) -> set[int | str | None]:
+        """The row ids among ``subjects`` that this caller reads whole (`reads_whole_row`), with the fields decided
+        once for all of them."""
+        full = {subject.row_id for subject in subjects if self.decision(subject).level >= egress.LEVEL_FULL}
+        return full if full and self.holds_every_field(self.field_manifest(cid)) else set()
 
     def require_complete_fields(self, cid: str) -> None:
         # Partial field readers cannot guard full-state writes; a false refusal costs them a retry by the owner.

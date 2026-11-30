@@ -38,10 +38,25 @@ PASSTHROUGH_COMMANDS: dict[str, str] = {  # nosemgrep: ep-word-dict -- closed pu
 DOORS: dict[Effect, str] = {"read": "inspect_memory", "write": "manage_memory"}  # nosemgrep: ep-word-dict -- the two door names, one per effect.
 
 #: Operations a door never carries because a typed tool or another operation replaces them.
-#: `audit` is a maintenance finding list; `compilation` is `compile_source`'s draft.
+#: `audit` is a maintenance finding list; `compilation` is `compile_source`'s draft. The five
+#: settings operations leave the doors for `memory_settings`, and `_SETTINGS_MOVED` gives each
+#: call's retry.
 _DROPPED: frozenset[tuple[str, str]] = frozenset({  # nosemgrep: ep-word-set -- closed review modes the surface retires.
     ("review_memory", "audit"), ("review_memory", "compilation"),
+    ("configure_memory", "settings"), ("configure_memory", "set"), ("configure_memory", "clear"),
+    ("triage_memory", "set-family"), ("triage_memory", "set-envelope"),
 })
+
+#: Door operation name -> (command, rendering, kind), for every settings operation that moved to
+#: `memory_settings`. A call to one is refused with a retry naming `memory_settings` and its
+#: matching arguments, spelled by the moved operation's own rendering.
+_SETTINGS_MOVED: dict[str, tuple[str, str, str]] = {  # nosemgrep: ep-word-dict -- the closed set of moved door operations.
+    "settings.inspect": ("configure_memory", "bootstrap", "settings"),
+    "settings.set": ("configure_memory", "change_settings", "set"),
+    "settings.clear": ("configure_memory", "change_settings", "clear"),
+    "review.set_family": ("triage_memory", "triage_memory", "set-family"),
+    "review.set_envelope": ("triage_memory", "triage_memory", "set-envelope"),
+}
 
 #: The area that prefixes each converted command's door operations. A closed API name set.
 _AREAS: dict[str, str] = {  # nosemgrep: ep-word-dict -- the closed area names of the door operations.
@@ -242,6 +257,9 @@ class PublicSurface:
         door = next((effect for effect, label in DOORS.items() if label == name), None)
         if door is None:
             raise OpError("INVALID_OPERATION", f"{name} is not a tool of this server.")
+        moved = body.get("operation")
+        if isinstance(moved, str) and moved in _SETTINGS_MOVED:
+            self._refuse_moved_settings(name, moved, body.get("arguments"), commands)
         operations = {op.name: op for op in self.door_operations(name, commands)}
         elsewhere = {op.name: other for other in DOORS.values() if other != name
                      for op in self.door_operations(other, commands)}
@@ -260,6 +278,54 @@ class PublicSurface:
             else:
                 error.wire_arguments = wire
             raise
+
+    def _refuse_moved_settings(
+        self, door: str, operation: str, arguments: Any, commands: Sequence[Any]
+    ) -> None:
+        """Refuse a settings operation that moved to `memory_settings`, with its mapped retry.
+
+        The refusal is raised as the `memory_settings` command's own, so the retry is spelled
+        as a `memory_settings` call. A `settings.set` or `settings.clear` carrying a valid
+        `expected_revision` seeds the session guard with it, exactly as a show would have
+        recorded it.
+        """
+        from . import memory_settings as memory_settings_module
+        from .cli_ops import OpError
+        from .command_surface import mcp_session_id, resolve_command
+
+        command_name, rendering_name, kind = _SETTINGS_MOVED[operation]
+        command = resolve_command("memory_settings", commands)
+        if command is None:
+            # A surface that withholds the settings command refuses the moved operation plainly.
+            refusal = OpError("INVALID_OPERATION", f"{door} has no operation {operation!r}.")
+            refusal.writes = door == DOORS["write"]
+            raise refusal
+        retry_call = memory_settings_module.removed_op_retry(operation, arguments)
+        if operation in ("settings.set", "settings.clear"):
+            import json
+
+            fields = arguments
+            if isinstance(fields, str):
+                try:
+                    fields = json.loads(fields)
+                except ValueError:
+                    fields = {}
+            if isinstance(fields, dict):
+                memory_settings_module.seed(mcp_session_id(), fields.get("expected_revision"))
+        rendering = next(
+            (item for item in self._renderings.get(command_name, ()) if item.name == rendering_name),
+            None,
+        )
+        refusal = OpError(
+            "SETTINGS_OPERATION_MOVED",
+            "This is now done with memory_settings.",
+            details={"retry_call": retry_call, "retryable": True},
+        )
+        refusal.command = command
+        refusal.arguments = {}
+        refusal.rendering = rendering
+        refusal.wire_arguments = {"operation": {"kind": kind}}
+        raise refusal
 
     def _checked(self, name: str, command: Any, leaf: dict[str, Any], *, strict: bool) -> dict[str, Any]:
         """The leaf call after the grouped command's own argument rules and types accept it."""
@@ -351,7 +417,11 @@ class PublicSurface:
         for side, door in DOORS.items():
             if effect in (None, side) and any(op.command == command for op in self.doors[door].values()):
                 names.append(door)
-        return tuple(dict.fromkeys(names)) or (command,)
+        if names:
+            return tuple(dict.fromkeys(names))
+        # A rendered command lists its carriers; only a command without renderings
+        # is listed under its own spelling.
+        return () if self._renderings.get(command) else (command,)
 
     def unspell(self, tool: str, arguments: Mapping[str, Any]) -> tuple[str, dict[str, Any]] | None:
         """The grouped command and flat arguments that a public call stands for, or None.
