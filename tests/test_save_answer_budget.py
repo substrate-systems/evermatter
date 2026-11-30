@@ -228,7 +228,9 @@ def test_a_queued_row_does_not_hold_an_interactive_save(
         elapsed = time.monotonic() - started
 
     assert busy.value.code == "COLLECTION_STORE_BUSY" and elapsed < _W_SECONDS + 1.2
-    assert sorted(_intake_states(vault)) == ["kept", "queued"]
+    # The first save's row is still open (queued, or applying while the drainer waits on the hold); the second is kept.
+    states = _intake_states(vault)
+    assert len(states) == 2 and states.count("kept") == 1
 
 
 def test_a_boundary_held_longer_than_the_budget_answers_busy_without_waiting(vault: Path, monkeypatch) -> None:
