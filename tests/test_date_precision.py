@@ -175,6 +175,15 @@ def test_a_date_that_closes_its_period_or_names_a_day_warns_of_nothing(rows) -> 
     assert not document.errors and not document.warnings
 
 
+def test_a_unit_serves_each_date_with_the_default_precision_when_it_states_none() -> None:
+    unit = _parse("as_of: 2019-01-01", "until: 2021-03-31").units[0]
+
+    assert date_precision.record(unit, TODAY) == {
+        "as_of": "2019-01-01", "as_of_precision": "day",
+        "until": "2021-03-31", "until_precision": "day", "history": True,
+    }
+
+
 # --------------------------------------------------------------------------
 # A unit's edge, read back through find
 # --------------------------------------------------------------------------

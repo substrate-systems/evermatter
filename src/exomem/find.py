@@ -5231,10 +5231,7 @@ def _relation_match_dict(match: Any, *, matched: str = "self") -> dict[str, Any]
     if match.resolved_relation is not None:
         result["resolved_relation"] = match.resolved_relation
     # The authoring unit's dates, each with its precision, and `history` when their end has passed.
-    for row in date_precision.DATE_ROWS:
-        if value := getattr(match, row, None):
-            result[row] = value
-            result[f"{row}_precision"] = date_precision.effective(getattr(match, f"{row}_precision", None))
+    result.update(date_precision.stated(match))
     if getattr(match, "history", False):
         result["history"] = True
     return result

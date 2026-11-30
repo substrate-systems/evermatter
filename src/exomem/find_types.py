@@ -675,12 +675,7 @@ class SemanticUnitHit:
         if self.check_by is not None:
             out["check_by"] = self.check_by
         # A date always travels with its precision, so a reader never has to guess how much of it is known.
-        if self.as_of is not None:
-            out["as_of"] = self.as_of
-            out["as_of_precision"] = date_precision.effective(self.as_of_precision)
-        if self.until is not None:
-            out["until"] = self.until
-            out["until_precision"] = date_precision.effective(self.until_precision)
+        out.update(date_precision.stated(self))
         if self.parent_superseded_by:
             out["parent_superseded_by"] = self.parent_superseded_by
         if self.relation_match is not None:

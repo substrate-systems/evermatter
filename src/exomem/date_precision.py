@@ -24,7 +24,6 @@ PACK = "date-precisions.yaml"
 # nosemgrep: ep-word-set -- the two date rows of the unit language, fixed by its spec, not vocabulary.
 DATE_ROWS = ("as_of", "until")
 _START_ROW = DATE_ROWS[0]
-_KEYS = tuple(key for row in DATE_ROWS for key in (row, f"{row}_precision"))
 #: How much of a date is known. Each is implemented in `history_start`.
 # nosemgrep: ep-word-set -- the closed grains of an ISO calendar date, fixed by the calendar.
 _GRAINS = frozenset({"day", "month", "year"})
@@ -131,15 +130,21 @@ def is_history(until: object, precision: object, today: date) -> bool:
 
 
 def stated(unit: object) -> dict[str, str]:
-    """The date rows and precision rows that `unit` states, each only when written.
+    """The date rows that `unit` states, each with the precision a reader applies (the written one, else the default).
 
-    A precision that is absent stays absent here; a reader that shows a date applies `effective`.
+    Every reader that shows a unit's date gets its precision from here, so a result never leaves a reader to
+    guess how much of a date is known. A precision written without its date shows nothing.
     """
-    return {key: value for key in _KEYS if (value := getattr(unit, key, None))}
+    out: dict[str, str] = {}
+    for row in DATE_ROWS:
+        if value := getattr(unit, row, None):
+            out[row] = value
+            out[f"{row}_precision"] = effective(getattr(unit, f"{row}_precision", None))
+    return out
 
 
 def record(unit: object, today: date) -> dict[str, object]:
-    """What a reader serves of a unit's dates: the stated rows, and `history: True` once its end has passed.
+    """What a reader serves of a unit's dates: each with its precision, and `history: True` once its end has passed.
 
     Every reader that serves a relation authored by a unit copies this, so none of them decides an
     ended edge itself.
