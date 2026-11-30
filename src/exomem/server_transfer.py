@@ -224,7 +224,7 @@ def _preserve_under_guard(
             pooled=preserve_module.pools_evidence_original(vault_root, artifact.name),
         ) as staged:
             return _commit_on_writer(
-                vault_root, "upload_preserve",
+                vault_root, writer_lease.UPLOAD_PRESERVE,
                 lambda: preserve_stream(vault_root, staged=staged, defer_fanout_to_terminal=True, **kwargs).as_dict(),
             )
 
@@ -237,18 +237,22 @@ def _commit_on_writer(vault_root: Path, operation: str, commit: Any) -> Any:
     """Run one upload's commit under the absorbing vault guard, on the thread where the vault commits.
 
     In a store-mode vault only the store thread may commit, and a worker thread that took the guard
-    itself is refused. The command dispatcher hops there, as it does for `save_evidence`. `operation`
-    is a narrow-boundary command, so the dispatcher takes no boundary and never runs the commit again:
+    itself is refused. Off that thread, the command dispatcher hops there, as it does for `save_evidence`.
+    `operation` is a narrow-boundary command, so the dispatcher takes no boundary and never runs the commit again:
     only the guard's acquire waits out contention. The caller stages the bytes first, on its own
     thread, so the commit only plans and installs them.
     """
     from .command_surface import Command
+    from .vault_store import media as store_media
     from .writer_lease import get_manager, invoke_command
 
     def leaf(root: Path) -> Any:
         with get_manager().absorbing_mutation_guard(root, operation=operation):
             return commit()
 
+    if not store_media.off_store_thread(vault_root):
+        # File mode commits here. The dispatcher would refuse this unkeyed write while the service warms up.
+        return leaf(vault_root)
     return invoke_command(
         Command(name=operation, leaf=leaf, params=(), surfaces=frozenset(), cli_writes=True, response_detail="legacy"),
         vault_root,
@@ -270,15 +274,14 @@ def _restaged_once(attempt: Any, stream: Any) -> Any:
         return attempt()
 
 
-def _preserve_members_under_guard(manager: Any, vault_root: Path, **kwargs: Any) -> tuple[dict, bool]:
+def _preserve_members_under_guard(vault_root: Path, **kwargs: Any) -> tuple[dict, bool]:
     """Expand an archive's members outside the guard; commit its manifest under it, and fan it out after."""
     from . import archive_members, writer_lease
 
     with writer_lease.fanout_after_release(vault_root) as fanout:
         receipt, stored = archive_members.preserve_members(
             vault_root,
-            guard=lambda: manager.absorbing_mutation_guard(vault_root, operation="upload_manifest"),
-            commit=lambda manifest_commit: _commit_on_writer(vault_root, "upload_manifest", manifest_commit),
+            commit=lambda manifest_commit: _commit_on_writer(vault_root, writer_lease.UPLOAD_MANIFEST, manifest_commit),
             defer_fanout_to_terminal=True,
             **kwargs,
         )
@@ -320,7 +323,7 @@ def _capture_source_under_guard(
             too_large=lambda: ValueError("TOO_LARGE: upload exceeds the configured limit"),
             pooled=_source_pools_original(add_module, vault_root, filename),
         ) as staged:
-            return _commit_on_writer(vault_root, "upload_capture", lambda: add_module.add(
+            return _commit_on_writer(vault_root, writer_lease.UPLOAD_CAPTURE, lambda: add_module.add(
                 vault_root,
                 source_schema,
                 content="",
@@ -610,7 +613,6 @@ def _commit_evidence_session(vault_root: Path, part: Path, record: dict, manager
         with part.open("rb") as stream:
             if target.get("archive") == ARCHIVE_MEMBERS:
                 receipt, _stored = _preserve_members_under_guard(
-                    manager,
                     vault_root,
                     scope=target["scope"],
                     category=target["category"],
@@ -985,7 +987,9 @@ def _record_send_outcome(vault_root: Path, ticket: dict, status: int, body: dict
     if status != 201:
         upload_handoff.update_status(vault_root, key, state="refused", code=body.get("code"))
     elif body.get("save") is not None:
-        upload_handoff.update_status(vault_root, key, state="held", file=body.get("file"))
+        # A save whose outcome is unknown may have kept the file, so its status never reads "held".
+        state = "unknown" if body["save"].get("state") == "unknown" else "held"
+        upload_handoff.update_status(vault_root, key, state=state, code=body["save"].get("code"), file=body.get("file"))
     else:
         upload_handoff.update_status(vault_root, key, state="saved", receipt=body)
 
@@ -1088,9 +1092,11 @@ form.onsubmit = async (event) => {
     const refusal = ((receipt.save && receipt.save.reason) || receipt.reason || "the server refused it").replace(/[.\s]+$/, "");
     out.textContent = receipt.stored_path
       ? "Saved: " + receipt.stored_path + " (SHA-256 " + receipt.hash + ")"
-      : "Not saved: " + refusal + ". Tell the assistant.";
+      : receipt.save && receipt.save.state === "unknown"
+        ? "Sent. Whether it was saved is not known yet. Tell the assistant."
+        : "Not saved: " + refusal + ". Tell the assistant.";
   } catch (error) {
-    out.textContent = "Not saved: the server did not answer. Tell the assistant.";
+    out.textContent = "Whether it was saved is not known: the server did not answer. Tell the assistant.";
   }
 };
 """
@@ -1136,16 +1142,21 @@ def _save_on_arrival(vault_root: Path, held: dict, destination: dict) -> dict:
     """
     from . import commands
     from .cli_ops import OpError
+    from .vault_store import media as store_media
     from .writer_lease import invoke_command
 
-    # The dispatcher that `save_evidence` uses: in a store-mode vault only the store thread may commit.
-    preserve = next(command for command in commands.PRODUCT_COMMANDS if command.name == "preserve_artifacts")
+    def preserve(**arguments: Any) -> dict:
+        if not store_media.off_store_thread(vault_root):
+            return commands.op_preserve_artifacts(vault_root, **arguments)
+        # Only the store thread may commit a store-mode vault; the dispatcher that `save_evidence` uses hops there.
+        command = next(command for command in commands.PRODUCT_COMMANDS if command.name == "preserve_artifacts")
+        return invoke_command(command, vault_root, response_detail="full", **arguments)
 
     def save(handle: dict) -> dict:
         try:
-            result = invoke_command(
-                preserve, vault_root, scope=destination["scope"], category=destination["category"],
-                files=[handle], description=destination.get("description"), response_detail="full",
+            result = preserve(
+                scope=destination["scope"], category=destination["category"],
+                files=[handle], description=destination.get("description"),
             )
             return dict(result["files"][0])
         except OpError as exc:
@@ -1524,7 +1535,6 @@ def register_transfer_routes(
             if archive:
                 receipt, stored = await run_in_threadpool(
                     _preserve_members_under_guard,
-                    manager,
                     vault_root,
                     scope=scope,
                     category=category,
