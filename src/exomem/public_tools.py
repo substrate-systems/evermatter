@@ -19,7 +19,8 @@ from dataclasses import dataclass, field
 from difflib import get_close_matches
 from typing import Annotated, Any, Literal, get_args
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field
+from pydantic_core import PydanticCustomError
 
 from .held_uploads import HOLD_MAX_COUNT
 from .query_compat import public_filter_annotation
@@ -185,6 +186,30 @@ def _links(links: list[dict[str, Any]] | None) -> list[dict[str, str]] | None:
 
 
 # --- Shared field types ---------------------------------------------------------------------
+
+
+def _not_a_record_key(written_by: str, queried_by: str) -> AfterValidator:
+    """Refuse a bare record key as a row id, before the call translates or queues.
+
+    A key names no version of its row, so no stale-edit check can guard an edit by it. The row id that
+    `written_by` returns, or that `queried_by` returns per row, carries the version the caller saw.
+    The check reads the value's shape only and no page; any other string is left to the commit.
+    """
+
+    def check(value: str) -> str:
+        # Deferred: collection_refs reads the whole Records stack.
+        from .collection_refs import ID_SLOT_RULE, is_record_key
+
+        if is_record_key(value):
+            raise PydanticCustomError(
+                "record_key",
+                f"this is the record's key; pass the row `id` from the {written_by} reply, or the row's "
+                f"{ID_SLOT_RULE} from {queried_by}; nothing was saved",
+            )
+        return value
+
+    return AfterValidator(check)
+
 
 #: The id, title or path of one page, as the page tools take it.
 Page = Annotated[str, Field(description="Page title or id.")]
@@ -1039,7 +1064,8 @@ def _add_record(wire: dict[str, Any], ctx: Context) -> Translated:
 
 class EditRecord(Wire):
     collection: str
-    record: str = Field(description="The row id from query_records, or the row's own id when the collection has an id column.")
+    record: Annotated[str, _not_a_record_key("add_record or edit_record", "query_records")] = Field(
+        description="The row id from query_records, or the row's own id when the collection has an id column.")
     changes: dict[str, Any] = Field(description="Columns to change, by name.")
     why: str
     body: str | None = None
@@ -1085,7 +1111,8 @@ def _add_plan_item(wire: dict[str, Any], ctx: Context) -> Translated:
 
 class EditPlanItem(Wire):
     collection: str
-    plan_item: str = Field(description="The item id that query_plan_items returned.")
+    plan_item: Annotated[str, _not_a_record_key("add_plan_item or edit_plan_item", "query_plan_items")] = Field(
+        description="The item id that query_plan_items returned.")
     why: str
     changes: dict[str, Any] | None = Field(default=None, description="Columns to change, by name.")
     status: str | None = Field(default=None, description="Move to this status; a refused move names the allowed ones.")

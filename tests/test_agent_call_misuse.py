@@ -7,16 +7,19 @@ way a host does. The server holds no state between these cases, so one served se
 from __future__ import annotations
 
 import asyncio
+import json
 
 import record_fixtures
 from fastmcp import Client
 from lifecycle_fixtures import PLANNING_PATH, planning_manifest
 from test_agent_tool_surface import _call, _session, build  # noqa: F401
-from test_collection_store_service import service  # noqa: F401
+from test_collection_store_s1_gate import ROW
+from test_collection_store_service import _store_thread_held_with_intake_on, service  # noqa: F401
 from test_collection_store_writer import CID
 from test_records_receipt_names_the_row import _tool, served  # noqa: F401
 
 from exomem import server as server_module
+from exomem import write_intake
 from exomem.public_tools import TOOLS
 
 
@@ -111,6 +114,42 @@ def test_a_note_under_an_unknown_name_is_never_moved_into_why_by_a_retry(build) 
         assert "retry" not in error, "a value's type says nothing about meaning, so no retry may place it in `why`"
         assert "`why`" in error["message"], "the missing audit reason is still named"
         assert note not in str(error), "the caller's value is not echoed"
+
+
+def test_a_record_key_is_refused_before_queueing_while_the_store_is_busy(served, service, monkeypatch) -> None:  # noqa: F811
+    edit_record = {"collection": CID, "why": "Count it", "changes": {"count": 3}}
+    edit_item = {"collection": "Delivery plan", "why": "Done", "status": "done"}
+    # Another form that the commit binds (a JSON text naming the record and its version) is no key.
+    json_text = json.dumps({"record_id": ROW, "item_version": "7mna"})
+
+    async def run():
+        async with Client(server_module.build_server(require_auth=False)) as client:
+            with _store_thread_held_with_intake_on(service, monkeypatch):
+                return {
+                    "record key": await _tool(client, "edit_record", {**edit_record, "record": ROW}),
+                    "plan item key": await _tool(client, "edit_plan_item", {**edit_item, "plan_item": ROW}),
+                    # A well-formed id of a row that an earlier queued save will create still queues.
+                    "well-formed": await _tool(client, "edit_record", {**edit_record, "record": "abcdefg.abcd"}),
+                    "json text": await _tool(client, "edit_record", {**edit_record, "record": json_text}),
+                }
+
+    try:
+        replies = asyncio.run(run())
+    finally:
+        write_intake.stop(service.root)
+
+    for case, reply_names, query_name in (
+        ("record key", ("add_record", "edit_record"), "query_records"),
+        ("plan item key", ("add_plan_item", "edit_plan_item"), "query_plan_items"),
+    ):
+        error = replies[case]["error"]
+        assert error["code"] == "INVALID_ARGUMENT", (case, error)
+        assert all(name in error["message"] for name in (*reply_names, query_name, "`id`", "`row_id`")), (case, error)
+        assert "nothing was saved" in error["message"], (case, error)
+        assert ROW not in error["message"], "the caller's value is not echoed"
+        assert "queued_write" not in replies[case], case
+    assert replies["well-formed"]["state"] == "queued", replies["well-formed"]
+    assert replies["json text"]["state"] == "queued", replies["json text"]
 
 
 def test_a_store_row_is_edited_by_the_id_its_add_reply_returned(served) -> None:  # noqa: F811

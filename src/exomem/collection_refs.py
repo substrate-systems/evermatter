@@ -30,7 +30,16 @@ _SCAN_LIMIT = 500
 #: They are this tool's own reply names, not data, so code fixes them.
 _ID_SLOTS = ("id", "row_id")
 #: Where a reply puts a row's id, said once for each message that sends a caller to it.
-_ID_SLOT_RULE = f"`{_ID_SLOTS[0]}` (`{_ID_SLOTS[1]}` where the collection declares its own `{_ID_SLOTS[0]}` field)"
+ID_SLOT_RULE = f"`{_ID_SLOTS[0]}` (`{_ID_SLOTS[1]}` where the collection declares its own `{_ID_SLOTS[0]}` field)"
+
+
+def is_record_key(value: str) -> bool:
+    """Whether `value` is a bare record key, which names no version of its row and so no edit's guard.
+
+    This reads the value's shape alone and no page. Any other string, a row id that no row carries
+    yet or a form that the commit binds, is left to the commit.
+    """
+    return memory_refs.normalize_id(value) is not None
 
 
 def names_a_manifest(selector: str) -> bool:
@@ -150,7 +159,7 @@ def bound_row(
             raise OpError(
                 "ITEM_ID_IS_KEY",
                 f"{item_id} is the row's {label}. It names the row but no version of it, so it cannot guard an "
-                f"edit. Edit by the row's {_ID_SLOT_RULE}. A query returns it beside {label}, and it changes "
+                f"edit. Edit by the row's {ID_SLOT_RULE}. A query returns it beside {label}, and it changes "
                 "with each edit.",
             )
         matches = []
