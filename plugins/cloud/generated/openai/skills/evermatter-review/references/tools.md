@@ -71,6 +71,9 @@ on Evermatter Cloud.
    matches the digest. The upload reply proves a temporary hold, not custody.
 8. If a held file will not be saved, release it with `cancel_uploads(uploads=["<exomem-held reference>"])`.
 
+Every upload and download reply carries `if_transfer_fails`: read it before you report a failed send
+or link. Evermatter answered the call, so it is up; never report it as down.
+
 A client with no shell and no networked sandbox cannot send bytes. On a personal server, give the
 person the `page` link from the evidence call of step 3; they pick the file on the device that holds
 it. Otherwise tell the person the original was not kept. Only an attached file reaches a sandbox; an

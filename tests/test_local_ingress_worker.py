@@ -1030,7 +1030,7 @@ async def test_signed_rest_receipts_use_live_authority_and_send_before_telemetry
 
 
 @pytest.mark.anyio
-async def test_signed_rest_reports_only_failure_notices_it_claimed(
+async def test_signed_rest_names_an_unsettled_save_on_every_reply_while_a_writer_holds_the_store(
     real_worker: _RealWorker, vault: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import json
@@ -1040,16 +1040,11 @@ async def test_signed_rest_reports_only_failure_notices_it_claimed(
 
     identifier = "c" * 32
     holder: sqlite3.Connection | None = None
-    named_during_send = []
-    admission = None
+    record = None
 
-    def named_at():
-        with write_intake._store(vault, mode="read") as database:
-            return database.execute("SELECT named_at FROM intake WHERE id = ?", (identifier,)).fetchone()[0]
-
-    def save_with_notice(_command, vault, **_kwargs):
-        nonlocal admission, holder
-        if admission is None:
+    def save_with_unsettled(_command, vault, **_kwargs):
+        nonlocal holder, record
+        if record is None:
             record = write_intake.principal_record(principal_module.effective_principal())
             with write_intake._write(vault, create=True) as database:
                 assert write_intake_access.ensure_index(database)
@@ -1058,26 +1053,14 @@ async def test_signed_rest_reports_only_failure_notices_it_claimed(
                     "VALUES (?, 'remember', ?, 'failed', 1, 1, 1)",
                     (identifier, json.dumps(record)),
                 )
-            admission = write_intake.Admission(
-                drainer=write_intake.Drainer(vault), command=_command, encoded="{}", control={},
-                principal=record, surface=None, origin="fixture-write", origin_ttl=600,
-            )
+            # Naming an unsettled save only reads, so a writer that holds the store delays no reply.
             holder = sqlite3.connect(write_intake.store_path(vault), check_same_thread=False)
             holder.execute("BEGIN IMMEDIATE")
-        return write_intake.with_failure_notice(admission, {"user_summary": "Saved."})
+        return write_intake.with_unsettled_writes(
+            vault, {"success": True, "user_summary": "Saved."}, scopes=write_intake_access.scopes(record),
+        )
 
-    app = real_worker.app
-
-    async def watch_send(scope, receive, send):
-        async def capture(message):
-            if message["type"] == "http.response.body" and b"queued_writes_failed" in message.get("body", b""):
-                named_during_send.append(named_at())
-            await send(message)
-
-        await app(scope, receive, capture)
-
-    real_worker.app = watch_send
-    monkeypatch.setattr(writer_lease, "invoke_command", save_with_notice)
+    monkeypatch.setattr(writer_lease, "invoke_command", save_with_unsettled)
     async with _real_doors(real_worker) as doors:
         async def save(title):
             response = await doors.local.post("/api/remember", headers={
@@ -1087,17 +1070,14 @@ async def test_signed_rest_reports_only_failure_notices_it_claimed(
             return response.json()["data"]
 
         try:
-            assert "queued_writes_failed" not in await save("First fixture save")
-            assert named_at() is None
-            assert holder is not None
-            holder.rollback()
+            for title in ("First fixture save", "Second fixture save", "Third fixture save"):
+                unsettled = (await save(title))["unsettled_writes"]
+                assert [item["ref"] for item in unsettled["saves"]] == [write_intake.ref_for(identifier)]
+                assert unsettled["failed"] == 1
         finally:
             if holder is not None:
+                holder.rollback()
                 holder.close()
-
-        assert (await save("Second fixture save"))["queued_writes_failed"] == 1
-        assert "queued_writes_failed" not in await save("Third fixture save")
-    assert len(named_during_send) == 1 and named_during_send[0] is not None
 
 
 @pytest.mark.anyio

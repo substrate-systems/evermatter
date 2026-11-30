@@ -1298,8 +1298,14 @@ def build_server(
         ) if cloud else (),
     )
     mcp.add_middleware(PublicCommandNameMiddleware(product_commands, runtime.vault_root))
+    managed_write_ingress = worker_socket is not None and not cloud
+    early_receipts = managed_write_ingress and os.environ.get("EXOMEM_EARLY_WRITE_RECEIPTS") == "1"
+    source_mode = "off"
+    if managed_write_ingress:
+        source_mode = "accept" if early_receipts and os.environ.get("EXOMEM_EARLY_SOURCE_INPUTS") == "1" else "recover"
     mcp.add_middleware(AuthorizationSessionMiddleware(
         runtime.vault_root, surface_descriptor=surface_descriptor,
+        managed_receipts=early_receipts, source_mode=source_mode,
     ))
     # Cloud traces retain their content-free form after name normalization.
     mcp.add_middleware(CallTraceMiddleware(

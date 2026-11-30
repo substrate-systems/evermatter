@@ -47,6 +47,7 @@ ORIGINAL_POOL_OWNER = "original_pool"
 # An upload's bytes wait here, on the vault's own filesystem, between their one copy and the commit that renames them in.
 UPLOAD_STAGE_DIRNAME = "_UploadStage"
 UPLOAD_STAGE_DESCRIPTOR_ID = "upload-stage"
+WRITE_INTAKE_INPUTS_DIRNAME = ".write-intake-inputs"
 MEDIA_PREVIEWS_DIRNAME = ".media-previews"
 # Closed portable security artifact; its contents carry no connector authority.
 CONNECTOR_BOUNDARY_DESCRIPTOR_ID = "connector-boundary"
@@ -697,6 +698,7 @@ _REGISTRY = (
         # Queued saves are not derived: losing the store loses saves the caller was told are held.
         rebuildable=False,
         exact=_sqlite_family(".write-intake.sqlite"),
+        trees=(WRITE_INTAKE_INPUTS_DIRNAME,),
     ),
     InternalStateDescriptor(
         "idempotency-store",

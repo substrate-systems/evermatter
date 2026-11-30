@@ -2295,7 +2295,7 @@ def op_bootstrap(
                 "fallback": {
                     "tool": "transfer_artifact",
                     "args": {"operation": "upload", "lane": "evidence", "scope": "<scope>", "category": "<category>"},
-                    "when": "no file handles: the send saves on arrival; with no shell, give the person the page link",
+                    "when": "no file handles: the send saves on arrival; with no shell or no network, give the person the page link",
                 },
             },
             "original_recovery": {
@@ -7101,6 +7101,7 @@ def op_ask_memory(
     include_timings: bool = False,
     explain: bool = False,
     purpose: str | None = None,
+    pending_write_refs: list[str] | None = None,
 ) -> _RecallOutput:
     """Search compiled knowledge and originals for an evidence gap.
 
@@ -7144,6 +7145,8 @@ def op_ask_memory(
         include_timings: Include retrieval timings.
         explain: Add retrieval-plan and ranking evidence.
         purpose: Declared purpose; governance may widen or narrow visibility.
+        pending_write_refs: Up to five refs from your earlier saves. The reply lists only those still
+            waiting; a ref it leaves out may be saved or failed, so read that ref to check.
     """
     if result_level == "passage":
         from . import passage_evidence
@@ -7423,6 +7426,7 @@ def op_activate_context(
     initiator: str | None = None,
     native_skills: list[str] | None = None,
     response_detail: Literal["compact", "full"] = "compact",
+    pending_write_refs: list[str] | None = None,
 ) -> dict:
     """Recall what memory holds for the user's message; call it before answering about their own life or work. user_summary says what was found and limits what was not checked. Open leads with read_page. Records rows are not read here: check query_records before saying what the person has.
 
@@ -7430,16 +7434,16 @@ def op_activate_context(
         turn: The user's message, word for word; never a summary.
         max_chars: Text to return, 500 to 8,000 characters.
         purpose: Why you recall, when the user's sharing rules depend on it.
-        continuity: The continuity value of your last recall in this conversation, unchanged; omit in a new one.
+        continuity: Your last recall's continuity value, unchanged; omit in a new conversation.
         anchor: Ref of a subject already settled here, to keep recall on it.
-        client: Your application's name, lowercase. Optional.
-        session: Your conversation id, if any. Optional.
-        workspace: Your project, if any. Optional.
+        client: Your app's name, lowercase.
+        session: Conversation id, if any.
+        workspace: Project, if any.
         conversation: Excerpts that bear on this message, and refs already read; never the whole history.
         trigger: task_refresh when the subject changed without a new message: same turn, new subject in conversation.focus.
         initiator: Who started this call. It grants nothing.
         native_skills: Skills your application already loads.
-        response_detail: compact (default) returns what you need; full adds diagnostics for debugging.
+        response_detail: compact (default) fits most calls; full adds debugging diagnostics.
     """
     # `RequestBudget` is bound in exactly one place, the MCP dispatch
     # middleware: `request_budget.current()` is always None on the REST and
@@ -8860,6 +8864,7 @@ def read_memory_stored(
     relationship_limit: int | None = None,
     relationship_after: tuple[str, str] | None = None,
     expand_embeds: bool = False,
+    pending_write_refs: list[str] | None = None,
 ) -> dict:
     """Read a page, exact unit, exomem://map view, or topic brief.
 
@@ -8885,6 +8890,8 @@ def read_memory_stored(
         relationship_limit: With an exact unit reference, list up to 50 stored relationships.
         relationship_after: The next_after value from the previous unit relationship page.
         expand_embeds: Include the contents of up to 64 units embedded by this page.
+        pending_write_refs: Up to five refs from your earlier saves. The reply lists only those still
+            waiting; a ref it leaves out may be saved or failed, so read that ref to check.
     """
     relationships_requested = relationship_limit is not None or relationship_after is not None
     if relationships_requested and unit_ref is None:
@@ -9046,8 +9053,13 @@ def read_memory_stored(
 # `read_memory_stored` and pays nothing for the title view.
 @wraps(read_memory_stored)
 def op_read_memory(vault_root: Path, *args: Any, **kwargs: Any) -> dict:
-    result = read_memory_stored(vault_root, *args, **kwargs)
+    from .write_intake import REF_PREFIX
+
     options = inspect.signature(read_memory_stored).bind(vault_root, *args, **kwargs).arguments
+    path = options["path"]
+    if path.startswith(REF_PREFIX):
+        return {"canonical_read": "not_requested"}
+    result = read_memory_stored(vault_root, *args, **kwargs)
     # The citations are decided under the purpose the read declared, as the page itself was.
     with principal_module.declared_purpose_scope(options.get("purpose")):
         result = _with_cited_by(vault_root, result, frontmatter_only=bool(options.get("frontmatter_only")))
@@ -9784,6 +9796,25 @@ _SAVE_SOURCE_PRESENTED_NEXT = (
 )
 
 
+def _validate_capture_file_digest(files, expected_sha256) -> None:
+    if expected_sha256 is not None:
+        source_capture.validate_sha256(expected_sha256)
+        if files and len(files) != 1:
+            raise ValueError("SOURCE_HASH_REQUIRES_ONE_FILE: expected_sha256 binds exactly one original file")
+
+
+def validate_fetched_source_admission(arguments: Mapping[str, Any]) -> None:
+    """Run the Source checks that need only the request.
+
+    Sensitivity classes, Source kinds and the destination come from the vault, and an earlier
+    queued save can change them, so the replay checks those when it runs the command.
+    """
+    custody_only = arguments.get("custody_only")
+    if custody_only is not None and type(custody_only) is not bool:
+        raise ValueError("INVALID_CUSTODY_ONLY: custody_only must be true or false")
+    _validate_capture_file_digest(arguments["files"], arguments.get("expected_sha256"))
+
+
 def op_capture_source(
     vault_root: Path,
     source_schema: object,
@@ -9871,9 +9902,7 @@ def op_capture_source(
         if source_identity is not None or adoption is not None or files and len(files) != 1:
             raise ValueError("INVALID_SOURCE_CORRECTION: correction requires one original and cannot combine with identity or adoption")
     if expected_sha256 is not None:
-        source_capture.validate_sha256(expected_sha256)
-        if files and len(files) != 1:
-            raise ValueError("SOURCE_HASH_REQUIRES_ONE_FILE: expected_sha256 binds exactly one original file")
+        _validate_capture_file_digest(files, expected_sha256)
         if not files and not metadata_only:
             source_capture.verify_sha256(expected_sha256, hashlib.sha256(content.encode("utf-8")).hexdigest())
     if files and content:
@@ -9948,10 +9977,15 @@ def op_capture_source(
                 vault_root, source_schema=source_schema, title=title, correction=correction, **source_fields,
             )
         else:
-            captured = client_artifacts.capture_source_artifacts(
-                vault_root, source_schema=source_schema, title=title, files=files, adoption=adoption,
-                correction=plan, import_key=import_key, **source_fields,
-            )
+            from .cli_ops import OpError
+
+            try:
+                captured = client_artifacts.capture_source_artifacts(
+                    vault_root, source_schema=source_schema, title=title, files=files, adoption=adoption,
+                    correction=plan, import_key=import_key, **source_fields,
+                )
+            except OpError as error:
+                raise client_artifacts.store_busy_refusal(error) from error
         _note_committed_artifact_targets(captured)
         out = captured
         # Stored/replayed are the successful outcomes fixed by the artifact receipt protocol.
@@ -10465,22 +10499,26 @@ def op_preserve_artifacts(
     """
     from . import client_artifacts
     from . import due_state as due_state_module
+    from .cli_ops import OpError
 
     # One invocation preserves N artifacts. The batch scope is what keeps that
     # one counters block rather than N: see `due_state.batch_scope`.
     with due_state_module.batch_scope(vault_root):
-        result = client_artifacts.preserve_artifacts(
-            vault_root,
-            scope=scope,
-            category=category,
-            files=files,
-            adoption=adoption,
-            transcriptions=transcriptions,
-            raw_protection=raw_protection,
-            archive=archive,
-            description=description,
-            sensitivity=sensitivity,
-        )
+        try:
+            result = client_artifacts.preserve_artifacts(
+                vault_root,
+                scope=scope,
+                category=category,
+                files=files,
+                adoption=adoption,
+                transcriptions=transcriptions,
+                raw_protection=raw_protection,
+                archive=archive,
+                description=description,
+                sensitivity=sensitivity,
+            )
+        except OpError as error:
+            raise client_artifacts.store_busy_refusal(error) from error
     _note_committed_artifact_targets(result)
     # No batch deltas: Evidence blobs author no predictions, questions,
     # experiments or supersession pointers, so this leaf's own writes never move
@@ -10494,6 +10532,25 @@ def op_preserve_artifacts(
 _DOWNLOAD_BATCH_MAX = public_tools_module.DOWNLOAD_BATCH_MAX
 
 
+def _download_outcome(handoffs: list[dict]) -> str:
+    """One line the agent can repeat to the person: how each file opens, its proof, and every refused page."""
+    ready = [h for h in handoffs if "error" not in h]
+    refused = [str(h["page"]) for h in handoffs if "error" in h]
+    lines = [f"{len(ready)} of {len(handoffs)} files ready" + (
+        f"; {len(refused)} could not be found or opened ({', '.join(refused)})." if refused else ".")]
+    for h in ready:
+        found = h.get("artifact") or {}
+        if h.get("next_step"):
+            how = "downloads with the Evermatter command-line client on a computer with network"
+        elif "https" in (h.get("deliveries") or {}):
+            how = "opens from its link on your own device"
+        else:
+            how = "is readable here"
+        lines.append(f"{found.get('file_name') or h['page']} {how} ({found.get('size')} bytes, "
+                     f"SHA-256 {found.get('sha256')}).")
+    return " ".join(lines)
+
+
 def op_transfer_artifact(
     vault_root: Path, operation: str = "upload", lane: str = "evidence",
     artifact: str | None = None, expected_sha256: str | None = None,
@@ -10504,12 +10561,15 @@ def op_transfer_artifact(
     scope: str | None = None,
     category: str | None = None,
     description: str | None = None,
+    status: str | None = None,
 ) -> dict:
-    """Prepare a file transfer or cancel owned waiting uploads.
+    """Prepare a file transfer, cancel owned waiting uploads or read one ticket's status.
 
     Upload: hold=true, expected_sha256; use evermatter attach --handoff-file or POST upload_url.
     Capture its handle. Download: supply artifact or artifacts; use MCP or HTTPS delivery.
     Cancel: supply uploads, with each held reference from the same authenticated session.
+    Status: supply the upload- name a destination ticket's reply carried; only the session the
+    ticket binds gets its state back.
 
     Args:
         artifact: Vault-relative stored original or its custody page for download.
@@ -10525,9 +10585,29 @@ def op_transfer_artifact(
         scope: Evidence upload only: with category, the send saves the file there on arrival.
         category: Evidence upload only: with scope, the send saves the file there on arrival.
         description: Evidence upload with scope and category only: one caption for the saved file.
+        status: Status read only: the `upload-` name a destination ticket's reply carried.
     """
     from . import cloud_cell
     from .cli_ops import OpError
+
+    if operation == "status":
+        stray = next(
+            (name for name, value in (
+                ("artifact", artifact), ("artifacts", artifacts), ("uploads", uploads),
+                ("expected_sha256", expected_sha256), ("hold", True if hold else None),
+                ("import_identity", import_identity), ("size_bytes", size_bytes),
+                ("scope", scope), ("category", category), ("description", description),
+            ) if value is not None),
+            None,
+        )
+        if stray is not None:
+            raise ValueError(f"INVALID_MODE: uploads.status takes only `status`; remove `{stray}`")
+        from . import upload_handoff
+
+        return upload_handoff.read_status(vault_root, status)
+
+    if status is not None:
+        raise ValueError(f"INVALID_MODE: `status` belongs to uploads.status; remove it for {operation}")
 
     if import_identity is not None and (
         operation != "upload" or lane != "source" or expected_sha256 is None
@@ -10543,11 +10623,20 @@ def op_transfer_artifact(
     held_only = hold
     destination = None
     if scope is not None or category is not None or description is not None:
-        if (operation != "upload" or lane != "evidence" or scope is None or category is None
-                or artifact is not None or artifacts is not None or uploads is not None
-                or import_identity is not None or size_bytes is not None):
-            raise ValueError("INVALID_MODE: scope and category save an evidence upload on arrival; "
-                             "pass both with lane evidence and no artifact")
+        given = next(name for name, value in
+                     (("scope", scope), ("category", category), ("description", description))
+                     if value is not None)
+        if operation != "upload" or lane != "evidence" or scope is None or category is None:
+            raise ValueError(
+                f"INVALID_MODE: `{given}` belongs to an evidence upload that saves on arrival; "
+                "remove it, or pass both scope and category with lane evidence"
+            )
+        for name, value in (("artifact", artifact), ("artifacts", artifacts), ("uploads", uploads),
+                            ("import_identity", import_identity), ("size_bytes", size_bytes)):
+            if value is not None:
+                raise ValueError(
+                    f"INVALID_MODE: an evidence upload that saves on arrival takes no `{name}`; remove it"
+                )
         destination = {"scope": scope, "category": category, "description": description}
 
     if operation == "cancel":
@@ -10603,7 +10692,11 @@ def op_transfer_artifact(
             except (ValueError, OpError) as error:
                 # One refused page leaves the others deliverable; the reply names which one failed.
                 handoffs.append({"page": named, "error": {"message": str(error)}})
+        from . import upload_handoff as _upload_handoff
+
         return {
+            "outcome": _download_outcome(handoffs),
+            "if_transfer_fails": _upload_handoff.TRANSFER_FAILURE,
             "handoff_status": "handoff_prepared" if any("error" not in h for h in handoffs) else "refused",
             "committed": False,
             "artifacts": handoffs,
@@ -10650,7 +10743,7 @@ def op_transfer_artifact(
 
         return artifact_recovery.prepare(vault_root, artifact, expected_sha256=expected_sha256)
     if operation not in ("upload", "download"):
-        raise ValueError("INVALID_MODE: operation must be 'upload' or 'download'")
+        raise ValueError("INVALID_MODE: operation must be 'upload', 'download', 'cancel' or 'status'")
     if lane not in upload_tokens.UPLOAD_LANES:
         raise ValueError(
             f"INVALID_MODE: transfer_artifact lane must be one of {upload_tokens.UPLOAD_LANES}"
@@ -11477,7 +11570,7 @@ def op_review_memory(
             apply-proposal or triage_memory. Modes: references/governance.md.
         categories: Category filter (attention, activation, audit) or upkeep family.
         limit: Result cap; vocabulary defaults to 4, other modes 25.
-        continuation: Pagination token from vocabulary review or a unit reference review item.
+        continuation: Pagination token from vocabulary review, a unit reference review item or a queued-write list.
         query: Topic for evolution when `path` is absent; in vocabulary mode, the
             meaning question to record.
         sources: Source paths for compilation.
@@ -11565,9 +11658,10 @@ def op_review_memory(
         )
     if family is not None:
         raise ValueError("INVALID_REVIEW_ARGUMENTS: family is only supported by vocabulary review")
-    if continuation is not None and mode != "item":
+    if continuation is not None and mode != "item" and mode != "queued-write":
         raise ValueError(
-            "INVALID_REVIEW_ARGUMENTS: continuation requires a vocabulary review or a unit reference review item"
+            "INVALID_REVIEW_ARGUMENTS: continuation requires a vocabulary review, a unit reference review item "
+            "or a queued-write list"
         )
     if mode == "upkeep":
         from . import upkeep as upkeep_module
@@ -11622,7 +11716,7 @@ def op_review_memory(
                 "queued saves are visible to the vault owner only",
                 "Ask the owner to check the save, or read the page once it is saved.",
             )
-        return write_intake.read(vault_root, ref=ref, limit=limit, principal=principal)
+        return write_intake.read(vault_root, ref=ref, limit=limit, principal=principal, continuation=continuation)
     if mode == "procedure_approvals":
         return procedure_approval_operation_module.listing(vault_root, limit)
     if mode == held_operation_module.LIST_MODE:
@@ -16328,6 +16422,22 @@ _BUSY_INTAKE_COMMANDS = frozenset({
 })
 
 
+def accepted_before_dispatch(command: Command, arguments: Mapping[str, Any]) -> bool:
+    """Whether the intake may accept the write these JSON `arguments` select before dispatch.
+
+    Each operation opts in (`OperationEntry.accepted_before_dispatch`); a call that matches no write stays out.
+    """
+    from . import operation_entries
+
+    operations = operation_entries.register_operations(command.name)
+    if operations is None:
+        return False
+    action = None
+    if operations.selector is not None:
+        action = _resolved_invocation_selector(command, dict(arguments), operations.selector)
+    return operations.accepted_before_dispatch(action, arguments)
+
+
 def busy_intake_applies(command: Command, arguments: Mapping[str, Any]) -> bool:
     """Whether the write these JSON `arguments` select may be queued when the boundary is busy.
 
@@ -16349,6 +16459,29 @@ def busy_intake_applies(command: Command, arguments: Mapping[str, Any]) -> bool:
     return operations.queues_when_busy(action, arguments)
 
 
+def _observation_argument_refusal(arguments: Mapping[str, Any]) -> Exception | None:
+    error = observe_memory_module.argument_refusal(arguments)
+    return None if error is None else error.leaf_error()
+
+
+def _note_type_argument_refusal(arguments: Mapping[str, Any]) -> Exception | None:
+    # An omitted type takes the writer's default, or the superseded page's own type.
+    if (note_type := arguments.get("note_type")) is None:
+        return None
+    error = note_module.note_type_refusal(note_type)
+    return None if error is None else ValueError(_leaf_error_message(error))
+
+
+#: The request-only check of each command whose own arguments can condemn a save before it queues. The keys
+#: are the registry's own command names; each check reads no page.
+_ARGUMENT_REFUSALS: Mapping[str, Callable[[Mapping[str, Any]], Exception | None]] = MappingProxyType({  # nosemgrep: ep-word-dict -- the registry's own command names, each mapped to its request-only check.
+    "observe_memory": _observation_argument_refusal,
+    "episode_memory": lambda arguments: episode_memory_module.argument_refusal(dict(arguments)),
+    "remember": _note_type_argument_refusal,
+    "replace_memory": _note_type_argument_refusal,
+})
+
+
 def refusal_before_queueing(command: Command, arguments: Mapping[str, Any]) -> Exception | None:
     """The refusal that a save's arguments alone are certain to get, or None.
 
@@ -16356,11 +16489,8 @@ def refusal_before_queueing(command: Command, arguments: Mapping[str, Any]) -> E
     fail only later. Each check reads no page, so a save that depends on an earlier queued
     save is never refused for what that save has not written yet.
     """
-    if command.name == "observe_memory":
-        error = observe_memory_module.argument_refusal(arguments)
-        return None if error is None else error.leaf_error()
-    if command.name == "episode_memory":
-        return episode_memory_module.argument_refusal(dict(arguments))
+    if (check := _ARGUMENT_REFUSALS.get(command.name)) is not None:
+        return check(arguments)
     rules = _ARGUMENT_RULES.get(command.name)
     operations = None if rules is None else operation_entries.register_operations(command.name)
     if rules is None or operations is None or operations.selector is None:

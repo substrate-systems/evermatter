@@ -335,13 +335,42 @@ def complete_coverage(conn: sqlite3.Connection, allowed: Scopes) -> bool:
     if allowed is None or len(allowed) < 2:
         return True
     family, access = allowed
-    binding = json.dumps(json.loads(access)[:-1], ensure_ascii=False, separators=(",", ":"))
-    # Every access scope of this binding starts with the binding list and a comma. "-" follows "," in byte order.
-    first, after = binding[:-1] + ",", binding[:-1] + "-"
+    first, after = _binding_range(access)
     return conn.execute(
         "SELECT 1 FROM intake_legacy_aliases WHERE access_scope >= ? AND access_scope < ? AND access_scope != ? "
         "AND (done = 0 OR family_scope = ?) LIMIT 1", (first, after, access, family),
     ).fetchone() is None
+
+
+def older_failed_counts(conn: sqlite3.Connection, allowed: Scopes) -> tuple[int, int]:
+    """Failed saves under this client binding's older access identifiers: (verified as this login, unresolved).
+
+    The same aliases that make `complete_coverage` partial: an alias the issuer resolved to this login's
+    family is this login's own, and an unresolved one may belong to this login or another.
+    """
+    if allowed is None or len(allowed) < 2:
+        return 0, 0
+    family, access = allowed
+    first, after = _binding_range(access)
+    own = unresolved = 0
+    for done, n in conn.execute(
+        "SELECT alias.done, counts.n FROM intake_legacy_aliases AS alias JOIN intake_receipt_counts AS counts "
+        "ON counts.scope = alias.access_scope AND counts.state = 'failed' "
+        "WHERE alias.access_scope >= ? AND alias.access_scope < ? AND alias.access_scope != ? "
+        "AND (alias.done = 0 OR alias.family_scope = ?)", (first, after, access, family),
+    ):
+        if done:
+            own += n
+        else:
+            unresolved += n
+    return own, unresolved
+
+
+def _binding_range(access: str) -> tuple[str, str]:
+    """The key range that holds every access scope of this access scope's client binding."""
+    binding = json.dumps(json.loads(access)[:-1], ensure_ascii=False, separators=(",", ":"))
+    # Every access scope of this binding starts with the binding list and a comma. "-" follows "," in byte order.
+    return binding[:-1] + ",", binding[:-1] + "-"
 
 
 def row_matches(row: sqlite3.Row, allowed: Scopes, *, prior_login=None) -> bool:
@@ -447,6 +476,17 @@ def unresolved_effect_sql(row: str = "") -> str:
     prefix = f"{row}." if row else ""
     return (f"({prefix}state = 'failed' AND ({prefix}error_code IS '{UNKNOWN_EFFECT}' OR "
             f"({prefix}commit_reached AND {prefix}error_code IS NOT '{CONFIRMED_CLEANUP}')))")
+
+
+def queues_again_sql(row: str = "") -> str:
+    """A failed save that gave up with no effect, which a matching resend queues again under its reference.
+
+    Such a give-up keeps its retry binding until it is dismissed by an unbounded `origin_ttl`. The mark is
+    receipt metadata, so the lookup reads no stored details, and `retry_deadline_sql` and the projection
+    triggers that older stores already hold follow it unchanged.
+    """
+    prefix = f"{row}." if row else ""
+    return f"({prefix}state = 'failed' AND NOT {prefix}commit_reached AND {prefix}origin_ttl = 1e999)"
 
 
 def retry_deadline_sql(row: str = "") -> str:
@@ -631,10 +671,23 @@ def _install_scope_schema(conn: sqlite3.Connection) -> None:
                  "AND seq != OLD.seq); DELETE FROM intake_scoped_receipts WHERE seq = OLD.seq; END")
     conn.execute(f"CREATE TRIGGER intake_project_update AFTER UPDATE OF state, named_at, principal, origin, "
                  f"accepted_at, finished_at, origin_ttl, error_code, commit_reached ON intake "
-                 f"BEGIN {projection} ON CONFLICT(seq) DO UPDATE SET "
-                 "receipt_scope=excluded.receipt_scope, origin=excluded.origin, state=excluded.state, "
-                 "alias_scope=excluded.alias_scope, named_at=excluded.named_at, finished_at=excluded.finished_at, "
-                 "accepted_at=excluded.accepted_at, expires_at=excluded.expires_at; END")
+                 f"BEGIN {_upsert_projection()}; END")
+    follow_sequence_moves(conn)
+
+
+def _upsert_projection() -> str:
+    return (f"INSERT INTO intake_scoped_receipts VALUES ({_project('NEW')}) ON CONFLICT(seq) DO UPDATE SET "
+            "receipt_scope=excluded.receipt_scope, origin=excluded.origin, state=excluded.state, "
+            "alias_scope=excluded.alias_scope, named_at=excluded.named_at, finished_at=excluded.finished_at, "
+            "accepted_at=excluded.accepted_at, expires_at=excluded.expires_at")
+
+
+def follow_sequence_moves(conn: sqlite3.Connection) -> None:
+    """Move a save's projected row with its seq; a store projected before this trigger gains it here."""
+    if _scope_schema_exists(conn):
+        conn.execute("CREATE TRIGGER IF NOT EXISTS intake_project_sequence AFTER UPDATE OF seq ON intake "
+                     "WHEN NEW.seq IS NOT OLD.seq BEGIN DELETE FROM intake_scoped_receipts WHERE seq = OLD.seq; "
+                     f"{_upsert_projection()}; END")
 
 
 def ensure_index(conn: sqlite3.Connection) -> bool:

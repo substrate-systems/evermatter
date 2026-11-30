@@ -6,6 +6,7 @@ import calendar
 import datetime as dt
 from dataclasses import dataclass
 
+from ..collection_store import title_fold
 from ..collection_store.query_indexes import ProjectionPlan
 from ..query_compat import match
 from . import ir
@@ -68,26 +69,37 @@ def _leaves(node: ir.Filter | None) -> list[ir.Filter] | None:
     return None if node.op in {"any", "not"} else [node]
 
 
+def fold_of(leaf: ir.Filter) -> str | None:
+    """The fold a leaf compares under: a folded equality names the title fold, every other leaf is exact."""
+    return title_fold.FOLD if leaf.op == ir.FOLDED_EQ else None
+
+
 def _index_proof(query: ir.Query, plan: ProjectionPlan) -> tuple[str | None, bool]:
-    """Prove one contiguous index interval, not merely an available ORDER BY."""
+    """Prove one contiguous index interval, not merely an available ORDER BY.
+
+    A key is a field under a fold, so a folded key proves only a folded equality and an exact key never a folded one.
+    """
     leaves = _leaves(query.where)
-    equal = {leaf.field.path for leaf in leaves or () if leaf.op == "eq"}
-    order = [(key.field.path, key.direction) for key in query.order_by.keys]
+    equal = {(leaf.field.path, fold_of(leaf)) for leaf in leaves or ()
+             if leaf.op in {"eq", ir.FOLDED_EQ}}  # nosemgrep: ep-word-membership -- The query IR fixes its equality operators.
+    order = [((key.field.path, None), key.direction) for key in query.order_by.keys]
     if any(key.nulls != "last" for key in query.order_by.keys):
         return None, False
-    candidates = [(name, [(key.field, key.direction) for key in index.keys] + [("item_key", "asc")])
+    candidates = [(name, [((key.field, key.fold), key.direction) for key in index.keys] + [(("item_key", None), "asc")])
                   for name, index in zip(plan.index_names, plan.indexes, strict=True)]
-    candidates.append((f"sqlite_autoindex_{plan.table_name}_1", [("item_key", "asc")]))
+    candidates.append((f"sqlite_autoindex_{plan.table_name}_1", [(("item_key", None), "asc")]))
     for name, physical in candidates:
         if [(path, direction) for path, direction in physical if path not in equal] != [
             (path, direction) for path, direction in order if path not in equal
         ]:
             continue
-        if leaves is None or any(leaf.op not in {"eq", "gt", "gte", "lt", "lte", "between"} for leaf in leaves):
+        if leaves is None or any(
+                leaf.op not in {"eq", ir.FOLDED_EQ, "gt", "gte", "lt", "lte", "between"}  # nosemgrep: ep-word-membership -- The query IR fixes its comparison operators.
+                for leaf in leaves):
             return name, False
         by_path = {}
         for leaf in leaves:
-            by_path.setdefault(leaf.field.path, []).append(leaf.op)
+            by_path.setdefault((leaf.field.path, fold_of(leaf)), []).append("eq" if leaf.op == ir.FOLDED_EQ else leaf.op)
         interval_ended = False
         for path, _ in physical:
             operations = by_path.pop(path, [])
