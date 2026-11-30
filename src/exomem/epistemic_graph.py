@@ -10409,7 +10409,9 @@ class EpistemicGraphIndex:
         from .vault_store import read as store_read
 
         with ExitStack() as scope:
-            scope.enter_context(store_read.request_snapshot(self.vault_root, holder="epistemic_graph"))
+            scope.enter_context(
+                store_read.request_snapshot(self.vault_root, holder="epistemic_graph")
+            )
             if not mode.store_mode_for_reads(self.vault_root):
                 return None
             conn = store_read.lend(self.vault_root)
