@@ -25,6 +25,7 @@ from exomem.vault_store import derivation, read, relationships, write
 MiB = 1024**2
 GiB = 1024**3
 UPLOAD_FLOOR = 8 * GiB  # an invented owner policy; the hard floor defaults to 1 GiB
+VOLUME = 4096 * GiB  # the invented volume's size, for the policy's hydration capacity
 
 
 def personal_vault_with_floor(vault, monkeypatch, *, free, policy=None):  # noqa: F811
@@ -33,7 +34,7 @@ def personal_vault_with_floor(vault, monkeypatch, *, free, policy=None):  # noqa
     config.parent.mkdir(parents=True, exist_ok=True)
     entry = {"store": "test", "upload_floor_bytes": UPLOAD_FLOOR, **(policy or {})}
     config.write_text(json.dumps({"vaults": {str(vault): entry}}))
-    monkeypatch.setattr(shutil, "disk_usage", lambda _path: SimpleNamespace(free=free))
+    monkeypatch.setattr(shutil, "disk_usage", lambda _path: SimpleNamespace(free=free, total=VOLUME))
 
 
 def save_evidence(vault, content):  # noqa: F811
@@ -117,7 +118,7 @@ def configure_floor(served, tmp_path, monkeypatch, *, free):  # noqa: F811
     config.write_text(json.dumps({"vaults": {str(served): {"store": "test", "upload_floor_bytes": UPLOAD_FLOOR}}}))
     monkeypatch.setenv("EXOMEM_MEDIA_STORE_CONFIG", str(config))
     reported = [free]
-    monkeypatch.setattr(media_capacity.shutil, "disk_usage", lambda _path: SimpleNamespace(free=reported[0]))
+    monkeypatch.setattr(media_capacity.shutil, "disk_usage", lambda _path: SimpleNamespace(free=reported[0], total=VOLUME))
     return reported
 
 
@@ -131,7 +132,7 @@ def test_several_small_originals_in_one_commit_meet_the_hard_floor_not_the_uploa
 ):
     """Catches a commit that adds its small originals together and reads their sum as media."""
     configure_floor(served, tmp_path, monkeypatch, free=4 * GiB)
-    notes = {f"Knowledge Base/Evidence/Tests/Minutes/minutes {number}.md": a_note(f"Minutes {number}", 12_000)
+    notes = {f"Knowledge Base/Evidence/Tests/Minutes/minutes {number}.md": a_note(f"Minutes {number}", 20_000)
              for number in range(4)}
     assert all(len(body) <= MiB for body in notes.values()) and sum(map(len, notes.values())) > MiB
 
