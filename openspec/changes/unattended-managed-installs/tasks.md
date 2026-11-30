@@ -26,7 +26,7 @@
 
 ## 5. Script the copied qualification (D12)
 
-- [ ] 5.1 Add the rehearsal script. Reuse the isolation preflight of `scripts/store_mode_rehearsal.py`, and refuse to start without free space for the copy. Build the launcher at the live or a named version, copy vault and state, run the unattended install, run the probe loop through the 45-minute window, and judge the four checks into one report. Remove the copy after a passing run; keep it as evidence after a failed run. Proof: a short isolated run on a generated vault produces a report with every check named; the preflight refuses a live path and a full disk; a failed run keeps its copy.
+- [x] 5.1 Add the rehearsal script. Reuse the isolation preflight of `scripts/store_mode_rehearsal.py`, and refuse to start without free space for the copy. Build the launcher at the live or a named version, copy vault and state, run the unattended install, run the probe loop through the 45-minute window, and judge the four checks into one report. Remove the copy after a passing run; keep it as evidence after a failed run. Proof: a short isolated run on a generated vault produces a report with every check named; the preflight refuses a live path and a full disk; a failed run keeps its copy.
 - [ ] 5.2 Rehearse on a copy whose launcher runs an older release: `upgrade.sh --unit-file <transient unit> --unattended --package-version TARGET`. Expect one restart, `upgrade_blocker` null, a completed handoff and all four checks passing. Repeat with a serving release that does not resolve; expect no stop.
 - [ ] 5.3 Rehearse on a copy whose launcher holds this release, so the supervisor runs items 2 and 3. Expect all four checks to pass.
 

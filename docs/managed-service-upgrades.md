@@ -353,6 +353,23 @@ Write a separate assessment against the revised criterion. Reuse evidence only
 while its relevant artifact, runtime, workload and conditions match; refresh
 the affected proof when they change.
 
+`scripts/managed_install_rehearsal.py` runs the steps below for an unattended install and judges the four
+checks. Run `python scripts/managed_install_rehearsal.py --target-version VERSION --memory-max SIZE --out DIR`
+from a checkout whose environment has the product installed. The script behaves as follows:
+
+- It refuses to start unless every path and port is isolated from the live service, and unless the scratch
+  filesystem has room for the vault copy, the state copy and the release environments.
+- It builds the copy's launcher at the live launcher's version, or at `--launcher-version`.
+- It copies the vault and the state through SQLite's backup API.
+- It runs `upgrade.sh --unit-file <unit> --unattended --package-version VERSION` against the copy.
+- It writes `report.json` in `--out`, with every decline, error and unknown attribution it saw.
+- A pass removes the copy. A hold keeps the copy and names its path in the report.
+
+The script links its unit file into the user manager's runtime directory instead of using `systemd-run`.
+A transient unit disappears when it stops, and the unattended launcher refresh stops and starts the unit.
+It also gives the copy a backup config in its own scratch root, because the unattended install requires a
+configured backup. The numbered steps below stay the manual route.
+
 The copy needs disk for the vault and the state directory, plus the launcher,
 the worker and one staged release environment. The throwaway service needs
 memory for two workers during the standby warm. Set its `MemoryMax` from the
