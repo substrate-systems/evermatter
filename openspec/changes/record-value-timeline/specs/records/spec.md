@@ -234,6 +234,25 @@ A selection whose rows hold more versions than the documented direct bound SHALL
 - **WHEN** a store is restored from a snapshot or replica
 - **THEN** its span indexes start empty, and a large timeline query warms rather than reads a copied index
 
+### Requirement: A reader other than the owner starts a limited number of timeline indexes
+A large timeline query SHALL start its field's index for any caller who may read the field while the collection keeps fewer indexes, built or building, than one configured limit. At the limit, only the owner with unrestricted access SHALL start another, and any other caller SHALL be refused `TIMELINE_INDEX_LIMIT` with what still answers. A selection that the direct path answers SHALL be answered whatever the limit.
+
+#### Scenario: A guest starts an index while the collection has room
+- **WHEN** a guest asks for a large `status` timeline on a collection that keeps fewer indexes than the limit
+- **THEN** the query is refused `TIMELINE_WARMING`, and a later query after the build returns the spans from the index
+
+#### Scenario: A guest at the limit is told what still answers
+- **WHEN** a guest asks for a large `status` timeline on a collection that already keeps the limit of indexes, none of them on `status`
+- **THEN** the query is refused `TIMELINE_INDEX_LIMIT` with the limit and a remediation that names selecting fewer rows and asking the owner, and no index of `status` is built
+
+#### Scenario: The owner starts an index past the limit
+- **WHEN** the owner asks for that large `status` timeline
+- **THEN** the query is refused `TIMELINE_WARMING`, and the store builds the `status` index
+
+#### Scenario: A small selection at the limit answers directly
+- **WHEN** a guest asks for a timeline whose selected rows hold at most the direct bound of versions, on a collection at the limit
+- **THEN** the reply returns the spans from the versions
+
 ### Requirement: Timeline facts are part of verified history
 Stated effective times, past points and corrections SHALL be append-only, written in the same transaction as their write, and covered by that transaction's event hash, so that history verification from the first transaction detects a changed or removed fact. Store schema 22 SHALL add them. A defaulted effective time SHALL NOT be stored, so history written before schema 22 reads with basis `written`.
 

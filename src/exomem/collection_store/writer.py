@@ -2227,12 +2227,12 @@ class CollectionWriter:
             return
         with self._mutation():
             accounted = index_migrations.AccountedWriter(self.connection, self._execute)
-            for collection_id, field in requested:
+            for collection_id, field, past_limit in requested:
                 try:
                     manifest = self._collection_manifest(self._collection_row(collection_id))[0]
                 except collections.CollectionError:
                     continue  # the collection went away; nothing to build
-                timeline_index.seed(accounted, manifest, field)
+                timeline_index.seed(accounted, manifest, field, past_limit=past_limit)
 
     def begin_folded_build(self, collection) -> bool:
         """Start the targeted build of a derived folded key that the collection's ready plan lacks; True when one began."""

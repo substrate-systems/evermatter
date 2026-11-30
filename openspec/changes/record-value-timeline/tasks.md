@@ -72,6 +72,10 @@
   - Check: a test of an inspect reply before, during and after a build.
   - Evidence: `tests/test_record_timeline_query.py::test_inspect_lists_each_timeline_index_and_its_state`, on both encodings. `tests/test_collection_store_wire.py` compares a file and a store inspection without the store-only `timeline_indexes`, as it does without `projection`.
 
+- [x] 5.6 Limit how many timeline indexes a caller other than the owner starts in one collection (D8).
+  - Check: tests in which a guest starts an index while the collection has room, a guest at the limit is refused `TIMELINE_INDEX_LIMIT` with its remediation and starts nothing, two guests who each found room do not both take the last place, the owner starts one past the limit, and a small selection answers at the limit.
+  - Evidence: `tests/test_record_timeline_query.py::test_a_guest_starts_a_fields_index_while_the_collection_has_room`, `::test_a_guest_is_told_what_still_answers_once_the_collection_holds_its_most_indexes`, `::test_a_guest_request_that_finds_the_collection_full_when_seeded_starts_nothing`, `::test_the_owner_starts_an_index_past_the_limit` and `::test_a_small_selection_answers_directly_whatever_the_limit`. `describe` lists the new code.
+
 ## 6. Contract and guidance
 
 - [x] 6.1 Teach `effective_at`, its basis, placements, `corrects`, `timeline` and the new codes in `describe`, with the lamp example.

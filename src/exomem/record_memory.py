@@ -817,6 +817,8 @@ def _timeline_contract() -> dict[str, Any]:
             "QUERY_FIELD_UNKNOWN": "the field is not one the caller may read, alike for absent and withheld",
             "TIMELINE_WARMING": "the field's index is building: retry after details.retry_after_ms, or select "
                                 "fewer rows",
+            "TIMELINE_INDEX_LIMIT": "the collection keeps its most field indexes, so only its owner starts "
+                                    "another: select fewer rows, or ask the owner",
             "TIMELINE_UNAVAILABLE": "the collection keeps no timeline",
         },
         "example": [

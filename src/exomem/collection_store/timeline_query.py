@@ -450,8 +450,32 @@ def _selection(writer, manifest, filters, released: Callable[[int, str], bool], 
     return kept, False
 
 
+def _reads_whole(operation) -> bool:
+    """Whether the caller is the owner with unrestricted access, on a connection that no connector boundary limits."""
+    from ..governance import connector_boundary, raw_protection
+
+    return (raw_protection.has_unrestricted_access(operation.root, operation.who)
+            and connector_boundary.unrestricted(operation.root, operation.who))
+
+
 def _warming(writer, manifest, field: str) -> collections.CollectionError:
-    timeline_index.request(writer.handle.path, manifest.collection_id, field)
+    """The refusal of a large selection before its field's index is ready, which asks the store to build it.
+
+    Any reader who may name the field starts its index while the collection keeps fewer than
+    `timeline_index.FIELD_LIMIT`; past that, only a full reader does, and anyone else is told what still answers.
+    """
+    conn, cid = writer.connection, manifest.collection_id
+    whole = _reads_whole(writer._operation)
+    if (not whole and timeline_index.state(conn, cid, field) is None
+            and timeline_index.held(conn, cid) >= timeline_index.FIELD_LIMIT):
+        return collections.CollectionError(
+            "TIMELINE_INDEX_LIMIT",
+            f"this collection already keeps its maximum of {timeline_index.FIELD_LIMIT} timeline indexes",
+            {"limit": timeline_index.FIELD_LIMIT,
+             "remediation": "Select fewer rows with filters: a selection whose rows hold up to "
+                            f"{DIRECT_BOUND} versions is read directly, without an index. Or ask the "
+                            "collection's owner to index this field."})
+    timeline_index.request(writer.handle.path, cid, field, past_limit=whole)
     return collections.CollectionError(
         "TIMELINE_WARMING", f"the {field} timeline index is building for this selection",
         {"retry_after_ms": RETRY_AFTER_MS,
