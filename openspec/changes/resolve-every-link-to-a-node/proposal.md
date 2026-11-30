@@ -35,6 +35,6 @@ None.
 
 - Code: `record_governance.py`, `collection_store/link_values.py` and `bulk_inputs.py`, `working_set.py`, `working_set_index.py`, `context_catalogue.py`, `relation_census.py` and a new `link_health.py`, `benchmarks/recall_parity/`.
 - Stored data: none rewritten.
-- Tool surface: no new tool, argument or result field. The text of the Records link warning changes, and recall serves different leads.
+- Tool surface: no new tool, argument or result field. The text of the Records link warning changes, and recall orders a lead's links differently.
 - Related changes: `link-records-and-plans-to-pages` (its citation index stays the row reader); `add-graph-traversal-queries` (its multi-hop recall part belongs to the programme's walk stage); `resolve-relation-fragment-targets` (`[[Target#Unit]]` targets resolve as today); `measure-real-note-connectivity` (the census covers its measurement; its relation-review work stays there).
 - Load: the product load target is 20,000 pages, about 100,000 units and 120,000 edges with a 10,000-link hub (`make-vault-store-canonical`). The design sets the budgets this change keeps.

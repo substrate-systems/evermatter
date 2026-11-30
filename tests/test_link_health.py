@@ -162,7 +162,7 @@ def test_entity_pages_and_manifests_report_inbound_coverage(linked_vault: Path) 
     links = relation_census.census(linked_vault)["links"]
 
     assert links["entity_pages"] == {
-        "scope": "pages whose activation anchor kind is entity, the pages recall's backlink lane starts from",
+        "scope": "pages whose activation anchor kind is entity, the pages a turn resolves as entities",
         "pages": 2,
         "with_inbound": {"count": 1, "of": 2, "share": 0.5},
     }

@@ -412,18 +412,18 @@ def _anchor_labels(vault_root: Path, pages: Mapping[str, Any], population: list[
 
 
 def _entity_pages(anchors: Labels, population: list[str], inbound: set[str]) -> dict[str, Any]:
-    """Entity pages and how many a link reaches: the pages recall's backlink lane can start from."""
+    """Entity pages and how many a link reaches: the pages a turn resolves as entities."""
     from . import working_set_index
 
     if isinstance(anchors, _Unreadable):
         return unknown(str(anchors))
-    # Recall's backlink lane starts from activation's entity anchor kind, not from the note-type role, so the
-    # census counts the same pages; `page_classes` keeps the role classes for the per-class link counts.
+    # A turn resolves entities by activation's entity anchor kind, not by the note-type role, so the census
+    # counts the same pages; `page_classes` keeps the role classes for the per-class link counts.
     entities = [
         path for path in population if anchors[path] == working_set_index.ENTITY_ANCHOR_KIND
     ]
     return {
-        "scope": "pages whose activation anchor kind is entity, the pages recall's backlink lane starts from",
+        "scope": "pages whose activation anchor kind is entity, the pages a turn resolves as entities",
         "pages": len(entities),
         "with_inbound": share(sum(path in inbound for path in entities), len(entities)),
     }
