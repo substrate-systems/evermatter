@@ -21,7 +21,7 @@ from datetime import date
 from typing import TYPE_CHECKING, Any
 from urllib.parse import unquote
 
-from . import lifecycle_statuses, relation_registry, semantic_units, vault
+from . import date_precision, lifecycle_statuses, relation_registry, semantic_units, vault
 from .kbdir import managed_split
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -240,8 +240,7 @@ def state(item: LaneItem, *, today: date | None = None, status_basis: lifecycle_
     if ordering is not None and ordering.historical:
         return True, None
     today = today or date.today()
-    until = item.provenance.get("until")
-    if until and date.fromisoformat(until) < today:
+    if date_precision.is_history(item.provenance.get("until"), item.provenance.get("until_precision"), today):
         return True, None
     check_by = item.provenance.get("check_by")
     return False, check_by if check_by and date.fromisoformat(check_by) < today else None

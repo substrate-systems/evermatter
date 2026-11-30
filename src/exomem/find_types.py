@@ -14,7 +14,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
-from . import call_spans, recall_timing, temporal
+from . import call_spans, date_precision, recall_timing, temporal
 
 
 @dataclass(frozen=True)
@@ -608,6 +608,9 @@ class SemanticUnitHit:
     check_by: str | None = None
     as_of: str | None = None
     until: str | None = None
+    # The written precision of each date. Absent means the default, which `as_dict` states.
+    as_of_precision: str | None = None
+    until_precision: str | None = None
     # A belief's rows and the statement rows (`semantic_units.UNIT_ROW_KEYS`). Context reads
     # them; no serializer below emits them.
     credence: str | None = None
@@ -668,10 +671,13 @@ class SemanticUnitHit:
             out["verdict"] = self.verdict
         if self.check_by is not None:
             out["check_by"] = self.check_by
+        # A date always travels with its precision, so a reader never has to guess how much of it is known.
         if self.as_of is not None:
             out["as_of"] = self.as_of
+            out["as_of_precision"] = date_precision.effective(self.as_of_precision)
         if self.until is not None:
             out["until"] = self.until
+            out["until_precision"] = date_precision.effective(self.until_precision)
         if self.parent_superseded_by:
             out["parent_superseded_by"] = self.parent_superseded_by
         if self.relation_match is not None:

@@ -1,0 +1,25 @@
+schema_version: 1
+registry: date-precisions
+# How much of a unit's `as_of` or `until` date is known. The date itself stays one ISO calendar
+# date; the precision row beside it names its grain. A precision is fixed with the code that
+# reads it, so the vault overlay cannot add one. `grain` is how much of the date is known (a day,
+# its month or its year). `bound` says whether the date is the end itself (`exact`) or only a
+# limit that the end falls on or before (`upper`). `applies_to` lists the unit date rows that
+# accept it. The entry with `default: true` is the precision of a date that names none.
+entries:
+  day:
+    label: Day
+    description: The exact day.
+    attributes: {grain: day, bound: exact, applies_to: [as_of, until], default: true}
+  month:
+    label: Month
+    description: Only the month is known. The date is the month's first day for an as_of and its last day for an until.
+    attributes: {grain: month, bound: exact, applies_to: [as_of, until]}
+  year:
+    label: Year
+    description: Only the year is known. The date is the year's first day for an as_of and its last day for an until.
+    attributes: {grain: year, bound: exact, applies_to: [as_of, until]}
+  on_or_before:
+    label: On or before
+    description: Only an upper bound is known, so the end came on or before the date. For an until only.
+    attributes: {grain: day, bound: upper, applies_to: [until]}
