@@ -199,7 +199,7 @@ Every place that installs a request scope SHALL bind the admitted view. The snap
 
 ### Requirement: Governed views filter rows and expose one line of context
 
-Store-mode readers SHALL read pages, units, edges and links through governed views, one per disclosure threshold. A view SHALL expose identity and metadata columns and never body or excerpt text, except that `released_inbound` SHALL expose a link's source line where the source page is at the release floor or above, and SHALL NOT expose `raw_target`. `named_pages` and `notice_pages` SHALL expose path and level only. An edge SHALL be released only while both ends and its author page are released.
+Store-mode readers SHALL read pages, units, edges and links through governed views, one per disclosure threshold. A view SHALL expose identity and metadata columns and never body or excerpt text, except that `released_inbound` SHALL expose a link's source line and its `raw_target` where the source page is at the release floor or above. `named_pages` and `notice_pages` SHALL expose path and level only. An edge SHALL be released only while both ends and its author page are released.
 
 #### Scenario: A hub's visible inbound count is one statement
 
@@ -233,13 +233,13 @@ Store-mode readers SHALL read pages, units, edges and links through governed vie
 
 ### Requirement: The inbound list keeps its reader-side target gate
 
-The target gate of `op_list_inbound_links` SHALL stay a reader-side check. A target that the caller cannot see and a missing target SHALL return the same empty result, and `released_inbound` SHALL show a source line only when that gate passes.
+The target gate of `op_list_inbound_links` SHALL stay a reader-side check. A target that the caller cannot see and a missing target SHALL return the same empty result. A reader of `released_inbound` SHALL apply the target gate first.
 
 #### Scenario: An unseen target lists nothing
 
 - **WHEN** a restricted caller lists the inbound links of a target that it cannot see, or that does not exist
 - **THEN** both return the same empty result
-- **AND** no link shows `raw_target`
+- **AND** no source line or `raw_target` of any link is shown
 
 ### Requirement: Link candidates resolve for each view
 
@@ -308,14 +308,14 @@ CI SHALL run the authorizer in record mode and fail on a protected read outside 
 - **THEN** SQLite refuses the statement with an error
 - **AND** no row reaches the reader
 
-### Requirement: A schema-walk check maps every page-bearing table of a guarded file
+### Requirement: A schema-walk registry classifies every table of a guarded file
 
-The guard SHALL cover the vault store database file and each file that a later batch adds, and no sidecar file before then. A CI schema-walk check SHALL open a migrated store and fail when a table that holds a page path or page text is neither mapped to a governed view nor on the exclusion list in that check.
+The guard SHALL cover the vault store database file and each file that a later batch adds, and no sidecar file before then. One registry in code SHALL classify every table of the store file as mapped to a governed view or excluded with a reason. A CI schema-walk check SHALL list the tables with `PRAGMA table_list`, let an FTS5 shadow table follow its virtual table, fail on any table with no entry, and decide nothing by column names.
 
-#### Scenario: CI fails on an unmapped table
+#### Scenario: CI fails on a table with no registry entry
 
-- **WHEN** a migrated store holds a table with a page path or page text that has no mapping and is not on the exclusion list
-- **THEN** the schema-walk check fails and names the table and column
+- **WHEN** a migrated store holds a table that the registry does not list, whatever its columns
+- **THEN** the schema-walk check fails and names the table
 - **AND** a table in a sidecar file that no batch has added is not walked
 
 ### Requirement: StoreSnapshot methods read by their use
