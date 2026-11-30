@@ -22,6 +22,7 @@ RECORD_ACTIONS = (
     "validate",
     "inspect",
     "query",
+    "find_title",
     "create",
     "append",
     "bulk_upsert",
@@ -41,6 +42,7 @@ def test_record_command_exposes_the_lifecycle_arguments_and_selector_routing() -
     assert {param.name for param in command.params} >= {
         "action",
         "collection",
+        "title",
         "manifest_path",
         "manifest_text",
         "expected_manifest_hash",
@@ -68,7 +70,7 @@ def test_record_command_exposes_the_lifecycle_arguments_and_selector_routing() -
     )
     assert all(
         commands.invocation_is_read_only(command, {"action": action})
-        for action in ("describe", "validate", "inspect", "query")
+        for action in ("describe", "validate", "inspect", "query", "find_title")
     )
     assert all(
         not commands.invocation_is_read_only(command, {"action": action})
