@@ -3022,15 +3022,20 @@ def query_collection(
     else:
         parsed = adapter.read()
         _enforce_selected_child_cap(parsed.records, selected_child, manifest)
+        shown = manifest if readable is None else readable
+        if project_child_value is not None and project_values is not None and shown.child_tables:
+            # `project_child_value` projects through `project_values`, which an adapter that read raw values did not
+            # prime, so every record's child rows are primed before any is projected. Only the child rows: a late
+            # projection decides the other link fields for the rows it returns.
+            child_fields = [table.field for table in shown.child_tables]
+            query_data.prime_rows(project_values, [
+                {name: record.values[name] for name in child_fields if name in record.values}
+                for record in parsed.records
+            ])
         parsed = replace(
             parsed,
             records=tuple(
-                replace(
-                    record,
-                    values=_safe_presentation_values(
-                        record.values, manifest if readable is None else readable, project_child_value
-                    ),
-                )
+                replace(record, values=_safe_presentation_values(record.values, shown, project_child_value))
                 for record in parsed.records
             ),
         )

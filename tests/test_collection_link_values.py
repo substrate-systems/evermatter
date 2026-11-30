@@ -18,8 +18,10 @@ from test_collection_store_writer import store as store  # noqa: F401
 from test_governance_egress import _external, write_rule, write_scope
 from test_records_bulk_upsert import EVIDENCE, _evidence
 
+from exomem import record_governance
 from exomem import structured_collections as collections
 from exomem.collection_store import connection, reference_index
+from exomem.collection_store.preview import preview_store
 from exomem.collection_store.row_labels import RowLabels
 from exomem.governance import policy
 from exomem.governance.principal import owner_principal, request_scope
@@ -352,6 +354,47 @@ def test_a_row_ref_resolves_to_the_label_of_a_row_the_reader_may_read_and_to_not
     assert resolve(_external(), refs[1]) == resolve(_external(), refs[2]) == LinkResolution("none")
     # A projector made without a session cannot read rows, so it withholds a row ref as it did before.
     assert _LinkProjector.create(world.root, manifest).resolve(refs[0]) == LinkResolution("none")
+
+
+OBSERVED = "55555555-5555-4555-8555-555555555555"
+MEASURED = ("record_presentation:\n  version: 1\n  summary:\n    - observed_on\n  tables:\n"
+            "    - field: measurements\n      label: Measurements\n      columns:\n"
+            "        - field: name\n          label: Name\n          type: string\n"
+            "        - field: source\n          label: Source\n          type: link\n          link_kind: note\n")
+
+
+def statements_of_a_late_read(store):
+    """The statements of the second of two reads that defer link projection to the rows they return."""
+    statements = []
+    for trace in (None, statements.append):
+        store.handle.connection.set_trace_callback(trace)
+        try:
+            with request_scope(owner_principal()), preview_store(store.root, store.handle):
+                record_governance.query_collection(store.root, OBSERVED, sort_by="observed_on", limit=1,
+                                                   late_link_projection=True)
+        finally:
+            store.handle.connection.set_trace_callback(None)
+    return len(statements)
+
+
+def test_a_read_that_defers_link_projection_looks_up_the_rows_its_child_rows_name_together(world, monkeypatch):
+    """Each record's child rows were projected unprimed, so each row ref they named cost its own lookup."""
+    monkeypatch.setattr(connection, "store_path", lambda root: world.handle.path)
+    fields = ("    observed_on: {type: date, required: true}\n"
+              "    measurements: {type: array, items: {type: object}}\n")
+    world.create_collection(path("Observed"), collection_text(OBSERVED, "Observed", "observed_on", fields,
+                                                              extra=MEASURED), why="declare", scaffold=False)
+
+    def observe(day):
+        missing = [collections.record_ref(LOG, f"00000000-0000-4000-8000-0000000{day:02d}{n:03d}") for n in range(2)]
+        row(world, OBSERVED, f"00000000-0000-4000-8000-0000000{day:02d}000",
+            {"observed_on": f"2026-03-{day:02d}", "measurements": [{"name": "m", "source": ref} for ref in missing]})
+
+    observe(1)
+    one = statements_of_a_late_read(world)
+    for day in range(2, 6):
+        observe(day)
+    assert statements_of_a_late_read(world) == one
 
 
 def test_a_heading_link_is_kept_as_written_with_a_warning_and_an_alias_alone_becomes_the_ref(world):

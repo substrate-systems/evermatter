@@ -13,6 +13,7 @@ from collections.abc import Callable, Iterable
 from functools import partial
 from typing import Any
 
+from .. import request_budget
 from .. import structured_collections as collections
 from ..query_engine import reference_resolution, runtime
 from . import typed_storage
@@ -77,8 +78,9 @@ class RowLabels:
             (collection_id, json.dumps(keys))).fetchall())
         if not rows:
             return {}
+        # The read's own allowance, which also bounds the per-row fallback: the check the flat read runs between rows.
         released = reference_resolution.decide_release(operation, writer.connection, collection_id,
-                                                       sorted(rows.values()))
+                                                       sorted(rows.values()), check=request_budget.checkpoint)
         self.plans[collection_id] = plan
         return {(manifest.semantic_profile, collection_id, key): row_id
                 for key, row_id in rows.items() if row_id in released}
