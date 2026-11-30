@@ -2,7 +2,7 @@
 
 ### Requirement: An Argument Refusal Names Every Problem At Once
 
-A typed tool's argument refusal SHALL name every missing required field, every unknown field and the first other error of each remaining field in one reply, in the tool's own field names. The code SHALL be `MISSING_ARGUMENT` when fields are only missing, else `INVALID_ARGUMENT`. The refusal SHALL carry no `retry`: the caller says what it meant, and no refusal offers a call to follow.
+A typed tool's argument refusal SHALL name every missing required field, every unknown field and the first other error of each remaining field in one reply, in the tool's own field names. The code SHALL be `MISSING_ARGUMENT` when fields are only missing, else `INVALID_ARGUMENT`. The refusal SHALL carry no `retry`: the caller says what it meant, and this refusal offers no call to follow.
 
 #### Scenario: A call missing every required field
 - **WHEN** a client calls add_record with no arguments

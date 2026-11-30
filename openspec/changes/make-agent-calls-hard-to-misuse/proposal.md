@@ -15,7 +15,7 @@ The decision: **a refusal names every problem in one reply and points to where a
 
 - A typed tool's argument refusal names every missing field, every unknown field and the first other error of each field, in the tool's own field names. The error code stays `MISSING_ARGUMENT` when fields are only missing and `INVALID_ARGUMENT` otherwise.
 - An unknown field gets no `retry`, because a close spelling can be the opposite field (`no_overwrite` and `overwrite`, `ascending` and `descending`). The refusal names this tool's close spellings first, then the other typed tools that declare the exact name, three at most and then a count. With neither, `candidates` lists the missing required fields, then the other fields in declared order. A value's type never picks a field.
-- `edit_record` and `edit_plan_item` refuse a `record` or `plan_item` value shaped like a record key or another memory id (any UUID-form value) before the write queues, and say so. The check reads no page and no other string: a row id that no row carries yet, and any form that the commit binds, still queue. The stale-edit check stays.
+- `edit_record` and `edit_plan_item` refuse a `record` or `plan_item` value shaped like a record key or another memory id (any UUID-form value) before the write is admitted, and say so. The check reads no page and refuses no other string: a well-formed row id, and any form that the commit binds, go on to the store, which decides whether the row exists. The stale-edit check stays.
 - `add_record`, `edit_record`, `add_plan_item` and `edit_plan_item` replies carry the row's `id` at its committed version. The stale-edit check on that id is unchanged.
 
 ## Capabilities
