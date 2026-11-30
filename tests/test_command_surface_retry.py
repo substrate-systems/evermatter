@@ -1554,7 +1554,7 @@ def test_bound_mcp_tool_returns_public_operation_error_as_failure_content(
     full = bound(response_detail="full")
 
     assert result["error"]["code"] == "MUTATION_BUSY"
-    assert result["error"]["message"].endswith("so this was not saved. Retry the same call.")
+    assert result["error"]["message"].endswith("Try again in about 1 seconds. Nothing was saved.")
     assert result["error"]["retry"] == {"tool": "mutate", "after_s": 1}
     assert full["diagnostics"]["error"] == public_error.as_public_dict()
 
@@ -1772,7 +1772,10 @@ def test_fastmcp_busy_is_normal_tool_content_but_unexpected_fault_is_native(
         # The agent reads one coded error with its retry; correlation ids stay out of it.
         error = result.structured_content["error"]
         assert error["code"] == "MUTATION_BUSY"
-        assert error["message"] == "Memory was busy with another write, so this was not saved. Retry the same call."
+        assert error["message"] == (
+            "Memory is busy with another change right now. Try again in about 1 seconds. "
+            "Nothing was saved."
+        )
         assert error["retry"] == {"tool": "mutate", "after_s": 1}
         assert "req-fastmcp" not in error["message"]
         assert "receipt-fastmcp" not in error["message"]
@@ -2225,7 +2228,7 @@ def test_store_filter_refusal_after_a_write_leaf_reports_an_unknown_outcome(
     assert written.read_text(encoding="utf-8") == "done"
     assert result["error"]["code"] == code
     if read_only:
-        assert result["error"]["retry"] == {"tool": "probe_write"}
+        assert result["error"]["retry"] == {"tool": "probe_write", "after_s": 5}
         return
     # The write ran, so the message must not claim nothing was saved.
     assert result["error"]["message"].endswith("Whether it was saved is not known.")

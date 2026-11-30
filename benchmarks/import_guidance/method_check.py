@@ -23,6 +23,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from exomem import recall_summary
 from import_guidance import session_close
 
 SEED_WORKER = Path(__file__).with_name("session_seed.py")
@@ -77,7 +78,7 @@ async def _ask(arm: Arm, env: dict[str, str], work: Path, turns: list[dict]) -> 
         # A fresh server warms its index first and abstains meanwhile; a case asked then would score the warm-up.
         deadline = time.monotonic() + READY_SECONDS
         while True:
-            probe = json.loads((await client.call_tool("recall_context", {"turn": "ready?"})).content[0].text)
+            probe = json.loads((await client.call_tool("recall_context", {"turn": "ready?", "response_detail": "full"})).content[0].text)
             if (probe.get("abstention") or {}).get("reason") != "index_warming":
                 break
             if time.monotonic() > deadline:
@@ -85,8 +86,8 @@ async def _ask(arm: Arm, env: dict[str, str], work: Path, turns: list[dict]) -> 
             await asyncio.sleep(5)
         for request in turns:
             started = time.monotonic()
-            reply = await client.call_tool("recall_context", request["arguments"])
-            packet = json.loads(reply.content[0].text)
+            reply = await client.call_tool("recall_context", {**request["arguments"], "response_detail": "full"})
+            packet = recall_summary.expand(json.loads(reply.content[0].text))
             task = packet.get("task_context") or {}
             methods = (task.get("methods") or {}).get("items") or []
             answers.append({

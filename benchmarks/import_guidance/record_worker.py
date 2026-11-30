@@ -189,6 +189,12 @@ def main(plan_path: Path, product_root: Path, out_path: Path, seed: Path | None 
             if "warm" in step
             else call(step["tool"], arguments)
         )
+        if step["tool"] in ("recall_context", "activate_context") and isinstance(reply, dict):
+            # The MCP seam projects recall replies; `full` keeps the whole packet under
+            # diagnostics, and `expand` restores the packet shape the recording expects.
+            from exomem import recall_summary
+
+            reply = recall_summary.expand(reply)
         for field, wanted in step.get("expect", {}).items():
             if reply.get(field) != wanted:
                 raise SystemExit(

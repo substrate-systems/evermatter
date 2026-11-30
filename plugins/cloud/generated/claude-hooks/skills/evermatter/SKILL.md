@@ -2,7 +2,7 @@
 name: evermatter
 description: 'The user''s long-term memory (Evermatter, formerly Exomem). Use it whenever a turn touches the user''s own life or work: people they know, their health, home, equipment and purchases, accounts, money, travel, plans, projects and past decisions, including when such a subject comes up mid-conversation or is asked in general terms. Before you recommend, ask the user for a fact, or write about one of these, load the memory tools and call recall_context with the user''s message (or search_memory for a named thing); never write "unknown" for what memory may hold. The engagement level that read_instructions or a tool reports wins: at off, search memory only when the user asks. Also engage for KB, vault, Obsidian or notes, including save, log, compile, "interesting, save it" and "what did I conclude", and capture as the engagement level allows. A general question about nothing of the user''s own needs no recall. A practical question about a job, purchase or booking under way for them is their own case.'
 metadata:
-  skill_contract: 1db6ff7bb0d129bc91da5836e810169de9aa96fe9f61db4ef64b2fffae82834e
+  skill_contract: eb39c601c0ce2e36617835ce6451e1dfe7c8ab592c42c023db9e65d87f2878da
   version: "0.32.0"
 ---
 
@@ -56,8 +56,9 @@ vault configuration/registry state changes. Inspect the exposed `read_instructio
 if the server rejects the session profile or argument, request compact once.
 `session_profile_unavailable` marks compact fallback, not loaded session rules. The static skill
 cannot tell you a user's current overrides. Generic MCP clients without this skill
-obtain their portable operating contract from compact `read_instructions`. Use
-`profile="diagnostics"` only when investigating compute, timing, reranking, or
+obtain their portable operating contract from compact `read_instructions`.
+Use only the tools this connection lists, even when a workflow names another.
+Use `profile="diagnostics"` only when investigating compute, timing, reranking, or
 retrieval configuration.
 Never recommend an unavailable command: `available_product_tools` belongs to the
 active adapter, identified by `active_capabilities.active_capability_sha256`;
@@ -97,6 +98,8 @@ fits the task, not every sibling. The table above also works when this package i
 the only installed skill.
 
 ## Portable operating rules
+
+Ground what you say in memory. Before you recommend a purchase or say what the person owns, has ordered or has decided, check their Records with query_records and read the newest notes on it; a newer outcome, such as an order, beats an earlier recommendation. When memory says it could not check something, check it with the tool it names, or tell the person what was not checked; an incomplete search never means they have none. A price, stock level or offer from memory holds only for its date: give the date, or check a live source in this turn, and save a price only from a source you read in this turn, with its date.
 
 Before the first operation, load live state as "Loading the tools" says, and honor
 `engagement.envelope` and `available_product_tools`. If the applicable local procedure

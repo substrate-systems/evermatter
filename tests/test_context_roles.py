@@ -154,9 +154,12 @@ def test_a_fresh_vault_packet_carries_no_roles_warnings(
     restates the shipped roles, so the packet must not report it as an invalid override."""
     _vault, call = _served(tmp_path, monkeypatch)
 
-    generation = call("activate_context", {"turn": "What should I remember about the budget?"})[
-        "generation"
-    ]
+    from exomem import recall_summary
+
+    generation = recall_summary.expand(call(
+        "activate_context",
+        {"turn": "What should I remember about the budget?", "response_detail": "full"},
+    ))["generation"]
 
     assert generation["roles_source"] == "vault", "the vault holds its copy as the override"
     assert "roles_warnings" not in generation, generation.get("roles_warnings")
