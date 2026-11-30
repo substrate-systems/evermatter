@@ -75,6 +75,9 @@
 - [x] 5.6 Limit how many timeline indexes a caller other than the owner starts in one collection (D8).
   - Check: tests in which a guest starts an index while the collection has room, a guest at the limit is refused `TIMELINE_INDEX_LIMIT` with its remediation and starts nothing, two guests who each found room do not both take the last place, the owner starts one past the limit, and a small selection answers at the limit.
   - Evidence: `tests/test_record_timeline_query.py::test_a_guest_starts_a_fields_index_while_the_collection_has_room`, `::test_a_guest_is_told_what_still_answers_once_the_collection_holds_its_most_indexes`, `::test_a_guest_request_that_finds_the_collection_full_when_seeded_starts_nothing`, `::test_the_owner_starts_an_index_past_the_limit` and `::test_a_small_selection_answers_directly_whatever_the_limit`. `describe` lists the new code.
+- [x] 5.7 In store mode, decide in batches the linked pages that a restricted timeline reads (D8).
+  - Check: each batched answer equals the answer for the page decided alone, for every reader and every kind of page; a restricted timeline over linked pages makes no single-page decision and reads the page facts once per batch; the next read after a policy edit, a retag or a move hides the link; the read still refuses at the Records budget.
+  - Evidence: `tests/test_collection_store_batched_page_access.py::test_each_batched_answer_is_the_scalar_answer`, `::test_a_connector_limited_owner_gets_the_scalar_answers`, `::test_a_restricted_timeline_decides_its_linked_pages_together` (the versions and the index), `::test_the_next_restricted_read_hides_a_link_after_a_policy_edit_a_retag_or_a_move` and `::test_a_restricted_link_timeline_in_store_mode_stops_at_the_records_budget`.
 
 ## 6. Contract and guidance
 

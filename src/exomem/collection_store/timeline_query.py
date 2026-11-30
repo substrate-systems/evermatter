@@ -20,6 +20,7 @@ from ..governance import egress
 from ..query_compat import DEFAULT_OP, OPS, match
 from ..query_engine import ir, legacy, runtime, scalars, validation
 from ..vault_store import mode as store_mode
+from ..vault_store import read as store_read
 from . import ownership, timeline, timeline_index
 
 #: The keys of a `timeline` argument: closed names that the tool schema fixes.
@@ -293,6 +294,23 @@ class _Shown:
         return value if self.links({self.field: value}).get(self.field) is not None else timeline.MISSING
 
 
+def _prime_links(shown: _Shown, pairs: list[tuple[int, str]]) -> None:
+    """Decide together, for the caller, the pages that the link values among `pairs`, each a (tag, key), name.
+
+    It only readies what `_Shown` decides later, a batch of values per check of the read's Records budget.
+    """
+    if shown.links is None:
+        return
+    found: dict[str, None] = {}
+    for tag, key in pairs:
+        if tag == scalars.LINK_TAG and type(value := timeline_index.value(tag, key)) is str:
+            found[value.strip()] = None
+    values = list(found)
+    for start in range(0, len(values), _SELECT_BATCH):
+        _within(shown.deadline)
+        shown.links.prime_links(values[start:start + _SELECT_BATCH])
+
+
 def _runs(spans: list[tuple[int, timeline.Span]], shown: _Shown) -> dict[tuple[int, int, int], tuple[bool, timeline.Span]]:
     """Each span, by (row_id, start order), with whether it continues a hidden run, and its run's span.
 
@@ -338,7 +356,8 @@ def _links(writer, manifest, field: str, filters, columns):
     # while the index is coming rather than show a link as absent for want of it.
     links = record_governance._LinkProjector.create(
         writer.root, manifest, policy=writer._operation.policy, cold_index="unless_corpus_coming",
-        authorize_path=writer._operation.allows_file, visible_path=None)
+        authorize_path=writer._operation.allows_file, visible_path=None,
+        authorize_paths=writer._operation.allows_files)
     if links.awaits_corpus():
         raise record_governance._link_index_warming(linked)
     return links, linked
@@ -353,9 +372,11 @@ def _current(writer, manifest, row_ids: list[int], snapshot: str, links) -> list
     items, _ = operation.field_rows(manifest.collection_id, [dict(zip(names, row, strict=True)) for row in cursor],
                                     snapshot)
     key_column = collection_profiles.profile_for(manifest.semantic_profile).item_id_property
+    loaded = [(item, json.loads(item["values_json"])) for item in items]
+    if links is not None:
+        query_data.prime_rows(links, [values for _, values in loaded])
     found = []
-    for item in items:
-        values = json.loads(item["values_json"])
+    for item, values in loaded:
         if links is not None:
             values = links(values)
         version = item.get("public_version") or writer._version(item)
@@ -521,7 +542,7 @@ def read(writer, readable, request: Request, *, filters=None, columns=None, desc
     # once for the read; the ownership binding is proved again when the read ends, as a flat query proves it.
     root = writer._operation.root
     with runtime.deadline_scope(deadline), state_paths.resolution_scope(), store_mode.read_mode_scope(root), \
-            ownership.read_scope(root, finalize=True):
+            store_read.request_snapshot(root), ownership.read_scope(root, finalize=True):
         return _read(writer, readable, request, deadline, filters=filters, columns=columns, descending=descending,
                      limit=limit, continuation=continuation)
 
@@ -564,6 +585,7 @@ def _read(writer, readable, request: Request, deadline, *, filters, columns, des
     if field_key is None:
         source, entries = "versions", []
         folded = list(timeline_index.folded(conn, request.field, kind, [row for row, _ in rows]))
+        _prime_links(shown, [(tag, key) for _, _, tag, key in folded])
         if merging:
             runs = _runs([(row_id, span) for row_id, span, _, _ in folded], shown)
         for index, (row_id, span, tag, key) in enumerate(folded):
@@ -590,8 +612,11 @@ def _read(writer, readable, request: Request, deadline, *, filters, columns, des
         window = {"lo": request.lo, "hi": request.hi, "changes": request.changes,
                   "rows": None if every else [row for row, _ in rows], "by_row": small and not every}
         # The read seeks the values that answer, each decided once, never each span.
-        held = None if request.op is None else sorted(
-            pair for pair in timeline_index.values(conn, field_key, **window) if decide(*pair))
+        held = None
+        if request.op is not None:
+            met = timeline_index.values(conn, field_key, **window)
+            _prime_links(shown, met)
+            held = sorted(pair for pair in met if decide(*pair))
         hidden = None
         if merging:
             # The link values the caller reads as absent, so the index drops the spans `_runs` merges. The list
@@ -599,6 +624,7 @@ def _read(writer, readable, request: Request, deadline, *, filters, columns, des
             # window read also lists a span that ends at the window's start.
             seen = timeline_index.values(conn, field_key, **{**window, "lo": None}) if request.changes else \
                 timeline_index.values(conn, field_key, **window, touching=True)
+            _prime_links(shown, seen)
             # Only a link reads as absent for want of access (`_Shown.key`).
             hidden = [key for tag, key in seen
                       if tag == scalars.LINK_TAG and shown.key(tag, key)[0] == scalars.MISSING_TAG]
@@ -607,6 +633,7 @@ def _read(writer, readable, request: Request, deadline, *, filters, columns, des
     page_rows = sorted({entry[2] for entry in page})
     if source == "index":
         folded = list(timeline_index.folded(conn, request.field, kind, page_rows))
+        _prime_links(shown, [(tag, key) for _, _, tag, key in folded])
         if merging:
             runs = _runs([(row_id, span) for row_id, span, _, _ in folded], shown)
         for row_id, span, _, _ in folded:

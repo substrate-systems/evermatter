@@ -2,29 +2,41 @@
 
 Each answer must be the one a new operation's `allows_file` gives for that path alone, for every reader and
 every kind of page. The pages that stored facts prove are decided together; every other kind takes the
-scalar chain.
+scalar chain. A restricted Records timeline decides the pages its link values name this way, and the next
+read after a policy edit, a retag or a move answers from the new state.
+
+The lamps, manuals and dates are invented.
 """
 
 from __future__ import annotations
 
+import functools
+import math
 import sqlite3
 from contextlib import closing, contextmanager
 
 import pytest
 from test_collection_field_admission import GUEST
 from test_connector_boundary import PRIVATE, PUBLIC, configured_boundary  # noqa: F401
+from test_governance_egress import SCOPE_ID, _external, _gov_dir, write_rule
 from test_managed_collections_migration import coordinator_url  # noqa: F401
+from test_record_timeline_query import LAMPS_PATH, build, from_index, manifest, query
+from test_record_timeline_schema import LAMPS
 from test_vault_store_admission_batches import apply_case, exception_corpus
 from test_vault_store_kept_admission import bound
 from test_vault_store_migration import build_indexes, migrate_apply, vault  # noqa: F401
+from test_vault_store_read_write import put
 from test_vault_store_readers import EXTERNAL
 
 from exomem import state_paths
+from exomem.cli_ops import OpError
 from exomem.collection_store import connection
 from exomem.collection_store import governance as store_governance
+from exomem.collection_store.writer import CollectionWriter
 from exomem.governance import lifecycle, policy
-from exomem.governance.principal import RequestPrincipal, request_scope
-from exomem.vault_store import read
+from exomem.governance.principal import RequestPrincipal, library_scope, request_scope
+from exomem.query_engine import runtime as query_runtime
+from exomem.vault_store import read, write
 
 OPEN = "Knowledge Base/Notes/Open.md"
 HIDDEN = "Knowledge Base/Notes/Hidden.md"
@@ -139,3 +151,148 @@ def test_a_connector_limited_owner_gets_the_scalar_answers(vault, configured_bou
         assert batch_answers(vault, who, [PUBLIC, PRIVATE]) == expected, client
         assert calls == [], client
         assert scalar_answers(vault, who, [PUBLIC, PRIVATE]) == expected, client
+
+
+# --- a restricted Records timeline over linked pages ----------------------------------------------------------
+
+GUIDES = 11
+KEPT = "Knowledge Base/Manuals/Withheld/Kept.md"
+GUIDE_TEXT = "---\ntitle: Lamp guide\ntype: note\n---\n\nHow to service a lamp.\n"
+
+
+def guide(n):
+    return f"Knowledge Base/Manuals/Open/Guide-{n}.md"
+
+
+def link(path):
+    """The link value that names `path`: its path under Knowledge Base, without `.md`."""
+    return path.removeprefix("Knowledge Base/").removesuffix(".md")
+
+
+def withhold(root, *paths):
+    """Withhold from external readers the Withheld folder, each page tagged `withheld`, and `paths`."""
+    selected = ", ".join(f'"{link(path)}.md"' for path in paths)
+    target = _gov_dir(root) / "scopes" / "patterns.yaml"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(f'governance_version: 1\nid: {SCOPE_ID}\nname: Withheld\n'
+                      f'paths: ["Manuals/Withheld/**"{", " + selected if selected else ""}]\ntags: [withheld]\n')
+
+
+@pytest.fixture
+def linked_lamps(vault, tmp_path):  # noqa: F811
+    """A store-mode vault whose lamps each link one manual page: GUIDES open guides, then the withheld one."""
+    pages = [guide(n) for n in range(GUIDES)] + [KEPT]
+    for rel in pages:
+        (vault / rel).parent.mkdir(parents=True, exist_ok=True)
+        (vault / rel).write_text(GUIDE_TEXT)
+    withhold(vault)
+    write_rule(vault, ceiling=0)
+    build_indexes(vault)
+    assert migrate_apply(vault) == 0
+    text = manifest("typed").replace("    status: {type: string}\n", "    status: {type: string}\n"
+                                     "    manual: {type: link}\n")
+    with connection.open_writer(connection.store_path(vault), lease_check=lambda: True) as handle, \
+            library_scope():
+        writer = CollectionWriter(vault, handle)
+        writer.create_collection(LAMPS_PATH, text, why="declare", scaffold=False)
+        for n, path in enumerate(pages):
+            writer.append_record(LAMPS, item={"asset_tag": f"L-{n}", "manual": link(path)}, why="stock",
+                                 effective_at="2026-03-01")
+        yield writer
+
+
+def build_index(writer, monkeypatch):
+    """Request the `manual` span index, as a first read does, and build it."""
+    warming = pytest.raises(OpError, from_index, monkeypatch, writer, timeline={"field": "manual"}).value
+    assert warming.code == "TIMELINE_WARMING"
+    build(writer)
+
+
+def manuals(reply):
+    """The link values that the reply's spans show; a link the caller may not follow shows none."""
+    return sorted((span.get("value") or "") for span in reply["spans"])
+
+
+def page_admission_reads(monkeypatch):
+    """The SQL of each store read statement that reads the stored page facts."""
+    statements = []
+    reader = connection.store_reader
+
+    @contextmanager
+    def traced(*args, **kwargs):
+        with reader(*args, **kwargs) as conn:
+            conn.set_trace_callback(statements.append)
+            try:
+                yield conn
+            finally:
+                conn.set_trace_callback(None)
+
+    monkeypatch.setattr(connection, "store_reader", traced)
+    return statements
+
+
+@pytest.mark.timeout(300)
+def test_a_restricted_timeline_decides_its_linked_pages_together(linked_lamps, monkeypatch):
+    """Defect: a restricted timeline decides each linked page alone, one release chain and one facts read per
+    page, so a field that links thousands of pages runs past the read's budget."""
+    writer = linked_lamps
+    open_values = [link(guide(n)) for n in range(GUIDES)]
+    build_index(writer, monkeypatch)
+    monkeypatch.setattr(read, "KEYS_PER_QUERY", 4)
+    calls = scalar_calls(monkeypatch)
+    statements = page_admission_reads(monkeypatch)
+    for route, timeline_read in (("versions", query), ("index", functools.partial(from_index, monkeypatch))):
+        calls.clear()
+        statements.clear()
+        reply = timeline_read(writer, who=_external(), timeline={"field": "manual"})
+        facts = [sql for sql in statements if "FROM page_admission" in sql]
+
+        assert manuals(reply) == sorted(["", *open_values]), route
+        assert calls == [], route
+        # Each linked page once, in batches of KEYS_PER_QUERY: the open guides and the withheld manual.
+        assert len(facts) == math.ceil((GUIDES + 1) / 4), (route, facts)
+
+
+@pytest.mark.timeout(300)
+def test_the_next_restricted_read_hides_a_link_after_a_policy_edit_a_retag_or_a_move(linked_lamps):
+    """Defect: a decision kept from an earlier read, or facts that describe a page's old bytes or path, keep
+    showing a link that the caller may no longer follow."""
+    writer = linked_lamps
+    retagged, moved = guide(2), guide(3)
+
+    def shown():
+        return manuals(query(writer, who=_external(), timeline={"field": "manual"}))
+
+    assert link(guide(1)) in shown()
+    withhold(writer.root, guide(1))
+    assert link(guide(1)) not in shown()
+
+    assert link(retagged) in shown()
+    write.commit(writer, put(retagged, GUIDE_TEXT.replace("type: note", "type: note\ntags: [withheld]").encode()))
+    assert link(retagged) not in shown()
+
+    assert link(moved) in shown()
+    write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "test", moves=(
+        write.PageMove(moved, "Knowledge Base/Manuals/Withheld/Guide-3.md"),)))
+    after_move = shown()
+    assert link(moved) not in after_move
+    # Only the three changed links went; the owner still follows the moved one.
+    assert len([value for value in after_move if value]) == GUIDES - 3
+    assert link(moved) in manuals(query(writer, timeline={"field": "manual"}))
+
+
+@pytest.mark.timeout(300)
+def test_a_restricted_link_timeline_in_store_mode_stops_at_the_records_budget(linked_lamps, monkeypatch):
+    """Defect: deciding the linked pages together runs outside the read's budget, so a restricted timeline
+    runs on instead of refusing with the remediation that narrows it."""
+    writer = linked_lamps
+    build_index(writer, monkeypatch)
+    found = []
+    with monkeypatch.context() as tight:
+        tight.setitem(query_runtime.PROFILES["records"], "timeout_ms", 0)
+        for timeline_read in (query, functools.partial(from_index, monkeypatch)):
+            found.append(pytest.raises(OpError, timeline_read, writer, who=_external(),
+                                       timeline={"field": "manual", "from": "2026-03-01"}).value)
+
+    assert [refused.code for refused in found] == ["QUERY_TIMEOUT"] * 2
+    assert all("narrow from and to" in refused.details["remediation"] for refused in found)
