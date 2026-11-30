@@ -96,38 +96,42 @@ def test_home_sets_the_chat_apps_level_that_a_chat_app_then_gets(cell):
     The chat app behind the gateway must then actually get what Home set."""
 
     async def scenario(client):
-        shown = await _call(client, "inspect_memory", {"operation": "settings.inspect", "arguments": {}})
-        set_ = await _call(client, "manage_memory", {"operation": "settings.set", "arguments": {
-            "context": "conversation", "prominence": "light", "expected_revision": shown["revision"],
-        }})
+        # Two byte-identical `{}` calls in one window replay the first terminal:
+        # the only bare show here is the chat app's own.
+        set_ = await _call(client, "memory_settings", {
+            "change": {"involvement": "light"}, "context": "conversation",
+        })
         # A name that client detection does not know: the registry's context decides.
         chat_app = await _call(
-            client, "inspect_memory", {"operation": "settings.inspect", "arguments": {}},
+            client, "memory_settings", {},
             oauth_client="Acme Chat", client_context="conversation",
         )
-        stale = await _call(client, "manage_memory", {"operation": "settings.set", "arguments": {
-            "context": "conversation", "prominence": "off", "expected_revision": shown["revision"],
-        }})
-        cleared = await _call(client, "manage_memory", {"operation": "settings.clear", "arguments": {
-            "context": "conversation", "expected_revision": set_["revision"],
-        }})
-        return shown, set_, chat_app, stale, cleared
+        stale = await _call(client, "memory_settings", {
+            "change": {"involvement": "off"}, "context": "conversation",
+        })
+        cleared = await _call(client, "memory_settings", {
+            "reset": ["involvement"], "context": "conversation",
+        })
+        return set_, chat_app, stale, cleared
 
-    shown, set_, chat_app, stale, cleared = cell(scenario)
+    set_, chat_app, stale, cleared = cell(scenario)
 
-    assert shown["levels"] == {
-        "coding": {"level": "balanced", "source": "default"},
-        "conversation": {"level": "maximal", "source": "default"},
-    }
-    assert set_["levels"] == {
-        "coding": {"level": "balanced", "source": "default"},
-        "conversation": {"level": "light", "source": "preference:context"},
-    }
-    assert chat_app["context"] == "conversation"
-    assert chat_app["engagement"]["level"] == "light"
-    # A second writer holding the old revision cannot overwrite Home's choice.
-    assert stale["error"]["code"] == "PREFERENCE_CONFLICT"
-    assert cleared["levels"]["conversation"] == {"level": "maximal", "source": "default"}
+    def levels(reply):
+        item = next(s for s in reply["settings"] if s["name"] == "involvement")
+        return {item["applies"]: item["value"], **item["other_context"]}
+
+    assert "error" not in set_
+    assert levels(set_)["conversation"] == "light"
+    assert "error" not in chat_app
+    # The registry's declared context decides what the chat app gets: light in
+    # conversation, from the value Home set for that context.
+    assert levels(chat_app)["conversation"] == "light"
+    # memory_settings carries no copied revision: a same-session change sees the
+    # values its own show recorded, so it applies rather than conflicting.
+    assert "error" not in stale
+    assert levels(stale)["conversation"] == "off"
+    assert "error" not in cleared
+    assert levels(cleared)["conversation"] == "maximal"
 
 
 def test_home_sees_a_recall_with_the_notes_it_released_and_the_note_count_move(cell):

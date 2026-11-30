@@ -536,7 +536,7 @@ def test_the_compact_instructions_name_only_listed_tools_and_each_tool_shows_an_
         compact = await _call(client, "read_instructions", {"profile": "compact"})
         topic = await _call(client, "read_instructions", {"topic": "edit_plan_item"})
         door = await _call(client, "read_instructions", {"topic": "inspect_memory"})
-        inspected = await _call(client, "inspect_memory", {"operation": "settings.inspect"})
+        inspected = await _call(client, "inspect_memory", {"operation": "review.dispositions"})
         return compact, topic, door, inspected
 
     compact, topic, door, inspected = _session(build(), scenario)
@@ -548,7 +548,7 @@ def test_the_compact_instructions_name_only_listed_tools_and_each_tool_shows_an_
 
 def test_a_call_to_the_wrong_door_or_an_unknown_operation_is_refused_with_where_to_go(build) -> None:
     async def scenario(client):
-        wrong_door = await _call(client, "manage_memory", {"operation": "settings.inspect"})
+        wrong_door = await _call(client, "manage_memory", {"operation": "review.dispositions"})
         misspelt = await _call(client, "manage_memory", {"operation": "records.creat", "arguments": {}})
         return wrong_door, misspelt
 
@@ -587,11 +587,11 @@ def test_a_note_without_an_observation_is_refused_with_the_syntax_to_add(build, 
     assert _vault_text(vault, "Plain prose") == ""
 
 
-def test_a_family_disposition_set_through_the_write_door_shows_in_the_read_door(build) -> None:
+def test_a_notice_change_through_memory_settings_shows_in_the_read_door(build) -> None:
     async def scenario(client):
-        quiet = await _call(client, "manage_memory", {"operation": "review.set_family", "arguments": {
-            "ref": "exomem://review/family/prediction_window", "action": "quiet",
-            "why": "too_frequent: fires more than it helps"}})
+        quiet = await _call(client, "memory_settings", {
+            "change": {"notices": {"prediction_window": "quiet"}},
+            "why": "too_frequent: fires more than it helps"})
         listed = await _call(client, "inspect_memory", {"operation": "review.dispositions"})
         return quiet, listed
 

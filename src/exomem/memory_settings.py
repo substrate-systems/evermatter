@@ -57,8 +57,9 @@ STRUCTURE_SUGGESTIONS_MEANING: dict[str, str] = {  # nosemgrep: ep-word-dict -- 
     "off": "Evermatter does not suggest reorganising.",
 }
 
-#: The engagement contexts a `context` argument may name.
-CONTEXTS: tuple[str, ...] = ("conversation", "coding")
+#: The engagement contexts a `context` argument may name — `prominence`'s own
+#: closed list, so a new context can never be unreachable from this tool.
+from .prominence import CONTEXTS  # noqa: E402
 
 #: The envelope-backed settings: setting name -> (action class, meaning table).
 #: The classes and their ranges are `envelope`'s spec-fixed closed sets.
@@ -80,7 +81,7 @@ _REVISION = re.compile(r"(?:missing|[0-9a-f]{64})\Z")
 #: recorded by the leaf at every show, or a "rev:" preference revision seeded by
 #: a retried door call — so a later change is checked against it (design
 #: decision 5). Bounded: sessions are not reclaimable, so the map caps.
-_SHOWN: "OrderedDict[str, str]" = OrderedDict()
+_SHOWN: OrderedDict[str, str] = OrderedDict()
 _SHOWN_LIMIT = 1024
 
 
@@ -439,9 +440,18 @@ def _apply_change(vault_root: Path, change: dict[str, Any], context: str | None,
     for name, value in change.items():
         if name == "involvement":
             revision = prominence_preferences.inspect(vault_root)["revision"]
-            prominence_preferences.set_preference(
-                vault_root, value, revision, context=context
-            )
+            try:
+                prominence_preferences.set_preference(
+                    vault_root, value, revision, context=context
+                )
+            except ValueError as error:
+                # A writer landed between the fingerprint check and this write:
+                # answer with the level that won, never a bare ValueError.
+                current = prominence.levels()[context or _applied()]["level"]
+                raise OpError(
+                    "INVALID_SETTINGS_ARGUMENTS",
+                    f"the settings changed while the call ran; involvement is now {current}.",
+                ) from error
             prominence.refresh_request_preference(vault_root)
         elif name == "notices":
             store = review_state.ReviewStateStore(vault_root)
@@ -539,6 +549,11 @@ def op_memory_settings(
         raise OpError(
             "INVALID_SETTINGS_ARGUMENTS",
             "change and reset do not go in one call; send them separately.",
+        )
+    if reset is not None and why is not None:
+        raise OpError(
+            "INVALID_SETTINGS_ARGUMENTS",
+            "why is kept only with a notice change; send reset without it.",
         )
     if not change and not reset:
         if context is not None or why is not None:
