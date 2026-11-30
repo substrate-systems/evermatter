@@ -1223,11 +1223,12 @@ class _LinkProjector:
     # the visible page a value named, and the visible pages an ambiguous title matched.
     named_pages: dict[str, str] = dataclass_field(default_factory=dict)
     ambiguous_pages: dict[str, tuple[str, ...]] = dataclass_field(default_factory=dict)
-    # The label of the row that a canonical row ref names for this reader, or None when the reader may not read
-    # it. Only a creator that reads rows through a query session supplies it
-    # (`reference_resolution.row_labeller`); without one a row ref is withheld, as it was before rows resolved.
-    row_label: Callable[[tuple[str, str, str]], str | None] | None = None
-    named_rows: dict[str, str] = dataclass_field(default_factory=dict)
+    # The label of the row that a canonical row ref names for this reader, deferred until `resolve` shows it, or
+    # None when the reader may not read the row: a read only decides whether a link names a readable row. Only a
+    # creator that reads rows supplies it (`reference_resolution.row_labeller`, `row_labels.RowLabels`); without
+    # one a row ref is withheld, as it was before rows resolved.
+    row_label: Callable[[tuple[str, str, str]], Callable[[], str] | None] | None = None
+    named_rows: dict[str, Callable[[], str]] = dataclass_field(default_factory=dict)
 
     @classmethod
     def create(
@@ -1239,7 +1240,7 @@ class _LinkProjector:
         cold_index: ColdIndex = "walk",
         authorize_path: Callable[[str], bool] | None = None,
         visible_path: Callable[[str], bool] | None = None,
-        row_label: Callable[[tuple[str, str, str]], str | None] | None = None,
+        row_label: Callable[[tuple[str, str, str]], Callable[[], str] | None] | None = None,
         link_text: LinkText | None = None,
     ) -> _LinkProjector:
         # Keep the common numeric/event query path independent of vault-wide
@@ -1337,7 +1338,7 @@ class _LinkProjector:
         raw = value.strip()
         if self._allowed(raw):
             if raw in self.named_rows:
-                return LinkResolution("row", label=self.named_rows[raw])
+                return LinkResolution("row", label=self.named_rows[raw]())
             page = self.named_pages.get(raw)
             return LinkResolution("page", page) if page is not None else LinkResolution("none")
         candidates = self.ambiguous_pages.get(raw)

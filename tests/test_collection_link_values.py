@@ -20,6 +20,7 @@ from test_records_bulk_upsert import EVIDENCE, _evidence
 
 from exomem import structured_collections as collections
 from exomem.collection_store import connection, reference_index
+from exomem.collection_store.row_labels import RowLabels
 from exomem.governance import policy
 from exomem.governance.principal import owner_principal, request_scope
 from exomem.query_engine import reference_resolution, route, runtime
@@ -325,13 +326,21 @@ def test_a_row_ref_in_a_link_reads_only_for_a_reader_of_that_row(world):
     assert _rows_as(world, _external())["01"]["pages"] == refs[:1]
 
 
-def test_a_row_ref_resolves_to_the_label_of_a_row_the_reader_may_read_and_to_nothing_else(world, monkeypatch):
+@pytest.mark.parametrize("reader", ["session", "store"])
+def test_a_row_ref_resolves_to_the_label_of_a_row_the_reader_may_read_and_to_nothing_else(world, monkeypatch, reader):
+    """A version-1 query reads rows through its session and a flat read through the store writer; both label alike."""
     monkeypatch.setattr(connection, "store_path", lambda root: world.handle.path)
     refs = _row_refs_world(world)
     with world.read_collection(LOG, facade_profile="records") as manifest:
         pass
 
     def resolve(who, ref):
+        if reader == "store":
+            with request_scope(who), world.read_collection(LOG, facade_profile="records"):
+                operation = world._operation
+                return _LinkProjector.create(
+                    world.root, manifest, policy=operation.policy, authorize_path=operation.allows_file,
+                    row_label=RowLabels(world)).resolve(ref)
         with request_scope(who), runtime.read_session(world.root, world.handle.path) as session:
             operation = session._authorization
             return _LinkProjector.create(

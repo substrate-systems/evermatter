@@ -28,7 +28,10 @@ from test_records_bulk_upsert import EVIDENCE, _evidence
 from exomem import page_citations, planning, query_data, record_memory
 from exomem import structured_collections as collections
 from exomem.collection_store import connection
+from exomem.collection_store.governance import OperationAuthorization
 from exomem.collection_store.preview import preview_store
+from exomem.collection_store.types import CollectionTypeError
+from exomem.collection_store.writer import CollectionWriter
 from exomem.governance.principal import owner_principal, request_scope
 
 ALPHA_REF = f"exomem://memory/{ALPHA}"
@@ -132,6 +135,14 @@ def test_a_planning_query_links_a_restricted_reader_to_a_row_it_may_read(world):
     assert result["rows"][0]["results"] == [ALPHA_REF, ROW_REF]
 
 
+def withhold_row(store, ref):
+    """Withhold the row that `ref` names from `_external()` readers."""
+    write_scope(store.root, paths="Unrelated/**")
+    scope = store.root / "Knowledge Base/_Governance/scopes/patterns.yaml"
+    scope.write_text(scope.read_text() + f'refs: ["{ref}"]\n')
+    write_rule(store.root, ceiling=0)
+
+
 def test_a_planning_query_gives_a_restricted_reader_no_ref_to_a_row_withheld_from_them(world):
     """The row lookup must decide each row as a session does, or a guest would read refs to every row."""
     withhold_row(world, ROW_REF)
@@ -142,12 +153,36 @@ def test_a_planning_query_gives_a_restricted_reader_no_ref_to_a_row_withheld_fro
     assert K1 not in json.dumps(result)
 
 
-def withhold_row(store, ref):
-    """Withhold the row that `ref` names from `_external()` readers."""
-    write_scope(store.root, paths="Unrelated/**")
-    scope = store.root / "Knowledge Base/_Governance/scopes/patterns.yaml"
-    scope.write_text(scope.read_text() + f'refs: ["{ref}"]\n')
-    write_rule(store.root, ceiling=0)
+def test_a_planning_query_reads_a_ref_to_a_collection_that_cannot_be_read_as_withheld(world, monkeypatch):
+    """Only a missing collection read as withheld, so one linked collection that could not be read failed the query."""
+    plan_item(world, results=["Alpha", ROW_REF])
+    read = CollectionWriter._collection_manifest
+
+    def broken(writer, row):
+        if row["collection_id"] == LOG:
+            raise CollectionTypeError("COLLECTION_TYPE_VERSION_MISMATCH", "collection type differs from release")
+        return read(writer, row)
+
+    monkeypatch.setattr(CollectionWriter, "_collection_manifest", broken)
+    with request_scope(_external()), preview_store(world.root, world.handle):
+        result = planning.query(world.root, PLAN)
+    assert result["rows"][0]["results"] == [ALPHA_REF]
+
+
+def test_a_planning_query_decides_each_linked_row_when_they_cannot_be_decided_together(world, monkeypatch):
+    """A batch that stopped withheld every row it asked for, so a guest lost refs to rows it may read."""
+    plan_item(world, results=["Alpha", ROW_REF])
+    together = OperationAuthorization.released_rows
+
+    def stopped(operation, cid, row_ids):
+        if cid == LOG:
+            raise collections.CollectionError("RELEASE_LIMIT", "too many rows to decide together")
+        return together(operation, cid, row_ids)
+
+    monkeypatch.setattr(OperationAuthorization, "released_rows", stopped)
+    with request_scope(_external()), preview_store(world.root, world.handle):
+        result = planning.query(world.root, PLAN)
+    assert result["rows"][0]["results"] == [ALPHA_REF, ROW_REF]
 
 
 def statements_of_a_planning_query(store, who):
