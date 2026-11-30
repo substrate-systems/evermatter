@@ -17,7 +17,7 @@
 
 - [ ] 3.1 Add `parent_of`, `child_of` and `sibling_of` to the core relations pack.
 
-## 4. Teaching (decisions 3, 4 and 8)
+## 4. Teaching (decisions 3, 4, 8 and 9)
 
 - [ ] 4.1 Teach the owner's page, the relation direction, the full record and the `find` lookup in the skill scaffold's People section and relation guidance.
 - [ ] 4.2 Change the untyped-relation refusal remediation in `relation_barrier.py` to name the owner's page.

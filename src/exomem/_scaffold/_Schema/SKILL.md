@@ -39,7 +39,8 @@ field: see [page-types](references/page-types.md).
 Name a specific relation on every edge. When none fits, propose a new relation type;
 a plain link is the last resort, and a write that adds the generic relation is refused.
 Between any two entity pages, concepts included, a plain link is refused too: name how they
-relate, or leave the link out.
+relate, or leave the link out. A person who relates to the user takes a typed relation to the
+owner's own page (`owner_page`): see [writing](references/writing.md#people-and-the-owners-page).
 Use product tools so validation, indexes, logs, and provenance stay governed.
 
 ## Loading the tools
