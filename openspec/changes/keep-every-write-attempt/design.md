@@ -46,7 +46,7 @@ Non-goals:
 These rulings change or extend an operator decision. Each is open to challenge.
 
 - **The inline absorb is the whole wait.** One deadline, W from entry, bounds the contention wait, the capture line and the store's `take_before`. An interactive save never queues, so no replay can land after the call answered (decision 4). This replaces an earlier shape in which a busy save queued and the call waited on its row.
-- **The synchronous answer ships behind one switch, off by default.** Under a store hold longer than W the answer is busy, where `unify-durable-write-receipts` queues the save and it lands later. The shorter budget fits "subsecond" only if holds shrink, so the switch turns on by default only after the measurement gate passes and the hold-shortening changes land (Load target and Prerequisites).
+- **The synchronous answer ships behind one switch, off by default.** This is an author ruling, and the proposal's open question offers the operator the alternative of shipping it on now. Under a store hold longer than W the answer is busy, where `unify-durable-write-receipts` queues the save and it lands later. The shorter budget fits "subsecond" only if holds shrink, so the switch turns on by default only after the measurement gate passes and the hold-shortening changes land (Load target and Prerequisites).
 - **A busy answer releases its retry binding.** The seam deletes the save's idempotency claim, so an identical resend runs. A retained busy outcome would answer every resend with the same refusal for 600 s (decision 4).
 - **Early receipts mode keeps its queued receipt.** It is opt-in and off by default. Its purpose is the accepted reference before dispatch, which the inline shape removes, and keeping it needs no change to `unify-durable-write-receipts`' early path (decision 4).
 - **An identical resend settles any kept row.** The packet named busy rows. The lookup key of decision 3 (scope, command, argument digest) is the same for every kept row, so the rule covers them all and adds no second key (decision 15).
@@ -142,7 +142,7 @@ In the serving process, a covered save answers with its own outcome within the a
 
 One exception exists: a save whose store request the store took and that outlives the ceiling C (below).
 
-**The switch.** The synchronous answer sits behind one switch, `EXOMEM_SYNCHRONOUS_SAVE_ANSWER`, off by default until the measurement gate passes (Load target) and the hold-shortening changes land (Prerequisites). Off, a busy covered save behaves as `unify-durable-write-receipts` specifies: the intake queues it and answers an accepted reference. On, this decision holds. The switch gates only the budget, the ceiling and the no-queue rule. Kept rows, redeem, the caps and the open receipt of decision 5 do not depend on it.
+**The switch.** The synchronous answer sits behind one switch, `EXOMEM_SYNCHRONOUS_SAVE_ANSWER`, off by default until the measurement gate passes (Load target) and the hold-shortening changes land (Prerequisites). Off, a busy covered save behaves as `unify-durable-write-receipts` specifies: the intake queues it and answers an accepted reference. On, this decision holds. The switch gates only the budget, the ceiling, the no-queue rule and the W cap on stdio and the CLI. Kept rows, redeem, the caps and the open receipt of decision 5 do not depend on it.
 
 **An interactive save never queues.** One deadline, W from entry, bounds every wait of the call:
 
@@ -152,7 +152,7 @@ One exception exists: a save whose store request the store took and that outlive
 
 The intake wait and the 40 s capture wait govern no interactive save. The store already removes a request that it has not taken at its deadline (`collection_store/runtime.py:1709-1745`), so past W the call has nothing in the line, nothing in the store and nothing in the queue.
 
-**Started means taken.** A request has started when the store took it: `request.taken`, set under the store's condition. Waiting in the line, holding a worker or sitting in the absorb is not started.
+**Started means taken.** A request has started when the store took it: `request.taken`, set under the store's condition. Waiting in the line, holding a worker or sitting in the absorb is not started. A covered save that does not route to the store (`store_runtime.route` returns `None`, `writer_lease.py:9546-9550`, as for a file-backed collection) has started once it holds the boundary, and it runs to its end; W bounds only its wait for the boundary.
 
 - **Taken before W.** The call waits for the request to end, up to the ceiling C from entry (`EXOMEM_SAVE_ANSWER_CEILING_MS`, 3000 ms by default). An outcome inside C is the reply: applied, or refused with its kept reference. Past C the call writes the open receipt and replies "Not confirmed yet" (decision 5).
 - **Not taken by W.** The store drops the request. The call answers busy. It writes the kept row by the upsert of decision 3 and deletes its idempotency claim, then replies. It queues no intake row, so nothing can apply later.
@@ -172,7 +172,7 @@ The agent-facing shape is agreed with the owner of `make-agent-calls-hard-to-mis
 - The parked-writer cap is process-wide, half the tool worker pool (`_capture_waiter_cap`, `writer_lease.py:5248-5275`), and has no share per login today. This change adds one: each login holds at most 2 slots, configuration (`EXOMEM_SAVE_ABSORB_PER_LOGIN`). One login's excess saves answer busy at once, so a login that saves faster than the others never takes their slots.
 - The absorb holds a tool worker, from the shared pool of 8 by default (`command_surface.py:178`, `runtime_resources.py:88`), for at most W. The process cap bounds how many hold one at once, so reads keep the rest of the pool. Past the cap a save answers busy and holds none.
 
-**Stdio and the CLI.** They run no drainer, so they get no queue, no notice and no kept-row wait. W caps their absorb as it caps the serving process's: a keyed write there absorbs up to W, where today it absorbs up to 40 s, and then answers the busy refusal with its content kept. The in-process caller that sets `absorb_unkeyed` is bound by W the same way. A Cloud cell runs the drainer and the same shape: a busy save there gets the busy refusal with its content kept, where it used to get a receipt to poll. Its notice and the person's settlement still wait for the gateway assertion (decision 19).
+**Stdio and the CLI.** They run no drainer, so they get no queue, no notice and no kept-row wait. With the switch on, W caps their absorb as it caps the serving process's; off, they keep today's absorb: a keyed write there absorbs up to W, where today it absorbs up to 40 s, and then answers the busy refusal with its content kept. The in-process caller that sets `absorb_unkeyed` is bound by W the same way. A Cloud cell runs the drainer and the same shape: a busy save there gets the busy refusal with its content kept, where it used to get a receipt to poll. Its notice and the person's settlement still wait for the gateway assertion (decision 19).
 
 **Early receipts mode and heavy work keep their queue.** Early receipts mode (`EXOMEM_EARLY_WRITE_RECEIPTS`, off by default) queues every covered save before dispatch and answers the accepted reference, as `unify-durable-write-receipts` specifies. It is an opt-in mode outside this budget. The inline shape would remove its one purpose, an accepted reference before dispatch, and keeping it is the smaller change. Explicit heavy work keeps its queue the same way. The drainer and the intake queue remain only for open receipts, explicit heavy work and early receipts mode. With the switch on and early receipts mode on, early receipts mode decides.
 
@@ -640,6 +640,8 @@ The gate is a measurement. Every step runs on a generated vault of 20,000 pages 
 2. Land the pending-batch outcome work first. It adds these scenarios to the `unify-durable-write-receipts` delta:
    - "A save that applies only part of its content settles failed" (`unapplied`, `SAVE_INCOMPLETE`);
    - "A save whose prepared basis moved is retried" (`COLLECTION_STORE_BASIS_MOVED`);
+   - "A save whose pinned guard moved keeps its stale refusal";
+   - "A change to the collection's own pages does not refuse a save";
    - "A link value that names no page yet comes first".
 
    This change's MODIFIED blocks carry those scenarios unchanged.
