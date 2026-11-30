@@ -1125,11 +1125,10 @@
     }
   },
   "read_page": {
-    "description": "Read one page by title or id. part units lists observations with the ids the edit tools take; ids change on edit, so read again before a second edit.",
+    "description": "Read one page by title, id or save ref. part units lists observations with the ids the edit tools take; ids change on edit, so read again before a second edit.",
     "inputSchema": {
       "properties": {
         "page": {
-          "description": "Page title or id.",
           "type": "string"
         },
         "part": {
@@ -1148,7 +1147,7 @@
         },
         "options": {
           "type": "object",
-          "description": "Rare settings: links, frontmatter_only, include_raw, unit_ref, offset, expand_embeds, relationship_limit, relationship_after."
+          "description": "Rare settings: links, frontmatter_only, include_raw, unit_ref, offset, expand_embeds, relationship_limit, relationship_after, pending_write_refs."
         }
       },
       "required": [
@@ -1178,7 +1177,7 @@
         },
         "continuity": {
           "type": "string",
-          "description": "The continuity value of your last recall in this conversation, unchanged; omit in a new one."
+          "description": "Your last recall's continuity value, unchanged; omit in a new conversation."
         },
         "anchor": {
           "type": "string",
@@ -1190,15 +1189,15 @@
         },
         "client": {
           "type": "string",
-          "description": "Your application's name, lowercase. Optional."
+          "description": "Your application's name, lowercase."
         },
         "session": {
           "type": "string",
-          "description": "Your conversation id, if any. Optional."
+          "description": "Your conversation id, if any."
         },
         "workspace": {
           "type": "string",
-          "description": "Your project, if any. Optional."
+          "description": "Your project, if any."
         },
         "conversation": {
           "additionalProperties": false,
@@ -1236,7 +1235,7 @@
               "type": "array"
             },
             "refs": {
-              "description": "Canonical page references already read.",
+              "description": "Canonical page refs already read.",
               "items": {
                 "maxLength": 1024,
                 "type": "string"
@@ -1270,12 +1269,18 @@
         },
         "response_detail": {
           "default": "compact",
-          "description": "compact (default) returns what you need; full adds diagnostics for debugging.",
+          "description": "compact (default) fits most calls; full adds debugging diagnostics.",
           "enum": [
             "compact",
             "full"
           ],
           "type": "string"
+        },
+        "pending_write_refs": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         }
       },
       "type": "object"
@@ -1595,7 +1600,7 @@
         },
         "options": {
           "type": "object",
-          "description": "Rare settings: mode, rerank, scope, relations, categories, kinds."
+          "description": "Rare settings: mode, rerank, scope, relations, categories, kinds, pending_write_refs."
         },
         "deep": {
           "type": "boolean",
