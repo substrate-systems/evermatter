@@ -129,6 +129,67 @@ def test_the_corpus_a_commit_advances_equals_a_build_from_nothing(warm, writer, 
     assert dict(structural.unparsed_titles) == dict(cold.unparsed_titles)
 
 
+def dispatched_move(root, path):
+    """A move as a client asks for it: the dispatcher holds the boundary for the whole command."""
+    from exomem import product_invoke
+
+    product_invoke.invoke_product("manage_memory_file", {
+        "operation": "move", "old_path": path, "new_path": f"{path.rpartition('/')[0]}/Moved Probe.md",
+    }, vault_root=root, expose_tier2=True)
+
+
+def dispatched_edit(root, path):
+    from exomem import product_invoke
+
+    product_invoke.invoke_product("edit_memory", {
+        "path": path, "why": "the cost of an edit",
+        "operation": {"kind": "replace_string", "old_string": "Revision 0", "new_string": "Revision 1"},
+    }, vault_root=root)
+
+
+@pytest.mark.parametrize("save", [
+    pytest.param(dispatched_move, id="dispatched-move"),
+    pytest.param(move, id="library-move"),
+    pytest.param(dispatched_edit, id="dispatched-edit"),
+])
+def test_a_save_after_an_access_policy_change_rebuilds_the_corpus_before_it_takes_the_boundary(  # noqa: F811
+    warm, writer, monkeypatch, save,
+):
+    """Defect (2026-11-30): after the access policy changed, a move rebuilt the whole corpus context and enriched
+    every page again while it held the mutation boundary, so every other write waited for both. A save after that
+    change rebuilds them first; under the boundary it only reads them and enriches the pages that it changes."""
+    from exomem import access, writer_lease
+
+    probe = create(warm, "Probe page")
+    earlier = create(warm, "Earlier probe")
+    # An earlier move, so the enrichment that a move reads is cached, as in a service that has run one.
+    commands.op_move_file(warm, earlier, f"{earlier.rpartition('/')[0]}/Earlier moved.md")
+    pages = len(semantic_contract.build_corpus_context(warm).pages)
+    census = semantic_contract._config_census(warm)
+    access.access_config_path(warm).write_text("excluded: ['Unrelated/**']\n", encoding="utf-8")
+    assert semantic_contract._config_census(warm) != census, "the corpus did not see the policy change"
+
+    manager = writer_lease.active_manager()
+    under_boundary = {"built": 0, "enriched": 0}
+    build, enrich = semantic_contract._build_corpus_context_uncached, semantic_contract.enrich_page_state
+
+    def building(*args, **kwargs):
+        under_boundary["built"] += manager.holds_mutation_boundary(warm)
+        return build(*args, **kwargs)
+
+    def enriching(*args, **kwargs):
+        under_boundary["enriched"] += manager.holds_mutation_boundary(warm)
+        return enrich(*args, **kwargs)
+
+    monkeypatch.setattr(semantic_contract, "_build_corpus_context_uncached", building)
+    monkeypatch.setattr(semantic_contract, "enrich_page_state", enriching)
+    save(warm, probe)
+
+    assert under_boundary["built"] == 0, under_boundary
+    # Only the pages that the save changes, never a pass over every page.
+    assert under_boundary["enriched"] < pages // 4, (under_boundary, pages)
+
+
 def test_the_writers_resolver_equals_one_built_from_the_store_and_one_from_the_drained_disk(
     warm, writer, monkeypatch,  # noqa: F811
 ):

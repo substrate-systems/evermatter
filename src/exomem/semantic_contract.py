@@ -4257,8 +4257,8 @@ def warm_writer_enrichment(vault_root: Path) -> None:
     """Fill the enrichment memo under each key that a writer's preflight reads.
 
     Without it the first write after a start enriches every page itself. A creation's structural
-    check supplies no registries. An edit and a creation's relation review supply
-    `corpus_registry_overrides`, which only an armed vault fills, so an armed vault needs two builds.
+    check supplies no registries. A move's preflight supplies the loaded registries in every vault,
+    and so do an edit and a creation's relation review in an armed vault (`corpus_registry_overrides`).
     """
     if not corpus_context_cache_enabled():
         return  # With no memo to fill, a build would enrich every page and keep nothing.
@@ -4268,14 +4268,49 @@ def warm_writer_enrichment(vault_root: Path) -> None:
     # An owner-local warm-up. Unbound, an armed vault's caller may not load the public registries,
     # and its build withholds pages, so it keeps no memo.
     with library_scope():
-        registry, language = corpus_registry_overrides(
-            root,
-            relation_registry.load_registry(root),
-            semantic_language_registry.load_registry(root),
-        )
+        registry = relation_registry.load_registry(root)
+        language = semantic_language_registry.load_registry(root)
         build_corpus_context_with_census(root)
-        if registry is not None or language is not None:
-            build_corpus_context_with_census(root, registry=registry, language_registry=language)
+        build_corpus_context_with_census(root, registry=registry, language_registry=language)
+
+
+def warm_writer_corpus_before_boundary(vault_root: Path, *, build_missing: bool = True) -> None:
+    """Build a corpus context that a configuration change retired, or that no cache holds, before a write
+    takes the mutation boundary.
+
+    A write's preflight reads the corpus context. Under the boundary, a cached context that only page changes
+    left behind is patched by those pages, but one that is missing or whose configuration inputs changed
+    (`_markdown_census_delta` gives no page delta) is built from nothing and every page is enriched again,
+    while every other write waits. This builds it first, with no boundary held. A context built here that a
+    commit outruns is confirmed or patched by the preflight's own census check, as any cached context is.
+    `build_missing=False` leaves a missing context alone, for a caller that does not know whether the write
+    reads one: a process that has built none, such as a one-shot CLI write, then pays nothing.
+    Best effort: a failure here only means that the write builds where it did before.
+    """
+    if not corpus_context_cache_enabled():
+        return
+    from . import mutation_lock
+
+    if mutation_lock.current_thread_holds_boundary():
+        return  # The preflight builds under this hold either way.
+    root = Path(vault_root)
+    try:
+        with _CORPUS_CONTEXT_CACHE_LOCK:
+            entry = _CORPUS_CONTEXT_CACHE.get(_corpus_cache_key(root))
+        if entry is None and not build_missing:
+            return
+        if entry is not None:
+            config = _config_census(root)
+            # An unreadable census proves nothing either way; the preflight decides as it did.
+            if config is None or _without_store_revision(config) == _without_store_revision(
+                _stored_config_census(entry[0])
+            ):
+                return
+        warm_writer_enrichment(root)
+    except AssertionError:
+        raise
+    except Exception as error:  # noqa: BLE001 - a best-effort warm never refuses a write
+        log.warning("semantic corpus pre-boundary warm failed: %s", type(error).__name__)
 
 
 def build_corpus_context_with_census(

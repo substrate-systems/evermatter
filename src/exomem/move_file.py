@@ -39,6 +39,7 @@ from . import (
     pointer_write,
     recap_folder,
     reserved_paths,
+    semantic_contract,
     semantic_index,
     semantic_writes,
     source_custody,
@@ -742,6 +743,8 @@ def move_file(
     manager = writer_lease.active_manager()
     validate_only = validate_only or preview
     boundary = manager.consistency_guard if validate_only else manager.mutation_guard
+    # The preflight below reads the corpus context under the boundary; a cold build runs here instead.
+    semantic_contract.warm_writer_corpus_before_boundary(vault_root)
     # Protect semantic creation and rollback, then release before standalone index fan-out.
     with ExitStack() as mutation_context, ExitStack() as originals_context:
         mutation_context.enter_context(boundary(vault_root, operation="move_file"))
