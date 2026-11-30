@@ -1,0 +1,451 @@
+"""The plain `memory_settings` tool: show, change, reset, the session guard and the moved door operations."""
+
+from __future__ import annotations
+
+import pytest
+
+from exomem import commands, memory_settings, prominence_preferences, public_surface, writer_lease
+from exomem.cli_ops import OpError
+from exomem.governance.principal import RequestPrincipal, request_scope
+
+
+@pytest.fixture
+def vault(tmp_path, monkeypatch):
+    from exomem.init import init_vault
+
+    vault = tmp_path / "cell"
+    init_vault(vault)
+    monkeypatch.setenv("EXOMEM_CONFIG_PATH", str(tmp_path / "machine.json"))
+    for key in ("EXOMEM_PROMINENCE", "EXOMEM_SURFACE", "EXOMEM_HOSTED_CELL"):
+        monkeypatch.delenv(key, raising=False)
+    return vault
+
+
+@pytest.fixture
+def principal():
+    return RequestPrincipal("principal:alice", surface="mcp")
+
+
+@pytest.fixture(autouse=True)
+def shown_guard():
+    memory_settings._SHOWN.clear()
+    yield
+    memory_settings._SHOWN.clear()
+
+
+def _command():
+    found = next((c for c in commands.PRODUCT_COMMANDS if c.name == "memory_settings"), None)
+    assert found is not None, "the agent surface needs the plain settings command"
+    return found
+
+
+def _invoke(vault, **kwargs):
+    """Dispatch like the MCP seam: the implicit retry scope reaches writes only."""
+    command = _command()
+    implicit = (
+        "test-session"
+        if not commands.invocation_is_read_only(command, kwargs)
+        else None
+    )
+    return writer_lease.invoke_command(
+        command, vault, implicit_idempotency_scope=implicit, **kwargs
+    )
+
+
+def _setting(show, name):
+    return next(item for item in show["settings"] if item["name"] == name)
+
+
+def test_the_surface_lists_memory_settings_and_drops_the_five_operations():
+    surface = public_surface.public_surface()
+    assert "memory_settings" in surface.tools
+    moved = {"settings.inspect", "settings.set", "settings.clear",
+             "review.set_family", "review.set_envelope"}
+    for door, operations in surface.doors.items():
+        assert moved.isdisjoint(operations), (door, moved & set(operations))
+
+
+def test_a_bare_call_shows_the_settings_and_the_state(principal, vault):
+    with request_scope(principal):
+        show = _invoke(vault)
+    assert show["user_summary"]
+    names = [item["name"] for item in show["settings"]]
+    assert names == [
+        "involvement", "notices", "saving_without_asking",
+        "link_suggestions", "structure_suggestions",
+    ]
+    involvement = _setting(show, "involvement")
+    assert involvement["value"] in memory_settings.INVOLVEMENT_MEANING
+    assert involvement["meaning"] == memory_settings.INVOLVEMENT_MEANING[involvement["value"]]
+    assert involvement["choices"] == memory_settings.INVOLVEMENT_MEANING
+    assert involvement["applies"] in memory_settings.CONTEXTS
+    assert _setting(show, "notices")["choices"] == memory_settings.NOTICE_MEANING
+    saving = _setting(show, "saving_without_asking")
+    assert saving["choices"] == memory_settings.SAVING_WITHOUT_ASKING_MEANING
+    assert _setting(show, "link_suggestions")["choices"] == memory_settings.LINK_SUGGESTIONS_MEANING
+    assert (
+        _setting(show, "structure_suggestions")["choices"]
+        == memory_settings.STRUCTURE_SUGGESTIONS_MEANING
+    )
+    assert isinstance(show["state"], list)
+    serialized = str(show)
+    assert "revision" not in serialized and "receipt" not in serialized
+
+
+def test_an_involvement_change_applies_and_replies_with_the_show(principal, vault):
+    with request_scope(principal):
+        reply = _invoke(vault, change={"involvement": "light"})
+    assert _setting(reply, "involvement")["value"] == "light"
+    assert reply["replaced"]["involvement"] != "light"
+    with request_scope(principal):
+        assert prominence_preferences.inspect(vault)["stored"] == "light"
+
+
+def test_a_notice_change_records_the_intentional_reason_and_the_why(principal, vault):
+    import exomem.review_state as review_state
+
+    with request_scope(principal):
+        reply = _invoke(vault, change={"notices": {"activation-naming": "quiet"}}, why="too noisy")
+    assert _setting(reply, "notices")["value"]["activation-naming"] == "quiet"
+    record = review_state.ReviewStateStore(vault).load()["dispositions"]["activation-naming"]
+    assert record["disposition"] == "quiet"
+    assert record["reason"] == "intentional"
+    assert record["why"] == "intentional: too noisy"
+
+
+def test_a_notice_change_to_an_unregistered_family_is_refused(principal, vault):
+    with request_scope(principal):
+        with pytest.raises(OpError) as error:
+            _invoke(vault, change={"notices": {"no-such-family": "quiet"}})
+    assert error.value.code == "INVALID_SETTINGS_ARGUMENTS"
+
+
+def test_change_and_reset_together_are_refused(principal, vault):
+    with request_scope(principal):
+        with pytest.raises(OpError) as error:
+            _invoke(vault, change={"involvement": "off"}, reset=["notices"])
+    assert error.value.code == "INVALID_SETTINGS_ARGUMENTS"
+    assert "separately" in error.value.message
+    with request_scope(principal):
+        assert prominence_preferences.inspect(vault)["stored"] is None
+
+
+def test_a_stale_change_is_refused_with_the_current_values_and_a_retry(principal, vault, monkeypatch):
+    monkeypatch.setattr("exomem.command_surface.mcp_session_id", lambda: "session-a")
+    with request_scope(principal):
+        _invoke(vault)  # the show this session's guard records
+        stored = prominence_preferences.inspect(vault)["revision"]
+        prominence_preferences.set_preference(vault, "balanced", stored)
+        with pytest.raises(OpError) as error:
+            _invoke(vault, change={"involvement": "maximal"})
+    assert error.value.code == "SETTINGS_STALE"
+    assert "balanced" in error.value.message
+    assert error.value.details["retry_call"] == {"change": {"involvement": "maximal"}}
+    assert error.value.details["retry_same"] is True
+    # Nothing changed, and the refusal's own show re-armed the guard.
+    with request_scope(principal):
+        assert prominence_preferences.inspect(vault)["stored"] == "balanced"
+        reply = _invoke(vault, change={"involvement": "maximal"})
+    assert _setting(reply, "involvement")["value"] == "maximal"
+
+
+def test_a_show_after_a_change_inside_the_retry_window_runs_live(principal, vault, monkeypatch):
+    """Show, change, show in one second: the second show reports the new value."""
+    monkeypatch.setattr("exomem.command_surface.mcp_session_id", lambda: "session-r")
+    with request_scope(principal):
+        _invoke(vault)
+        _invoke(vault, change={"involvement": "light"})
+        second = _invoke(vault)
+    assert _setting(second, "involvement")["value"] == "light"
+
+
+def test_two_identical_shows_both_run_the_leaf(principal, vault, monkeypatch):
+    """A show is a read: no implicit retry scope, so nothing replays the first reply."""
+    monkeypatch.setattr("exomem.command_surface.mcp_session_id", lambda: "session-s")
+    fingerprints = []
+    real = memory_settings._fingerprint
+
+    def counted(vault_root):
+        fingerprints.append(real(vault_root))
+        return fingerprints[-1]
+
+    monkeypatch.setattr(memory_settings, "_fingerprint", counted)
+    with request_scope(principal):
+        _invoke(vault)
+        _invoke(vault)
+    assert len(fingerprints) == 2
+
+
+def test_an_identical_change_inside_the_retry_window_applies_once(principal, vault, monkeypatch):
+    """A change stays a write: its identical retry replays the stored terminal."""
+    monkeypatch.setattr("exomem.command_surface.mcp_session_id", lambda: "session-t")
+    writes = []
+    real = prominence_preferences.set_preference
+
+    def counted(*args, **kwargs):
+        writes.append(1)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(prominence_preferences, "set_preference", counted)
+    with request_scope(principal):
+        first = _invoke(vault, change={"involvement": "light"})
+        second = _invoke(vault, change={"involvement": "light"})
+    assert len(writes) == 1
+    assert second == {**first, "replayed": True}
+
+
+def test_a_change_without_an_earlier_show_applies_and_reports_what_it_replaced(principal, vault, monkeypatch):
+    monkeypatch.setattr("exomem.command_surface.mcp_session_id", lambda: "session-b")
+    with request_scope(principal):
+        prominence_preferences.set_preference(vault, "off", prominence_preferences.inspect(vault)["revision"])
+        reply = _invoke(vault, change={"involvement": "light"})
+    assert _setting(reply, "involvement")["value"] == "light"
+    assert reply["replaced"]["involvement"] == "off"
+
+
+def test_a_reset_returns_a_context_to_its_default(principal, vault, monkeypatch):
+    monkeypatch.setattr("exomem.command_surface.mcp_session_id", lambda: "session-c")
+    with request_scope(principal):
+        revision = prominence_preferences.inspect(vault)["revision"]
+        prominence_preferences.set_preference(vault, "light", revision)
+        revision = prominence_preferences.inspect(vault)["revision"]
+        prominence_preferences.set_preference(vault, "maximal", revision, context="coding")
+        reply = _invoke(vault, reset=["involvement"], context="coding")
+        contexts = prominence_preferences.inspect(vault)["contexts"]
+    assert "coding" not in contexts
+    assert _setting(reply, "involvement")["value"] == "light"
+    assert reply["replaced"]["involvement"] == "maximal"
+
+
+def test_saving_without_asking_change_and_reset(principal, vault):
+    from exomem import envelope
+
+    with request_scope(principal):
+        reply = _invoke(vault, change={"saving_without_asking": "advisory"})
+    assert _setting(reply, "saving_without_asking")["value"] == "advisory"
+    assert envelope.resolved()["classes"]["proactive_capture"]["disposition"] == "advisory"
+    with request_scope(principal):
+        reply = _invoke(vault, reset=["saving_without_asking"])
+    assert _setting(reply, "saving_without_asking")["value"] != "advisory"
+    with request_scope(principal):
+        with pytest.raises(OpError):
+            _invoke(vault, change={"saving_without_asking": "telepathic"})
+
+
+@pytest.mark.parametrize(
+    "door,operation,arguments,retry_call",
+    [
+        ("inspect_memory", "settings.inspect", {}, {}),
+        ("manage_memory", "settings.set",
+         {"prominence": "light", "context": "coding"},
+         {"change": {"involvement": "light"}, "context": "coding"}),
+        ("manage_memory", "settings.clear",
+         {"context": "coding"},
+         {"reset": ["involvement"], "context": "coding"}),
+        ("manage_memory", "review.set_family",
+         {"ref": "exomem://review/family/activation-naming", "action": "quiet", "why": "x"},
+         {"change": {"notices": {"activation-naming": "quiet"}}, "why": "x"}),
+        ("manage_memory", "review.set_envelope",
+         {"ref": "exomem://envelope/proactive_capture", "action": "advisory"},
+         {"change": {"saving_without_asking": "advisory"}}),
+        ("manage_memory", "review.set_envelope",
+         {"ref": "exomem://envelope/proactive_capture", "action": "reset"},
+         {"reset": ["saving_without_asking"]}),
+        ("manage_memory", "review.set_envelope",
+         {"ref": "exomem://envelope/link_acceptance", "action": "advisory"},
+         {"change": {"link_suggestions": "advisory"}}),
+        ("manage_memory", "review.set_envelope",
+         {"ref": "exomem://envelope/structural_suggestions", "action": "reset"},
+         {"reset": ["structure_suggestions"]}),
+        # A class the tool does not carry retries as a bare memory_settings call.
+        ("manage_memory", "review.set_envelope",
+         {"ref": "exomem://envelope/disclosure", "action": "silent"},
+         {}),
+    ],
+)
+def test_a_moved_operation_refuses_with_a_memory_settings_retry(
+    door, operation, arguments, retry_call, vault, principal
+):
+    surface = public_surface.public_surface()
+    with request_scope(principal):
+        with pytest.raises(OpError) as error:
+            surface.resolve(
+                door, {"operation": operation, "arguments": arguments},
+                commands.PRODUCT_COMMANDS, strict=True, passthrough=frozenset(),
+            )
+    moved = error.value
+    assert moved.code == "SETTINGS_OPERATION_MOVED"
+    assert moved.command is not None and moved.command.name == "memory_settings"
+    assert moved.details["retry_call"] == retry_call
+    # The retry spells as a memory_settings call on this surface.
+    from exomem import agent_refusal, capabilities
+
+    descriptor = capabilities.ActiveSurfaceDescriptor(
+        surface="mcp", profile="test", tier2_enabled=False,
+        product_commands=("memory_settings",), tool_shape="public",
+    )
+    with capabilities.active_surface(descriptor):
+        body = agent_refusal.reply(
+            moved.as_public_dict(), moved, command="memory_settings",
+            called=moved.arguments, parameters=(), write=door == "manage_memory",
+            full=False, envelope={},
+        )
+    retry = body["error"]["retry"]
+    assert retry["tool"] == "memory_settings"
+    if retry_call:
+        assert retry["arguments"] == retry_call
+
+
+def test_a_retried_settings_set_seeds_the_guard_with_its_revision(vault, principal, monkeypatch):
+    monkeypatch.setattr("exomem.command_surface.mcp_session_id", lambda: "session-d")
+    surface = public_surface.public_surface()
+    revision = "a" * 64
+    with request_scope(principal):
+        with pytest.raises(OpError):
+            surface.resolve(
+                "manage_memory",
+                {"operation": "settings.set",
+                 "arguments": {"prominence": "light", "expected_revision": revision}},
+                commands.PRODUCT_COMMANDS, strict=True, passthrough=frozenset(),
+            )
+    assert memory_settings.shown("session-d") == f"rev:{revision}"
+
+
+def test_the_moved_refusal_changes_nothing(vault, principal):
+    surface = public_surface.public_surface()
+    with request_scope(principal):
+        before = prominence_preferences.inspect(vault)["revision"]
+        with pytest.raises(OpError):
+            surface.resolve(
+                "manage_memory",
+                {"operation": "settings.set", "arguments": {"prominence": "off"}},
+                commands.PRODUCT_COMMANDS, strict=True, passthrough=frozenset(),
+            )
+        assert prominence_preferences.inspect(vault)["revision"] == before
+
+
+def test_a_notice_change_with_no_why_records_the_person_asked(principal, vault):
+    import exomem.review_state as review_state
+
+    with request_scope(principal):
+        _invoke(vault, change={"notices": {"activation-naming": "off"}})
+    record = review_state.ReviewStateStore(vault).load()["dispositions"]["activation-naming"]
+    assert record["disposition"] == "off"
+    assert record["reason"] == "intentional"
+    assert record["why"] == "intentional: the person asked"
+
+
+def test_a_notice_change_keeps_an_existing_reason_code(principal, vault):
+    import exomem.review_state as review_state
+
+    with request_scope(principal):
+        _invoke(vault, change={"notices": {"activation-naming": "quiet"}}, why="handled: covered")
+    record = review_state.ReviewStateStore(vault).load()["dispositions"]["activation-naming"]
+    assert record["reason"] == "handled"
+    assert record["why"] == "handled: covered"
+
+
+def test_link_and_structure_suggestions_change_and_reset(principal, vault):
+    from exomem import envelope
+
+    with request_scope(principal):
+        reply = _invoke(
+            vault,
+            change={"link_suggestions": "advisory", "structure_suggestions": "off"},
+        )
+    assert _setting(reply, "link_suggestions")["value"] == "advisory"
+    assert _setting(reply, "structure_suggestions")["value"] == "off"
+    classes = envelope.resolved()["classes"]
+    assert classes["link_acceptance"]["disposition"] == "advisory"
+    assert classes["structural_suggestions"]["disposition"] == "off"
+    with request_scope(principal):
+        reply = _invoke(vault, reset=["link_suggestions", "structure_suggestions"])
+    classes = envelope.resolved()["classes"]
+    assert _setting(reply, "link_suggestions")["value"] == \
+        classes["link_acceptance"]["disposition"]
+    overrides = envelope.mode.read_config().get(envelope._CONFIG_KEY) or {}
+    assert "link_acceptance" not in overrides
+    assert "structural_suggestions" not in overrides
+    with request_scope(principal):
+        with pytest.raises(OpError) as error:
+            _invoke(vault, change={"link_suggestions": "silent"})
+    assert error.value.code == "INVALID_SETTINGS_ARGUMENTS"
+
+
+def test_a_reset_of_notices_removes_records_and_restores_shipped_defaults(principal, vault):
+    import exomem.review_state as review_state
+
+    store = review_state.ReviewStateStore(vault)
+    store.set_disposition("uncompiled_episode", "normal", why="intentional: raise it")
+    store.set_disposition("activation-naming", "quiet", why="intentional: too noisy")
+    with request_scope(principal):
+        reply = _invoke(vault, reset=["notices"])
+    payload = store.load()
+    assert payload["dispositions"] == {}
+    notices = _setting(reply, "notices")["value"]
+    # The shipped default comes back rather than an explicit `normal` record;
+    # a family at `normal` simply leaves the map.
+    assert notices["uncompiled_episode"] == "off"
+    assert "activation-naming" not in notices
+
+
+def test_a_mixed_change_validates_everything_before_writing_anything(principal, vault):
+    import exomem.review_state as review_state
+
+    with request_scope(principal):
+        with pytest.raises(OpError) as error:
+            _invoke(
+                vault,
+                change={"involvement": "light", "notices": {"no-such-family": "quiet"}},
+            )
+    assert error.value.code == "INVALID_SETTINGS_ARGUMENTS"
+    with request_scope(principal):
+        assert prominence_preferences.inspect(vault)["stored"] is None
+    assert review_state.ReviewStateStore(vault).load()["dispositions"] == {}
+
+
+def test_an_identity_change_over_a_context_override_says_so(principal, vault, monkeypatch):
+    monkeypatch.setattr("exomem.command_surface.mcp_session_id", lambda: "session-e")
+    monkeypatch.setattr("exomem.prominence._applied_context", lambda _v: "coding")
+    with request_scope(principal):
+        revision = prominence_preferences.inspect(vault)["revision"]
+        prominence_preferences.set_preference(vault, "maximal", revision, context="coding")
+        reply = _invoke(vault, change={"involvement": "light"})
+    assert reply["note"] == (
+        "Coding keeps its own setting, maximal; pass context to change it there."
+    )
+
+
+def test_a_non_involvement_change_is_stale_checked(principal, vault, monkeypatch):
+    from exomem import envelope
+
+    monkeypatch.setattr("exomem.command_surface.mcp_session_id", lambda: "session-f")
+    with request_scope(principal):
+        _invoke(vault)
+        envelope.set_disposition("link_acceptance", "off")
+        with pytest.raises(OpError) as error:
+            _invoke(vault, change={"saving_without_asking": "advisory"})
+    assert error.value.code == "SETTINGS_STALE"
+
+
+def test_a_retried_settings_clear_seeds_the_guard_with_its_revision(vault, principal, monkeypatch):
+    monkeypatch.setattr("exomem.command_surface.mcp_session_id", lambda: "session-g")
+    surface = public_surface.public_surface()
+    revision = "b" * 64
+    with request_scope(principal):
+        with pytest.raises(OpError):
+            surface.resolve(
+                "manage_memory",
+                {"operation": "settings.clear",
+                 "arguments": {"expected_revision": revision}},
+                commands.PRODUCT_COMMANDS, strict=True, passthrough=frozenset(),
+            )
+    assert memory_settings.shown("session-g") == f"rev:{revision}"
+
+
+def test_the_shown_guard_is_bounded():
+    for i in range(memory_settings._SHOWN_LIMIT + 20):
+        memory_settings.note_shown(f"s-{i}", f"fp-{i}")
+    assert len(memory_settings._SHOWN) == memory_settings._SHOWN_LIMIT
+    assert "s-0" not in memory_settings._SHOWN
+    assert "s-1030" in memory_settings._SHOWN

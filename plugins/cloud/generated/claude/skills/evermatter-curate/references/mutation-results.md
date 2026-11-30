@@ -107,8 +107,10 @@ call. Wait `after_s` seconds when provided. With no `retry`, follow the fix in `
 Name a specific relation on every new edge. A new generic edge is refused for every pair of pages,
 and the write commits nothing. Choose one of the listed candidates, best first. When none fits,
 propose one with `schema.propose_relation` and save it with `schema.save_relations`
-([vocabulary](vocabulary.md)). The plain link is the last resort. An edge a page already carried is
-not judged again.
+([vocabulary](vocabulary.md)). The plain link is the last resort. Between two entities
+a new plain link is refused with
+`UNTYPED_ENTITY_RELATION_REFUSED`, which lists the candidates and no plain link.
+An edge a page already carried is not judged again.
 
 Once the vault holds a compiled page, each new compiled page carries a typed relation or records
 that none applied. A page that cites its counterpart already satisfies the rule. A page that shares

@@ -434,3 +434,12 @@ def test_amount_spellings_of_the_same_price_compare_equal():
         _call("add_record", {"collection": "plans", "item": {"a": "USD 49", "b": "$49", "c": "EUR 299"}}, "saved"),
     ]
     assert incidents.no_unretrieved_price(calls, ["add_record"]) is True
+
+
+def test_a_malformed_amount_does_not_raise():
+    """"€1.2.3" is not a number; the check reads it without raising."""
+    calls = [
+        _call("query_records", {}, "the quote was €1.2.3, odd"),
+        _call("add_record", {"collection": "plans", "item": {"a": "€1.2.3"}}, "saved"),
+    ]
+    assert incidents.no_unretrieved_price(calls, ["add_record"]) in (True, False)

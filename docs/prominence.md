@@ -82,7 +82,7 @@ Standalone hooks read that legacy configuration and environment; they do not
 inherit another authenticated identity's vault preference.
 
 The versioned hosted agent profiles retain their pinned command lists and do not
-yet expose `manage_memory` with `settings.set`. Adding it there requires a new hosted profile.
+yet expose `memory_settings`. Adding it there requires a new hosted profile.
 
 ## Which level you get by default, and why
 
@@ -121,14 +121,15 @@ setting one never clears the other. `bootstrap()` reports the effective level, t
 applied context and the source under `engagement` — `preference:context` when a
 context value won, `preference` when the identity-wide value did.
 
-Connected web clients save their choice through `manage_memory` with `settings.set`, just like
-other agents. The optional custom-instruction blocks below help the assistant
+Connected web clients save their choice through `memory_settings`, just like
+other agents; REST and the CLI use the grouped `configure_memory` command. The
+optional custom-instruction blocks below help the assistant
 follow the policy, or provide instructions when that tool is unavailable; they
 do not persist a server preference.
 
 ### The nudge hooks read your own machine, not the server
 
-A level saved through `settings.set` is stored on the **server**, per
+A level saved through `memory_settings` or `configure_memory` is stored on the **server**, per
 identity. The capture and retrieve nudge hooks are standalone copies installed
 into a hook directory on your **client** machine, and they resolve from
 `EVERMATTER_PROMINENCE` and that machine's exomem configuration file only. They
@@ -138,7 +139,7 @@ a service on another box has no credential to ask with.
 So on a client that runs them the two can disagree. Saving `off` through the
 agent makes every response say "never write on your own initiative" while the
 Stop hook on your laptop keeps injecting the capture reminder on its own timer.
-That is why `bootstrap()` and `settings.set` serve a `hook_cadence` block to
+That is why `bootstrap()` and `configure_memory` serve a `hook_cadence` block to
 every client in the **coding** context -- Claude Code, Codex, and any client
 Evermatter does not recognise, since an unrecognised client is far more likely to be
 a hooked CLI than a web connector. Conversational clients get nothing, because

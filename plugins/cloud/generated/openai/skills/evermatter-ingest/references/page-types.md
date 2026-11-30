@@ -581,8 +581,10 @@ registry; [vocabulary](vocabulary.md) covers saving a new type.
 
 ### People
 
-Optional fields: `affiliation`, `relationship` (for example colleague, public-figure, source-author) and
-`aliases` for reviewed alternate spellings or names.
+Optional fields: `affiliation`, `relationship` (how this person relates to the user, for example
+colleague, public-figure, source-author) and `aliases` for reviewed alternate spellings or names. How
+this person relates to another person is a typed relation in `## Relations`, such as
+`- friend_of [[Other Person]]`, and does not go in `relationship`.
 
 `relationship` is relative to the vault's owner: `relationship: mother` says that this person is the owner's
 mother. Write the role as the owner's relative, never as the person's role towards someone else. Recall reads

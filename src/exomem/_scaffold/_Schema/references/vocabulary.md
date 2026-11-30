@@ -25,7 +25,7 @@ not a list of allowed entries. Read the entries with
 Use a parent only when `save.fields` supports `parent`, and inspect its inherited meaning. A parent or a fixed
 behaviour cannot be redefined in place. New meaning takes a new canonical key, and the replaced key is
 deprecated as the returned contract says. When no specific meaning fits and the meaning is not durable and
-recurring, write a plain link, or no edge. A question alone does not justify a new relation type. A write that
+recurring, write a plain link (not between two entities), or no edge. A question alone does not justify a new relation type. A write that
 adds the generic relation is refused.
 
 `source-kinds` and `domains` use `auto-register` promotion: the source writer registers a valid new label. Read
