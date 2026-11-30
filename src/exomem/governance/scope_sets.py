@@ -1,0 +1,330 @@
+"""Stored scope sets: the scopes each page belongs to, kept beside its bytes.
+
+OpenSpec join-page-visibility-in-the-store, D1 to D3. A row says which scopes the membership kernel
+gave one page under one epoch: the inputs of the stored set that no page's bytes carry. The rows
+hold no caller verdict and are read by nothing yet. A later reader answers from a row only while the
+currency proof holds (`current_rows`), and takes the set from the kernel again when it does not.
+
+The derivation writes a row where it writes the admission facts, through the unchanged kernel:
+`evaluate_subject` for a plain page, `evaluate_snapshot` for a part or a frame, which reads its
+parent. A container child, a child whose parent inherits too, a RAW-marked page and any page whose
+facts are not simple get no row; they are the named exceptions of D4.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import sqlite3
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+
+from .. import find_corpus
+from ..find_types import ParsedPage
+from . import connector_boundary, membership, page_admission, policy, raw_protection
+
+#: Bump when the row shape or the rule that derives a row changes without a release: it moves every epoch.
+VERSION = 1
+
+#: The two states of a row, a closed set that the table's CHECK constraint fixes.
+RESOLVED = "resolved"
+UNRESOLVED = "unresolved"
+
+#: The tables of this owner object, for the callers that create, copy, compare or drop them as one.
+TABLES = ("scope_set", "page_scope_set", "scope_set_queue")
+
+
+def create_schema(conn: sqlite3.Connection) -> None:
+    """Create the three tables, inside the caller's transaction."""
+    conn.execute("""CREATE TABLE IF NOT EXISTS scope_set(
+        scope_set_id TEXT PRIMARY KEY,
+        scope_ids TEXT NOT NULL UNIQUE
+    )""")
+    conn.execute(f"""CREATE TABLE IF NOT EXISTS page_scope_set(
+        path TEXT PRIMARY KEY,
+        sha256 TEXT NOT NULL,
+        epoch TEXT NOT NULL,
+        state TEXT NOT NULL CHECK(state IN ('{RESOLVED}', '{UNRESOLVED}')),
+        scope_set_id TEXT,
+        inherit_path TEXT,
+        inherit_sha256 TEXT,
+        sensitivity_generation INTEGER,
+        CHECK((state = '{RESOLVED}') = (scope_set_id IS NOT NULL))
+    )""")
+    # The children of one parent queue when it changes; the pass walks them in this order.
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS page_scope_set_inherit ON page_scope_set(inherit_path, path) "
+        "WHERE inherit_path IS NOT NULL"
+    )
+    # The pass retries unresolved rows without reading every row of the table.
+    conn.execute(
+        f"CREATE INDEX IF NOT EXISTS page_scope_set_unresolved ON page_scope_set(path) WHERE state = '{UNRESOLVED}'"
+    )
+    conn.execute("CREATE TABLE IF NOT EXISTS scope_set_queue(path TEXT PRIMARY KEY)")
+
+
+@dataclass(frozen=True, slots=True)
+class Basis:
+    """What one derivation or one pass batch reads once: the policy and the epoch."""
+
+    policy: policy.Policy
+    epoch: str
+
+    @property
+    def blocked(self) -> bool:
+        """A blocked policy compiles with no scopes, so a set derived under it would mean nothing."""
+        return self.policy.blocked
+
+
+def current_basis(root: Path) -> Basis | None:
+    """The basis for `root` now, or None when an input of the epoch cannot be read.
+
+    The epoch digests only the inputs of a stored set (D2): the release, `VERSION`, `FACTS_VERSION`,
+    the kernel's `subject_inputs` (which carry the policy fingerprint, `policy.BLOCKED_FINGERPRINT`
+    while the policy is blocked, so a recovery moves the epoch). Recall exclusion is not stored: a later
+    reader decides it from the access file at read time. A session grant, a caller's purpose and a
+    tombstone are applied per request and are not here.
+    """
+    from .. import __version__
+
+    compiled = policy.load(root)
+    try:
+        inputs = membership.subject_inputs(root, compiled)
+    except connector_boundary.BoundaryUnavailable:
+        return None
+    epoch = hashlib.sha256(json.dumps(
+        [__version__, VERSION, page_admission.FACTS_VERSION, list(inputs)],
+    ).encode()).hexdigest()
+    return Basis(compiled, epoch)
+
+
+def _set_id(scope_ids: frozenset[str]) -> tuple[str, str]:
+    """The canonical text of a set and its identity, a digest of that text so two derivations agree."""
+    text = json.dumps(sorted(scope_ids), separators=(",", ":"))
+    return hashlib.sha256(text.encode()).hexdigest(), text
+
+
+@dataclass(frozen=True, slots=True)
+class _Row:
+    state: str
+    scope_ids: frozenset[str] | None
+    inherit_path: str | None = None
+    inherit_sha256: str | None = None
+
+
+def _parent_sha256(root: Path, parent: str) -> str | None:
+    """The hash of the parent's bytes as the store holds them, else as the file holds them; None when it has none."""
+    from ..vault_store import read
+
+    try:
+        meta = read.owned_meta(root, parent)
+    except FileNotFoundError:
+        return None
+    if meta is not None:
+        return meta.sha256
+    snapshot = find_corpus.read_page_snapshot(root / parent, root)
+    return None if snapshot is None else hashlib.sha256(snapshot.data).hexdigest()
+
+
+def _inheriting_row(
+    conn: sqlite3.Connection, root: Path, parent: str, page: ParsedPage, raw: bytes, compiled: policy.Policy,
+) -> _Row | None:
+    """The row of a part or a frame, or None when its parent inherits too, which is a named exception."""
+    facts = conn.execute(
+        "SELECT simple FROM page_admission WHERE path = ? AND facts_version = ?",
+        (parent, page_admission.FACTS_VERSION),
+    ).fetchone()
+    if facts is None:
+        # The parent has no facts yet: a child derived before its parent. The pass retries it.
+        return _Row(UNRESOLVED, None, parent)
+    if not facts[0]:
+        return None
+    before = _parent_sha256(root, parent)
+    try:
+        scopes = membership.evaluate_snapshot(page, compiled, content_hash=hashlib.sha256(raw).hexdigest())
+    except membership.MembershipUnresolved:
+        return _Row(UNRESOLVED, None, parent, before)
+    # The kernel read the parent on its own: the row is current only when the parent held still around that read.
+    if before is None or before != _parent_sha256(root, parent):
+        return _Row(UNRESOLVED, None, parent, before)
+    return _Row(RESOLVED, scopes, parent, before)
+
+
+def _derive(
+    conn: sqlite3.Connection, root: Path, path: str, raw: bytes, page: ParsedPage | None, basis: Basis,
+) -> _Row | None:
+    """The page's row, or None for a named exception."""
+    parents = page_admission.scope_parents(path, raw, page)
+    if parents is None or page is None or raw_protection.marked(path):
+        return None
+    try:
+        if parents:
+            return _inheriting_row(conn, root, parents[0], page, raw, basis.policy)
+        subject = membership.markdown_subject(page)
+        return _Row(RESOLVED, membership.evaluate_subject(root, subject, basis.policy))
+    except membership.MembershipUnresolved:
+        return _Row(UNRESOLVED, None)
+
+
+def _write_row(conn: sqlite3.Connection, path: str, sha256: str, row: _Row, basis: Basis) -> None:
+    """Replace the page's row with `row`, adding its set to `scope_set` when it is new."""
+    set_id = None
+    if row.scope_ids is not None:
+        set_id, text = _set_id(row.scope_ids)
+        conn.execute("INSERT OR IGNORE INTO scope_set(scope_set_id, scope_ids) VALUES (?, ?)", (set_id, text))
+    conn.execute(
+        "INSERT OR REPLACE INTO page_scope_set(path, sha256, epoch, state, scope_set_id, inherit_path, "
+        "inherit_sha256, sensitivity_generation) VALUES (?, ?, ?, ?, ?, ?, ?, NULL)",
+        (path, sha256, basis.epoch, row.state, set_id, row.inherit_path, row.inherit_sha256),
+    )
+
+
+def replace_row(
+    conn: sqlite3.Connection, root: Path, path: str, raw: bytes | None, page: ParsedPage | None,
+    basis: Basis | None,
+) -> None:
+    """Replace the page's row, or remove it with its queue entry, and queue the pages that inherit from it.
+
+    A page's own derivation never takes its queue entry away: only the pass does, once it has derived
+    the page against the parent as committed. A derivation that cannot write a row queues the page
+    instead, so that the pass derives it. A blocked policy writes no row and queues the page too: a
+    policy that recovers to the content it had before the block gives the epoch the pass already
+    finished, so the queue is what makes the pass derive the page then.
+    """
+    conn.execute(
+        "INSERT OR IGNORE INTO scope_set_queue(path) SELECT path FROM page_scope_set WHERE inherit_path = ?",
+        (path,),
+    )
+    conn.execute("DELETE FROM page_scope_set WHERE path = ?", (path,))
+    if raw is None:
+        conn.execute("DELETE FROM scope_set_queue WHERE path = ?", (path,))
+        return
+    if basis is None or basis.blocked:
+        conn.execute("INSERT OR IGNORE INTO scope_set_queue(path) VALUES (?)", (path,))
+        return
+    refresh_row(conn, root, path, raw, page, basis)
+
+
+def refresh_row(
+    conn: sqlite3.Connection, root: Path, path: str, raw: bytes, page: ParsedPage | None, basis: Basis,
+) -> None:
+    """Derive the page's row again from its bytes, leaving the queue to the caller.
+
+    The pass calls it for a page whose bytes did not change; the page's children then keep their rows.
+    """
+    conn.execute("DELETE FROM page_scope_set WHERE path = ?", (path,))
+    row = _derive_safely(conn, root, path, raw, page, basis)
+    if row is not None:
+        _write_row(conn, path, hashlib.sha256(raw).hexdigest(), row, basis)
+
+
+def _derive_safely(
+    conn: sqlite3.Connection, root: Path, path: str, raw: bytes, page: ParsedPage | None, basis: Basis,
+) -> _Row | None:
+    try:
+        return _derive(conn, root, path, raw, page, basis)
+    except Exception:  # noqa: BLE001 - nothing reads a row yet, so a failing derivation must not fail the page's own; the row stays unresolved
+        return _Row(UNRESOLVED, None)
+
+
+def refresh_from_facts(
+    conn: sqlite3.Connection, root: Path, path: str, sha256: str, subject_text: str, basis: Basis,
+) -> None:
+    """Derive a plain page's row from the admission facts that describe its bytes, which reads no page.
+
+    The facts hold exactly the subject that `markdown_subject` gives the parsed page, so this row
+    equals the one `replace_row` derives from the bytes. A malformed fact leaves the row unresolved;
+    the retry derives it from the bytes.
+    """
+    try:
+        subject = page_admission.decode_subject(subject_text, path)
+        row = _Row(RESOLVED, membership.evaluate_subject(root, subject, basis.policy))
+    except (TypeError, ValueError, membership.MembershipUnresolved):
+        row = _Row(UNRESOLVED, None)
+    _write_row(conn, path, sha256, row, basis)
+
+
+def parsed_page(root: Path, path: str, raw: bytes) -> ParsedPage | None:
+    """The page as the derivation parses it, which is the parse that `page_admission.derive_files` uses."""
+    if not path.lower().endswith(".md"):
+        return None
+    return find_corpus.parse_page(root / path, 0, root, content=raw, resolved_relative=path)
+
+
+def prune(conn: sqlite3.Connection) -> None:
+    """Drop the sets that no row names, so the table holds what one derivation from the files holds."""
+    conn.execute(
+        "DELETE FROM scope_set WHERE scope_set_id NOT IN "
+        "(SELECT DISTINCT scope_set_id FROM page_scope_set WHERE scope_set_id IS NOT NULL)"
+    )
+
+
+def derive_files(root: Path, conn: sqlite3.Connection) -> None:
+    """Migration and verification derive the rows of the owned files after `page_admission.derive_files`.
+
+    A plain page takes the facts that table holds; any other page is read and parsed, because a part
+    or a frame reads its parent and a named exception is decided from the bytes.
+    """
+    basis = current_basis(root)
+    for path, sha256, version, simple, subject in conn.execute(
+        "SELECT path, sha256, facts_version, simple, subject FROM page_admission ORDER BY path"
+    ).fetchall():
+        if basis is not None and simple and version == page_admission.FACTS_VERSION:
+            if not basis.blocked:
+                refresh_from_facts(conn, root, path, sha256, subject, basis)
+            continue
+        raw = (root / path).read_bytes()
+        replace_row(conn, root, path, raw, parsed_page(root, path, raw), basis)
+    # Every row above was derived against the facts as they stand now, so a child that a later parent queued is current.
+    conn.execute("DELETE FROM scope_set_queue")
+
+
+# The currency proof (D3). It is the one definition a reader's view takes: checks 1, 2, 3 and 5 are
+# this statement, and check 4 needs the sensitivity change's published generations, which the caller names.
+_CURRENT_ROWS = """
+SELECT s.path, s.scope_set_id, s.sensitivity_generation
+FROM page_scope_set s
+JOIN store_pages p ON p.path = s.path AND p.sha256 = s.sha256
+WHERE s.path IN (SELECT value FROM json_each(?1))
+  AND s.state = 'resolved'
+  AND s.epoch = ?2
+  AND (s.inherit_path IS NULL OR EXISTS (
+        SELECT 1 FROM store_pages parent
+        WHERE parent.path = s.inherit_path AND parent.sha256 = s.inherit_sha256))
+  AND NOT EXISTS (SELECT 1 FROM scope_set_queue q WHERE q.path = s.path)
+"""
+
+
+@dataclass(frozen=True, slots=True)
+class CurrentRow:
+    """One page's stored scope set, proven current."""
+
+    scope_set_id: str
+
+
+def current_rows(
+    conn: sqlite3.Connection, epoch: str, paths: Sequence[str], *,
+    published_generation: Mapping[str, int] | None = None,
+) -> dict[str, CurrentRow]:
+    """The pages among `paths` whose stored row answers at `conn`'s snapshot, by path.
+
+    A row answers only while all five checks hold: (1) its path and hash match `store_pages`,
+    (2) its epoch is `epoch`, (3) its inherited parent still has the hash it was derived against,
+    (4) under a policy with a sensitivity selector, its sensitivity generation equals the page's
+    published one, and (5) the path is not in `scope_set_queue`. A caller under such a selector
+    passes `published_generation`, the generation of every page outside the pending lineage set;
+    a page that map omits fails check 4. A caller under no such selector passes None.
+    """
+    from ..vault_store import read
+
+    found: dict[str, CurrentRow] = {}
+    for start in range(0, len(paths), read.KEYS_PER_QUERY):
+        chunk = list(paths[start:start + read.KEYS_PER_QUERY])
+        for path, set_id, generation in conn.execute(_CURRENT_ROWS, (json.dumps(chunk), epoch)):
+            if published_generation is not None and (
+                generation is None or published_generation.get(path) != generation
+            ):
+                continue
+            found[path] = CurrentRow(set_id)
+    return found

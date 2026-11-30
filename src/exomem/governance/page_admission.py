@@ -137,6 +137,11 @@ def _subject(raw: str, path: str) -> membership.MarkdownSubject:
     return subject
 
 
+
+def decode_subject(text: str, path: str) -> membership.MarkdownSubject:
+    """The selector facts that a `page_admission` row holds for `path`; `ValueError` or `TypeError` when malformed."""
+    return _subject(text, path)
+
 #: Entries kept for each vault's scope sets. The bound sits above the 50,000-page case, so the load target never evicts.
 _SCOPE_ENTRIES_MAX = 65_536
 #: Summed subject-text bytes kept for each vault (the stored text is ASCII, so characters are bytes). It bounds the text and the page path inside it, not the whole memo: with about 245 B of table and string headers for each entry, one vault holds at most about 80 MiB.
