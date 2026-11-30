@@ -1984,6 +1984,61 @@ def test_a_busy_save_reads_no_more_of_the_queue_behind_a_longer_backlog(
     assert queue_reads_of_a_refused_append() == refused_behind_short
 
 
+def test_the_unsettled_block_reads_no_stored_arguments_and_no_more_behind_a_longer_failed_backlog(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Defect: every recall with a failure parsed up to five stored argument blobs, each up to 4 MiB, for titles."""
+    _writer, holder = managers
+    claim_head = write_intake._claim_head
+    monkeypatch.setattr(write_intake, "_claim_head", lambda _root: 0.05)
+    remember = _command("remember")
+
+    def fail_saves(numbers: range) -> None:
+        with _Hold(holder, vault):
+            for number in numbers:
+                _send(remember, vault, _remember_kwargs(vault, number))
+        for _ in numbers:
+            write_intake._finish_failed(vault, claim_head(vault), "FIXTURE_REFUSAL", {"committed": False})
+
+    limit = write_intake._UNSETTLED_LIMIT
+    fail_saves(range(100, 100 + limit))
+    steps, columns_read = [0], set()
+    real_store = write_intake._store
+
+    def note_reads(action, table, column, *_rest):
+        if action == sqlite3.SQLITE_READ:
+            columns_read.add((table, column))
+        return sqlite3.SQLITE_OK
+
+    @contextmanager
+    def counted_store(vault_root, **options):
+        with real_store(vault_root, **options) as conn:
+            if options.get("mode") != "read":
+                yield conn
+                return
+            conn.set_authorizer(note_reads)
+            yield _CountedQueueReads(conn, steps)
+
+    monkeypatch.setattr(write_intake, "_store", counted_store)
+    owner = local_owner_principal(surface="mcp")
+    scopes = write_intake._unsettled_scopes(owner)
+
+    def block_read() -> tuple[dict, int]:
+        steps[0] = 0
+        with request_scope(owner):
+            block = write_intake._pending_unsettled(vault, scopes)
+        return block, steps[0]
+
+    short, short_steps = block_read()
+    assert [save["title"] for save in short["saves"]] == [f"Queued save {n}" for n in range(99 + limit, 99, -1)]
+    fail_saves(range(100 + limit, 130 + limit))
+    long, long_steps = block_read()
+    assert long["failed"] == limit + 30
+    assert [save["title"] for save in long["saves"]] == [f"Queued save {n}" for n in range(129 + limit, 129, -1)]
+    assert long_steps == short_steps
+    assert ("intake", "arguments") not in columns_read
+
+
 @pytest.mark.parametrize("hold_rollback_incomplete", [False, True])
 def test_a_refusal_whose_queue_answers_after_the_budget_queues_the_save(
     vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch, hold_rollback_incomplete: bool,

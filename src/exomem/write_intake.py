@@ -396,6 +396,25 @@ def _add_held_since(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE intake ADD COLUMN held_since REAL")
 
 
+#: A save's stored title is display text for the `unsettled_writes` block; it never needs more.
+_TITLE_CHARS = 200
+
+
+def _stored_title(arguments: Mapping[str, Any]) -> str | None:
+    title = arguments.get("title")
+    return title.strip()[:_TITLE_CHARS] if isinstance(title, str) and title.strip() else None
+
+
+def _add_titles(conn: sqlite3.Connection) -> None:
+    """Keep each save's bounded title beside it, so a reply names a save without reading its arguments."""
+    if conn.execute("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'intake_titles'").fetchone():
+        return
+    conn.execute("CREATE TABLE intake_titles (seq INTEGER PRIMARY KEY, title TEXT NOT NULL)")
+    # Older writers delete rows too; the trigger keeps the titles in step with them.
+    conn.execute("CREATE TRIGGER intake_titles_drop AFTER DELETE ON intake "
+                 "BEGIN DELETE FROM intake_titles WHERE seq = OLD.seq; END")
+
+
 def _add_declaration_marker(conn: sqlite3.Connection) -> None:
     """Start the declaration marker with a single seek, in the caller's write transaction."""
     present = conn.execute(
@@ -2241,7 +2260,8 @@ class Admission:
                     assert winner is not None
                     self._require_source_binding(conn, winner)
                 else:
-                    if self._insert_row(conn, intake_id, now, "before_dispatch", encoded=_json(arguments)) is not None:
+                    if self._insert_row(conn, intake_id, now, "before_dispatch", encoded=_json(arguments),
+                                        title=_stored_title(arguments)) is not None:
                         # A receipt settled on another worker between the scout and this transaction.
                         raise _scoped_retry_unavailable()
                     conn.execute("UPDATE intake SET input_manifest = ? WHERE id = ?", (_json(manifest), intake_id))
@@ -2304,7 +2324,8 @@ class Admission:
                 if not write_intake_access.row_matches(row, self.receipt_scopes):
                     raise _receipt_unavailable()
                 return _receipt(row, position=_position(conn, row["seq"], self.receipt_scopes)), None
-            claimed = self._insert_row(conn, intake_id, now, reason, encoded=self.encoded)
+            claimed = self._insert_row(conn, intake_id, now, reason, encoded=self.encoded,
+                                       title=_stored_title(self.arguments))
             if claimed is not None:
                 try:
                     # Read a competing terminal's payload only through the
@@ -2339,7 +2360,7 @@ class Admission:
             raise _intake_capacity_refusal(ready=True)
 
     def _insert_row(
-        self, conn: sqlite3.Connection, intake_id: str, now: float, reason: str, *, encoded: str,
+        self, conn: sqlite3.Connection, intake_id: str, now: float, reason: str, *, encoded: str, title: str | None,
     ) -> int | None:
         """Insert the row, or return the sequence of a retained retry claim without inserting."""
         # Only the create path runs the schema, so an existing store from before the marker gains it here.
@@ -2357,7 +2378,7 @@ class Admission:
             else:
                 # A legacy backfill belongs to the budgeted preparation path.
                 self.drainer.mark_scope_index_needed()
-        conn.execute(
+        seq = conn.execute(
             "INSERT INTO intake (id, origin, origin_ttl, command, arguments, principal, surface, state, "
             "accepted_at, updated_at, next_attempt_at, error_code, declaration_change) "
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -2366,7 +2387,11 @@ class Admission:
                 _json(self.principal), _json(self.surface) if self.surface else None,
                 QUEUED, now, now, now, reason, int(may_change_declaration(self.command, self.arguments)),
             ),
-        )
+        ).lastrowid
+        if title is not None:
+            _add_titles(conn)
+            conn.execute("INSERT INTO intake_titles (seq, title) VALUES (?, ?)", (seq, title))
+        return None
 
 
 _STORE_RETRIES = 5
@@ -2866,8 +2891,6 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
     from .governance.principal import effective_principal
 
     details = _stored_details_admitted(vault_root, effective_principal())
-    title = "json_extract(intake.arguments, '$.title')" if details else "NULL"
-    columns = f"intake.id, intake.command, intake.state, scope_row.seq, {title} AS title"
     queued_before = time.time() - intake_wait_seconds()
     try:
         deadline = time.monotonic() + _UNSETTLED_READ_SECONDS
@@ -2884,16 +2907,22 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
                 if drainer is not None:
                     drainer.note_settled(revision)
                 return None
+            # Titles come from their own bounded table: a reply never opens a save's stored arguments.
+            titled = details and conn.execute(
+                "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'intake_titles'").fetchone() is not None
+            columns = (f"intake.id, intake.command, scope_row.state, scope_row.seq, "
+                       f"{'title_row.title' if titled else 'NULL'} AS title")
+            titles = " LEFT JOIN intake_titles AS title_row ON title_row.seq = scope_row.seq" if titled else ""
             failed_rows, queued_rows, own_failed, own_queued = [], [], 0, 0
             for scope in scopes:
                 failed_rows += conn.execute(
                     f"SELECT {columns} FROM intake_scoped_receipts AS scope_row INDEXED BY intake_receipt_scope "
-                    "JOIN intake USING (seq) WHERE scope_row.receipt_scope = ? AND scope_row.state = ? "
+                    f"JOIN intake USING (seq){titles} WHERE scope_row.receipt_scope = ? AND scope_row.state = ? "
                     "ORDER BY scope_row.seq DESC LIMIT ?", (scope, FAILED, _UNSETTLED_LIMIT),
                 ).fetchall()
                 # Literal states, not parameters: SQLite uses the partial open-age index only for its own predicate.
                 queued_rows += conn.execute(
-                    f"SELECT {columns} FROM intake_scoped_receipts AS scope_row JOIN intake USING (seq) "
+                    f"SELECT {columns} FROM intake_scoped_receipts AS scope_row JOIN intake USING (seq){titles} "
                     "WHERE scope_row.receipt_scope = ? AND scope_row.state IN ('queued', 'applying') "
                     "AND scope_row.accepted_at <= ? ORDER BY scope_row.accepted_at LIMIT ?",
                     (scope, queued_before, _UNSETTLED_LIMIT),
