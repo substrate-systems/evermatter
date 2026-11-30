@@ -17,7 +17,9 @@ waits) rides beside it under `diagnostics`.
 
 A producer states its next call and its outcome in its own details, in command terms, so that this
 module keeps no knowledge of any producer: `retry_with` (arguments to change on the call that was
-refused), `retry_call` (the whole of a different call) and `fate` (what happened to the data).
+refused), `retry_call` (the whole of a different call) and `fate` (what happened to the data). A typed
+tool refuses a call before any command exists, so it states its next call in its own fields instead:
+`retry_wire`, the arguments to change on the call that was refused, which `retry.arguments` carries as they are.
 """
 
 from __future__ import annotations
@@ -360,6 +362,8 @@ def reply(
         if patch is not None or call is not None
         else None
     )
+    if (wire_patch := _mapping(refusal.get("retry_wire"))) is not None:
+        retry = {"tool": command, "arguments": dict(wire_patch)}
     after = _after_seconds(refusal) or wait_seconds
     if retry is None and (
         refusal.get("status") == "retryable" or refusal.get("retryable") is True or after is not None
