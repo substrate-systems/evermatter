@@ -464,11 +464,7 @@ def _stored_call(command: Any, leaf: Mapping[str, Any]) -> tuple[ArgumentForm, d
         # One stored form serves the flat shim and the operation form, so the guard path `operation.*` holds.
         from .edit_operations import normalize_edit_surface_arguments
 
-        try:
-            stored = normalize_edit_surface_arguments(stored)
-        except ValueError:
-            # An edit the surface cannot read is kept as sent: the leaf refuses it, and keeping never fails the call.
-            pass
+        stored = normalize_edit_surface_arguments(stored)
     return "leaf", to_jsonable_python(stored), None
 
 
@@ -581,7 +577,11 @@ def capture(vault_root: Any, command: Any, leaf: Mapping[str, Any]) -> Capture |
     custody = save_custody(command, leaf)
     if custody is None:
         return None
-    form, stored, tool = _stored_call(command, leaf)
+    try:
+        form, stored, tool = _stored_call(command, leaf)
+    except ValueError:
+        # An edit the surface cannot read is no save to keep: the leaf refuses it with its own error.
+        return None
     return Capture(
         command=command.name, arguments=stored, form=form, tool=tool, principal=dict(principal),
         surface=write_intake.surface_record(), scope=write_intake_access.recorded_scope(principal),
