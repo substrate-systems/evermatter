@@ -169,6 +169,10 @@
         "held": {
           "type": "string"
         },
+        "effective_at": {
+          "type": "string",
+          "description": "When the values took effect: a date or a dated time, not after now. Omit for now."
+        },
         "sensitivity": {
           "items": {
             "type": "string"
@@ -666,9 +670,13 @@
           "type": "boolean",
           "description": "Redraw the row's page; changes may then be empty."
         },
+        "effective_at": {
+          "type": "string",
+          "description": "When the values took effect: a date or a dated time, not after now. Omit for now."
+        },
         "options": {
           "type": "object",
-          "description": "Rare settings: new_fields."
+          "description": "Rare settings: new_fields; corrects, the transition id in the reply of a write to correct."
         },
         "detail": {
           "enum": [
@@ -1125,6 +1133,10 @@
         "more": {
           "type": "string",
           "description": "Continuation token."
+        },
+        "timeline": {
+          "type": "object",
+          "description": "One field's values over effective time: {field, value?, at? or from?/to?, changes?}."
         },
         "options": {
           "type": "object",

@@ -106,16 +106,18 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # (link_suggestions, structure_suggestions) grew the wire to 34,808 B (PR #3477 review
 # follow-ups); each ceiling rounds the measurement up to 10, and so does the total.
 # `upload_files.files`, the attached file handles the call routes through the save tools, and the read door's
-# `uploads.status` operation joined on 2026-11-30 (route-attachments-on-upload); the total rounds
-# the wire's measured size up to 10.
-TOTAL_BUDGET = 35_560
+# `uploads.status` operation joined on 2026-11-30 (route-attachments-on-upload).
+# `effective_at` on `add_record` and `edit_record`, `corrects` in `edit_record.options` and
+# `query_records.timeline` added 456 B (record-value-timeline). Merged with this file's own growth the
+# wire measures 36,006 B and query_records 1,322 B; the total and that ceiling round up to 10.
+TOTAL_BUDGET = 36_010
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
     "add_observation": 1940,
     "add_plan_item": 500,
     # Plain wording (speak-plainly-to-agents): ceilings follow measured size; the total stays fixed.
-    "add_record": 1360,
+    "add_record": 1500,
     "cancel_uploads": 600,
     "create_note": 2060,
     "decide_review_item": 1030,
@@ -124,7 +126,7 @@ TOOL_CEILINGS: dict[str, int] = {
     # (add-unit-level-supersession).
     "edit_note": 3760,
     "edit_plan_item": 750,
-    "edit_record": 850,
+    "edit_record": 1040,
     # inspect_name_drift joined the read door on 2026-11-23 (align-names-with-titles); faces.status on 2026-11-27
     # (add-face-search) took it to 2,265 B. `files.classify` joined the read door's preview enum on 2026-11-25
     # (classify-sensitive-material-at-capture).
@@ -137,7 +139,7 @@ TOOL_CEILINGS: dict[str, int] = {
     "query_plan_items": 1050,
     # `options` names `query`, the typed version-1 query that a derived collection also answers, added 32 B on
     # 2026-11-25 (legacy arguments on a derived collection).
-    "query_records": 1200,
+    "query_records": 1330,
     "read_instructions": 780,
     "read_page": 800,
     "recall_context": 2930,
