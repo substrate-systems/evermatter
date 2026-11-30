@@ -96,11 +96,19 @@ class Request:
             return self.lo is None or start >= self.lo
         return self.lo is None or end is None or end > self.lo or start >= self.lo
 
-    def absorbs(self, start: int) -> bool:
+    def absorbs(self, prior_start: int, prior_end: int) -> bool:
         """Whether a span that continues a hidden run (`_runs`) gives way to the span before it: always when only
-        changes answer, since it is no change the caller can see, and otherwise when that span also answers, which
-        a span before the window does not."""
-        return self.changes or self.lo is None or start > self.lo
+        changes answer, since it is no change the caller can see, and otherwise when that span also answers."""
+        return self.changes or self.holds(prior_start, prior_end)
+
+    def order(self, entry: tuple, *, merging: bool) -> tuple[int, int, int]:
+        """The sort key of an index entry (start_at, start_seq, row_id, ...): its start, or, for a caller whose
+        hidden links merge, the window's start for a span that began before it. A merged span starts at its run's
+        first span but answers through a later one, so its own start would place it by a hidden change."""
+        start_at, start_seq, row_id = entry[:3]
+        if merging and self.lo is not None and not self.changes:
+            return (max(start_at, self.lo), -1 if start_at < self.lo else start_seq, row_id)
+        return (start_at, start_seq, row_id)
 
 
 def _instant(micros: int) -> str:
@@ -476,14 +484,17 @@ def read(writer, readable, request: Request, *, filters=None, columns=None, desc
         folded = list(timeline_index.folded(conn, request.field, kind, [row for row, _ in rows]))
         if merging:
             runs = _runs([(row_id, span) for row_id, span, _, _ in folded], shown)
-        for row_id, span, tag, key in folded:
+        prior: timeline.Span | None = None
+        for index, (row_id, span, tag, key) in enumerate(folded):
             start_at, start_seq = span.start.order
             details[(row_id, start_at, start_seq)] = span
-            if runs.get((row_id, start_at, start_seq), (False,))[0] and request.absorbs(start_at):
+            prior = folded[index - 1][1] if index and folded[index - 1][0] == row_id else None
+            if (runs.get((row_id, start_at, start_seq), (False,))[0]
+                    and request.absorbs(prior.start.order[0], start_at)):
                 continue
             entries.append((start_at, start_seq, row_id, None if span.end is None else span.end.order[0], tag, key))
         kept = sorted((entry for entry in entries if request.holds(entry[0], entry[3]) and decide(entry[4], entry[5])),
-                      key=lambda entry: entry[:3], reverse=bool(descending))
+                      key=lambda entry: request.order(entry, merging=merging), reverse=bool(descending))
         total, page = len(kept), kept[offset:offset + limit]
     else:
         source = "index"
@@ -500,7 +511,7 @@ def read(writer, readable, request: Request, *, filters=None, columns=None, desc
             seen = timeline_index.values(conn, field_key, **{**window, "lo": None} if request.changes else window)
             # Only a link reads as absent for want of access (`_Shown.key`).
             hidden = [key for tag, key in seen
-                      if tag == scalars.LINK_TAG and shown.key(tag, key)[0] == scalars.MISSING_TAG] or None
+                      if tag == scalars.LINK_TAG and shown.key(tag, key)[0] == scalars.MISSING_TAG]
         total, page = timeline_index.page(conn, field_key, **window, held=held, hidden=hidden,
                                           descending=bool(descending), offset=offset, limit=limit)
     page_rows = sorted({entry[2] for entry in page})

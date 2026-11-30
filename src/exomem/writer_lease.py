@@ -9510,9 +9510,10 @@ def _collection_store_thread(func):
                 )
                 server = routing.server
                 # Row lists carry a bounded proof of their contributors. Named bodies,
-                # aggregates and audit history use the ordinary store route.
+                # aggregates, timelines and audit history use the ordinary store route.
                 records_query = (command.name == "record_memory" and kwargs.get("action") == "query"
-                                 and all(kwargs.get(key) is None for key in ("view", "query", "item_key", "aggregate"))
+                                 and all(kwargs.get(key) is None
+                                         for key in ("view", "query", "item_key", "aggregate", "timeline"))
                                  and not kwargs.get("include_agent_history"))
                 records_query = records_query and server is not None and server.has_competing_work()
                 if records_query:

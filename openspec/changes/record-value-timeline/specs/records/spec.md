@@ -182,11 +182,23 @@ A timeline on a field withheld from the caller SHALL be refused `QUERY_FIELD_UNK
 - **THEN** no span of that row is returned, and the totals and continuation are those of the other rows alone
 
 ### Requirement: Timeline reads hide changes between links the caller may not open
-A link value that names a page the caller may not open SHALL read as absent, in past and current spans. Back-to-back spans that the caller reads as absent SHALL be one span to that caller, from the first one's start to the last one's end, so the caller learns of no change between values it may not see.
+A link value that names a page the caller may not open SHALL read as absent, in past and current spans. Back-to-back spans that the caller reads as absent SHALL be one span to that caller, from the first one's start to the last one's end, answering a window once and counted once, so the caller learns of no change between values it may not see.
 
 #### Scenario: Back-to-back hidden links read as one span
 - **WHEN** a lamp's `manual` link changes from one withheld manual to another, and a caller who may open neither asks for its timeline
 - **THEN** that caller gets one absent span from the first change to the last one's end, counted once in the totals, and a caller who may open both gets both spans
+
+#### Scenario: Two hidden links set on one date
+- **WHEN** the `manual` link changes on 5 March to one withheld manual and then, also dated 5 March, to another, and that caller asks for the timeline from 5 March
+- **THEN** that caller gets the absent span from 5 March once, and the totals count it once
+
+
+### Requirement: A merged hidden span keeps a place that reveals no hidden change
+In a window read for a caller whose hidden links merge, a span that began before the window SHALL sort at the window's start, by row, and a span that starts in the window SHALL sort by its start as other spans do.
+
+#### Scenario: A merged span keeps its place
+- **WHEN** that caller asks what each lamp's `manual` was at 7 March and again at 9 March, and between those dates one lamp's link changed from one withheld manual to another
+- **THEN** the lamps come back in the same order both times
 
 ### Requirement: Timeline indexes build on demand and never pass as complete
 A selection whose rows hold more versions than the documented direct bound SHALL be answered from a per-field span index. The first such query on a field SHALL start the build and be refused `TIMELINE_WARMING` with a retry hint and progress, never an empty or partial list. A ready index SHALL answer every selection; without one, a smaller selection SHALL be answered from the versions. Writes SHALL keep a built index current, and a store copy SHALL rebuild it rather than trust a copied one.

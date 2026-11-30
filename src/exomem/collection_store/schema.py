@@ -1425,7 +1425,9 @@ def _add_timeline_facts(conn: sqlite3.Connection) -> None:
       ready INTEGER NOT NULL CHECK(ready IN (0,1)),
       UNIQUE(collection_id,field_path)
     ) STRICT""")
-    # Times are UTC microseconds since the Unix epoch; end_at is NULL while a span is current.
+    # Times are UTC microseconds since the Unix epoch; end_at is NULL while a span is current. prior_tag and
+    # prior_key hold the value of the span before, NULL for a row's first span, so a read that merges a caller's
+    # hidden links decides a whole field without a seek per entry.
     conn.execute("""CREATE TABLE field_spans(
       field_key INTEGER NOT NULL,
       value_tag INTEGER NOT NULL,
@@ -1434,6 +1436,8 @@ def _add_timeline_facts(conn: sqlite3.Connection) -> None:
       start_seq INTEGER NOT NULL,
       end_at INTEGER,
       row_id INTEGER NOT NULL,
+      prior_tag INTEGER,
+      prior_key TEXT,
       PRIMARY KEY(field_key,value_tag,value_key,start_at,start_seq,row_id)
     ) STRICT, WITHOUT ROWID""")
     # end_at makes the by-start index cover a window read: a span's overlap is decided without a table seek.

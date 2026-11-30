@@ -153,10 +153,16 @@ def _folded(conn, kinds: Mapping[str, str], row_ids: Iterable[int]) -> Iterator[
                 yield (field, row_id, span, *keyed(span.value, kind))
 
 
+def _entry(field_key: int, kind: str, row_id: int, span: timeline.Span, tag: int, key: str) -> tuple:
+    """One span's index entry, with the value of the span before it."""
+    return (field_key, tag, key, span.start.order[0], span.start.order[1],
+            None if span.end is None else span.end.order[0], row_id,
+            *((None, None) if span.first else keyed(span.previous, kind)))
+
+
 def _entries(conn, field_key: int, field: str, kind: str, row_ids: Iterable[int]) -> list[tuple]:
     """The index entries of the current rows among `row_ids`."""
-    return [(field_key, tag, key, span.start.order[0], span.start.order[1],
-             None if span.end is None else span.end.order[0], row_id)
+    return [_entry(field_key, kind, row_id, span, tag, key)
             for row_id, span, tag, key in folded(conn, field, kind, row_ids)]
 
 
@@ -166,8 +172,8 @@ def _replace(conn, field_key: int, field: str, kind: str, row_ids: list[int]) ->
                  (field_key, json.dumps(row_ids)))
     entries = _entries(conn.connection, field_key, field, kind, row_ids)
     if entries:
-        conn.executemany("INSERT INTO field_spans(field_key,value_tag,value_key,start_at,start_seq,end_at,row_id) "
-                         "VALUES(?,?,?,?,?,?,?)", entries)
+        conn.executemany("INSERT INTO field_spans(field_key,value_tag,value_key,start_at,start_seq,end_at,row_id,"
+                         "prior_tag,prior_key) VALUES(?,?,?,?,?,?,?,?,?)", entries)
 
 
 def _drop(conn, field_key: int) -> None:
@@ -217,15 +223,13 @@ def maintain(conn, manifest, txn_id: int) -> None:
         return
     rows = sorted({row_id for _, row_id in kept})
     keys = {field: field_key for field_key, field, *_ in indexes}
+    kinds = {field: kind for _, field, kind, *_ in indexes}
     fresh: dict[tuple[int, int], list[tuple]] = {}
-    for field, row_id, span, tag, key in _folded(conn.connection, {field: kind for _, field, kind, *_ in indexes},
-                                                 rows):
-        fresh.setdefault((keys[field], row_id), []).append(
-            (keys[field], tag, key, span.start.order[0], span.start.order[1],
-             None if span.end is None else span.end.order[0], row_id))
+    for field, row_id, span, tag, key in _folded(conn.connection, kinds, rows):
+        fresh.setdefault((keys[field], row_id), []).append(_entry(keys[field], kinds[field], row_id, span, tag, key))
     held: dict[tuple[int, int], list[tuple]] = {}
     for entry in conn.connection.execute(
-            "SELECT field_key,value_tag,value_key,start_at,start_seq,end_at,row_id FROM field_spans "
+            "SELECT field_key,value_tag,value_key,start_at,start_seq,end_at,row_id,prior_tag,prior_key FROM field_spans "
             "WHERE row_id IN (SELECT value FROM json_each(?))", (json.dumps(rows),)):
         held.setdefault((entry[0], entry[6]), []).append(tuple(entry))
     # An entry is unique by its key, so a field's entries of a row compare as sets.
@@ -235,8 +239,8 @@ def maintain(conn, manifest, txn_id: int) -> None:
     conn.executemany("DELETE FROM field_spans WHERE field_key=? AND row_id=?", changed)
     entries = [entry for pair in changed for entry in fresh.get(pair, ())]
     if entries:
-        conn.executemany("INSERT INTO field_spans(field_key,value_tag,value_key,start_at,start_seq,end_at,row_id) "
-                         "VALUES(?,?,?,?,?,?,?)", entries)
+        conn.executemany("INSERT INTO field_spans(field_key,value_tag,value_key,start_at,start_seq,end_at,row_id,"
+                         "prior_tag,prior_key) VALUES(?,?,?,?,?,?,?,?,?)", entries)
 
 
 def backfill(conn, manifest, *, limit: int) -> bool:
@@ -335,6 +339,11 @@ def values(conn, field_key: int, *, lo: int | None, hi: int | None, changes: boo
                         parameters).fetchall()
 
 
+def _reads_absent(tag: str, key: str) -> str:
+    """The SQL test that a (tag, key) reads as absent to the caller: no value, or a link among `hid`."""
+    return (f"({tag}={scalars.MISSING_TAG} OR ({tag}={scalars.LINK_TAG} AND {key} IN (SELECT key FROM hid)))")
+
+
 def page(conn, field_key: int, *, lo: int | None, hi: int | None, changes: bool, rows: list[int] | None,
          by_row: bool = False, held: list[tuple[int, str]] | None = None,
          hidden: list[str] | None = None, descending: bool, offset: int, limit: int) -> tuple[int, list[tuple[int, int, int, int | None, int, str]]]:
@@ -345,9 +354,10 @@ def page(conn, field_key: int, *, lo: int | None, hi: int | None, changes: bool,
     of them before the window ends (design D7); it looks more up as it scans the window once. The count and the
     page are one statement each, so a read touches the entries in the window and returns only the page.
 
-    `hidden` lists the link keys the caller reads as absent. An entry that holds one, or none, right after an entry
-    that also does, continues that entry's run (`timeline_query._runs`) and drops out as `Request.absorbs` says,
-    found by one seek of the by-row index for the entry before it.
+    `hidden` lists the link keys the caller reads as absent, or is None when the caller's hidden links do not
+    merge. An entry that holds one, or none, right after an entry that also does, continues that entry's run
+    (`timeline_query._runs`) and drops out as `Request.absorbs` says. A merging caller's window read sorts as
+    `timeline_query.order` does.
     """
     if held is not None and not held:
         return 0, []
@@ -371,22 +381,34 @@ def page(conn, field_key: int, *, lo: int | None, hi: int | None, changes: bool,
     if hidden:
         # The hidden keys are read once into a table that each check probes by key, not parsed per entry.
         prefix = "WITH hid(key) AS MATERIALIZED (SELECT value FROM json_each(?)) "
-        absent, link = scalars.MISSING_TAG, scalars.LINK_TAG
-        prior = ("SELECT p.value_tag AS tag,p.value_key AS key FROM field_spans AS p INDEXED BY field_spans_by_row "
-                 "WHERE p.row_id=field_spans.row_id AND p.field_key=field_spans.field_key "
-                 "AND (p.start_at,p.start_seq)<(field_spans.start_at,field_spans.start_seq) "
-                 "ORDER BY p.start_at DESC,p.start_seq DESC LIMIT 1")
-        parts = [] if changes or lo is None else ["start_at>?"]
-        parts += [f"(value_tag={absent} OR (value_tag={link} AND value_key IN (SELECT key FROM hid)))",
-                  f"EXISTS (SELECT 1 FROM ({prior}) AS prior "
-                  f"WHERE prior.tag={absent} OR (prior.tag={link} AND prior.key IN (SELECT key FROM hid)))"]
-        where.append(f"NOT ({' AND '.join(parts)})")
-        parameters = [json.dumps(hidden), *parameters, *([] if changes or lo is None else [lo])]
+        continues = [_reads_absent("value_tag", "value_key")]
+        if lo is None:
+            # Every entry's prior span answers too, so its stored value decides the entry without a seek.
+            continues += ["prior_tag IS NOT NULL", _reads_absent("prior_tag", "prior_key")]
+        else:
+            # The prior span answers a window it overlaps or starts in, as `Request.holds` decides; a change read
+            # never answers with a continuing entry. One seek of the by-row index finds that span.
+            prior = ("SELECT p.value_tag AS tag,p.value_key AS key,p.start_at AS start_at FROM field_spans AS p "
+                     "INDEXED BY field_spans_by_row WHERE p.row_id=field_spans.row_id AND p.field_key=field_spans.field_key "
+                     "AND (p.start_at,p.start_seq)<(field_spans.start_at,field_spans.start_seq) "
+                     "ORDER BY p.start_at DESC,p.start_seq DESC LIMIT 1")
+            answers = "" if changes else " AND (field_spans.start_at>? OR prior.start_at>=?)"
+            continues.append(f"EXISTS (SELECT 1 FROM ({prior}) AS prior "
+                             f"WHERE {_reads_absent('prior.tag', 'prior.key')}{answers})")
+        where.append(f"NOT ({' AND '.join(continues)})")
+        parameters = [json.dumps(hidden), *parameters, *([] if changes or lo is None else [lo, lo])]
     condition = " AND ".join(where)
     total = conn.execute(f"{prefix}SELECT count(*) FROM {entries} WHERE {condition}",  # noqa: S608
                          parameters).fetchone()[0]
-    order = "start_at DESC,start_seq DESC,row_id DESC" if descending else "start_at,start_seq,row_id"
+    direction = " DESC" if descending else ""
+    order, ordering = f"start_at{direction},start_seq{direction},row_id{direction}", []
+    if hidden is not None and lo is not None and not changes:
+        # For a caller whose hidden links merge, a span that began before the window sorts at the window's start,
+        # by row, so a merged span's place says nothing of a hidden change inside it (`timeline_query.order`).
+        order = (f"max(start_at,?){direction},CASE WHEN start_at<? THEN -1 ELSE start_seq END{direction},"
+                 f"row_id{direction}")
+        ordering = [lo, lo]
     found = conn.execute(
         f"{prefix}SELECT start_at,start_seq,row_id,end_at,value_tag,value_key FROM {entries} "  # noqa: S608 - fixed text
-        f"WHERE {condition} ORDER BY {order} LIMIT ? OFFSET ?", [*parameters, limit, offset]).fetchall()
+        f"WHERE {condition} ORDER BY {order} LIMIT ? OFFSET ?", [*parameters, *ordering, limit, offset]).fetchall()
     return total, found

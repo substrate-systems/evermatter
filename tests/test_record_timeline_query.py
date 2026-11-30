@@ -14,6 +14,7 @@ The stocked lamps and their `location` spans:
 from __future__ import annotations
 
 import asyncio
+import functools
 import shutil
 import sqlite3
 import time
@@ -459,8 +460,7 @@ def test_a_link_to_a_page_the_caller_may_not_read_reads_as_absent_in_past_and_cu
 def test_back_to_back_hidden_links_read_as_one_span_to_a_reader_who_may_not_see_them(manual_lamps, monkeypatch):
     """Two absent spans in a row would tell a guest that one withheld manual replaced another, and when."""
     writer = manual_lamps
-    second = writer.root / "Knowledge Base" / "Manuals/Withheld/Second Guide.md"
-    second.write_text("---\nexomem_id: 33333333-3333-4333-8333-333333333333\ntitle: Second Guide\n---\n# Second Guide\n")
+    withheld_second_manual(writer)
     open_ref = f"exomem://memory/{PUBLIC_MANUAL}"
     key = add(writer, {"asset_tag": "L-20", "manual": "Open Guide"}, "2026-03-02")
     edit(writer, key, {"manual": "Restricted Guide"}, effective_at="2026-03-05")
@@ -498,6 +498,66 @@ def test_back_to_back_hidden_links_read_as_one_span_to_a_reader_who_may_not_see_
     for name, reply in indexed.items():
         assert reply["timeline"]["source"] == "index", name
         assert {**reply, "timeline": guest[name]["timeline"]} == guest[name], name
+
+
+def withheld_second_manual(writer):
+    """A second manual in the folder guests may not read, so a link can change from one hidden page to another."""
+    page = writer.root / "Knowledge Base" / "Manuals/Withheld/Second Guide.md"
+    page.write_text("---\nexomem_id: 33333333-3333-4333-8333-333333333333\ntitle: Second Guide\n---\n# Second Guide\n")
+
+
+def test_two_hidden_links_set_on_one_date_read_as_one_span_at_that_date(manual_lamps, monkeypatch):
+    """A zero-length hidden span at the window's start answered beside its run, so the guest saw one span twice."""
+    writer = manual_lamps
+    withheld_second_manual(writer)
+    key = add(writer, {"asset_tag": "L-20", "manual": "Open Guide"}, "2026-03-02")
+    edit(writer, key, {"manual": "Restricted Guide"}, effective_at="2026-03-05")
+    edit(writer, key, {"manual": "Second Guide"}, effective_at="2026-03-05")
+    edit(writer, key, {"manual": "Open Guide"}, effective_at="2026-03-11")
+    write_scope(writer.root, paths="Manuals/Withheld/**")
+    write_rule(writer.root, ceiling=0)
+    lamp = [{"column": "asset_tag", "op": "eq", "value": "L-20"}]
+    asking = {"from": {"filters": lamp, "timeline": {"field": "manual", "from": "2026-03-05"}},
+              "at": {"filters": lamp, "timeline": {"field": "manual", "at": "2026-03-05"}}}
+
+    direct = {name: query(writer, who=_external(), **arguments) for name, arguments in asking.items()}
+    pytest.raises(OpError, from_index, monkeypatch, writer, who=_external(), **asking["from"])
+    build(writer)
+    indexed = {name: from_index(monkeypatch, writer, who=_external(), **arguments) for name, arguments in asking.items()}
+
+    for reply in (*direct.values(), *indexed.values()):
+        hidden = [span for span in reply["spans"] if span.get("missing")]
+        assert [(span["effective_from"], span["effective_to"]) for span in hidden] == [("2026-03-05", "2026-03-11")]
+    assert (direct["from"]["total_matched"], direct["at"]["total_matched"]) == (2, 1)
+    for name in asking:
+        assert {**indexed[name], "timeline": direct[name]["timeline"]} == direct[name], name
+
+
+def test_a_merged_hidden_span_keeps_its_place_whatever_hidden_change_the_window_passes(manual_lamps, monkeypatch):
+    """Sorted by the span that answered, L-20 moved past lamps that began later once the window passed its hidden
+    change, which told the guest when that change happened."""
+    writer = manual_lamps
+    withheld_second_manual(writer)
+    key = add(writer, {"asset_tag": "L-20", "manual": "Open Guide"}, "2026-03-01")
+    edit(writer, key, {"manual": "Restricted Guide"}, effective_at="2026-03-02")
+    edit(writer, key, {"manual": "Second Guide"}, effective_at="2026-03-08")
+    edit(writer, key, {"manual": "Open Guide"}, effective_at="2026-03-11")
+    add(writer, {"asset_tag": "L-21", "manual": "Open Guide"}, "2026-03-04")
+    add(writer, {"asset_tag": "L-22", "manual": "Open Guide"}, "2026-03-07")
+    write_scope(writer.root, paths="Manuals/Withheld/**")
+    write_rule(writer.root, ceiling=0)
+    guest = _external()
+
+    def order(at, read):
+        reply = read(writer, who=guest, timeline={"field": "manual", "at": at})
+        return [tag for tag, *_ in spans(writer, reply, guest) if tag in ("L-20", "L-21", "L-22")]
+
+    before, after = order("2026-03-07", query), order("2026-03-09", query)
+    pytest.raises(OpError, from_index, monkeypatch, writer, who=guest, timeline={"field": "manual"})
+    build(writer)
+    indexed = order("2026-03-09", functools.partial(from_index, monkeypatch))
+
+    assert before == after == indexed
 
 
 def test_a_link_timeline_is_refused_while_the_link_index_is_coming(manual_lamps, monkeypatch):
