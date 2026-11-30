@@ -113,6 +113,34 @@ The service SHALL bound accepted work by its configured open-save count and reta
 - **THEN** the caller receives the retryable refusal and no accepted reference
 - **AND** the service can still settle receipts already in the queue
 
+### Requirement: A failed save's kept originals count against the byte bound
+
+The kept originals of a failed save SHALL count against the admission byte bound until the owner dismisses the save or a re-send of it is accepted.
+
+#### Scenario: A failed save's kept files count until it is dismissed
+
+- **WHEN** a failed save keeps original files
+- **AND** a new save would take the retained bytes past the byte bound
+- **THEN** the new save receives the retryable refusal
+- **AND** after the owner dismisses the failed save, the service releases its kept files and the same new save is accepted
+
+### Requirement: The save at the head of the queue gives up after a set wait
+
+When retryable refusals have held the save at the head of the queue for longer than the head wait, the service SHALL end that save as failed once no attempt is running, and move on to the save behind it. `EXOMEM_WRITE_INTAKE_HEAD_WAIT_SECONDS` sets the head wait; the default is 1800 seconds. The failed save SHALL keep its original input, so it can be re-sent.
+
+#### Scenario: A dependency stays down longer than the head wait
+
+- **WHEN** every attempt of the save at the head of the queue meets a retryable refusal for longer than the head wait
+- **THEN** after its last attempt ends, the save settles failed with that refusal
+- **AND** its commit reads not committed when no attempt reached the commit, and unknown when one did
+- **AND** the save behind it is attempted and applied
+- **AND** the failed save keeps its arguments and original files until the owner dismisses it
+
+#### Scenario: The head wait is not configured
+
+- **WHEN** `EXOMEM_WRITE_INTAKE_HEAD_WAIT_SECONDS` is unset or is not a positive number
+- **THEN** the head wait is 30 minutes
+
 ### Requirement: Unsettled saves stay on every reply until their state settles
 
 Every recall reply and write reply to an owner caller whose saves may queue SHALL carry an `unsettled_writes` block after its own outcome. The block SHALL list the caller's queued saves that have waited longer than the intake wait and its failed saves that are not dismissed, each with its title or command and its reference, led by one sentence the agent can repeat to the user. A save SHALL leave the block only when it is applied, or failed and dismissed. The service SHALL record no delivery.
