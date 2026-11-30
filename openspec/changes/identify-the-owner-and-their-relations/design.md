@@ -129,6 +129,12 @@ a role ("recruiter", "source-author"), and history or context ("former",
   migration proposal grouped by relation. This is the model's judgement of the
   owner's words, not a code list of relation words. The owner confirms the
   exact lines; an unconfirmed page gets no edge.
+- Every relational phrase gets a typed relation, roles included: "supplier" or
+  "mentor" take an existing relation that fits, or a new relation type proposed
+  through the vocabulary route when none fits. A phrase that describes the
+  person rather than how they relate to the owner ("public figure") gets no
+  edge. The owner's ruling: "we should make typed enforced ... they can
+  introduce a new relationship if no existing is fitting".
 - From then on, the skill teaches the agent to write both: the typed relation,
   with the full record of decision 5 when more is known, and the owner's
   words.
@@ -177,6 +183,12 @@ its title and reference, or one of these states.
 
 A guest audience gets no `owner_page`. An unknown identity is never shown as
 an empty value.
+
+The session bootstrap profile and the adoption section carry the full report,
+including the route that sets an unidentified page. Each recall packet carries
+a compact form: the state, and the title and reference when identified. The
+compact bootstrap core does not carry it, because that core has a fixed size
+ceiling; an agent sees the owner's page at its first recall.
 
 The skill teaches the exact lookup: with the owner's page known, `find` with
 `relations` and `relation_of` set to that page answers "who are my friends".
@@ -295,7 +307,22 @@ field stays, so the kinship resolution keeps working unchanged. Under option 3
 the field goes, so that resolution must move to edges, and that work has no
 owner yet.
 
-### 8. Teaching and refusals
+### 8. Capture from passing speech
+
+The owner does not dictate relations. When the owner says "I talked to Elin,
+who is Joss's wife", the agent records two edges without being asked:
+
+- Elin's page gets a relation to the owner's page. The sentence shows only that
+  they talked, so the relation is `knows`, which asks the writer to confirm on
+  a second call because it is the fallback.
+- Elin's page gets `spouse_of [[Joss]]`, a relation between two other people.
+  The capture of such edges belongs to the follow-up of
+  `type-relations-between-entities`.
+
+Both writes follow the live capture policy, like any other capture. The skill
+teaches the owner-side half; the proof plan tests it.
+
+### 9. Teaching and refusals
 
 Under option 1, the People section of the scaffold and the untyped-relation
 refusal in `relation_barrier.py` say: write a typed relation to the owner's
@@ -305,14 +332,14 @@ they say only the first part. The exact text follows decision 2.
 ## Scale
 
 The product targets many users, each with their own vault, which can hold tens
-of thousands of pages. Under option A the owner reference is one catalogue row,
-read like `stance`. The relation lookup in decision 3 is the existing `find`
-filter, which pages its results.
+of thousands of pages. The owner reference is one catalogue row, read like
+`stance`; the catalogue schema version rises once, so each vault rebuilds its
+catalogue once on upgrade. The relation lookup in decision 3 is the existing
+`find` filter, which pages its results.
 
-Edge dates and their precision (decision 5) change the graph schema:
-`graph_edges` has no date columns today. The change bumps the graph sidecar's schema version, and each
-vault rebuilds its graph once on upgrade. The proof plan measures that rebuild
-on a generated vault of production size.
+Edge dates are derived when an edge is read: the graph reader already joins
+each unit-authored edge to its unit, and copies the unit's dates and precision
+from there. The graph schema does not change, and no vault rebuilds its graph.
 
 ## Risks
 
@@ -333,9 +360,11 @@ on a generated vault of production size.
 
 The highest-level check is a real-model run on a fixture vault with an owner
 page and a dozen people. It asks "who are my friends", "save that Sam is my
-colleague", and "save that my sister Noor lives in Oslo". It passes when the
-answers follow the typed edges, and the saves write `colleague_of` on Sam's page
-and `sibling_of` on Noor's. Unit tests cover the uniqueness refusal, the
+colleague", "save that my sister Noor lives in Oslo", and says in passing "I
+talked to Elin, who is Joss's wife". It passes when the
+answers follow the typed edges, the saves write `colleague_of` on Sam's page
+and `sibling_of` on Noor's, and the passing remark gives Elin's page a relation
+to the owner's page without being asked. Unit tests cover the uniqueness refusal, the
 `ambiguous` and `unknown` states, a directed kin relation read from the owner's
 side, an edge past `until`, an `on_or_before` end, a year-precision date that a
 read shows as a year, a belief that assesses a relation unit, and a mark on an

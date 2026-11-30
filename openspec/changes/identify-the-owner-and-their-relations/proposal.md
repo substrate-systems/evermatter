@@ -46,7 +46,12 @@ Under both decisions, these parts hold (design "Settled decisions"):
   for other relatives.
 - Resolving "my mother" in recall stays with `resolve-kinship-in-recall`, which
   reads the field. The field stays, so it needs no change.
-- No page changes without the owner's confirmation of its exact lines.
+- The agent captures the owner's own relations from passing speech, without
+  being asked, under the live capture policy.
+- Every relational phrase becomes a typed relation, through a new relation type
+  when none fits.
+- No existing page changes in a migration without the owner's confirmation of
+  its exact lines.
 
 ## Capabilities
 
@@ -72,8 +77,9 @@ Under both decisions, these parts hold (design "Settled decisions"):
   `relation_barrier.py`.
 - Vocabulary: `relations.yaml`, `entity-types.yaml` and a new `date-precisions.yaml` in the core pack, and
   `page-fields.yaml`.
-- Graph: one rebuild per vault on upgrade, for the edge dates. The `find`
-  relation filter marks an edge past its `until` date as history.
+- Graph: no schema change; edge dates are read from the authoring unit. The
+  context catalogue rebuilds once on upgrade for the self mark. The `find`
+  relation filter marks an ended edge as history.
 - Skill scaffold: the People section of `page-types.md` and the relation
   teaching in the shipped skill.
 - Existing vaults: an owner-confirmed migration that adds typed relations
