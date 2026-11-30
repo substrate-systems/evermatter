@@ -548,16 +548,19 @@ def test_a_merged_hidden_span_keeps_its_place_whatever_hidden_change_the_window_
     write_rule(writer.root, ceiling=0)
     guest = _external()
 
-    def order(at, read):
-        reply = read(writer, who=guest, timeline={"field": "manual", "at": at})
+    def order(window, read):
+        reply = read(writer, who=guest, timeline={"field": "manual", **window})
         return [tag for tag, *_ in spans(writer, reply, guest) if tag in ("L-20", "L-21", "L-22")]
 
-    before, after = order("2026-03-07", query), order("2026-03-09", query)
+    # Before the hidden change, on its date, after it, and from its date.
+    windows = [{"at": "2026-03-07"}, {"at": "2026-03-08"}, {"at": "2026-03-09"}, {"from": "2026-03-08"}]
+    direct = [order(window, query) for window in windows]
     pytest.raises(OpError, from_index, monkeypatch, writer, who=guest, timeline={"field": "manual"})
     build(writer)
-    indexed = order("2026-03-09", functools.partial(from_index, monkeypatch))
+    indexed = [order(window, functools.partial(from_index, monkeypatch)) for window in windows]
 
-    assert before == after == indexed
+    # From 8 March, L-20 answers again with the open manual it gets back on 11 March.
+    assert direct == indexed == [["L-20", "L-21", "L-22"]] * 3 + [["L-20", "L-21", "L-22", "L-20"]]
 
 
 def test_a_link_timeline_is_refused_while_the_link_index_is_coming(manual_lamps, monkeypatch):

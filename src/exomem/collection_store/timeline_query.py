@@ -101,13 +101,15 @@ class Request:
         changes answer, since it is no change the caller can see, and otherwise when that span also answers."""
         return self.changes or self.holds(prior_start, prior_end)
 
-    def order(self, entry: tuple, *, merging: bool) -> tuple[int, int, int]:
+    def order(self, entry: tuple, *, merging: bool, continues: bool = False) -> tuple[int, int, int]:
         """The sort key of an index entry (start_at, start_seq, row_id, ...): its start, or, for a caller whose
         hidden links merge, the window's start for a span that began before it. A merged span starts at its run's
-        first span but answers through a later one, so its own start would place it by a hidden change."""
+        first span but may answer through a later one, so that one's start would place it by a hidden change; an
+        entry that `continues` a hidden run and answers began, as its run, before the window."""
         start_at, start_seq, row_id = entry[:3]
         if merging and self.lo is not None and not self.changes:
-            return (max(start_at, self.lo), -1 if start_at < self.lo else start_seq, row_id)
+            began = start_at < self.lo or continues
+            return (max(start_at, self.lo), -1 if began else start_seq, row_id)
         return (start_at, start_seq, row_id)
 
 
@@ -484,7 +486,6 @@ def read(writer, readable, request: Request, *, filters=None, columns=None, desc
         folded = list(timeline_index.folded(conn, request.field, kind, [row for row, _ in rows]))
         if merging:
             runs = _runs([(row_id, span) for row_id, span, _, _ in folded], shown)
-        prior: timeline.Span | None = None
         for index, (row_id, span, tag, key) in enumerate(folded):
             start_at, start_seq = span.start.order
             details[(row_id, start_at, start_seq)] = span
@@ -494,7 +495,9 @@ def read(writer, readable, request: Request, *, filters=None, columns=None, desc
                 continue
             entries.append((start_at, start_seq, row_id, None if span.end is None else span.end.order[0], tag, key))
         kept = sorted((entry for entry in entries if request.holds(entry[0], entry[3]) and decide(entry[4], entry[5])),
-                      key=lambda entry: request.order(entry, merging=merging), reverse=bool(descending))
+                      key=lambda entry: request.order(
+                          entry, merging=merging, continues=runs.get((entry[2], entry[0], entry[1]), (False,))[0]),
+                      reverse=bool(descending))
         total, page = len(kept), kept[offset:offset + limit]
     else:
         source = "index"

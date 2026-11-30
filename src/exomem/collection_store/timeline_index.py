@@ -339,6 +339,13 @@ def values(conn, field_key: int, *, lo: int | None, hi: int | None, changes: boo
                         parameters).fetchall()
 
 
+#: The span before an entry of `field_spans`, by one seek of the by-row index, which covers its value and start.
+_PRIOR = ("SELECT p.value_tag AS tag,p.value_key AS key,p.start_at AS start_at FROM field_spans AS p "
+          "INDEXED BY field_spans_by_row WHERE p.row_id=field_spans.row_id AND p.field_key=field_spans.field_key "
+          "AND (p.start_at,p.start_seq)<(field_spans.start_at,field_spans.start_seq) "
+          "ORDER BY p.start_at DESC,p.start_seq DESC LIMIT 1")
+
+
 def _reads_absent(tag: str, key: str) -> str:
     """The SQL test that a (tag, key) reads as absent to the caller: no value, or a link among `hid`."""
     return (f"({tag}={scalars.MISSING_TAG} OR ({tag}={scalars.LINK_TAG} AND {key} IN (SELECT key FROM hid)))")
@@ -381,22 +388,22 @@ def page(conn, field_key: int, *, lo: int | None, hi: int | None, changes: bool,
     if hidden:
         # The hidden keys are read once into a table that each check probes by key, not parsed per entry.
         prefix = "WITH hid(key) AS MATERIALIZED (SELECT value FROM json_each(?)) "
-        continues = [_reads_absent("value_tag", "value_key")]
+        continues, gate = [_reads_absent("value_tag", "value_key")], []
         if lo is None:
             # Every entry's prior span answers too, so its stored value decides the entry without a seek.
             continues += ["prior_tag IS NOT NULL", _reads_absent("prior_tag", "prior_key")]
         else:
             # The prior span answers a window it overlaps or starts in, as `Request.holds` decides; a change read
-            # never answers with a continuing entry. One seek of the by-row index finds that span.
-            prior = ("SELECT p.value_tag AS tag,p.value_key AS key,p.start_at AS start_at FROM field_spans AS p "
-                     "INDEXED BY field_spans_by_row WHERE p.row_id=field_spans.row_id AND p.field_key=field_spans.field_key "
-                     "AND (p.start_at,p.start_seq)<(field_spans.start_at,field_spans.start_seq) "
-                     "ORDER BY p.start_at DESC,p.start_seq DESC LIMIT 1")
+            # never answers with a continuing entry. One seek of the by-row index finds that span. An entry that
+            # starts before the window has a prior that ends before it, so it never gives way and needs no seek.
+            if not changes:
+                continues.insert(0, "start_at>=?")
+                gate = [lo]
             answers = "" if changes else " AND (field_spans.start_at>? OR prior.start_at>=?)"
-            continues.append(f"EXISTS (SELECT 1 FROM ({prior}) AS prior "
+            continues.append(f"EXISTS (SELECT 1 FROM ({_PRIOR}) AS prior "
                              f"WHERE {_reads_absent('prior.tag', 'prior.key')}{answers})")
         where.append(f"NOT ({' AND '.join(continues)})")
-        parameters = [json.dumps(hidden), *parameters, *([] if changes or lo is None else [lo, lo])]
+        parameters = [json.dumps(hidden), *parameters, *gate, *([] if changes or lo is None else [lo, lo])]
     condition = " AND ".join(where)
     total = conn.execute(f"{prefix}SELECT count(*) FROM {entries} WHERE {condition}",  # noqa: S608
                          parameters).fetchone()[0]
@@ -404,10 +411,16 @@ def page(conn, field_key: int, *, lo: int | None, hi: int | None, changes: bool,
     order, ordering = f"start_at{direction},start_seq{direction},row_id{direction}", []
     if hidden is not None and lo is not None and not changes:
         # For a caller whose hidden links merge, a span that began before the window sorts at the window's start,
-        # by row, so a merged span's place says nothing of a hidden change inside it (`timeline_query.order`).
-        order = (f"max(start_at,?){direction},CASE WHEN start_at<? THEN -1 ELSE start_seq END{direction},"
-                 f"row_id{direction}")
-        ordering = [lo, lo]
+        # by row, so a merged span's place says nothing of a hidden change inside it (`Request.order`). An entry at
+        # the window's start that continues a hidden run answers for a run that began before the window.
+        # It seeks its prior span, which the by-row index covers: reading the stored prior would fetch every
+        # entry's row in the window.
+        began = "start_at<?"
+        if hidden:
+            began += (f" OR (start_at=? AND {_reads_absent('value_tag', 'value_key')} AND EXISTS (SELECT 1 FROM "
+                      f"({_PRIOR}) AS prior WHERE {_reads_absent('prior.tag', 'prior.key')}))")
+        order = f"max(start_at,?){direction},CASE WHEN {began} THEN -1 ELSE start_seq END{direction},row_id{direction}"
+        ordering = [lo, lo, lo] if hidden else [lo, lo]
     found = conn.execute(
         f"{prefix}SELECT start_at,start_seq,row_id,end_at,value_tag,value_key FROM {entries} "  # noqa: S608 - fixed text
         f"WHERE {condition} ORDER BY {order} LIMIT ? OFFSET ?", [*parameters, *ordering, limit, offset]).fetchall()
