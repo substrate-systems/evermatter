@@ -110,6 +110,36 @@ def test_family_precedence_orders_typed_ahead_of_links_to(tmp_path, monkeypatch)
     assert paths.index(EXPERIMENT) < paths.index(RELATED)
 
 
+def test_an_ended_relation_is_named_history_and_ranks_after_the_current_one(tmp_path, monkeypatch) -> None:
+    vault = tmp_path / "vault"
+    former, current = f"{KB}/former-trial.md", f"{KB}/current-trial.md"
+    _w(
+        vault, SEED,
+        "---\ntype: insight\n---\n# Chloroplast Note\n\nPhotosynthesis photosynthesis in the plant cell.\n\n"
+        f"## Claim\n\n- id: former\n- relations: evidenced_by: [[{former.removesuffix('.md')}]]\n- until: 2020-06-30\n\n"
+        "The cell once leaned on the first trial.\n\n"
+        f"## Claim\n\n- id: current\n- relations: evidenced_by: [[{current.removesuffix('.md')}]]\n\n"
+        "The cell leans on the second trial.\n",
+    )
+    _w(vault, former, "---\ntype: evidence\n---\n# Former Trial\n\nSealed jars and light meters.\n")
+    _w(vault, current, "---\ntype: evidence\n---\n# Current Trial\n\nOpen trays and colour charts.\n")
+    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
+    find_module.clear_cache()
+    embeddings_module.clear_embedding_indexes()
+    epistemic_graph.EpistemicGraphIndex(vault).rebuild_all()
+
+    hits = find_module.find(
+        vault, query="photosynthesis", limit=15, graph=True, prefer_compiled=False, prefer_active=False,
+    )
+
+    by_path = {hit.path: hit for hit in hits}
+    ended, ongoing = by_path[former].as_dict()["graph"], by_path[current].as_dict()["graph"]
+    assert (ended["relation_type"], ended["history"]) == ("evidenced_by", True)
+    assert ongoing["relation_type"] == "evidenced_by" and "history" not in ongoing
+    order = [hit.path for hit in hits]
+    assert order.index(current) < order.index(former)
+
+
 def test_placeholder_target_excluded(tmp_path, monkeypatch) -> None:
     vault = _build_vault(tmp_path, monkeypatch)
     epistemic_graph.EpistemicGraphIndex(vault).rebuild_all()

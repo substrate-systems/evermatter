@@ -370,19 +370,6 @@ def test_the_graph_neighbours_of_a_page_mark_the_ended_relation_as_history(kin_v
     assert kin == {BIRCH: True, CEDAR: False}
 
 
-@pytest.mark.skipif(not lexstore.fts5_available(), reason="this SQLite build lacks FTS5")
-def test_the_recall_graph_lane_names_the_ended_relation_as_history_and_ranks_it_after_the_current_one(kin_vault) -> None:
-    lexstore.ensure_fresh(kin_vault)
-
-    hits = find_module.find(kin_vault, query="Ada", mode="keyword", limit=10)
-
-    by_path = {hit.path: hit for hit in hits}
-    ended, current = by_path[BIRCH].as_dict()["graph"], by_path[CEDAR].as_dict()["graph"]
-    assert (ended["relation_type"], ended["history"]) == ("kin_of", True)
-    assert current["relation_type"] == "kin_of" and "history" not in current
-    assert [hit.path for hit in hits].index(CEDAR) < [hit.path for hit in hits].index(BIRCH)
-
-
 def test_an_ended_relation_corroborates_no_referent_of_the_present(kin_vault) -> None:
     facts = referent_runtime._edge_facts(
         kin_vault, anchors=[ADA], entity_paths=frozenset({BIRCH, CEDAR}), graph=True, anchor_cap=10,
