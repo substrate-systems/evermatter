@@ -1,7 +1,8 @@
-"""Compare the refusals of different calls once each call's kept row reference is masked.
+"""Compare the refusals of different calls once each call's kept row is masked.
 
-Every refused covered save keeps its own input, so two refusals of different inputs name different `exomem://queued-write/`
-references. A test that proves two refusals read the same masks that one field and compares the rest.
+Every refused covered save keeps its input as a row that names its own `exomem://queued-write/` reference, and a repeat
+of the same input counts one more attempt on that row. A test that proves two refusals read the same masks those two
+facts and compares the rest.
 """
 
 from __future__ import annotations
@@ -16,6 +17,15 @@ from exomem import write_intake
 _REFERENCE = re.compile(re.escape(write_intake.REF_PREFIX) + r"[0-9a-f]+")
 
 
-def without_kept_ref(payload: Any) -> Any:
-    """`payload` with every kept row reference replaced by one placeholder."""
-    return json.loads(_REFERENCE.sub("<kept>", json.dumps(payload)))
+def _without_attempts(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {key: _without_attempts(item) for key, item in value.items()
+                if not (key == "attempts" and "kept_state" in value)}
+    if isinstance(value, list):
+        return [_without_attempts(item) for item in value]
+    return value
+
+
+def without_kept_row(payload: Any) -> Any:
+    """`payload` with every kept row reference replaced by one placeholder and the row's attempt count dropped."""
+    return _without_attempts(json.loads(_REFERENCE.sub("<kept>", json.dumps(payload))))

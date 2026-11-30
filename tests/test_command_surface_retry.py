@@ -13,7 +13,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from _kept_refusal import without_kept_ref
+from _kept_refusal import without_kept_row
 from _public_call import public_call
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
@@ -1022,7 +1022,7 @@ def test_identity_authority_precedes_saved_terminal_and_key_mismatch(vault, sour
         metadata[command_surface.MCP_IDEMPOTENCY_META_KEY] = "absent-attempt"
     absent = bound(**{**inputs, "source_identity": {"system": "archive", "record_id": "absent", "revision": "r1"}})
     assert repeated["error"]["code"] == "SOURCE_IDENTITY_FORBIDDEN"
-    assert without_kept_ref(changed["error"]) == without_kept_ref(absent["error"]) == without_kept_ref(
+    assert without_kept_row(changed["error"]) == without_kept_row(absent["error"]) == without_kept_row(
         repeated["error"])
     assert all("source" not in response for response in (repeated, changed, absent))
     assert {p: p.read_bytes() for p in (vault / "Knowledge Base/Sources").rglob("*.md")} == before
