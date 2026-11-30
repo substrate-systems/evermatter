@@ -87,6 +87,12 @@ guards, and never replay an obsolete intent blindly.
 - Renaming, retyping or removing a field, a merge, a deletion and a migration of a collection are confirmed
   `revise` or `rebaseline` calls.
 
+**Linking a page to its collection.** When a page's subject has its entries in a Records or Planning collection,
+name the collection under `## Relations`: `- recorded_in [[<manifest_path>]]`. Copy `manifest_path` from
+`query_records()` or `query_plan_items()`, because a title does not identify a collection. `recorded_in` is the only
+relation that may target a collection. A plain link or another relation to a collection is not the page's typed
+relation. When a write refuses a generic edge to a collection, its menu lists `recorded_in` first: retry with it.
+
 **Migrating a Markdown table into Records.** A page that holds a table of past entries, such as a ledger,
 imports as rows without retyping a cell. `read_instructions(topic="records.import")` gives the full contract.
 
@@ -109,6 +115,9 @@ imports as rows without retyping a cell. `read_instructions(topic="records.impor
 6. When the preview's `coverage` is `partial`, `columns`, `unparsed_cells` and `check_sum` are null. Split the page
    into smaller tables, or export it as csv, then preview again.
 7. A derived collection refuses `markdown-table`. Use csv or ndjson with `members` for it.
+8. When the import job is complete, add `- recorded_in [[<manifest_path>]]` under `## Relations` on the note page
+   that held the table. Take the path from `query_records()`. An edge that you write before the job completes may
+   not resolve yet.
 
 ```json
 {"mode": "preview", "source_ref": "<the Evidence path save_evidence returned>", "format": "markdown-table",
