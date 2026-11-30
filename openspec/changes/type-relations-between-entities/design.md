@@ -89,7 +89,7 @@ A menu option for such a core relation carries `write: core.partner_of`, the spe
 
 ### 7. Teaching
 
-The scaffold skill says: name a specific relation; propose a durable relation type when none fits; between two entities that the registry has a relation for, such as two people, a plain link is refused; an observation may quote what was said about a relationship, but the relation carries the fact.
+The scaffold skill says: name a specific relation; propose a durable relation type when none fits; between two entities whose types require a named relation, such as two people, a plain link is refused; an observation may quote what was said about a relationship, but the relation carries the fact.
 Until the follow-up change gives the owner's own page an identity, how a person relates to the user stays in that person's `relationship` field, and the scaffold says so; a relation between two other people is a typed relation and never also a `relationship` value.
 Generated copies are regenerated through their generators.
 

@@ -360,17 +360,17 @@ RELATION_CHOICE_REMEDIATION = (
     "Accept again with requested_relation set to one of the offered relations. When none "
     "fits, set it to the plain link relation, the last candidate, or dismiss the candidate."
 )
-#: The same, for a pair of entities, which takes no plain link.
 #: What the agent does with a candidate between two pages that take no plain link when the
 #: evidence does not state how they relate.
 UNSTATED_RELATION_ROUTE = (
     "Choose a relation only when the evidence states it; two pages citing one source do not. "
     "Otherwise dismiss the candidate."
 )
+#: The choice remediation for a pair that takes no plain link.
 ENTITY_RELATION_CHOICE_REMEDIATION = (
-    "Accept again with requested_relation set to one of the offered relations only when the "
-    "evidence states that relation; two pages citing one source do not. Otherwise dismiss the "
-    "candidate, or propose a new relation type when the evidence states one the list lacks."
+    "Accept again with requested_relation set to one of the offered relations. "
+    + UNSTATED_RELATION_ROUTE
+    + " Propose a new relation type when the evidence states one the list lacks."
 )
 
 #: What the agent does when a candidate offers no relation to choose and one is requested anyway.

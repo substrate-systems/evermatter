@@ -50,7 +50,9 @@ ENTITY_REMEDIATION = (
 GENERIC_ENTITY_REMEDIATION = (
     "A generic relation says two pages are related and nothing more, so a write cannot add "
     "one. Retry with the listed relation that the evidence states; when it states one the list "
-    "lacks, propose a new relation type; when it does not say how they relate, leave the edge out."
+    "lacks, propose a new relation type; when it does not say how they relate, leave the edge out. "
+    "When the other person is the user, record how they relate in this page's `relationship` "
+    "field instead."
 )
 #: The remediation each refusal code carries when its refusal does not state its own.
 REMEDIATIONS = {CODE: REMEDIATION, ENTITY_CODE: ENTITY_REMEDIATION}
@@ -99,10 +101,16 @@ class Refusal:
     def reason(self) -> str:
         if self.code == ENTITY_CODE:
             edges = "a plain link" if self.count == 1 else f"{self.count} plain links"
-            return f"the write adds {edges} between two entities whose types require a named relation; name a specific relation or propose one"
+            return (
+                f"the write adds {edges} between two entities whose types require a named "
+                "relation; name a specific relation, propose one, or leave the edge out"
+            )
         edges = "a generic relation" if self.count == 1 else f"{self.count} generic relations"
         if not self.plain_link:
-            return f"the write adds {edges} between two entities whose types require a named relation; name a specific relation or propose one"
+            return (
+                f"the write adds {edges} between two entities whose types require a named "
+                "relation; name a specific relation, propose one, or leave the edge out"
+            )
         return f"the write adds {edges}; name a specific relation, propose one, or write a plain link"
 
     def _edge(self, key: str) -> str:

@@ -84,6 +84,31 @@ Its code, reason and remediation SHALL agree on the routes it offers.
 
 ## MODIFIED Requirements
 
+### Requirement: The refusal menu ranks admissible relations from registry data and usage
+
+One producer SHALL build the menu of specific relations for every surface that offers one in place of the generic relation.
+A relation SHALL be admissible when it is active, is not generic, is allowed in the page's scope, and fits the pages' declared endpoints where it declares any.
+A relation that declares no endpoints and inherits none SHALL be admissible for every pair.
+Admissible relations SHALL rank by these keys in order:
+1. a relation whose own endpoints name both pages;
+2. a relation the vault already authors between pages of the same note types, most used first, counting authored relations that are neither generic nor the plain link, but never lifting a `fallback` one;
+3. an extension before a core relation;
+4. the registry's order.
+The menu SHALL hold at most eight relations, stable for one edge.
+The usage count SHALL be computed in memory on the refusal path from the corpus the write already holds, and SHALL count only facts whose pages the writer may see.
+
+#### Scenario: A relation the vault already uses for the pair ranks first
+- **WHEN** the vault authors one admissible relation between notes of the two note types more often than another
+- **THEN** the refusal lists that relation before the other
+
+#### Scenario: Endpoints that name both pages outrank usage
+- **WHEN** an admissible relation declares endpoints that name both pages
+- **THEN** it ranks before a relation that declares none, however often the vault uses the other
+
+#### Scenario: An extension ranks before a core relation
+- **WHEN** an extension and a core relation tie on the earlier keys
+- **THEN** the extension is listed first
+
 ### Requirement: A write that adds a generic relation is refused with specific options
 
 A governed live write that adds a generic relation SHALL refuse before commit with `GENERIC_RELATION_REFUSED`, for every pair of pages.
