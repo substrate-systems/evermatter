@@ -10,8 +10,8 @@ Each task names its check. Run the scoped suites while building and the full cor
 - [x] 1.3 Derive the `name_mention` edges and their `graph_dependencies` rows (design D1). `test_page_row_derivation.py` checks page and unit sources, own Entity, linked and ambiguous names, masked prose, and one edge per Entity. Task 1.2 connects this builder to both graph writers.
 - [x] 1.4 Re-derive affected mentions on name changes using dependencies and lexical candidates (design D3). Keep the per-batch bound of 20 and carry remaining work in durable name walks that no reader waits on. Check the workflow in "Proof" and verify that a superseding edit, an edit that keeps the names and a restart preserve pending pages, that the owner pass keeps its cursor, and that a walk stopped at a failing page retries alone and holds back no other walk.
 - [x] 1.5 Label the origin in edge, inbound-link and graph-context reads. Count `name_mention` on its own in the census and the audit (design D4). Check that inbound reads label linked and mentioning notes and that the census and audit show separate counts.
-- [x] 1.6 Keep derived origins out of find ranking, find's graph hits and referent corroboration, and carry the origin on recall connections (design D1, D4). `test_find_typed_graph_lane.py` checks that an Entity reached only by a mention gets no find hit and no corroboration; `test_typed_connections.py` checks the origin on served connections.
-- [x] 1.7 Report an Entity's mention list as pending while a walk for its names runs (design D3). `test_vault_store_derivation_queue.py` checks `pending` until the walk ends, then `available`; `test_governance_egress.py` checks that a withheld Entity's walk tells a restricted reader nothing.
+- [x] 1.6 Keep derived origins out of find ranking, find's graph hits and referent corroboration, and carry the origin on recall connections (design D1, D4). `test_find_typed_graph_lane.py` checks that an Entity reached only by a mention gets no find hit and no corroboration; `test_typed_connections.py` checks the origin on served connections and that an Entity named in many pages costs its connections read a bounded share of its mentions; `test_task_context_links.py` checks that a lead past the bound says its omitted count is a floor.
+- [x] 1.7 Report an Entity's mention list as pending while a walk for its names runs (design D3). `test_vault_store_derivation_queue.py` checks `pending` until the walk ends, then `available`, and `incomplete` for a walk stopped at a failing page; `test_governance_egress.py` checks that a withheld Entity's walk, and a withheld Entity that restarts a visible Entity's walk, tell a restricted reader nothing.
 
 ## 2. Proof
 
@@ -21,11 +21,11 @@ Each task names its check. Run the scoped suites while building and the full cor
   - a store-mode create and edit, each within the one-second store-thread stretch that the canonical store design sets;
   - a restricted first read after a commit, within about one second;
   - a graph-context read from the hub, within the latency gate's 1,000 ms graph ceiling;
-  - `neighbors_for` on the hub seed;
+  - `neighbors_for` on the hub seed, with and without the derived edges;
   - the drain-batch hold time when a new Entity's name matches about 500 pages;
   - the growth of the `name_mention_fts` table in rows and bytes, and the added edges.
 
-  A budget that main already breaks is reported as old debt. The change passes when it adds no regression beyond the control on the same instrument.
+  Run each latency at least five times under the same host conditions, and state the count. A latency that the control also measures passes when the change's median is within 10% of the control's median. The paths with no control counterpart take absolute budgets: the drain-batch hold and a walk step stay within the store's one-second batch stretch, and `neighbors_for(derived=True)` on the hub seed stays within the 1,000 ms graph ceiling. A budget that main already breaks is reported as old debt and does not fail the change.
 
 ## 3. Precision
 
