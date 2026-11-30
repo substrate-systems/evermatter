@@ -823,6 +823,9 @@ class Drainer:
         self._unresolved_origins: dict[str, str] = {}
         self._unresolved_missing = False
         self._terminal_coverage_from: float | None = None
+        #: Whether the intake may hold attachment receipts for `recover` mode to settle; None until a load reads it.
+        #: Only `accept` mode adds one, so a process in `recover` mode only ever learns that none are left.
+        self._source_receipts: bool | None = None
         #: A resend waits for the previous send and can observe its acceptance across settlement.
         self._accepting: dict[str, _OriginFlight] = {}
         #: Acceptances between their durable insert and `note_accepted`.
@@ -1061,6 +1064,8 @@ class Drainer:
 
     def _load(self, *, expect_store: bool = False, deadline: float | None = None) -> None:
         """Read the open count and the origin index in one query."""
+        from . import write_intake_inputs as inputs
+
         for _attempt in range(_STABLE_READ_ATTEMPTS):
             with self._condition:
                 seen = self._origin_revision
@@ -1069,9 +1074,11 @@ class Drainer:
             scope_index_needed = False
             terminal_coverage_from = None
             unresolved_origins: list[sqlite3.Row] = []
+            source_receipts = False
             try:
                 with _store(self.vault_root, mode="read", deadline=deadline) as conn:
                     _limit_sqlite_work(conn, deadline)
+                    source_receipts = inputs.has_source_receipts(conn)
                     retry_indexes_needed = not _has_retry_index(conn)
                     scope_index_needed = not write_intake_access.indexed(conn)
                     rows = _load_origins(conn, now, include_failures=not retry_indexes_needed)
@@ -1107,9 +1114,19 @@ class Drainer:
                 self._replace_unresolved_origins(unresolved_origins)
                 self._retry_indexes_needed = retry_indexes_needed
                 self._scope_index_needed = scope_index_needed
+                self._source_receipts = source_receipts
                 self._condition.notify_all()
                 return
         raise RuntimeError("acceptances kept overlapping the intake index read")
+
+    def may_hold_source_receipts(self) -> bool:
+        """Whether `recover` mode has attachment receipts to settle; True while unknown, so none is skipped."""
+        with self._condition:
+            return self._source_receipts is not False
+
+    def note_no_source_receipts(self) -> None:
+        with self._condition:
+            self._source_receipts = False
 
     def _replace_unresolved_origins(self, rows: list[sqlite3.Row]) -> None:
         self._unresolved_origins = {
@@ -2198,6 +2215,7 @@ class Admission:
         if previous is not None:
             return self._source_receipt(previous)
         if self.source_mode == "recover" and not has_receipts:
+            self.drainer.note_no_source_receipts()
             return call()
         _check_admission_authority(effective_principal(), accepted=False)
         validate_fetched_source_admission(self.arguments)
@@ -2714,6 +2732,9 @@ def admission(command: Any, injected: tuple[Any, ...], kwargs: Mapping[str, Any]
     try_early = (delivery is not None and delivery.managed_receipts and early_operation
                  and kwargs.get("implicit_idempotency_scope") and not kwargs.get("idempotency_key"))
     drainer = drainer_for(injected[0])
+    if source_mode == "recover" and drainer is not None and not drainer.may_hold_source_receipts():
+        # Recovery settles only receipts that an earlier `accept` run left; with none, the save runs as before.
+        source_mode = "off"
     if drainer is None and not try_early and source_mode == "off":
         return None
     try:

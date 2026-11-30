@@ -992,6 +992,44 @@ def _remote_owner(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Requ
     return caller, retry
 
 
+def test_a_resend_during_an_inline_source_capture_answers_as_before_when_no_attachment_receipt_waits(
+    vault: Path, tmp_path: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Defect: with no attachment receipt to settle, recovery held the resend a minute, then named a receipt that did not exist."""
+    caller, retry = _remote_owner(tmp_path, monkeypatch)
+    fetched = _fetch_figures(monkeypatch, tmp_path)
+    stage, staging, release = client_artifacts.stage_artifact, threading.Event(), threading.Event()
+
+    def held_stage(*args, **kwargs):  # noqa: ANN002, ANN003, ANN202
+        staging.set()
+        assert release.wait(_HOLD_SECONDS)
+        return stage(*args, **kwargs)
+
+    monkeypatch.setattr(client_artifacts, "stage_artifact", held_stage)
+    capture, schema = _command("capture_source"), schema_module.load_source_schema(vault)
+    first: dict = {}
+
+    def send_first() -> None:
+        with write_intake.receipt_delivery(managed_receipts=True, source_mode="recover"):
+            first["reply"] = _send(capture, vault, _FIGURES_CAPTURE, principal=caller, scope=retry, injected=(schema,))
+
+    sender = threading.Thread(target=send_first)
+    sender.start()
+    try:
+        assert staging.wait(_HOLD_SECONDS)
+        started = time.monotonic()
+        with write_intake.receipt_delivery(managed_receipts=True, source_mode="recover"), \
+                pytest.raises(OpError) as resent:
+            _send(capture, vault, _FIGURES_CAPTURE, principal=caller, scope=retry, injected=(schema,))
+        waited = time.monotonic() - started
+    finally:
+        release.set()
+        sender.join(_HOLD_SECONDS)
+    assert resent.value.code == "MUTATION_ACKNOWLEDGEMENT_PENDING"
+    assert waited < 10
+    assert "queued_write" not in first["reply"] and fetched == ["file-a"]
+
+
 def test_a_source_whose_class_the_vault_declares_later_is_accepted_and_applied(
     vault: Path, tmp_path: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
