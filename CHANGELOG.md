@@ -5,6 +5,30 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.214.0](https://github.com/substrate-systems/evermatter/compare/v0.213.0...v0.214.0) (2026-11-30)
+
+
+### Features
+
+* **records:** find works by exact title ([#3449](https://github.com/substrate-systems/evermatter/issues/3449)) ([ebe33d2](https://github.com/substrate-systems/evermatter/commit/ebe33d2ee5f1bb8f756072b81f50dee987f6dfc5))
+* **records:** tell agents when the same failure keeps coming back ([#3450](https://github.com/substrate-systems/evermatter/issues/3450)) ([aa07717](https://github.com/substrate-systems/evermatter/commit/aa077171f58ca2b297634b68b02794a94fba5f23))
+* speak plainly to agents in tool text, recall replies and refusals ([#3460](https://github.com/substrate-systems/evermatter/issues/3460)) ([d08596e](https://github.com/substrate-systems/evermatter/commit/d08596e3fe0ca8ac488db63a364afdc69fcc627a))
+
+
+### Bug Fixes
+
+* **infra:** accept sign-in only from the two production hosts ([#3463](https://github.com/substrate-systems/evermatter/issues/3463)) ([3008fda](https://github.com/substrate-systems/evermatter/commit/3008fdafa3b49376c7e737cdf0c3b45836ae68fb))
+* **intake:** scope queued save receipts to their login ([#3421](https://github.com/substrate-systems/evermatter/issues/3421)) ([187e27c](https://github.com/substrate-systems/evermatter/commit/187e27cef9cb8e26501168612eda78edf875da25))
+* **media:** let agents show and download the photos they find ([#3459](https://github.com/substrate-systems/evermatter/issues/3459)) ([3262776](https://github.com/substrate-systems/evermatter/commit/32627760b4606c545ec2c36615d4c9dc5b9d7ee5))
+* **media:** preserve recovery receipts for moved media notes ([#3452](https://github.com/substrate-systems/evermatter/issues/3452)) ([871fb61](https://github.com/substrate-systems/evermatter/commit/871fb616ea5caef3f1b49a87de48bb1539e38e7e))
+* **records:** read committed rows during store contention ([#3422](https://github.com/substrate-systems/evermatter/issues/3422)) ([88b4c04](https://github.com/substrate-systems/evermatter/commit/88b4c046cc96ca291c748617e18024cecfe22c6f))
+* **store:** store-mode moves, deletes and restores answer from the store ([#3461](https://github.com/substrate-systems/evermatter/issues/3461)) ([eb25fea](https://github.com/substrate-systems/evermatter/commit/eb25fea2154d4a2115a8a41145d94dedbad40ec0))
+
+
+### Performance
+
+* **store:** keep the store's write log bounded behind a slow reader ([#3464](https://github.com/substrate-systems/evermatter/issues/3464)) ([0ae282f](https://github.com/substrate-systems/evermatter/commit/0ae282f4e0109028857d6e83cbdf121831f8879b))
+
 ## [0.213.0](https://github.com/substrate-systems/evermatter/compare/v0.212.0...v0.213.0) (2026-11-29)
 
 

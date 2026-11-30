@@ -20,6 +20,7 @@ from __future__ import annotations
 import os
 import sqlite3
 import threading
+import time
 from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager, suppress
 from pathlib import Path
@@ -433,16 +434,20 @@ class WriterConnection:
         every commit still in the WAL. ``passive`` copies the commits that no reader
         still needs and keeps the WAL file, as SQLite's own autocheckpoint does.
         """
+        return self.checkpoint_frames(passive=passive)[0]
+
+    def checkpoint_frames(self, *, passive: bool = False) -> tuple[bool, int]:
+        """``checkpoint``, and the frames that it left in the WAL: a reader on an older snapshot holds them."""
         self.require_write_authority()
         conn = self.connection
         conn.execute("PRAGMA busy_timeout=0")
         try:
-            blocked, _, _ = conn.execute(
+            blocked, log, copied = conn.execute(
                 "PRAGMA wal_checkpoint(PASSIVE)" if passive else "PRAGMA wal_checkpoint(TRUNCATE)"
             ).fetchone()
         finally:
             conn.execute(f"PRAGMA busy_timeout={BUSY_TIMEOUT_MS}")
-        return blocked == 0
+        return blocked == 0, max(0, log - copied)
 
     def close(self) -> None:
         if not self._closed:
@@ -813,14 +818,55 @@ def _open_read_only(path: Path, busy_timeout_ms: int, *, checkpoint=None) -> tup
 def _budgeted_reader(path, *, head: bool, oldest: int, checkpoint):
     """An exclusive lend for a busy proof. A locked reader leaves the save to replay."""
     checkpoint()
-    conn, version = _open_read_only(path, 0, checkpoint=checkpoint)
+    # A first reader can meet a brief lock as it opens: another connection rebuilding the WAL index, or
+    # the last one checkpointing as it closes. A Records read waits it out within its allowance.
+    allowance = max(0.0, min(BUSY_TIMEOUT_MS / 1000, checkpoint.remaining()))
+    wait_ms = int(allowance * 1000) if checkpoint.waits_for_store_locks else 0
+    conn, version = _open_read_only(path, wait_ms, checkpoint=checkpoint)
     with closing(conn), checked_sql(conn, checkpoint, on_steps=checkpoint.store_sql_progress):
+        if wait_ms:
+            conn.execute("PRAGMA busy_timeout=0")
         if version < oldest:
             raise CollectionStoreError(
                 "COLLECTION_STORE_SCHEMA_PENDING", "the collection store has not been migrated by its writer yet")
         if head:
             conn.set_authorizer(_head_only)
         yield conn
+
+
+_PINS_GUARD = threading.Lock()
+_PINS: dict[object, tuple[Path, float, str]] = {}
+
+
+@contextmanager
+def pinned_read(path: Path, holder: str) -> Iterator[None]:
+    """Record one open read snapshot of the store at ``path``, named ``holder``, for the block's length.
+
+    A reader on an older snapshot keeps the commits made after it in the WAL, and the store thread's
+    bound on the WAL (``runtime.StoreServer._checkpoint``) names the oldest such reader. ``holder``
+    is a fixed label such as a tool's name, never caller data.
+    """
+    key = object()
+    with _PINS_GUARD:
+        _PINS[key] = (Path(path), time.monotonic(), holder)
+    try:
+        yield
+    finally:
+        with _PINS_GUARD:
+            del _PINS[key]
+
+
+def oldest_pin(path: Path) -> tuple[float, str] | None:
+    """The age in seconds and the holder of the longest-open read snapshot of ``path`` in this process."""
+    target = Path(path).resolve()
+    with _PINS_GUARD:
+        pins = list(_PINS.values())
+    # A pin is recorded as its opener named the path, which costs no stat; only this rare look resolves it.
+    held = [(started, holder) for where, started, holder in pins if where == target or where.resolve() == target]
+    if not held:
+        return None
+    started, holder = min(held)
+    return time.monotonic() - started, holder
 
 
 def _file_identity(path: Path) -> tuple[int, int]:

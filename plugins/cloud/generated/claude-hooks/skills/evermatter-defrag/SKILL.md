@@ -2,7 +2,7 @@
 name: evermatter-defrag
 description: 'Reconcile duplicate, stale or conflicting memory in Evermatter while keeping history: merge, supersede or leave alone. Use when the user asks to defrag, reconcile or deduplicate notes, or asks what is stale or contradictory on a topic.'
 metadata:
-  skill_contract: 761031899717f200097ea82547757e7f84f94ad949426f4d786077cdaf66cdb8
+  skill_contract: 8f857417d810bf0793d5faff421faca61371ada10e9ffbf4cebeffe93314c0bb
   version: "0.2.0"
 ---
 

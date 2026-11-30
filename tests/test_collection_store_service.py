@@ -2407,7 +2407,7 @@ def test_a_records_query_returns_during_a_wal_checkpoint(service, monkeypatch):
     expected = call(root, "record_memory", **query)
     entered, release = threading.Event(), threading.Event()
     handle = server.runtime._handle
-    checkpoint = handle.checkpoint
+    checkpoint = handle.checkpoint_frames
 
     def hold_checkpoint(*, passive=False):
         if passive and not entered.is_set():
@@ -2415,7 +2415,7 @@ def test_a_records_query_returns_during_a_wal_checkpoint(service, monkeypatch):
             assert release.wait(5)
         return checkpoint(passive=passive)
 
-    monkeypatch.setattr(handle, "checkpoint", hold_checkpoint)
+    monkeypatch.setattr(handle, "checkpoint_frames", hold_checkpoint)
     monkeypatch.setattr(server, "_checkpointed_changes", -1)
     monkeypatch.setattr(runtime, "CHECKPOINT_WAL_PAGES", 0)
     with ThreadPoolExecutor(max_workers=1) as worker:

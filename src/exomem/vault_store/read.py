@@ -790,6 +790,9 @@ class _RequestScope:
 _REQUEST: ContextVar[_RequestScope | None] = ContextVar(
     "vault_store_request_snapshot", default=None
 )
+#: What the request names for the snapshots that it opens, so the store thread can say whose snapshot
+#: keeps the WAL from resetting (``connection.pinned_read``). A fixed label such as a tool's name.
+_HOLDER: ContextVar[str] = ContextVar("vault_store_snapshot_holder", default="unnamed")
 # This stack identifies borrowed read connections without treating writer-side derivation as a read.
 _SNAPSHOTS: ContextVar[tuple[StoreSnapshot, ...]] = ContextVar("vault_store_snapshots", default=())
 
@@ -815,7 +818,9 @@ def records_page_snapshot(vault_root: Path, records: QuerySnapshot) -> Iterator[
 
 
 @contextmanager
-def request_snapshot(vault_root: Path, *, catch_up: bool = False) -> Iterator[None]:
+def request_snapshot(
+    vault_root: Path, *, catch_up: bool = False, holder: str | None = None
+) -> Iterator[None]:
     """Hold one snapshot of the store for a whole request: every ``snapshot`` call that the request
     makes on this thread, for this vault, joins it.
 
@@ -830,11 +835,16 @@ def request_snapshot(vault_root: Path, *, catch_up: bool = False) -> Iterator[No
     invocation) first waits for the intents at or below the revision that it first read
     (``_caught_up``): what it reads then reflects every write acknowledged before it began. Any
     other scope reads at once, so no write, drain, warm-up or cache build waits for rows.
+
+    ``holder`` names the request (a tool's name) for the snapshots that it opens: they stay open for
+    the whole request, and a long one keeps every later commit in the WAL.
     """
     root = Path(vault_root)
     with mode.read_mode_scope(root) as stored:
         if _REQUEST.get() is None and stored:
             with ExitStack() as scope:
+                if holder is not None:
+                    scope.callback(_HOLDER.reset, _HOLDER.set(holder))
                 try:
                     view, held_back = _caught_up(root, scope, catch_up)
                 except connection.CollectionStoreError as error:
@@ -914,7 +924,10 @@ def snapshot(vault_root: Path, *, join_request: bool = True) -> Iterator[StoreSn
     # A service reads its schema pages before its writer takes the lease and migrates the store, and a standby
     # never takes the lease, so page reads also serve a store that its writer has not migrated yet.
     oldest = schema.VAULT_STORE_READ_SCHEMA_VERSION
-    with connection.store_reader(path, runtime.reader_pool(root, path), oldest=oldest) as reader:
+    with (
+        connection.pinned_read(path, _HOLDER.get()),
+        connection.store_reader(path, runtime.reader_pool(root, path), oldest=oldest) as reader,
+    ):
         reader.execute("BEGIN")
         try:
             row = reader.execute("SELECT mode, revision FROM store_mode WHERE id = 1").fetchone()

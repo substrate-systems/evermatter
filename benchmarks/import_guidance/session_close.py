@@ -685,7 +685,11 @@ def warming_abstention(content: object) -> bool:
             packet = json.loads(text) if isinstance(text, str) else None
         except ValueError:
             continue
-        if isinstance(packet, dict) and (packet.get("abstention") or {}).get("reason") == WARMING_REASON:
+        if (
+            isinstance(packet, dict)
+            and packet.get("abstained") is True
+            and (packet.get("abstention") or {}).get("reason") == WARMING_REASON
+        ):
             return True
     return False
 

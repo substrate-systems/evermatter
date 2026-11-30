@@ -93,8 +93,8 @@ applied, or failed with its refusal and the original arguments to correct and se
 ## Refusals
 
 On MCP, an expected refusal arrives as normal tool content with an `error`, not as a transport
-failure. Its `message` says what was refused and, for a write, whether anything was saved. Report
-that outcome as the message states it.
+failure. Its `message` says what was refused and what happened to the data; `retry.after_s` says
+when to try again. Report that outcome as the message states it.
 
 Follow the steps in `message` before applying `retry`. For a stale-page refusal, read the page
 and check whether the earlier edit already landed. If the change is present, skip the retry.

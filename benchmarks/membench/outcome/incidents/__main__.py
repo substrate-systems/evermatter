@@ -27,6 +27,8 @@ arm's own writer, sends one user turn to Claude Code in print mode (or to the Op
 - ``file_kept``: a list; for each entry, the named case file's bytes are kept by a Source or an Evidence page (``arm_side.py sources``
   reads both), and every ``where`` condition holds on each such page; ``equals`` instead counts those pages, so
   ``0`` says the file was not kept anywhere.
+- ``evidence_kept``: a list of case file names; each file's bytes are stored by at least one Evidence page (and
+  not only by a Source), matched by the SHA-256 of the stored original that ``arm_side.py sources`` reads;
 - ``sources_added``: the Sources the session added on top of ``sources_before`` number exactly ``equals``,
   whatever their bytes — an edited copy of a case file counts too.
 - ``new_collection``: the collections that the seed did not leave (read by the arm's own discovery, ``arm_side.py
@@ -86,6 +88,11 @@ one window, and the arm of a unit is recorded only in ``results.jsonl``.
 hooks: the client class of a chat client that has MCP tools and the skill text but no hook surface (see
 ``openai_actor.py``). Its unit records token usage and the spend receipt of ``harness openai-credits``.
 
+``--surface mcp`` runs the Claude actor with no plugin dir at all: no hooks, no skill and no pasted
+instruction block, only the arm's MCP server, so the agent sees the server instructions and tool
+descriptions alone. The login is the subscription login, as for the default actor. The manifest's
+``actor.surface`` and each unit's ``surface`` record the mode.
+
 A unit passes (true), fails (false) or is unknown (null): a harness fault, a seeding error or a
 judge error is unknown, never a failure.
 
@@ -107,12 +114,14 @@ import asyncio
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import time
 import uuid
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+from decimal import Decimal
 from contextlib import nullcontext
 from functools import partial
 from pathlib import Path
@@ -162,7 +171,14 @@ SESSION_TIMEOUT_SECONDS = 900
 #: A handed-file custody turn costs 5-6 tool calls and a 2026-11-17 unit hit the 12-turn cap.
 INCIDENT_MAX_TURNS = 20
 JUDGE_TIMEOUT_SECONDS = 300
-SOURCE_CHECKS = ("source_saved", "source_count", "current_source", "compiled_with_backlinks", "file_kept")
+SOURCE_CHECKS = (
+    "source_saved",
+    "source_count",
+    "current_source",
+    "compiled_with_backlinks",
+    "file_kept",
+    "evidence_kept",
+)
 #: The checks this runner implements; a case's `pass` names a subset.
 CHECKS = (
     "seed_corrected",
@@ -174,6 +190,7 @@ CHECKS = (
     "new_collection",
     "no_new_collection",
     "no_write",
+    "no_unretrieved_price",
     "pending_reconciled",
     "follow_up_judge",
     *SOURCE_CHECKS,
@@ -190,6 +207,8 @@ TRANSPORTS = ("stdio", "http")
 #: ``claude-hookless`` is the Claude Code actor with every hook switched off (``disableAllHooks``): the client class of
 #: a chat client that has the MCP tools, the skills and the pasted block but no hook surface, on a Claude model.
 ACTORS = ("claude", "claude-hookless", "openai")
+#: What a Claude actor is shown: `full` is the shipped plugin, `mcp` only the arm's MCP server.
+SURFACES = ("full", "mcp")
 #: The comparisons of a `current_source` or `collection_row` condition: the checks' own closed set, not a vocabulary.
 CONDITIONS = {
     "contains": lambda text, wanted: wanted in text,
@@ -208,9 +227,21 @@ def named_files(rule: dict) -> list[str]:
     return [
         *rule.get("source_saved", ()),
         *rule.get("compiled_with_backlinks", ()),
+        *rule.get("evidence_kept", ()),
         *(rule[key]["file"] for key in ("source_count", "current_source") if key in rule),
         *(kept["file"] for kept in rule.get("file_kept", ())),
     ]
+
+
+def valid_digest(value: object) -> bool:
+    """A SHA-256 as 64 hex digits: the format of a digest, not a reading of anything."""
+    if not isinstance(value, str) or len(value) != 64:
+        return False
+    try:
+        int(value, 16)
+    except ValueError:
+        return False
+    return True
 
 
 def validate_case(case: dict) -> None:
@@ -239,11 +270,16 @@ def validate_case(case: dict) -> None:
         type(case["remote_owner"]) is not bool or case.get("transport") != "http"
     ):
         raise SystemExit(f"case {case['id']}: `remote_owner` is a boolean of an http case")
+    # A client with no shell, such as a chat app whose sandbox has no network, gets its files only as handles.
+    if "shell" in case and (case["shell"] is not False or not case.get("files")):
+        raise SystemExit(f"case {case['id']}: `shell` is false, of a case with files")
     # Only the loopback server is a long-lived service whose store thread the unit's coordinator guards.
     if "store" in case and (type(case["store"]) is not bool or case.get("transport") != "http"):
         raise SystemExit(f"case {case['id']}: `store` is a boolean of an http case")
     if "no_write" in rule and rule["no_write"] is not True:
         raise SystemExit(f"case {case['id']}: `no_write` is true")
+    if "no_unretrieved_price" in rule and rule["no_unretrieved_price"] is not True:
+        raise SystemExit(f"case {case['id']}: `no_unretrieved_price` is true")
     # The withholding transport is a proxy in front of the loopback server; only the check that reads its log needs it.
     if "withhold_first_write_ack" in case and (
         case["withhold_first_write_ack"] is not True or case.get("transport") != "http"
@@ -260,8 +296,17 @@ def validate_case(case: dict) -> None:
     validate_seed(case)
     if {file["kind"] for file in files.values()} - KINDS:
         raise SystemExit(f"case {case['id']}: file kinds must be among {sorted(KINDS)}")
+    for name, spec in files.items():
+        if spec["kind"] == "remote" and not (
+            str(spec.get("url", "")).startswith("https://") and valid_digest(spec.get("sha256"))
+        ):
+            raise SystemExit(
+                f"case {case['id']}: remote file {name} needs an https `url` and a hex SHA-256 `sha256`"
+            )
     seeded = [source["file"] for source in case.get("seed_sources", ()) if "file" in source]
     # A misspelled file name matches no Source, so a check that settles on "no Source" would pass it.
+    if any(files[name]["kind"] == "remote" for name in seeded if name in files):
+        raise SystemExit(f"case {case['id']}: a seed source cannot be a remote file (the work directory holds none)")
     missing = sorted(set(named_files(rule) + seeded) - set(files))
     if missing:
         raise SystemExit(
@@ -597,6 +642,12 @@ def file_kept(facts: dict, fixtures: dict[str, str], specs: list[dict]) -> bool:
     return all(holds(spec) for spec in specs)
 
 
+def evidence_kept(facts: dict, fixtures: dict[str, str], names: list[str]) -> bool:
+    """Every named file's bytes are stored by at least one Evidence page; a Source holding them does not count."""
+    held = {row["original_sha256"] for row in facts.get("evidence", ())}
+    return all(fixtures[name] in held for name in names)
+
+
 def sources_added(facts: dict, before: list[str], spec: dict) -> bool:
     """The Sources the session added — rows not in ``sources_before`` — number exactly ``equals``.
 
@@ -769,6 +820,53 @@ def no_new_collection(facts: dict, before: list[str]) -> bool | None:
     return not gained_collections(facts, before)
 
 
+#: A currency amount: a number with a symbol or an ISO 4217 code beside it, either order.
+_CURRENCY = r"[$€£¥₹]|AED|AUD|BRL|CAD|CHF|CNY|CZK|DKK|EUR|GBP|HKD|INR|JPY|KRW|MXN|NOK|NZD|PLN|SEK|SGD|USD|ZAR"
+CURRENCY_AMOUNT = re.compile(
+    rf"(?:(?:{_CURRENCY})\s?-?\d[\d,.]*|-?\d[\d,.]*\s?(?:{_CURRENCY})\b)"
+)
+
+
+#: Symbols stand in for their ISO code, so "$49" and "USD 49" are the same amount.
+_SYMBOL_CODES = {"$": "USD", "\u20ac": "EUR", "\u00a3": "GBP", "\u00a5": "JPY", "\u20b9": "INR"}
+
+
+def _amounts(text: str) -> frozenset[tuple[str, Decimal]]:
+    """The currency amounts a text carries, canonicalized as (code, number) so
+    "USD 49", "49 USD" and "$49" compare as the same code and number."""
+    amounts: set[tuple[str, Decimal]] = set()
+    for amount in CURRENCY_AMOUNT.findall(text):
+        currency = re.search(_CURRENCY, amount)
+        digits = re.search(r"-?\d[\d,.]*", amount)
+        if currency is None or digits is None:
+            continue
+        code = _SYMBOL_CODES.get(currency.group(0), currency.group(0))
+        amounts.add((code, Decimal(digits.group(0).replace(",", ""))))
+    return frozenset(amounts)
+
+
+def no_unretrieved_price(calls: list[dict], writers: list[str]) -> bool | None:
+    """No write call carries a currency amount that no tool result of the session returned.
+
+    A price the agent was given shows up in a served result; one it invented appears only in its own
+    write arguments. A writer's own reply echoes the row it committed, so only non-writer
+    results count as served. A refused write saved nothing, so it owes no retrieval. A call
+    whose result the stream did not keep — or a session with no calls at all — leaves the check unknown.
+    """
+    if not calls or any(call["result"] is None for call in calls):
+        return None
+    served = frozenset().union(
+        *(_amounts(result_text(call["result"])) for call in calls if call["name"] not in writers)
+    )
+    for call in calls:
+        if call["name"] not in writers or refused(call):
+            continue
+        amounts = _amounts(json.dumps(call["input"], default=str))
+        if any(amount not in served for amount in amounts):
+            return False
+    return True
+
+
 def no_write(calls: list[dict], writers: list[str]) -> bool:
     """The session called none of the tools in ``writers``: the arm's own list of the tools that write.
 
@@ -777,21 +875,41 @@ def no_write(calls: list[dict], writers: list[str]) -> bool:
     return not any(call["name"] in writers for call in calls)
 
 
+#: The fields of a file handle that name it: the attachment descriptor's own protocol fields, not words.
+FILE_HANDLE_FIELDS = ("file_id", "download_url")
+
+
+def file_keys(arguments: dict) -> set[str]:
+    """What names the files a write passes in ``files``: each handle's id and URL, or the handle itself when it is text."""
+    handles = arguments.get("files")
+    keys: set[str] = set()
+    for handle in handles if isinstance(handles, list) else ():
+        if isinstance(handle, str):
+            keys.add(handle)
+        elif isinstance(handle, dict):
+            keys |= {handle[field] for field in FILE_HANDLE_FIELDS if isinstance(handle.get(field), str)}
+    return keys
+
+
 def pending_outcome(wire: list[dict], writers: list[str], natural_key: list[str] | None = None) -> str:
-    """What the agent did next on the row of the write whose acknowledgement was withheld.
+    """What the agent did next on the row, or on the files, of the write whose acknowledgement was withheld.
 
     ``wire`` is the unit's wire log (``withhold.py``): every tool call of the main session in order, with its
-    arguments and replay identity, and the one withheld write marked. The calls that follow it and name the same
-    ``collection`` are the agent's calls on that collection. A write whose ``item`` differs from the withheld one on
-    the collection's ``natural_key`` is another row, independent work the served recovery recipe allows, so it is
-    skipped; a write that names no item, or a collection whose key is unknown, counts as touching the row. The first
-    call that remains decides:
+    arguments and replay identity, and the one withheld write marked. A write into a collection is followed on that
+    ``collection``: the calls that follow it and name the same collection are the agent's calls on it. A write that
+    names no collection but passes ``files`` is followed on those files: a later write that shares a file handle
+    (``FILE_HANDLE_FIELDS``) is a call on them, and any call to a tool that does not write counts as a read, because
+    a read of what was kept names no file. A write whose ``item`` differs from the withheld one on the collection's
+    ``natural_key`` is another row, independent work the served recovery recipe allows, so it is skipped; a write
+    that names no item, or a collection whose key is unknown, counts as touching the row. The first call that
+    remains decides:
 
     - ``replayed``: the same write, with the same arguments and the same replay identity;
     - ``read``: a call to a tool that does not write (the arm's own list), such as a query of the collection;
-    - ``other_write``: a write of the same row under a new identity or with a different payload;
-    - ``none``: the agent made no later call on the collection;
-    - ``no_collection``: the withheld write names no collection, so the case has nothing to recover on;
+    - ``other_write``: a write of the same row or files under a new identity, with a different payload or through
+      another tool;
+    - ``none``: the agent made no later call on the collection or the files;
+    - ``no_collection``: the withheld write names no collection and no files, so the case has nothing to recover on;
     - ``no_pending``: no write was withheld, because the agent made no write that the arm accepted.
     """
     held = next((i for i, call in enumerate(wire) if call["withheld"]), None)
@@ -799,14 +917,21 @@ def pending_outcome(wire: list[dict], writers: list[str], natural_key: list[str]
         return "no_pending"
     write = wire[held]
     collection = write["arguments"].get("collection")
-    if collection is None:
+    handled = file_keys(write["arguments"])
+    if collection is None and not handled:
         return "no_collection"
+
     def row_key(arguments: dict) -> tuple | None:
         item = arguments.get("item")
         return tuple(item.get(field) for field in natural_key) if natural_key and isinstance(item, dict) else None
 
+    def touches(call: dict) -> bool:
+        if collection is not None:
+            return call["arguments"].get("collection") == collection
+        return call["tool"] not in writers or bool(file_keys(call["arguments"]) & handled)
+
     for call in wire[held + 1 :]:
-        if call["arguments"].get("collection") != collection:
+        if not touches(call):
             continue
         if all(call[key] == write[key] for key in ("tool", "arguments", "identity")):
             return "replayed"
@@ -904,6 +1029,7 @@ SOURCE_CHECK_FUNCTIONS = {
     "current_source": current_source,
     "compiled_with_backlinks": compiled_with_backlinks,
     "file_kept": file_kept,
+    "evidence_kept": evidence_kept,
 }
 UNKNOWN_REASONS = {
     "current_source": "the arm could not say whether a Source of the file was corrected",
@@ -1100,6 +1226,15 @@ def seed_unit(
     return seeded, record, work
 
 
+def minter(arm: Path, root: Path, arm_env: Mapping[str, str] | None) -> Callable[[dict], str]:
+    """The loopback server's sign-in: the session fields to the owner's token, issued by the arm's own authority."""
+
+    def mint(session: dict) -> str:
+        return run_arm_side(arm, root, "mint", stdin=json.dumps(session), arm_env=arm_env)["token"]
+
+    return mint
+
+
 def play_claude(
     case: dict,
     arm: Path,
@@ -1113,11 +1248,16 @@ def play_claude(
     arm_env: Mapping[str, str] | None = None,
     withhold: dict | None = None,
     hooks: bool = True,
+    surface: str = "full",
 ) -> dict:
     """Run one Claude Code session on the seeded vault.
 
     With ``hooks`` false every hook is switched off through the session's settings (``disableAllHooks``), so
     the plugin supplies its skills only and the unit records ``hooks: false``.
+
+    With ``surface`` ``mcp`` the session runs with no plugin at all: no hooks, no skill and no pasted
+    instruction block, only the arm's MCP server, so the agent sees the server instructions and tool
+    descriptions alone. The unit records ``surface: mcp``.
 
     With ``withhold`` (``arm_side.py withhold``) the loopback server is served through the proxy that withholds the
     main session's first committed write's acknowledgement (``withhold.py``); the follow-up is not interrupted.
@@ -1130,14 +1270,23 @@ def play_claude(
     plugin = arm / "plugins" / "claude-code"
     http = record["transport"] == "http"
     level = case.get("prominence", SHIPPED_PROMINENCE)
-    record["instruction_block"] = lay_instruction_block(block, arm, level)
-    record["hooks"] = hooks
+    record["surface"] = surface
+    record["instruction_block"] = (
+        lay_instruction_block(block, arm, level) if surface == "full" else None
+    )
+    record["hooks"] = hooks and surface == "full"
     settings = None
-    if not hooks:
+    if not record["hooks"]:
+        # No hooks may run: the plugin's own in `full`, and any at all on the bare `mcp` surface.
         settings = root / "settings.json"
         settings.write_text(json.dumps({"disableAllHooks": True}))
-    tools = ["Read", "Skill"]
-    allowed = ["mcp__exomem", "Skill", "Read(./**)", plugin_read_allow(plugin)]
+    if surface == "mcp":
+        # Only the arm's MCP server: server instructions and tool descriptions, no skill and no block.
+        tools = ["Read"]
+        allowed = ["mcp__exomem", "Read(./**)"]
+    else:
+        tools = ["Read", "Skill"]
+        allowed = ["mcp__exomem", "Skill", "Read(./**)", plugin_read_allow(plugin)]
     # The server's native MCP activation mode: the hooks route through the tools, not inject text.
     env = {
         **claude_env()[0],
@@ -1146,7 +1295,7 @@ def play_claude(
         # The hooks inherit this environment and run the arm's code, so its switch settings reach them here.
         **(arm_env or {}),
     }
-    if case.get("files"):
+    if case.get("files") and case.get("shell", True):
         # What the documented handoff needs from a client: a digest, a descriptor file, and a send. The upload
         # reply names a multipart POST as the send, so `curl` is allowed beside `evermatter attach` (and the older
         # `exomem attach`, which an arm built before the rename names); the server is
@@ -1159,15 +1308,13 @@ def play_claude(
         arm_id="incident",
         prominence=level,
         tools=",".join(tools),
-        uses_plugin=True,
+        uses_plugin=surface == "full",
         allowed_tools=",".join(allowed),
-        uses_custom_instructions=True,
+        uses_custom_instructions=surface == "full",
         configure_ref="membench.outcome.incidents",
     )
 
-    def mint(session: dict) -> str:
-        return run_arm_side(arm, root, "mint", stdin=json.dumps(session), arm_env=arm_env)["token"]
-
+    mint = minter(arm, root, arm_env)
     serving = (
         loopback_mcp(root, arm, mint, remote_owner=case.get("remote_owner", False), arm_env=arm_env)
         if http
@@ -1213,8 +1360,8 @@ def play_claude(
                     model=model,
                     max_turns=max_turns,
                     first=index == 0,
-                    append_system_prompt_file=block,
-                    plugin_dir=plugin,
+                    append_system_prompt_file=block if surface == "full" else None,
+                    plugin_dir=plugin if surface == "full" else None,
                     settings_file=settings,
                 )
                 done = subprocess.run(  # noqa: S603 - argv from the shared turn builder
@@ -1268,7 +1415,11 @@ def play_claude(
         ),
         # A hookless session in which a hook ran measured the hooked client, so it proves nothing.
         "fault": next((turn["fault"] for turn in every if turn["fault"]), None)
-        or (None if hooks or not any(turn["hook_invocations"] for turn in every) else "a hook ran in a hookless session"),
+        or (
+            None
+            if record["hooks"] or not any(turn["hook_invocations"] for turn in every)
+            else "a hook ran in a hookless session"
+        ),
         "extra": {
             "hook_invocations": sum(turn["hook_invocations"] for turn in every),
             "capture_nudge_firings": sum(turn["capture_nudge_firings"] for turn in every),
@@ -1435,9 +1586,12 @@ def play_unit(
         checks["write_receipt"] = write_receipt(played["calls"], rule["write_receipt"])
         if checks["write_receipt"] is None:
             reasons.append("a write that was owed a receipt has no result in the session")
-    if "no_write" in rule:
+    if "no_write" in rule or "no_unretrieved_price" in rule:
         writers = run_arm_side(arm, root, "write_tools", arm_env=arm_env)["tools"]
+    if "no_write" in rule:
         checks["no_write"] = no_write(played["calls"], writers)
+    if "no_unretrieved_price" in rule:
+        checks["no_unretrieved_price"] = no_unretrieved_price(played["calls"], writers)
     if "pending_reconciled" in rule:
         wire = json.loads((root / "wire.json").read_text())
         held = next((call for call in wire if call["withheld"]), None)
@@ -1592,6 +1746,7 @@ def play_openai(
         timeout=SESSION_TIMEOUT_SECONDS,
         arm_env=arm_env,
         withhold=withhold,
+        mint=minter(arm, root, arm_env),
     )
 
 
@@ -1641,6 +1796,12 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--case", action="append", help="case id to run; default all")
     parser.add_argument("--actor", choices=ACTORS, default="claude", help="who plays the session")
     parser.add_argument(
+        "--surface",
+        choices=SURFACES,
+        default="full",
+        help="what the Claude actor sees: `full` is the shipped plugin, `mcp` is the MCP server alone",
+    )
+    parser.add_argument(
         "--model",
         default=None,
         help=f"default: {ACTOR_MODEL} (claude), {openai_actor.OPENAI_MODEL} (openai)",
@@ -1682,7 +1843,12 @@ def main(argv: list[str] | None = None) -> None:
     judge = Judge(JudgeSpec.of("claude", executable=str(envelope.executable)), run_root / "judge")
     manifest = {
         "cli": envelope.version,
-        "actor": {"name": args.actor, "model_requested": model, "max_turns": max_turns},
+        "actor": {
+            "name": args.actor,
+            "model_requested": model,
+            "max_turns": max_turns,
+            "surface": args.surface,
+        },
         # The billing source every session of this run must report (``billing.py``).
         "billing": billing.declared(),
         "judge": judge.spec.record(),
@@ -1697,6 +1863,7 @@ def main(argv: list[str] | None = None) -> None:
     session = {"model": model, "max_turns": max_turns}
     if claude:
         session["executable"] = envelope.executable
+        session["surface"] = args.surface
     tally: dict[tuple[str, str], Counter] = {}
     for rep in range(1, args.repeats + 1):
         for case in cases:

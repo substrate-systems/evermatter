@@ -39,15 +39,14 @@ Use a rare knob only when its need is clear:
 The `filters` field takes typed `page.*`, frontmatter and `unit.*` predicates.
 `read_instructions(topic="search_memory")` lists the fields.
 
-Read diagnostics with care:
+Read diagnostics with care. A recall reply leads with `user_summary` and `limits`; asking for
+`response_detail="full"` adds `diagnostics` for debugging.
 
 - Leave `rerank` unset in normal use. The service chooses by compute mode.
 - An `explain` value is not a confidence. A lane that did not take part has no score, not a zero.
 - Read timings with the compute mode, embedding backend, cache state and rerank flag the reply names.
   One slow CPU rerank does not make the service slow. `read_instructions(profile="diagnostics")`
   describes the compute setup.
-- A `budget` block means the deadline left no time for the stages it names. The result is complete
-  for every stage that ran. Ask again with fewer options when you need the rest.
 - A `latency` block on a `read_instructions` reply means this client's recent recalls were slow.
   It names the stage responsible.
 - A relation filter can be refused while the typed graph rebuilds. Retry, or drop the filter.
@@ -64,8 +63,8 @@ the original, see [tools](tools.md#recover-a-stored-original).
 
 ## Read what the packet leaves open
 
-Use relevant held context first. Activation selects bounded working context; its `roles`, `missing`
-and `budget` say what it left out. An omitted role does not show that the vault lacks the answer.
+Use relevant held context first. A recall reply's `user_summary` and `limits` say what it left out.
+An omitted lead does not show that the vault lacks the answer.
 
 - Use a focused `search_memory` for each remaining question, and `read_page` when a source's
   qualifications or whole contents matter.

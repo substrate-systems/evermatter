@@ -766,10 +766,8 @@ def test_the_server_tells_every_client_to_activate_context_first(
     instructions = mcp.instructions or ""
 
     assert "recall_context" in instructions
-    assert "verbatim" in instructions
-    assert "read_instructions first" in instructions
-    assert "Named tools belong to this server" in instructions
-    assert "When recall is warranted" in instructions
+    assert "Before you answer" in instructions
+    assert "word for word" in instructions
     tools = asyncio.run(mcp.list_tools())
     assert {"recall_context", "read_instructions"} <= {tool.name for tool in tools}
     # Short enough that a client which truncates server instructions keeps it.

@@ -1,6 +1,6 @@
 {
   "add_observation": {
-    "description": "Append an observation.",
+    "description": "Add one line (an observation) to an existing note.",
     "inputSchema": {
       "properties": {
         "note": {
@@ -42,39 +42,39 @@
             "type": "object"
           },
           "type": "array",
-          "description": "A compact observation keeps only a source citation, such as `derived_from` a saved Source or Evidence page; other relations need a rich `kind`."
+          "description": "Links to other pages. A plain observation may only cite its Source or Evidence; other links need kind."
         },
         "kind": {
           "type": "string",
-          "description": "A rich kind, such as hypothesis; omit for a compact observation."
+          "description": "Set it, such as hypothesis, for a claim with a verdict or dates."
         },
         "verdict": {
           "type": "string",
-          "description": "Verdict in words, never a number; needs a rich `kind`. See inspect_memory schema.infer."
+          "description": "Your judgement in words, such as refuted; never a number. Needs kind."
         },
         "anchor": {
           "type": "string",
-          "description": "Unique within the note; derived when omitted."
+          "description": "A short name for the line, unique in the note; made when omitted."
         },
         "as_of": {
           "type": "string",
-          "description": "ISO date this starts to hold; with no `kind`, saves in a dated block."
+          "description": "The date this starts to hold. Needs kind."
         },
         "until": {
           "type": "string",
-          "description": "ISO date this stops holding; with no `kind`, saves in a dated block."
+          "description": "The date this stops holding. Needs kind."
         },
         "check_by": {
           "type": "string",
-          "description": "ISO date to revisit; needs a rich `kind`."
+          "description": "A date to revisit. Needs kind."
         },
         "unlinked_reason": {
           "type": "string",
-          "description": "Why your review found no useful link; never added to note text. Only active pages of a compiled type take a link review."
+          "description": "Why no link fits; not added to the note."
         },
         "review": {
           "type": "string",
-          "description": "This call's preview `review_token`; a profile page's write needs it."
+          "description": "Writing a profile page needs a preview first: pass its review value."
         },
         "preview": {
           "type": "boolean"
@@ -129,7 +129,7 @@
     }
   },
   "add_record": {
-    "description": "Add a Records row. Outcomes go here; intentions go to Planning. If none fits, `new_collection` creates one from the row. Key dated observations by item and date. The user's words, your proposals and outside claims each get a field; `options.new_fields` adds one.",
+    "description": "Add a row to a Records collection: something that happened or is tracked, such as a purchase. Plans go to add_plan_item. With no fitting collection, new_collection makes one. Keep the user's words, your proposals and outside claims in separate fields.",
     "inputSchema": {
       "properties": {
         "collection": {
@@ -143,8 +143,22 @@
           "type": "string"
         },
         "new_collection": {
-          "type": "object",
-          "description": "{natural_key: [item fields that identify a row]}"
+          "additionalProperties": false,
+          "description": "Make a collection from this row; natural_key lists the fields that tell rows apart.",
+          "properties": {
+            "natural_key": {
+              "description": "The fields that tell two rows apart, such as item and date.",
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array"
+            }
+          },
+          "required": [
+            "natural_key"
+          ],
+          "type": "object"
         },
         "body": {
           "type": "string"
@@ -164,7 +178,7 @@
         },
         "options": {
           "type": "object",
-          "description": "Rare knobs: delivery, item_key."
+          "description": "Rare settings: delivery, item_key, new_fields."
         },
         "detail": {
           "enum": [
@@ -183,11 +197,11 @@
     }
   },
   "cancel_uploads": {
-    "description": "Cancel this session's unclaimed uploads and release their held capacity. Each reference gets an ordered outcome.",
+    "description": "Cancel files you sent in this session that were never saved, and free their space. The reply gives an outcome for each.",
     "inputSchema": {
       "properties": {
         "uploads": {
-          "description": "The exomem-held references of waiting uploads owned by this session.",
+          "description": "The upload values that upload_files returned for files still waiting.",
           "items": {
             "type": "string"
           },
@@ -210,7 +224,7 @@
     }
   },
   "create_note": {
-    "description": "Save a conclusion. Named items compared or tracked: add_record. Raw material: save_source; proof: save_evidence. Link a page or give unlinked_reason.",
+    "description": "Save a conclusion as a note. Use add_record for tracked items, save_source for originals and save_evidence for proof. Link a related page, or say in unlinked_reason why none fits.",
     "inputSchema": {
       "properties": {
         "title": {
@@ -225,14 +239,14 @@
         },
         "project": {
           "type": "string",
-          "description": "The research note's project key; a new slug registers itself."
+          "description": "The note's project key; a new one registers itself."
         },
         "projects": {
           "items": {
             "type": "string"
           },
           "type": "array",
-          "description": "Project keys of another note; a new slug registers itself."
+          "description": "The note's project keys; a new one registers itself."
         },
         "sources": {
           "items": {
@@ -253,11 +267,11 @@
         },
         "unlinked_reason": {
           "type": "string",
-          "description": "Why your review found no useful link; never added to note text. Only active pages of a compiled type take a link review."
+          "description": "Why no link fits; not added to the note."
         },
         "vocabulary_decision": {
           "additionalProperties": false,
-          "description": "The answer to a vocabulary_preparation.",
+          "description": "Your answer when a reply asked you to name a new category or relation.",
           "properties": {
             "evidence_fingerprint": {
               "type": "string"
@@ -294,7 +308,7 @@
         },
         "review": {
           "type": "string",
-          "description": "This call's preview `review_token`; a profile page's write needs it."
+          "description": "Writing a profile page needs a preview first: pass its review value."
         },
         "preview": {
           "type": "boolean"
@@ -334,7 +348,7 @@
         },
         "until": {
           "type": "string",
-          "description": "snooze: YYYY-MM-DD."
+          "description": "For snooze: the date it comes back."
         },
         "why": {
           "type": "string"
@@ -345,11 +359,11 @@
         },
         "vocabulary_ref": {
           "type": "string",
-          "description": "accept: the vocabulary decision that names a relation the suggestion lacks."
+          "description": "For accept: the decision that names a new relation."
         },
         "vocabulary_fingerprint": {
           "type": "string",
-          "description": "accept: that decision's fingerprint."
+          "description": "For accept: that decision's fingerprint, to check it is the one you saw."
         },
         "detail": {
           "enum": [
@@ -394,11 +408,11 @@
     }
   },
   "edit_note": {
-    "description": "Edit a note; supersede changed conclusions. Validate via preview replace_body with read_page's id and body.",
+    "description": "Change a note with one action. To change a conclusion, supersede it so the old one stays readable: supersede_observation, or supersede_note for a whole note. Fields by action: replace_text takes old_text, new_text, replace_all or edits; replace_section takes heading, new_text, position and create_missing; replace_body takes note (the page id from a fresh read_page) and body; set_tags takes tags; set_fields takes fields; fill_row takes row, take and overwrite; edit_observation and remove_observation take observation; supersede_observation, assess_observation and link_observation take unit or span.",
     "inputSchema": {
       "properties": {
         "note": {
-          "description": "Page title, or the page id for replace_body.",
+          "description": "Page title; the page id for replace_body.",
           "type": "string"
         },
         "why": {
@@ -421,16 +435,13 @@
           "type": "string"
         },
         "old_text": {
-          "type": "string",
-          "description": "replace_text."
+          "type": "string"
         },
         "new_text": {
-          "type": "string",
-          "description": "replace_text, replace_section."
+          "type": "string"
         },
         "replace_all": {
-          "type": "boolean",
-          "description": "replace_text: every match."
+          "type": "boolean"
         },
         "edits": {
           "items": {
@@ -452,12 +463,10 @@
             ],
             "type": "object"
           },
-          "type": "array",
-          "description": "replace_text: several in one commit."
+          "type": "array"
         },
         "heading": {
-          "type": "string",
-          "description": "replace_section."
+          "type": "string"
         },
         "position": {
           "enum": [
@@ -466,15 +475,13 @@
             "replace"
           ],
           "type": "string",
-          "description": "replace_section; append by default."
+          "description": "append (default), prepend or replace."
         },
         "create_missing": {
-          "type": "boolean",
-          "description": "replace_section: add an absent heading."
+          "type": "boolean"
         },
         "body": {
-          "type": "string",
-          "description": "replace_body."
+          "type": "string"
         },
         "tags": {
           "items": {
@@ -484,35 +491,31 @@
           "description": "set_tags, edit_observation: the full list."
         },
         "fields": {
-          "type": "object",
-          "description": "set_fields."
+          "type": "object"
         },
         "row": {
-          "type": "string",
-          "description": "fill_row: the row's leading text."
+          "type": "string"
         },
         "take": {
-          "type": "string",
-          "description": "fill_row."
+          "type": "string"
         },
         "overwrite": {
-          "type": "boolean",
-          "description": "fill_row: replace a filled take."
+          "type": "boolean"
         },
         "observation": {
           "type": "string",
-          "description": "Unit reference or versioned id for edit or remove."
+          "description": "The observation id from read_page part units."
         },
         "expected_revision": {
           "type": "integer",
-          "description": "Store revision for a unit edit."
+          "description": "For a unit edit: the store revision it expects."
         },
         "retire_units": {
           "items": {
             "type": "string"
           },
           "type": "array",
-          "description": "Unit references a body edit may remove."
+          "description": "For a body edit: unit references it may remove."
         },
         "unit": {
           "type": "string",
@@ -520,35 +523,32 @@
         },
         "span": {
           "type": "string",
-          "description": "The claim's exact text when its id is unknown."
+          "description": "The claim's exact text, when its id is unknown."
         },
         "verdict": {
           "type": "string",
-          "description": "Verdict in words, such as refuted."
+          "description": "In words, such as refuted."
         },
         "check_by": {
           "type": "string",
-          "description": "assess_observation: an ISO date to revisit the claim."
+          "description": "A date to revisit the claim."
         },
         "kind": {
           "type": "string",
-          "description": "Rich kind. Required to promote a compact observation."
+          "description": "A kind such as hypothesis; needed to turn a plain observation into a claim."
         },
         "as_of": {
           "type": "string",
-          "description": "supersede_observation, edit_observation: the ISO date the claim started holding. Dating a compact unit moves it to a dated block."
+          "description": "The date the claim started holding."
         },
         "category": {
-          "type": "string",
-          "description": "edit_observation, supersede_observation."
+          "type": "string"
         },
         "text": {
-          "type": "string",
-          "description": "edit_observation, supersede_observation."
+          "type": "string"
         },
         "context": {
-          "type": "string",
-          "description": "edit_observation, supersede_observation."
+          "type": "string"
         },
         "links": {
           "items": {
@@ -568,15 +568,15 @@
             "type": "object"
           },
           "type": "array",
-          "description": "edit_observation: the full list; supersede_observation, link_observation: links to add."
+          "description": "For edit_observation the full list; otherwise links to add."
         },
         "unlinked_reason": {
           "type": "string",
-          "description": "Why your review found no useful link; never added to note text. Only active pages of a compiled type take a link review."
+          "description": "Why no link fits; not added to the note."
         },
         "review": {
           "type": "string",
-          "description": "This call's preview `review_token`; a profile page's write needs it."
+          "description": "Writing a profile page needs a preview first: pass its review value."
         },
         "preview": {
           "type": "boolean"
@@ -639,14 +639,14 @@
     }
   },
   "edit_record": {
-    "description": "Change fields of one record.",
+    "description": "Change fields of one Records row.",
     "inputSchema": {
       "properties": {
         "collection": {
           "type": "string"
         },
         "record": {
-          "description": "The row `id` from query_records, or `row_id` when the collection has its own `id` field.",
+          "description": "The row id from query_records, or the row's own id when the collection has an id column.",
           "type": "string"
         },
         "changes": {
@@ -664,11 +664,11 @@
         },
         "refresh_presentation": {
           "type": "boolean",
-          "description": "Rebuild the row's Markdown view; `changes` may then be empty."
+          "description": "Redraw the row's page; changes may then be empty."
         },
         "options": {
           "type": "object",
-          "description": "Rare knobs: new_fields."
+          "description": "Rare settings: new_fields."
         },
         "detail": {
           "enum": [
@@ -688,7 +688,7 @@
     }
   },
   "inspect_memory": {
-    "description": "Read-only fallback for files, schema, governance, imports, maintenance, connections, reviews, episodes, media, collections and plans.",
+    "description": "Read what no other tool covers, such as files, schema, sharing rules, imports, connections, media, collections and plans. read_instructions gives an operation's arguments.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -745,6 +745,7 @@
             "episodes.inspect",
             "episodes.candidates",
             "episodes.coverage",
+            "uploads.status",
             "schema.inspect",
             "schema.preview",
             "schema.history",
@@ -780,7 +781,7 @@
             "curation.preview",
             "curation.status"
           ],
-          "description": "area.action; read_instructions(topic=<operation>) lists its fields."
+          "description": "Which read to run, such as records.describe."
         },
         "arguments": {
           "type": "object",
@@ -819,7 +820,7 @@
             "type": "string"
           },
           "type": "array",
-          "description": "Keep only these finding categories, or upkeep families."
+          "description": "Keep only these kinds of item."
         },
         "limit": {
           "type": "integer"
@@ -829,7 +830,7 @@
     }
   },
   "manage_memory": {
-    "description": "Writes beyond the typed tools. Preview with the matching inspect_memory operation, if listed.",
+    "description": "Change what no other tool covers, such as files, schema, sharing rules, imports, repairs, connections, media and the structure of collections and plans. Run the inspect_memory read of the same name first to see what will change.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -937,7 +938,7 @@
             "curation.revert",
             "curation.relocate"
           ],
-          "description": "area.action; read_instructions(topic=<operation>) lists its fields."
+          "description": "Which change to make, such as records.create."
         },
         "arguments": {
           "type": "object",
@@ -957,7 +958,7 @@
     }
   },
   "query_plan_items": {
-    "description": "Read the person's Planning. Without `collection`, list the plan collections; with one, filter its items.",
+    "description": "Read the person's plans: tasks, goals and intentions. Without collection, list the plans; with one, filter its items.",
     "inputSchema": {
       "properties": {
         "collection": {
@@ -1020,14 +1021,14 @@
         },
         "options": {
           "type": "object",
-          "description": "Rare knobs: lifecycle, hierarchy_mode, aggregate, view, output_format."
+          "description": "Rare settings: lifecycle, hierarchy_mode, aggregate, view, output_format."
         }
       },
       "type": "object"
     }
   },
   "query_records": {
-    "description": "Find an exact title across Records, query one collection, or list collections with no arguments.",
+    "description": "Find an exact title across Records, query one collection, or list collections with no arguments. Check here before saying what the person owns or bought.",
     "inputSchema": {
       "properties": {
         "collection": {
@@ -1101,31 +1102,31 @@
     }
   },
   "read_instructions": {
-    "description": "Read the live memory policy, or the arguments and one example of a tool, a door or one door operation.",
+    "description": "Read how to use this memory: the user's rules, or the arguments and one example for a tool or operation.",
     "inputSchema": {
       "properties": {
         "topic": {
           "type": "string",
-          "description": "A tool, a door or a door operation such as schema.save."
+          "description": "A tool name, or an operation such as records.describe."
         },
         "profile": {
           "type": "string",
-          "description": "compact (default), full, diagnostics or session."
+          "description": "compact (default), full, diagnostics, or session (with skill_contract)."
         },
         "section": {
           "type": "string",
-          "description": "One block of the compact policy; `index` lists them."
+          "description": "One part of the compact policy; index lists the parts."
         },
         "skill_contract": {
           "type": "string",
-          "description": "Session digest of the installed skill."
+          "description": "The skill_contract value from your skill's metadata, to check that the skill is current."
         }
       },
       "type": "object"
     }
   },
   "read_page": {
-    "description": "Read a page, its units or history.",
+    "description": "Read one page by title or id. part units lists observations with the ids the edit tools take; ids change on edit, so read again before a second edit.",
     "inputSchema": {
       "properties": {
         "page": {
@@ -1148,7 +1149,7 @@
         },
         "options": {
           "type": "object",
-          "description": "links, frontmatter_only, include_raw, unit_ref, offset, expand_embeds, relationship_limit, relationship_after."
+          "description": "Rare settings: links, frontmatter_only, include_raw, unit_ref, offset, expand_embeds, relationship_limit, relationship_after."
         }
       },
       "required": [
@@ -1158,31 +1159,31 @@
     }
   },
   "recall_context": {
-    "description": "Recall authorized context; abstain if uncertain.\n\nReuse held context; conversation gives excerpts. Agent focus is not human intent.\nKeep identity/scope; clarify ambiguity. Due/refresh grants no writes.\nPage-read map/task_context refs and approach scope/exclusions.\nmethods.reset: drop held skills, collections, approaches. Follow next_action.\nepistemic_status: counts/completeness; a page read: provenance.",
+    "description": "Recall what memory holds for the user's message; call it before answering about their own life or work. user_summary says what was found and limits what was not checked. Open leads with read_page. Records rows are not read here: check query_records before saying what the person has.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
         "turn": {
           "default": "",
-          "description": "Human turn verbatim; never a summary. Empty abstains.",
+          "description": "The user's message, word for word; never a summary.",
           "type": "string"
         },
         "max_chars": {
           "default": 6000,
-          "description": "Prose cap clamped to 500..8,000; overflow becomes pointers.",
+          "description": "Text to return, 500 to 8,000 characters.",
           "type": "integer"
         },
         "purpose": {
           "type": "string",
-          "description": "Visibility; never ranking."
+          "description": "Why you recall, when the user's sharing rules depend on it."
         },
         "continuity": {
           "type": "string",
-          "description": "Prior token unchanged; drop on compaction/new session."
+          "description": "The continuity value of your last recall in this conversation, unchanged; omit in a new one."
         },
         "anchor": {
           "type": "string",
-          "description": "Visible compiled ref for an established prior subject, ambiguity or correction."
+          "description": "Ref of a subject already settled here, to keep recall on it."
         },
         "include_timings": {
           "default": false,
@@ -1190,21 +1191,21 @@
         },
         "client": {
           "type": "string",
-          "description": "Lowercase client label; invalid labels ignored."
+          "description": "Your application's name, lowercase. Optional."
         },
         "session": {
           "type": "string",
-          "description": "Stable opaque conversation ID; max 256 chars."
+          "description": "Your conversation id, if any. Optional."
         },
         "workspace": {
           "type": "string",
-          "description": "Thread project key; max 256 chars."
+          "description": "Your project, if any. Optional."
         },
         "conversation": {
           "additionalProperties": false,
           "properties": {
             "focus": {
-              "description": "Assistant-authored subject cue; separate from user words.",
+              "description": "Your own short note of the subject, kept apart from the user's words.",
               "maxLength": 240,
               "type": "string"
             },
@@ -1246,11 +1247,11 @@
             }
           },
           "type": "object",
-          "description": "Relevant excerpts and refs; never full history."
+          "description": "Excerpts that bear on this message, and refs already read; never the whole history."
         },
         "trigger": {
           "default": "user_turn",
-          "description": "user_turn: initial recall. task_refresh: keep turn; task in focus.",
+          "description": "task_refresh when the subject changed without a new message: same turn, new subject in conversation.focus.",
           "enum": [
             "user_turn",
             "task_refresh"
@@ -1259,14 +1260,23 @@
         },
         "initiator": {
           "type": "string",
-          "description": "Caller label; no authority. Invalid labels ignored."
+          "description": "Who started this call. It grants nothing."
         },
         "native_skills": {
           "items": {
             "type": "string"
           },
           "type": "array",
-          "description": "Skills the client loads itself; omitted from `skills`."
+          "description": "Skills your application already loads."
+        },
+        "response_detail": {
+          "default": "compact",
+          "description": "compact (default) returns what you need; full adds diagnostics for debugging.",
+          "enum": [
+            "compact",
+            "full"
+          ],
+          "type": "string"
         }
       },
       "type": "object"
@@ -1282,7 +1292,7 @@
         },
         "episode": {
           "type": "string",
-          "description": "The `ep-` key a previous save returned; omit on the first save."
+          "description": "The episode value from an earlier save in this conversation; omit the first time."
         },
         "subject": {
           "type": "string"
@@ -1362,7 +1372,7 @@
         },
         "text": {
           "type": "string",
-          "description": "Exact UTF-8 text to keep."
+          "description": "The exact text to keep."
         },
         "files": {
           "items": {
@@ -1417,7 +1427,7 @@
         },
         "options": {
           "type": "object",
-          "description": "Rare knobs: raw_protection, transcriptions, archive."
+          "description": "Rare settings: raw_protection, transcriptions, archive."
         },
         "detail": {
           "enum": [
@@ -1435,7 +1445,7 @@
     }
   },
   "save_source": {
-    "description": "Save originals verbatim. Never retype files. Use `files`.",
+    "description": "Keep original material exactly as it came. Attach files in files; never retype them.",
     "inputSchema": {
       "properties": {
         "title": {
@@ -1524,7 +1534,7 @@
         },
         "options": {
           "type": "object",
-          "description": "Rare knobs: raw_protection, source_identity, expected_sha256, correction, custody_only, import_identity."
+          "description": "Rare settings: raw_protection, source_identity, expected_sha256, correction, custody_only, import_identity."
         },
         "detail": {
           "enum": [
@@ -1541,7 +1551,7 @@
     }
   },
   "search_memory": {
-    "description": "Search notes, sources and evidence for what recall_context missed. Hits are named by title; open one with read_page. A miss covers this query only.",
+    "description": "Search notes, sources and evidence for what recall_context did not return; open a hit with read_page. Records rows are not searched: use query_records. An empty result covers this query only.",
     "inputSchema": {
       "properties": {
         "query": {
@@ -1571,33 +1581,33 @@
             "type": "string"
           },
           "type": "array",
-          "description": "Kinds to keep, e.g. [\"image\", \"video\"] for a photo, screenshot or video. If unsure a picture is meant, also search without it."
+          "description": "Kinds to keep, such as image or video."
         },
         "people": {
           "items": {
             "type": "string"
           },
           "type": "array",
-          "description": "Show only pictures and videos where each named person's face appears, e.g. [\"Fixture Person\"]."
+          "description": "Only pictures and videos showing each named person."
         },
         "filters": {
           "type": "object",
-          "description": "Metadata filter, such as {\"page.status\": \"active\"}."
+          "description": "Page metadata filter; read_instructions lists the keys."
         },
         "options": {
           "type": "object",
-          "description": "Rare knobs: mode, rerank, scope, relations, categories, kinds."
+          "description": "Rare settings: mode, rerank, scope, relations, categories, kinds."
         },
         "deep": {
           "type": "boolean",
-          "description": "Return a packed context for reasoning."
+          "description": "Also return the matching passages."
         },
         "limit": {
           "type": "integer"
         },
         "more": {
           "type": "string",
-          "description": "Continuation token."
+          "description": "The more value from the previous page."
         },
         "detail": {
           "enum": [
@@ -1611,7 +1621,7 @@
     }
   },
   "supersede_note": {
-    "description": "Replace a changed conclusion; keep the old note linked and readable. For one claim inside a note, use edit_note action supersede_observation.",
+    "description": "Replace a changed conclusion, keeping the old note linked and readable. For one claim inside a note, use edit_note.",
     "inputSchema": {
       "properties": {
         "note": {
@@ -1656,11 +1666,11 @@
         },
         "unlinked_reason": {
           "type": "string",
-          "description": "Why your review found no useful link; never added to note text. Only active pages of a compiled type take a link review."
+          "description": "Why no link fits; not added to the note."
         },
         "vocabulary_decision": {
           "additionalProperties": false,
-          "description": "The answer to a vocabulary_preparation.",
+          "description": "Your answer when a reply asked you to name a new category or relation.",
           "properties": {
             "evidence_fingerprint": {
               "type": "string"
@@ -1705,11 +1715,11 @@
     }
   },
   "upload_files": {
-    "description": "Get a file handoff. Follow its next step. Evidence with scope and category saves on arrival; else held files go to save_source or save_evidence.",
+    "description": "Keep attached files, or get a way to send a file too large to attach. With `files`, evidence with scope and category is saved as save_evidence saves it; other files go to save_source or save_evidence. Without `files`, follow the reply's next step.",
     "inputSchema": {
       "properties": {
         "lane": {
-          "description": "Source, Evidence or import archive.",
+          "description": "source, evidence or import.",
           "enum": [
             "source",
             "evidence",
@@ -1719,7 +1729,7 @@
         },
         "expected_sha256": {
           "type": "string",
-          "description": "File SHA-256."
+          "description": "The file's expected digest."
         },
         "size_bytes": {
           "minimum": 0,
@@ -1728,11 +1738,11 @@
         },
         "import_identity": {
           "type": "string",
-          "description": "Held Source import ID."
+          "description": "The import id of a file sent earlier."
         },
         "hold": {
           "type": "boolean",
-          "description": "Hold bytes for a later save."
+          "description": "Wait for a later save instead of saving on arrival."
         },
         "scope": {
           "type": "string"
@@ -1742,6 +1752,47 @@
         },
         "description": {
           "type": "string"
+        },
+        "files": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "download_url": {
+                "type": "string"
+              },
+              "file_id": {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              "mime_type": {
+                "maxLength": 255,
+                "type": "string"
+              },
+              "file_name": {
+                "type": "string"
+              },
+              "diarize": {
+                "type": "boolean",
+                "description": "Request or skip speaker labels for this audio or video file."
+              },
+              "tracks": {
+                "items": {
+                  "type": "object"
+                },
+                "maxItems": 16,
+                "type": "array",
+                "description": "Separate microphones, as media.process takes `tracks`: [{name, stream, channel}]."
+              }
+            },
+            "required": [
+              "download_url",
+              "file_id"
+            ],
+            "type": "object"
+          },
+          "type": "array",
+          "description": "Attached files, up to eight."
         },
         "detail": {
           "enum": [

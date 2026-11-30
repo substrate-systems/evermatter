@@ -7545,6 +7545,8 @@ _SELECTOR_ADAPTERS: dict[tuple[str, str], dict[str, str]] = {
         "download": "binary",
         # A cancellation releases this session's held uploads; `invocation_writes_outside_writer` keeps it off the lease.
         "cancel": "mutation",
+        # A status read returns only the bound session's own record fields.
+        "status": "structure",
     },
     ("process_media", "operation"): {
         "process": "mutation",

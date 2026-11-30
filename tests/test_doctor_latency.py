@@ -22,6 +22,7 @@ def ledger(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     call_ledger.reset_chain_cache()
     monkeypatch.setenv("EXOMEM_LOG_DIR", str(directory))
     monkeypatch.setattr(latency_watch, "_WATCH", latency_watch.Watch())
+    monkeypatch.setattr(latency_watch, "_HOLDS", latency_watch.Watch())
     yield directory
     call_ledger.reset_chain_cache()
 
@@ -84,6 +85,28 @@ def test_a_slow_client_is_diagnosed_not_just_measured(ledger: Path) -> None:
     assert "embeddings.matrix_load 17500 ms over 5 call(s)" in check.message
     row = next(row for row in check.details["rows"] if row["tool"] == "ask_memory")
     assert row["samples"] == 25 and row["breach"] is True
+
+
+def test_slow_governed_write_holds_are_a_warning_that_names_the_operation(
+    ledger: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from exomem.vault_store import mode
+
+    monkeypatch.setattr(mode, "store_mode_for_reads", lambda _root: True)
+    monkeypatch.setattr(latency_watch, "_HOLDS", latency_watch.Watch(started_at=time.time() - 1200))
+    for _ in range(98):
+        latency_watch.observe_hold(ledger, operation="create_file", holder_kind="command", hold_ms=5)
+    for _ in range(2):
+        latency_watch.observe_hold(
+            ledger, operation="capture_source_artifacts_commit", holder_kind="command", hold_ms=450
+        )
+
+    check = doctor._check_latency()
+
+    assert check.status == "warn"
+    assert "governed-write (mutation-boundary-hold-v1): p99 450 ms breaches <= 100 ms" in check.message
+    assert "capture_source_artifacts_commit 900 ms over 2 call(s)" in check.message
+    assert check.details["sources"]["hold-ring"]["population"] == "retained"
 
 
 def test_deep_recalls_are_classified_from_the_row_shape(ledger: Path) -> None:

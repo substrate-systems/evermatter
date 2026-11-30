@@ -59,7 +59,7 @@ on Evermatter Cloud.
 4. Save the reply as JSON, for example `handoff.json`. Its token is a secret: never print it or put it
    in a message. Send within fifteen minutes; the token works once.
 5. Send the bytes. With the CLI, run `evermatter attach <file> --handoff-file handoff.json --root <dir>`
-   (CLI only). A sandbox can install it with `pip install evermatter==0.213.0`. Otherwise, run the `shell` line of the reply's `next` send step, with `<token>` read
+   (CLI only). A sandbox can install it with `pip install evermatter==0.214.0`. Otherwise, run the `shell` line of the reply's `next` send step, with `<token>` read
    from the file into a shell variable, such as
    `TOKEN=$(python3 -c 'import json; print(json.load(open("handoff.json"))["token"])')`.
    Add no other field: the service refuses it, and a refused send uses up the token.
@@ -70,6 +70,9 @@ on Evermatter Cloud.
 7. Tell the person the file is kept only when the save's receipt names the stored file and its hash
    matches the digest. The upload reply proves a temporary hold, not custody.
 8. If a held file will not be saved, release it with `cancel_uploads(uploads=["<exomem-held reference>"])`.
+
+Every upload and download reply carries `if_transfer_fails`: read it before you report a failed send
+or link. Evermatter answered the call, so it is up; never report it as down.
 
 A client with no shell and no networked sandbox cannot send bytes. On a personal server, give the
 person the `page` link from the evidence call of step 3; they pick the file on the device that holds

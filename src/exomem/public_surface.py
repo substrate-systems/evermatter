@@ -54,6 +54,7 @@ _AREAS: dict[str, str] = {  # nosemgrep: ep-word-dict -- the closed area names o
     "record_memory": "records", "plan_memory": "plans", "approve_procedure": "procedures", "manage_faces": "faces",
     "observe_memory": "observations", "bootstrap": "instructions",
     "inspect_captured_sources": "sources",
+    "transfer_artifact": "uploads",
     "inspect_name_drift": "maintenance",
     "inspect_capture_erasure_policy": "sources",
     "reserve_source_capture": "sources", "settle_source_capture": "sources", "erase_captured_source": "sources",
@@ -486,7 +487,9 @@ _IMPORT_GUIDE = (
     "A refused archive names the member and leaves nothing unpacked."
 )
 _FILE_GUIDE = (
-    "Keep one file from this client's disk, not an attached file handle, as its original bytes, in four steps. "
+    "Keep one file as its original bytes. Holding the file as an attachment? Pass it in `files` of "
+    "save_source (an original, with a title) or save_evidence (proof, with scope and category) — no upload needed. "
+    "With no file handle, keep a file from this client's disk in four steps. "
     "1. Take the file's SHA-256. "
     "2. Call upload_files with lane `source` (an original) or `evidence` (proof) and that expected_sha256. "
     "The digest holds the upload for this session, so `hold` is optional. The reply is a handoff that stores nothing yet. "
@@ -655,7 +658,10 @@ def door_schema(door: str, operations: Sequence[DoorOp]) -> dict[str, Any]:
     writes = door == DOORS["write"]
     properties: dict[str, Any] = {
         "operation": {"type": "string", "enum": [op.name for op in operations],
-                      "description": "area.action; read_instructions(topic=<operation>) lists its fields."},
+                      "description": (
+                          "Which change to make, such as records.create." if writes
+                          else "Which read to run, such as records.describe."
+                      )},
         "arguments": {"type": "object", "description": "The operation's fields."},
     }
     if writes:
@@ -665,10 +671,9 @@ def door_schema(door: str, operations: Sequence[DoorOp]) -> dict[str, Any]:
 
 _DOOR_TEXT = {
     "read": ("Inspect memory",
-             "Read-only fallback for files, schema, governance, imports, maintenance, connections, reviews, "
-             "episodes, media, collections and plans."),
+             "Read what no other tool covers, such as files, schema, sharing rules, imports, connections, media, collections and plans. read_instructions gives an operation's arguments."),
     "write": ("Manage memory",
-              "Writes beyond the typed tools. Preview with the matching inspect_memory operation, if listed."),
+              "Change what no other tool covers, such as files, schema, sharing rules, imports, repairs, connections, media and the structure of collections and plans. Run the inspect_memory read of the same name first to see what will change."),
 }
 
 
