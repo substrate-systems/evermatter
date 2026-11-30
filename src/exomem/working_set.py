@@ -2059,7 +2059,9 @@ def read_connections(
     `unread`, when given, receives the admitted pages whose selected interpretation the graph could not read for
     this lookup: an edge such a page authors may be missing from the connections served.
     `truncated`, when given, receives the seeds whose connections derived from Entity names went past the read's
-    bound: their omitted count covers only the connections read, and more exist.
+    bound, or whose read the budget stopped: their omitted count covers only the connections read, and more
+    exist. Only a caller from whom nothing is withheld gets these marks: a stop would tell a restricted
+    caller that withheld mentions came first.
 
     One batched read of the graph owner's neighbour API in BOTH directions, so the
     edge store stays its own. A connection lists the relation, the direction, the
@@ -2099,9 +2101,11 @@ def read_connections(
         # Recall serves the edges derived from Entity names too; ranking reads only closed registry attributes.
         # An Entity's mention fan-in grows with the vault, so the read takes a bounded share of the mentions
         # this caller may see, with room for the edges that ranking then folds into one per target.
+        # The caller's release level decides, not `visible`: a bound store filters the owner's reads too.
+        marks = truncated if truncated is not None and not egress.caller_restricted(vault_root) else None
         neighbors = index.neighbors_for(
             list(seeds), keep=visible, refuse_unavailable=True, unread=unread,
-            derived_per_seed=per_seed * epistemic_graph.EDGE_INSPECTION_MULTIPLIER, truncated=truncated,
+            derived_per_seed=per_seed * epistemic_graph.EDGE_INSPECTION_MULTIPLIER, truncated=marks,
             admits=by_path.__contains__,
         )
     except epistemic_graph.GraphSnapshotUnavailable:

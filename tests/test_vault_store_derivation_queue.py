@@ -16,6 +16,7 @@ from contextlib import closing
 from dataclasses import replace
 from datetime import timedelta
 from itertools import zip_longest
+from types import SimpleNamespace
 
 import pytest
 from test_managed_collections_migration import coordinator_url  # noqa: F401
@@ -579,6 +580,40 @@ def test_an_entity_whose_name_candidate_always_fails_lands_its_own_rows_on_its_r
     assert store_rows(stored, "SELECT COUNT(*) FROM graph_nodes WHERE path = ?", AMBER) == [(1,)]
     # The walk stops at the failing page and retries alone, as a failed intent does.
     assert store_rows(stored, "SELECT name_key, attempts > 0 FROM graph_name_mention_pass") == [("amber registry", 1)]
+
+
+def test_an_owner_connections_read_that_the_budget_stops_reads_as_truncated_in_store_mode(served, writer, monkeypatch):  # noqa: F811
+    """A bound store filters the owner's reads too, so a mark withheld from every filtered read left the
+    owner's task leads without `links_truncated` when the read budget stopped the seek of their mentions."""
+    from exomem import request_budget, working_set
+    from exomem.governance import egress
+    from exomem.governance.principal import RequestPrincipal, request_scope
+
+    entity = "Knowledge Base/Entities/Libraries/Flint Registry.md"
+    notes = [f"Knowledge Base/Notes/Registry use {number}.md" for number in range(3)]
+    write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "test", puts=(
+        write.PagePut(entity, b"---\ntitle: Flint Registry\ntype: entity\nentity_type: library\nstatus: active\n---\n"),
+        *(write.PagePut(note, b"---\ntype: insight\n---\n\nFlint Registry logged the change.\n") for note in notes),
+    )))
+    by_path = {path: SimpleNamespace(status="active", ref=path, title=path) for path in (entity, *notes)}
+    real = epistemic_graph._derived_neighbour_pages
+
+    def budget_runs_out_inbound(conn, direction, *args, **kwargs):
+        if direction == "inbound":
+            raise request_budget.ReadBudgetExhausted
+        return real(conn, direction, *args, **kwargs)
+
+    monkeypatch.setattr(epistemic_graph, "_derived_neighbour_pages", budget_runs_out_inbound)
+
+    def marks():
+        visible = egress.restricted_release_filter(served)
+        truncated: set[str] = set()
+        working_set.read_connections(served, [entity], by_path=by_path, visible=visible, per_seed=1, truncated=truncated)
+        return visible is not None, truncated
+
+    assert marks() == (True, {entity})
+    with request_scope(RequestPrincipal(audience_id="external", surface="mcp")):
+        assert marks() == (True, set())
 
 
 @pytest.mark.parametrize("rename_title", [False, True])
