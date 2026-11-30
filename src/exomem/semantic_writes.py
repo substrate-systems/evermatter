@@ -2171,6 +2171,7 @@ def _preflight_existing(
     # re-spell stays self-consistent, and a canonical input is a no-op.
     path = vault.canonical_vault_rel(root, path)
     entry_generation = _entry_commit_generation(root)
+    entry_identity = semantic_contract.entry_store_identity(root)
     with mutation_timing_span(timings, "preflight.read_guarded"):
         exact_before_source, primary_guard = vault.read_guarded_text(root, root / path)
     raw_before_hash = vault.content_hash(exact_before_source)
@@ -2514,6 +2515,7 @@ def _preflight_existing(
             corpus_census=before_corpus_census,
             status_dependencies=after_corpus.status_dependencies,
             definitions=semantic_contract.page_definitions_witnesses(before, after),
+            entry_store_identity=entry_identity,
         )
     return ExistingPreflight(
         applicability,
@@ -5556,6 +5558,7 @@ def _preflight_creation(
             details=closure_plan.inspection.public_details(),
         )
     entry_generation = _entry_commit_generation(root)
+    entry_identity = semantic_contract.entry_store_identity(root)
     started = time.perf_counter()
     try:
         result, state, corpus_census, before_corpus, source, after_corpus = _evaluate_structural(
@@ -5633,6 +5636,7 @@ def _preflight_creation(
                 sorted(set(before_corpus.status_dependencies) | {state.status_dependency})
             ),
             definitions=semantic_contract.page_definitions_witnesses(state),
+            entry_store_identity=entry_identity,
         )
         return CreationPreflight(
             "full",
@@ -5684,6 +5688,7 @@ def _preflight_creation(
             sorted(set(before_corpus.status_dependencies) | {state.status_dependency})
         ),
         definitions=semantic_contract.page_definitions_witnesses(state),
+        entry_store_identity=entry_identity,
     )
     profile = _is_profile(root, state.page_type)
     return CreationPreflight(
@@ -5750,6 +5755,7 @@ def _capture_validity_stamp(
     corpus_census: tuple | None = None,
     status_dependencies: tuple[tuple[str, str], ...] | None = None,
     definitions: tuple[Any, ...] = (),
+    entry_store_identity: semantic_contract.StoreIdentity | None = None,
 ) -> tuple | None:
     """Assemble the preflight validity stamp WITHOUT a second corpus walk.
 
@@ -5776,6 +5782,7 @@ def _capture_validity_stamp(
             if corpus_census is not None
             else semantic_contract.cached_corpus_census(root)
         ),
+        entry_store_identity=entry_store_identity,
     )
     if sc_token is None:
         return None
