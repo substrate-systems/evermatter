@@ -10960,11 +10960,12 @@ class EpistemicGraphIndex:
                 """Whether the reader may see a derived edge's other end: the derived bound counts only those."""
                 verdict = served_ends.get(other_path)
                 if verdict is None:
+                    # The caller's own admission first: it turns a withheld end away before any decision.
                     # `_path_allowed` decides recall alone, so the reader's `keep` decides here too.
                     verdict = served_ends[other_path] = (
-                        _path_allowed(other_path)
+                        (admits is None or admits(other_path))
+                        and _path_allowed(other_path)
                         and (keep is None or keep(other_path))
-                        and (admits is None or admits(other_path))
                     )
                 return verdict
 
@@ -10989,19 +10990,21 @@ class EpistemicGraphIndex:
                 pinned = store_read.request_memo(self.vault_root) is not None
                 # Read once, in the read's own transaction, so the seeks name only an index its schema holds.
                 pin = _has_index(conn, _NAME_MENTIONS_INDEX)
-                want = derived_per_seed + 1
-                pages = sorted(set(seed_rel_by_key.values()))
                 # One more than the bound tells a seed that went past it.
+                want = derived_per_seed + 1
+                size = max(want, _DERIVED_SEEK_ROWS)
+                pages = sorted(set(seed_rel_by_key.values()))
                 for direction, seed_of in (
                     ("outbound", {page: page for page in pages}),
                     ("inbound", {_file_key(page): page for page in pages}),
                 ):
                     found, stopped = _seek_admitted(
-                        functools.partial(_derived_neighbour_pages, conn, direction, size=want, pin=pin),
+                        functools.partial(_derived_neighbour_pages, conn, direction, size=size, pin=pin),
                         functools.partial(
-                            _derived_neighbours_seen, seed_of, _serves, view if pinned and keep is not None else None
+                            _derived_neighbours_seen, seed_of, _serves, admits,
+                            view if pinned and keep is not None else None, want,
                         ),
-                        seed_of, want=want, size=want,
+                        seed_of, want=want, size=size, examine=max(size, _DERIVED_SEEK_EXAMINED),
                     )
                     for seek_key, found_rows in found.items():
                         batches[direction].extend(found_rows)
@@ -16344,6 +16347,7 @@ def _seek_admitted(
     *,
     want: int,
     size: int,
+    examine: int | None = None,
 ) -> tuple[dict[str, list[tuple[Any, ...]]], set[str]]:
     """Up to `want` rows per key that the reader may see, read in keyset order `size` rows at a time.
 
@@ -16351,12 +16355,15 @@ def _seek_admitted(
     (None before the first), each page in keyset order. `admitted` returns the rows of those pages that
     the reader may see, in the same order. A withheld row only moves its key's seek position, and the
     reads stay within the request's read budget: the keys still open when it runs out come back second,
-    with the rows found so far.
+    with the rows found so far. `examine`, when given, stops a key once that many of its rows have been
+    read, a whole page at a time, and the key comes back second too.
     """
     from . import request_budget
 
     found: dict[str, list[tuple[Any, ...]]] = {key: [] for key in keys}
     after: dict[str, tuple[Any, ...] | None] = dict.fromkeys(found)
+    examined = dict.fromkeys(found, 0)
+    stopped: set[str] = set()
     try:
         while after:
             request_budget.checkpoint()
@@ -16365,13 +16372,17 @@ def _seek_admitted(
             for key in list(after):
                 page = pages.get(key, [])
                 found[key].extend(kept.get(key, [])[: want - len(found[key])])
+                examined[key] += len(page)
                 if len(found[key]) >= want or len(page) < size:
                     del after[key]
+                elif examine is not None and examined[key] >= examine:
+                    del after[key]
+                    stopped.add(key)
                 else:
                     after[key] = page[-1]
     except request_budget.ReadBudgetExhausted:
-        return found, set(after)
-    return found, set()
+        return found, stopped | set(after)
+    return found, stopped
 
 
 def _hash(value: str) -> str:
@@ -18555,6 +18566,10 @@ class GraphView:
         return live, overflow
 
 
+#: Rows per statement of a seed's derived seek: a larger page no longer speeds a withheld seek and slows the owner's.
+_DERIVED_SEEK_ROWS = 256
+#: Rows a seed's derived seek examines per direction before it stops as at the read budget: a small share of 1,000 ms.
+_DERIVED_SEEK_EXAMINED = 4096
 #: Rows a reader's view reads before re-applying the caller's inspection cap.
 _VIEW_ROW_LIMIT = 100_000
 #: Rows (and node keys) per statement of a reader's bounded read, under SQLite's variable limit.
@@ -18601,19 +18616,31 @@ def _derived_neighbour_pages(
 def _derived_neighbours_seen(
     seed_of: dict[str, str],
     serves: Callable[[str], bool],
+    admits: Callable[[str], bool] | None,
     view: GraphView | None,
+    want: int,
     pages: dict[str, list[tuple[Any, ...]]],
 ) -> dict[str, list[tuple[Any, ...]]]:
-    """The rows of `pages` whose other end the reader may see, other than the seed itself.
+    """The first `want` rows of each page whose other end the reader may see, other than the seed itself.
 
-    `view`, when given, first decides those ends in one batch, as a pinned request does.
+    `admits`, the caller's own admission of the pages it serves, turns a withheld end away before any
+    decision. `view`, when given, then decides the remaining ends in one batch, as a pinned request does.
     """
-    if view is not None:
-        view.admit(row[3] for page in pages.values() for row in page if row[3] is not None)
-    return {
-        key: [row for row in page if row[3] is not None and row[3] != seed_of[key] and serves(row[3])]
+    ends = {
+        key: [row for row in page if row[3] is not None and row[3] != seed_of[key] and (admits is None or admits(row[3]))]
         for key, page in pages.items()
     }
+    if view is not None:
+        view.admit(row[3] for page in ends.values() for row in page)
+    seen: dict[str, list[tuple[Any, ...]]] = {}
+    for key, page in ends.items():
+        rows = seen[key] = []
+        for row in page:
+            if len(rows) == want:
+                break
+            if serves(row[3]):
+                rows.append(row)
+    return seen
 
 
 def _neighbor_rows(
