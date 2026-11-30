@@ -57,7 +57,10 @@ later decision. Write each page through the [agent write loop](writing.md#agent-
   Otherwise save one concise compiled observation under `proactive_capture`. A recurring named item or measurement goes to
   Records: reuse the matching collection by natural key, else create a minimal one under
   `proactive_capture`. Fleeting preferences, one-off activity, incidental associations and trivial
-  metrics get no note. A tentative or unresolved claim never becomes a baseline, a facet or an
+  metrics get no note. One association is the exception: when the user says they met or talked with a
+  named person, capture that person's relation to the owner's page on that person's page, `knows` unless
+  more is said, under `proactive_capture` ([people](writing.md#people-and-the-owners-page)). The entity
+  rule above still decides whether someone named only once gets a page. A tentative or unresolved claim never becomes a baseline, a facet or an
   affiliation. Eligibility alone creates no Entity, collection or schema: a new Entity or your own
   affiliation edge follows `proactive_capture`; accepting a queued relation uses `link_acceptance`;
   a merge or substantial curation uses confirmed `restructure_execution`.
