@@ -1828,6 +1828,7 @@ def _drop_the_declaration_marker(vault: Path) -> None:
     """Make the intake store one from before `declaration_change`."""
     with write_intake._write(vault) as conn:
         conn.execute("DROP TRIGGER intake_declaration_on_insert")
+        conn.execute("DROP TRIGGER intake_declaration_on_move")
         conn.execute("DROP TABLE intake_declaration_state")
         conn.execute("ALTER TABLE intake DROP COLUMN declaration_change")
 

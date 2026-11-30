@@ -1681,23 +1681,23 @@ def _finish_gave_up(vault_root: Path, claim: _Claim, code: str) -> None:
         marker = conn.execute("SELECT commit_reached FROM intake WHERE id = ? AND generation = ?",
                               (claim.id, claim.generation)).fetchone()
     reached = claim.commit_reached if marker is None else bool(marker["commit_reached"])
-    _finish_failed(vault_root, claim, *_gave_up(reached, code))
-
-
-def _gave_up(commit_reached: bool, code: str) -> tuple[str, dict[str, Any]]:
-    """The failure of a save that retryable refusals held at the head of the queue past the head wait."""
-    if commit_reached or code in UNCERTAIN_REFUSALS:
+    if reached or code in UNCERTAIN_REFUSALS:
         unknown = _unproved_replay_effect()
-        return unknown.code, unknown.as_public_dict()
+        _finish_failed(vault_root, claim, unknown.code, unknown.as_public_dict())
+        return
+    # With no effect, the retry binding stays open until the owner dismisses the save, so the text holds after any wait.
+    _finish_failed(vault_root, claim, code, _gave_up(code), keep_binding=True)
+
+
+def _gave_up(code: str) -> dict[str, Any]:
+    """The failure of a save with no effect that retryable refusals held at the head of the queue past the head wait."""
     wait = head_wait_seconds()
     held_for = f"{round(wait / 60)} minute(s)" if wait >= 120 else f"{round(wait)} second(s)"
-    return code, {
+    return {
         "code": code,
         "message": f"the service retried this save for {held_for} and gave up so the saves behind it can run",
-        # The retry binding stays open until the owner dismisses the save, so this holds after any wait.
         "remediation": "Send the same save again once the service is available. It queues again under this reference.",
         "committed": False,
-        write_intake_access.RESEND_QUEUES_AGAIN: True,
     }
 
 
@@ -1762,17 +1762,20 @@ def _prune_applied(vault_root: Path) -> None:
 
 def _finish_failed(
     vault_root: Path, claim: _Claim, code: str, refusal: Mapping[str, Any], rolled_back: bool = False,
-    confirmed_cleanup: bool = False,
+    confirmed_cleanup: bool = False, keep_binding: bool = False,
 ) -> None:
     now = time.time()
     stored_code = write_intake_access.CONFIRMED_CLEANUP if confirmed_cleanup else code
     with _write(vault_root) as conn:
+        # `keep_binding` marks a give-up with no effect: see `write_intake_access.queues_again_sql`.
         finished = conn.execute(
             "UPDATE intake SET state = ?, owner = NULL, error_code = ?, error = ?, updated_at = ?, "
             "commit_reached = CASE WHEN ? THEN 0 ELSE commit_reached END, "
+            "origin_ttl = CASE WHEN ? AND origin IS NOT NULL THEN 1e999 ELSE origin_ttl END, "
             "finished_at = ? WHERE id = ? AND state = ? AND generation = ? "
             f"RETURNING {write_intake_access.retry_deadline_sql()}",
-            (FAILED, stored_code, _report_json(dict(refusal)), now, rolled_back, now, claim.id, APPLYING, claim.generation),
+            (FAILED, stored_code, _report_json(dict(refusal)), now, rolled_back, keep_binding, now, claim.id, APPLYING,
+             claim.generation),
         ).fetchone()
     if finished is None:
         log.warning("write intake dropped a stale finish of %s", claim.id)
@@ -1792,11 +1795,13 @@ class _RetainedClaim:
     checked_at: float
 
 
-def _requeue_at_tail(conn: sqlite3.Connection, intake_id: str, origin: str | None, now: float) -> bool:
+def _requeue_at_tail(conn: sqlite3.Connection, intake_id: str, origin: str | None, origin_ttl: float,
+                     now: float) -> bool:
     """Queue a gave-up save with no effect again at the tail of the queue; False once it no longer qualifies.
 
     At its old place it would become the head again and hold every save behind it for another head wait.
-    `seq` is both the queue order and the key of the side tables, whose triggers follow the move.
+    `seq` is both the queue order and the key of the side tables, whose triggers follow the move. The resend's
+    own retry window replaces the binding the give-up kept open, so a later settlement follows the normal window.
     """
     row = conn.execute(
         f"SELECT seq FROM intake WHERE id = ? AND origin = ? AND {write_intake_access.queues_again_sql()}",
@@ -1812,8 +1817,8 @@ def _requeue_at_tail(conn: sqlite3.Connection, intake_id: str, origin: str | Non
     # A fresh replay identity, as for any attempt that never reached its commit.
     conn.execute(
         "UPDATE intake SET seq = ?, state = ?, owner = NULL, error = NULL, finished_at = NULL, named_at = NULL, "
-        "attempts = 0, generation = generation + 1, updated_at = ?, next_attempt_at = ? WHERE seq = ?",
-        (new, QUEUED, now, now, old),
+        "origin_ttl = ?, attempts = 0, generation = generation + 1, updated_at = ?, next_attempt_at = ? WHERE seq = ?",
+        (new, QUEUED, origin_ttl, now, now, old),
     )
     conn.execute("UPDATE sqlite_sequence SET seq = MAX(seq, ?) WHERE name = 'intake'", (new,))
     return True
@@ -2169,7 +2174,7 @@ class Admission:
 
         def reopen() -> tuple[sqlite3.Row | None, int | None, bool]:
             with _write(self.drainer.vault_root) as conn:
-                reopened = _requeue_at_tail(conn, intake_id, self.origin, now)
+                reopened = _requeue_at_tail(conn, intake_id, self.origin, self.origin_ttl, now)
                 if reopened:
                     self._enforce_capacity(conn)
                 row = conn.execute(f"SELECT {_RETRY_BINDING_COLUMNS}, intake.outcome, intake.error FROM intake "
