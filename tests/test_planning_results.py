@@ -25,8 +25,9 @@ from test_collection_store_writer import KEY, OTHER, manifest_path, manifest_tex
 from test_collection_store_writer import store as store  # noqa: F401
 from test_governance_egress import _external, write_rule, write_scope
 from test_page_citations import publish
+from test_records_bulk_upsert import EVIDENCE, _evidence
 
-from exomem import page_citations, planning
+from exomem import page_citations, planning, query_data, record_memory
 from exomem import structured_collections as collections
 from exomem.collection_store import connection
 from exomem.collection_store.preview import preview_store
@@ -98,6 +99,22 @@ def test_a_long_saved_text_keeps_the_planning_reply_within_its_bound_and_is_list
     listed = result["links_without_page"]
     assert listed["count"] == 1
     assert listed["values"] == [long_text[:120] + "…"]
+
+
+def test_a_full_records_page_leaves_room_for_the_saved_link_values_it_lists(world):
+    """The list was added after the page was sized to the reply's bound, so a full page passed the bound."""
+    _evidence(world.root)
+    guards = world.inspect_collection(LOG)["lifecycle_guards"]
+    rows = [{"item": {"label": f"{n:03d}", "page": f"Not written yet {n:03d} " + "x" * 560}} for n in range(150)]
+    with request_scope(owner_principal()):
+        world.bulk_upsert_records(LOG, rows=rows, why="import", source=EVIDENCE,
+                                  expected_container_hash=guards["expected_container_hash"])
+    with request_scope(owner_principal()), preview_store(world.root, world.handle):
+        reply = record_memory.record_memory(world.root, "query", collection=LOG, limit=1000)
+    assert reply["truncated"] and reply["links_without_page"]["count"] > 20  # a full page, listed at the most
+    listed = json.dumps({"links_without_page": reply["links_without_page"]}, ensure_ascii=False, separators=(",", ":"))
+    # `rendered` is the page as the bound measures it.
+    assert len(reply["rendered"].encode()) + len(listed.encode()) <= query_data.MAX_RESPONSE_BYTES
 
 
 def test_a_planning_query_links_the_owner_to_a_row_that_a_result_names(world):

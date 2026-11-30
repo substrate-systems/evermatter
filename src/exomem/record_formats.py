@@ -2855,8 +2855,11 @@ def query_collection(
     late_link_projection: bool = False,
     stage_store_projection: bool = False,
     readable: collections.CollectionManifest | None = None,
+    reserve: int = 0,
 ) -> RecordQueryResult:
     """Query a fresh canonical adapter snapshot with a snapshot-bound cursor.
+
+    The rendered page keeps `reserve` bytes of the response cap free for what the caller adds to the reply.
 
     `readable` is `manifest` after the caller's field plan. A query that names a column or a
     child table may name only one of `readable`, so a withheld one refuses as an undeclared
@@ -3104,13 +3107,14 @@ def query_collection(
         )
         rendered = render_query_result(response, output_format=output_format)
         size = len(rendered.encode("utf-8"))
-        if size <= query_data.MAX_RESPONSE_BYTES:
+        cap = query_data.MAX_RESPONSE_BYTES - reserve
+        if size <= cap:
             return replace(response, rendered=rendered)
         if aggregate is not None or len(kept) <= 1:
             raise collections.CollectionError(
                 "RECORD_RESPONSE_TOO_LARGE", "rendered query exceeds the response cap"
             )
-        kept = kept[: max(1, min(len(kept) - 1, len(kept) * query_data.MAX_RESPONSE_BYTES // size))]
+        kept = kept[: max(1, min(len(kept) - 1, len(kept) * cap // size))]
 
 
 @dataclass(frozen=True, slots=True)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import stat
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
@@ -1906,6 +1907,11 @@ def query_collection_and_links(
             # Without the index a link field's values are left out, so selecting on one would answer wrongly.
             if (selected := _selected_link_fields(readable, shaping)) and links.awaits_corpus():
                 raise _link_index_warming(selected)
+            # The reply lists link values shown as text only to a reader that nothing could be withheld from,
+            # after the page is sized, so the page leaves room for the most that list can take.
+            reserve = (LINKS_WITHOUT_PAGE_MAX_BYTES
+                       if collections.declared_links(readable.schema) and links.link_text is not None
+                       and links.link_text.allowed() else 0)
             try:
                 result = record_formats.query_collection(
                     root,
@@ -1916,6 +1922,7 @@ def query_collection_and_links(
                     project_child_value=links.project_presentation_value,
                     late_link_projection=late_link_projection,
                     stage_store_projection=writer is not None and not late_link_projection,
+                    reserve=reserve,
                     **kwargs,
                 )
             except collections.CollectionError as error:
@@ -1935,9 +1942,24 @@ def query_collection_and_links(
         return result, links
 
 
-#: The bytes of saved text that one `links_without_page` note may list. The read adds the note after it
-#: sizes its page, so the note keeps to a small fixed share of the reply's bound.
+#: The bytes that the encoded values of one `links_without_page` note may take, quotes and escapes included.
 _LISTED_TEXT_BYTES = 2048
+
+_LINKS_WITHOUT_PAGE_NOTE = (
+    "These saved link values did not resolve to a page or row in this read, so they show the text that was "
+    "saved. A title or path among them links by itself once exactly one page you can open matches it; a ref "
+    "to a deleted page stays text.")
+
+
+def _encoded_bytes(value: Any) -> int:
+    return len(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+
+
+#: The most bytes that a `links_without_page` note adds to a reply: its key, the note, a count and the
+#: listed values with a comma between each two. A read that may add one sizes its page this much smaller.
+LINKS_WITHOUT_PAGE_MAX_BYTES = (
+    _encoded_bytes({"links_without_page": {"values": [], "count": 10 ** 18, "note": _LINKS_WITHOUT_PAGE_NOTE}})
+    + _LISTED_TEXT_BYTES + record_formats._MAX_OBSERVED_VALUES - 1)
 
 
 def links_without_page(values: Sequence[str]) -> dict[str, Any]:
@@ -1950,14 +1972,11 @@ def links_without_page(values: Sequence[str]) -> dict[str, Any]:
     for value in values[:record_formats._MAX_OBSERVED_VALUES]:
         if len(value) > record_formats._MAX_OBSERVED_VALUE_CHARS:
             value = value[:record_formats._MAX_OBSERVED_VALUE_CHARS] + "…"
-        spent += len(value.encode())
+        spent += _encoded_bytes(value)
         if spent > _LISTED_TEXT_BYTES:
             break
         listed.append(value)
-    return {"values": listed, "count": len(values),
-            "note": "These saved link values did not resolve to a page or row in this read, so they show the text "
-                    "that was saved. A title or path among them links by itself once exactly one page you can "
-                    "open matches it; a ref to a deleted page stays text."}
+    return {"values": listed, "count": len(values), "note": _LINKS_WITHOUT_PAGE_NOTE}
 
 
 def _link_fields(

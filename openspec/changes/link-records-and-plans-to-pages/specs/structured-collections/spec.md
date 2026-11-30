@@ -74,6 +74,11 @@ A Records or Planning read SHALL return a top-level link value that names no pag
 - **WHEN** the owner groups by, takes the distinct values of, or aggregates a link field that holds a value naming no page
 - **THEN** `links_without_page` lists that value
 
+#### Scenario: A full page leaves room for the list
+
+- **WHEN** the owner's flat-grammar query returns a page that fills the response bound and lists saved link values
+- **THEN** the page ends sooner, so the page and `links_without_page` together stay within the bound
+
 #### Scenario: A long saved text is listed cut
 
 - **WHEN** a reply returns a saved link text longer than 120 characters
