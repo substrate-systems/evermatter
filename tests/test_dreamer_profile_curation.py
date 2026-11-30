@@ -444,6 +444,17 @@ def test_a_date_that_passes_raises_the_item_with_no_write(tmp_path: Path) -> Non
     assert _open(vault) is not None
 
 
+@pytest.mark.parametrize(("precision", "raised"), [("month", True), ("day", False)])
+def test_a_profile_line_ended_to_the_month_is_stale_from_its_first_day(tmp_path: Path, precision: str, raised: bool) -> None:
+    # `until` is the month's last day, and the dreamer reads on 10 June: only a month-precision end has passed.
+    line = f"\n## Claim\n- id: summer\n- until: 2026-06-30\n- until_precision: {precision}\n\nPlay lighter games in summer.\n"
+    vault = _vault(tmp_path, lines=PRESERVED + line)
+
+    _quiet(vault, now=dt.datetime(2026, 6, 10, 12, tzinfo=dt.UTC).timestamp())
+
+    assert (_open(vault) is not None) is raised
+
+
 def test_a_dismissed_item_stays_quiet_until_new_evidence(tmp_path: Path) -> None:
     vault = _vault(tmp_path)
     fx.edit(vault, SESSIONS, _note("Games sessions", "- [preference] Prefer short sessions. ^brief\n", topics="games"))
