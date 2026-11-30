@@ -289,7 +289,8 @@ def test_a_resend_that_meets_the_earlier_claims_outcome_inside_the_ceiling_answe
 
     assert "queued_write" not in reply and reply.get("committed") is not False
     assert (vault / _PAGE).read_text(encoding="utf-8").count("A pending claim settles once") == 1
-    assert _intake_states(vault) == []
+    # No receipt was needed, so the intake holds no row (its store may not even exist).
+    assert not write_intake.store_path(vault).exists() or _intake_states(vault) == []
 
 
 # --------------------------------------------------------------------------- no queue, caps and refusal at once
