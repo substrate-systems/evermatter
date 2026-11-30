@@ -7776,7 +7776,7 @@ def _respelled_against_disk(root: Path, relative: str) -> str | None:
     return "/".join(spelled)
 
 
-def canonical_vault_rel(vault_root: Path, rel: str) -> str:
+def canonical_vault_rel(vault_root: Path, rel: str, *, resolved_root: Path | None = None) -> str:
     """Return `rel` re-spelled with the real on-disk casing under `vault_root`.
 
     On a case-insensitive filesystem (Windows NTFS, macOS APFS by default) a
@@ -7802,6 +7802,9 @@ def canonical_vault_rel(vault_root: Path, rel: str) -> str:
     path that escapes the root) returns `rel` unchanged — exactly today's
     behavior. On a case-sensitive filesystem this is an identity transform for
     existing paths.
+
+    A batch caller may supply the resolved form of this same root. Each
+    candidate still goes through the same path and casing checks.
     """
     try:
         root = Path(vault_root)
@@ -7809,7 +7812,9 @@ def canonical_vault_rel(vault_root: Path, rel: str) -> str:
 
         if read.serves(root, rel):
             return resolve_under_vault(root, rel)[1]
-        canonical = (root / rel).resolve().relative_to(root.resolve()).as_posix()
+        candidate = (root / rel).resolve()
+        base = root.resolve() if resolved_root is None else resolved_root
+        canonical = candidate.relative_to(base).as_posix()
     except (OSError, ValueError, VaultPathError):
         return rel
     if not canonical or canonical == ".":

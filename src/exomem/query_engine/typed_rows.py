@@ -107,7 +107,7 @@ def _index_interval(query, projection, schema, as_of, types):
     """
     leaves = typed_sql._leaves(query.where) or ()
     best = None
-    for name, spec in zip(projection.index_names, projection.indexes, strict=True):
+    for name, spec in projection.exact_indexes:
         seeking = tuple(leaf for leaf in leaves if leaf.op in _SEEKING_OPS and leaf.field.path == spec.keys[0].field)
         if seeking and (best is None or len(spec.keys) < best[0]):
             best = (len(spec.keys), name, spec, seeking)
@@ -138,8 +138,7 @@ def _full_scan(query, projection, schema) -> str:
     """The relation a whole-collection copy reads: no index narrows it, so scanning the narrowest
     index that holds every order and filter operand lets SQLite read them instead of recomputing them."""
     needed = (_filter_fields(query.where) | {key.field.path for key in query.order_by.keys}) - {"item_key"}
-    covering = sorted((len(spec.keys), name) for name, spec in zip(projection.index_names, projection.indexes,
-                                                                    strict=True)
+    covering = sorted((len(spec.keys), name) for name, spec in projection.exact_indexes
                       if needed <= {key.field for key in spec.keys})
     if covering:
         return projection.read_relation(schema, index=covering[0][1]) + " p"

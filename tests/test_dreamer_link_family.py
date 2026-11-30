@@ -392,3 +392,25 @@ def test_a_pair_a_specific_relation_fits_is_offered_with_that_relation_in_its_ch
     assert "member_of" in [option["key"] for option in pair["route"]["choose"]["options"]]
     assert "requested_relation" in pair["route"]["args"]
     assert {rel: (vault / rel).read_bytes() for rel in (person, organization)} == before
+
+
+def test_a_pair_of_people_is_offered_person_relations_with_no_plain_link_and_a_dismiss_route(
+    tmp_path: Path,
+) -> None:
+    """Two people who share a source take no plain link, and a shared source alone does not
+    state how they relate, so the route says to dismiss when the evidence states none."""
+    vault = fx.build(tmp_path)
+    ada = f"{fx.KB}/Notes/Entities/ada-marsh.md"
+    bram = f"{fx.KB}/Notes/Entities/bram-wick.md"
+    fx.edit(vault, ada, _party("Ada Marsh", "person"))
+    fx.edit(vault, bram, _party("Bram Wick", "person"))
+
+    _quiet(vault)
+
+    pair = _pair(_rows(vault), ada, bram) or _pair(_rows(vault), bram, ada)
+    assert pair is not None
+    choose = pair["route"]["choose"]
+    assert choose["plain_link"] is None
+    assert "friend_of" in [option["key"] for option in choose["options"]]
+    assert "dismiss" in choose["when_none_is_stated"]
+    assert pair["route"]["args"]["requested_relation"] == "<a key from `choose.options`>"

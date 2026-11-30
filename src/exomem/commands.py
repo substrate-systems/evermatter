@@ -1233,12 +1233,12 @@ def op_bootstrap(
         "inventory_route": vocabulary_operation("connect_memory", {"operation": "resolve-relation"}),
         "workflow": (
             "Resolve truthfully: a specific relation first; else propose a new relation type; "
-            "a plain link only as a last resort; else no edge. The generic relation is refused. "
+            "a plain link only as a last resort, never between two entities; else no edge. The generic relation is refused. "
             "Propose durable recurring meaning, never automatically from questions. Hash-guard "
             "saves. New meaning uses a new canonical key; deprecate replaced key."
             if profile == "compact" else
             (
-                "resolve: specific truthful first; else propose-relation; plain link last resort; else no edge; generic refused. "
+                "resolve: specific truthful first; else propose-relation; plain link last resort, never between two entities; else no edge; generic refused. "
                 "propose-relation only for durable recurring meaning; explicit question is "
                 "consideration, never automatic type. Hash guard save-relations; new canonical "
                 "key deprecates old"
@@ -1439,7 +1439,9 @@ def op_bootstrap(
         "generic": (
             "a write that adds a generic relation is refused with GENERIC_RELATION_REFUSED, "
             "a ranked list of up to eight specific relations and the exact routes: retry "
-            "with one, propose a new relation type, or as a last resort write a plain link"
+            "with one, propose a new relation type, or as a last resort write a plain link; "
+            "between two entities a plain link is refused too, with "
+            "UNTYPED_ENTITY_RELATION_REFUSED, and only the first two routes apply"
         ),
         "adoption_handoff": (
             f"{call_text('adopt_vault', {'mode': 'compile-selected'})} returns a proposal only; review "
@@ -2194,7 +2196,9 @@ def op_bootstrap(
                 "generic": (
                     "a write that adds a generic relation is refused with GENERIC_RELATION_REFUSED, "
                     "a ranked list of up to eight specific relations and the exact routes: retry "
-                    "with one, propose a new relation type, or as a last resort write a plain link"
+                    "with one, propose a new relation type, or as a last resort write a plain link; "
+                    "between two entities a plain link is refused too, with "
+                    "UNTYPED_ENTITY_RELATION_REFUSED, and only the first two routes apply"
                 ),
                 "adoption_handoff": (
                     f"{call_text('adopt_vault', {'mode': 'compile-selected'})} returns a proposal only; review "

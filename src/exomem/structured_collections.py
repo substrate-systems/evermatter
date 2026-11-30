@@ -1249,6 +1249,8 @@ class TitleLookup:
 
     field: str
     details: tuple[str, ...] = ()
+    #: Whether the manifest declares an index on just the title field, which exact-title lookup reads.
+    indexed: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -3300,8 +3302,8 @@ def _parse_item_filename(
 
 def _parse_title_lookup(frontmatter: Mapping[str, Any], profile: str, storage: StorageSpec,
                         schema: ItemSchema, *, derived: bool) -> TitleLookup | None:
-    from .query_engine.ir import ITEM_KEY_FIELD
     from .query_engine.indexes import IndexDeclarationError, normalize_indexes
+    from .query_engine.ir import ITEM_KEY_FIELD
 
     value = frontmatter.get("title_lookup")
     if value is None:
@@ -3336,9 +3338,8 @@ def _parse_title_lookup(frontmatter: Mapping[str, Any], profile: str, storage: S
         indexes = normalize_indexes(frontmatter["item_schema"]["fields"], frontmatter.get("indexes", {}))
     except IndexDeclarationError as error:
         raise CollectionError(error.code, f"{error.reason} at {error.at}") from error
-    if not any(len(index.keys) == 1 and index.keys[0].field == name for index in indexes):
-        raise CollectionError("INVALID_TITLE_LOOKUP", f"Declare an index on just {name} for title_lookup.field.")
-    return TitleLookup(name, tuple(details))
+    indexed = any(len(index.keys) == 1 and index.keys[0].field == name for index in indexes)
+    return TitleLookup(name, tuple(details), indexed)
 
 
 def _parse_item_presentation(
