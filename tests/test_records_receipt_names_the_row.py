@@ -154,6 +154,8 @@ def test_a_queued_save_whose_link_did_not_resolve_says_so_first_when_it_is_read_
     finally:
         write_intake.stop(service.root)
     assert reply["queued_write"]["state"] == "applied", reply
+    # The lead reads which field it is from the outcome's own list, never by parsing a warning's text.
+    assert reply["queued_write"]["outcome"]["unresolved_links"] == ["page"]
     assert reply["user_summary"] == (
         "Saved. page names no page yet, so reads will not show it until that page exists.")
 
