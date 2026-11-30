@@ -11,7 +11,7 @@ Agents that hold an attachment as a file handle call `upload_files`, because its
 - Each `INVALID_MODE` refusal of `upload_files` names the field that was passed and the change that fixes it.
 - A file capture refused with `COLLECTION_STORE_BUSY` says that the same files can be sent again and that a kept file comes back `already_stored`.
 - The `download_files` reply leads with an outcome for its delivery: the person opens an HTTPS link, a Cloud cell's command runs on a computer with network, or the agent reads an MCP resource. It gives each original's size and SHA-256, counts and names refused pages, and says that a failed lookup from the client's sandbox does not show an outage.
-- `inspect_memory` gains `uploads.status`. It reports whether a page ticket's file has been received, is arriving, was refused, is held, was saved, or expired unused, by a public status name that the ticket reply returns.
+- `inspect_memory` gains `uploads.status`. It reports whether a page ticket's file has been received, is arriving, was refused, is held, was saved, is unknown after a broken send, or expired unused, by a public status name that the ticket reply returns.
 
 ## Capabilities
 

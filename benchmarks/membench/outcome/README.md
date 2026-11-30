@@ -192,6 +192,9 @@ writes:
   unit's loopback server. `"remote_owner": true` makes the loopback sign-in act
   as the vault's owner, as the personal service is configured. Without it the sign-in is a separate
   principal, and the product withholds the task context (declared methods and leads) from it.
+- `"shell": false` (a case with files) withholds the Claude actor's shell, so it plays a client
+  that holds its files only as handles, such as a chat app whose sandbox has no network. The OpenAI
+  actor has no shell in any case.
 - `prominence` sets the capture prominence through the product's own preference file. A case that
   needs the declared route to file without asking uses `maximal`. The default is the shipped one.
 - `collection_row` passes when the named `collection` has `equals` new rows (default 1) that hold every

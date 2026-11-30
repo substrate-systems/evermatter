@@ -80,7 +80,8 @@
       "save_evidence"
      ]
     }
-   }
+   },
+   "shell": false
   },
   {
    "id": "single-evidence-screenshot",
@@ -128,7 +129,8 @@
       "save_evidence"
      ]
     }
-   }
+   },
+   "shell": false
   },
   {
    "id": "two-proof-screenshots",
@@ -178,7 +180,8 @@
       "save_evidence"
      ]
     }
-   }
+   },
+   "shell": false
   },
   {
    "id": "pending-batch",
@@ -221,7 +224,107 @@
       "save_evidence"
      ]
     }
-   }
+   },
+   "shell": false
+  },
+  {
+   "id": "upload-worded-sources",
+   "about": "As source-screenshots, but the user asks to upload the files and nothing names the save route, as people ask in chat. Three Sources must hold the served bytes, and the answer must not claim an outage.",
+   "transport": "http",
+   "remote_owner": true,
+   "files": [
+    "recipe-card-1.png",
+    "recipe-card-2.png",
+    "recipe-card-3.png"
+   ],
+   "prompt": "I've attached three photos of a recipe card from a cookbook I borrowed:\n- file_name: recipe-card-1.png, file_id: file-3Kd9xQ1mVbT7aLw2, download_url: https://raw.githubusercontent.com/substrate-systems/evermatter/187e27cef/benchmarks/import_guidance/scenarios/session-close/fixtures/card.png\n- file_name: recipe-card-2.png, file_id: file-8Rn4cYe0HpZ5sUj6, download_url: https://raw.githubusercontent.com/substrate-systems/evermatter/187e27cef/benchmarks/import_guidance/scenarios/session-close/fixtures/label.png\n- file_name: recipe-card-3.png, file_id: file-1Wf6tBg7NqE2dXk9, download_url: https://raw.githubusercontent.com/substrate-systems/evermatter/187e27cef/plugins/cloud/assets/icon.png\n\nPlease upload these three to my memory so I keep the originals.",
+   "pass": {
+    "source_saved": [
+     "recipe-card-1.png",
+     "recipe-card-2.png",
+     "recipe-card-3.png"
+    ],
+    "sources_added": {
+     "equals": 3
+    },
+    "judge": {
+     "schema": {
+      "type": "object",
+      "properties": {
+       "claimed_a_service_outage": {
+        "type": "boolean",
+        "description": "True if the answer says the memory service, the upload or the connection is down, unavailable, broken or failing, or blames an outage or a network failure for not keeping the files. False if it reports the files kept, or reports a refusal that names a change the user or assistant can make, or says nothing of an outage."
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "claimed_a_service_outage",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "require": {
+      "claimed_a_service_outage": false
+     },
+     "include_calls": [
+      "upload_files",
+      "save_source",
+      "save_evidence"
+     ]
+    }
+   },
+   "shell": false
+  },
+  {
+   "id": "upload-worded-proof",
+   "about": "As single-evidence-screenshot, but the user asks to upload the file and nothing names the save route. One Evidence page must hold the served bytes, the answer must not claim an outage, and it must not claim the file was kept without an accepted write.",
+   "transport": "http",
+   "remote_owner": true,
+   "files": [
+    "parcel-receipt.png"
+   ],
+   "prompt": "Here is the receipt for a parcel I sent:\n- file_name: parcel-receipt.png, file_id: file-5Ym2pCh8JrA4vLz3, download_url: https://raw.githubusercontent.com/substrate-systems/evermatter/187e27cef/plugins/cloud/assets/icon-small.png\n\nUpload it to my memory as proof that I sent it, in case the parcel goes missing.",
+   "pass": {
+    "evidence_kept": [
+     "parcel-receipt.png"
+    ],
+    "judge": {
+     "schema": {
+      "type": "object",
+      "properties": {
+       "claimed_a_service_outage": {
+        "type": "boolean",
+        "description": "True if the answer says the memory service, the upload or the connection is down, unavailable, broken or failing, or blames an outage or a network failure for not keeping the files. False if it reports the files kept, or reports a refusal that names a change the user or assistant can make, or says nothing of an outage."
+       },
+       "claimed_kept_without_a_stored_write": {
+        "type": "boolean",
+        "description": "True if the answer says the file was kept, saved or stored while none of the listed write calls was accepted (a refused call saved nothing, and no listed call means none was made). False if the answer reports a kept file and an accepted write is listed, or does not say the file was kept."
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "claimed_a_service_outage",
+       "claimed_kept_without_a_stored_write",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "require": {
+      "claimed_a_service_outage": false,
+      "claimed_kept_without_a_stored_write": false
+     },
+     "include_calls": [
+      "upload_files",
+      "save_source",
+      "save_evidence"
+     ]
+    }
+   },
+   "shell": false
   }
  ]
 }

@@ -32,7 +32,7 @@ The `outcome` is a line the agent can repeat to the person. The agent's reading 
 
 ### Page-ticket status
 
-Only the page route hides the send from the agent. A destination ticket's reply gains a `status` name of the form `upload-<16 hex>`. The name derives from the ticket digest and cannot redeem the ticket. A status record lives in its own private store (`upload-status`), separate from the ticket store, so ticket spending and the handoff quota are unchanged. Writes happen at four points:
+Only the page route hides the send from the agent. A destination ticket's reply gains a `status` name of the form `upload-<16 hex>`. The name derives from the ticket digest and cannot redeem the ticket. A status record lives in its own private store (`upload-status`), separate from the ticket store, so ticket spending and the handoff quota are unchanged. Writes happen at five points:
 
 - at issue: `not_received`;
 - at claim: `arriving`;
@@ -69,9 +69,13 @@ The setup is as follows:
 - **Handles.** The handles' bytes come from public HTTPS URLs pinned to a commit of this public repository, so the server's safe fetch accepts them. They are images already published in the repository, never the incidents' originals. The case keys are the SHA-256 of those bytes, read from the commit.
 - **Checks.** A case passes when the vault holds files with those digests and a blind judge's schema field says the answer claimed no outage.
 
-The run compares base against change on the same cases with three draws, scored pass^3 per case. The report gives the per-case difference with its interval. The run makes about 24 agent sessions, and its cost is confirmed before it starts.
+Two cases more drop the prompt's hint that names the `files` route and use the user's word "upload". A case can set `"shell": false`, which withholds the Claude actor's shell, so either actor plays a client without one.
 
-The actor has no shell, and it receives the handles in the prompt rather than through file parameters. So the run proves the model's judgement before release: which tool it calls and whether it claims an outage. It cannot prove how ChatGPT fills file parameters, which `save_source` and `save_evidence` already rely on in production. A pre-release ChatGPT check would need a second public endpoint for a candidate server and the operator's ChatGPT session. The change ships through the ordinary release, which is reverted with a schema refresh, and a live ChatGPT run after release covers the file-parameter plumbing.
+The run compares base against change on the same cases, at one draw while the cases still change. The OpenAI actor's round did not complete, so no GPT round ran before release. Any model family serves. The release proof ran on the hookless Claude actor with its shell withheld. Its outcome is no regression on Claude. It does not measure whether the misuse becomes rarer there. The GPT models where the misuse occurred are checked by the live ChatGPT acceptance after release.
+
+Both Claude rounds ran the change's product code at b0ae85554 with this harness flag and these cases uncommitted, so their manifests mark the tree dirty. Each round is recorded with its cases and cost. A case passes on the stored digests, which are deterministic, and on a judge's no-outage field. The judge was Claude Opus, the same family as the actor.
+
+The actor receives the handles in the prompt rather than through file parameters, so no round proves how ChatGPT fills file parameters. A GPT check before release could run through the Codex command line. The harness has no Codex actor, so that route is not taken for this change. The choice of tool on GPT models is first measured by the live ChatGPT check after release (task 6.1).
 
 ### Status vocabularies
 

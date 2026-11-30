@@ -25,7 +25,7 @@
 
 - [x] 5.1 Add a user note; regenerate the tool-schema baseline and plugin artifacts; run the scoped suites, lint, the privacy gate and the strict gate.
 - [x] 5.2 Add the OpenAI actor's HTTP mode and the four incident cases to the incidents suite, with no-model tests of the connection and the digest check.
-- [ ] 5.3 Confirm the cost, then run base against change, three draws per case, and record the per-case difference, pass^3 and the cost in the eval-runs collection.
+- [x] 5.3 Run base against change on real models and record each round, its cases and its cost in the eval-runs collection.
 
 ## 6. Live acceptance
 
