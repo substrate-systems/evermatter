@@ -2355,6 +2355,40 @@ def test_a_committed_payload_hash_is_visible_while_search_indexing_lags(tmp_path
     assert lexstore.payload_candidates(tmp_path, digest) == (second,)
 
 
+def _forbid_whole_reconcile(monkeypatch) -> None:
+    def whole(self, *args, **kwargs):
+        raise AssertionError("a lookup under a door's boundary reconciled the whole catalogue")
+
+    monkeypatch.setattr(lexstore.LexicalStore, "_rebuild", whole)
+    monkeypatch.setattr(lexstore.LexicalStore, "_heal_delta", whole)
+
+
+def test_a_lookup_after_a_failed_payload_commit_applies_that_page_alone(tmp_path, monkeypatch):
+    """Defect (2026-11-30): a door's commit read its page before the page's file landed, so the commit could not
+    record the payload hash. The next door's lookup then reconciled every page under its mutation boundary and
+    rebuilt the catalogue whole, which held every other write for that long."""
+    first = _write_source(tmp_path, "first", "the first capture")
+    _built(tmp_path)
+    second = "Knowledge Base/Sources/Session/second.md"
+    assert not lexstore.record_payload_commit(tmp_path, [second]), "no file yet, so the hash is missing"
+    assert _write_source(tmp_path, "second", "the second capture") == second
+    _forbid_whole_reconcile(monkeypatch)
+
+    assert lexstore.payload_candidates(tmp_path, duplicates.text_payload_sha256("the second capture")) == (second,)
+    assert lexstore.payload_candidates(tmp_path, duplicates.text_payload_sha256("the first capture")) == (first,)
+
+
+def test_a_lookup_answers_without_a_page_whose_file_has_still_not_landed(tmp_path, monkeypatch):
+    """The catalogue holds only pages on disk, as a whole reconcile would leave it, so a page whose file never
+    landed does not keep every later lookup unavailable."""
+    first = _write_source(tmp_path, "first", "the first capture")
+    _built(tmp_path)
+    assert not lexstore.record_payload_commit(tmp_path, ["Knowledge Base/Sources/Session/second.md"])
+    _forbid_whole_reconcile(monkeypatch)
+
+    assert lexstore.payload_candidates(tmp_path, duplicates.text_payload_sha256("the first capture")) == (first,)
+
+
 def test_a_store_catalogue_made_at_schema_16_takes_a_page_write_without_the_duplicate_columns(tmp_path):
     """A store that the released code created has no `payload_hash` or `source_url`, and its commits must not fail."""
     raw = b"# Alpha\n\nAn early page.\n"
