@@ -1580,6 +1580,7 @@ class StoreServer:
         self._lease_refused = {}  # maintenance step -> the lease refusal last logged for it
         self._backfill_last = ""  # the collection the last batch advanced; the next one follows it
         self._references_seeded = None  # the writer handle whose reference build states were last seeded
+        self._folds_checked = None  # the writer handle whose collections were last checked for an unbuilt folded key
         self.pending_create = None  # the marker entries a served create left pending, until it finishes
         self._requests = deque()
         self._record_requests = set()
@@ -2684,6 +2685,23 @@ class StoreServer:
                 self._references_seeded = handle
             except Exception:  # noqa: BLE001 - a store that cannot seed now is retried next tick
                 logger.warning("reference index seeding could not run; retrying later", exc_info=True)
+                return IMPORT_RETRY_SECONDS
+        if self._folds_checked is not self.runtime._handle:
+            # Once per writer handle, like the seeding above: a collection whose manifest derives a folded
+            # key that its ready plan lacks gets a targeted build, which the batches below then advance. A
+            # build that ends starts the next one itself, so this plain read is the only per-handle cost.
+            try:
+                handle = self.runtime._handle
+                with connection.store_reader(self.runtime.path, self.runtime.reader_pool()) as reader:
+                    folded = index_migrations.folded_due(reader)
+                if folded:
+                    with principal.library_scope(), preview_store(self.root, self.runtime) as writer:
+                        for collection_id in folded:
+                            _mutate(self.root, writer.begin_folded_build, collection_id)
+                        handle = writer.handle
+                self._folds_checked = handle
+            except Exception:  # noqa: BLE001 - a store that cannot check now is retried next tick
+                logger.warning("folded index check could not run; retrying later", exc_info=True)
                 return IMPORT_RETRY_SECONDS
         try:
             with connection.store_reader(self.runtime.path, self.runtime.reader_pool()) as reader:

@@ -12,11 +12,21 @@ from typing import TYPE_CHECKING
 from .. import vault
 from ..query_engine.indexes import (
     IndexDeclarationError,
+    IndexKey,
+    IndexSpec,
     normalize_indexes,
     require_index_dependencies,
 )
 from ..query_engine.scalars import ScalarValueError
-from . import native_metadata, query_freshness, rollups, typed_storage, types
+from . import (
+    native_identity,
+    native_metadata,
+    query_freshness,
+    rollups,
+    title_index_failure,
+    typed_storage,
+    types,
+)
 from .query_indexes import ProjectionPlan, build_projection_plan
 
 if TYPE_CHECKING:
@@ -48,6 +58,20 @@ def _transaction(conn):
         raise RuntimeError("query index maintenance requires a writer transaction")
 
 
+def _key(key):
+    """A key's stored shape; only a folded key adds its fold and Unicode version, so an exact one stays as it was."""
+    return {"field": key.field, "direction": key.direction,
+            **({"fold": key.fold, "unicode": key.unicode_version} if key.fold is not None else {})}
+
+
+def _folded_spec(index):
+    (key,) = index["keys"]
+    # nosemgrep: ep-word-set -- The persisted projection wire fixes a folded key's parts.
+    if set(key) != {"field", "direction", "fold", "unicode"}:
+        raise ValueError("unsupported query projection descriptor")
+    return IndexSpec(index["name"], (IndexKey(key["field"], key["direction"], key["fold"], key["unicode"]),))
+
+
 def _descriptor(plan):
     from .native_projections import NativeProjectionPlan
 
@@ -55,8 +79,7 @@ def _descriptor(plan):
     return {"version": 2 if native else 1,
             "fields": {s.field: {"type": s.kind} for s in plan.scalars},
             "paths": {s.field: list(s.path) for s in plan.scalars},
-            "indexes": [{"name": index.name, "keys": [{"field": key.field, "direction": key.direction}
-                         for key in index.keys]} for index in plan.indexes],
+            "indexes": [{"name": index.name, "keys": [_key(key) for key in index.keys]} for index in plan.indexes],
             **({"payload_generation": plan.layout.generation, "file_role": plan.role.value} if native else {})}
 
 
@@ -96,10 +119,12 @@ def _plan(cid, generation, encoded, *, connection=None, published=False, payload
         payload = typed_storage._layout(cid, payload_generation, row[0])
         if payload.encoding != typed_storage.TYPED_V2:
             raise typed_storage.TypedStorageError("native query requires a native payload descriptor")
-    definitions = {index["name"]: {"keys": index["keys"]} for index in raw["indexes"]}
-    if len(definitions) != len(raw["indexes"]):
+    # A folded index is the store's own: it bypasses the declaration validator, which refuses a `fold` key.
+    folded = [index for index in raw["indexes"] if any("fold" in key for key in index["keys"])]
+    definitions = {index["name"]: {"keys": index["keys"]} for index in raw["indexes"] if index not in folded}
+    if len(definitions) + len(folded) != len(raw["indexes"]):
         raise ValueError("duplicate query projection index")
-    indexes = normalize_indexes(raw["fields"], definitions)
+    indexes = (*normalize_indexes(raw["fields"], definitions), *(_folded_spec(index) for index in folded))
     return build_projection_plan(cid, raw["fields"], indexes, generation=generation,
                                  scalar_paths={name: tuple(path) for name, path in raw["paths"].items()},
                                  payload_layout=payload, file_role=raw.get("file_role"))
@@ -167,9 +192,16 @@ def begin_build(conn: sqlite3.Connection, plan: ProjectionPlan) -> None:
                  (plan.collection_id, plan.generation, encoded, hashlib.sha256(encoded.encode()).hexdigest()))
 
 
-def _failed(conn, plan):
+def _failed(conn, plan, cause=None, *, source=None, row_id=None):
+    """Mark a candidate failed. A folded plan's build also records its ``cause`` and, from ``source``, the failing row."""
     conn.execute("UPDATE query_projection_mappings SET state='failed' "
                  "WHERE collection_id=? AND generation=?", (plan.collection_id, plan.generation))
+    if cause is not None and _folded_keys(plan):
+        key = None
+        if source is not None and row_id is not None:
+            stored = conn.execute(f"SELECT item_key FROM {source.table_name} WHERE row_id=?", (row_id,)).fetchone()  # noqa: S608 - the plan names its own table
+            key = None if stored is None else native_identity.decode(stored[0], plan.layout.identity)
+        title_index_failure.put(conn, plan.collection_id, cause, key)
 
 
 def maintain_item(conn, collection_id, row_id, item_key, row_version, values: Mapping, *, previous=None) -> None:
@@ -225,7 +257,8 @@ def _maintain_indexes(conn, collection_id, rows, *, many=False) -> None:
                 if not isinstance(current, NativeProjectionPlan):
                     raise typed_storage.TypedStorageError("native query build has no current payload relation")
                 for row_id, _, row_version, _ in rows:
-                    if not _copy_native(conn, current, plan, "row_id=? AND row_version=?", (row_id, row_version)):
+                    if not _copy_native(conn, current, plan, "row_id=? AND row_version=?", (row_id, row_version),
+                                        row_id=row_id):
                         break
             # A payload-format build catches up by row version in bounded migration batches.
             continue
@@ -244,7 +277,7 @@ def _maintain_indexes(conn, collection_id, rows, *, many=False) -> None:
             conn.execute(plan.upsert, parameters[0])
 
 
-def _copy_native(conn, source, target, where, parameters):
+def _copy_native(conn, source, target, where, parameters, *, row_id=None):
     """Copy one immutable payload layout without another decode, encoding or metadata allocation."""
     if source.layout.encoded != target.layout.encoded or source.layout.generation != target.layout.generation:
         raise typed_storage.TypedStorageError("query-only copy cannot change its payload descriptor")
@@ -258,7 +291,7 @@ def _copy_native(conn, source, target, where, parameters):
         # An optional candidate's expression failure cannot stop canonical writes; busy/interrupt/corruption still propagate.
         if error.sqlite_errorcode != sqlite3.SQLITE_ERROR:
             raise
-        _failed(conn, target)
+        _failed(conn, target, title_index_failure.FOLD_FAILED, source=source, row_id=row_id)
         conn.execute(f"DROP TABLE {target.table_name}")
         return False
     return True
@@ -280,12 +313,12 @@ def _backfill_native(conn, plan, last, limit):
     total = 0
     for row_id, extent in rows[:limit]:
         if extent > _MAX_BATCH_BYTES:
-            _failed(conn, plan)
+            _failed(conn, plan, title_index_failure.ROW_TOO_LARGE, source=source, row_id=row_id)
             conn.execute(f"DROP TABLE {plan.table_name}")
             return False
         if total + extent > _MAX_BATCH_BYTES:
             break
-        if not _copy_native(conn, source, plan, "row_id=?", (row_id,)):
+        if not _copy_native(conn, source, plan, "row_id=?", (row_id,), row_id=row_id):
             return False
         total += extent
         last = row_id
@@ -298,6 +331,7 @@ def _backfill_native(conn, plan, last, limit):
                  (plan.collection_id, source.generation))
     conn.execute("UPDATE query_projection_mappings SET state='ready' WHERE collection_id=? AND generation=?",
                  (plan.collection_id, plan.generation))
+    title_index_failure.clear(conn, plan.collection_id)
     return True
 
 
@@ -427,6 +461,91 @@ def _declare_paths(conn, collection_id, fields, plan) -> None:
     query_freshness.declare(conn, collection_id, paths)
 
 
+def _manifest_data(conn, collection_id):
+    text = conn.execute("SELECT m.manifest_text FROM collection_manifests m JOIN collections c "
+                        "ON c.collection_id=m.collection_id AND c.manifest_version=m.manifest_version "
+                        "WHERE c.collection_id=?", (collection_id,)).fetchone()[0]
+    return vault.parse_frontmatter(text, strict=True)[0]
+
+
+def derived_folds(data) -> tuple[IndexSpec, ...]:
+    """The folded indexes that a manifest's ``title_lookup`` derives for its native plan.
+
+    Release N derives none, so the targeted build trigger finds nothing on a real manifest. The next
+    release returns ``query_indexes.folded_index`` of the declared title field here.
+    """
+    return ()
+
+
+def _folded_keys(plan):
+    return {(key.field, key.fold, key.unicode_version) for index in plan.indexes for key in index.keys
+            if key.fold is not None}
+
+
+def _missing_folds(conn, collection_id, data):
+    """The derived folded indexes that the ready native plan lacks, or none when it has no native plan.
+
+    A key with another Unicode version counts as missing: the build folds every key again.
+    """
+    from .native_projections import NativeProjectionPlan
+
+    wanted = derived_folds(data)
+    ready = ready_plan(conn, collection_id) if wanted else None
+    if not isinstance(ready, NativeProjectionPlan):
+        return ()
+    held = _folded_keys(ready)
+    return tuple(index for index in wanted if (index.keys[0].field, index.keys[0].fold, index.keys[0].unicode_version)
+                 not in held)
+
+
+def folded_due(conn) -> tuple[str, ...]:
+    """The collections whose manifest derives a folded key that the ready native plan lacks.
+
+    One plain read for the serving store thread, taken once per writer handle: a collection that
+    has no ready native plan is converted by its own build, not by this one. A manifest that does
+    not parse derives nothing; a governed revise repairs it.
+    """
+    due = []
+    for (collection_id,) in conn.execute("SELECT collection_id FROM collections ORDER BY collection_id").fetchall():
+        try:
+            if _missing_folds(conn, collection_id, _manifest_data(conn, collection_id)):
+                due.append(collection_id)
+        except (ValueError, KeyError, TypeError):
+            continue
+    return tuple(due)
+
+
+def begin_folded(conn, collection_id: str, declared) -> bool:
+    """Start the query-only build that adds the folded keys the manifest derives; True when one began.
+
+    It only adds keys, since only a governed revise removes one. It waits while any candidate of the
+    collection is building, and does not retry a plan that already failed: a revise or a manifest
+    that derives a different plan clears that.
+    """
+    _transaction(conn)
+    if conn.execute("SELECT 1 FROM query_projection_mappings WHERE collection_id=? AND state='building'",
+                    (collection_id,)).fetchone() is not None:
+        return False
+    data = _manifest_data(conn, collection_id)
+    if not _missing_folds(conn, collection_id, data):
+        return False
+    ready = ready_plan(conn, collection_id)
+    generation = conn.execute("SELECT COALESCE(MAX(generation),0)+1 FROM query_projection_mappings "
+                              "WHERE collection_id=?", (collection_id,)).fetchone()[0]
+    try:
+        fields, specifications = _declared(data, declared)
+        plan = build_projection_plan(collection_id, fields, (*specifications, *derived_folds(data)),
+                                     generation=generation, payload_layout=ready.layout, file_role=ready.role)
+    except (ValueError, KeyError, TypeError):
+        return False  # a declaration that never normalized waits for a governed revise, which a retry cannot repair
+    if conn.execute("SELECT 1 FROM query_projection_mappings WHERE collection_id=? AND state='failed' "
+                    "AND plan_hash=?", (collection_id, _hash(plan))).fetchone() is not None:
+        return False
+    conn.execute("UPDATE collections SET query_plan_hash=? WHERE collection_id=?", (_hash(plan), collection_id))
+    begin_build(conn, plan)
+    return True
+
+
 def begin_missing(conn, collection_id: str, declared) -> bool:
     """Start the first projection build of a collection that has none; True when one began.
 
@@ -439,11 +558,8 @@ def begin_missing(conn, collection_id: str, declared) -> bool:
     if conn.execute("SELECT 1 FROM query_projection_mappings WHERE collection_id=? LIMIT 1",
                     (collection_id,)).fetchone() is not None:
         return False
-    text = conn.execute("SELECT m.manifest_text FROM collection_manifests m JOIN collections c "
-                        "ON c.collection_id=m.collection_id AND c.manifest_version=m.manifest_version "
-                        "WHERE c.collection_id=?", (collection_id,)).fetchone()[0]
     try:
-        data, _, _ = vault.parse_frontmatter(text, strict=True)
+        data = _manifest_data(conn, collection_id)
         fields, specifications = _declared(data, declared)
         plan = build_projection_plan(collection_id, fields, specifications)
     except (ValueError, KeyError, TypeError) as error:
@@ -503,7 +619,7 @@ def prepare_manifest(conn, manifest, data, declared) -> None:
     fields, specifications = _declared(data, declared)
     current = ready_plan(conn, manifest.collection_id)
     if current is not None:
-        current_leading = {index.keys[0].field for index in current.indexes}
+        current_leading = {index.keys[0].field for _, index in current.exact_indexes}
         dependencies = set()
         for view in manifest.normalized_views.values():
             query = view["query"]
