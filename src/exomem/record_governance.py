@@ -20,6 +20,7 @@ from . import (
     call_spans,
     capabilities,
     collection_claims,
+    find_corpus,
     freshness,
     memory_refs,
     mutation_terminal,
@@ -1350,7 +1351,10 @@ class _LinkProjector:
         raw_limit, authorized_limit, byte_limit = _link_index_limits()
         raw_count = authorized_count = authorized_bytes = 0
         complete = True
-        for candidate in vault.walk_vault_md(self.root):
+        # The store's pages in a store-mode vault, which list with no stat of a projected file.
+        for candidate in find_corpus.corpus_paths(
+            self.root, "vault", lambda **walk: vault.walk_vault_md(self.root, **walk)
+        ):
             raw_count += 1
             if raw_count > raw_limit:
                 complete = False
@@ -2364,6 +2368,19 @@ def visible_collection_titles(
     unserved = sum(1 for row in unreadable
                    if row.message == UNSERVED and row.semantic_profile in (None, semantic_profile))
     return titles, unserved
+
+
+def visible_file_collections(vault_root: Path, proof, *, semantic_profile: str) -> tuple[tuple[str, str, str], ...]:
+    """The `(title, manifest_path, collection_id)` of each visible file collection of this profile.
+
+    It is the file half of `visible_collection_titles`, for a caller that already holds the ownership
+    proof and has read the store's own collections: no store collection is read again.
+    """
+    root = Path(vault_root)
+    with authorization_pass(root):
+        manifests = collections.discover_file_manifests(root, proof, lambda path: _authorize(root, path), [])
+    return tuple((manifest.title, manifest.path, manifest.collection_id) for manifest in manifests
+                 if manifest.semantic_profile == semantic_profile)
 
 
 @canonical_read(receipt_boundary="record_inspection")

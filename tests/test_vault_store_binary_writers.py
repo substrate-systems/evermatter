@@ -375,8 +375,8 @@ def test_a_folder_trash_refuses_a_note_nothing_imported_and_a_page_added_after_i
 
     with pytest.raises(Exception) as refused:
         delete_directory.delete_directory(served, path=FOLDER, confirm=True, recursive=True)
-    assert getattr(refused.value, "code", None) == "VAULT_STORE_WRITER_UNROUTED"
-    assert "Loose" not in str(refused.value)
+    assert getattr(refused.value, "code", None) == "VAULT_STORE_FOLDER_UNSETTLED"
+    assert f"{FOLDER}/Loose.md" in str(refused.value)
     loose.unlink()
     del before[loose]
     race_after_check(
@@ -686,6 +686,23 @@ def test_a_clear_killed_before_its_commit_heals_after_one_sweep_and_one_reconcil
     importer.Importer(served, run=lambda work: work(writer)).sweep()
     assert frame_rows(served)[1] == [], "the sweep drops the records of the gone JPEGs"
     project_by_hand(served)
+
+    report = reconcile.reconcile(served)
+
+    assert frame_rows(served) == ([], [])
+    assert report.frame_orphans_removed == 1
+    assert report.frame_orphans_kept == []
+
+
+def test_reconcile_finds_a_frame_folder_whose_sidecar_pages_have_no_file_yet(served, writer):
+    """Reconcile found a frame folder by its files, so sidecar pages that the projector had not
+    written stayed in the store until it did, and then went with the next run."""
+    store_frames(served, lambda work: work(writer))
+    for jpg in (served / FRAMES).iterdir():
+        jpg.unlink()
+    (served / FRAMES).rmdir()
+    importer.Importer(served, run=lambda work: work(writer)).sweep()
+    assert not (served / FRAMES).exists(), "no file may exist for this check to mean anything"
 
     report = reconcile.reconcile(served)
 

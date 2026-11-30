@@ -14,7 +14,7 @@
 
 - [x] 2.1 Operator: create the PyPI pending trusted publisher for `evermatter`.
 - [x] 2.2 Move the repository to `substrate-systems/evermatter` in one move (licence change owner); operator: point the `exomem` trusted publisher at it.
-- [ ] 2.3 Publish the new MCP registry entry; mark the old entry deprecated with a pointer to the new one.
+- [x] 2.3 Publish the new MCP registry entry; mark the old entry deprecated with a pointer to the new one. Done 2026-11-29: `io.github.Artexis10/exomem` v0.201.0 reads deprecated with "Exomem is now Evermatter. New installs use io.github.substrate-systems/evermatter.", and `io.github.substrate-systems/evermatter` is active.
 - [ ] 2.4 Submit the display-name change to the ChatGPT app directory and the Claude directory.
 
 ## 3. Release
