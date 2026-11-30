@@ -81,7 +81,7 @@ A covered save that meets `MUTATION_ACKNOWLEDGEMENT_PENDING` SHALL get, in place
 
 ### Requirement: An accepted Source batch retries its busy files on its receipt
 
-When the drainer applies an accepted `save_source` batch with kept originals, and the vault boundary refuses some files after others are stored, the receipt SHALL keep each file's outcome and SHALL stay open while the drainer applies the refused files from their kept originals. The retry SHALL NOT store a file that an earlier attempt of the receipt stored. The head wait SHALL end the retries.
+When the drainer applies an accepted `save_source` batch with kept originals, and the vault boundary refuses some files after others are stored, the receipt SHALL keep each file's outcome and SHALL stay open while the drainer applies the refused files from their kept originals. The retry SHALL NOT store a file that an earlier attempt of the receipt stored. The head wait SHALL end the retries, and it SHALL run once across the batch's attempts rather than restart with each one.
 
 #### Scenario: A partly stored batch keeps its per-file outcome
 
