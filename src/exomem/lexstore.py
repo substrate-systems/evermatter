@@ -4533,7 +4533,8 @@ class _PageRow(NamedTuple):
     identity: bytes | None
     framed: bytes | None
     #: The row's id, which keys the page's rows in both full-text tables (`_FTS_PAGES`). A write
-    #: that gives a path another row is a journaled page write, so a kept state never holds an old id.
+    #: that gives a path another row is a page write, which moves the generation and the journal,
+    #: so a kept state never holds an old id.
     rowid: int
     updated: str
     is_nav: int
@@ -12876,7 +12877,15 @@ class LexicalStore:
         """
         if not self._reads_store() or not conn.in_transaction:
             return None
-        return self._catalogue_rows(conn, self._snapshot_generation(conn)).pages
+        generation = self._snapshot_generation(conn)
+        # Every write to a page row or its full-text row moves the generation (the frequency
+        # revision's triggers), so a state kept at this generation holds these rows, wherever the
+        # journal stands. A request that finds one reads no journal row.
+        with self._term_frequency_cache_lock:
+            for state in reversed(self._catalogue_row_states.values()):
+                if state.generation == generation:
+                    return state.pages
+        return self._catalogue_rows(conn, generation).pages
 
     @staticmethod
     def _read_catalogue_state(
