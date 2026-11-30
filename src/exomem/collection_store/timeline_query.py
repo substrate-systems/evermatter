@@ -509,9 +509,11 @@ def read(writer, readable, request: Request, *, filters=None, columns=None, desc
             pair for pair in timeline_index.values(conn, field_key, **window) if decide(*pair))
         hidden = None
         if merging:
-            # The link values the caller reads as absent, so the index drops the spans `_runs` merges. A changes
-            # read also lists the values before its window, where the span before its first change may start.
-            seen = timeline_index.values(conn, field_key, **{**window, "lo": None} if request.changes else window)
+            # The link values the caller reads as absent, so the index drops the spans `_runs` merges. The list
+            # takes every span before one that answers: a changes read lists the values before its window, and a
+            # window read also lists a span that ends at the window's start.
+            seen = timeline_index.values(conn, field_key, **{**window, "lo": None}) if request.changes else \
+                timeline_index.values(conn, field_key, **window, touching=True)
             # Only a link reads as absent for want of access (`_Shown.key`).
             hidden = [key for tag, key in seen
                       if tag == scalars.LINK_TAG and shown.key(tag, key)[0] == scalars.MISSING_TAG]

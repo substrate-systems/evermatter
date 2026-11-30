@@ -292,7 +292,7 @@ def listing(conn, collection_id: str, readable: Mapping[str, Any]) -> list[dict[
 
 
 def _window(field_key: int, *, lo: int | None, hi: int | None, changes: bool, rows: list[int] | None,
-            by_row: bool = False) -> tuple[str, list[str], list]:
+            by_row: bool = False, touching: bool = False) -> tuple[str, list[str], list]:
     """The entries a read of a window takes, and the SQL conditions on them, as `timeline_query.Request.holds`
     decides a span.
 
@@ -307,7 +307,8 @@ def _window(field_key: int, *, lo: int | None, hi: int | None, changes: bool, ro
             where.append("start_at>=?")
             parameters.append(lo)
     elif lo is not None:
-        where.append("(end_at IS NULL OR end_at>? OR start_at>=?)")
+        # `touching` also takes a span that ends at the window's start, the span before one that starts there.
+        where.append(f"(end_at IS NULL OR end_at{'>=' if touching else '>'}? OR start_at>=?)")
         parameters += [lo, lo]
     if hi is not None:
         where.append("start_at<?")
@@ -338,18 +339,19 @@ _DISTINCT = (
 
 
 def values(conn, field_key: int, *, lo: int | None, hi: int | None, changes: bool, rows: list[int] | None,
-           by_row: bool = False) -> list[tuple[int, str]]:
+           by_row: bool = False, touching: bool = False) -> list[tuple[int, str]]:
     """Each distinct (tag, key) that a read of the window may meet, in one statement.
 
     A read `by_row` lists those its rows hold. Otherwise a field of up to SEEK_LIMIT values lists them from the
     primary key, one seek each, whatever the window, and a field of more lists those that an entry in the window
-    holds, from one scan of the window.
+    holds, from one scan of the window; `touching` also lists a span that ends at the window's start.
     """
     if not by_row:
         found = conn.execute(_DISTINCT, (field_key, SEEK_LIMIT + 1)).fetchall()
         if len(found) <= SEEK_LIMIT:
             return found
-    entries, where, parameters = _window(field_key, lo=lo, hi=hi, changes=changes, rows=rows, by_row=by_row)
+    entries, where, parameters = _window(field_key, lo=lo, hi=hi, changes=changes, rows=rows, by_row=by_row,
+                                         touching=touching)
     return conn.execute(f"SELECT DISTINCT value_tag,value_key FROM {entries} WHERE {' AND '.join(where)}",  # noqa: S608
                         parameters).fetchall()
 
@@ -392,32 +394,54 @@ def page(conn, field_key: int, *, lo: int | None, hi: int | None, changes: bool,
         where.append("(value_tag,value_key) IN "
                      "(SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]') FROM json_each(?))")
         parameters.append(json.dumps(held))
-    prefix, continues = "", ""
+    prefix, continues, head = "", "", []
     if hidden:
         # The hidden keys are read once into a table that each check probes by key, not parsed per entry. Each
         # entry carries the value and start of its prior span, and the by-start index covers them, so every
         # check is decided in place.
-        prefix = "WITH hid(key) AS MATERIALIZED (SELECT value FROM json_each(?)) "
+        prefix, head = "WITH hid(key) AS MATERIALIZED (SELECT value FROM json_each(?)) ", [json.dumps(hidden)]
         continues = (f"{_reads_absent('value_tag', 'value_key')} AND prior_tag IS NOT NULL "
                      f"AND {_reads_absent('prior_tag', 'prior_key')}")
         # The prior span answers a window it overlaps or starts in, as `Request.holds` decides; a change read
         # never answers with a continuing entry.
         answers = "" if changes or lo is None else " AND (start_at>? OR prior_start_at>=?)"
         where.append(f"NOT ({continues}{answers})")
-        parameters = [json.dumps(hidden), *parameters, *([] if changes or lo is None else [lo, lo])]
+        parameters += [] if changes or lo is None else [lo, lo]
     condition = " AND ".join(where)
-    total = conn.execute(f"{prefix}SELECT count(*) FROM {entries} WHERE {condition}",  # noqa: S608
-                         parameters).fetchone()[0]
     direction = " DESC" if descending else ""
-    order, ordering = f"start_at{direction},start_seq{direction},row_id{direction}", []
-    if hidden is not None and lo is not None and not changes:
-        # For a caller whose hidden links merge, a span that began before the window sorts at the window's start,
-        # by row, so a merged span's place says nothing of a hidden change inside it (`Request.order`). A
-        # continuing entry that answers stands for a run that began before the window.
-        began = f"start_at<? OR ({continues})" if continues else "start_at<?"
-        order = f"max(start_at,?){direction},CASE WHEN {began} THEN -1 ELSE start_seq END{direction},row_id{direction}"
-        ordering = [lo, lo]
-    found = conn.execute(
-        f"{prefix}SELECT start_at,start_seq,row_id,end_at,value_tag,value_key FROM {entries} "  # noqa: S608 - fixed text
-        f"WHERE {condition} ORDER BY {order} LIMIT ? OFFSET ?", [*parameters, *ordering, limit, offset]).fetchall()
+    columns = "start_at,start_seq,row_id,end_at,value_tag,value_key"
+    if hidden is None or lo is None or changes:
+        total = conn.execute(f"{prefix}SELECT count(*) FROM {entries} WHERE {condition}",  # noqa: S608
+                             [*head, *parameters]).fetchone()[0]
+        found = conn.execute(
+            f"{prefix}SELECT {columns} FROM {entries} WHERE {condition} "  # noqa: S608 - fixed text
+            f"ORDER BY start_at{direction},start_seq{direction},row_id{direction} LIMIT ? OFFSET ?",
+            [*head, *parameters, limit, offset]).fetchall()
+        return total, found
+    # For a caller whose hidden links merge, a span that began before the window sorts at the window's start, by
+    # row, so a merged span's place says nothing of a hidden change inside it (`Request.order`); a continuing
+    # entry that answers stands for a run that began before the window. The two groups page apart, the first
+    # in by-row order and the second in by-start order, so neither page sorts the window.
+    began = f"(start_at<? OR (start_at=? AND {continues}))" if continues else "(start_at<?)"
+    marks = [lo, lo] if continues else [lo]
+    total, before = conn.execute(
+        f"{prefix}SELECT count(*),coalesce(sum({began}),0) FROM {entries} WHERE {condition}",  # noqa: S608
+        [*head, *marks, *parameters]).fetchone()
+    by_row = entries.replace("field_spans", "field_spans INDEXED BY field_spans_by_row") \
+        if entries == "field_spans" else entries
+    groups = [(by_row, began, ("row_id",), before),
+              (entries, f"NOT {began}", ("start_at", "start_seq", "row_id"), total - before)]
+    found: list = []
+    skip = offset
+    for source, clause, order, size in reversed(groups) if descending else groups:
+        if len(found) >= limit:
+            break
+        if skip >= size:
+            skip -= size
+            continue
+        ordered = ",".join(f"{column}{direction}" for column in order)
+        found += conn.execute(
+            f"{prefix}SELECT {columns} FROM {source} WHERE {condition} AND {clause} "  # noqa: S608 - fixed text
+            f"ORDER BY {ordered} LIMIT ? OFFSET ?", [*head, *parameters, *marks, limit - len(found), skip]).fetchall()
+        skip = 0
     return total, found

@@ -548,19 +548,38 @@ def test_a_merged_hidden_span_keeps_its_place_whatever_hidden_change_the_window_
     write_rule(writer.root, ceiling=0)
     guest = _external()
 
-    def order(window, read):
-        reply = read(writer, who=guest, timeline={"field": "manual", **window})
+    three = [{"column": "asset_tag", "op": "in", "value": ["L-20", "L-21", "L-22"]}]
+
+    def order(window, read, **arguments):
+        reply = read(writer, who=guest, timeline={"field": "manual", **window}, **arguments)
         return [tag for tag, *_ in spans(writer, reply, guest) if tag in ("L-20", "L-21", "L-22")]
 
-    # Before the hidden change, on its date, after it, and from its date.
+    # Before the hidden change, on its date, after it, and from its date; the last one also newest first.
     windows = [{"at": "2026-03-07"}, {"at": "2026-03-08"}, {"at": "2026-03-09"}, {"from": "2026-03-08"}]
-    direct = [order(window, query) for window in windows]
+    direct = [order(window, query) for window in windows] + [order(windows[1], query, descending=True)]
     pytest.raises(OpError, from_index, monkeypatch, writer, who=guest, timeline={"field": "manual"})
     build(writer)
-    indexed = [order(window, functools.partial(from_index, monkeypatch)) for window in windows]
+    whole = functools.partial(from_index, monkeypatch)
+    indexed = [order(window, whole) for window in windows] + [order(windows[1], whole, descending=True)]
+    # A ready index reads a small filtered selection row by row, and lists a field's values from the window once
+    # they pass the seek limit; both routes must still see the span that ends where the window starts.
+    by_row = [order(window, query, filters=three) for window in windows]
+    monkeypatch.setattr(timeline_index, "SEEK_LIMIT", 1)
+    many_values = [order(window, whole) for window in windows]
+    # One span a page crosses from the spans that began before the window to those that start in it.
+    paged, reply = [], {"continuation": None}
+    for _ in range(12):
+        reply = whole(writer, who=guest, timeline={"field": "manual", "from": "2026-03-08"}, filters=three, limit=1,
+                      **({"continuation": reply["continuation"]} if reply["continuation"] else {}))
+        paged += [tag for tag, *_ in spans(writer, reply, guest)]
+        if not reply["continuation"]:
+            break
 
     # From 8 March, L-20 answers again with the open manual it gets back on 11 March.
-    assert direct == indexed == [["L-20", "L-21", "L-22"]] * 3 + [["L-20", "L-21", "L-22", "L-20"]]
+    expected = [["L-20", "L-21", "L-22"]] * 3 + [["L-20", "L-21", "L-22", "L-20"]]
+    assert direct == indexed == [*expected, ["L-22", "L-21", "L-20"]]
+    assert by_row == many_values == expected
+    assert paged == expected[3]
 
 
 def test_a_link_timeline_is_refused_while_the_link_index_is_coming(manual_lamps, monkeypatch):
