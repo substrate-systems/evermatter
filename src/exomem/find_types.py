@@ -261,8 +261,9 @@ class ParsedPage:
     def metadata_terms(self) -> str:
         """A picture's album, folder, capture-day and camera words (`picture_terms.terms`); empty for any other page.
 
-        Every lexical token field and the embedding chunks read them. They are no claim, passage or
-        excerpt anchor, so `search_body` and every text a hit quotes stay without them.
+        Every lexical token field and the embedding chunks read them. They are no claim or passage
+        anchor and `search_body` stays without them, but a picture's semantic excerpt may quote its
+        terms chunk: the words come from the picture's own frontmatter, so the quote reveals nothing new.
         """
         from . import picture_terms
 

@@ -6178,15 +6178,17 @@ def page_file_types(vault_root: Path, rel_paths: Iterable[str]) -> dict[str, str
     return get_store(vault_root).page_file_types(wanted)
 
 
-def paths_of_file_type(vault_root: Path, file_type: str) -> list[str] | None:
-    """Every catalogued path whose `pages.file_type` is `file_type`, in one query; None while the catalogue cannot say.
+def paths_of_file_type(vault_root: Path, file_type: str, *, after: str = "", limit: int) -> list[str] | None:
+    """One page of catalogued paths whose `pages.file_type` is `file_type`, in path order after `after`.
+
+    The caller pages by keyset, so no listing grows with the library. None while the catalogue cannot say.
 
     None (absent, unusable, unreadable or mid-rebuild) is not "no such pages": a caller that must
     see every page waits for a catalogue that can answer.
     """
     if not _custody_catalogue_live(vault_root):
         return None
-    return get_store(vault_root).paths_of_file_type(file_type)
+    return get_store(vault_root).paths_of_file_type(file_type, after=after, limit=limit)
 
 
 def page_eligibility_rows(
@@ -13742,8 +13744,8 @@ class LexicalStore:
             self._note_query_failure(error, "lexical file-type probe declined (%s)")
             return {}
 
-    def paths_of_file_type(self, file_type: str) -> list[str] | None:
-        """Paths whose stored `pages.file_type` is `file_type`; None when this catalogue cannot answer."""
+    def paths_of_file_type(self, file_type: str, *, after: str, limit: int) -> list[str] | None:
+        """Up to `limit` paths after `after` whose stored `pages.file_type` is `file_type`; None when this catalogue cannot answer."""
         if self._sidecar_unreadable():
             return None
         try:
@@ -13752,7 +13754,10 @@ class LexicalStore:
                     return None
                 return [
                     str(path)
-                    for (path,) in conn.execute("SELECT path FROM pages WHERE file_type = ?", (file_type,))
+                    for (path,) in conn.execute(
+                        "SELECT path FROM pages WHERE path > ? AND file_type = ? ORDER BY path LIMIT ?",
+                        (after, file_type, int(limit)),
+                    )
                 ]
         except sqlite3.Error as error:
             self._note_query_failure(error, "lexical file-type listing declined (%s)")

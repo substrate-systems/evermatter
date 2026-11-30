@@ -74,7 +74,7 @@
 - **Alternative rejected:** deriving the result title. The title feeds wikilink keys, the title lanes and about six hit builders. A hundred photos would share one title, and agents would write links that never resolve.
 
 **D3. Picture pointers on note hits, decided per pointer.**
-- For each note hit that the release step keeps, after the copy from the shared cache and before `read_next_action` attaches its move:
+- For each note hit that the release step keeps whole (full release, nothing stripped), after the copy from the shared cache and before `read_next_action` attaches its move. A note released as an excerpt gets no pointers, as `read_page(links=true)` gives that reader no links:
   1. Take the note's outbound targets from its body as `link_summary` reads it for this caller (`egress.prose_for_caller`, which removes origin carriers). Take at most 20.
   2. Resolve each with `vault.normalize_wikilink(…, visible=reader)` in one loop. `_outbound_wikilink_paths` reads a page's own targets, not a released list.
   3. Keep the targets that are pictures, with one batched `pages.file_type` lookup per result page.

@@ -29,11 +29,16 @@ def attach(vault_root: Path, hits: Sequence[Any], *, purpose: str | None = None)
     """
     from . import find_corpus, picture_terms
     from .find_types import Hit
+    from .governance import egress
 
     root = Path(vault_root)
     linking: list[tuple[Hit, str, list[str]]] = []
     for hit in hits:
         if not isinstance(hit, Hit) or hit.media_type is not None or hit.dataset_value:
+            continue
+        if not egress.releases_body(getattr(hit, "decision", None)):
+            # The links come from the whole body. A reader given less, an excerpt or a stripped page,
+            # gets no links from `read_page(links=true)` either, so the hit carries no pointers.
             continue
         page = find_corpus.CACHE.resident(root, hit.path, hit.snapshot_hash) or find_corpus.CACHE.get(root / hit.path, root)
         if page is None or (hit.snapshot_hash and page.snapshot_hash != hit.snapshot_hash):
@@ -43,7 +48,6 @@ def attach(vault_root: Path, hits: Sequence[Any], *, purpose: str | None = None)
     if not linking:
         return
     from . import find
-    from .governance import egress
 
     visible = egress.reader_view(root, purpose=purpose)
     resolver = find.borrow_query_resolver(root, visible)

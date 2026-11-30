@@ -3591,6 +3591,7 @@ def _search_result_from_hit(hit: dict) -> SearchResult:
         media_type=hit.get("media_type"),
         media_file=hit.get("media_file"),
         capture_date_source=hit.get("capture_date_source"),
+        label=hit.get("label"),
         ref=hit.get("ref"),
         corrected_by=hit.get("corrected_by"),
     )

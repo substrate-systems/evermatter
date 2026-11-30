@@ -17,7 +17,7 @@ from typing import Any
 
 #: Moves whenever `terms` derives different words for the same page, so each index mode
 #: re-chunks the image pages it already holds (`design.md` D1 of make-pictures-findable).
-PICTURE_TERMS_VERSION = 1
+PICTURE_TERMS_VERSION = 1  # bump `lexstore.SCHEMA_VERSION` with it, or full-text rows keep the old terms
 
 #: The media kind whose pages carry terms and labels: a closed kind of the media registry.
 PICTURE_KIND = "image"
@@ -26,7 +26,9 @@ _SEPARATOR = " · "
 
 
 def is_picture(frontmatter: Mapping[str, Any]) -> bool:
-    return frontmatter.get("media_type") == PICTURE_KIND
+    # Case-folded like the catalogue's `file_type`, so the two never disagree about one page.
+    media_type = frontmatter.get("media_type")
+    return isinstance(media_type, str) and media_type.lower() == PICTURE_KIND
 
 
 def terms(frontmatter: Mapping[str, Any], rel_path: str) -> str:

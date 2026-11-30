@@ -3507,6 +3507,11 @@ def _lends(decision: Decision | None) -> bool:
     return decision is not None and decision.level >= RELEASE_FLOOR and not decision.release_strip
 
 
+def releases_body(decision: Decision | None) -> bool:
+    """Whether a hit released so shows its reader the whole body; no decision means no policy applies."""
+    return decision is None or (decision.level >= LEVEL_FULL and not decision.release_strip)
+
+
 def pointer_release(
     vault_root: Path,
     *,

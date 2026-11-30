@@ -92,8 +92,8 @@ def _search(vault: Path, query: str, who: RequestPrincipal = OWNER) -> list[dict
     return answer["hits"] if isinstance(answer, dict) else answer
 
 
-def _withhold_from_external(vault: Path, glob: str) -> None:
-    """A rule that withholds every page under `glob` (relative to the Knowledge Base) from `external`."""
+def _withhold_from_external(vault: Path, glob: str, ceiling: int = 0) -> None:
+    """A rule that caps every page under `glob` (relative to the Knowledge Base) at `ceiling` for `external`."""
     gov = vault / "Knowledge Base" / "_Governance"
     (gov / "scopes").mkdir(parents=True, exist_ok=True)
     (gov / "rules").mkdir(parents=True, exist_ok=True)
@@ -102,7 +102,7 @@ def _withhold_from_external(vault: Path, glob: str) -> None:
     )
     (gov / "rules" / "hidden.yaml").write_text(
         'governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FC2\nscope_ids: ["01ARZ3NDEKTSV4RRFFQ69G5FC1"]\n'
-        "audience: external\nceiling: 0\n",
+        f"audience: external\nceiling: {ceiling}\n",
         encoding="utf-8",
     )
 
@@ -253,6 +253,20 @@ def test_a_withheld_picture_is_not_pointed_at_and_the_note_keeps_its_excerpt(vau
     assert "We walked the harbour." in external_hit["excerpt"]
 
 
+def test_a_note_released_only_as_an_excerpt_points_at_no_picture(vault, warm_managed_cell):
+    """Pointers come from the whole body, so a reader who gets only an excerpt must not learn its links."""
+    _photo(vault, "20240714_180233.jpg", album="Summer trip", collection_path="Day 2/20240714_180233.jpg")
+    note = _note(vault, "Harbour walk", "We walked the harbour.\n\n![[20240714_180233.jpg]]")
+    _withhold_from_external(vault, "Harbour walk.md", ceiling=5)
+    _ready_for_pointers(vault, warm_managed_cell)
+
+    owner_hit = next(hit for hit in _search(vault, "harbour walk") if hit["path"] == note)
+    external_hit = next(hit for hit in _search(vault, "harbour walk", EXTERNAL) if hit["path"] == note)
+
+    assert owner_hit.get("pictures")
+    assert "pictures" not in external_hit
+
+
 def test_another_readers_hidden_picture_does_not_block_resolution(vault, warm_managed_cell):
     visible = _photo(vault, "IMG_0001.jpg", scope="Shared")
     _photo(vault, "IMG_0001.jpg", scope="Private")
@@ -324,4 +338,30 @@ def test_a_second_worker_start_queues_no_picture_again(vault, warm_managed_cell,
     assert index.stale_picture_terms([photo], newer) == []
     assert not deferred_index.snapshot(vault, paths={photo})
     assert queued_again == 0
+    readiness.reset()
+
+
+def test_a_full_rebuild_leaves_no_picture_to_embed_again(vault, warm_managed_cell, monkeypatch):
+    """A rebuild cuts every picture with the current terms: if it did not record that, the next pass
+    would embed the whole photo library a second time."""
+    photo = _photo(vault, "20240714_180233.jpg", album="Summer trip", collection_path="Day 2/20240714_180233.jpg")
+    warm_managed_cell(vault)
+    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
+    monkeypatch.setenv("EXOMEM_CLOUD_RESOURCE_POLICY", "service-v1")
+    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.setattr(embeddings, "_IMPORT_FAILED", False)
+    model = SimpleNamespace(texts_fit=lambda _texts: True)
+    monkeypatch.setattr(embeddings, "_MODEL", model)
+    monkeypatch.setattr(embeddings, "get_model", lambda: model)
+    monkeypatch.setattr(
+        embeddings, "embed_texts",
+        lambda texts, *, is_query=False: np.ones((len(texts), embeddings.VECTOR_DIM), dtype=np.float32),
+    )
+    readiness.reset()
+    index = embeddings.get_embedding_index(vault)
+
+    assert index.rebuild_all() > 0
+
+    assert index.stale_picture_terms([photo], picture_terms.PICTURE_TERMS_VERSION) == []
+    assert semantic_drain.enqueue_stale_pictures(vault) == 0
     readiness.reset()

@@ -154,16 +154,22 @@ def enqueue_stale_pictures(root: Path) -> int | None:
     """
     from . import embeddings, lexstore, picture_terms
 
-    pictures = lexstore.paths_of_file_type(root, picture_terms.PICTURE_KIND)
-    if pictures is None:
-        return None
-    stale = embeddings.get_embedding_index(root).stale_picture_terms(
-        pictures, picture_terms.PICTURE_TERMS_VERSION
-    )
-    for start in range(0, len(stale), PICTURE_RECEIPT_BATCH):
-        receipts = deferred_index.ensure_receipts(root, stale[start : start + PICTURE_RECEIPT_BATCH])
-        signal(root, tuple(receipt.rel_path for receipt in receipts))
-    return len(stale)
+    index = embeddings.get_embedding_index(root)
+    queued, after = 0, ""
+    while True:
+        pictures = lexstore.paths_of_file_type(
+            root, picture_terms.PICTURE_KIND, after=after, limit=PICTURE_RECEIPT_BATCH
+        )
+        if pictures is None:
+            return None  # the caller asks again; queuing a path twice is idempotent
+        if not pictures:
+            return queued
+        stale = index.stale_picture_terms(pictures, picture_terms.PICTURE_TERMS_VERSION)
+        if stale:
+            receipts = deferred_index.ensure_receipts(root, stale)
+            signal(root, tuple(receipt.rel_path for receipt in receipts))
+            queued += len(stale)
+        after = pictures[-1]
 
 
 def start(root: Path) -> SemanticDrain | None:

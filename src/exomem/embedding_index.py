@@ -4519,7 +4519,14 @@ class EmbeddingIndex:
                         total += len(rows)
                 rows.clear()
 
+            from . import picture_terms as picture_terms_module
+
+            # The rebuild cuts every picture with the current terms; publication records that as the
+            # incremental upsert does, or the next pass would embed every picture again.
+            picture_paths: list[str] = []
             for page, chunks, state in chain((first,), inputs):
+                if chunks and picture_terms_module.is_picture(page.frontmatter):
+                    picture_paths.append(page.rel_path)
                 for idx, text in enumerate(chunks):
                     pending_chunks.append((page.rel_path, idx, text, page.mtime))
                     if len(pending_chunks) >= limit:
@@ -4570,6 +4577,11 @@ class EmbeddingIndex:
                     "INSERT INTO meta(key, value) SELECT ? || parent_path, record "
                     "FROM embedding_build_coverage WHERE run_key = ?",
                     (COVERAGE_PREFIX, run_key),
+                )
+                conn.execute("DELETE FROM meta WHERE substr(key, 1, ?) = ?", (len(_PICTURE_TERMS_PREFIX), _PICTURE_TERMS_PREFIX))
+                _record_picture_terms(
+                    conn, ((path, True) for path in picture_paths),
+                    dict.fromkeys(picture_paths, picture_terms_module.PICTURE_TERMS_VERSION),
                 )
                 mirror = self._publication_vec(conn, producer)
                 if mirror is not None:
