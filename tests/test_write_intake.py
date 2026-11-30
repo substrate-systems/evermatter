@@ -2560,7 +2560,7 @@ def test_a_busy_record_refusal_blocks_a_credential_in_the_declared_values_as_the
         return direct, busy
 
     direct, busy = asyncio.run(run())
-    assert "nothing is held" in busy.structured_content["error"]["message"]
+    assert "Your input is kept as exomem://queued-write/" in busy.structured_content["error"]["message"]
     for reply in (direct, busy):
         assert _CREDENTIAL not in _reply_text(reply)
         error = reply.structured_content["error"]
@@ -2599,7 +2599,8 @@ def test_an_undeclared_record_value_by_title_over_mcp_is_refused_behind_an_ordin
     ordinary, wrong, queued = asyncio.run(run())
     assert queued == [ordinary["queued_write"]["ref"]]
     assert wrong["error"]["code"] == "SCHEMA_ENUM"
-    assert wrong["error"]["message"].startswith('Field is outside its enum: status; allowed: "draft", "published"')
+    assert wrong["error"]["message"].startswith(
+        'Not saved: Field is outside its enum: status; allowed: "draft", "published"')
 
 
 def test_a_revisit_save_with_relations_behind_a_backlog_is_told_only_the_exit_that_lands(

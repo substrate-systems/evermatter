@@ -400,3 +400,43 @@ def test_a_busy_undeclared_record_value_is_kept_without_a_candidate_and_never_qu
     assert (refused.value.code, "held" in refused.value.details) == ("SCHEMA_ENUM", False)
     assert "nothing is held" not in refused.value.remediation
     assert [(row["command"], row["arguments"]) for row in _kept_rows(vault)] == [("record_memory", call)]
+
+
+# --------------------------------------------------------------------------- 2.7 an edit kept by a key alone
+
+
+def _kept_edit(vault: Path, leaf: dict, *, wire: dict | None = None) -> OpError:
+    """Keep a refused `record_memory` edit as the seam does, sent as the tool `wire` spells it or as a leaf call."""
+    error = OpError("INVALID_ARGUMENT", "changes name no column of this collection")
+    with request_scope(local_owner_principal(surface="mcp")):
+        if wire is None:
+            kept.keep_exit(vault, _command("record_memory"), leaf, error)
+        else:
+            with kept.wire_call("edit_record", "record_memory", wire):
+                kept.keep_exit(vault, _command("record_memory"), leaf, error)
+    return error
+
+
+def test_an_edit_kept_by_a_key_alone_leaves_the_row_override_to_fill_and_says_where_its_id_is(vault: Path) -> None:
+    """Defect: a redeem call that carried no row id could only meet the key refusal again."""
+    key = "11111111-2222-4333-8444-555555555555"
+    wire = {"collection": "Records/Repairs", "record": key, "changes": {"colour": "green"}, "why": "repainted"}
+    leaf = {"action": "update", "collection": "Records/Repairs", "item_id": key, "changes": {"colour": "green"},
+            "why": "repainted"}
+
+    error = _kept_edit(vault, leaf, wire=wire)
+
+    redeem = error.kept["redeem"]["arguments"]["arguments"]
+    assert redeem == {"ref": error.kept["ref"], "overrides": {"record": kept.ROW_ID_SLOT}}
+    assert "set `record` to the row's current id" in error.kept_fate
+
+
+def test_an_edit_that_stated_a_version_is_kept_with_a_redeem_that_needs_no_slot(vault: Path) -> None:
+    versioned = {"action": "update", "collection": "Records/Repairs", "item_id": "abcdefg.abcd",
+                 "changes": {"colour": "green"}, "why": "repainted"}
+    guarded = {"action": "update", "collection": "Records/Repairs", "item_key": "bike-1",
+               "expected_item_version": "v1", "expected_container_hash": "h1", "changes": {"colour": "green"},
+               "why": "repainted"}
+    for leaf in (versioned, guarded):
+        error = _kept_edit(vault, leaf)
+        assert error.kept["redeem"]["arguments"]["arguments"] == {"ref": error.kept["ref"]}

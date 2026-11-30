@@ -110,7 +110,8 @@ def test_a_generic_edge_between_two_notes_is_refused_with_a_ranked_menu_and_thre
     )
 
     assert refused["error"]["code"] == CODE
-    assert refused["error"]["message"].endswith("Nothing was saved.")
+    assert refused["error"]["message"].startswith("Not saved:")
+    assert refused["error"]["message"].endswith(f"Your input is kept as {refused['error']['kept']['ref']}.")
     error = refused["diagnostics"]["error"]
     assert 0 < len(error["options"]) <= 8
     assert all(set(option) == {"key", "label", "description", "parent"} for option in error["options"])

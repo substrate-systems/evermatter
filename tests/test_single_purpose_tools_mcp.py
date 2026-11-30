@@ -16,6 +16,7 @@ from types import SimpleNamespace
 
 import pytest
 import test_authorization_session_wire_reconnect as wire
+from _kept_refusal import without_kept_ref
 from _public_call import public_call
 from fastmcp import Client
 from record_fixtures import LEDGER_COLLECTION_PATH, LEDGER_MANIFEST_TEXT
@@ -457,7 +458,8 @@ def test_a_refused_planning_call_names_the_values_the_parent_kind_and_the_readab
     assert "kind work-item takes an active parent of kind: initiative" in _refusal(wrong_kind)["message"]
     # A parent that exists with the wrong kind, one that does not exist and one from another
     # collection read the same.
-    assert _refusal(wrong_kind) == _refusal(missing) == _refusal(foreign)
+    assert without_kept_ref(_refusal(wrong_kind)) == without_kept_ref(_refusal(missing)) == without_kept_ref(
+        _refusal(foreign))
     # A refused column is named, with the columns the caller can read.
     column = _refusal(bad_column)
     assert column["code"] == "INVALID_RECORD_QUERY_FIELD"
@@ -583,5 +585,6 @@ def test_a_refused_planning_value_names_the_allowed_values_or_the_fields_at_faul
     assert "lifecycle must be one of: active, archived" in _refusal(lifecycle)["message"].lower()
     assert "areas cannot carry delivery state or hierarchy: parent, priority" in _refusal(area)["message"].lower()
     assert "area takes an active item of kind area" in _refusal(missing)["message"].lower()
-    assert _refusal(missing) == _refusal(wrong_kind) == _refusal(foreign)
+    assert without_kept_ref(_refusal(missing)) == without_kept_ref(_refusal(wrong_kind)) == without_kept_ref(
+        _refusal(foreign))
     assert "progress evidence role must be one of: progress, completion" in _refusal(evidence)["message"].lower()

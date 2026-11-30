@@ -45,7 +45,8 @@ def test_edit_refusal_over_mcp_carries_its_code(
 
     error = result.structured_content["error"]
     assert error["code"] == "STRING_NOT_FOUND"
-    assert error["message"].endswith("Nothing was saved.")
+    assert error["message"].startswith("Not saved:")
+    assert error["message"].endswith(f"Your input is kept as {error['kept']['ref']}.")
 
 
 def test_unknown_filter_field_over_mcp_is_a_refusal_naming_its_path(

@@ -10,14 +10,16 @@ import sqlite3
 import threading
 
 import pytest
-
-# The store service fixture is the one real store in the suite; it needs its module's helpers.
-from test_collection_store_service import CID, LATER, call, service  # noqa: F401
+import test_collection_store_service
+from test_collection_store_service import CID, LATER, call
 from test_write_no_loss import _kept_rows
 
 from exomem import request_budget, write_intake
 from exomem.cli_ops import OpError
 from exomem.collection_store.writer import CollectionWriter
+
+# The store service fixture is the one real store in the suite; it needs its module's helpers.
+service = test_collection_store_service.service
 
 _APPEND = dict(action="append", collection=CID, item={"title": "Late refused"}, item_key=LATER, why="late refusal")
 

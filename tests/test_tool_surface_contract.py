@@ -9,6 +9,7 @@ from pathlib import Path
 from types import MappingProxyType
 
 import pytest
+from _kept_refusal import without_kept_ref
 from conftest import initialize_vault_state_offline
 from fastmcp import Client
 from starlette.testclient import TestClient
@@ -621,7 +622,7 @@ def test_missing_unit_failure_envelope_matches_mcp_rest_and_cli_json(
     cli_payload = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
 
     assert cli_code == 1
-    assert mcp_payload == rest_payload == cli_payload
+    assert without_kept_ref(mcp_payload) == without_kept_ref(rest_payload) == without_kept_ref(cli_payload)
     assert mcp_payload["success"] is False
     assert mcp_payload["validation_state"] == "rejected"
     assert mcp_payload["mutated"] is False
@@ -710,7 +711,7 @@ def test_observe_final_unit_removal_envelope_matches_all_facades_without_mutatio
     cli_payload = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
 
     assert cli_code == 1
-    assert mcp_payload == rest_payload == cli_payload
+    assert without_kept_ref(mcp_payload) == without_kept_ref(rest_payload) == without_kept_ref(cli_payload)
     assert mcp_payload["success"] is False
     assert mcp_payload["validation_state"] == "rejected"
     assert mcp_payload["mutated"] is False
