@@ -115,6 +115,7 @@ from . import list_trash as list_trash_module
 from . import memory_context as memory_context_module
 from . import memory_refs as memory_refs_module
 from . import memory_schema as memory_schema_module
+from . import memory_settings as memory_settings_module
 from . import move_file as move_file_module
 from . import multi_edit as multi_edit_module
 from . import mutation_terminal as mutation_terminal_module
@@ -1018,8 +1019,8 @@ def op_bootstrap(
     # otherwise the custom-instructions block — never the command line, which a
     # connector-only user has no machine to type on.
     engagement_policy["change_with"] = (
-        prominence_module.configuration_route()
-        if listed("configure_memory", "write")
+        prominence_module.configuration_route(plain_settings=listed("memory_settings", "write"))
+        if listed("configure_memory", "write") or listed("memory_settings", "write")
         else prominence_module.custom_instructions_route()
     )
     requested_workflow = workflow.strip() if workflow and workflow.strip() else "general"
@@ -1232,12 +1233,12 @@ def op_bootstrap(
         "inventory_route": vocabulary_operation("connect_memory", {"operation": "resolve-relation"}),
         "workflow": (
             "Resolve truthfully: a specific relation first; else propose a new relation type; "
-            "a plain link only as a last resort; else no edge. The generic relation is refused. "
+            "a plain link only as a last resort, never between two entities; else no edge. The generic relation is refused. "
             "Propose durable recurring meaning, never automatically from questions. Hash-guard "
             "saves. New meaning uses a new canonical key; deprecate replaced key."
             if profile == "compact" else
             (
-                "resolve: specific truthful first; else propose-relation; plain link last resort; else no edge; generic refused. "
+                "resolve: specific truthful first; else propose-relation; plain link last resort, never between two entities; else no edge; generic refused. "
                 "propose-relation only for durable recurring meaning; explicit question is "
                 "consideration, never automatic type. Hash guard save-relations; new canonical "
                 "key deprecates old"
@@ -1438,7 +1439,9 @@ def op_bootstrap(
         "generic": (
             "a write that adds a generic relation is refused with GENERIC_RELATION_REFUSED, "
             "a ranked list of up to eight specific relations and the exact routes: retry "
-            "with one, propose a new relation type, or as a last resort write a plain link"
+            "with one, propose a new relation type, or as a last resort write a plain link; "
+            "between two entities a plain link is refused too, with "
+            "UNTYPED_ENTITY_RELATION_REFUSED, and only the first two routes apply"
         ),
         "adoption_handoff": (
             f"{call_text('adopt_vault', {'mode': 'compile-selected'})} returns a proposal only; review "
@@ -2098,7 +2101,16 @@ def op_bootstrap(
                     else "a write reply's `next_action` that asks for a pass over the recent exchange means this is the first durable write after a quiet interval, and it arrives once per episode: make one bounded pass for anything else worth keeping. What qualifies is for example a decision, a lookup or a repeated task, not a closed set; `unpaged_mentions` names what the page reached for without a page. You decide: write what qualifies in the user's own language, and say nothing when nothing does"
                 ),
                 "review_reason": "every review decision records WHY as a closed code: lead the `why` with intentional:, false_positive:, handled:, deferred:, or too_frequent: followed by the free text. Anything else records unspecified",
-                "family_disposition": f"when the user asks to stop hearing about a KIND of signal, quiet that family rather than lowering prominence, which silences everything: {call_text('triage_memory', {'ref': 'exomem://review/family/<family>', 'action': 'quiet', 'why': '<code>: ...'})}, or action 'off' or 'normal'. quiet drops it from the default review union and every carrier; off also drops it from explicit category review; normal restores it",
+                "family_disposition": (
+                    "when the user asks to stop hearing about a KIND of signal, quiet that family "
+                    "rather than lowering prominence, which silences everything: "
+                    + (
+                        f"{call_text('memory_settings', {'change': {'notices': {'<family>': 'quiet'}, }, })}, or 'off' or 'normal'"
+                        if public
+                        else f"{call_text('triage_memory', {'ref': 'exomem://review/family/<family>', 'action': 'quiet', 'why': '<code>: ...'})}, or action 'off' or 'normal'"
+                    )
+                    + ". quiet drops it from the default review union and every carrier; off also drops it from explicit category review; normal restores it"
+                ),
                 "family_disposition_reading": (
                     f"A quiet family stays reviewable and audited; omission never proves nothing is due. {call_text('review_memory', {'mode': 'dispositions'})} lists registered families, quiet state, reasons and the delegation envelope."
                     if profile == "compact"
@@ -2184,7 +2196,9 @@ def op_bootstrap(
                 "generic": (
                     "a write that adds a generic relation is refused with GENERIC_RELATION_REFUSED, "
                     "a ranked list of up to eight specific relations and the exact routes: retry "
-                    "with one, propose a new relation type, or as a last resort write a plain link"
+                    "with one, propose a new relation type, or as a last resort write a plain link; "
+                    "between two entities a plain link is refused too, with "
+                    "UNTYPED_ENTITY_RELATION_REFUSED, and only the first two routes apply"
                 ),
                 "adoption_handoff": (
                     f"{call_text('adopt_vault', {'mode': 'compile-selected'})} returns a proposal only; review "
@@ -15660,6 +15674,9 @@ def op_record_memory(
     new_collection: dict[str, Any] | None = None,
     new_fields: list[str] | None = None,
     natural_key: dict[str, Any] | None = None,
+    effective_at: str | None = None,
+    corrects: str | None = None,
+    timeline: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Read or update observed state; Planning uses plan_memory; originals use Sources/Evidence.
 
@@ -15692,6 +15709,9 @@ def op_record_memory(
         automatic: Create only: true for a minimal collection you start under silent proactive_capture; refused with the failed bound named.
         new_collection: Append only, {"natural_key": [item fields]}: a title that names no collection is created from the row under the automatic bounds, then the row is appended.
         new_fields: Append or update: names in item/changes the collection does not declare; under silent proactive_capture they are added, typed from the values, then the row is written.
+        effective_at: Append, update or bulk_upsert on a store collection: when the values took effect, a date or an RFC 3339 instant with offset, no later than the write; omitted, the write time (basis `written`). A row's own effective_at wins on bulk_upsert.
+        corrects: Update only: the transition_id of the write whose point this update replaces.
+        timeline: Query only, store collections: one field's spans of values over effective time, {field, value?, at? or from?/to?, changes?}.
     """
     result = record_memory_module.record_memory(
         vault_root,
@@ -15739,6 +15759,9 @@ def op_record_memory(
         new_collection=new_collection,
         new_fields=new_fields,
         natural_key=natural_key,
+        effective_at=effective_at,
+        corrects=corrects,
+        timeline=timeline,
     )
     # An item write answers `outcome: committed`; a bulk upsert answers `committed: true`. An import starts a job whose
     # batches commit later, outside this call, so the write log does not attribute them (method-use-evidence spec).
@@ -16161,6 +16184,11 @@ def invocation_is_read_only(command: Command, kwargs: dict[str, Any]) -> bool:
         # inconsistency from reading beside a concurrent write is caught by
         # the fresh under-lock re-validation at commit time.
         return kwargs.get("validate_only") is True
+    if command.name == "memory_settings":
+        # A show carries neither field. Classifying it a write would hand it the
+        # implicit retry scope, and a second identical show would then replay the
+        # first terminal and serve stale settings; a change or reset stays a write.
+        return not kwargs.get("change") and not kwargs.get("reset")
     return False
 
 
@@ -16281,6 +16309,7 @@ _SIMPLE_ACTION_DEFS: dict[str, dict] = {
         "advanced": [
             "doctor",
             "configure_memory",
+            "memory_settings",
             "govern_memory",
             "approve_procedure",
             "manage_faces",
@@ -16365,6 +16394,7 @@ _COMMAND_OUTCOME_VERBS: Mapping[str, operation_entries.OutcomeVerb] = MappingPro
     "note": "saved", "create_file": "saved", "move_file": "moved", "delete": "deleted",
     "append_to_file": "updated", "recover_from_trash": "restored",
     "remember": "saved", "edit_memory": "updated", "replace_memory": "replaced",
+    "memory_settings": "updated",
     "capture_source": "saved", "preserve_evidence": "saved", "preserve_artifacts": "saved",
     "transfer_artifact": "saved", "transfer_memory": "saved",
 })
@@ -16528,7 +16558,7 @@ _RC = frozenset({"rest", "cli"})
 _M = frozenset({"mcp"})
 _SPEC: tuple[tuple, ...] = (
     ("served_context", op_served_context, 2, False, False, None, _RC),
-    ("configure_memory", op_configure_memory, 1, True, False, None, _MCRC),
+    ("configure_memory", op_configure_memory, 1, True, False, None, _RC),
     ("coordination_status", op_coordination_status, 1, False, False, None, _MCRC),
     ("inspect_captured_sources", op_inspect_captured_sources, 1, False, False, None, _MCRC),
     ("inspect_name_drift", op_inspect_name_drift, 1, False, False, None, _MCRC),
@@ -16575,6 +16605,8 @@ _SPEC: tuple[tuple, ...] = (
     ("get_video_frames", op_get_video_frames, 2, False, False, None, _M),
     ("activate_context", op_activate_context, 1, False, False, "turn", _MCRC),
     ("episode_memory", op_episode_memory, 1, True, True, None, _MCRC),
+    # MCP only: REST and the CLI keep `configure_memory` and triage with their revision arguments.
+    ("memory_settings", memory_settings_module.op_memory_settings, 1, True, False, None, _M),
 )
 
 
@@ -16624,9 +16656,14 @@ _PRODUCT_SPEC: tuple[tuple, ...] = (
     ("served_context", op_served_context, 2, False, False, None, _RC, ("served_context",),
      {"public_title": "Inspect composed response metadata", "surface": "advanced", "actions": (), "first_run_safe": False}),
     (
-        "configure_memory", op_configure_memory, 1, True, False, None, _MCRC,
+        "configure_memory", op_configure_memory, 1, True, False, None, _RC,
         ("configure_memory",),
         {"public_title": "Read or change memory settings", "surface": "primary", "actions": (), "first_run_safe": False},
+    ),
+    (
+        "memory_settings", memory_settings_module.op_memory_settings, 1, True, False, None, _M,
+        ("memory_settings",),
+        {"public_title": "See and change the person's memory settings", "surface": "primary", "actions": (), "first_run_safe": True},
     ),
     (
         "inspect_captured_sources", op_inspect_captured_sources, 1, False, False, None,

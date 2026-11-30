@@ -7776,7 +7776,7 @@ def _respelled_against_disk(root: Path, relative: str) -> str | None:
     return "/".join(spelled)
 
 
-def canonical_vault_rel(vault_root: Path, rel: str) -> str:
+def canonical_vault_rel(vault_root: Path, rel: str, *, resolved_root: Path | None = None) -> str:
     """Return `rel` re-spelled with the real on-disk casing under `vault_root`.
 
     On a case-insensitive filesystem (Windows NTFS, macOS APFS by default) a
@@ -7802,6 +7802,9 @@ def canonical_vault_rel(vault_root: Path, rel: str) -> str:
     path that escapes the root) returns `rel` unchanged — exactly today's
     behavior. On a case-sensitive filesystem this is an identity transform for
     existing paths.
+
+    A batch caller may supply the resolved form of this same root. Each
+    candidate still goes through the same path and casing checks.
     """
     try:
         root = Path(vault_root)
@@ -7809,7 +7812,9 @@ def canonical_vault_rel(vault_root: Path, rel: str) -> str:
 
         if read.serves(root, rel):
             return resolve_under_vault(root, rel)[1]
-        canonical = (root / rel).resolve().relative_to(root.resolve()).as_posix()
+        candidate = (root / rel).resolve()
+        base = root.resolve() if resolved_root is None else resolved_root
+        canonical = candidate.relative_to(base).as_posix()
     except (OSError, ValueError, VaultPathError):
         return rel
     if not canonical or canonical == ".":
@@ -8328,6 +8333,16 @@ def admit_write_target(vault_root: Path, lexical: str, resolved: Path | None = N
         raise VaultPathError(code="WRITE_REFUSED", reason="target is unavailable") from None
 
 
+def _path_exists(path: Path) -> bool:
+    """Whether ``path`` exists; a name too long for the filesystem names nothing, as Python 3.14 and later answer."""
+    try:
+        return path.exists()
+    except OSError as error:
+        if error.errno == errno.ENAMETOOLONG:
+            return False
+        raise
+
+
 def resolve_under_vault(
     vault_root: Path,
     path: str,
@@ -8447,18 +8462,18 @@ def resolve_under_vault(
             is_dir = not is_file and view.holds_below(key)
         exists = is_file or is_dir
     if must_exist and (
-        not (exists if stored else candidate.exists())
+        not (exists if stored else _path_exists(candidate))
         or (refuse_withheld and _write_target_withheld(vault_root, resolved, vault_resolved))
     ):
         raise VaultPathError(code="NOT_FOUND", reason=missing_path_reason(rel))
-    if must_be_file and (exists if stored else candidate.exists()) and not (
+    if must_be_file and (exists if stored else _path_exists(candidate)) and not (
         is_file if stored else candidate.is_file()
     ):
         raise VaultPathError(
             code="NOT_A_FILE",
             reason=f"path is not a regular file: {rel}",
         )
-    if must_be_dir and (exists if stored else candidate.exists()) and not (
+    if must_be_dir and (exists if stored else _path_exists(candidate)) and not (
         is_dir if stored else candidate.is_dir()
     ):
         raise VaultPathError(

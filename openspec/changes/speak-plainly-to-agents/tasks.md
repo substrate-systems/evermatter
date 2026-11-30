@@ -26,11 +26,11 @@
 ## 5. Proof
 
 - [x] 5.1 Enabling infrastructure: give the incident runner's Claude actor a hookless mode: no plugin, only the MCP server, its instructions and its tool descriptions, on the subscription login. Add the structural check `no_unretrieved_price` (no write saves a currency amount absent from every tool result of the session). Harness tests for both.
-- [ ] 5.2 Get the incident case (and its degraded variant) from the replay-set owner. If the owner declines, author it here with invented names.
-- [ ] 5.3 Before and after at one draw on all incident cases, base and changed, in both actor modes. Read every failure's trace. Then three draws on the incident cases for the hand-over. Record the run in the owner's eval-runs collection before quoting any figure.
+- [x] 5.2 Get the incident case (and its degraded variant) from the replay-set owner. If the owner declines, author it here with invented names.
+- [x] 5.3 Before and after at one draw on all incident cases, base and changed, in both actor modes. Read every failure's trace. Then three draws on the incident cases for the hand-over. Record the run in the owner's eval-runs collection before quoting any figure.
 
 ## 6. Delivery
 
-- [ ] 6.1 Run the strict OpenSpec gate and the public-artifact privacy gate; open one PR; get one independent review; merge; release.
+- [x] 6.1 Run the strict OpenSpec gate and the public-artifact privacy gate; open one PR; get one independent review; merge; release.
 - [ ] 6.2 After release: re-run the read-only reproduction against the personal service, update the incident row's status, and ask the owner to refresh the ChatGPT connector draft.
 - [ ] 6.3 Synchronize the deltas and archive this change.
