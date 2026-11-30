@@ -484,7 +484,9 @@ def test_the_session_profile_is_live_state_only(monkeypatch):
     # (147 B), which an agent reads to choose a Source's `document_form`.
     # 22,200 -> 22,300 on 2026-11-27: it also lists the `sensitivity-classes` registry (22,243 B),
     # which an agent reads to name a capture's classes.
-    assert len(_text(session)) < 22_300
+    # 22,300 -> 23,300 on 2026-11-30: it carries the owner's page block whole; the ceiling covers the
+    # largest state, an ambiguous report that names five claimants.
+    assert len(_text(session)) < 23_300
 
 
 def test_the_bootstrap_names_the_store_it_reaches(monkeypatch):

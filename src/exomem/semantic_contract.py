@@ -7136,6 +7136,67 @@ def _profile_topic_findings(page: SemanticPageState, vault_root: Path) -> list[C
     return []
 
 
+def _self_mark_findings(
+    page: SemanticPageState, corpus: SemanticCorpusContext, before: SemanticPageState | None
+) -> list[ContractFinding]:
+    """The owner's self mark (an `identity` page field): a boolean, on an allowed type, on one live page.
+
+    The type is judged by the entity type's `self_identity` attribute, never by its key. A second holder
+    refuses only the write that sets the mark: a mark that two pages already carry is reported by the
+    `owner_page` state, and it blocks no unrelated edit of either page.
+    """
+    from . import entity_types, page_fields
+
+    findings: list[ContractFinding] = []
+    for name in sorted(page_fields.identity_fields(corpus.vault_root)):
+        if name not in page.frontmatter:
+            continue
+        identity = ("frontmatter", name)
+        if type(page.frontmatter[name]) is not bool:
+            findings.append(ContractFinding(
+                code="INVALID_SELF_MARK", severity="error", path=page.path, span=None,
+                detail=f"{name} must be a boolean", remediation=f"Set {name} to true or false.",
+                governed_element_identity=identity, resolved_rule=("semantic_contract", name, "boolean"),
+            ))
+            continue
+        if page.frontmatter[name] is not True:
+            continue
+        types = entity_type_registry(corpus.vault_root)
+        definition = types.resolve(str(page.frontmatter.get("entity_type") or ""))
+        if definition is None or not definition.self_identity:
+            allowed = ", ".join(sorted(item.id for item in types.active_definitions if item.self_identity))
+            findings.append(ContractFinding(
+                code="SELF_MARK_TYPE", severity="error", path=page.path, span=None,
+                detail=f"{name}: true marks the owner's own page, and this page's entity type does not allow it",
+                remediation=(
+                    f"Remove {name} from this page, or set it on a page whose entity type is one of: {allowed}."
+                ),
+                governed_element_identity=identity, resolved_rule=("semantic_contract", name, "entity_type"),
+            ))
+        if before is not None and before.frontmatter.get(name) is True:
+            continue
+        status_basis = lifecycle_statuses.Basis(corpus.vault_root)
+        # A page whose lifecycle class cannot be told holds the mark until someone shows it does not.
+        holders = sorted(
+            f'{other.path} ("{other.title}")'
+            for other in corpus.pages.values()
+            if other.path != page.path and other.frontmatter.get(name) is True
+            and (other.status_class or status_basis.classify(
+                other.frontmatter.get("status"), path=other.path, frontmatter=other.frontmatter
+            ).lifecycle_class) in (None, "live")
+        )
+        if holders:
+            findings.append(ContractFinding(
+                code="SELF_MARK_HELD", severity="error", path=page.path, span=None,
+                detail=f"{name}: true is already set on {', '.join(holders)}, and one live page can carry it",
+                remediation=(
+                    f"Remove {name} from {holders[0]} first, after the owner confirms which page is theirs."
+                ),
+                governed_element_identity=identity, resolved_rule=("semantic_contract", name, "single_holder"),
+            ))
+    return findings
+
+
 def _raw_findings(
     page: SemanticPageState,
     contracts: memory_schema.ResolvedMemoryContracts,
@@ -7174,6 +7235,7 @@ def _raw_findings(
             governed_element_identity=("frontmatter", "stance"),
             resolved_rule=("semantic_contract", "stance", "boolean"),
         ))
+    findings.extend(_self_mark_findings(page, corpus, before))
     findings.extend(_profile_topic_findings(page, corpus.vault_root))
     findings.extend(_diagnostic_findings(page))
     minimum_finding = _missing_semantic_unit_finding(page)

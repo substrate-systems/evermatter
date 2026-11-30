@@ -101,6 +101,7 @@ TOP_LEVEL_KEEP = frozenset(
         "skills",
         "domain_profiles",
         "relevant_due_refs",
+        "owner_page",
         "continuity",
         "served_context_id",
         "capture_policy",
