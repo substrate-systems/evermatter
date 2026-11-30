@@ -27,7 +27,7 @@ A link value that names no visible page, or more than one, SHALL be stored uncha
 
 ### Requirement: A read resolves a bare link value as a wikilink
 
-A Records or Planning read SHALL resolve a link value that is neither a ref, a path nor a wikilink as the wikilink `[[value]]`, as a write resolves it, under the same visibility. A title saved before its page existed, or while two visible pages shared it, SHALL then link once exactly one page the reader may see matches it.
+A Records or Planning read SHALL resolve a link value that is neither a ref, a path nor a wikilink, and that holds none of the marks `[`, `]`, `/`, `\` and `|`, as the wikilink `[[value]]`, under the visibility a write uses. A title saved before its page existed, or while two visible pages shared it, SHALL then link once exactly one page the reader may see matches it. A bare value that holds one of those marks SHALL NOT be read as a wikilink, so it stays text after a page with that title exists.
 
 #### Scenario: A title saved before its page exists links once the page exists
 
@@ -43,10 +43,11 @@ A Records or Planning read SHALL resolve a link value that is neither a ref, a p
 
 A Records or Planning read SHALL return a top-level link value that names no page the reader can open as saved when `egress.caller_restricted` is false for that reader. An `_access.yaml` exclusion SHALL NOT make the owner restricted. A filter on that field SHALL match the saved text, and a saved view whose top-level link filter value names no page SHALL be admitted. A value left out for want of the link index SHALL stay left out. The read SHALL decide the reader once.
 
-#### Scenario: A row ref that the read cannot check stays left out
+#### Scenario: A row ref that the read cannot check is text
 
 - **WHEN** a flat-grammar Records or Planning query, which has no row lookup, returns a link that holds a row ref
-- **THEN** the field leaves the row ref out for every reader, and `links_without_page` does not list it
+- **THEN** an unrestricted reader gets the row ref back as saved text, listed in `links_without_page`
+- **AND** a restricted reader gets no value for it
 
 #### Scenario: The owner reads a saved value that names no page
 
@@ -55,7 +56,7 @@ A Records or Planning read SHALL return a top-level link value that names no pag
 
 ### Requirement: The reply lists the saved link values it shows as text
 
-A read that returns such a value anywhere in its reply, in a row, a related row, a dotted path, a group, an aggregate or a profile, SHALL list it in `links_without_page`: the first 20 values, sorted, their `count`, and a note that an agent can repeat. The note SHALL say that a title or a path links once exactly one page the reader can open matches it, and that a ref to a deleted page stays text.
+`links_without_page` SHALL name each string that a reply returns anywhere and that equals a saved link value the read showed as text: the first 20, sorted, their `count`, and a note that an agent can repeat. The note SHALL say that these values did not resolve to a page or row in this read, that a title or path links once exactly one page the reader can open matches it, and that a ref to a deleted page stays text.
 
 #### Scenario: The owner is told which values are text
 
@@ -66,6 +67,11 @@ A read that returns such a value anywhere in its reply, in a row, a related row,
 
 - **WHEN** the owner groups by, takes the distinct values of, or aggregates a link field that holds a value naming no page
 - **THEN** `links_without_page` lists that value
+
+#### Scenario: An equal string in another field is listed
+
+- **WHEN** a read shows a saved link value as text in a row it scanned, and the reply returns an equal string in another field or row
+- **THEN** `links_without_page` lists that string, even though the returned copy is not a link value
 
 ### Requirement: A restricted reader sees no link value that names no page
 

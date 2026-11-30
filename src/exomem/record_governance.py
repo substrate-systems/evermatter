@@ -1514,11 +1514,9 @@ class _LinkProjector:
             if holder is not None and (self.corpus_coming or self.walk_stopped_short):
                 self.unchecked.add(holder)
             return None
-        # A child-table column (held by `id`) keeps its earlier projection: it shows no text. So does a row ref
-        # that this projector has no row labeller to check, as a flat query's has none.
-        if (type(holder) is int or self.link_text is None
-                or (self.row_label is None and collections.parse_row_ref(value.strip()) is not None)
-                or not self.link_text.allowed()):
+        # A child-table column (held by `id`) keeps its earlier projection: it shows no text. A row ref that a
+        # projector with no row labeller cannot check is text like any other value that did not resolve.
+        if type(holder) is int or self.link_text is None or not self.link_text.allowed():
             return None
         self.link_text.held.add(value.strip())
         return value
@@ -1882,11 +1880,11 @@ _LISTED_TEXTS = 20
 
 
 def links_without_page(values: Sequence[str]) -> dict[str, Any]:
-    """The reply note listing saved link values that the reply shows as text because they name no page."""
+    """The reply note listing saved link values that the reply shows as text because they did not resolve."""
     return {"values": list(values[:_LISTED_TEXTS]), "count": len(values),
-            "note": "These saved link values name no page you can open, so the reply shows the text that was "
-                    "saved. A title or a path becomes a link by itself once exactly one page you can open "
-                    "matches it; a ref to a deleted page stays text."}
+            "note": "These saved link values did not resolve to a page or row in this read, so they show the text "
+                    "that was saved. A title or path among them links by itself once exactly one page you can "
+                    "open matches it; a ref to a deleted page stays text."}
 
 
 def _link_fields(

@@ -12,6 +12,7 @@ from test_collection_row_references import path
 from test_collection_store_writer import CID as PLAN
 from test_collection_store_writer import KEY, manifest_path, manifest_text
 from test_collection_store_writer import store as store  # noqa: F401
+from test_governance_egress import _external
 from test_page_citations import publish
 
 from exomem import page_citations, planning
@@ -75,10 +76,18 @@ def test_a_planning_query_shows_the_owner_a_result_that_names_no_page_and_names_
     assert result["links_without_page"]["values"] == ["Not written yet"]
 
 
-def test_a_planning_query_leaves_out_a_row_ref_it_cannot_check_and_does_not_list_it_as_text(world):
-    """A flat query has no row lookup, so a readable row ref must not come back labelled as naming no page."""
+def test_a_planning_query_returns_a_row_ref_it_cannot_label_to_the_owner_as_listed_text(world):
+    """A completed outcome links its record; a flat query has no row lookup, but the owner must still get the ref."""
     plan_item(world, results=["Alpha", ROW_REF])
     with request_scope(owner_principal()), preview_store(world.root, world.handle):
+        result = planning.query(world.root, PLAN)
+    assert result["rows"][0]["results"] == [ALPHA_REF, ROW_REF]
+    assert result["links_without_page"]["values"] == [ROW_REF]
+
+
+def test_a_planning_query_gives_a_restricted_reader_no_row_ref_it_cannot_check(world):
+    plan_item(world, results=["Alpha", ROW_REF])
+    with request_scope(_external()), preview_store(world.root, world.handle):
         result = planning.query(world.root, PLAN)
     assert result["rows"][0]["results"] == [ALPHA_REF]
     assert result["links_without_page"] is None
