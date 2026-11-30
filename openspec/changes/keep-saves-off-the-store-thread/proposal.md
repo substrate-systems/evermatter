@@ -11,10 +11,11 @@ The goal is a save that answers within about a second, and checks that stay fast
 The first stage is the cheap one. It makes each phase cost in proportion to what changed and adds no new concurrency model. The split of a save into a worker preflight and a short store-thread unit is a later stage. It is built only if the measurement still misses the bar after the first stage.
 
 - **Measure first (S0).** The store thread's occupancy is recorded per request and per tick, with sub-spans in the preflight. A served write harness runs both arms of a stage in one job, from one fixed save script, so that the "before" and the "after" use the same instrument. The bars become new rows in the latency contract.
-- **Key on a commit counter (S1).** A new counter, advanced by every `write.commit` and never by derivation, tells a canonical commit from a derived one. The audit sequence cannot do that, because a relationship-only commit writes no audit row. A soundness check gates this step (task 2.1).
-- **Advance the corpus context by what changed (S1).** A save reads the pages that the audit log names since the context's point and applies the existing page delta. Today a missed advance falls back to a reconcile of every page row.
+- **Key on a commit counter and a path record (S1).** Every `write.commit` advances a counter and records the paths it changed, in its own transaction. Derivation never touches them. The audit log cannot do that, because relationship-only and refresh-only commits write no audit row. Both live in `store_meta`, so no migration is needed. A soundness check gates this step (task 2.1).
+- **Advance the corpus context by what changed (S1).** A save reads the paths that commits recorded since the context's point and applies the existing page delta. A disk proof keeps covering Markdown that the store does not own. Today a missed advance falls back to a reconcile of every page row.
 - **Build the corpus context in the background (S1).** A background builder reads in bounded snapshots, then advances by delta. A corpus build or reconcile on the store thread is refused with the retryable `MUTATION_WARMING`. The first save never owns a cold build.
-- **Run advice outside the store-thread call (S1).** Every post-commit advisory step runs on the request worker after the call returns. Steps that write advice state keep their own review-state lock and are never skipped. The vocabulary advice probes instead of waiting. The resolver prime leaves the call. Records routing runs after the commit, under the caller's release filter. At first the advice still arrives in the save reply.
+- **Build the reply on the worker (S1).** Today the store-thread call wraps the whole of `invoke_command`. S1 moves it inward, so that only the leaf runs on the store thread. The terminal egress filter, the disclosure receipt, the read of a stored replay result and the advice blocks run on the request worker, through the same filter. Reply content does not change, and a replay returns its advice.
+- **Run advice outside the store-thread call (S1).** Every post-commit advisory step runs on the worker after the leaf returns. Steps that write advice state keep their own review-state lock and are never skipped. The vocabulary advice probes instead of waiting. The resolver prime leaves the call. Records routing runs after the commit, under the caller's release filter. The advice still arrives in the save reply.
 - **Split the save only if needed (S2).** The preflight runs on the request worker over one read snapshot that refuses store writes. One short unit runs on the store thread. A stale validity stamp hands the save back to its worker, which revalidates and resubmits until the answer budget runs out. The save then answers the retryable `COLLECTION_STORE_BASIS_MOVED` and keeps its input. A save without a stamp runs whole and never loops on that answer. The leaf declares the split with a flag, never from a list of command names. S2 is later for two reasons. The preflight is CPU-bound and shares the process's GIL, and a vault-global stamp goes stale at every other save's commit, so retries grow with the number of clients.
 
 ## Capabilities
@@ -25,8 +26,8 @@ None.
 
 ### Modified Capabilities
 
-- `hosted-mutation-safety`: advice runs outside the store-thread call, records routing reads the committed revision under the caller's release filter, and the store thread's occupancy is recorded per take. For S2 only: a save occupies the store thread for its commit unit, its preflight reads one revision that derivation has reached, a stale stamp returns the save to its worker, a save without a stamp runs whole, and a leaf declares the split.
-- `write-path-resilience`: the corpus context advances in proportion to what changed, no corpus build or reconcile runs on the store thread, and (for S2) the store-mode validity stamp keys on the commit counter.
+- `hosted-mutation-safety`: a store-mode write's reply is built on the worker, advice runs outside the store-thread call and passes the terminal filter, records routing reads the committed revision under the caller's release filter, and the store thread's occupancy is recorded per take. For S2 only: a save occupies the store thread for its commit unit, its preflight reads one revision that derivation has reached, a stale stamp returns the save to its worker, a save without a stamp runs whole, and a leaf declares the split.
+- `write-path-resilience`: every commit records the paths it changed, the corpus context advances in proportion to what changed, no corpus build or reconcile runs on the store thread, and (for S2) the store-mode validity stamp keys on the commit counter.
 
 ## Relation to other changes
 
@@ -42,15 +43,14 @@ None.
 
 - **Code.**
   - `semantic_contract.py`: the context point and the corpus advance, and in S2 the store identity of the validity stamp.
-  - `collection_store/schema.py` and `vault_store/write.py`: the commit counter and its migration.
+  - `vault_store/write.py`: the commit counter and the commit path record, both in `store_meta`.
   - A background corpus builder beside the existing warm-up, and the refusal in `_build_corpus_context_with_census`.
-  - `writer_lease.py`: `_attempt_store_write` runs the advice closure after the store-thread call and, in S2, chooses the split or the whole path.
+  - `writer_lease.py`: `_collection_store_thread` and `invoke_command` move the store-thread call inward, so that only the leaf runs there. The worker runs the advice closure after the leaf returns. In S2, `_attempt_store_write` chooses the split or the whole path.
   - `collection_store/runtime.py`: the store server's serve and run loops, and in S2 `route`, `call_store_unit` and `read_beside`.
   - `due_state.py`, `vocabulary_delivery.py`, `find.py`: records routing, the advice probe and the resolver prime.
   - In S2: `semantic_writes.py` (`commit_existing`, `commit_creation`) and `command_surface.py` (one boolean on `Command`, beside `busy_intake`).
 - **Proof.** `.github/workflows/store-load-drill.yml` gains the write cells and the served write harness. `request_latency_contract.json` gains the bars of task 1.6.
-- **Users.** A save answers in about a second and no longer waits behind other saves. Stage S1 changes no reply content. A save made right after a registry, overlay or policy change can answer the retryable `MUTATION_WARMING` while the builder catches up, and the 1% bar limits it. In S2 a save whose stamp keeps going stale can answer the retryable `COLLECTION_STORE_BASIS_MOVED`. Stage S3 would change reply content.
-- **Operations.** The commit counter is a store-schema migration. Task 2.2 decides whether it needs an upgrade-barrier entry.
+- **Users.** Stage S1 shortens the time that each save holds the store thread, so queue waits shrink, but saves still queue behind each other. A save waits for no other save's preflight only after S2. Stage S1 changes no reply content, and a replay returns its advice. A save made right after a registry, overlay or policy change can answer the retryable `MUTATION_WARMING` while the builder catches up, and the 1% bar limits it. In S2 a save whose stamp keeps going stale can answer the retryable `COLLECTION_STORE_BASIS_MOVED`. Stage S3 would change reply content.
 - **Not in this change.** The records-routing fix, the answer budget and its switch (`keep-every-write-attempt`), and the speed of a cold corpus build.
 
 ## Open question for the operator

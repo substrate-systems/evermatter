@@ -87,12 +87,12 @@ When the validity stamp is stale at the commit unit, the unit SHALL NOT revalida
 
 ### Requirement: A Save Without A Validity Stamp Runs Whole
 
-When a save's preflight yields no validity stamp, the save SHALL run its whole leaf on the store thread, as a leaf without the flag does. The commit unit MUST NOT hand such a save back for a moved revision, because no later check can make it current. A stamp is absent for a restricted caller, unmatched status dependencies or a stale definitions witness.
+A save that has no validity stamp SHALL run its whole leaf on the store thread, as a leaf without the flag does. A caller known to be restricted SHALL take that path up front. The commit unit MUST NOT hand such a save back for a moved revision, because no later check can make it current. A stamp is absent for a restricted caller, unmatched status dependencies or a stale definitions witness.
 
 #### Scenario: A restricted caller saves
 
 - **WHEN** a restricted caller saves a page
-- **THEN** the save runs its whole leaf on the store thread
+- **THEN** the save runs its whole leaf on the store thread without a preflight on the worker
 - **AND** it never answers `COLLECTION_STORE_BASIS_MOVED`
 
 #### Scenario: The witness goes stale during the preflight
@@ -119,9 +119,28 @@ A write leaf SHALL declare, as a flag on its command, that it supplies its commi
 - **WHEN** a new command declares the flag
 - **THEN** it runs split without any change to the writer lease
 
+### Requirement: A Store-Mode Write's Reply Is Built On The Request Worker
+
+For a store-mode write, the request worker SHALL run the command's wrapper, and only the leaf SHALL run on the store thread. The terminal egress filter, the disclosure receipt and the read of a stored replay result SHALL run on the worker. The reply's content MUST NOT change.
+
+#### Scenario: A slow terminal filter does not hold the store thread
+
+- **WHEN** the terminal egress filter of a committed save takes several seconds
+- **THEN** another save's leaf runs on the store thread meanwhile
+
+#### Scenario: A restricted caller gets the same filtered reply
+
+- **WHEN** a restricted caller saves a page
+- **THEN** the reply holds the content that the terminal filter allowed before this change
+
+#### Scenario: A replay is filtered on the worker
+
+- **WHEN** a keyed save is replayed
+- **THEN** the stored result passes the terminal filter on the worker and the reply is unchanged
+
 ### Requirement: Advice Runs Off The Store Thread And Cannot Change A Committed Outcome
 
-After a save commits, its advisory steps SHALL run on the request worker, outside the store-thread call, and none SHALL change the committed outcome. A step that writes advice state SHALL run under its own review-state lock, as today, and MUST NOT be skipped because the store is busy. A vocabulary advice step SHALL probe the boundary once and never wait for it.
+After a save commits, its advisory steps SHALL run on the request worker, outside the store-thread call, and none SHALL change the committed outcome. Each advice block SHALL pass the same terminal egress filter as the rest of the reply, and a replay SHALL return the advice stored with the outcome. A step that writes advice state SHALL run under its own review-state lock and MUST NOT be skipped because the store is busy. A vocabulary advice step SHALL probe the boundary once and never wait.
 
 #### Scenario: Slow advice does not hold the store thread
 
@@ -138,6 +157,16 @@ After a save commits, its advisory steps SHALL run on the request worker, outsid
 - **WHEN** a step that writes advice state runs while the store thread is busy
 - **THEN** it still runs under its own review-state lock
 - **AND** the save's committed outcome is unchanged
+
+#### Scenario: A restricted caller receives filtered advice
+
+- **WHEN** a restricted caller saves and an advice block names an item hidden from that caller
+- **THEN** the filter removes that item from the reply
+
+#### Scenario: A replay returns the same advice
+
+- **WHEN** a keyed save is replayed after its first reply carried advice
+- **THEN** the replay returns the same advice
 
 ### Requirement: Records Routing Reads The Committed Revision Under The Caller's Release Filter
 

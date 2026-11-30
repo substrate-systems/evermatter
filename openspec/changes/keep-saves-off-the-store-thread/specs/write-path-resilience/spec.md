@@ -1,8 +1,27 @@
 ## ADDED Requirements
 
+### Requirement: Every Commit Records The Paths It Changed
+
+In a store-mode vault, `write.commit` SHALL advance the commit counter and record every path it changes, refreshed and relationship-affected paths included, under that counter value, in its own transaction. Derivation and rederivation MUST NOT advance the counter. The record keeps a bounded number of recent commits, and a commit over the page-delta limit is recorded as too large to name.
+
+#### Scenario: A relationship-only commit records its pages
+
+- **WHEN** a commit changes only relationships
+- **THEN** the counter advances and the record names the pages whose relationships changed
+
+#### Scenario: A commit over the limit
+
+- **WHEN** one commit changes more pages than the page-delta limit
+- **THEN** the record marks it too large to name, and an advance across it is left to the builder
+
+#### Scenario: Derivation leaves the counter alone
+
+- **WHEN** a derivation batch runs
+- **THEN** the counter and the record are unchanged
+
 ### Requirement: A Store-Mode Validity Stamp Keys On A Canonical Commit Counter
 
-In a store-mode vault, a save's validity stamp SHALL key on a commit counter that `write.commit` advances in its own transaction on every commit and that derivation and rederivation never advance, with the registry revisions and the configuration entries, including the access-policy fingerprint. It MUST NOT key on the store revision, which derivation also moves, nor on the audit sequence, because a relationship-only commit writes no audit row.
+In a store-mode vault, a save's validity stamp SHALL key on the commit counter of the requirement "Every Commit Records The Paths It Changed", with the registry revisions and the configuration entries, including the access-policy fingerprint. It MUST NOT key on the store revision, which derivation also moves, nor on the audit sequence, because a relationship-only commit writes no audit row.
 
 #### Scenario: Derivation between preflight and commit leaves the stamp current
 
@@ -23,7 +42,7 @@ In a store-mode vault, a save's validity stamp SHALL key on a commit counter tha
 
 ### Requirement: A Corpus Context Advances In Proportion To What Changed
 
-In a store-mode vault, a save SHALL advance a resident corpus context by applying the existing page delta for the pages that the audit log names since the context's point, a pair of commit counter and audit sequence. It SHALL read that point, pin its revision at or after it, then advance forward only. The cost MUST follow the pages changed. A delta over the page-delta limit, or a changed registry or policy input, is left to the background builder.
+In a store-mode vault, a save SHALL advance a resident corpus context by applying the existing page delta for the paths that commits recorded since the context's point, a commit counter value. It SHALL read that point, pin its revision at or after it, then advance forward only. The cost MUST follow the pages changed. A delta over the page-delta limit, or a changed registry or policy input, is left to the background builder.
 
 #### Scenario: A save follows a few commits
 
@@ -31,10 +50,20 @@ In a store-mode vault, a save SHALL advance a resident corpus context by applyin
 - **THEN** the save advances the context for those pages only
 - **AND** it does not reconcile every page row
 
-#### Scenario: Derivation moved the revision and no page changed
+#### Scenario: A refresh commit names the pages it refreshed
+
+- **WHEN** a commit refreshes pages and changes no page bytes
+- **THEN** its recorded paths name the refreshed pages and the context advances for them
+
+#### Scenario: Derivation moved the revision and no commit landed
 
 - **WHEN** only derivation advanced the store revision since the context's point
 - **THEN** the context is current and the save reads it without a reconcile
+
+#### Scenario: A non-owned Markdown file changes on disk
+
+- **WHEN** a Markdown file that the store does not own changes on disk
+- **THEN** the disk proof finds it and the context patches that file by the page delta, without a rebuild
 
 #### Scenario: A bulk change exceeds the limit
 

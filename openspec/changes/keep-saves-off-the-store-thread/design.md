@@ -2,7 +2,7 @@
 
 Checked against main at a6d88d6c2. A statement marked "(inferred)" comes from reading the code and has not been run. The staged tasks verify each one.
 
-On 2026-11-28 the store-mode migration undid `shorten-mutation-critical-section`. `route` in `collection_store/runtime.py` sends every store-mode write to the store thread. `_attempt_store_write` in `writer_lease.py` then runs the whole leaf there, through `server.call`. The store thread became a wider mutation boundary than the file-mode boundary that `shorten-mutation-critical-section` narrowed.
+On 2026-11-28 the store-mode migration undid `shorten-mutation-critical-section`. `route` in `collection_store/runtime.py` sends every store-mode write to the store thread. The decorator `_collection_store_thread` wraps the whole of `invoke_command` in `writer_lease.py`, and `_attempt_store_write` runs that wrapped body through `server.call`. So the leaf, the terminal egress filter, the disclosure receipt, the read of a stored replay result and every advice block all run on the store thread. It became a wider mutation boundary than the file-mode boundary that `shorten-mutation-critical-section` narrowed.
 
 The diagnosis of 2026-11-30 shows three per-save phases that grow with the vault. All three run on the store thread:
 
@@ -17,7 +17,8 @@ Terms used in this change, each with one meaning:
 - **Commit unit:** the short piece of a save that runs alone on the store thread. It exists only in stage S2.
 - **Advice:** the optional guidance that a save computes after its commit. It cannot change a committed outcome.
 - **Commit counter:** a counter that `write.commit` advances in its own transaction on every commit and that derivation never advances (D1).
-- **Context point C:** the pair of commit counter and last audit sequence that a corpus context stands at.
+- **Commit path record:** the paths that each `write.commit` changed, recorded under its counter value in the same transaction (D1).
+- **Context point C:** the commit counter value that a corpus context stands at.
 - **Revision R:** the store revision that one preflight pins.
 - **Answer budget W:** the time a save has to answer, measured from its entry. `keep-every-write-attempt` sets W to 1000 ms behind `EXOMEM_SYNCHRONOUS_SAVE_ANSWER`. While that switch is off, W is the save's request budget less its delivery reserve. This change adds no budget constant.
 
@@ -27,7 +28,7 @@ Terms used in this change, each with one meaning:
 
 - A save answers within about a second at the load target: 20,000 pages and a hub that 10,000 pages link to (the store load drill).
 - Every check of a save costs in proportion to what changed, not to the vault.
-- A save holds the store thread for about 1 s or less at p95, ticks that it owes included.
+- A save holds the store thread for 130 ms on average, ticks that it owes included. D6 derives that figure from the one-second answer.
 - Nothing is lost: advice that an answer cannot carry stays durable.
 
 **Non-Goals:**
@@ -41,48 +42,61 @@ Terms used in this change, each with one meaning:
 
 ## Decisions
 
-### D1. A commit counter that only canonical commits advance
+### D1. A commit counter and a commit path record that only commits write
 
-`store_mode.revision` moves on every `write.commit` and on every derivation batch (`vault_store/derivation.py`) and rederivation (`vault_store/rederive.py`). A key on it goes stale whenever derivation runs, so it cannot tell "a page changed" from "a derived row changed". `store_audit.seq` is append-only, but it cannot serve as the key either. A relationship-only commit, a refresh-only commit and the import, held-correction and binary-move paths write no audit row, although each goes through `write.commit`.
+`store_mode.revision` moves on every `write.commit` and on every derivation batch (`vault_store/derivation.py`) and rederivation (`vault_store/rederive.py`). A key on it goes stale whenever derivation runs, so it cannot tell "a page changed" from "a derived row changed". `store_audit.seq` is append-only, but it cannot serve as the key. A relationship-only commit and a refresh-only commit write no audit row, although each goes through `write.commit`. Binary moves and imports that carry pages do write rows. So the audit log can name neither every commit nor every changed path.
 
-The key is a new commit counter:
+Two new facts fix that. Both are written by `write.commit` in its own transaction, on every commit whatever it changes:
 
-- `write.commit` advances it inside its own transaction, on every commit whatever it changes.
-- Derivation and rederivation never touch it.
-- It is a column on `store_mode` and needs a store-schema migration (task 2.2). The task checks the read-schema rule in `collection_store/schema.py` and the upgrade-barrier rule in `CONTRIBUTING.md`.
+- **The commit counter.** Derivation and rederivation never touch it.
+- **The commit path record.** It names every path that the commit changed, refreshed and relationship-affected paths included, under the commit's counter value. It keeps a bounded number of recent commits. A commit over the page-delta limit is marked too large to name, because no advance could apply it.
 
-The context point C of a corpus context is the pair (commit counter, last audit sequence), read in one snapshot. The counter says whether any canonical commit happened. The audit log names the pages that changed.
+Both live in `store_meta`, the key and value table that `vault_store/unit_anchors.py` already uses for its counters. A new table or column would need a store-schema migration. This shape needs none, so it needs no read-schema change and no upgrade-barrier entry. An absent counter reads as zero. A context point and a stamp live in the memory of one service process, and every commit in that process runs through `write.commit`. A release that never advanced the counter cannot have written between a point and its check.
 
-**The soundness gate (task 2.1) must pass before S1 ships.** The counter is sound for a key only if each input of the verdict and of the context is one of three things: canonical and moved by a commit; covered by its own revision in the stamp; or read only at a revision where derivation has caught up. The inputs to check:
+The context point C of a corpus context is the commit counter value it was read at. The counter says whether any commit happened. The record names the paths.
 
-- relationship-only commits, which move the counter and write no audit row;
+**The soundness gate (task 2.1) must pass before S1 ships.** The counter and the record are sound for a key only if each input of the verdict and of the context is one of three things: canonical and moved by a commit; covered by its own revision in the stamp; or read only at a revision where derivation has caught up. The inputs to check:
+
+- relationship-only and refresh-only commits, which move the counter and write no audit row;
 - derived unit links (`graph_unit_links`), which `unit_references.require_kept` reads and which raise `VAULT_STORE_DERIVED_BEHIND` when they are not current;
 - stored relationship facts (`unit_edges.with_stored_facts`);
 - media bindings, which keep their own revision (`media_bindings.py`);
-- the registries, the overlay and the access-policy fingerprint.
+- the registries, the overlay and the access-policy fingerprint;
+- Markdown that the store does not own, which a disk proof covers and the commit record cannot;
+- every path that writes a store page, which must go through `write.commit`.
 
-If the corpus context itself reads a stored relationship fact, a counter move with no audit row is a miss for the advance, and the builder handles it.
+If the corpus context itself reads a stored relationship fact, the record's relationship-affected paths cover it. If they cannot, a commit that changes such a fact is a miss for the advance, and the builder handles it.
 
 ### D2. Corpus context: advance by delta, build in the background, refuse on the store thread
 
-- **Advance cost is O(delta).** A save reads the context's point C, then the audit rows after C's audit sequence, then applies the existing page delta (`advance_corpus_for_store_commit`, limit `_PAGE_DELTA_LIMIT` pages). When only derivation moved the revision, the counter has not moved and the context is current. Today that case is a miss that falls back to a reconcile of every page row (the mechanism is verified, the attribution is inferred).
+- **Advance cost is O(delta).** A save reads the context's point C, then the paths that the commit path record names after C, then applies the existing page delta (`advance_corpus_for_store_commit`, limit `_PAGE_DELTA_LIMIT` pages). When only derivation moved the revision, the counter has not moved and the context is current. Today that case is a miss that falls back to a reconcile of every page row (the mechanism is verified, the attribution is inferred).
+- **Non-owned Markdown keeps its disk proof.** The store does not own every Markdown file. A walk proves those files, as it does today (`advance_corpus_for_store_commit` drops the event caption so that the next reader proves them). A changed non-owned file is patched by the page delta, not by a rebuild. A walk that finds more changed files than the limit is left to the builder. The drill adds an edit of a non-owned file and a refresh commit.
 - **Order.** Read C, pin R at or after C, then advance forward to R. Never advance backward. A context that another thread advanced past R is left alone, and the save advances its own held copy. A thread publishes an advanced context only forward.
 - **The advance on the store thread stays.** `on_store_commit` in `find.py` advances the resident context across one commit on the store thread today. It applies a page delta within the limit. That is not a build or a reconcile, and S1 keeps it.
-- **Who builds.** A background builder, which S1 will add, owns every corpus build and reconcile. It starts at service start and wakes when a save is refused. It reads the pages in bounded snapshots, so that no one snapshot pins the write log for the whole build. Before its first batch it records the audit sequence. After its last batch it re-reads every path that the audit names after that sequence, in rounds, until the delta is within the limit. It publishes at the point of its last snapshot. The existing background warm (`read_served`) is the closest mechanism. The gap is that it reads under one snapshot.
+- **Who builds.** A background builder, which S1 will add, owns every corpus build and reconcile. It starts at service start and wakes when a save is refused. It reads the pages in bounded snapshots, so that no one snapshot pins the write log for the whole build. Before its first batch it reads the commit counter. After its last batch it re-reads every path that the commit path record names after that value, in rounds, until the delta is within the limit. It publishes at the point of its last snapshot. The existing background warm (`read_served`) is the closest mechanism. The gap is that it reads under one snapshot.
 - **Refusal on the store thread.** S1 will make `_build_corpus_context_with_census` and the census-walk reconcile raise `MUTATION_WARMING` (retryable, `committed: false`) when `on_store_thread(root)` is true, and wake the builder. `hosted-mutation-safety` already gives a write on the store thread the immediate warm-up refusal, because that thread never parks. A refusal ships in S1, not a counter, because a counter lets the O(N) step run.
 - **The first save does not own a build.** A save asks the builder and never runs a cold build on its own thread. After S2 a keyed save joins the builder's build for at most W, then answers `MUTATION_WARMING` with its input kept. An unkeyed save answers at once, as `hosted-mutation-safety` already requires. The canonical requirement "Keyed Writes Wait Out Warm-Up Within Their Request" stays as it is. A change of it would add a requirement body over 500 characters.
 - **Existing bounds still apply.** The join also obeys the parked-worker cap of a busy boundary. The 2.0 s join bound of `bound-corpus-context-flight-join` is on main (`_CORPUS_CONTEXT_JOIN_TIMEOUT_SECONDS`). The smallest bound wins.
-- **A registry, overlay or policy change is a cold rebuild by design.** Open: why these misses fire (`config_changed` and `registry_not_live`), and why as often as they do. Task 2.11 investigates. With the refusal in place each miss is a retry that an agent sees, so the cause matters.
+- **Misses on registry, overlay and policy inputs.** Open: why these misses fire (`config_changed` and `registry_not_live`). A change of such an input is a rebuild by design. Whether each observed miss follows such a change is not shown. Task 2.12 investigates. With the refusal in place each miss is a retry that an agent sees, so the cause matters.
 
-### D3. Advice runs outside the store-thread call
+### D3. The reply is built on the worker, and advice runs outside the store-thread call
+
+**Move the call inward (S1).** For a store-mode write, `invoke_command` runs on the request worker, and only the leaf goes to the store thread. The leaf is the `get_manager().invoke(...)` call with its idempotency record. `_attempt_store_write` carries it. Four things then leave the store thread, because they sit in `invoke_command` around the leaf:
+
+- the terminal egress filter (`postfilter`, and `postfilter_error` for a raised payload);
+- the disclosure receipt (`emit_boundary_receipt`);
+- the read of a stored replay result;
+- the advice blocks.
+
+Each advice block passes the same terminal filter as the rest of the reply, so a restricted caller sees no more than before. S1 changes no reply content. A replay keeps its advice: the worker attaches the advice blocks to the stored outcome before it replies, and a replay returns what was stored, through the filter. A crash between the commit and the attach loses only advice, which cannot change a committed outcome. Where the outcome record is written, and whether the attach is one short store-thread unit, is open for evidence (task 2.10).
 
 **Must finish before the reply:**
 
 - The commit transaction. Its durable follow-ups (audit, projection, derivation) are already atomic with it.
-- The outcome record that an idempotent replay reads (inferred).
+- The outcome record that an idempotent replay reads, with its advice.
 - Read-your-writes already holds without more work: a read waits up to 1 s for the derivation of saves acknowledged before it began (`_caught_up` in `vault_store/read.py`).
 
-**Outside the store-thread call, at the commit seam:** structure suggestion, records routing, observation delta, due state, capture sweep, entity candidate, undeclared referents, relation context and the vocabulary advice. The leaf returns its committed state and a closure that holds the advice. `_attempt_store_write` runs the closure on the request worker after `server.call` returns. All of it is advisory, and the code states that it cannot change a committed outcome (`vocabulary_delivery.py`).
+**On the worker, after the leaf returns:** structure suggestion, records routing, observation delta, due state, capture sweep, entity candidate, undeclared referents, relation context and the vocabulary advice. All of it is advisory, and the code states that it cannot change a committed outcome (`vocabulary_delivery.py`).
 
 **Steps that write.** `take_advisory` reserves a notice, and `promotions.record_page_write` records an entity creation. Both write review state, not the store. They run on the worker under their own review-state lock, as they do today. They are never skipped when the store is busy, because a skipped reservation or record is lost advice. This change adds no unit for them.
 
@@ -93,13 +107,13 @@ If the corpus context itself reads a stored relationship fact, a counter move wi
 - With a writer bound, `due_state.routing_targets` recomputes the claims of every Records collection per save (`_recompute_claims`), and filters through the bound writer. That is the cost the diagnosis found, and it runs on the store thread.
 - After this change routing runs on the worker after the commit. Its read context is opened after the commit, so it sees the saved page. It applies the caller's own release filter (`routing_visibility`, with the principal and purpose), not the commit's writer.
 - Its data source is the maintained claims projection (`_load_shared`), which keeps each collection's row. The branch `perf/cheaper-saves-on-store-thread` carries that change. With no projection, routing is quiet.
-- Disclosure is the risk of the move. A caller must see no item that an ordinary Records read hides. Task 2.8 proves it with a restricted caller.
+- Disclosure is the risk of the move. A caller must see no item that an ordinary Records read hides. Tasks 2.9 and 2.10 prove it with a restricted caller against every advice block.
 
 **Open for the operator:** whether advice past the answer budget may arrive by reference or on the next turn, not in the save reply (stage S3). The recommendation is to do it behind the `keep-every-write-attempt` switch, with a real-model proof, because agents see the change. Stages S1 and S2 keep advice in the reply.
 
 ### D4. The preflight split, only if S1 misses the bar (S2)
 
-S2 gives a save a preflight on the request worker and one short commit unit on the store thread. It adds a new concurrency model, and it earns its place only if the S0 measurement still misses a bar after S1.
+S2 gives a save a preflight on the request worker and one short commit unit on the store thread. It adds a new concurrency model, and it earns its place only by the rule in D7.
 
 **Why it is not the first stage.**
 
@@ -139,7 +153,7 @@ S2 gives a save a preflight on the request worker and one short commit unit on t
 - the status dependencies are unmatched;
 - the definitions witness is stale.
 
-Such a save runs its whole leaf on the store thread. It never loops on `BASIS_MOVED`, because no later check can make it current. The whole-leaf path therefore stays, and the drill reports its share by reason. The alternative is to revalidate inside the unit. It also holds the store thread for the revalidation and keeps a second branch in the unit.
+Such a save runs its whole leaf on the store thread. It never loops on `BASIS_MOVED`, because no later check can make it current. A caller known to be restricted before the preflight starts takes that path up front, so its preflight is not run twice. The whole-leaf path therefore stays, and the drill reports its share by reason. The alternative is to revalidate inside the unit. It also holds the store thread for the revalidation and keeps a second branch in the unit.
 
 **Stale-write checks stay where they are.** The per-page `PathGuard` that raises `STALE_SEMANTIC_WRITE` inside the transaction stays.
 
@@ -153,13 +167,14 @@ Such a save runs its whole leaf on the store thread. It never loops on `BASIS_MO
 
 **The gap, which is the custom work:**
 
-- The commit counter and the audit delta that a context point reads.
+- The commit counter and the commit path record that a context point reads. Both are `store_meta` keys.
+- The move of the store-thread call inward, so that the terminal filter, the disclosure receipt, the replay read and the advice leave the store thread, and the attach of advice to the stored outcome.
 - A background builder that reads in bounded snapshots, then advances by delta. It is a new job with its own wake rule.
 - The refusal on the store thread.
 - For S2 only: leaves write their commit as a closure (`commit_existing` and `commit_creation` come first, and the plan function of `one-write-pipeline` later gives every leaf one seam), and the one-reader snapshot.
 - For S2 only: `_attempt_store_write` chooses the split or the whole path from a flag that the leaf declares on its `Command`, beside `busy_intake`. It never chooses from a list of command names (registry rule C6). `_NARROW_BOUNDARY_COMMANDS` in `writer_lease.py` is such a list. It is old debt, and the new flag does not copy it.
 
-**Maintenance cost.** S1 adds a counter column, a builder and a refusal. S2 adds a second execution path, a retry loop with its own tests for a stale stamp and the livelock bound, and the whole-leaf path stays for saves without a stamp.
+**Maintenance cost.** S1 adds two `store_meta` writes to every commit, a builder, a refusal and a changed place for the store-thread call. S2 adds a second execution path, a retry loop with its own tests for a stale stamp and the livelock bound, and the whole-leaf path stays for saves without a stamp.
 
 ### D6. Proof
 
@@ -171,13 +186,27 @@ Such a save runs its whole leaf on the store thread. It never loops on `BASIS_MO
 - Each cell holds enough saves per arm for a p95: at least 200.
 - The generated vault has 20,000 pages, a 10,000-link hub and seeded Records collections, so that records routing runs.
 - An overlay change lands mid-run, so that the refusal and the builder run.
-- The cells are one uncontended cell, one cell with 8 concurrent clients at half writer load, and one conflict cell.
+- The cells are one uncontended cell, one contended cell and one conflict cell.
+- The fixed save script includes a refresh commit and an edit of a Markdown file that the store does not own.
+
+**Load derivation.** The load target (`make-vault-store-canonical`) fixes the vault (20,000 pages, a 10,000-link hub) and a one-second answer. It records no save rate. This change derives one, so the bars cannot conflict.
+
+1. A save answers within W = 1000 ms at p95. The p95 of wait plus service is at most the p95 of wait plus the p95 of service.
+2. Model the store thread as one server. Saves arrive at random, and service times have an exponential spread. Let m be the mean service time and ρ the utilisation. The service p95 is m·ln 20, about 3.0 m. The wait p95 is m·ln(20ρ)/(1−ρ).
+3. Take ρ = 0.5, the meaning of "half writer load". The wait p95 is then about 4.6 m.
+4. So 3.0 m + 4.6 m = 7.6 m must stay at or under 1000 ms. That gives m at or under 130 ms (7.6 × 130 = 988 ms).
+5. The bars follow: service p95 at or under 400 ms (3.0 × 130 = 390 ms), wait p95 at or under 600 ms (4.6 × 130 = 598 ms), and contended latency p95 at or under 1000 ms.
+6. The rate follows: λ = ρ / m = 0.5 / 0.130, about 3.8 saves per second, with open-loop arrivals spread over 8 clients.
+
+The exponential spread is an assumption. The harness reports the measured mean, spread and utilisation. If the measured coefficient of variation is above 1.5, redo steps 2 to 5 with it before judging a queue bar. The wait scales with (1 + c²) / 2.
 
 **Bars.** Each is a new row in `request_latency_contract.json`, provisional until S1 passes.
 
-- Store-thread seconds per save, ticks that it owes included, at or under 1000 ms at p95 in the uncontended cell.
-- Request queue wait at or under 250 ms at p95 in the 8-client cell. After S2 it is the unit's queue wait.
-- Contended save latency at or under 1500 ms at p95 in the 8-client cell.
+- Mean store-thread seconds per save at or under 130 ms in each cell. Ticks are attributed as total store-thread seconds of the cell, ticks included, divided by the saves committed in it.
+- Store-thread service time per save at or under 400 ms at p95 in the uncontended cell.
+- Request queue wait at or under 600 ms at p95 in the contended cell. After S2 it is the unit's queue wait.
+- Contended save latency at or under 1000 ms at p95.
+- Measured store-thread utilisation in the contended cell, reported.
 - `ordinary-write-warm` p95 under 1000 ms, read in the uncontended cell.
 - `COLLECTION_STORE_BASIS_MOVED`, busy and `MUTATION_WARMING` answers at or under 1% of the saves outside the overlay change window.
 - WAL frames that open snapshots hold, at or under `CHECKPOINT_WAL_PAGES` at the end of each cell, and no more publication refusals than the other arm.
@@ -194,19 +223,28 @@ Such a save runs its whole leaf on the store thread. It never loops on `BASIS_MO
 - **S0:** the instrument, the harness and the bars. Measure the "before".
 - **S1, the cheap slice, no new concurrency model:**
   - the records-routing fix (its own branch);
-  - the commit counter and the audit-delta advance;
+  - the commit counter, the commit path record and the delta advance;
   - the background builder, and the refusal of a build or reconcile on the store thread;
-  - advice probes instead of waiting, and the resolver prime out of the call;
-  - advice computed outside the store-thread call at the commit seam.
-- **S2, only if S0's measurement still misses a bar after S1:** the preflight split, the stamp, the unit and the end of both revalidation paths for a split save.
+  - the store-thread call moved inward, so that the reply is built on the worker;
+  - advice computed outside the store-thread call at the commit seam, advice probes instead of waiting, and the resolver prime out of the call.
+- **S2, only by the rule below:** the preflight split, the stamp, the unit and the end of both revalidation paths for a split save.
 - **S3:** advice past the budget delivered by reference, if the operator agrees, with a real-model proof.
 - **S4:** the other leaves through the plan function, if S2 shipped.
+
+**The S1-to-S2 rule.** Bars alone never start S2, and neither does the queueing arithmetic. S2 starts only when both hold:
+
+1. A bar of task 1.6 fails in a cell whose load was as designed. In the contended cell, measured utilisation must be within 0.1 of 0.5. The wait and contended-latency bars count only when both service bars hold, because the derivation makes them follow from those two. A wait bar that fails while utilisation is above the design is the arithmetic of a slow service time, not evidence for S2.
+2. The occupancy records show that more than half of the store-thread seconds per save are preflight work that S2 moves to the worker.
+
+A failure whose seconds sit in the commit transaction, in derivation ticks or in an O(N) step is a defect of S1 or of the commit, and it gets its own fix.
 
 ## Alternatives considered
 
 - **Keep the whole leaf on the store thread and speed up its phases.** This is S1. Rejected as the end state only if the bars still fail, because the store thread stays the global critical section and the next O(N) step stalls every save again.
 - **Split the preflight first.** Rejected as the first stage. The preflight is CPU-bound and shares the GIL, and a vault-global stamp goes stale under concurrent saves. S1 removes the O(N) work whichever shape the save has, and S2 is judged on a cheaper baseline.
-- **Key the stamp on the audit sequence.** Rejected. Relationship-only and refresh-only commits write no audit row.
+- **Key the stamp or the delta on the audit log.** Rejected. Relationship-only and refresh-only commits write no audit row, so the log names neither every commit nor every changed path.
+- **A new table or column for the counter.** Rejected. A `store_meta` key does the job and needs no migration.
+- **Keep the terminal filter and the advice on the store thread.** Rejected. They cost time on the store thread and need none of its authority.
 - **Key the stamp on the store revision.** Rejected. Every derivation batch moves it.
 - **Queue saves.** Rejected. `keep-every-write-attempt` rules it out: a covered save answers with its own outcome, never with a queued receipt.
 - **Skip a writing advice step when the store is busy.** Rejected. A skipped reservation or record is lost advice. The steps write review state, not the store, and run under their own lock.
@@ -215,10 +253,14 @@ Such a save runs its whole leaf on the store thread. It never loops on `BASIS_MO
 
 - **S1 meets every bar.** S2 is not built. The proposal records that, and the S2 requirements leave the delta before archive.
 - **The warm preflight cannot get well under W at 20,000 pages.** The store thread is still freed, but W then needs incremental contract indexes.
-- **Retries exceed 1% in the 8-client cell after S2.** Add a bounded recheck on the store thread for small deltas, or a stamp per page set.
+- **Retries exceed 1% in the contended cell after S2.** Add a bounded recheck on the store thread for small deltas, or a stamp per page set.
 - **GIL contention pushes the unit past the bar.** Cap concurrent preflights, or move them to a process pool.
 - **The soundness gate (task 2.1) fails for an input.** Cover that input with its own revision in the stamp, or read it only at a revision that derivation has reached.
 - **Saves without a stamp are a large share of the drill.** Give restricted callers a stamp in a later change.
+
+## Known gaps
+
+**Old debt, not fixed here.** After a derivation slice is cut, the store thread serves its queued requests before the next slice (`_derive_owed` in `collection_store/runtime.py`). A whole-leaf save served then can read `graph_unit_links` that lag the current commit. S1 does not change this. The pin rule of S2 avoids it for a split save.
 
 ## Open questions
 
@@ -226,7 +268,7 @@ Such a save runs its whole leaf on the store thread. It never loops on `BASIS_MO
 
 **Open for evidence, not for the operator:**
 
-- Whether the commit counter and the context point are sound (task 2.1). It blocks S1.
-- Where the outcome record lives, and whether one transaction can carry it (task 3.5).
-- Why the `config_changed` and `registry_not_live` corpus-cache misses fire (task 2.11).
-- Whether the S1 "after" meets every bar (task 2.14). It decides whether S2 runs.
+- Whether the commit counter and the commit path record are sound (task 2.1). It blocks S1.
+- Where the outcome record lives, and whether the advice attach is one short store-thread unit (task 2.10). The commit unit of S2 also needs it (task 3.5).
+- Why the `config_changed` and `registry_not_live` corpus-cache misses fire (task 2.12).
+- Whether S2 runs, by the rule in D7 (task 2.15).
