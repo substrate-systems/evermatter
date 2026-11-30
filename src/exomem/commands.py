@@ -161,6 +161,7 @@ from . import semantic_writes as semantic_writes_module
 from . import sensitivity_classes as sensitivity_classes_module
 from . import set_frontmatter_field as set_frontmatter_field_module
 from . import set_take as set_take_module
+from . import skill_block as skill_block_module
 from . import source_coverage as source_coverage_module
 from . import speech_attach_schema as speech_attach_schema_module
 from . import state_paths as state_paths_module
@@ -9069,6 +9070,8 @@ def op_read_memory(vault_root: Path, *args: Any, **kwargs: Any) -> dict:
     # The citations are decided under the purpose the read declared, as the page itself was.
     with principal_module.declared_purpose_scope(options.get("purpose")):
         result = _with_cited_by(vault_root, result, frontmatter_only=bool(options.get("frontmatter_only")))
+        # Before the links are shown by title: the block reads the stored path-form links of a skill's steps.
+        result = _with_skill_block(vault_root, result, purpose=options.get("purpose"))
     frontmatter = result.get("frontmatter")
     if (
         isinstance(frontmatter, Mapping)
@@ -9084,6 +9087,28 @@ def op_read_memory(vault_root: Path, *args: Any, **kwargs: Any) -> dict:
 
 
 op_read_memory.__name__ = op_read_memory.__qualname__ = "op_read_memory"
+
+def _with_skill_block(vault_root: Path, result: dict, *, purpose: str | None) -> dict:
+    """`result` with the `skill` block when it is a page read released in full whose page is a vault skill.
+
+    The block says how to follow the skill and lists the skills its body links (`skill_block`). A reply of
+    another kind, a frontmatter-only read and a page below full release carry none.
+    """
+    body, frontmatter, path = result.get("body"), result.get("frontmatter"), result.get("path")
+    if (
+        not isinstance(body, str)
+        or not isinstance(frontmatter, Mapping)
+        or not isinstance(path, str)
+        or result.get("release_level", egress_module.LEVEL_FULL) != egress_module.LEVEL_FULL
+    ):
+        return result
+    try:
+        block = skill_block_module.for_page(vault_root, path, frontmatter, body, purpose=purpose)
+    except Exception:  # noqa: BLE001 - a skill block never breaks a page read; the page is served without it
+        log.debug("skill block: page read block unavailable", exc_info=True)
+        return result
+    return result if block is None else {**result, "skill": block}
+
 
 #: Citations a page read lists before it offers `more`; a page cited by many rows stays a small read.
 _CITED_BY_LIMIT = 10

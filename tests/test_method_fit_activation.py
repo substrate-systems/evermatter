@@ -221,3 +221,48 @@ def test_an_unreadable_carrier_index_costs_the_judgment_not_the_turn(vault: Path
     packet = _activate(vault, turn=TURN, max_chars=6000)
     assert packet["task_context"]["method_fit"]["state"] == "unavailable"
     assert packet["task_context"]["state"] != "unavailable"
+
+
+def _seed_two_skills(vault: Path, status: str = "") -> None:
+    """The kiln skill, whose last step links a second skill that carries `status`."""
+    _write(
+        vault, SKILL,
+        "---\nname: kiln-firing\ndescription: Fire bisque and glaze loads safely and log the result.\n---\n\n"
+        + SKILL_BODY + "4. Run [[Skills/cone-check/SKILL]] on the result.\n",
+    )
+    state = f"status: {status}\n" if status else ""
+    _write(
+        vault, "Knowledge Base/Skills/cone-check/SKILL.md",
+        f"---\nname: cone-check\ndescription: Check a cone result against the firing log.\n{state}---\n\n1. Compare.\n",
+    )
+    _seed_structure(vault)
+    _built(vault).close()
+    lexstore.ensure_fresh(vault)
+
+
+def test_a_selected_skill_carries_how_to_follow_it_and_the_skill_it_links(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The follow text must arrive with the contract: a turn that never reads the page still needs the ask to report steps."""
+    from exomem import skill_block
+
+    _seed_two_skills(vault)
+    _judge(monkeypatch, {"methods": ["kiln-firing"]})
+
+    (method,) = _selected(_activate(vault, turn=TURN, max_chars=6000))
+
+    assert method["skill"] == {
+        "follow": skill_block.FOLLOW,
+        "skills": [{"name": "cone-check", "ref": "Knowledge Base/Skills/cone-check/SKILL.md"}],
+    }
+
+
+def test_a_switched_off_skill_is_not_offered_to_the_judgment_or_served_as_a_method(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _seed_two_skills(vault, status="archived")
+    offered = _judge(monkeypatch, {"methods": ["cone-check"]})
+
+    packet = _activate(vault, turn=TURN, max_chars=6000)
+
+    assert [method["label"] for method in offered if method["label"].startswith("cone")] == []
+    assert any(method["label"] == "kiln-firing" for method in offered)
+    assert _selected(packet) == []
