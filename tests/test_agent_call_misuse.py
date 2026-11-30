@@ -84,21 +84,63 @@ def test_a_text_query_on_query_records_is_pointed_to_search_memory(build) -> Non
     assert "candidates" not in error, "the other tool answers it, so this tool's first fields would only mislead"
 
 
-def test_the_reply_field_name_id_is_pointed_to_record_first_with_no_retry_while_other_text_fields_are_free(build) -> None:  # noqa: F811
-    call = {"collection": "Workouts", "changes": {"distance_km": 12.4}, "why": "Watch sync was wrong"}
+_EDIT = {"collection": "Workouts", "changes": {"distance_km": 12.4}, "why": "Sync"}
+#: Calls that are complete but for one unknown field that no declared field is spelled close to. A retry
+#: would send a call the agent did not mean (a preview committed, a page lost), so none gets a `retry`.
+NO_RETRY = {
+    "edit_record dry_run": ("edit_record", {**_EDIT, "record": "abcdefg.abcd", "dry_run": True}, "dry_run"),
+    "add_record validate_only": (
+        "add_record", {"collection": "Workouts", "item": {"title": "Run"}, "why": "Log it", "validate_only": True}, "validate_only"),
+    "query_records page": ("query_records", {"collection": "Workouts", "page": 2}, "page"),
+    "query_records offset": ("query_records", {"collection": "Workouts", "offset": 50}, "offset"),
+    "edit_record id": ("edit_record", {**_EDIT, "id": "abcdefg.abcd"}, "id"),
+}
+
+
+def test_a_flag_or_a_paging_field_under_an_unknown_name_gets_no_retry(build) -> None:  # noqa: F811
+    async def scenario(client):
+        return {case: await _call(client, tool, call) for case, (tool, call, _) in NO_RETRY.items()}
+
+    for case, reply in _session(build(), scenario).items():
+        error = reply["error"]
+        unknown = NO_RETRY[case][2]
+        assert error["code"] == "INVALID_ARGUMENT", (case, error)
+        assert f"`{unknown}` is not a field of this tool" in error["message"], (case, error)
+        assert "retry" not in error, (case, error)
+
+
+def test_a_misspelled_field_gets_its_close_match_first_and_no_same_type_fields(build) -> None:  # noqa: F811
+    async def scenario(client):
+        # `why` is missing too, so the refusal has no retry and `candidates` is the whole pointer.
+        return await _call(client, "add_record", {"collection": "Workouts", "item": {"title": "Run"}, "sensitvity": "health"})
+
+    error = _session(build(), scenario)["error"]
+
+    assert error["candidates"] == ["sensitivity"], error
+    assert "`sensitivity`" in error["message"] and "`why`" in error["message"], error
+
+
+def test_a_misspelled_field_with_one_close_match_keeps_its_retry(build) -> None:  # noqa: F811
+    async def scenario(client):
+        return await _call(client, "query_records", {"collection": "Workouts", "limt": 5})
+
+    error = _session(build(), scenario)["error"]
+
+    assert error["retry"] == {"tool": "query_records", "arguments": {"limit": 5, "limt": None}}, error
+
+
+def test_a_field_that_many_tools_declare_names_three_and_counts_the_rest(build) -> None:  # noqa: F811
+    others = [name for name, tool in TOOLS.items() if name != "edit_record" and "limit" in tool.model.model_fields]
+    call = {"collection": "Workouts", "record": "abcdefg.abcd", "changes": {"distance_km": 12.4}, "why": "Sync", "limit": 5}
 
     async def scenario(client):
-        named = await _call(client, "edit_record", {**call, "id": "abcdefg.abcd"})
-        # `why` is missing too, so two required fields take the text and `record` is no longer first by itself.
-        both = await _call(client, "edit_record", {"collection": "Workouts", "changes": call["changes"], "id": "abcdefg.abcd"})
-        return named, both
+        return await _call(client, "edit_record", call)
 
-    named, both = _session(build(), scenario)
+    error = _session(build(), scenario)["error"]
 
-    assert named["error"]["candidates"][0] == "record", named
-    assert "retry" not in named["error"], "`body` and `held` take text too, so the type alone does not decide"
-    assert both["error"]["candidates"][:2] == ["record", "why"], both
-    assert "retry" not in both["error"], both
+    assert len(others) > 3, "the case needs a field that more than three tools declare"
+    assert f"{', '.join(others[:3])} and {len(others) - 3} more take `limit`" in error["message"], error
+    assert "retry" not in error and "candidates" not in error, error
 
 
 def test_a_note_under_an_unknown_name_is_never_moved_into_why_by_a_retry(build) -> None:  # noqa: F811
@@ -116,7 +158,7 @@ def test_a_note_under_an_unknown_name_is_never_moved_into_why_by_a_retry(build) 
         assert note not in str(error), "the caller's value is not echoed"
 
 
-def test_a_note_that_other_tools_take_is_pointed_to_them_and_lists_no_field_of_this_tool(build) -> None:  # noqa: F811
+def test_a_note_that_other_tools_take_is_pointed_to_them_and_lists_no_candidate_of_this_tool(build) -> None:  # noqa: F811
     async def scenario(client):
         return await _call(client, "edit_record", {
             "collection": "Workouts", "record": "abcdefg.abcd", "changes": {"distance_km": 12.4},
@@ -125,20 +167,7 @@ def test_a_note_that_other_tools_take_is_pointed_to_them_and_lists_no_field_of_t
     error = _session(build(), scenario)["error"]
 
     assert "add_observation, edit_note, supersede_note take `note`" in error["message"], error
-    assert "In this tool" not in error["message"] and "candidates" not in error, error
-
-
-def test_an_unknown_text_field_that_no_tool_takes_names_every_free_text_field_required_first(build) -> None:  # noqa: F811
-    async def scenario(client):
-        return await _call(client, "edit_record", {
-            "collection": "Workouts", "record": "abcdefg.abcd", "changes": {"distance_km": 12.4},
-            "remark": "Felt strong"})
-
-    error = _session(build(), scenario)["error"]
-
-    assert error["candidates"][0] == "why", error
-    assert {"body", "held"} <= set(error["candidates"]), error
-    assert "retry" not in error, error
+    assert "candidates" not in error, "the other tools answer it, so this tool's first fields would only mislead"
 
 
 def test_a_record_key_is_refused_before_queueing_while_the_store_is_busy(served, service, monkeypatch) -> None:  # noqa: F811

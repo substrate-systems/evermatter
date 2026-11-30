@@ -2,9 +2,10 @@
 
 One reply names every problem, so one retry fixes them all: each missing field, each unknown field,
 and the first other error of each remaining field, in the tool's own field names. An unknown field
-is pointed to where it belongs. The pointer reads only the declared fields of the typed tools and
-the type of the caller's value: no word list or pattern decides what a field name meant. A type says
-nothing about meaning, so `retry` moves a value only into the one free field that takes its type.
+is pointed to where it belongs. The pointer reads only the declared field names of the typed tools:
+another tool that declares the exact name, else this tool's close spellings. No word list or pattern
+decides what a name meant, and a value's type never picks a field. `retry` moves a value only when
+exactly one declared field is spelled close to its name.
 """
 
 from __future__ import annotations
@@ -24,10 +25,9 @@ if TYPE_CHECKING:
 _MISSING, _EXTRA = "missing", "extra_forbidden"
 #: The most problems of one kind that a refusal lists. A union reports one error per member it tried.
 _MAX_LISTED = 8
-#: The most other tools that a refusal names for one field. A field that more tools declare (`detail`)
-#: says nothing about where a value belongs.
+#: The most other tools that a refusal names for one field; the rest are counted ("and N more").
 _MAX_TOOLS = 3
-#: The most fields of this tool that a refusal names for a value that no other tool takes.
+#: The most fields of this tool that a refusal offers as candidates.
 _MAX_FIELDS = 5
 
 
@@ -56,7 +56,7 @@ def refusal(
     sentences: list[str] = []
     if missing:
         sentences.append(f"{names(missing[:_MAX_LISTED])} {'is' if len(missing) == 1 else 'are'} required.")
-    pointers = {key: _pointer(tool, tools, key, body.get(key), body) for key in unknown[:_MAX_LISTED]}
+    pointers = {key: _pointer(tool, tools, key, body) for key in unknown[:_MAX_LISTED]}
     for key, pointer in pointers.items():
         sentences.extend(pointer.sentences(key))
     if nested:
@@ -81,60 +81,42 @@ def refusal(
 
 
 class _Pointer:
-    """Where one unknown field's value belongs: a field of this tool, other tools, or nowhere known."""
+    """Where one unknown field's value belongs: another tool, a close spelling in this tool, or nowhere known."""
 
-    def __init__(
-        self, typed: list[str], move: str | None, wrapped: bool, tools: list[str], close: list[str], known: list[str],
-    ) -> None:
-        #: The fields of this tool that a refusal names for the value, ranked.
-        self.typed = typed
-        #: The one free field that takes the value by type, so a retry may move it there; else None.
-        self.move = move
-        #: The value goes in a one-item list.
-        self.wrapped = wrapped
-        #: Other tools that declare this field name and take the value.
+    def __init__(self, tools: list[str], close: list[str], known: list[str], move: str | None, wrapped: bool) -> None:
+        #: Other typed tools that declare this exact field name, in table order.
         self.tools = tools
+        #: This tool's declared fields spelled close to the name, best first. Empty when another tool answers.
         self.close = close
+        #: The one close field that a retry may move the value to, else None.
+        self.move = move
+        #: The value goes in a one-item list, because the field takes a list.
+        self.wrapped = wrapped
         #: The fields a refusal offers as candidates. A tool named for the field answers it, so none else is listed.
-        self.fields = typed or ([] if tools else close or known[:_MAX_FIELDS])
+        self.fields = [] if tools else close or known[:_MAX_FIELDS]
 
     def sentences(self, key: str) -> list[str]:
         lines = [f"`{key}` is not a field of this tool."]
         if self.tools:
-            lines.append(f"{', '.join(self.tools)} {'takes' if len(self.tools) == 1 else 'take'} `{key}`.")
-        if self.typed and self.move is None:
-            lines.append(f"In this tool, {names(self.typed)} {'takes' if len(self.typed) == 1 else 'take'} that type of value.")
-        elif self.typed:
-            lines.append(f"`{self.typed[0]}` takes it {'as a list' if self.wrapped else 'as it is'}.")
+            more = len(self.tools) - _MAX_TOOLS
+            listed = ", ".join(self.tools[:_MAX_TOOLS]) + (f" and {more} more" if more > 0 else "")
+            lines.append(f"{listed} {'takes' if len(self.tools) == 1 else 'take'} `{key}`.")
         elif self.close:
-            lines.append(f"The nearest fields are {names(self.close)}.")
+            nearest = f"The nearest {'field is' if len(self.close) == 1 else 'fields are'} {names(self.close)}"
+            lines.append(f"{nearest}, which takes a list." if self.wrapped else f"{nearest}.")
         return lines
 
 
-def _pointer(
-    tool: WireTool, tools: Mapping[str, WireTool], key: str, value: Any, body: Mapping[str, Any],
-) -> _Pointer:
-    """The place for `value` of unknown field `key`, from declared field names and the value's type."""
-    model = tool.model
-    bags = {route.bag for route in tool.routes if route.bag}
-    free = [field for field in model.model_fields if field not in body and field not in bags]
-    fits = {field: shape for field in free if (shape := _takes(model, field, value)) is not None}
-    elsewhere = [
-        other.name for other in tools.values()
-        if other.name != tool.name and key in other.model.model_fields and _takes(other.model, key, value) is not None
-    ]
-    elsewhere = elsewhere if len(elsewhere) <= _MAX_TOOLS else []
-    known = sorted(model.model_fields)
+def _pointer(tool: WireTool, tools: Mapping[str, WireTool], key: str, body: Mapping[str, Any]) -> _Pointer:
+    """The place for unknown field `key`, from declared field names alone."""
+    elsewhere = [other.name for other in tools.values() if other.name != tool.name and key in other.model.model_fields]
+    known = sorted(tool.model.model_fields)
+    # The exact name of another tool's field answers the question, so this tool's spellings are not offered.
+    # difflib over the tool's own declared names reads a closed set that the schema fixes, not what a name meant.
     close = [] if elsewhere else get_close_matches(key, known, n=3)
-    # The other tools named for this field answer it, and this tool's same-type fields would only add noise,
-    # so none is named. With no tool named, every free field of this tool that takes the type is named, a
-    # required one that the call lacks first.
-    needed = [field for field in fits if model.model_fields[field].is_required()]
-    typed = [] if elsewhere else [*needed, *(field for field in fits if field not in needed)][:_MAX_FIELDS]
-    # A type says nothing about meaning, so a retry moves the value only where no other free field takes its
-    # type: with a second text field free, a `note` would land in `why` as the audit reason and leave the row.
-    move = typed[0] if typed and len(fits) == 1 else None
-    return _Pointer(typed, move, any(fits[f] == "list" for f in typed), elsewhere, close, known)
+    shape = _takes(tool.model, close[0], body[key]) if len(close) == 1 and close[0] not in body else None
+    move = close[0] if shape is not None and body[key] is not None else None
+    return _Pointer(elsewhere, close, known, move, shape == "list")
 
 
 @cache
@@ -144,7 +126,10 @@ def _adapter(model: type[BaseModel], field: str) -> TypeAdapter:
 
 
 def _takes(model: type[BaseModel], field: str, value: Any) -> str | None:
-    """`direct` when the field takes `value`, `list` when it takes it as a one-item list, else None."""
+    """`direct` when the field takes `value`, `list` when it takes it as a one-item list, else None.
+
+    The field is already chosen by spelling; this only decides whether the moved value needs a list around it.
+    """
     adapter = _adapter(model, field)
     for shape, candidate in (("direct", value), ("list", [value])):
         try:
@@ -156,7 +141,7 @@ def _takes(model: type[BaseModel], field: str, value: Any) -> str | None:
 
 
 def _move(tool: WireTool, body: Mapping[str, Any], pointers: Mapping[str, _Pointer]) -> dict[str, Any] | None:
-    """The changes that move every pointed unknown field to the one free field of this tool that takes it, else None.
+    """The changes that move every unknown field to its one close field of this tool, else None.
 
     It is a retry only when the moved call is valid, so `retry` stays the call that can succeed: a field
     that is still missing, or an unknown field that no pointer covers, makes the moved call invalid.

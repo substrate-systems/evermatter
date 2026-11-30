@@ -204,8 +204,8 @@ def _not_a_record_key(written_by: str, queried_by: str) -> AfterValidator:
         if is_record_key(value):
             raise PydanticCustomError(
                 "record_key",
-                f"this is the record's key; pass the row `id` from the {written_by} reply, or the row's "
-                f"{ID_SLOT_RULE} from {queried_by}; nothing was saved",
+                "this looks like a record key or another memory id; pass the row `id` from the "
+                f"{written_by} reply, or the row's {ID_SLOT_RULE} from {queried_by}; nothing was saved",
             )
         return value
 
