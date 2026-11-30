@@ -102,12 +102,12 @@ def generic_choice(
     candidate: dict[str, Any],
     options: list[dict[str, Any]],
     *,
-    plain_link: bool = True,
+    plain_link: Callable[[], bool] | None = None,
 ) -> dict[str, Any] | None:
     """The fields a generated candidate shows in place of the generic relation; None for any other.
 
-    `plain_link` is false for a candidate between two entities, which offers no plain link
-    (`RelationFit.plain_link_allowed`).
+    `plain_link` answers whether the candidate offers the plain link; it is asked only for a
+    generic candidate, because the answer reads both pages (`RelationFit.plain_link_allowed`).
 
     Such a candidate names no relation and no bullet: it shows the ranked specific options and
     the plain link, and accepting it takes one of them. The generic relation stays on the
@@ -119,7 +119,7 @@ def generic_choice(
         "relation_type": None,
         "bullet": None,
         "options": options,
-        "plain_link": registry.link_key if plain_link else None,
+        "plain_link": registry.link_key if plain_link is None or plain_link() else None,
     }
 
 
@@ -1056,7 +1056,7 @@ def _enrich(
         fit.registry(page),
         candidate,
         fit.options(candidate, source_page=page),
-        plain_link=fit.plain_link_allowed(candidate, source_page=page),
+        plain_link=lambda: fit.plain_link_allowed(candidate, source_page=page),
     )
     item.update(generic if generic is not None else {"bullet": _bullet(candidate)})
     return item

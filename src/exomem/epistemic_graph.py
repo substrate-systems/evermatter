@@ -12172,7 +12172,7 @@ class EpistemicGraphIndex:
                     selected_registries[source],
                     candidate,
                     fit.options(candidate, registry=selected_registries[source]),
-                    plain_link=fit.plain_link_allowed(candidate),
+                    plain_link=lambda candidate=candidate: fit.plain_link_allowed(candidate),
                 )
                 if generic is not None:
                     item.update({**generic, "relation_label": None})
@@ -13569,7 +13569,10 @@ def suggest_relations(
             ),
         }
         generic = relation_queue.generic_choice(
-            registry, candidate, fit.options(candidate), plain_link=fit.plain_link_allowed(candidate)
+            registry,
+            candidate,
+            fit.options(candidate),
+            plain_link=lambda candidate=candidate: fit.plain_link_allowed(candidate),
         )
         if generic is not None:
             entry.update({**generic, "relation_label": None})
