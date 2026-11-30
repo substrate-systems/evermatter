@@ -18,6 +18,26 @@ from .. import vault
 from . import availability, mode, ownership, read
 
 
+def stored(vault_root: Path, rel: str) -> bool:
+    """Whether the store holds a page, or a binary record, at ``rel``: its rows answer, not the disk."""
+    kind = ownership.classify(rel)
+    if kind is ownership.Ownership.NONE:
+        return False
+    with read.snapshot(vault_root) as view:
+        if kind is ownership.Ownership.PAGE:
+            return view.page_meta(rel) is not None
+        return view.binary(rel) is not None
+
+
+def _on_disk(vault_root: Path, rel: str) -> bool:
+    """Whether the disk has a file at ``rel``, for a path whose bytes the disk can hold: a binary
+    that the importer has not recorded yet, or a path that the store does not own. A page's file
+    is never the page: the projection trails the store."""
+    if ownership.classify(rel) is ownership.Ownership.PAGE:
+        return False
+    return (Path(vault_root) / rel).exists()
+
+
 def holds(vault_root: Path, rel: str) -> bool:
     """Whether the vault has a file at ``rel``, as the store sees it.
 
@@ -26,21 +46,16 @@ def holds(vault_root: Path, rel: str) -> bool:
     the store records it or the disk has it, because binary bytes are written to disk first and the
     importer records them later. A path the store does not own is the disk's.
     """
-    kind = ownership.classify(rel)
-    if kind is not ownership.Ownership.NONE:
-        with read.snapshot(vault_root) as view:
-            if kind is ownership.Ownership.PAGE:
-                return view.page_meta(rel) is not None
-            if view.binary(rel) is not None:
-                return True
-    return (Path(vault_root) / rel).exists()
+    return stored(vault_root, rel) or _on_disk(vault_root, rel)
 
 
 def resolve_existing(vault_root: Path, path: str) -> tuple[Path, str]:
     """``resolve_under_vault`` for an existing file, with the store's answer for a page.
 
     It raises the ``VaultPathError`` that the disk form raises: NOT_FOUND for an absent page and
-    for a withheld one, whose text is the same, and NOT_A_FILE for a folder.
+    for a withheld one, whose text is the same, and NOT_A_FILE for a folder. A path that the store
+    holds a page or a binary record at is a file: only a file that the store does not hold is
+    asked of the disk.
     """
     resolution = vault.resolve_under_vault(
         vault_root, path, refuse_withheld=True, return_details=True
@@ -50,9 +65,10 @@ def resolve_existing(vault_root: Path, path: str) -> tuple[Path, str]:
     withheld = vault._write_target_withheld(
         vault_root, resolution.resolved, Path(vault_root).resolve()
     )
-    if withheld or not holds(vault_root, rel):
+    in_store = not withheld and stored(vault_root, rel)
+    if withheld or not (in_store or _on_disk(vault_root, rel)):
         raise vault.VaultPathError(code="NOT_FOUND", reason=vault.missing_path_reason(rel))
-    if resolution.candidate.exists() and not resolution.candidate.is_file():
+    if not in_store and resolution.candidate.exists() and not resolution.candidate.is_file():
         raise vault.VaultPathError(code="NOT_A_FILE", reason=f"path is not a regular file: {rel}")
     return resolution.candidate, rel
 
@@ -77,8 +93,9 @@ def inbound_links(vault_root: Path, rels: Iterable[str]) -> dict[str, InboundChe
     The rows answer for every page that the store holds and every file that the importer's sweep
     reached, as of the snapshot, by the file index's own rule (``vault.store_inbound_wikilinks``),
     with line and context: a page that has no file yet counts, and a file that a queued delete has
-    not removed yet does not. A file with no rows (a note that nothing has imported or swept yet)
-    is read off the disk, and a bare ``[[name]]`` in it counts even when another page shares the
+    not removed yet does not. The walk leaves out every stored page's file unstatted. A file with
+    no rows (a note that nothing has imported or swept yet) is read off the disk, and a bare
+    ``[[name]]`` in it counts even when another page shares the
     name. Such a note outside what the store owns counts as a link; one in the Knowledge Base goes
     to ``unimported``. Each wrong count costs one ``force_orphan``. ``bound`` is every page that
     the rows name: the commit binds the same rule (``write.check``) and refuses a link from a page
@@ -97,7 +114,15 @@ def inbound_links(vault_root: Path, rels: Iterable[str]) -> dict[str, InboundChe
     unimported: dict[str, list[vault.InboundLink]] = {rel: [] for rel in targets}
     with read.snapshot(root) as view:
         links = vault.store_inbound_wikilinks(view.connection, targets)
-        candidates = {vault.relative_posix(path, root): path for path in vault.walk_vault_md(root)}
+        # The rows answer for each stored page, so the walk leaves out their files unstatted: it
+        # lists only what the store holds no page for.
+        held = view.page_paths()
+        candidates = {
+            vault.relative_posix(path, root): path
+            for path in vault.walk_vault_md(
+                root, skip=lambda child: vault.relative_posix(child, root) in held
+            )
+        }
         derived = vault.store_inbound_sources(view.connection, candidates)
     bound = {rel: frozenset(link.path for link in links[rel]) for rel in targets}
     for source, path in candidates.items():
@@ -156,9 +181,28 @@ def caller_is_owner(vault_root: Path) -> bool:
 
 #: The reasons a store form refuses, each named once for the page and the folder forms.
 _LINKED = "the folder holds a symbolic link, which a folder write does not follow; remove it"
-_NOT_HELD = (
-    "the folder holds a Markdown file that the store holds no page for, and moving the folder "
-    "would leave it behind; retry once the store has imported or removed it"
+
+#: What a Markdown file below a folder that the store holds no page for is waiting on, most blocking
+#: first, with the one action that clears it. The first two are the store's own states
+#: (``store_held`` and ``store_projection_queue``); the third is a file that nothing has imported.
+_UNSETTLED = (
+    (
+        "is held for your decision as an outside change",
+        "Resolve the held item (mode held-resolve, keep-mine or keep-store), then repeat {operation}.",
+    ),
+    (
+        "belongs to a page that the store has removed or moved, and the projector has not yet "
+        "deleted its old file",
+        "Repeat {operation} after the projector has run.",
+    ),
+    (
+        "has not been imported yet",
+        "Repeat {operation} after the next import sweep has imported it.",
+    ),
+)
+_UNSETTLED_FOR_OTHERS = (
+    "is no stored page yet",
+    "Repeat {operation} later; if it still refuses, ask the vault owner.",
 )
 
 
@@ -211,9 +255,9 @@ def folder_files(
     by name once, and only names are read. A Markdown file there is a stored page's projection,
     which moves with its page, or a file that the store holds no page for: a note that nothing
     has imported yet, or a page's old file that the projector has not removed yet. Moving the
-    folder would leave it behind while the call reports the folder moved, so it refuses as
-    ``operation``'s unrouted error; a wrong refusal lasts until the importer or the projector
-    runs. A symbolic link below the folder raises ``error_class`` with RESERVED_PATH, as file
+    folder would leave it behind while the call reports the folder moved, so it refuses
+    (``availability.FOLDER_UNSETTLED``), naming what the file waits on; a wrong refusal lasts
+    until the importer or the projector runs. A symbolic link below the folder raises ``error_class`` with RESERVED_PATH, as file
     mode's folder read refuses one: neither form follows a link out of the folder or leaves it
     behind. A binary that the store records and the disk no longer holds raises ``failed_code``,
     which names the file to a caller that may see it; the importer's next sweep drops the record.
@@ -233,7 +277,7 @@ def folder_files(
             parent = parent.rpartition("/")[0]
     files: set[str] = set()
     folders: list[str] = []
-    unheld = False
+    unheld: list[str] = []
     inside = 0
     pending = [folder]
     while pending:
@@ -255,11 +299,12 @@ def folder_files(
                     folders.append(rel)
                     inside += sum(len(names) for _dir, _dirs, names in os.walk(entry.path))
             elif ownership.classify(rel) is ownership.Ownership.PAGE:
-                unheld = unheld or rel not in pages
+                if rel not in pages:
+                    unheld.append(rel)
             else:
                 files.add(rel)
     if unheld:
-        raise availability.unrouted(operation, _NOT_HELD)
+        raise _unsettled(root, view, operation, sorted(unheld))
     if evicted is not None:
         files.update(rel for rel in recorded if rel not in files and evicted(rel))
     gone = [rel for rel in recorded if rel not in files]
@@ -270,13 +315,86 @@ def folder_files(
     )
 
 
-def _gone_reason(vault_root: Path, gone: list[str]) -> str:
-    """Why a folder write refused a binary record whose file is gone, naming only what the caller
-    may see."""
+def _unsettled(vault_root: Path, view: read.StoreSnapshot, operation: str, rels: list[str]):
+    """The refusal of a folder write that would leave behind a Markdown file below the folder that
+    the store holds no page for, by what that file waits on.
+
+    Moving the folder would leave the file behind while the call reports the folder moved. The
+    owner hears the most blocking state of ``rels``, the file's name and the one action that clears
+    it. A restricted caller hears only that a file is no stored page yet: it learns neither a name
+    nor a held change.
+    """
+    from ..cli_ops import OpError
+
+    if not caller_is_owner(vault_root):
+        waiting, action = _UNSETTLED_FOR_OTHERS
+        return OpError(
+            availability.FOLDER_UNSETTLED,
+            f"{operation} would leave a Markdown file below the folder behind: it {waiting}.",
+            action.format(operation=operation),
+        )
+    states: dict[str, int] = {}
+    for start in range(0, len(rels), read.KEYS_PER_QUERY):
+        batch = rels[start : start + read.KEYS_PER_QUERY]
+        within = ", ".join("?" * len(batch))
+        held = view.connection.execute(f"SELECT path FROM store_held WHERE path IN ({within})", batch)
+        queued = view.connection.execute(
+            "SELECT path FROM store_projection_queue "
+            f"WHERE operation = 'delete' AND path IN ({within}) "
+            "UNION SELECT from_path FROM store_projection_queue "
+            f"WHERE operation = 'move' AND from_path IN ({within})",
+            [*batch, *batch],
+        )
+        for (path,) in held:
+            states[path] = 0
+        for (path,) in queued:
+            states.setdefault(path, 1)
+    # A file that neither table names has not been imported, the last state.
+    state = min(states.get(rel, len(_UNSETTLED) - 1) for rel in rels)
+    named = next(rel for rel in rels if states.get(rel, len(_UNSETTLED) - 1) == state)
+    waiting, action = _UNSETTLED[state]
+    message = f"{operation} would leave {named} behind: it {waiting}."
+    if len(rels) > 1:
+        message += f" {len(rels) - 1} other Markdown files below the folder are no stored pages either."
+    return OpError(availability.FOLDER_UNSETTLED, message, action.format(operation=operation))
+
+
+def _first_visible(vault_root: Path, rels: Iterable[str]) -> str | None:
+    """The first of ``rels`` that the caller may see, or None: a refusal names only that one."""
     from ..governance import egress
 
     visible = egress.restricted_release_filter(vault_root)
-    shown = next((rel for rel in gone if visible is None or visible(rel)), None)
+    return next((rel for rel in rels if visible is None or visible(rel)), None)
+
+
+def refuse_text_pages_below(vault_root: Path, operation: str, pages: Iterable[str]) -> None:
+    """Refuse a folder trash that holds a page that is not Markdown, which only a trash of the file
+    itself carries (``refuse_kind_change``).
+
+    The folder's pages move to the trash as pages, and a trash path that is not Markdown is a
+    binary's, so the commit would refuse after the preflight. It names the file, to the callers who
+    may see it, and the one action that clears it. It reads nothing.
+    """
+    from ..cli_ops import OpError
+
+    text_pages = [
+        rel for rel in pages
+        if ownership.classify(rel) is ownership.Ownership.PAGE and not ownership.is_markdown(rel)
+    ]
+    if text_pages:
+        named = _first_visible(vault_root, text_pages) or "a file below the folder"
+        raise OpError(
+            availability.KIND_CHANGE,
+            f"{operation} cannot move {named} with its folder: the store holds it as page text that "
+            "is not Markdown, and only a trash of the file itself carries such a file.",
+            f"Trash {named} with delete_file, then repeat {operation}.",
+        )
+
+
+def _gone_reason(vault_root: Path, gone: list[str]) -> str:
+    """Why a folder write refused a binary record whose file is gone, naming only what the caller
+    may see."""
+    shown = _first_visible(vault_root, gone)
     named = "a file below the folder" if shown is None else shown
     more = f" and {len(gone) - 1} more" if len(gone) > 1 else ""
     return (
@@ -349,36 +467,93 @@ def relative(vault_root: Path, path: str) -> str:
     return resolution.relative
 
 
-#: Why a store-mode move refuses an end that the store does not own.
-_CROSSES = "a move between a path that the store holds and one it does not has no store form"
-#: Why a store-mode move refuses to change what kind of file the store holds at its ends.
-_KIND_CHANGES = (
-    "a move between a page's path and a binary's path has no store form: the store holds a "
-    "page's bytes, and a binary's stay on disk"
-)
-
-
 def refuse_kind_change(operation: str, source: str, destination: str) -> None:
-    """Refuse a store-mode move whose ends the store holds as different kinds of file.
+    """Refuse a store-mode move that the store has no form for, by the end to change.
 
-    A page moves in the store and a binary on disk, so neither form turns one into the other (a
-    schema overlay file taken to the trash, say). It reads nothing: a path's owner is a rule on
-    its name.
+    A page's bytes live in the store and a binary's stay on disk, so a move between the two is a
+    delete of one and a create of the other. The move form carries a Markdown page to a Markdown
+    page and a binary to a binary. A file that the store holds as a page without being Markdown (a
+    schema overlay file) has a store form only through a trash and its recovery (``delete_file``,
+    ``recover_from_trash``), so a move from one refuses too, to any destination. It reads nothing:
+    a path's owner is a rule on its name.
     """
-    if ownership.classify(source) is not ownership.classify(destination):
-        raise availability.unrouted(operation, _KIND_CHANGES)
+    from ..cli_ops import OpError
+
+    kinds = ownership.classify(source), ownership.classify(destination)
+    # A page that is not Markdown is the schema overlay's: the one page that file moves do not carry.
+    text_page = kinds[0] is ownership.Ownership.PAGE and not ownership.is_markdown(source)
+    if not text_page and kinds[0] is kinds[1] and (
+        kinds[0] is ownership.Ownership.BINARY or ownership.is_markdown(destination)
+    ):
+        return
+    if text_page:
+        what = (
+            f"{operation} cannot move {source}: the store holds it as page text that is not Markdown, "
+            "and only a trash and its recovery carry such a file."
+        )
+        action = (
+            f"Trash {source} with delete_file, then recover the entry with recover_from_trash, passing a "
+            f"restore_path in the {vault.SCHEMA_OVERLAY_DIRNAME} folder or a path that is not Markdown."
+        )
+    elif kinds[0] is ownership.Ownership.PAGE:
+        what = (
+            f"{operation} cannot move {source}, a page, to {destination}: a page moves only to a "
+            "Markdown name that the store holds as a page."
+        )
+        action = f"Give {destination} a Markdown name."
+    else:
+        what = (
+            f"{operation} cannot move {source}, a binary, to {destination}: a binary moves only to a "
+            "name that the store holds as a binary."
+        )
+        action = (
+            f"Give {destination} a name that is not Markdown and not in the {vault.SCHEMA_OVERLAY_DIRNAME} folder."
+        )
+    raise OpError(availability.KIND_CHANGE, what, action)
 
 
-def refuse_crossing(operation: str, rels: Iterable[str]) -> None:
-    """Refuse a store-mode move with an end at a vault-relative path that the store does not own.
+def refuse_crossing(
+    operation: str, pairs: Iterable[tuple[str, str]], *, copy_out: bool = False
+) -> None:
+    """Refuse a store-mode write that moves a file between a path that the store holds and one that
+    it does not, by the end that is outside and the action that works.
 
-    The store form moves a stored page from one path that the store owns to another. The commit
-    refuses any other path, but only after the preflight has judged the move and, for a recovery,
-    after its relation-review slots have committed. So a writer refuses here first, and its
-    validation refuses what its commit would. It reads nothing: a path's owner is a rule on its name.
+    The store form moves a stored page, or a binary it records, from one path that it owns to
+    another. A file that it does not own has no record to carry over, and a kill after the commit
+    would leave a page deleted whose file was never created, so a move across that line has no
+    safe store form. The commit refuses such a path too, but only after the preflight has judged
+    the write and, for a recovery, after its relation-review slots have committed, so a writer
+    refuses here first. A writer runs its reserved-path and view-path checks before this one, as
+    file mode does. It reads nothing: a path's owner is a rule on its name.
+
+    A move out of the store cannot be made by moving the file on disk (the store would keep the
+    page and hold the delete that the sweep finds), so ``copy_out`` names the one way to put a
+    file outside: copy it, then trash the stored one. A move into the store is the person's own
+    file move, which the next import sweep adopts.
     """
-    if any(ownership.classify(rel) is ownership.Ownership.NONE for rel in rels):
-        raise availability.unrouted(operation, _CROSSES)
+    from ..cli_ops import OpError
+
+    for source, destination in pairs:
+        kinds = ownership.classify(source), ownership.classify(destination)
+        if kinds[0] is ownership.Ownership.NONE:
+            raise OpError(
+                availability.PATH_UNOWNED,
+                f"{operation} cannot use {source}: the store holds no record of that file.",
+                f"Move {source} to a path that the store holds in the file system; the next import "
+                f"sweep adopts the file there, and {operation} can use it after that.",
+            )
+        if kinds[1] is ownership.Ownership.NONE:
+            action = "Choose a destination that the store holds."
+            if copy_out:
+                action += (
+                    f" To put the file outside the store, copy it to {destination} in the file "
+                    f"system, then trash {source} with delete_file."
+                )
+            raise OpError(
+                availability.PATH_UNOWNED,
+                f"{operation} cannot move {source} to {destination}: the store does not hold {destination}.",
+                action,
+            )
 
 
 def owns_any(

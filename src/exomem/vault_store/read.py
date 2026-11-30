@@ -278,6 +278,10 @@ class StoreSnapshot:
         """The paths in ``rels`` that the store holds a page at, read in a few queries."""
         return frozenset(path for path, in self._each(rels, "path"))
 
+    def page_paths(self) -> frozenset[str]:
+        """The path of every page that the store holds, in one query over the key."""
+        return frozenset(path for path, in self.connection.execute("SELECT path FROM store_pages"))
+
     def page_hashes(self, rels: Iterable[str]) -> dict[str, str]:
         """The SHA-256 of each page in ``rels`` that the store holds, read from the metadata index."""
         return dict(self._each(rels, "path, sha256", source=_META_FROM))
@@ -331,6 +335,22 @@ class StoreSnapshot:
                 (prefix, prefix + AFTER),
             )
         )
+
+    def folders_named(self, prefix: str, suffix: str) -> frozenset[str]:
+        """The folders below ``prefix`` whose name ends with ``suffix`` and that hold a page or a binary
+        record directly, selected in the query so that no other path leaves it."""
+        escaped = suffix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        rows = self.connection.execute(
+            "SELECT path FROM store_pages WHERE path >= ?1 AND path < ?2 AND path LIKE ?3 ESCAPE '\\' "
+            "UNION SELECT path FROM store_binaries WHERE path >= ?1 AND path < ?2 AND path LIKE ?3 ESCAPE '\\'",
+            (prefix, prefix + AFTER, f"%{escaped}/%"),
+        )
+        found = set()
+        for (path,) in rows:
+            folder, _, leaf = path.rpartition("/")
+            if folder.endswith(suffix) and leaf:
+                found.add(folder)
+        return frozenset(found)
 
     def holds_below(self, folder: str) -> bool:
         """Whether the store holds a page or a binary record whose path is below ``folder``."""
@@ -1282,7 +1302,7 @@ def served_lookup(vault_root: Path) -> Callable[[str], bool | None]:
     if not mode.store_mode_for_reads(root):
         return _not_served
     with snapshot(root) as view:
-        held = frozenset(row[0] for row in view.connection.execute("SELECT path FROM store_pages"))
+        held = view.page_paths()
     page = ownership.Ownership.PAGE
     return lambda rel: rel in held if ownership.classify(rel) is page else None
 
