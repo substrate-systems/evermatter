@@ -102,6 +102,11 @@ When the drainer applies an accepted `save_source` batch with kept originals, an
 - **THEN** the receipt settles failed, with each file's outcome, and reports that the stored files committed
 - **AND** dismissing the receipt releases its kept originals without an effect check
 
+#### Scenario: A retry that writes nothing keeps the stored files' outcomes
+
+- **WHEN** a later attempt of such a receipt fails before it writes anything, for example because the login that sent it has ended
+- **THEN** the receipt settles failed with that attempt's failure and each file's outcome, and reports that the stored files committed
+
 ### Requirement: Admission remains bounded under backlog
 
 The service SHALL bound accepted work by its configured open-save count and retained bytes. Attachment preparations SHALL reserve capacity before writing bytes and transfer it to the receipt at acceptance. A save beyond either bound SHALL receive a retryable refusal before acceptance. Existing receipts keep their order and report the reason while a temporary dependency keeps them waiting.

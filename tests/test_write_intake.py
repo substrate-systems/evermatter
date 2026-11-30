@@ -2724,6 +2724,44 @@ def test_a_partly_stored_batch_fails_with_each_files_outcome_after_the_head_wait
         f"figures of file-{n}".encode() for n in range(3))
 
 
+
+def test_a_partly_stored_batch_whose_login_ends_before_its_retry_still_names_the_files_it_stored(
+    vault: Path, tmp_path: Path, managers, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A retry that fails before it writes anything, here because the login ended, must not hide the three
+    files an earlier pass stored behind a failure that says nothing was saved."""
+    writer, holder = managers
+    caller, retry = _remote_owner(tmp_path, monkeypatch)
+    monkeypatch.setenv("EXOMEM_EARLY_WRITE_RECEIPTS", "1")
+    monkeypatch.setenv("EXOMEM_CAPTURE_WAIT_SECONDS", "0.5")
+    files = _stage_eight_files(monkeypatch, tmp_path)
+    hold = _Hold(holder, vault)
+    _hold_from_the_fourth_file(writer, hold, monkeypatch)
+
+    write_intake.start(vault)
+    try:
+        receipt = _accept_capture(vault, caller, retry, {
+            "title": "Quarterly figures", "source_type": "research-report", "files": files,
+        })
+        ref = receipt["queued_write"]["ref"]
+        deadline = time.monotonic() + _LAND_SECONDS
+        while "outcome" not in write_intake.read(vault, ref=ref)["queued_write"]:
+            assert time.monotonic() < deadline, "the batch never recorded its first three files"
+            time.sleep(0.1)
+        monkeypatch.setattr(write_intake, "login_state", lambda _principal: auth_sessions.OriginLogin.NOT_VALID)
+        failed = _wait_for_state(vault, ref, "failed")
+        summary = write_intake.read(vault, ref=ref)["user_summary"]
+    finally:
+        hold.release.set()
+        write_intake.stop(vault)
+        if hold.thread.ident is not None:
+            hold.thread.join(timeout=_HOLD_SECONDS)
+    assert failed["error"]["code"] == write_intake.LOGIN_REVOKED
+    assert failed["error"]["committed"] is True
+    assert [(file["file_id"], file["outcome"]) for file in failed["error"]["files"]] == [
+        (f"file-{n}", "stored") for n in range(3)] + [(f"file-{n}", "failed") for n in range(3, 8)]
+    assert summary.startswith("Partly saved: 3 of 8 files are stored.")
+
 def test_a_file_capture_past_its_call_time_commits_with_the_file_it_fetched(
     vault: Path, managers, drainer, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
