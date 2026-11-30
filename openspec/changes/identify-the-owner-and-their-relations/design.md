@@ -132,12 +132,12 @@ a role ("recruiter", "source-author"), and history or context ("former",
 - From then on, the skill teaches the agent to write both: the typed relation,
   with the full record of decision 5 when more is known, and the owner's
   words.
-- An upkeep item names a person page whose field is set and which has no
-  relation to the owner's page. It reads no words. The owner's dismissal of an
-  item holds, so a role-only page is asked about once.
+- One upkeep item lists, page by page, the person pages whose field is set and
+  which have no relation to the owner's page. It reads no words. The owner can
+  dismiss a page from the list, and the dismissal holds, so a role-only page is
+  asked about once.
 
-Cost: one migration, two records of one relation, and one upkeep item per
-person page without an owner relation. Result: the graph follows "my friends", and the owner's
+Cost: one migration, two records of one relation, and one grouped upkeep item. Result: the graph follows "my friends", and the owner's
 words and the kinship resolution stay as they are.
 
 ### Option 2, not chosen: keep the field as it is
@@ -190,6 +190,10 @@ example `- friend_of [[Owner name]]`.
 - The writer is on that page when it learns about the person.
 - The owner's page would otherwise take a write for every new person, and one
   hot page serialises writes.
+- When the owner's page is an organization, the relation is one whose
+  endpoints accept an organization, such as `works_at` or `member_of`. The
+  refusal menu already ranks relations by their endpoints, so a person relation
+  such as `friend_of` is not offered.
 - A directed relation names the person's end: the mother's page carries
   `parent_of [[Owner name]]`, and a manager's page carries
   `manages [[Owner name]]`. The graph stores one row per edge and no inverse
@@ -205,43 +209,56 @@ carries the relation, and each part of the record has one place:
 | Part | Where it goes | Example |
 |---|---|---|
 | The relation | `relations:` row | `colleague_of: [[Owner name]]` |
-| When it started | `as_of` | `2019` |
-| When it ended | `until`, or `until: unknown` | `2021-06` |
+| When it started | `as_of`, with `as_of_precision` | `2019-01-01`, `year` |
+| When it ended | `until`, with `until_precision` | `2021-06-30`, `month` |
 | How we know | an `evidenced_by` or `derived_from` row to the Source | `[[2025-03-14 call notes]]` |
-| How sure the owner is | the unit kind `belief`, with `credence` | `likely` |
 | The owner's own words and detail | the unit body | "former colleague; now a collaborator" |
+| How sure the owner is | a separate `## Belief` unit that `assesses` the relation unit | `credence: likely` |
 
 ```markdown
 ## Timeline event
+- id: worked-together
 - relations: colleague_of: [[Owner name]], evidenced_by: [[2025-03-14 call notes]]
-- as_of: 2019
-- until: 2021-06
+- as_of: 2019-01-01
+- as_of_precision: year
+- until: 2021-06-30
+- until_precision: month
 
 Worked together at a previous employer. The owner calls them "former colleague;
 now a collaborator".
 ```
 
-Three additions make this honest:
+`as_of` and `until` stay strict ISO dates, so every reader that parses them
+today stays safe. The two precision rows say how much of each date is known:
 
-- **Dates of any precision.** `as_of` and `until` accept a year (`2019`) or a
-  month (`2021-06`) as well as a day, and keep the precision they were given.
-  A read never pads `2019` to a day.
-- **Ended, date unknown.** `until: unknown` records a relation that has ended
-  at a time nobody recorded. It is history, not current, and a read says
-  "ended, date unknown". This is how an undated "former colleague" becomes an
-  edge.
-- **The edge keeps its unit.** An edge from a rich unit takes the unit's
-  `as_of` and `until`, and points to the unit. A read that returns the edge
-  shows the unit's dates, source, credence and words beside it.
+| Precision | Meaning | How a read shows `2021-06-30` |
+|---|---|---|
+| `day` (default) | The exact day | 30 June 2021 |
+| `month` | Only the month; the date is the month's last day for `until`, its first for `as_of` | June 2021 |
+| `year` | Only the year; the same rule by year | 2021 |
+| `on_or_before` | Only an upper bound; `until` only | ended by 30 June 2021 |
+
+An undated "former colleague" therefore becomes an edge: `until` is the date on
+which the owner said it was over, with `until_precision: on_or_before`. Nothing
+is invented, and the edge is history because its `until` is past. The closed set
+of precisions lives in a core vocabulary pack, and code implements each value.
+
+Doubt is its own unit. When the owner is unsure, a `## Belief` unit with
+`credence_holder`, `credence` and `assesses: [[#worked-together]]` assesses the
+relation unit. The relation itself stays in the dated unit, so it is current or
+history by its dates alone; a read shows the belief beside it.
+
+An edge from a rich unit takes the unit's `as_of` and `until` and their
+precision. The edge's source is already the unit, so a read that returns the
+edge can show the unit's source rows, words and any belief that assesses it.
 
 A relation that changes is two units, not one edited unit: "former colleague,
 now friend" is an ended `colleague_of` and a current `friend_of`. A unit that
 corrects an earlier one uses the existing unit-level `supersedes` row.
 
-A read treats an edge past its `until` date, or with `until: unknown`, as
-history: it still shows on the page, and it is not reported as a current
-relation. The `find` relation filter returns such an edge marked as history,
-so a caller sees both states.
+A read treats an edge past its `until` date as history: it still shows on the
+page, and it is not reported as a current relation. The `find` relation filter
+returns such an edge marked as history, so a caller sees both states.
 
 ### 6. Kin relations
 
@@ -273,7 +290,7 @@ of thousands of pages. Under option A the owner reference is one catalogue row,
 read like `stance`. The relation lookup in decision 3 is the existing `find`
 filter, which pages its results.
 
-Edge dates and the edge's unit pointer (decision 5) change the graph schema:
+Edge dates and their precision (decision 5) change the graph schema:
 `graph_edges` has no date columns today. The change bumps the graph sidecar's schema version, and each
 vault rebuilds its graph once on upgrade. The proof plan measures that rebuild
 on a generated vault of production size.
@@ -301,8 +318,9 @@ colleague", and "save that my sister Noor lives in Oslo". It passes when the
 answers follow the typed edges, and the saves write `colleague_of` on Sam's page
 and `sibling_of` on Noor's. Unit tests cover the uniqueness refusal, the
 `ambiguous` and `unknown` states, a directed kin relation read from the owner's
-side, an edge past `until`, an edge with `until: unknown`, a year-only date
-that a read does not pad, and a mark on an organization page. Under option 1 the run also asks "how is my
+side, an edge past `until`, an `on_or_before` end, a year-precision date that a
+read shows as a year, a belief that assesses a relation unit, and a mark on an
+organization page. Under option 1 the run also asks "how is my
 mother?" after the migration and passes when the kinship resolution still
 finds her.
 

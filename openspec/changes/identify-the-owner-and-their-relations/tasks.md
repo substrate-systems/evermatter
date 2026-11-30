@@ -7,8 +7,8 @@
 
 ## 2. The full record of a relation (decision 5)
 
-- [ ] 2.1 Accept year and year-month precision in `as_of` and `until`, and `until: unknown`; keep the written precision on read.
-- [ ] 2.2 Store the unit's dates and a unit pointer on each edge that a rich unit authors; bump the graph sidecar schema version.
+- [ ] 2.1 Add the core date-precision pack and the `as_of_precision` and `until_precision` unit rows; keep `as_of` and `until` strict ISO dates; show each date at its precision on read.
+- [ ] 2.2 Store the unit's dates and their precision on each edge that a rich unit authors; bump the graph sidecar schema version.
 - [ ] 2.3 Mark ended edges as history in reads and in the `find` relation filter.
 - [ ] 2.4 Measure the one-time graph rebuild on a generated vault of production size, before and after.
 
@@ -20,7 +20,8 @@
 
 - [ ] 4.1 Teach the owner's page, the relation direction, the full record and the `find` lookup in the skill scaffold's People section and relation guidance.
 - [ ] 4.2 Change the untyped-relation refusal remediation in `relation_barrier.py` to name the owner's page.
-- [ ] 4.3 Add the upkeep item for a person page whose `relationship` field is set and which has no relation to the owner's page; the owner's dismissal holds.
+- [ ] 4.3 Add one grouped upkeep item that lists person pages whose `relationship` field is set and which have no relation to the owner's page; a dismissed page stays dismissed.
+- [ ] 4.4 Teach the relations that fit an organization owner, and the belief unit that assesses a relation unit.
 
 ## 5. Migration of an existing vault
 

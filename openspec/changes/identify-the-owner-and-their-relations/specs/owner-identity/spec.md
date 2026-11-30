@@ -1,18 +1,18 @@
 ## ADDED Requirements
 
 ### Requirement: Evermatter Reports The Owner's Person Page
-Bootstrap and `recall_context` SHALL report `owner_page` to the owner audience: the title and stable reference of the one live person page that is the owner's, or else the state `unidentified`, `ambiguous` or `unknown`, never an empty value. A guest audience SHALL receive no `owner_page`.
+Bootstrap and `recall_context` SHALL report `owner_page` to the owner audience: the title and stable reference of the one live page that carries the self mark, or else the state `unidentified`, `ambiguous` or `unknown`, never an empty value. A guest audience SHALL receive no `owner_page`.
 
 #### Scenario: One owner page
-- **WHEN** exactly one live person page is the owner's
+- **WHEN** exactly one live page carries the self mark
 - **THEN** bootstrap reports `owner_page` with that page's title and reference
 
 #### Scenario: No owner page
-- **WHEN** no live person page is the owner's
+- **WHEN** no live page carries the self mark
 - **THEN** bootstrap reports `owner_page` as `unidentified` with the route that sets it
 
 #### Scenario: Two pages claim the identity
-- **WHEN** two live person pages claim to be the owner's
+- **WHEN** two live pages carry the self mark
 - **THEN** bootstrap reports `owner_page` as `ambiguous` and names both pages
 - **AND** an upkeep finding names both pages
 
@@ -28,7 +28,7 @@ Bootstrap and `recall_context` SHALL report `owner_page` to the owner audience: 
 An `unidentified` report SHALL name the route that sets the owner's page. An `ambiguous` report SHALL name every page that claims the identity, and Evermatter SHALL NOT choose one of them.
 
 #### Scenario: The ambiguous state names its pages
-- **WHEN** two live person pages claim the identity
+- **WHEN** two live pages carry the self mark
 - **THEN** the report names both pages and Evermatter uses neither as the owner's page
 
 ### Requirement: The Owner's Page Changes Only On The Owner's Confirmation
