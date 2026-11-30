@@ -162,7 +162,8 @@ def rewrite_before_projection(root: Path, writer, *, why: str, export_aliased: b
         "SELECT 1 FROM store_unit_aliases LIMIT 1",
     ).fetchone():
         return 0, []
-    derivation.drain(root, writer)
+    # The referrers need every due intent. The name walks do not, and file mode rebuilds their rows.
+    derivation.drain(root, writer, walk_names=False)
     if not referrer_review.ready(tx):
         raise OpError(read.DERIVED_BEHIND, "unit alias referrers are still being derived", "Retry rollback when the store is current.")
     ready = []

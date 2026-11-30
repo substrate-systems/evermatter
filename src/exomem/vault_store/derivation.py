@@ -611,12 +611,14 @@ class Drained:
 
 
 def drain(
-    root: Path, writer: CollectionWriter, *, deadline: float | None = None, from_revision: int = 0
+    root: Path, writer: CollectionWriter, *, deadline: float | None = None, from_revision: int = 0,
+    walk_names: bool = True,
 ) -> Drained:
     """Derive every due intent, a batch per transaction, until none is due or ``deadline`` passes.
 
     ``from_revision`` leaves the intents of older revisions to the store thread: a request derives
-    only the intents that it queued itself (``own_rows``).
+    only the intents that it queued itself (``own_rows``). ``walk_names`` False stops once no intent
+    is due and leaves the Entity name walks to the store thread, as a request does.
 
     A refusal to start a transaction (lease lost, store handed off) stops the drain and leaves every
     intent as it was. A batch that raises is rolled back and each of its intents is marked
@@ -641,7 +643,7 @@ def drain(
                 batch = _next_batch(writer, from_revision)
                 if not batch:
                     # A request derives only its own intents; the store thread walks the names.
-                    if from_revision or not _walk_name_mentions(root, writer, result):
+                    if from_revision or not walk_names or not _walk_name_mentions(root, writer, result):
                         break
                     if deadline is not None:
                         # One bounded step per stretch: a queued request or a new intent goes first.
