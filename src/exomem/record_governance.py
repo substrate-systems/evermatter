@@ -1616,8 +1616,9 @@ class _LinkProjector:
     def _as_wikilink(self, raw: str) -> bool:
         """Decide a bare value as the wikilink `[[raw]]`, as a write does, so a title saved before its page
         existed, or while two pages shared it, links once exactly one page this reader may see matches it."""
-        # These marks are wikilink and path syntax: inside `[[...]]` they would change what the value names.
-        if not raw or any(mark in raw for mark in "[]/\\"):
+        # These marks are wikilink and path syntax: inside `[[...]]` they would change what the value names
+        # (`|` would turn the rest into an alias).
+        if not raw or any(mark in raw for mark in "[]/\\|"):
             return False
         wikilink = f"[[{raw}]]"
         allowed = self._allowed(wikilink)
