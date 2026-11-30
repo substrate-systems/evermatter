@@ -1507,7 +1507,7 @@ def _apply_in_context(
     elif outcome[0] == QUEUED:
         if not _with_store_retry(lambda: _requeue(vault_root, claim, outcome[1], head_wait=head_wait)):
             _with_store_retry(lambda: _finish_gave_up(vault_root, claim, outcome[1]))
-    elif claim.progress is not None and (
+    elif (_stored_files(claim.progress) or (0, 0))[0] and (
         (len(outcome) > 3 and outcome[3]) or write_intake_access.failure_commit_status(outcome[2]) is False
     ):
         # This pass wrote nothing, so the files that earlier passes stored are the batch's whole effect.
@@ -1819,16 +1819,14 @@ def _gave_up_source_rest(result: Mapping[str, Any], busy: Sequence[int]) -> tupl
 
 def _failed_after_settled(claim: _Claim, code: str, refusal: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
     """A later pass's failure of a partly stored batch that proved it wrote nothing, with each file's outcome."""
-    from .write_intake_inputs import STORED_OUTCOMES
-
     progress = _source_progress(claim.progress or {}, _busy_source_files(claim, claim.progress), _UNSTORED_FILE_REASON)
-    stored = sum(1 for file in progress["files"] if file.get("outcome") in STORED_OUTCOMES)
+    stored, total = _stored_files(progress) or (0, 0)
     return code, {
         **refusal,
-        "message": f"the service stored {stored} of {len(progress['files'])} files; the rest failed: {refusal.get('message')}",
+        "message": f"the service stored {stored} of {total} files; the rest failed: {refusal.get('message')}",
         "remediation": (f"{refusal.get('remediation') or ''} Name only the files that failed when you send them "
                         "again, and dismiss this receipt to free the copies it keeps.").strip(),
-        "committed": stored > 0,
+        "committed": True,
         **progress,
     }
 
