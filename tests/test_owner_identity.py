@@ -281,7 +281,7 @@ def test_a_vault_type_that_sets_self_identity_may_carry_the_mark(vault: Path) ->
         ),
         encoding="utf-8",
     )
-    _page(vault, f"Knowledge Base/Entities/Crew/Mara Quill.md", entity_type="crew")
+    _page(vault, "Knowledge Base/Entities/Crew/Mara Quill.md", entity_type="crew")
 
     _mark(vault, "Knowledge Base/Entities/Crew/Mara Quill.md")
     _built(vault)

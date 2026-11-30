@@ -116,7 +116,8 @@ def types_that_carry_the_mark(vault_root: Path) -> tuple[str, ...]:
 
 
 def _entity_types(root: Path) -> Any:
-    from .semantic_contract import entity_type_registry  # the registry the writer judges the mark by
+    # The registry the writer judges the mark by, so the lookup and the write cannot disagree.
+    from .semantic_contract import entity_type_registry
 
     return entity_type_registry(root)
 
@@ -138,11 +139,12 @@ def resolve(vault_root: Path) -> OwnerPage:
         return OwnerPage(UNKNOWN)
     finally:
         catalogue.close()
-    types = _entity_types(root)
     claimants: list[context_catalogue.Entry] = []
     stray: list[context_catalogue.Entry] = []
-    for entry in marked:
-        (claimants if types.carries_self_mark(entry.entity_type) else stray).append(entry)
+    if marked:
+        types = _entity_types(root)
+        for entry in marked:
+            (claimants if types.carries_self_mark(entry.entity_type) else stray).append(entry)
     misplaced = tuple(sorted(stray, key=lambda entry: entry.path))
     if any(entry.lifecycle_class is None for entry in claimants):
         return OwnerPage(UNKNOWN, misplaced=misplaced)

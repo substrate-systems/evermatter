@@ -93,7 +93,8 @@ RESERVED_ENTITY_FRONTMATTER = frozenset(
 
 def _reserved_facet_name(name: str) -> bool:
     """Whether a facet cannot take `name`: a key above, the `exomem` prefix, or the shipped identity page field's key."""
-    from . import page_fields  # imported late: the pack defines the key once, and this module loads without its registry
+    # Imported late: the pack defines the key once, and this module loads without its registry.
+    from . import page_fields
 
     return (
         name in RESERVED_ENTITY_FRONTMATTER
