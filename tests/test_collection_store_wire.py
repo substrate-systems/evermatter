@@ -261,14 +261,14 @@ def _query_parity_projection(result):
     return projected
 
 
-def test_store_served_default_query_omits_the_rendering(paired):
-    """The default reply carries one copy of its rows; an explicit export keeps its rendering."""
+def test_store_served_direct_query_keeps_its_documented_rendering(paired):
+    """A direct store-served query keeps the documented rendering; only the MCP query_records seam omits it."""
     invoke, _, _ = paired
     paired_create(paired, "records", scaffold=False)
     invoke(1, "records", "append", collection=CID, item={"title": "One"}, item_key=KEY, why="capture")
 
     default = invoke(1, "records", "query", collection=CID)
-    assert "rendered" not in default
+    assert isinstance(default["rendered"], str)
     assert default["rows"][0]["title"] == "One"
 
     exported = invoke(1, "records", "query", collection=CID, output_format="json")
