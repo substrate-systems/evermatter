@@ -573,12 +573,12 @@ def test_a_rename_batch_that_outlives_every_request_scans_the_corpus_once_and_se
     assert len(scans) == 1, "a repeat of the call scanned the corpus again"
 
 
-def test_a_late_seal_that_its_caller_received_is_not_handed_back_once_it_was_applied(
+def test_a_late_seal_that_ran_off_the_store_thread_is_kept_for_nobody(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Failure caught: a seal that ended after the store's wait was kept on every route, so a caller
-    that received it, applied it to completion and made the same call for the next batch was handed
-    the completed run back as a fresh proposal, and its next batch was never proposed."""
+    whose call ran in process and received it was handed the same seal back by its next identical
+    call, whatever its vault held by then, instead of a plan derived from the vault as it is."""
     ref, scans = _pier_batch(vault, monkeypatch, 3)
     window = _StepWindow(monkeypatch)
     seal = curation.seal_proposal
@@ -590,19 +590,10 @@ def test_a_late_seal_that_its_caller_received_is_not_handed_back_once_it_was_app
     monkeypatch.setattr(curation, "seal_proposal", late_seal)
     first = _maintain(vault, "relocate", review_ref=ref)
     window.next_call()
-    run = {"run_id": first["run_id"], "plan_id": first["plan_id"]}
-    applied = _maintain(
-        vault, "apply", **run, expected_plan_fingerprint=first["plan_fingerprint"], why="Approved."
-    )
-    while applied["phase"] == "executing":
-        applied = _maintain(vault, "resume", **run)
-    assert applied["phase"] == "completed"
+    repeat = _maintain(vault, "relocate", review_ref=ref)
 
-    with pytest.raises(curation.CurationError) as nothing_left:
-        _maintain(vault, "relocate", review_ref=ref)
-
-    assert nothing_left.value.code == "RELOCATE_REVIEW_ITEM_EMPTY"
-    assert len(scans) == 2, "the repeat did not derive afresh"
+    assert first["sealed"] is True and repeat["sealed"] is True
+    assert len(scans) == 2, "the repeat was handed a kept seal"
 
 
 def test_a_refusal_that_its_caller_received_late_is_derived_afresh_once_its_cause_is_fixed(

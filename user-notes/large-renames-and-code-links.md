@@ -1,4 +1,4 @@
 ---
-title: Moves no longer fail on links quoted in code
+title: Moves and renames finish reliably
 ---
-A move no longer fails when a page quotes a link to the moved page inside code, and a large rename or move keeps its progress and goes on.
+A move or rename now finishes instead of stopping partway, a page that quotes a link to the moved page inside code no longer stops it, and a large batch keeps its progress and goes on.

@@ -121,9 +121,10 @@ def propose(
     """Derive and seal the plan that relocates these pages, and answer with its grouped summary.
 
     A call that runs short of time before the plan seals answers `preparing` with its progress,
-    and keeps the steps it prepared for the same call made again (`_keep_paused`). A call that
-    seals as the store stops waiting for it keeps the seal, and the same call made again returns it
-    while the run is still proposed (`_conclude`). A refusal keeps nothing.
+    and keeps the steps it prepared for the same call made again (`_keep_paused`). A call on the
+    store thread keeps its seal (`_conclude`), and one that is refused after the store stopped
+    waiting for it keeps that refusal. The same call made again is handed what was kept once: the
+    seal only while its run is still proposed, so a stale seal is refused at apply, never kept on.
     """
     root = Path(vault_root)
     # The call's start and its request's deadline: the store's acknowledgement deadline counts
@@ -149,12 +150,22 @@ def propose(
     )
     # One read of what an earlier call kept, which can hold every prepared step's page bytes.
     held = _kept(root, preparation_key)
-    paused = None if held is None or "concluded" in held else held
-    if held is not None and "concluded" in held:
+    ended = held is not None and ("concluded" in held or "refusal" in held)
+    paused = None if held is None or ended else held
+    if held is not None and "refusal" in held:
+        # The caller's wait ended before this refusal reached it: it is given once, so a caller
+        # who fixed its cause is answered by a fresh derivation the next time.
+        refusal = _kept_refusal(held["refusal"])
+        if not _ended_late(root, answered_by):
+            _drop_paused(root, preparation_key)
+        if refusal is not None:
+            raise refusal
+    elif held is not None and "concluded" in held:
         sealed = held["concluded"]
         if curation.is_still_proposed(root, sealed["run_id"], sealed["plan_fingerprint"]):
-            # Kept again when this call ends late too (`_conclude`), else given once.
-            _conclude(root, preparation_key, answered_by, sealed)
+            # Given once, and kept only while this call's own answer is lost at the store's wait.
+            if not _ended_late(root, answered_by):
+                _drop_paused(root, preparation_key)
             return sealed
         # The run was approved or applied since: that seal is not what this call should answer.
         _drop_paused(root, preparation_key)
@@ -393,12 +404,13 @@ def propose(
                 "summary": summary,
                 "next_action": "apply",
             }
-            _conclude(root, preparation_key, answered_by, result)
+            _conclude(root, preparation_key, result)
             return result
-    except Exception:
-        # A refusal ends the proposal and keeps nothing: the same call made again derives afresh
-        # from the vault as it is, so a caller who fixed the cause is not refused by a kept answer.
-        _drop_paused(root, preparation_key)
+    except Exception as error:
+        # A refusal ends the proposal. The same call made again derives afresh from the vault as it
+        # is, unless the store stopped waiting before this refusal was answered: then that caller
+        # never heard it, and it is handed back once (`_keep_refusal`).
+        _keep_refusal(root, preparation_key, error, answered_by)
         raise
 
 
@@ -481,32 +493,87 @@ def _kept(root: Path, key: str | None) -> dict[str, Any] | None:
     return held if isinstance(held, dict) and held.get("version") == 1 else None
 
 
-def _conclude(
-    root: Path, key: str | None, answered_by: Callable[[], float], sealed: Mapping[str, Any]
-) -> None:
-    """End a call's kept preparation, and keep its seal when its caller may not receive it.
+def _conclude(root: Path, key: str | None, sealed: Mapping[str, Any]) -> None:
+    """End a call's kept preparation, and keep its seal when it ran on the store thread.
 
     A write on the store thread answers its caller only until the store's acknowledgement deadline,
     and a caller that waited that long was told that the outcome is unconfirmed, then makes the same
-    call again. A seal that ends within the pause room of that deadline is kept for that call, so
-    the call is returned instead of prepared again from the start, which would overrun again. A
-    call on any other route has its answer, so it keeps nothing. The caller of a kept seal gets it
-    back only while its run is still proposed (`propose`), so a seal that was received and applied
-    is never handed back.
+    call again. Whether a call overran is known only after the seal, so every seal on that route is
+    kept, and the repeat is returned the seal instead of preparing again from the start, which would
+    overrun again. A call on any other route has its answer, so it keeps nothing. A kept seal is
+    handed back only while its run is still proposed (`propose`), so one that was received and
+    applied is never handed back. One whose pages changed since is refused at apply, as a seal made
+    now would be, and it is given once, so the repeat after that derives afresh.
     """
     if key is None:
         return
     from .collection_store import runtime as store_runtime
 
     try:
-        late = time.monotonic() + PAUSE_ROOM_SECONDS > answered_by()
-        if late and store_runtime.on_store_thread(root):
+        if store_runtime.on_store_thread(root):
             _keep_paused(root, key, {"concluded": dict(sealed)})
             return
     except (OSError, TypeError, ValueError):
         # Keeping is for a caller whose answer was lost; the call's own seal stands without it.
         pass
     _drop_paused(root, key)
+
+
+def _ended_late(root: Path, answered_by: Callable[[], float]) -> bool:
+    """Whether this call is on the store thread and ends after the store stopped waiting for it.
+
+    Its caller then hears that the outcome is unconfirmed, whatever the call answers. The deadline
+    is the store's own (`_answered_by`), not the pause room before it: a call that ends inside the
+    room still answers, and its answer is not kept.
+    """
+    from .collection_store import runtime as store_runtime
+
+    return time.monotonic() > answered_by() and store_runtime.on_store_thread(root)
+
+
+def _keep_refusal(
+    root: Path, key: str | None, error: Exception, answered_by: Callable[[], float]
+) -> None:
+    """Keep a refusal that its caller could not hear, else drop the preparation that it ends.
+
+    A refusal that ends after the store stopped waiting is lost with the caller's wait, and the
+    repeat would prepare again and overrun again: with nothing kept, a derivation that overruns and
+    then refuses never answers. The repeat is handed the refusal once (`propose`).
+    """
+    if key is None:
+        return
+    try:
+        if isinstance(error, curation.CurationError) and _ended_late(root, answered_by):
+            _keep_paused(
+                root,
+                key,
+                {
+                    "refusal": {
+                        "code": error.code,
+                        "reason": error.reason,
+                        "step_id": error.step_id,
+                        "pages": list(error.pages),
+                    }
+                },
+            )
+            return
+    except (OSError, TypeError, ValueError):
+        # Keeping is for a caller whose answer was lost; the refusal itself still raises.
+        pass
+    _drop_paused(root, key)
+
+
+def _kept_refusal(record: Any) -> curation.CurationError | None:
+    """The refusal that a call kept, or None when its record cannot be read."""
+    try:
+        return curation.CurationError(
+            str(record["code"]),
+            str(record["reason"]),
+            step_id=record.get("step_id"),
+            pages=tuple(str(page) for page in record.get("pages", ())),
+        )
+    except (AttributeError, KeyError, TypeError):
+        return None
 
 
 def _keep_paused(root: Path, key: str, state: Mapping[str, Any]) -> None:

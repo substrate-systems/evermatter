@@ -197,15 +197,18 @@ def _seal_as_the_store_stops_waiting(
     monkeypatch.setattr(curation, "seal_proposal", late_seal)
 
 
-def test_a_seal_that_ends_as_the_store_stops_waiting_is_handed_back_to_the_same_call_once(
-    served, clock, monkeypatch  # noqa: F811
+@pytest.mark.parametrize("room", [0.5, 20.0], ids=["inside-the-pause-room", "well-before-the-deadline"])
+def test_a_store_seal_is_handed_back_to_the_same_call_once(
+    served, clock, monkeypatch, room: float  # noqa: F811
 ) -> None:
     """Failure caught: a seal that the lease could not acknowledge in time was lost with its
     caller's wait, so the repeat scanned the corpus, prepared every step and sealed again, and
-    could end late again without its answer ever arriving. The repeat is handed the seal once,
-    while its run is still proposed, and a later call derives afresh."""
+    could end late again without its answer ever arriving. Whether a call overran is known only
+    after its seal, so every store seal is kept, and a seal that ended well before the deadline is
+    handed back as well. The repeat is handed the seal once, while its run is still proposed, and a
+    later call derives afresh."""
     ref, scans = _pier_batch(served, monkeypatch, 3)
-    _seal_as_the_store_stops_waiting(clock, monkeypatch)
+    _seal_as_the_store_stops_waiting(clock, monkeypatch, room=room)
 
     first = _relocate(served, clock, review_ref=ref)
     repeat = _relocate(served, clock, review_ref=ref)
@@ -265,3 +268,60 @@ def test_a_kept_seal_is_not_handed_back_once_its_run_was_applied(
 
     assert nothing_left.value.code == "RELOCATE_REVIEW_ITEM_EMPTY"
     assert len(scans) == 2, "the call was answered from the kept seal"
+
+
+def _refuse_the_first_derivation(
+    clock: _Clock, monkeypatch: pytest.MonkeyPatch, *, room: float
+) -> None:
+    """Make the first seal refuse `room` seconds before the store stops waiting for its call, or
+    after it when `room` is negative. Later seals go through, as after the cause was fixed."""
+    seal = curation.seal_proposal
+    refused: list[bool] = []
+
+    def refuse_once(*arguments, **keywords):
+        if refused:
+            return seal(*arguments, **keywords)
+        refused.append(True)
+        _spend_until(clock, room)
+        raise curation.CurationError("CURATION_BINDING_STALE", "a page changed while it was prepared")
+
+    monkeypatch.setattr(curation, "seal_proposal", refuse_once)
+
+
+def test_a_refusal_that_ends_after_the_store_stopped_waiting_is_handed_back_once(
+    served, clock, monkeypatch  # noqa: F811
+) -> None:
+    """Failure caught: a refusal that ended after the store stopped waiting was lost with its
+    caller's wait, so each repeat of a derivation that overran and then refused overran and refused
+    again, and no call ever heard the refusal while the text said that what the call finished is
+    kept. The repeat is handed the refusal once, and the call after it derives afresh."""
+    ref, scans = _pier_batch(served, monkeypatch, 3)
+    _refuse_the_first_derivation(clock, monkeypatch, room=-0.5)
+
+    with pytest.raises(curation.CurationError) as first:
+        _relocate(served, clock, review_ref=ref)
+    with pytest.raises(curation.CurationError) as repeat:
+        _relocate(served, clock, review_ref=ref)
+    after_the_repeat = len(scans)
+    fresh = _relocate(served, clock, review_ref=ref)
+
+    assert (repeat.value.code, repeat.value.reason) == (first.value.code, first.value.reason)
+    assert after_the_repeat == 1, "the repeat derived the plan again"
+    assert fresh["sealed"] is True and len(scans) == 2, "the call after it was handed the refusal again"
+
+
+def test_a_refusal_that_ends_inside_the_pause_room_is_not_kept(
+    served, clock, monkeypatch  # noqa: F811
+) -> None:
+    """Failure caught: every refusal was kept, so a caller that heard a refusal, fixed its cause and
+    made the same call again was refused again by the kept answer, without the plan being derived
+    from the vault as it now is. Only a refusal that its caller could not hear is kept."""
+    ref, scans = _pier_batch(served, monkeypatch, 3)
+    _refuse_the_first_derivation(clock, monkeypatch, room=0.5)
+
+    with pytest.raises(curation.CurationError):
+        _relocate(served, clock, review_ref=ref)
+    repeat = _relocate(served, clock, review_ref=ref)
+
+    assert repeat["sealed"] is True
+    assert len(scans) == 2, "the repeat was refused by a kept answer"

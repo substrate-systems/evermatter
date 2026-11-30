@@ -67,7 +67,7 @@ CONTINUING_ACTIONS: Final[frozenset[str]] = frozenset({"resume", "relocate"})
 #: What a caller is told when the outcome of such a call is not confirmed
 #: (`MUTATION_ACKNOWLEDGEMENT_PENDING`). The caller cannot present a replay identity, because each
 #: call carries its own request id, and the same call made again is what goes on from what the
-#: call kept: the steps it prepared or applied, or the seal it reached just before its caller
+#: call kept: the steps it prepared or applied, or the seal or refusal that it reached as its caller
 #: stopped waiting (`progress_is_kept`).
 CONTINUES_WHEN_REPEATED_FATE: Final[str] = (
     "What this call finished is kept, so the same call made again goes on from it."

@@ -193,8 +193,9 @@ would seal, checking every kept step's binding against the vault.
 
 A relocation SHALL stop before a step when the time left to the deadline that the
 collection store waits on, less the room to keep its progress, would not cover the
-slowest step so far, and SHALL answer `preparing` with its progress. A call that
-goes on from kept progress SHALL prepare at least one step or seal.
+slowest step so far, and SHALL answer `preparing` with its progress. It SHALL stop
+the same way before the seal when it prepared a step in that call. A call that goes
+on from kept progress SHALL prepare at least one step or seal.
 
 #### Scenario: A call whose work ended inside the window answers preparing
 
@@ -225,17 +226,17 @@ from the kept batch without choosing it again.
 - **AND** each later identical call goes on from the kept batch without scanning
   the corpus again, until the plan seals
 
-### Requirement: A relocation keeps its seal for a caller whose wait ended
+### Requirement: A relocation keeps what its caller may not have heard
 
-A relocation routed through the collection store that seals within the pause room
-of the store's deadline SHALL keep its seal for the same caller. The same
-relocation made again SHALL be handed that seal once, without preparing again,
-only while its run is still proposed with the same fingerprint. A relocation on
-any other route, and a refusal, SHALL keep nothing.
+A relocation routed through the collection store SHALL keep its seal for the same
+caller, and SHALL keep a refusal that ends after the store's deadline. The same
+relocation made again SHALL be handed what was kept once, without preparing again,
+a seal only while its run is still proposed with the same fingerprint. A relocation
+on any other route, and a refusal that ends before the deadline, SHALL keep nothing.
 
 #### Scenario: A repeat is handed the seal while it is proposed
 
-- **WHEN** a store-routed relocation seals as the store stops waiting for it
+- **WHEN** a store-routed relocation seals, whether or not the store stopped waiting
 - **THEN** the same relocation made again returns the same run and fingerprint
   without reading the corpus again
 
@@ -245,9 +246,21 @@ any other route, and a refusal, SHALL keep nothing.
   again
 - **THEN** the call derives afresh and is not handed the completed run
 
-#### Scenario: A refusal is derived afresh
+#### Scenario: A stale seal is given once
 
-- **WHEN** a relocation is refused and its cause is fixed
+- **WHEN** a page changed after a kept seal, and apply refuses it as stale
+- **THEN** the relocation made again derives afresh, because the seal was given once
+
+#### Scenario: A refusal that ended after the deadline is handed back once
+
+- **WHEN** a store-routed relocation is refused after the store stopped waiting
+- **THEN** the same relocation made again is refused with the same code and reason,
+  without preparing again
+- **AND** the call after that derives afresh
+
+#### Scenario: A refusal that its caller heard is derived afresh
+
+- **WHEN** a relocation is refused before the store's deadline and its cause is fixed
 - **THEN** the same relocation made again seals from a fresh derivation
 
 ### Requirement: A relocation refuses invalid arguments before it reads the corpus
@@ -273,6 +286,38 @@ retry with its original replay identity.
 - **WHEN** a store-routed `relocate` call is acknowledged as pending
 - **THEN** its remediation says that the same call made again goes on, and a
   `propose` keeps the replay-identity advice
+
+### Requirement: A store-mode move commits its witness with the move
+
+A curation `move` or `unmove` step in a store-mode vault SHALL commit its witness
+in the same store transaction as the move, though its page is no planned write of
+the batch. A step whose witness did not commit SHALL NOT complete.
+
+#### Scenario: A move that changes a page's path completes in a store-mode vault
+
+- **WHEN** a sealed run moves one page to a new path in a store-mode vault and is
+  applied
+- **THEN** the run completes, the page is at its new path and a committed receipt
+  exists for the step
+
+### Requirement: A blocked store-mode move finishes only from what the vault shows
+
+`resume` of a run blocked as uncertain on a `move` or `unmove` step with no rename
+intent SHALL record the step committed only when the source is absent, the
+destination holds the sealed bytes and the store records the move. Otherwise it
+SHALL stay blocked with no receipt and name what differs.
+
+#### Scenario: A run blocked by a move that committed without its witness finishes
+
+- **WHEN** a run is blocked as uncertain after its move committed without its witness
+- **THEN** `status` offers `resume`, and `resume` records the step as recovered from
+  the postcondition and completes the run
+
+#### Scenario: A page that changed after the move keeps the run blocked
+
+- **WHEN** the moved page changed before `resume`
+- **THEN** `status` offers no `resume`, `resume` raises `CURATION_OUTCOME_UNCERTAIN`
+  naming the page, and no receipt is written
 
 ### Requirement: A move rewrites only live links
 
