@@ -886,14 +886,15 @@ def _spell_download(arguments: Mapping[str, Any]) -> dict[str, Any] | None:
 
 
 class QueryRecords(Wire):
-    collection: str | None = Field(default=None, description="Omit to list collections.")
+    collection: str | None = None
+    title: str | None = Field(default=None, description="Exact work title. Use with collection, limit or more only.")
     filters: Filters = None
-    columns: list[str] | None = Field(default=None, description="Columns to return; every row keeps its `id`.")
+    columns: list[str] | None = Field(default=None, description="Columns to return.")
     sort_by: str | None = None
     descending: bool | None = None
     limit: int | None = None
     more: str | None = Field(default=None, description="Continuation token.")
-    options: dict[str, Any] | None = Field(default=None, description="Rare knobs: aggregate, date_from, date_to, view, output_format, query (a typed version-1 query).")
+    options: dict[str, Any] | None = Field(default=None, description="Options: aggregate, date_from, date_to, view, output_format, query (typed v1).")
 
 
 def _query_collection(command: str, tool: str, key: str | None):
@@ -917,6 +918,17 @@ def _query_collection(command: str, tool: str, key: str | None):
         # No collection lists them all; the other fields then have nothing to select.
         return command, {"action": "inspect"} if collection is None else call
     return translate
+
+
+def _query_records(wire: dict[str, Any], ctx: Context) -> Translated:
+    if wire.get("title") is None:
+        return _query_collection("record_memory", "query_records", None)(wire, ctx)
+    arguments = {"title": wire["title"], "collection": wire.get("collection"),
+                 "limit": wire.get("limit"), "continuation": wire.get("more")}
+    conflicts = sorted(set(_given(wire)) - {"title", "collection", "limit", "more"})
+    if conflicts:
+        raise Refusal("INVALID_ARGUMENT", f"Remove these arguments when looking up an exact title: {', '.join(conflicts)}.")
+    return "record_memory", {"action": "find_title", **_given(arguments)}
 
 
 def _spell_collection_list(arguments: Mapping[str, Any]) -> dict[str, Any] | None:
@@ -1222,12 +1234,13 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
           CancelUploads, "write", _cancel_uploads,
           [Route("transfer_artifact", when={"operation": "cancel"}, inverse={"response_detail": "detail"})]),
     _tool("query_records", "Query records",
-          "Read the person's Records. Without `collection`, list the collections and their fields; with one, filter and sort its rows.",
-          QueryRecords, "read", _query_collection("record_memory", "query_records", None),
+          "Find an exact title across Records, query one collection, or list collections with no arguments.",
+          QueryRecords, "read", _query_records,
           [Route("record_memory", when={"action": "query"}, inverse={"continuation": "more"}, bag="options"),
+           Route("record_memory", when={"action": "find_title"}, inverse={"continuation": "more"}),
            Route("record_memory", when={"action": "inspect"}, reverse=_spell_collection_list)], idempotent=True,
           example={"collection": "Workouts", "filters": [{"column": "type", "op": "eq", "value": "run"}], "sort_by": "date", "descending": True, "limit": 20},
-          claims=(("record_memory", "query"),)),
+          claims=(("record_memory", "query"), ("record_memory", "find_title"))),
     _tool("add_record", "Add record",
           "Add a Records row. Outcomes go here; intentions go to Planning. "
           "If none fits, `new_collection` creates one from the row. Key dated observations by item and date. The user's words, "

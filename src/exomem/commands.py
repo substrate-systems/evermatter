@@ -15501,6 +15501,7 @@ def op_record_memory(
         "validate",
         "inspect",
         "query",
+        "find_title",
         "create",
         "append",
         "bulk_upsert",
@@ -15513,6 +15514,7 @@ def op_record_memory(
         "history",
     ],
     collection: str | None = None,
+    title: str | None = None,
     manifest_path: str | None = None,
     manifest_text: str | None = None,
     why: str | None = None,
@@ -15557,12 +15559,13 @@ def op_record_memory(
 ) -> dict[str, Any]:
     """Read or update observed state; Planning uses plan_memory; originals use Sources/Evidence.
 
-    Describe/validate/inspect/query/history and import preview/status read.
+    Describe/validate/inspect/query/find_title/history and import preview/status read.
     Create a minimal collection with automatic only under silent capture; else propose it. Others write or hold candidates.
 
     Args:
         collection: Vault-relative manifest path, collection UUID or memory reference.
             Omit for inventory or new-manifest validate/create.
+        title: Exact work title for find_title. Omit collection to search eligible Records collections.
         manifest_text: Manifest for validate/create/revise.
         expand_child: Exact declared child container.
         refresh_presentation: Rebuild managed Markdown with guards.
@@ -15590,6 +15593,7 @@ def op_record_memory(
         vault_root,
         action=action,
         collection=collection,
+        title=title,
         manifest_path=manifest_path,
         manifest_text=manifest_text,
         why=why,

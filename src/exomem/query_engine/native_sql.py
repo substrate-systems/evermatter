@@ -4,7 +4,7 @@ import math
 from dataclasses import dataclass
 
 from ..collection_store import native_identity, native_operands
-from . import ordered_seeks, typed_sql
+from . import ir, ordered_seeks, typed_sql
 from .runtime import QueryError
 from .scalars import LINK_TAG, STRING_TAG, ScalarValueError
 
@@ -34,7 +34,7 @@ def compile_rows(query, projection, *, as_of, after):
         dependencies[field.path] = None
         if field.source != query.source:
             raise QueryError("QUERY_UNSUPPORTED", "cross-source fields are unavailable")
-        if field.path == "item_key":
+        if field.path == ir.ITEM_KEY_FIELD:
             return _Field("0", None, ("p.item_key",), "string")
         scalar = scalars.get(field.path)
         if scalar is None:

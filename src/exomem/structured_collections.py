@@ -70,6 +70,7 @@ _SUPPORTED_FIELD_TYPES = frozenset(
 _PRESENTATION_SCALAR_TYPES = frozenset(
     {"string", "integer", "number", "boolean", "date", "datetime", "enum", "link"}
 )
+_NON_LINK_SCALAR_TYPES = _PRESENTATION_SCALAR_TYPES - {"link"}
 _MAX_DISCOVERY_CANDIDATES = 512
 _MAX_SCHEMA_FIELDS = 128
 _MAX_SCHEMA_DEPTH = 8
@@ -87,6 +88,7 @@ _MAX_RECORD_PRESENTATION_TABLES = 8
 _MAX_RECORD_PRESENTATION_COLUMNS = 16
 _MAX_ITEM_FILENAME_FIELDS = 8
 _MAX_ITEM_PRESENTATION_FIELDS = 16
+_MAX_TITLE_LOOKUP_DETAILS = 16
 _MAX_CLAIMS_PER_LIST = 24
 _CLAIM_LISTS = ("tags", "terms", "entity_types", "evidence_kinds")
 #: Page frontmatter a `claims.match` predicate may test. Closed: a predicate over
@@ -107,7 +109,7 @@ _SUBJECT_MEASURE_TYPES = ("integer", "number")
 _SUBJECT_STATE_TYPES = ("enum", "string", "boolean", "integer")
 _SUBJECT_ORDER_TYPES = ("date", "datetime")
 # A link is left out: its value names a page the caller may not be able to read, and the row's own ref rides with it.
-_SUBJECT_SHOW_TYPES = tuple(sorted(_PRESENTATION_SCALAR_TYPES - {"link"}))
+_SUBJECT_SHOW_TYPES = tuple(sorted(_NON_LINK_SCALAR_TYPES))
 _MUTABLE_FILENAME_FIELDS = frozenset(
     {
         "status",
@@ -348,6 +350,7 @@ def manifest_authoring_contract(*, store: bool = False) -> dict[str, Any]:
             "capture": _capture_json_schema(),
             "recurrence": {"type": "object"},
             SUBJECT_KEY: _subject_json_schema(),
+            "title_lookup": _title_lookup_json_schema(),
         },
         "additionalProperties": True,
         "$defs": {"field": field_schema},
@@ -869,6 +872,29 @@ def _subject_json_schema() -> dict[str, Any]:
 _SUBJECT_KEYS = tuple(_subject_json_schema()["properties"])
 
 
+def _title_lookup_json_schema() -> dict[str, Any]:
+    from .query_engine.ir import ITEM_KEY_FIELD
+
+    name = {"type": "string", "minLength": 1, "maxLength": 128, "not": {"const": ITEM_KEY_FIELD}}
+    return {
+        "type": "object",
+        "required": ["field"],
+        "properties": {
+            "field": name,
+            "details": {"type": "array", "maxItems": _MAX_TITLE_LOOKUP_DETAILS,
+                        "uniqueItems": True, "items": name},
+        },
+        "additionalProperties": False,
+        "description": (
+            "Opts a native Records collection into exact-title lookup. Name an indexed string field "
+            "and any non-link scalar fields that help distinguish matching rows."
+        ),
+    }
+
+
+_TITLE_LOOKUP_KEYS = frozenset(_title_lookup_json_schema()["properties"])
+
+
 def _record_presentation_json_schema() -> dict[str, Any]:
     """Expose the parser's closed, bounded v1 authoring shape."""
     descriptor = {
@@ -1218,6 +1244,14 @@ class SubjectDeclaration:
 
 
 @dataclass(frozen=True, slots=True)
+class TitleLookup:
+    """The collection's authored title field and the scalar details that distinguish namesakes."""
+
+    field: str
+    details: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
 class CollectionManifest:
     collection_id: str
     title: str
@@ -1255,6 +1289,7 @@ class CollectionManifest:
     subject: SubjectDeclaration | None = None
     #: Why the manifest's `subject` value was ignored, for a create or revise to refuse (`require_valid_subject`).
     subject_refusal: CollectionError | None = field(default=None, compare=False, repr=False)
+    title_lookup: TitleLookup | None = None
     #: The sensitivity classes the definition declares as a floor for every row. Only a store collection can
     #: carry it, in its rows' governance metadata, so a file collection refuses it.
     sensitivity: tuple[str, ...] = ()
@@ -1590,7 +1625,6 @@ def discover_collections_with_errors(
     root = Path(vault_root)
     from .collection_store import ownership
     from .collection_store.preview import UNSERVED, bound_writer, production_bound, store_notice
-    from .list_trash import TRASH_SUBPATH
 
     writer = bound_writer(root)
     proof = ownership_proof
@@ -1606,7 +1640,6 @@ def discover_collections_with_errors(
     kb = vault.kb_root(root)
     if not kb.is_dir():
         return stored, store_errors
-    trash_root = kb / TRASH_SUBPATH
     authorize = authorize_path or (lambda _path: True)
     notice = store_notice(root, authorize)
     manifests: list[CollectionManifest] = list(stored)
@@ -1623,8 +1656,40 @@ def discover_collections_with_errors(
                                                  UNSERVED, entry["semantic_profile"]))
     if len(stored) + len(unreadable) > max_raw_candidates:
         raise CollectionError("COLLECTION_DISCOVERY_LIMIT", "too many collection manifests to inspect")
-    from .governance import artifact_census
+    manifests.extend(discover_file_manifests(
+        root, proof, authorize, unreadable, listing=listing,
+        max_raw_candidates=max_raw_candidates - len(stored), max_candidates=max_candidates - len(stored)))
+    if reject_duplicates:
+        identities = [manifest.collection_id for manifest in manifests]
+        if writer is not None and semantic_profile is not None:
+            # The store pass left out the other profile, so a physical manifest reusing its identity is checked here.
+            files = {manifest.collection_id for manifest in manifests[len(stored):]}
+            identities.extend(writer.released_identities(sorted(files - visible), authorize_path=authorize_path))
+        raise_duplicate_ids(identities)
+    return tuple(manifests), tuple(unreadable)
 
+
+def discover_file_manifests(
+    root: Path,
+    proof,
+    authorize: Callable[[str], bool],
+    unreadable: list[UnreadableManifest],
+    *,
+    listing: VaultListing | None = None,
+    max_raw_candidates: int = _MAX_DISCOVERY_CANDIDATES,
+    max_candidates: int = _MAX_DISCOVERY_CANDIDATES,
+) -> list[CollectionManifest]:
+    """Load the plain-file manifests that canonical ownership (``proof``) does not select: the file half of discovery.
+
+    It appends each manifest it cannot read to ``unreadable``, whose rows already count against both bounds.
+    """
+    from .governance import artifact_census
+    from .list_trash import TRASH_SUBPATH
+
+    kb = vault.kb_root(root)
+    if not kb.is_dir():
+        return []
+    trash_root = kb / TRASH_SUBPATH
     candidates = []
     # The Knowledge Base's listing only proposes: `_declared_candidate_rel` still drops whatever lies
     # outside the Knowledge Base first, and the later guards read the disk. Sorted before the bound.
@@ -1640,10 +1705,11 @@ def discover_collections_with_errors(
         if not _is_plain_file_path(root, rel) or not authorize(rel):
             continue
         candidates.append(candidate)
-        if len(candidates) + len(stored) + len(unreadable) > max_raw_candidates:
+        if len(candidates) + len(unreadable) > max_raw_candidates:
             raise CollectionError(
                 "COLLECTION_DISCOVERY_LIMIT", "too many collection manifests to inspect"
             )
+    manifests: list[CollectionManifest] = []
     for candidate in candidates:
         safe = _safe_candidate_rel(root, candidate)
         if safe is None:
@@ -1659,14 +1725,7 @@ def discover_collections_with_errors(
             manifests.append(load_manifest(root, candidate))
         except CollectionError as error:
             unreadable.append(UnreadableManifest(rel, error.code, error.reason))
-    if reject_duplicates:
-        identities = [manifest.collection_id for manifest in manifests]
-        if writer is not None and semantic_profile is not None:
-            # The store pass left out the other profile, so a physical manifest reusing its identity is checked here.
-            files = {manifest.collection_id for manifest in manifests[len(stored):]}
-            identities.extend(writer.released_identities(sorted(files - visible), authorize_path=authorize_path))
-        raise_duplicate_ids(identities)
-    return tuple(manifests), tuple(unreadable)
+    return manifests
 
 
 def discover_legacy_trackers(
@@ -2304,6 +2363,7 @@ def _manifest_from_frontmatter(
     claim_match = _parse_claim_match(frontmatter.get("claims"))
     capture_method = parse_capture(frontmatter.get("capture"))
     derived = _parse_derived(frontmatter.get("derived", False), view_mode)
+    title_lookup = _parse_title_lookup(frontmatter, profile, storage, schema, derived=derived)
     try:
         subject, subject_refusal = parse_subject(frontmatter.get(SUBJECT_KEY), schema, derived=derived,
                                                  profile=profile), None
@@ -2351,6 +2411,7 @@ def _manifest_from_frontmatter(
         ),
         subject=subject,
         subject_refusal=subject_refusal,
+        title_lookup=title_lookup,
         view_mode=view_mode,
         derived=derived,
         ignored_recipes=ignored_recipes,
@@ -3235,6 +3296,49 @@ def _parse_item_filename(
             "INVALID_ITEM_FILENAME", "item_filename fields must belong to the natural key"
         )
     return ItemFilename(1, names)
+
+
+def _parse_title_lookup(frontmatter: Mapping[str, Any], profile: str, storage: StorageSpec,
+                        schema: ItemSchema, *, derived: bool) -> TitleLookup | None:
+    from .query_engine.ir import ITEM_KEY_FIELD
+    from .query_engine.indexes import IndexDeclarationError, normalize_indexes
+
+    value = frontmatter.get("title_lookup")
+    if value is None:
+        return None
+    if profile != "records" or storage.strategy != SQLITE_STORAGE or derived:
+        raise CollectionError(
+            "INVALID_TITLE_LOOKUP", "Remove title_lookup unless this is a native Records collection with stored rows."
+        )
+    if not isinstance(value, Mapping) or value.keys() - _TITLE_LOOKUP_KEYS:
+        raise CollectionError("INVALID_TITLE_LOOKUP", "Set title_lookup to a mapping with field and optional details.")
+    name = value.get("field")
+    if name == ITEM_KEY_FIELD:
+        raise CollectionError("INVALID_TITLE_LOOKUP", f"Choose a title field other than {ITEM_KEY_FIELD}, which names row identity.")
+    if type(name) is not str or name not in schema.fields or schema.fields[name].type != "string":
+        raise CollectionError("INVALID_TITLE_LOOKUP", "Set title_lookup.field to a declared string field.")
+    details = value.get("details", [])
+    if isinstance(details, list) and ITEM_KEY_FIELD in details:
+        raise CollectionError("INVALID_TITLE_LOOKUP", f"Remove {ITEM_KEY_FIELD} from title_lookup.details.")
+    if (not isinstance(details, list) or len(details) > _MAX_TITLE_LOOKUP_DETAILS
+            or any(type(detail) is not str or detail == name or detail not in schema.fields
+                   or schema.fields[detail].type not in _NON_LINK_SCALAR_TYPES
+                   or schema.fields[detail].references is not None for detail in details)
+            or len(set(details)) != len(details)):
+        raise CollectionError(
+            "INVALID_TITLE_LOOKUP",
+            f"Set title_lookup.details to at most {_MAX_TITLE_LOOKUP_DETAILS} distinct non-link scalar fields "
+            "other than the title field.",
+        )
+    if schema.fields[name].references is not None:
+        raise CollectionError("INVALID_TITLE_LOOKUP", "Set title_lookup.field to a string field without a row reference.")
+    try:
+        indexes = normalize_indexes(frontmatter["item_schema"]["fields"], frontmatter.get("indexes", {}))
+    except IndexDeclarationError as error:
+        raise CollectionError(error.code, f"{error.reason} at {error.at}") from error
+    if not any(len(index.keys) == 1 and index.keys[0].field == name for index in indexes):
+        raise CollectionError("INVALID_TITLE_LOOKUP", f"Declare an index on just {name} for title_lookup.field.")
+    return TitleLookup(name, tuple(details))
 
 
 def _parse_item_presentation(
