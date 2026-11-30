@@ -126,7 +126,7 @@ The kept originals of a failed save SHALL count against the admission byte bound
 
 ### Requirement: The save at the head of the queue gives up after a set wait
 
-When retryable refusals have held the save at the head of the queue for longer than the head wait, the service SHALL end that save as failed once no attempt is running, and move on to the save behind it. `EXOMEM_WRITE_INTAKE_HEAD_WAIT_SECONDS` sets the head wait; the default is 1800 seconds. The head wait SHALL count only time the service ran with the save at the head: it counts from the later of the first retryable refusal and the last service start, so time while the service was stopped or the machine slept never counts. The failed save SHALL keep its original input, so it can be re-sent. A matching resend within the retry window of a save that gave up with no attempt reaching its commit SHALL queue a fresh attempt under the same reference, in its original place in the queue. A resend of a gave-up save whose commit is unknown SHALL return its failed receipt and run no write.
+When retryable refusals have held the save at the head of the queue for longer than the head wait, the service SHALL end that save as failed once no attempt is running, and move on to the save behind it. `EXOMEM_WRITE_INTAKE_HEAD_WAIT_SECONDS` sets the head wait; the default is 1800 seconds. The failed save SHALL keep its original input, so it can be re-sent.
 
 #### Scenario: A dependency stays down longer than the head wait
 
@@ -136,12 +136,14 @@ When retryable refusals have held the save at the head of the queue for longer t
 - **AND** the save behind it is attempted and applied
 - **AND** the failed save keeps its arguments and original files until the owner dismisses it
 
-#### Scenario: A resend after a give-up queues the same save again
+#### Scenario: The head wait is not configured
 
-- **WHEN** a save gave up at the head of the queue and no attempt reached its commit
-- **AND** the caller sends the same save again within its retry window
-- **THEN** the resend returns the same reference as queued
-- **AND** the save is applied once the dependency is available again
+- **WHEN** `EXOMEM_WRITE_INTAKE_HEAD_WAIT_SECONDS` is unset or is not a positive number
+- **THEN** the head wait is 30 minutes
+
+### Requirement: The head wait counts only service run time
+
+The head wait SHALL count only time the service ran with the save at the head. It SHALL count from the later of the first retryable refusal and the last service start, so time while the service was stopped or the machine slept never counts.
 
 #### Scenario: A restart starts the head wait again
 
@@ -149,14 +151,21 @@ When retryable refusals have held the save at the head of the queue for longer t
 - **AND** the service starts again after longer than the head wait
 - **THEN** the save's next retryable refusal queues it again and does not end it as failed
 
-#### Scenario: The head wait is not configured
+### Requirement: A resend of a save that gave up with no effect queues it again
 
-- **WHEN** `EXOMEM_WRITE_INTAKE_HEAD_WAIT_SECONDS` is unset or is not a positive number
-- **THEN** the head wait is 30 minutes
+A matching resend within the retry window of a save that gave up at the head of the queue, with no attempt reaching its commit, SHALL queue a fresh attempt under the same reference, in its original place in the queue. A resend of a gave-up save whose commit is unknown SHALL return its failed receipt and run no write.
+
+#### Scenario: A resend after a give-up queues the same save again
+
+- **WHEN** a save gave up at the head of the queue and no attempt reached its commit
+- **AND** the caller sends the same save again within its retry window
+- **THEN** the resend returns the same reference as queued
+- **AND** the save is applied once the dependency is available again
+- **AND** a resend of a gave-up save whose commit is unknown returns its failed receipt and runs no write
 
 ### Requirement: Unsettled saves stay on every reply until their state settles
 
-Every recall reply and write reply to an owner caller whose saves may queue SHALL carry an `unsettled_writes` block after its own outcome. The block SHALL list the caller's queued saves that have waited longer than the intake wait and its failed saves that are not dismissed, each with its title or command and its reference, led by one sentence the agent can repeat to the user. When the caller has failed saves, the block SHALL name how to clear one: the owner runs `evermatter intake dismiss <ref>` on the machine that hosts the vault, and a connector cannot dismiss it. A save SHALL leave the block only when it is applied, or failed and dismissed. The service SHALL record no delivery.
+Every recall reply and write reply to an owner caller whose saves may queue SHALL carry an `unsettled_writes` block after its own outcome. The block SHALL list the caller's queued saves that have waited longer than the intake wait and its failed saves that are not dismissed, each with its title or command and its reference, led by one sentence the agent can repeat to the user. A save SHALL leave the block only when it is applied, or failed and dismissed. The service SHALL record no delivery.
 
 #### Scenario: A failed save stays on every reply until it is dismissed
 
@@ -164,7 +173,6 @@ Every recall reply and write reply to an owner caller whose saves may queue SHAL
 - **AND** the login that sent it then recalls and saves twice
 - **THEN** each of those replies starts with its own outcome and names the failed edit with its reference in `unsettled_writes`
 - **AND** the block leads with a sentence such as "1 save from earlier is not confirmed: <title>. Check it with the queued-write review before you tell the user it is saved."
-- **AND** the block names `evermatter intake dismiss <ref>` on the machine that hosts the vault as the way to clear the failed edit
 - **AND** after the owner dismisses the failed edit, the next reply carries no `unsettled_writes` block
 
 #### Scenario: A reply that does not arrive loses nothing
@@ -194,11 +202,18 @@ Every recall reply and write reply to an owner caller whose saves may queue SHAL
 - **WHEN** the drainer replays a queued save, or a delegated session of the owner recalls or saves
 - **THEN** that reply carries no `unsettled_writes` block and changes nothing that a later reply shows
 
+### Requirement: The unsettled block names how to clear a failed save
+
+When the caller has failed saves, the `unsettled_writes` block SHALL name how to clear one: the owner runs `evermatter intake dismiss <ref>` on the machine that hosts the vault. It SHALL say that a connector cannot dismiss a save.
+
+#### Scenario: A login with a failed save learns how it is cleared
+
+- **WHEN** a login's queued edit has failed
+- **THEN** that login's replies name `evermatter intake dismiss <ref>` on the machine that hosts the vault as the way to clear it
+
 ### Requirement: Other owner logins see only a count of failed saves
 
-The `unsettled_writes` block of every verified login of the owner account SHALL give the number of failed saves that the owner's other logins sent and that are not dismissed. It SHALL carry no title, argument, reference or time of those saves. It SHALL name the owner's local `evermatter intake list` as the next step for them. This count is read across the whole vault, which is safe only because the intake accepts saves from the owner alone (see "Only eligible saves are accepted"); a change that admits saves from another account SHALL scope this count first.
-
-A failed save under an older access identifier SHALL count as the caller's own once the issuer has matched that identifier to the caller's login. Until then it SHALL count apart as unmatched, as neither the caller's own nor another login's, with the same next step.
+The `unsettled_writes` block of every verified login of the owner account SHALL give the number of failed saves that the owner's other logins sent and that are not dismissed. It SHALL carry no title, argument, reference or time of those saves. It SHALL name the owner's local `evermatter intake list` as the next step for them.
 
 #### Scenario: Another login of the owner sees only a count
 
@@ -206,6 +221,26 @@ A failed save under an older access identifier SHALL count as the caller's own o
 - **AND** a second owner client recalls or saves
 - **THEN** the second client's reply says that one save from another login failed and names `evermatter intake list`
 - **AND** the reply carries no title, argument, reference or time of that save
+
+### Requirement: The other-login count relies on owner-only admission
+
+The service SHALL read the other-login count across the whole vault only while the intake accepts saves from the owner alone (see "Only eligible saves are accepted"). That eligibility is what keeps the count from disclosing another account's activity. A change that admits saves from another account SHALL scope this count to the owner first.
+
+#### Scenario: Only the owner's saves are counted
+
+- **WHEN** a login of the owner reads the count of failed saves from other logins
+- **THEN** every save in that count was sent by a login of the owner account
+
+### Requirement: A login's older failed saves count as its own once matched
+
+A failed save under an older access identifier SHALL count as the caller's own once the issuer has matched that identifier to the caller's login. Until then it SHALL count apart as unmatched, as neither the caller's own nor another login's, with `evermatter intake list` as the next step.
+
+#### Scenario: A token refresh leaves a failed save under the older access identifier
+
+- **WHEN** a login's save failed under its access identifier before a token refresh
+- **AND** the issuer has matched that identifier to the login
+- **THEN** the login's `unsettled_writes` block counts the save among its own failed saves and marks its coverage partial
+- **AND** the block does not count the save as another login's
 
 ### Requirement: Owner lists show the newest failures first
 
