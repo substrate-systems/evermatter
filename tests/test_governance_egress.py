@@ -4026,11 +4026,13 @@ def test_a_withheld_entitys_name_walk_tells_a_restricted_reader_nothing(vault: P
     assert restricted == {"status": "partial", "mentions": []}
 
 
+@pytest.mark.parametrize("attempts, status", [(0, "pending"), (1, "incomplete")])
 def test_a_withheld_entity_that_restarts_a_visible_entitys_walk_tells_a_restricted_reader_nothing(
-    vault: Path,
+    vault: Path, attempts: int, status: str,
 ) -> None:
-    """A withheld Entity that takes the key of a visible Entity's running walk restarts that walk.
-    The restart handed the walk to the withheld Entity alone, so the reader's status changed."""
+    """A withheld Entity that takes the key of a visible Entity's walk restarts that walk.
+    The restart handed the walk to the withheld Entity alone, so the reader's status changed, and it
+    cleared a failed walk's attempts, so a reader told `incomplete` was then told `pending`."""
     from exomem import epistemic_graph
     from exomem.vault_store import name_mention_pass
 
@@ -4048,14 +4050,16 @@ def test_a_withheld_entity_that_restarts_a_visible_entitys_walk_tells_a_restrict
     index = epistemic_graph.EpistemicGraphIndex(vault)
     index.rebuild_all()
     with closing(sqlite3.connect(index.path)) as conn, conn:
-        name_mention_pass.store(conn, [name_mention_pass.Walk("flint registry", frozenset({entity}))], ())
+        name_mention_pass.store(
+            conn, [name_mention_pass.Walk("flint registry", frozenset({entity}), attempts=attempts)], (),
+        )
     before = _inbound(vault, entity, _external())["derived_mentions"]
 
     # The withheld Entity takes the name as an alias; its refresh restarts the key's walk.
     with closing(sqlite3.connect(index.path)) as conn, conn:
         name_mention_pass.restart(conn, {withheld: {"flint registry": {"Flint Registry"}}})
 
-    assert before["status"] == "pending"
+    assert before["status"] == status
     assert _inbound(vault, entity, _external())["derived_mentions"] == before
 
 

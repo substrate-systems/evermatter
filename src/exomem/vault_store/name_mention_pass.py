@@ -162,9 +162,9 @@ def restarted(walks: Sequence[Walk], changed: Mapping[str, Mapping[str, Collecti
     """``walks`` with each changed key of an Entity started again; a key that did not change keeps its progress.
 
     ``changed`` maps each Entity to its changed keys and their spellings (``name_mentions.changed_spellings``).
-    A key started again keeps the spellings and the Entities of its earlier walk: pages after that
-    walk's position may still hold those spellings, and a reader who may see one of those Entities
-    still hears of the walk.
+    A key started again keeps the spellings, the Entities and the failed attempts of its earlier walk:
+    pages after that walk's position may still hold those spellings, and a reader who may see one of
+    those Entities still hears of the walk, and of its failure until a step succeeds. It runs now.
     """
     held = {walk.name_key: walk for walk in walks}
     fresh: dict[str, Walk] = {}
@@ -173,6 +173,7 @@ def restarted(walks: Sequence[Walk], changed: Mapping[str, Mapping[str, Collecti
             earlier = fresh.get(key) or held.get(key)
             fresh[key] = Walk(
                 key, frozenset({path}) | (earlier.paths if earlier else frozenset()),
+                attempts=earlier.attempts if earlier else 0,
                 spellings=frozenset(spellings) | (earlier.spellings if earlier else frozenset()),
             )
     kept = [walk for walk in walks if walk.name_key not in fresh]
