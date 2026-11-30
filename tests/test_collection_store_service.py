@@ -5424,9 +5424,9 @@ def test_a_row_edit_whose_collection_another_write_moves_while_it_reads_its_sour
     acquire, entered, release, failures, results = record_inputs.acquire, threading.Event(), threading.Event(), [], []
 
     def paused_acquire(*args, **kwargs):
-        acquire(*args, **kwargs)
         entered.set()
         assert release.wait(20), "test did not release the edit"
+        acquire(*args, **kwargs)
 
     def edit():
         try:
