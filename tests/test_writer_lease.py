@@ -6060,6 +6060,8 @@ def test_startup_sweep_reads_a_released_store_without_changing_its_schema(
         "attempt_id",
         "commit_token",
         "commit_secret",
+        "arguments",
+        "receipt_root",
     }
     del released
     _seed_idempotency_row(database, "dead:legacy", owner="4244:deadbeefdeadbeef", updated_at=1.0)
