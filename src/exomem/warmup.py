@@ -476,7 +476,7 @@ def warm_store_reads(vault_root: Path) -> None:
             batch = paths[start:start + read.KEYS_PER_QUERY]
             # The live policy for each batch: a batch filled under a policy that changed mid-pass
             # would replace the scope sets that requests filled under the new one.
-            with read.request_snapshot(root):
+            with read.request_snapshot(root, holder="warmup"):
                 page_admission.scopes_many(root, batch, policy_module.load(root))
         try:
             epistemic_graph.warm_homonyms(root, foreground_priority.yield_to_foreground)

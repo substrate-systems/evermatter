@@ -774,7 +774,7 @@ def test_a_claim_write_refused_busy_is_retried_through_edit_note(called: dict, a
         )
         tool, spelled = capabilities.active_spell_call("observe_memory", called)
 
-    assert reply["error"]["retry"] == {"tool": "edit_note"}
+    assert reply["error"]["retry"] == {"tool": "edit_note", "after_s": 5}
     assert spelled["action"] == action
     assert operation_entries.unspell_call(tool, spelled, "public") == ("observe_memory", called)
 

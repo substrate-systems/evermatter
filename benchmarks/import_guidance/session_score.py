@@ -450,6 +450,18 @@ def content_evidence(tool: str, data: object) -> tuple[bool, list[dict]]:
             state = obj(item["state"])
             known &= isinstance(state.get("path"), str) and isinstance(state.get("statement"), str)
             add(state.get("path"), state.get("statement"), state, bounds=(data, map_))
+        # The compact recall reply keeps the served blocks' items: leads the
+        # turn reached, positions and profiles. Each is evidence of what the
+        # packet served; their machinery lives in the full reply's diagnostics.
+        for block_name in ("task_context", "turn_slice", "positions", "domain_profiles", "skills", "stance"):
+            block = obj(data.get(block_name))
+            for list_name in ("items", "candidates", "turn_items", "profiles"):
+                for item in block.get(list_name) if isinstance(block.get(list_name), list) else []:
+                    item = obj(item)
+                    ref = item.get("path") or item.get("ref") or item.get("title") or item.get("name")
+                    text = item.get("text") or item.get("description") or item.get("summary")
+                    known &= isinstance(ref, str) if item else True
+                    add(ref, text, item, bounds=(data, block))
         return known, evidence
     return False, []
 

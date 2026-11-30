@@ -2419,6 +2419,10 @@ class VaultMutationCoordinator:
         # never memoised: `hold` reads their real state every time.
         self.state_root = state_paths.resolved_vault_path(state_root)
         self.identity = canonical_mutation_identity(vault_or_cell)
+        # A string names an opaque cell, which has no vault whose mode a hold's population could ask.
+        self.vault_path = (
+            state_paths.resolved_vault_path(vault_or_cell) if isinstance(vault_or_cell, os.PathLike) else None
+        )
         digest = hashlib.sha256(self.identity.encode("utf-8")).hexdigest()
         lock_root = self.state_root / "mutation-locks"
         self.lock_path = lock_root / f"{digest}.lock"
@@ -2431,6 +2435,22 @@ class VaultMutationCoordinator:
         self.name = name
         # Keyed writes that wait their turn outside `hold()`, which no waiter count can see.
         self._queued_writers = queued_writers
+
+    def _feed_hold_bar(self, operation: str | None, holder_kind: str, hold_ms: float) -> None:
+        """Give a released vault-boundary hold to the governed-write hold bar (`latency_watch.observe_hold`)."""
+        if self.kind != COORDINATOR_VAULT_BOUNDARY or self.vault_path is None:
+            return
+        try:
+            from . import latency_watch
+
+            latency_watch.observe_hold(
+                self.vault_path,
+                operation=_safe_label(operation, fallback=UNKNOWN_LABEL),
+                holder_kind=holder_kind,
+                hold_ms=hold_ms,
+            )
+        except Exception:  # noqa: BLE001 - observability must never break a mutation
+            pass
 
     def current_thread_holds_boundary(self) -> bool:
         """Whether this thread owns this vault/cell's exact mutation boundary."""
@@ -2723,6 +2743,7 @@ class VaultMutationCoordinator:
         if not entered:
             raise _Contended() if probe else self._refused(wait_start)
         released_work: tuple[Callable[[], None], ...] = ()
+        released_hold: tuple[str | None, str, float] | None = None
         try:
             handle = self._open_lock_file(self.lock_path)
             metadata_handle = self._open_lock_file(self.metadata_lock_path)
@@ -2881,11 +2902,15 @@ class VaultMutationCoordinator:
                         operation, holder_kind, wait_ms=wait_ms, hold_ms=hold_ms
                     )
                 _observe_boundary_ms("exomem_boundary_hold_ms", hold_ms)
+                released_hold = (operation, holder_kind, hold_ms)
         finally:
             state.guard.release()
             # A waiting borrower waits on `turn`, not on the guard (`_enter_or_borrow`).
             with state.turn:
                 state.turn.notify_all()
+            # After the guard: the bar's scan of its samples must never make a waiting thread wait longer.
+            if released_hold is not None:
+                self._feed_hold_bar(*released_hold)
             for work in released_work:
                 try:
                     work()

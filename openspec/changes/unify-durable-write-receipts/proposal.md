@@ -13,7 +13,7 @@ Saves accepted as queued can also fail later in the background, and nobody learn
 - Show a caller its accepted writes alongside recall, direct reads, and search. Keep their proposed contents out of canonical results.
 - Keep the same reference on a resend and recheck the caller's authority before applying the save or releasing its receipt.
 - Before acceptance, check only what the request decides. Leave refusals that read vault state to the replay.
-- Replace the once-only failure notice with an `unsettled_writes` block on every recall and write reply. It names the caller's own unsettled saves until each is applied or dismissed, and gives other owner logins a content-free count.
+- Replace the once-only failure notice with an `unsettled_writes` block on every recall reply, and every reply to a save the intake admits. It names the caller's own unsettled saves until each is applied or dismissed, and gives other owner logins a content-free count.
 - List failed saves newest first, with a continuation, in the owner's queued-write review and the local `evermatter intake list`.
 - End the save at the head of the queue as failed after a set wait, 30 minutes by default, so one outage no longer holds the whole queue. Count a failed save's kept originals against the byte cap until it is dismissed.
 

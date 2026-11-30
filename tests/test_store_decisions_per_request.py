@@ -411,7 +411,7 @@ def test_an_mcp_call_asks_the_store_once_for_the_body_and_once_for_the_terminal_
     found, warming = _hits(_mcp(root, who, "ask_memory", query=QUERY, limit=20, detail="full"))
     asked = list(store_requests.kwargs)
     store_requests.kwargs.clear()
-    activation = _mcp(root, who, "activate_context", turn=PHRASE)
+    activation = _mcp(root, who, "activate_context", turn=PHRASE, response_detail="full")
     activated = list(store_requests.kwargs)
 
     # The policy withholds every store page from the external caller before the terminal pass sees one.
@@ -419,7 +419,7 @@ def test_an_mcp_call_asks_the_store_once_for_the_body_and_once_for_the_terminal_
     assert len(activated) == (1 if caller == "external" else 2)
     assert all(kwargs in (READ_ONLY_NO_WAKE, BESIDE) for kwargs in asked + activated)
     assert SHARED in found and "collection_store" not in warming
-    assert "collection_store" not in activation["generation"]
+    assert "collection_store" not in activation["diagnostics"]["generation"]
     if caller == "external":
         assert _refs(activation) == [SHARED]
     else:

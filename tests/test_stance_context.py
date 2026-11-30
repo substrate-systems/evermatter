@@ -586,13 +586,17 @@ def test_owner_cli_and_rest_read_the_same_retained_row(stance_vault, monkeypatch
     from starlette.testclient import TestClient
     from test_activate_context_surface import _run_cli, _surface_server
 
-    from exomem import commands
+    from exomem import commands, recall_summary
 
     monkeypatch.setenv("EXOMEM_VAULT_PATH", str(stance_vault))
     mcp = _surface_server(monkeypatch)
     client = TestClient(mcp.http_app())
-    packet = asyncio.run(mcp.call_tool("activate_context", {"turn": "Keep a source"},
-                                       run_middleware=False)).structured_content
+    packet = recall_summary.expand(
+        asyncio.run(mcp.call_tool(
+            "activate_context", {"turn": "Keep a source", "response_detail": "full"},
+            run_middleware=False,
+        )).structured_content
+    )
     activated = client.post("/api/activate_context", json={"turn": "Keep a source"},
                             headers={"Authorization": "Bearer sekret"})
     assert activated.status_code == 200, activated.text
@@ -666,6 +670,28 @@ def test_final_size_includes_a_late_collection_store_notice(stance_vault, monkey
     budget = packet["budget"]
     without_size = {**packet, "budget": {key: value for key, value in budget.items() if key != "serialized_chars"}}
     assert budget["serialized_chars"] == len(json.dumps(without_size, ensure_ascii=False, separators=(",", ":")))
+
+
+def test_the_terminal_store_stamp_reaches_limits_and_the_summary(stance_vault, monkeypatch):
+    """`note_withheld_pages` stamps `collection_store` after the leaf's attach; the reply still says so."""
+    from exomem import commands
+    from exomem.collection_store import preview
+    from exomem.writer_lease import invoke_command
+
+    original = preview.note_withheld_pages
+
+    def unavailable_notice(command, packet, root):
+        with monkeypatch.context() as terminal:
+            terminal.setattr(preview, "pages_unavailable", lambda _root: True)
+            return original(command, packet, root)
+
+    monkeypatch.setattr(preview, "note_withheld_pages", unavailable_notice)
+    command = next(command for command in commands.PRODUCT_COMMANDS if command.name == "activate_context")
+    packet = invoke_command(command, stance_vault, turn="Keep a source")
+
+    assert packet["generation"]["collection_store"] == "unavailable"
+    assert any("pages kept in Records" in limit for limit in packet["limits"])
+    assert packet["user_summary"].endswith("Memory could not search everything; see limits.")
 
 
 def test_canonical_stance_does_not_depend_on_a_status_overlay(stance_vault):

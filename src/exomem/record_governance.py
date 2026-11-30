@@ -11,7 +11,7 @@ from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
 from math import isfinite
 from pathlib import Path
-from typing import Any, Literal, cast
+from typing import Any, Literal, cast, get_args
 from urllib.parse import quote, unquote
 
 from . import (
@@ -2744,7 +2744,11 @@ _MAX_QUERY_NODES = 4_096
 
 
 def _withheld_query() -> dict[str, Any]:
-    return {"withheld": True, "reason": "invalid_record_query"}
+    return {
+        "withheld": True,
+        "reason": "invalid_record_query",
+        "message": "This query could not be run as written. Call this tool again with no collection to list the collections and their fields.",
+    }
 
 
 def _json_value(value: Any, *, depth: int = 0, nodes: list[int] | None = None) -> bool:
@@ -3020,11 +3024,15 @@ def _valid_source_versions(
     return tuple(projected) if found_manifest else None
 
 
+#: The renderings a query reply can carry: a closed protocol value of the query tools, not vocabulary.
+QueryOutputFormat = Literal["json", "markdown", "csv"]
+
+
 def project_query_result(
     result: record_formats.RecordQueryResult,
     manifest: collections.CollectionManifest,
     *,
-    output_format: str = "json",
+    output_format: str | None = "json",
     agent_history: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Default-deny wire envelope reconstructed from a typed query contract."""
@@ -3041,7 +3049,7 @@ def project_query_result(
         or result.returned != len(result.rows)
         or result.returned < 0
         or result.total_matched < result.returned
-        or output_format not in {"json", "markdown", "csv"}
+        or (output_format is not None and output_format not in get_args(QueryOutputFormat))
         or not isinstance(result.query, Mapping)
         or not _valid_query_descriptor(result.query, manifest)
         or result.derived is not True
@@ -3104,13 +3112,16 @@ def project_query_result(
         view=dict(result.view) if isinstance(result.view, Mapping) else None,
         unresolved_links=result.unresolved_links,
     )
-    try:
-        rendered = record_formats.render_query_result(typed, output_format=output_format)
-    except (collections.CollectionError, TypeError, ValueError):
-        return _withheld_query()
-    # Rebuilt output shares the producer's response bound, including valid long fields.
-    if len(rendered.encode("utf-8")) > query_data.MAX_RESPONSE_BYTES:
-        return _withheld_query()
+    rendered = None
+    if output_format is not None:
+        # An explicit export keeps its rendering; the default reply carries one copy of its rows.
+        try:
+            rendered = record_formats.render_query_result(typed, output_format=output_format)
+        except (collections.CollectionError, TypeError, ValueError):
+            return _withheld_query()
+        # Rebuilt output shares the producer's response bound, including valid long fields.
+        if len(rendered.encode("utf-8")) > query_data.MAX_RESPONSE_BYTES:
+            return _withheld_query()
     payload = _RecordEnvelope(
         {
             "collection_id": typed.collection_id,
@@ -3129,7 +3140,7 @@ def project_query_result(
             "view": typed.view,
             **({"agent_history": dict(agent_history)} if agent_history is not None else {}),
             **({"unresolved_links": list(typed.unresolved_links)} if typed.unresolved_links else {}),
-            "rendered": rendered,
+            **({"rendered": rendered} if rendered is not None else {}),
         }
     )
     return egress.project(payload, egress.LEVEL_FULL, kind="record_query") or {}

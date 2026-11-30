@@ -467,8 +467,8 @@ def test_the_native_text_asks_for_recall_per_new_subject() -> None:
     nudge = hook._mcp_activation_context()
     instructions = server.SERVER_INSTRUCTIONS
 
-    assert "once" not in nudge and "once" not in instructions
+    assert "once per conversation" not in nudge and "once per conversation" not in instructions
     assert "subject" in nudge and "conversation.focus" in nudge
-    assert "before answering" in instructions and "per subject even mid-chat" in instructions
-    assert "conversation.focus" in instructions
+    assert "Before you answer" in instructions and "once per new subject" in instructions
+    assert "`conversation`" in instructions
     assert len(instructions) <= 900

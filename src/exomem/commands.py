@@ -1778,6 +1778,17 @@ def op_bootstrap(
                 "compiled conclusions."
             ),
         },
+        "grounding": (
+            "Ground what you say in memory. Before you recommend a purchase or say "
+            "what the person owns, has ordered or has decided, check their Records "
+            "with query_records and read the newest notes on it; a newer outcome, "
+            "such as an order, beats an earlier recommendation. When memory says it "
+            "could not check something, check it with the tool it names, or tell "
+            "the person what was not checked; an incomplete search never means "
+            "they have none. A price, stock level or offer from memory holds only "
+            "for its date: give the date, or check a live source in this turn, and "
+            "save a price only from a source you read in this turn, with its date."
+        ),
         "knowledge_packs": {
             # A compact bootstrap advertises which packs EXIST, not what each of them
             # would instruct. Only the selected pack's guidance can apply, so shipping
@@ -7126,7 +7137,7 @@ def op_ask_memory(
         include_timings: Include retrieval timings.
         explain: Add retrieval-plan and ranking evidence.
         purpose: Declared purpose; governance may widen or narrow visibility.
-        pending_write_refs: Up to five receipts from your write replies. Shows their accepted status separately from matches.
+        pending_write_refs: Up to five refs from your earlier saves; shows whether each is saved yet, apart from the matches.
     """
     if result_level == "passage":
         from . import passage_evidence
@@ -7405,29 +7416,26 @@ def op_activate_context(
     trigger: Literal["user_turn", "task_refresh"] = "user_turn",
     initiator: str | None = None,
     native_skills: list[str] | None = None,
+    response_detail: Literal["compact", "full"] = "compact",
     pending_write_refs: list[str] | None = None,
 ) -> dict:
-    """Recall authorized context; abstain if uncertain.
-
-    Reuse held context; conversation gives excerpts. Agent focus is not human intent.
-    Keep identity/scope; clarify ambiguity. Due/refresh grants no writes.
-    Page-read map/task_context refs and approach scope/exclusions.
-    methods.reset: drop held skills, collections, approaches. Follow next_action.
-    epistemic_status: counts/completeness; a page read: provenance.
+    """Recall what memory holds for the user's message; call it before answering about their own life or work. user_summary says what was found and limits what was not checked. Open leads with read_page. Records rows are not read here: check query_records before saying what the person has.
 
     Args:
-        turn: Human turn verbatim; never a summary. Empty abstains.
-        max_chars: Prose cap clamped to 500..8,000; overflow becomes pointers.
-        purpose: Visibility; never ranking.
-        continuity: Prior token unchanged; drop on compaction/new session.
-        anchor: Visible compiled ref for a prior subject, ambiguity or correction.
-        client: Lowercase client label; invalid ignored.
-        session: Stable conversation ID; max 256 chars.
-        workspace: Thread project key; max 256 chars.
-        conversation: Relevant excerpts and refs; never full history.
-        trigger: user_turn: initial recall. task_refresh: keep turn; task in focus.
-        initiator: Caller label; no authority; invalid ignored.
-        native_skills: Skills the client loads; omitted from `skills`.
+        turn: The user's message, word for word; never a summary.
+        max_chars: Text to return, 500 to 8,000 characters.
+        purpose: Why you recall, when the user's sharing rules depend on it.
+        continuity: The continuity value of your last recall in this conversation, unchanged; omit in a new one.
+        anchor: Ref of a subject already settled here, to keep recall on it.
+        client: Your application's name, lowercase. Optional.
+        session: Your conversation id, if any. Optional.
+        workspace: Your project, if any. Optional.
+        conversation: Excerpts that bear on this message, and refs already read; never the whole history.
+        trigger: task_refresh when the subject changed without a new message: same turn, new subject in conversation.focus.
+        initiator: Who started this call. It grants nothing.
+        native_skills: Skills your application already loads.
+        response_detail: compact (default) returns what you need; full adds diagnostics for debugging.
+        pending_write_refs: Up to five refs from your earlier saves; shows whether each is saved yet.
     """
     # `RequestBudget` is bound in exactly one place, the MCP dispatch
     # middleware: `request_budget.current()` is always None on the REST and
@@ -7628,6 +7636,13 @@ def op_activate_context(
                             packet["request_budget"] = block
                     # Last, after every consumer above read the arrays.
                     context_views_module.drop_empty_anchors_mode_arrays(packet)
+                    # `user_summary` and `limits` ride the final packet on every
+                    # door; the MCP seam's compact projection keeps them and
+                    # moves the machinery under `diagnostics` for `full`. They land
+                    # before the length stamp so `serialized_chars` counts them.
+                    from . import recall_summary
+
+                    recall_summary.attach(packet, empty_turn=not str(turn or "").strip())
                     if "map" in packet and isinstance(packet.get("budget"), dict):
                         packet["budget"]["serialized_chars"] = context_views_module.serialized_chars(packet)
                     return packet
@@ -8867,7 +8882,7 @@ def read_memory_stored(
         relationship_limit: With an exact unit reference, list up to 50 stored relationships.
         relationship_after: The next_after value from the previous unit relationship page.
         expand_embeds: Include the contents of up to 64 units embedded by this page.
-        pending_write_refs: Up to five receipts from your write replies. Shows their accepted status alongside the page.
+        pending_write_refs: Up to five refs from your earlier saves; shows whether each is saved yet, beside the page.
     """
     relationships_requested = relationship_limit is not None or relationship_after is not None
     if relationships_requested and unit_ref is None:
@@ -13188,31 +13203,27 @@ def op_observe_transfer(
 ) -> dict:
     """Check imports into and exports out of this Evermatter Cloud memory, and how to send files.
 
-    Read-only. The Cloud gateway answers from your account, not this vault. It never
-    returns file bytes, upload URLs or download links.
+    It only reads. It never returns file contents or a link to a single file.
 
-    1. import_handoff: the open import (one at a time) and the routes for sending bytes.
-       cli: with a shell, `evermatter cloud import <folder>`; needs `age` on PATH and a local
-       browser sign-in; takes a folder or ZIP.
-       browser: without a shell, the Home link; desktop only, folders only, within one page
-       session; phones cannot upload folders.
-       attachments: chat or phone attachments go through save_evidence or
-       save_source, within their per-call bounds.
-    2. status: the latest import (or import_id) and the export; poll until an adopt import
-       is `done`.
-    3. File it: manage_memory `imports.file` on the `next` path (`_Imports/<id>`), repeated with its
-       `continuation` until `filing` is not `working`. A cell asked to file finishes it: poll
-       inspect_memory `imports.status` (`view="filing"`) until `state` is `done`; `imports.file` with
-       `wait` false only registers it. An older server refuses it: `imports.start` on
-       the path, and again with `next_after`; select, plan and apply (at `apply_stop`, stop
-       until space is free); finish.
-    4. Review the residual with the person; discard with transfer_memory.
-    Finish removes each verified file's staged copy; the rest stay until discard.
-    When an export is ready, status gives a Home link and a CLI command to download it.
+    1. import_handoff: the open import (one at a time) and the ways to send files. With a shell,
+       run `evermatter cloud import <folder>`; it needs the age tool installed and a browser
+       sign-in, and takes a folder or a zip file. Without a shell, use the Home link in a desktop
+       browser: folders only, in one page visit; phones cannot upload folders. Files attached in
+       a chat or on a phone go through save_evidence or save_source.
+    2. status: the latest import, or the one import_id names, and the export. Check again until
+       the import reads done.
+    3. To file an import, call manage_memory with imports.file on the path that status gives as
+       next, and repeat with its continuation until filing no longer reads working. If the server
+       files it in the background, check inspect_memory imports.status until it reads done. An
+       older server refuses imports.file: use imports.start on the path and follow its steps; if
+       it stops because space ran out, wait until space is free.
+    4. Go through what was not filed with the person, and discard it with transfer_memory.
+    Finishing removes the staged copy of each checked file; the rest stay until discarded. When
+    an export is ready, status gives a Home link and a command to download it.
 
     Args:
         action: status (default) or import_handoff.
-        import_id: UUID; status only. Omit for the latest import.
+        import_id: The import's id; status only. Omit for the latest import.
     """
     from .command_surface import gateway_required_error
 
@@ -13240,8 +13251,8 @@ def op_transfer_memory(
 
     Args:
         action: import_cancel, import_discard or export_request.
-        import_id: UUID; required for import_cancel and import_discard.
-        export_id: UUID; export_request only. Reuse the id the preview returned.
+        import_id: The import's id; required for import_cancel and import_discard.
+        export_id: The export's id; export_request only. Reuse the id the preview returned.
         confirm: true runs import_discard or export_request; false only previews.
     """
     from .command_surface import gateway_required_error
