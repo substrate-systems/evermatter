@@ -838,7 +838,7 @@ TITLED = sqlite_text(manifest_text().replace("lifecycle: active\n", "lifecycle: 
 def derived_title_fold(monkeypatch):
     """Stand in for the release that derives a folded title key from a manifest; this release derives none."""
     monkeypatch.setattr(index_migrations, "derived_folds",
-                        lambda data: (folded_index("title"),) if index_migrations.FOLD_SOURCE_KEY in data else ())
+                        lambda data: (folded_index("title"),) if "title_lookup" in data else ())
 
 
 @pytest.mark.parametrize("service", [TITLED], indirect=True)
@@ -851,6 +851,11 @@ def test_the_serving_tick_gives_a_store_the_folded_key_its_manifest_derives(deri
         return plan is not None and any(key.fold for index in plan.indexes for key in index.keys)
 
     _until(folded, seconds=30)
+
+
+@pytest.fixture
+def quick_retry(monkeypatch):
+    monkeypatch.setattr(runtime, "IMPORT_RETRY_SECONDS", 0.2)
 
 
 @pytest.fixture
@@ -870,19 +875,34 @@ def refused_folded_build(monkeypatch):
 
 
 @pytest.mark.parametrize("service", [TITLED], indirect=True)
-def test_a_collection_whose_folded_build_cannot_start_leaves_the_other_backfills_running(
-        derived_title_fold, refused_folded_build, service):
+def test_a_refused_folded_build_leaves_the_other_backfills_running_and_is_not_retried_every_tick(
+        derived_title_fold, refused_folded_build, service, monkeypatch):
     """Defect: one collection that refuses its folded build ends every tick early, so no other collection's
-    derived state ever advances."""
+    derived state ever advances, or it is checked again on every tick, each time with a writer checkout."""
     root = service.root
+    monkeypatch.setattr(runtime, "BACKFILL_BATCH_ROWS", 1)
+    ticks, checks = [], []
+    backfill_tick, folded_due = runtime.StoreServer._backfill_tick, index_migrations.folded_due
+
+    def counted(self):
+        ticks.append(True)
+        return backfill_tick(self)
+
+    def checked(reader):
+        checks.append(True)
+        return folded_due(reader)
+
     _until(lambda: refused_folded_build)
+    monkeypatch.setattr(runtime.StoreServer, "_backfill_tick", counted)
+    monkeypatch.setattr(index_migrations, "folded_due", checked)
     activity = "77777777-7777-4777-8777-777777777777"
     path = manifest_path().replace("Work", "Activity")
     text = sqlite_text(manifest_text().replace(CID, activity).replace("title: Work", "title: Activity")
                         .replace("    count: {type: integer}\n", "    count: {type: integer}\n    day: {type: date}\n"))
     call(root, "record_memory", action="create", manifest_path=path, manifest_text=text, why="activity")
-    call(root, "record_memory", action="append", collection=activity, item={"title": "a", "day": "2026-10-01",
-                                                                            "count": 3}, why="row")
+    for n in range(12):
+        call(root, "record_memory", action="append", collection=activity, item={"title": f"r{n}", "day": "2026-10-01",
+                                                                                "count": n}, why="row")
     guards = call(root, "record_memory", action="inspect", collection=activity)["lifecycle_guards"]
     rollup = "rollups:\n  daily:\n    bucket: day\n    timestamp: day\n    values:\n      count: [sum]\n"
     call(root, "record_memory", action="revise", collection=activity, manifest_text=text.removesuffix("---\n")
@@ -891,6 +911,15 @@ def test_a_collection_whose_folded_build_cannot_start_leaves_the_other_backfills
              "aggregates": {"total": {"op": "sum", "field": "count"}}, "mode": "explain"}
     _until(lambda: call(root, "record_memory", action="query", collection=activity,
                         query=daily)["plan"]["strategy"] == "rollup", seconds=30)
+    assert len(ticks) >= 5 and len(checks) <= 1 and len(refused_folded_build) == 1, (
+        len(ticks), len(checks), len(refused_folded_build))
+
+
+@pytest.mark.parametrize("service", [TITLED], indirect=True)
+def test_a_refused_folded_build_is_retried_after_the_delay(
+        derived_title_fold, refused_folded_build, quick_retry, service):
+    """Defect: a collection that once refused its folded build is never tried again until the writer changes."""
+    _until(lambda: len(refused_folded_build) >= 3, seconds=20)
 
 
 def test_the_release_lever_stops_the_service_building_derived_state(service, monkeypatch):

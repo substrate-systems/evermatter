@@ -473,11 +473,8 @@ def _manifest_data(conn, collection_id):
     return vault.parse_frontmatter(text, strict=True)[0]
 
 
-FOLD_SOURCE_KEY = "title_lookup"  # The manifest schema fixes this key; ``derived_folds`` reads only it.
-
-
 def derived_folds(data) -> tuple[IndexSpec, ...]:
-    """The folded indexes that a manifest's ``FOLD_SOURCE_KEY`` derives for its native plan.
+    """The folded indexes that a manifest's ``title_lookup`` derives for its native plan.
 
     Release N derives none, so the targeted build trigger finds nothing on a real manifest. The next
     release returns ``query_indexes.folded_index`` of the declared title field here.
@@ -514,21 +511,18 @@ def _missing_folds(conn, collection_id, data):
 def folded_due(conn) -> tuple[str, ...]:
     """The collections whose manifest derives a folded key that the ready native plan lacks.
 
-    One statement reads the current manifest and the ready plan of every collection that declares
-    ``FOLD_SOURCE_KEY``, however many collections the store holds, and each manifest is parsed once.
-    The text match only bounds that read: a manifest that names the key without declaring it derives
-    nothing. Only a native plan carries a folded key, so a collection without a ready native plan is
-    left out and its own build converts it. A manifest or plan that cannot be read derives nothing here,
-    so one damaged collection never hides another; ``begin_folded`` reads the plan again, under its
-    hash check, before it builds.
+    One statement reads the current manifest and ready plan of every native collection, however many
+    the store holds, and each manifest is parsed once: only the parse tells whether it declares a key.
+    A collection without a ready native plan is left out, and its own build converts it. A manifest or
+    plan that cannot be read derives nothing here, so one damaged collection never hides another;
+    ``begin_folded`` reads the plan again, under its hash check, before it builds.
     """
     due = []
     for collection_id, text, encoded in conn.execute(
             "SELECT c.collection_id,m.manifest_text,p.plan_json FROM collections c "
             "JOIN collection_manifests m ON m.collection_id=c.collection_id AND m.manifest_version=c.manifest_version "
             "JOIN query_projection_mappings p ON p.collection_id=c.collection_id AND p.state='ready' "
-            "WHERE c.encoding=? AND instr(m.manifest_text,?)>0 ORDER BY c.collection_id",
-            (typed_storage.TYPED_V2, FOLD_SOURCE_KEY)).fetchall():
+            "WHERE c.encoding=? ORDER BY c.collection_id", (typed_storage.TYPED_V2,)).fetchall():
         try:
             wanted = derived_folds(vault.parse_frontmatter(text, strict=True)[0])
             if not wanted:

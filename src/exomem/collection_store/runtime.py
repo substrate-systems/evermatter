@@ -1581,6 +1581,7 @@ class StoreServer:
         self._backfill_last = ""  # the collection the last batch advanced; the next one follows it
         self._references_seeded = None  # the writer handle whose reference build states were last seeded
         self._folds_checked = None  # the writer handle whose collections were last checked for an unbuilt folded key
+        self._fold_refused = {}  # collection id -> when its refused folded build is retried
         self.pending_create = None  # the marker entries a served create left pending, until it finishes
         self._requests = deque()
         self._record_requests = set()
@@ -2687,26 +2688,32 @@ class StoreServer:
             except Exception:  # noqa: BLE001 - a store that cannot seed now is retried next tick
                 logger.warning("reference index seeding could not run; retrying later", exc_info=True)
                 return IMPORT_RETRY_SECONDS
-        if self._folds_checked is not self.runtime._handle:
-            # Once per writer handle, like the seeding above: a collection whose manifest derives a folded
-            # key that its ready plan lacks gets a targeted build, which the batches below then advance. A
-            # build that ends starts the next one itself, so this one read is the only per-handle cost.
+        now = time.monotonic()
+        if self._folds_checked is not self.runtime._handle or any(at <= now for at in self._fold_refused.values()):
+            # Once per writer handle, like the seeding above, and again when a refused build's delay ends: a
+            # collection whose manifest derives a folded key that its ready plan lacks gets a targeted build,
+            # which the batches below then advance. A build that ends starts the next one itself, so this one
+            # read is the only per-handle cost.
             try:
-                handle = self.runtime._handle
                 with connection.store_reader(self.runtime.path, self.runtime.reader_pool()) as reader:
                     folded = index_migrations.folded_due(reader)
+                self._fold_refused = {cid: at for cid, at in self._fold_refused.items() if cid in folded}
+                folded = [cid for cid in folded if self._fold_refused.get(cid, 0.0) <= now]
                 if folded:
                     with principal.library_scope(), preview_store(self.root, self.runtime) as writer:
                         for collection_id in folded:
                             try:
                                 _mutate(self.root, writer.begin_folded_build, collection_id)
+                                self._fold_refused.pop(collection_id, None)
                             except (ValueError, KeyError, TypeError, TypedStorageError):
-                                # This collection's own data refused the build. It is skipped until the next
-                                # writer handle, and the others still start theirs and the backfill below runs.
-                                logger.warning("folded index build of %s could not start; skipping it for this writer "
-                                               "handle", collection_id, exc_info=True)
-                        handle = writer.handle
-                self._folds_checked = handle
+                                # This collection's own data refused the build. It is retried after the delay
+                                # and the others still start theirs. A wrong refusal costs that collection its
+                                # title index: its lookup reports it as being prepared until a retry succeeds.
+                                logger.warning("folded index build of %s could not start; retrying later",
+                                               collection_id, exc_info=True)
+                                self._fold_refused[collection_id] = time.monotonic() + IMPORT_RETRY_SECONDS
+                # A writer's `handle` is a new proxy on each access and never matches, so record the runtime's own.
+                self._folds_checked = self.runtime._handle
             except Exception:  # noqa: BLE001 - a store that cannot check now is retried next tick
                 logger.warning("folded index check could not run; retrying later", exc_info=True)
                 return IMPORT_RETRY_SECONDS
@@ -2721,7 +2728,8 @@ class StoreServer:
                                   if at > now and any(cid == row[0] for row in due)}
         due = [row for row in due if row[0] not in self._backfill_refused]
         if not due:
-            return min((at - now for at in self._backfill_refused.values()), default=IMPORT_IDLE_SECONDS)
+            return min((at - now for at in (*self._backfill_refused.values(), *self._fold_refused.values())),
+                       default=IMPORT_IDLE_SECONDS)
         collection_id, projection, rollup, references = next(
             (row for row in due if row[0] > self._backfill_last), due[0])
         self._backfill_last = collection_id

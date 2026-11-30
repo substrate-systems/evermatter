@@ -235,6 +235,17 @@ def test_a_collection_without_a_folded_key_keeps_its_plan_and_the_trigger_starts
     assert store.connection.execute("SELECT 1 FROM store_meta WHERE key LIKE ?", (title_index_failure.PREFIX + "%",)).fetchone() is None
 
 
+def test_a_manifest_that_quotes_the_title_key_is_still_due_for_its_folded_build(store, monkeypatch):
+    """Defect: the due check matches manifest text instead of the parsed manifest, so a collection whose manifest
+    spells the key in another valid YAML form is set up, yet never gets its folded index."""
+    derive_title_folds(monkeypatch)
+    declared = manifest(CID, "Archive").replace("title_lookup:", '"title_lookup":')
+    store.create_collection("Knowledge Base/Records/Archive/_collection.md", declared, why="Start the catalogue",
+                            scaffold=False)
+    add(store, CID, "First")
+    assert index_migrations.folded_due(store.connection) == (CID,)
+
+
 def test_the_trigger_reads_the_store_in_a_fixed_number_of_statements(store, monkeypatch):
     """Defect: the once-per-handle check reads each collection separately, so a store with many collections makes
     the serving thread run a statement per collection on every restart."""
