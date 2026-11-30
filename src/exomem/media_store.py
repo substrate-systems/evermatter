@@ -1418,7 +1418,8 @@ class OffloadBatch:
     The census walks every note, so it runs with no boundary held (`prepare`), and the caller's short hold
     confirms it (`usage`). A mutation that committed after the walk began, or a pointer that another batch
     published since, makes the member return to the queue (`STORE_BUSY_CODE`) instead of admitting it
-    against the older count, and its next try reads the census again.
+    against the older count, and its next try reads the census again. A pointer that another batch publishes
+    during a member's upload also returns that member after the upload, and its retry uploads the object again.
     """
 
     def __init__(self, vault: Path, *, record_status: bool = True) -> None:
@@ -1469,6 +1470,8 @@ class OffloadBatch:
             if replacements is not None and replacements == self._replacements:
                 return self._usage
         self.end()
+        # Each miss makes the member return to the queue and the next try walk the vault again, so a run of them is visible.
+        log.info("media offload census not confirmed (%s)", reason)
         raise MediaStoreError(STORE_BUSY_CODE, reason)
 
     def recount(self, ledger: MediaJobStore) -> None:

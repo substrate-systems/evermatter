@@ -2417,6 +2417,28 @@ def test_a_lookup_answers_unavailable_while_a_page_on_disk_cannot_be_read(tmp_pa
     assert lexstore.payload_candidates(tmp_path, digest) == (second,)
 
 
+def test_a_commit_that_fails_during_the_audits_reconcile_is_still_applied_by_the_next_lookup(tmp_path, monkeypatch):
+    """The audit reconciles the whole catalogue and then drops the pages that it applied; a page whose commit failed
+    while that reconcile ran was not among them, so the next lookup must still apply it."""
+    _write_source(tmp_path, "first", "the first capture")
+    _built(tmp_path)
+    late = "Knowledge Base/Sources/Session/late.md"
+    reconcile = lexstore.LexicalStore.ensure_fresh
+
+    def reconcile_then_a_commit_fails(self):
+        done = reconcile(self)
+        assert not lexstore.record_payload_commit(tmp_path, [late]), "no file yet, so the hash is missing"
+        return done
+
+    with monkeypatch.context() as audit:
+        audit.setattr(lexstore.LexicalStore, "ensure_fresh", reconcile_then_a_commit_fails)
+        assert lexstore.duplicate_groups(tmp_path) is not None
+    assert _write_source(tmp_path, "late", "the late capture") == late
+    _forbid_whole_reconcile(monkeypatch)
+
+    assert lexstore.payload_candidates(tmp_path, duplicates.text_payload_sha256("the late capture")) == (late,)
+
+
 def test_a_lookup_answers_without_a_page_whose_file_has_still_not_landed(tmp_path, monkeypatch):
     """The catalogue holds only pages on disk, as a whole reconcile would leave it, so a page whose file never
     landed does not keep every later lookup unavailable."""

@@ -6262,6 +6262,9 @@ def _duplicate_index_store(vault_root: Path, *, verify: bool = False) -> Lexical
             _schedule_repair(vault_root, cause=RepairCause.DUPLICATE_INDEX_NOT_CURRENT)
         return None
     if verify:
+        # Only the pages pending before the reconcile began are applied by it: a commit that fails during it stays.
+        with store._payload_lock:
+            applied = set(store._payload_pending)
         try:
             reconciled = store.ensure_fresh()
         except OSError as error:
@@ -6270,7 +6273,7 @@ def _duplicate_index_store(vault_root: Path, *, verify: bool = False) -> Lexical
         if not reconciled or not store.catalogue_current():
             return None
         with store._payload_lock:
-            store._payload_pending.clear()
+            store._payload_pending.difference_update(applied)
     elif not store.retry_payload_commits():
         return None
     return store
