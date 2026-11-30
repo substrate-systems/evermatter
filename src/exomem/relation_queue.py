@@ -355,8 +355,9 @@ RELATION_CHOICE_REMEDIATION = (
 )
 #: The same, for a pair of entities, which takes no plain link.
 ENTITY_RELATION_CHOICE_REMEDIATION = (
-    "Accept again with requested_relation set to one of the offered relations. When none "
-    "fits, propose a new relation type, or dismiss the candidate."
+    "Accept again with requested_relation set to one of the offered relations only when the "
+    "evidence states that relation; two pages citing one source do not. Otherwise dismiss the "
+    "candidate, or propose a new relation type when the evidence states one the list lacks."
 )
 
 #: What the agent does when a candidate offers no relation to choose and one is requested anyway.
