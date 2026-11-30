@@ -148,6 +148,8 @@ ANCHOR_KINDS: tuple[str, ...] = (
 )
 #: The kind of an anchor that the project registry declares. It has no page of its own.
 PROJECT_ANCHOR_KIND = "project"
+#: The kind of an anchor that names one thing: the referents stage's kind.
+ENTITY_ANCHOR_KIND = "entity"  # nosemgrep: ep-word-literal -- a closed anchor kind that ANCHOR_KINDS declares
 
 #: Caps. The index is a catalogue of *anchors*, not of notes: a vault with more
 #: hubs than this has a structure problem the index should not paper over, and
@@ -1221,20 +1223,8 @@ def _page_key(
     )
 
 
-def _page_entry(
-    path: Path,
-    rel: str,
-    page: Any,
-    *,
-    kb: str,
-    conventions: Any,
-    filler: frozenset[str],
-    stored: freshness.FileSignature | None = None,
-) -> _PageEntry:
-    """Derive one walked page's `_PageEntry` from its parsed form; `stored` is the signature of a
-    page that the store holds."""
-    from . import provenance
-
+def _page_spellings(path: Path, rel: str, page: Any, *, kb: str) -> tuple[str, tuple[str, ...]]:
+    """One page's display title and every normalised name spelling `page_names` holds for it, first-seen order."""
     frontmatter = page.frontmatter if isinstance(page.frontmatter, dict) else {}
     title = str(frontmatter.get("title") or page.title or path.stem).strip()
     # Every spelling this vault resolves for the page. Frontmatter `aliases`
@@ -1259,6 +1249,25 @@ def _page_entry(
             if key
         )
     )
+    return title, spellings
+
+
+def _page_entry(
+    path: Path,
+    rel: str,
+    page: Any,
+    *,
+    kb: str,
+    conventions: Any,
+    filler: frozenset[str],
+    stored: freshness.FileSignature | None = None,
+) -> _PageEntry:
+    """Derive one walked page's `_PageEntry` from its parsed form; `stored` is the signature of a
+    page that the store holds."""
+    from . import provenance
+
+    frontmatter = page.frontmatter if isinstance(page.frontmatter, dict) else {}
+    title, spellings = _page_spellings(path, rel, page, kb=kb)
     # A carrier is attribution, not a link (`provenance.without_carriers`),
     # exactly as in the inbound-link index: its links are never an edge.
     links = tuple(
@@ -1599,6 +1608,15 @@ def _finalize_anchor_aliases(
             )
         )
     return candidates, term_owners
+
+
+def page_anchor_kind(
+    rel: str, *, page_type: str | None, tags: Sequence[str], conventions: Any
+) -> str | None:
+    """`_page_anchor_kind` for a caller that holds a page's stored type and tags, not its frontmatter."""
+    return _page_anchor_kind(
+        rel, {"type": page_type, "tags": list(tags)}, kb=managed_root_rel(), conventions=conventions
+    )
 
 
 def _page_anchor_kind(

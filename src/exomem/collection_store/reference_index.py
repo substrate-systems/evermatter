@@ -435,6 +435,14 @@ def cited_fields(conn, declared: Mapping[str, tuple], keys: Iterable[str]) -> di
     return found
 
 
+def cited_keys(conn, declared: Mapping[str, tuple], keys: Iterable[str]) -> set[str]:
+    """The `keys` (`link_match` spellings) that some declared link field's index holds, in one statement."""
+    return {key for (key,) in conn.execute(
+        "SELECT a.value FROM json_each(?) a WHERE EXISTS (SELECT 1 FROM json_each(?) w JOIN item_references r"
+        " ON r.collection_id=json_extract(w.value,'$[0]') AND r.field_path=json_extract(w.value,'$[1]')"
+        " AND r.match=a.value)", (json.dumps(sorted(set(keys))), link_pairs(declared)))}
+
+
 def link_entries(conn, row_ids: Iterable[int]) -> dict[int, list[str]]:
     """The link entries (`link_match` spellings) that the index holds for each of `row_ids`; a row with none is absent.
 

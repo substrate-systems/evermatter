@@ -45,6 +45,9 @@ COLLECTION_LINK_ORIGIN = "collection_link"
 #: The origins that carry an edge a writer authored, as against one a reader derives from
 #: structure (`frontmatter`, `wikilink`, `semantic_block`, `semantic_unit`).
 AUTHORED_ORIGINS = frozenset({"semantic_relation", "markdown_relation"})
+#: The origins whose edge a person typed into note text or a Records link field: a relation line, a
+#: body link, a frontmatter field. Any other non-structural origin is derived by the system.
+WRITTEN_ORIGINS = AUTHORED_ORIGINS | {"wikilink", "frontmatter", COLLECTION_LINK_ORIGIN}
 _KIND_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 #: The closed relation-behaviour set. Each member is something code does with an edge, and
 #: that code reads it through `RelationRegistry.behaviours_of` and `keys_with`. Adding a member
