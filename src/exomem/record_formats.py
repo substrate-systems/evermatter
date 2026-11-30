@@ -2814,7 +2814,7 @@ def _late_projected_result(
         date_column=date_column,
         string_columns=string_columns,
     )
-    governed = [project_values(row) for row in windowed.rows]
+    governed = query_data.project_rows(project_values, list(windowed.rows))
     if columns:
         out_rows = [{c: query_data._get_field(r, c) for c in columns} for r in governed]
         out_cols = list(columns)

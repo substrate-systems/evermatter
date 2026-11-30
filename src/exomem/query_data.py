@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import csv
 import hashlib
+import inspect
 import io
 import itertools
 import json
@@ -177,6 +178,19 @@ def _locate_array(
 
 #: Rows whose keys name a dataset's columns when a query names none.
 INFERENCE_ROWS = 500
+
+
+def project_rows(
+    project_values: Callable[[Mapping[str, Any]], dict[str, Any]], rows: list[Mapping[str, Any]],
+) -> list[dict[str, Any]]:
+    """`project_values` over `rows`, after a projector that resolves what many rows name at once has seen them all.
+
+    Such a projector has a `prime` method (`record_governance._LinkProjector`); a timed wrapper keeps it as
+    `__wrapped__`. Without one, each row projects alone."""
+    prime = getattr(inspect.unwrap(project_values), "prime", None)
+    if prime is not None:
+        prime(rows)
+    return [project_values(row) for row in rows]
 
 
 def _infer_columns(
@@ -723,12 +737,14 @@ def present_rows(
         if project_values is not None:
             # The projector is field-independent, so the columns' own fields project as they would in the whole row.
             roots = {str(c).split(".", 1)[0] for c in columns}
-            window = [(i, project_values({k: v for k, v in r.items() if k in roots})) for i, r in window]
+            window = list(zip((i for i, _ in window), project_rows(
+                project_values, [{k: v for k, v in r.items() if k in roots} for _, r in window]), strict=True))
         out_rows = [{c: _get_field(r, c) for c in columns} for _, r in window]
         out_cols = list(columns)
     else:
         if project_values is not None:
-            window = [(i, project_values(r)) for i, r in window]
+            window = list(zip((i for i, _ in window), project_rows(project_values, [r for _, r in window]),
+                              strict=True))
         out_rows = [r for _, r in window]
         out_cols = available
     row_indices = [i for i, _ in window] if provenance is not None else None

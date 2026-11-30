@@ -1463,6 +1463,8 @@ class _LinkProjector:
     def __call__(self, values: Mapping[str, Any]) -> dict[str, Any]:
         if self.manifest is None:
             raise TypeError("a page-only link projector projects no row")
+        # A row that no page primed still resolves its own row refs together.
+        self.prime((values,))
         projected = dict(values)
         for name, spec in self.manifest.schema.fields.items():
             if name not in projected:
@@ -1481,6 +1483,39 @@ class _LinkProjector:
         if column.type != "link":
             return value
         return self._project_value(value, collections.FieldSpec("link", link_kind=column.link_kind), id(column))
+
+    def prime(self, rows: Iterable[Mapping[str, Any]]) -> None:
+        """Resolve together the row refs that the link values of `rows` hold, before they are projected.
+
+        Only a row labeller that resolves many refs at once (`row_labels.RowLabels`) has anything to do here;
+        projecting a primed row then looks up no row. Each site that projects a page of rows primes it first
+        (`query_data.project_rows`)."""
+        prime = getattr(self.row_label, "prime", None)
+        if prime is None or self.manifest is None:
+            return
+        refs: set[tuple[str, str, str]] = set()
+        for values in rows:
+            for name, spec in self.manifest.schema.fields.items():
+                if name in values:
+                    self._row_refs(values[name], spec, refs)
+            for table in self.manifest.child_tables:
+                children = values.get(table.field)
+                for child in children if isinstance(children, list) else ():
+                    if isinstance(child, Mapping):
+                        for column in table.columns:
+                            self._row_refs(child.get(column.field), collections.FieldSpec(column.type), refs)
+        if refs:
+            prime(refs)
+
+    def _row_refs(self, value: Any, spec: collections.FieldSpec, refs: set[tuple[str, str, str]]) -> None:
+        """Add to `refs` each canonical row ref in a link value that this projector has not decided yet."""
+        if spec.type == "array" and spec.items is not None and isinstance(value, list | tuple):
+            for item in value:
+                self._row_refs(item, spec.items, refs)
+        elif spec.type == "link" and type(value) is str and (raw := value.strip()) not in self.by_value:
+            row = collections.parse_row_ref(raw)
+            if row is not None and raw == collections._profile_item_ref(*row):  # noqa: SLF001
+                refs.add(row)
 
     @staticmethod
     def carries_links(spec: collections.FieldSpec) -> bool:
@@ -1827,6 +1862,7 @@ def query_collection_and_links(
                 def visible_path(path: str) -> bool:
                     # A page only consulted to resolve a link is not released by it.
                     return _authorize(root, path, policy=policy)
+                row_label = None  # Without a store, no row ref names a row this read can find.
             else:
                 if (getattr(writer.handle, "query_snapshot", None) is not None
                         and not writer._operation.permits_records_snapshot()):
@@ -1835,6 +1871,10 @@ def query_collection_and_links(
                 policy = writer._operation.policy
                 authorize_path = writer._operation.allows_file
                 visible_path = None
+                # Imported here: `row_labels` loads the query engine, whose route imports this module.
+                from .collection_store.row_labels import RowLabels
+
+                row_label = RowLabels(writer)
             if manifest.semantic_profile != semantic_profile:
                 error_code = (
                     "RECORDS_PROFILE_REQUIRED"
@@ -1852,7 +1892,7 @@ def query_collection_and_links(
             links = _LinkProjector.create(
                 root, manifest, policy=policy,
                 cold_index="never" if late_link_projection else "unless_corpus_coming",
-                authorize_path=authorize_path, visible_path=visible_path,
+                authorize_path=authorize_path, visible_path=visible_path, row_label=row_label,
             )
             # Without a store there is no field plan: a collection released to the caller is read whole.
             plan = None if writer is None else writer._operation.field_plan(manifest)

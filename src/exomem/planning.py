@@ -17,6 +17,7 @@ from . import (
     collection_refs,
     memory_refs,
     query_compat,
+    query_data,
     record_formats,
     record_governance,
     records,
@@ -1160,10 +1161,11 @@ def _hierarchy(
         current_depth += 1
         if truncated:
             break
+    nodes = [rows[key] for key in sorted(seen)]
     return {
         "mode": mode,
         "roots": root_ids,
-        "nodes": [rows[key] if project is None else project(rows[key]) for key in sorted(seen)],
+        "nodes": nodes if project is None else query_data.project_rows(project, nodes),
         "edges": edges,
         "max_depth": depth,
         "max_nodes": limit,

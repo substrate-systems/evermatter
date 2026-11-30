@@ -176,9 +176,13 @@ def resolve_row(session, ref: tuple[str, str, str]) -> ResolvedRow | None:
 
 def label_fields(lookup) -> tuple[str, ...]:
     """The natural-key fields that may name a row of this lookup to its caller; none when the key is withheld."""
-    plan = lookup.plan
+    return key_label_fields(lookup.manifest, lookup.plan)
+
+
+def key_label_fields(manifest, plan) -> tuple[str, ...]:
+    """The natural-key fields of `manifest` that may name a row to a caller under field plan `plan`."""
     return () if plan.natural_key_withheld else tuple(
-        name for name in lookup.manifest.schema.natural_key if name in plan.whole_fields)
+        name for name in manifest.schema.natural_key if name in plan.whole_fields)
 
 
 def label_of(values: Mapping[str, Any], fields: Sequence[str], item_key: str) -> str:
