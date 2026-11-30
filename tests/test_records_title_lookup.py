@@ -1,6 +1,10 @@
 """Exact Records title pages release only rows already admitted collection-wide."""
 
 import shutil
+import sqlite3
+import time
+import unicodedata
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -13,16 +17,30 @@ from test_record_memory_query_route import refusal, tool
 
 from exomem import records, server, writer_lease
 from exomem import structured_collections as collections
-from exomem.collection_store import ownership, title_lookup, tokens
+from exomem.collection_store import (
+    index_migrations,
+    ownership,
+    snapshot,
+    title_fold,
+    title_index_failure,
+    title_lookup,
+    tokens,
+)
+from exomem.collection_store.native_operands import scalar_operand
+from exomem.collection_store.query_indexes import folded_index
 from exomem.governance.principal import owner_principal, request_scope
 from exomem.query_engine.runtime import QueryLimits
 
 TWIN = "6f1c2d01-5c0f-4f8e-9a51-4a438d0b6b4a"
 TITLE = "The Glass Harbor"
+#: The ready plan's hash for the manifest below, recorded before the folded key existed: a collection without
+#: a folded key must keep it, so no existing store is rebuilt by the release that adds the key.
+UNFOLDED_PLAN_HASH = "81490bdc069e7241cc642b90b17bd18fdf0c0bccd7832742dd0b2a9840ad7ca1"
 
 
-def manifest(cid, name, *, classification="", title_lookup=True):
+def manifest(cid, name, *, classification="", title_lookup=True, indexed=True):
     declaration = "title_lookup:\n  field: work_name\n  details: [edition]\n" if title_lookup else ""
+    indexes = "indexes:\n  by_title:\n    keys: [{field: work_name}]\n" if indexed else ""
     return f"""---
 type: collection
 exomem_id: {cid}
@@ -35,10 +53,7 @@ storage:
   strategy: sqlite
   source: Items
   format_version: 1
-indexes:
-  by_title:
-    keys: [{{field: work_name}}]
-{declaration}item_schema:
+{indexes}{declaration}item_schema:
   natural_key: [edition]
   fields:
     work_name: {{type: string, required: true{classification}}}
@@ -167,12 +182,149 @@ def test_lookup_declaration_cannot_shadow_the_identity_field(store, role):
                                 why="Start the catalogue", scaffold=False)
 
 
-def test_manifest_requires_a_single_field_equality_index(store):
-    invalid = manifest(CID, "Archive").replace("keys: [{field: work_name}]",
-                                               "keys: [{field: work_name}, {field: edition}]")
-    with pytest.raises(collections.CollectionError, match="Declare an index on just work_name"):
-        store.create_collection("Knowledge Base/Records/Archive/_collection.md", invalid,
-                                why="Start the catalogue", scaffold=False)
+def test_a_title_lookup_without_a_declared_index_is_accepted_and_counted_as_not_set_up(store):
+    """The exact lookup reads a title index, so a declaration without one says so instead of failing to save."""
+    create(store, CID, "Archive")
+    create(store, TWIN, "Editions", indexed=False)
+    add(store, CID, "First")
+    add(store, TWIN, "Second")
+
+    result = lookup(store)
+    assert [row["details"]["edition"] for row in result["matches"]] == ["First"]
+    assert result["coverage"] == "partial"
+    assert "1 Records collection is not set up for exact-title lookup" in result["summary"]
+    only = lookup(store, collection="Editions")
+    assert only["diagnostics"]["code"] == "TITLE_LOOKUP_NOT_SET_UP"
+    assert "one-field index" in only["summary"] and "could not be checked" not in only["summary"]
+
+
+def derive_title_folds(monkeypatch, field="work_name"):
+    """Stand in for the release that derives a folded key from `title_lookup`: this release derives none."""
+    monkeypatch.setattr(index_migrations, "derived_folds",
+                        lambda data: (folded_index(field),) if "title_lookup" in data else ())
+
+
+def mappings(store, cid=CID):
+    return store.connection.execute("SELECT generation,state FROM query_projection_mappings WHERE collection_id=? "
+                                    "ORDER BY generation", (cid,)).fetchall()
+
+
+def build_folded(store, cid=CID, *, between=lambda: None):
+    assert store.begin_folded_build(cid)
+    for _ in range(40):
+        between()
+        if store.backfill_query_indexes(cid, limit=1):
+            return index_migrations.ready_plan(store.connection, cid)
+    pytest.fail("the folded build never published")
+
+
+def test_a_collection_without_a_folded_key_keeps_its_plan_and_the_trigger_starts_nothing(store):
+    """Defect: the release rebuilds every store's projection, or the trigger starts a build nothing asked for."""
+    create(store, CID, "Archive")
+    create(store, OTHER, "Plain", title_lookup=False)
+    for cid in (CID, OTHER):
+        add(store, cid, "First")
+        ready = store.connection.execute("SELECT plan_hash,plan_json FROM query_projection_mappings WHERE collection_id=? "
+                                         "AND state='ready'", (cid,)).fetchall()
+        assert [row[0] for row in ready] == [UNFOLDED_PLAN_HASH]
+        assert "fold" not in ready[0][1]
+    before = {cid: mappings(store, cid) for cid in (CID, OTHER)}
+    assert index_migrations.folded_due(store.connection) == ()
+    assert [store.begin_folded_build(cid) for cid in (CID, OTHER)] == [False, False]
+    assert {cid: mappings(store, cid) for cid in (CID, OTHER)} == before
+    assert store.connection.execute("SELECT 1 FROM store_meta WHERE key LIKE ?", (title_index_failure.PREFIX + "%",)).fetchone() is None
+
+
+def test_a_folded_plan_builds_beside_writes_and_leaves_a_store_that_passes_its_checks(store, monkeypatch, tmp_path):
+    """Defect: a store carrying a folded key fails its integrity or snapshot checks, drops a row written during the
+    build, or builds a key under another Unicode database than the one it records."""
+    derive_title_folds(monkeypatch)
+    create(store, CID, "Archive")
+    add(store, CID, "First")
+    add(store, CID, "Second", "  the glass  HARBOR")
+    add(store, CID, "Third", "Straße")
+    assert index_migrations.folded_due(store.connection) == (CID,)
+    appended = iter(("Fourth",))
+    plan = build_folded(store, between=lambda: next(appended, None) and add(store, CID, "Fourth", "THE GLASS HARBOR"))
+    (key,) = (key for index in plan.indexes for key in index.keys if key.fold is not None)
+    assert (key.field, key.fold, key.unicode_version) == ("work_name", title_fold.FOLD, unicodedata.unidata_version)
+    assert index_migrations.folded_due(store.connection) == ()
+    add(store, CID, "Fifth")
+    tag, column = plan.key_columns("work_name", title_fold.FOLD)
+    _, _, folded = scalar_operand(TITLE, "string", title_fold.FOLD)
+    matched = store.connection.execute(f"SELECT count(*) FROM {plan.read_relation('main')} WHERE {column}=?", (folded,)).fetchone()
+    assert matched == (4,)
+    assert store.connection.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+    stage = tmp_path / "stage"
+    stage.mkdir(mode=0o700)
+    with snapshot.staged_store_snapshot(store.handle.path, directory=stage, deadline=time.monotonic() + 30) as artifact:
+        with closing(sqlite3.connect(artifact.path, isolation_level=None)) as copied:
+            assert snapshot._validate(copied, lambda: None)
+    assert lookup(store)["coverage"] == "complete"
+
+
+def test_the_trigger_waits_for_a_running_build_and_does_not_retry_a_plan_that_failed(store, monkeypatch):
+    """Defect: the tick starts a second candidate beside a running one, or rebuilds a failing plan on every tick."""
+    derive_title_folds(monkeypatch)
+    create(store, CID, "Archive")
+    add(store, CID, "First")
+    assert store.begin_folded_build(CID)
+    building = mappings(store)
+    assert [state for _, state in building] == ["ready", "building"]
+    assert not store.begin_folded_build(CID) and mappings(store) == building
+    monkeypatch.setattr(index_migrations, "_MAX_BATCH_BYTES", 1)
+    assert not store.backfill_query_indexes(CID, limit=1)
+    assert [state for _, state in mappings(store)] == ["ready", "failed"]
+    failed = mappings(store)
+    assert not store.begin_folded_build(CID) and mappings(store) == failed
+    assert index_migrations.folded_due(store.connection) == (CID,)
+
+
+@pytest.mark.parametrize("cause", [title_index_failure.ROW_TOO_LARGE, title_index_failure.FOLD_FAILED])
+def test_a_failed_build_records_its_cause_and_row_until_a_build_publishes(store, monkeypatch, tmp_path, cause):
+    """Defect: a failed title-index build leaves nothing to say why or which row, the record changes the store's head,
+    or a published build keeps a stale cause."""
+    derive_title_folds(monkeypatch)
+    create(store, CID, "Archive")
+    first = add(store, CID, "First")["item_key"]
+    poisoned = add(store, CID, "Second", "Poison")["item_key"]
+    meta = "SELECT key,value FROM store_meta WHERE key IN ('commit_seq','store_head_hash') ORDER BY key"
+    head = store.connection.execute(meta).fetchall()
+    real = title_fold.title_fold_v1
+
+    def fold(text):
+        if text == "Poison":
+            raise ValueError("this row cannot fold")
+        return real(text)
+
+    with monkeypatch.context() as failing:
+        if cause == title_index_failure.ROW_TOO_LARGE:
+            failing.setattr(index_migrations, "_MAX_BATCH_BYTES", 1)
+        else:
+            failing.setattr(title_fold, "title_fold_v1", fold)
+        assert store.begin_folded_build(CID)
+        assert not store.backfill_query_indexes(CID, limit=2)
+    assert [state for _, state in mappings(store)] == ["ready", "failed"]
+    expected = first if cause == title_index_failure.ROW_TOO_LARGE else poisoned
+    assert title_index_failure.read(store.connection, CID) == {"version": 1, "code": cause, "item_key": expected}
+    assert store.connection.execute(meta).fetchall() == head
+    add(store, CID, "Third", "Another title")  # canonical writes go on while a candidate has failed
+    stage = tmp_path / "stage"
+    stage.mkdir(mode=0o700)
+    with snapshot.staged_store_snapshot(store.handle.path, directory=stage, deadline=time.monotonic() + 30) as artifact:
+        with closing(sqlite3.connect(artifact.path, isolation_level=None)) as copied:
+            assert snapshot._validate(copied, lambda: None)
+    derive_title_folds(monkeypatch, "edition")  # a manifest that derives another plan is built, and the cause clears
+    build_folded(store)
+    assert title_index_failure.read(store.connection, CID) is None
+
+
+def test_a_manifest_cannot_declare_a_folded_index(store):
+    """Defect: a folded key authored in a manifest escapes the declaration budget and the store's own fold rule."""
+    declared = manifest(CID, "Archive").replace("keys: [{field: work_name}]", "keys: [{field: work_name, fold: title-v1}]")
+    with pytest.raises(collections.CollectionError, match="INVALID_INDEX_DECLARATION"):
+        store.create_collection("Knowledge Base/Records/Archive/_collection.md", declared, why="Start the catalogue",
+                                scaffold=False)
 
 
 def test_small_title_projection_does_not_read_unselected_large_values(store):

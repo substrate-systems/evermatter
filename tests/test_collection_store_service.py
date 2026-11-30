@@ -73,11 +73,13 @@ from exomem.collection_store import (
     connection,
     custody,
     importer,
+    index_migrations,
     replica,
     runtime,
     schema,
 )
 from exomem.collection_store.connection import CollectionStoreError
+from exomem.collection_store.query_indexes import folded_index
 from exomem.governance import egress
 from exomem.governance.principal import RequestPrincipal, owner_principal, request_scope
 from exomem.lease_coordinator import SQLiteLeaseStore
@@ -826,6 +828,23 @@ def test_the_service_builds_a_revised_rollup_and_publishes_the_summary_page(serv
     page = root / path.replace("_collection.md", "Items/_summary.md")
     _until(lambda: published(page, "3 committed rows"))
     _until(lambda: published(root / path, "rollups:"))
+
+
+@pytest.fixture
+def derived_title_fold(monkeypatch):
+    """Stand in for the release that derives a folded title key from a manifest; this release derives none."""
+    monkeypatch.setattr(index_migrations, "derived_folds", lambda data: (folded_index("title"),))
+
+
+def test_the_serving_tick_gives_a_store_the_folded_key_its_manifest_derives(derived_title_fold, service):
+    """Defect: the targeted build never runs on the serving store thread, so a store whose manifest derives a
+    folded key keeps its old plan and the lookup that needs the key stays unavailable."""
+    def folded():
+        with closing(connection.open_reader(connection.store_path(service.root))) as reader:
+            plan = index_migrations.ready_plan(reader, CID)
+        return plan is not None and any(key.fold for index in plan.indexes for key in index.keys)
+
+    _until(folded, seconds=30)
 
 
 def test_the_release_lever_stops_the_service_building_derived_state(service, monkeypatch):
