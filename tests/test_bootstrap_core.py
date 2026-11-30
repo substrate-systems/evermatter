@@ -43,6 +43,9 @@ CORE_HEADROOM_WARNING_BYTES = 512
 #: bytes), which the verdict registry requires: the payload teaches the shipped verdicts only.
 #: It was raised again to 5,400 for the ten governed unit-metadata keys and the `belief` kind
 #: that the language added (5,080 to 5,313 bytes): the contract names every key the parser reads.
+#: It was raised to 5,800 for the two date-precision keys with the line that names their values,
+#: and the owner-relation due-state family (5,313 to 5,673 bytes): both are keys the parser or
+#: the due-state projection reads, and the values come from the shipped pack.
 #: `authoring` was raised from 20,900 to 23,000 for the three ownership routes (about 1,150
 #: bytes, 20,8xx to 21,960): the served contract carries the test and the deferral rule the
 #: ownership question reads, so that no copy of the wording lives in code.
@@ -58,7 +61,7 @@ SECTION_BYTE_CEILINGS = {
     "routing": 12_600,
     "adoption": 7_200,
     "envelope": 2_200,
-    "epistemics": 5_400,
+    "epistemics": 5_800,
     "diagnostics_reading": 2_200,
 }
 

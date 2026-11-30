@@ -1687,10 +1687,11 @@ def op_bootstrap(
             ),
             # The accepted values come from the shipped pack, so this line never drifts from it.
             "date_precision": (
-                "`as_of_precision` and `until_precision` say how much of a date is known: "
-                f"{', '.join(date_precision_module.keys_for('as_of'))} for as_of, "
-                f"{', '.join(date_precision_module.keys_for('until'))} for until; day when omitted. "
-                "Ended to a month or year is expired from its first day; on_or_before from until itself."
+                "`as_of_precision`/`until_precision`: how much of the date is known. "
+                f"as_of: {', '.join(date_precision_module.keys_for('as_of'))}; "
+                f"until: {', '.join(date_precision_module.keys_for('until'))}; "
+                f"default {date_precision_module.default().key}. "
+                "A month or year end expires from the period's first day; on_or_before from until."
             ),
             # Names the list above rather than repeating it, so the rule costs no bytes per key.
             "metadata_form": (
