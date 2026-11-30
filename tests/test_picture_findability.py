@@ -21,6 +21,7 @@ from exomem import (
     deferred_index,
     embeddings,
     freshness,
+    index_sync,
     lexstore,
     picture_terms,
     preserve,
@@ -338,6 +339,34 @@ def test_a_second_worker_start_queues_no_picture_again(vault, warm_managed_cell,
     assert index.stale_picture_terms([photo], newer) == []
     assert not deferred_index.snapshot(vault, paths={photo})
     assert queued_again == 0
+    readiness.reset()
+
+
+def test_a_drain_outside_the_service_re_chunks_a_queued_picture(vault, warm_managed_cell, monkeypatch):
+    """A queued picture whose file did not change is still stale: a drain that judged it by its file
+    clock alone retired the upgrade's debt and left the photo without its new terms."""
+    photo = _photo(vault, "20240714_180233.jpg", album="Summer trip", collection_path="Day 2/20240714_180233.jpg")
+    warm_managed_cell(vault)
+    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.setattr(embeddings, "_IMPORT_FAILED", False)
+    model = SimpleNamespace(texts_fit=lambda _texts: True)
+    monkeypatch.setattr(embeddings, "_MODEL", model)
+    monkeypatch.setattr(embeddings, "get_model", lambda: model)
+    monkeypatch.setattr(
+        embeddings, "embed_texts",
+        lambda texts, *, is_query=False: np.ones((len(texts), embeddings.VECTOR_DIM), dtype=np.float32),
+    )
+    readiness.reset()
+    assert embeddings.upsert_after_write_status(vault, [vault / photo]).status == "completed"
+    deferred_index.clear_receipts(vault, deferred_index.snapshot(vault))
+    newer = picture_terms.PICTURE_TERMS_VERSION + 1
+    monkeypatch.setattr(picture_terms, "PICTURE_TERMS_VERSION", newer)
+    index = embeddings.get_embedding_index(vault)
+    deferred_index.ensure_receipts(vault, [photo])
+
+    index_sync.drain_deferred_work(vault)
+
+    assert index.stale_picture_terms([photo], newer) == []
     readiness.reset()
 
 

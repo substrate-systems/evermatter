@@ -809,6 +809,16 @@ def expected_parent_state(
     )
 
 
+def stored_picture_terms(conn: sqlite3.Connection, paths: list[str]) -> dict[str, int]:
+    """The picture-terms version recorded for each of `paths` that has one."""
+    rows = conn.execute(
+        "SELECT substr(key, ?), value FROM meta WHERE key IN "
+        "(SELECT ? || value FROM json_each(?))",
+        (len(_PICTURE_TERMS_PREFIX) + 1, _PICTURE_TERMS_PREFIX, json.dumps(paths, ensure_ascii=False)),
+    ).fetchall()
+    return {str(path): int(value) for path, value in rows if value is not None}
+
+
 def stored_parent_states(
     conn: sqlite3.Connection, paths: list[str] | None = None
 ) -> dict[str, tuple[frozenset[str], frozenset[str]]]:
