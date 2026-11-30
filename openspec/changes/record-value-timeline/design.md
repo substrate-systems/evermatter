@@ -110,7 +110,7 @@ When `timeline_version` is 1, the transaction's event material gains a `timeline
 
 ### D5. One `timeline` argument on `query_records`
 
-`query_records` gains `timeline`. `filters` keep their meaning: they select rows by current values, through the existing engine and its governance. The timeline then reads spans of one field of those rows.
+`query_records` gains `timeline`. `filters` keep their meaning: they select rows by current values, through the existing engine and its governance. The timeline then reads spans of one field of those rows. Where the engine cannot select the rows, the read matches every row the caller may read within the Records budget. This happens for a collection with child tables, a caller other than the owner, a filter on a link, list or object field or a system column, and a busy store. A read that runs out of budget is refused `QUERY_TIMEOUT`, and its remediation names the cause and what to change.
 
 Options weighed:
 

@@ -2590,11 +2590,16 @@ def _selection_roots(
         op = predicate.get("op", query_data.DEFAULT_OP)
         if type(op) is not str or op not in query_data._OPS:
             return None
+    return None if projected_roots(manifest, roots) else roots
+
+
+def projected_roots(manifest: collections.CollectionManifest, roots: set[str]) -> list[str]:
+    """The selection columns that only the rows as the caller reads them decide: a link, list or object field."""
+    system = _profile_system_fields(manifest)
+    fields = manifest.schema.fields
     # Reuse the field schema's closed scalar types; arrays, objects and links can change selection.
     scalars = collections._PRESENTATION_SCALAR_TYPES - {"link"}
-    if all(name in system or (name in fields and fields[name].type in scalars) for name in roots):
-        return roots
-    return None
+    return sorted(name for name in roots if not (name in system or (name in fields and fields[name].type in scalars)))
 
 
 def _continuation_offset(

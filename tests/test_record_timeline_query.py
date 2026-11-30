@@ -644,6 +644,22 @@ def test_a_restricted_link_timeline_stops_at_the_records_budget_on_every_route(m
     assert all("narrow from and to" in refused.details["remediation"] for refused in found)
 
 
+def test_filters_that_read_every_row_name_their_cause_when_the_budget_runs_out(manual_lamps, monkeypatch):
+    """Every such refusal said to filter on a field that is not a link, though a guest's filter on a plain field
+    reads every row too, and only asking without filters helps it."""
+    writer = manual_lamps
+    by_manual = {"column": "manual", "op": "eq", "value": "Open Guide"}
+    with monkeypatch.context() as tight:
+        tight.setitem(query_runtime.PROFILES["records"], "timeout_ms", 0)
+        guest = pytest.raises(OpError, query, writer, who=_external(), timeline={"field": "location"},
+                              filters=[L17]).value
+        owner = pytest.raises(OpError, query, writer, timeline={"field": "location"}, filters=[by_manual]).value
+
+    assert [guest.code, owner.code] == ["QUERY_TIMEOUT"] * 2
+    assert "without filters" in guest.details["remediation"]
+    assert "manual" in owner.details["remediation"] and "without filters" not in owner.details["remediation"]
+
+
 def test_a_link_timeline_is_refused_while_the_link_index_is_coming(manual_lamps, monkeypatch):
     """Without the index every bare-title link reads as absent, so an answer then would report false absences."""
     writer = manual_lamps

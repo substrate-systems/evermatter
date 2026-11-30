@@ -257,8 +257,9 @@ def _decider(request: Request, readable, shown) -> Callable[[int, str], bool]:
 
 _NARROW = ("This read checks access to every page its links name. Select fewer rows with filters, or narrow "
            "from and to.")
-_FILTER_ELSEWHERE = ("These filters had to read every row's links to select rows. Filter on a field that is not a "
-                     "link, or ask again when the store is less busy.")
+#: Each cause, after the cause itself, of filters that read every row the caller may read (`_scanned`).
+_EVERY_ROW = ", so the filters read every row you may read to select rows. "
+_WITHOUT_FILTERS = "Ask without filters, and narrow the spans with the timeline's value, from and to."
 
 
 def _within(deadline, remediation: str = _NARROW) -> None:
@@ -365,33 +366,54 @@ def _current(writer, manifest, row_ids: list[int], snapshot: str, links) -> list
     return found
 
 
-def _scanned(writer, manifest, filters, strings: frozenset[str]) -> list[int] | None:
-    """The ids of the rows that `filters` select, from the query engine's scan of the fields they name, or None.
+def _scanned(writer, manifest, filters, strings: frozenset[str]) -> tuple[list[int] | None, str]:
+    """The ids of the rows that `filters` select, from the query engine's scan of the fields they name, or None
+    with why the engine could not select them and what the caller can change, for a read that runs out of budget.
 
     The gate is the one `query_records` takes before it selects rows this way (`record_formats._selection_roots`
-    and `StoreAdapter.selecting`): None for a caller other than the owner, a link field or a system column,
-    whose filters only the rows as that caller reads them decide.
+    and `StoreAdapter.selecting`): None for a collection with child tables, a caller other than the owner, a link,
+    list or object field or a system column, whose filters only the rows as that caller reads them decide.
     """
+    from ..governance import raw_protection
     from ..query_engine import sqlite
     from .reader import StoreAdapter
 
+    cannot = "The query engine cannot select rows by these filters" + _EVERY_ROW + _WITHOUT_FILTERS
+    # Neither of the first two causes changes with the filters, so they are named before a filter's.
+    if manifest.child_tables:
+        return None, "This collection has child tables" + _EVERY_ROW + _WITHOUT_FILTERS
+    operation = writer._operation
+    if not raw_protection.has_unrestricted_access(operation.root, operation.who):
+        return None, "You are not this collection's owner" + _EVERY_ROW + _WITHOUT_FILTERS
     roots = record_formats._selection_roots(manifest, filters=filters, sort_by=None, date_column=None,
                                             date_from=None, date_to=None, aggregate=None, expand_children=False,
                                             expand_child=None)
-    if roots is None or roots & record_formats._profile_system_fields(manifest):
-        return None
+    if roots is None:
+        named = record_formats.selection_columns(manifest, filters=filters, sort_by=None, date_column=None,
+                                                 date_from=None, date_to=None, aggregate=None)
+        if not (projected := record_formats.projected_roots(manifest, named or set())):
+            return None, cannot
+        fields = "fields" if len(projected) > 1 else "field"
+        return None, (f"These filters name the link, list or object {fields} {', '.join(projected)}" + _EVERY_ROW
+                      + "Filter on a field that holds plain values instead.")
+    if system := sorted(roots & record_formats._profile_system_fields(manifest)):
+        return None, (f"These filters name {', '.join(system)}, which is not a field of the collection" + _EVERY_ROW
+                      + "Filter on a field that the collection declares instead.")
+    busy = "The store is busy" + _EVERY_ROW + "Ask again when the store is less busy."
     adapter = StoreAdapter(writer, manifest, None)
     adapter.begin_query()
     try:
         with adapter.selecting() as store:
             if store is None:
-                return None
+                # The owner's scan is declined while queued reads wait, or for rows kept in an older layout.
+                return None, busy if runtime.current_queued_checkpoint() is not None else cannot
             return sqlite.selected_rows(store.admitted, legacy.normalize(columns_available=(), filters=filters,
-                                                                         string_columns=strings))
+                                                                         string_columns=strings)), ""
     except runtime.QueryError as error:
         if error.code in {"QUERY_TIMEOUT", "QUERY_CANCELLED"}:
             raise runtime.records_refusal(error, adapter.deadline) from error
-        return None  # busy readers or a value past the decode cap: the rows as read decide, as query_records does
+        # Busy readers, or a value past the decode cap: the rows as read decide, as query_records does.
+        return None, busy if error.code == "QUERY_BUSY" else cannot
 
 
 def _selection(writer, manifest, filters, released: Callable[[int, str], bool], snapshot: str,
@@ -413,7 +435,7 @@ def _selection(writer, manifest, filters, released: Callable[[int, str], bool], 
         rows, current = readable("collection_id=?", manifest.collection_id)
         return rows, len(rows) == current
     strings = _string_fields(manifest)
-    scanned = _scanned(writer, manifest, filters, strings)
+    scanned, remediation = _scanned(writer, manifest, filters, strings)
     if scanned is not None:
         return readable("row_id IN (SELECT value FROM json_each(?))", json.dumps(scanned))[0], False
     rows = readable("collection_id=?", manifest.collection_id)[0]
@@ -423,7 +445,7 @@ def _selection(writer, manifest, filters, released: Callable[[int, str], bool], 
     kept = []
     for offset in range(0, len(rows), _SELECT_BATCH):
         # Reading a link value decides its page's access, so each batch spends the read's budget.
-        _within(deadline, _FILTER_ELSEWHERE)
+        _within(deadline, remediation)
         for item, values in _current(writer, manifest, [row for row, _ in rows[offset:offset + _SELECT_BATCH]],
                                      snapshot, links):
             if all(match(values, predicate, as_string=as_string) for predicate, as_string in checks):
