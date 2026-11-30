@@ -969,8 +969,8 @@
         },
         "context": {
           "enum": [
-            "conversation",
-            "coding"
+            "coding",
+            "conversation"
           ],
           "type": "string",
           "description": "conversation or coding: change only that context's involvement; without it the change applies everywhere."
