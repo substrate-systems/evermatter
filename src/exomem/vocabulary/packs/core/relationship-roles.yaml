@@ -1,0 +1,80 @@
+schema_version: 1
+registry: relationship-roles
+# The roles that an entity's `relationship` field can name, each relative to the vault's OWNER:
+# `relationship: mother` on a person page says that the person is the owner's mother. An entry's key,
+# its label and its aliases are the forms that name the role (plurals and inflected forms
+# included), each written as one word or a short run of words. Recall reads a form after an owner
+# marker ("my mother", "minu emal") as a reference to the owner's holder of the role. A form that no
+# entry lists maps to nothing: a vault adds its own forms, or its own roles (for example
+# `mother-in-law`), in `_Schema/relationship-roles.yaml`.
+#
+# `attributes.bare` lists forms that name the owner's holder with no marker. This pack sets none:
+# a bare form matches wherever it appears (another person's "mom", an Estonian "naabri ema"), so
+# only a vault that has seen that risk opts a form in.
+entries:
+  mother:
+    label: Mother
+    aliases: [mothers, mom, moms, mum, mums, mommy, mummy, mama, ema, emad, emal, emale, emalt, emast, emas, emaga, emaks, emana]
+  father:
+    label: Father
+    aliases: [fathers, dad, dads, daddy, papa, isa, isad, isal, isale, isalt, isast, isas, isaga, isaks, isana]
+  parent:
+    label: Parent
+    aliases: [parents, vanem, vanema, vanemad, vanemal, vanemale, vanemalt, vanemast, vanemaga]
+  sister:
+    label: Sister
+    aliases: [sisters, sis, õde, õed, õe, õel, õele, õelt, õest, õega, õeks]
+  brother:
+    label: Brother
+    aliases: [brothers, bro, vend, vennad, venna, vennal, vennale, vennalt, vennast, vennaga]
+  sibling:
+    label: Sibling
+    aliases: [siblings]
+  wife:
+    label: Wife
+    aliases: [wives, naine, naised, naise, naisel, naisele, naiselt, naisest, naisega]
+  husband:
+    label: Husband
+    aliases: [husbands, mees, mehed, mehe, mehel, mehele, mehelt, mehest, mehega]
+  spouse:
+    label: Spouse
+    aliases: [spouses, abikaasa, abikaasad, abikaasal, abikaasale, abikaasalt, abikaasast, abikaasaga]
+  partner:
+    label: Partner
+    aliases: [partners, elukaaslane, elukaaslased, elukaaslase, elukaaslasel, elukaaslasele, elukaaslasest, elukaaslasega]
+  girlfriend:
+    label: Girlfriend
+    aliases: [girlfriends, tüdruksõber, tüdruksõbrad, tüdruksõbra, tüdruksõbral, tüdruksõbrale, tüdruksõbrast, tüdruksõbraga]
+  boyfriend:
+    label: Boyfriend
+    aliases: [boyfriends, poissõber, poissõbrad, poissõbra, poissõbral, poissõbrale, poissõbrast, poissõbraga]
+  son:
+    label: Son
+    aliases: [sons, poeg, pojad, poja, pojal, pojale, pojalt, pojast, pojaga]
+  daughter:
+    label: Daughter
+    aliases: [daughters, tütar, tütred, tütre, tütrel, tütrele, tütrelt, tütrest, tütrega]
+  child:
+    label: Child
+    aliases: [children, kid, kids, laps, lapsed, lapse, lapsel, lapsele, lapselt, lapsest, lapsega]
+  grandmother:
+    label: Grandmother
+    aliases: [grandmothers, grandma, grandmas, granny, nana, vanaema, vanaemad, vanaemal, vanaemale, vanaemalt, vanaemast, vanaemaga]
+  grandfather:
+    label: Grandfather
+    aliases: [grandfathers, grandpa, grandpas, granddad, vanaisa, vanaisad, vanaisal, vanaisale, vanaisalt, vanaisast, vanaisaga]
+  aunt:
+    label: Aunt
+    aliases: [aunts, auntie, tädi, tädid, tädil, tädile, tädilt, tädist, tädiga]
+  uncle:
+    label: Uncle
+    aliases: [uncles, onu, onud, onul, onule, onult, onust, onuga]
+  cousin:
+    label: Cousin
+    aliases: [cousins, nõbu, nõbud, nõbul, nõbule, nõbult, nõbust, nõbuga]
+  niece:
+    label: Niece
+    aliases: [nieces]
+  nephew:
+    label: Nephew
+    aliases: [nephews]

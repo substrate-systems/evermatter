@@ -68,6 +68,9 @@ DEFAULT_ATTENTION_CATEGORIES: tuple[str, ...] = (
     "relation_debt",
     audit_module.RELATIONSHIP_ORPHAN,
     "entity_type_unregistered",
+    # A `relationship` value that names no role. The owner can dismiss it, as many values are
+    # deliberately not family roles, so it ranks beside the other registry-gap queue.
+    audit_module.RELATIONSHIP_ROLE_UNMAPPED,
     # Last, and deliberately not mid-list: this queue fires on a binding a person
     # authored in a manifest, which is the `prediction_window` argument for being
     # in the default union at all, but it is the newest and the least-evidenced of

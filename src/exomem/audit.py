@@ -22,6 +22,8 @@ Checks (all read-only; no writes ever):
 - `unresolved_source_citation`: compiled page whose explicit `sources:` claim
   does not resolve to authorized governed Source or Evidence material
 - `index_drift`: top-level `index.md` Counts disagree with on-disk counts
+- `relationship_role_unmapped`: an entity page's `relationship` value that names no role of the
+  `relationship-roles` registry; one dismissible finding per distinct value, with a ready role proposal
 - `tag_inconsistency`: case/separator variants of the same tag
 - `frontmatter_compliance`: per-page-type required-field gaps,
   `tenant:` set on a page of a project the registry does not declare
@@ -151,6 +153,7 @@ from . import entity_recurrence as entity_recurrence_module
 from . import entity_types as entity_types_module
 from . import find as find_module
 from . import provenance as provenance_module
+from . import relationship_roles as relationship_roles_module
 from . import review_state as review_state_module
 from . import vault as vault_module
 from .collection_store import ownership
@@ -172,6 +175,8 @@ log = logging.getLogger(__name__)
 
 RELATION_GENERIC_SHARE_CATEGORY = "relation_generic_share"
 RELATIONSHIP_ORPHAN = "relationship_orphan"
+#: An entity page's `relationship` value that names no role of the `relationship-roles` registry.
+RELATIONSHIP_ROLE_UNMAPPED = "relationship_role_unmapped"
 #: A Source kept on purpose with no note expected (`custody_only: true`); the unprocessed pass emits it.
 CUSTODY_SOURCE = "custody_source"
 
@@ -205,6 +210,7 @@ ALL_CATEGORIES: tuple[str, ...] = (
     "question_aging",
     "supersession_integrity",
     "entity_type_unregistered",
+    RELATIONSHIP_ROLE_UNMAPPED,
     "entity_facet_unaddressed",
     "unreflected_outcomes",
     "unreflected_observations",
@@ -735,6 +741,9 @@ def audit(
     with stage('entity_type_unregistered') as run:
         if run:
             findings.extend(_check_unregistered_entity_types(vault_root, pages))
+    with stage(RELATIONSHIP_ROLE_UNMAPPED) as run:
+        if run:
+            findings.extend(_check_unmapped_relationship_roles(vault_root, pages))
     with stage('unregistered_project_key') as run:
         if run:
             findings.extend(_check_unregistered_project_keys(vault_root, pages))
@@ -3007,6 +3016,73 @@ def _check_unregistered_entity_types(
             )
         )
     return sorted(findings, key=lambda finding: (finding.path, finding.detail))
+
+
+# ---------------- check: relationship_role_unmapped ----------------
+
+
+def _check_unmapped_relationship_roles(
+    vault_root: Path,
+    pages: list[find_module.ParsedPage],
+) -> list[AuditFinding]:
+    """One finding per distinct `relationship` value that no role of the registry names.
+
+    A value that is deliberately not a family role (a colleague) is dismissed in attention; one that is a
+    relative or partner of the owner becomes a role or a form through the proposal the finding carries.
+    """
+    from .vocabulary import registry
+    from .working_set_index import normalize
+
+    roles = relationship_roles_module.load(vault_root)
+    prefix = managed_join("Entities/")
+    held: dict[str, tuple[str, list[str]]] = {}
+    for page in pages:
+        request_budget.checkpoint()
+        value = page.frontmatter.get("relationship")
+        # The index records `relationship` for the same pages: an entity page under `Entities/`.
+        if (
+            not page.rel_path.startswith(prefix)
+            or normalize(page.frontmatter.get("type")) != "entity"
+            or not isinstance(value, str)
+            or not value.strip()
+            or roles.role_of(value) is not None
+        ):
+            continue
+        held.setdefault(normalize(value), (value.strip(), []))[1].append(page.rel_path)
+    if not held:
+        return []
+    snapshot = registry.load(relationship_roles_module.SPEC, vault_root)
+    save = capabilities.active_call_text("schema_memory", {
+        "operation": "save", "subject": relationship_roles_module.SPEC.name, "proposal": "<meta.proposal>",
+        "why": "<reason>", "expected_hash": "<meta.expected_hash>",
+    })
+    findings: list[AuditFinding] = []
+    for folded, (spelling, paths) in sorted(held.items(), key=lambda item: (-len(item[1][1]), item[0])):
+        paths.sort()
+        meta: dict[str, Any] = {"value": spelling, "page_count": len(paths), "signal_version": content_hash(folded)[:16]}
+        fix = (
+            "If this value is not a relative or partner of the vault owner (a colleague, a friend), dismiss this item: "
+            "recall leaves the value alone."
+        )
+        if (proposal := relationship_roles_module.role_proposal(spelling, snapshot.entries)) is not None:
+            meta["proposal"] = proposal
+            meta["expected_hash"] = snapshot.content_hash
+            fix = (
+                f"If it names a role of the owner, save `meta.proposal` via `{save}`, or add it as an alias of an "
+                "existing role with an `alias` delta. Otherwise dismiss this item: recall leaves the value alone."
+            )
+        findings.append(
+            AuditFinding(
+                category=RELATIONSHIP_ROLE_UNMAPPED,
+                severity="info",
+                path=paths[0],
+                paths=paths if len(paths) > 1 else None,
+                detail=f"Relationship {spelling!r} names no role in the relationship-roles registry.",
+                proposed_fix=fix,
+                meta=meta,
+            )
+        )
+    return findings
 
 
 # ---------------- checks: broken_wikilink / forward_reference ----------------
