@@ -2559,7 +2559,17 @@ def selection_columns(
     return roots
 
 
-def _selection_roots(
+def _selection_roots(manifest: collections.CollectionManifest, **query: Any) -> set[str] | None:
+    """The top-level columns a store query's selection reads, when link projection changes none of them.
+
+    None where it could: selection then needs the projected rows. This selects an optimization only;
+    existing validation owns every public refusal. `query` is `_selection_reads`'s.
+    """
+    roots = _selection_reads(manifest, **query)
+    return None if roots is None or projected_roots(manifest, roots) else roots
+
+
+def _selection_reads(
     manifest: collections.CollectionManifest,
     *,
     filters: list[dict] | None,
@@ -2571,10 +2581,8 @@ def _selection_roots(
     expand_children: bool,
     expand_child: str | None,
 ) -> set[str] | None:
-    """The top-level columns a store query's selection reads, when link projection changes none of them.
-
-    None where it could: selection then needs the projected rows. This selects an optimization only;
-    existing validation owns every public refusal.
+    """The top-level columns a store query's selection reads, or None for every cause that keeps
+    `_selection_roots` from selecting but the last: a link, list or object field among them (`projected_roots`).
     """
     system = _profile_system_fields(manifest)
     fields = manifest.schema.fields
@@ -2590,7 +2598,7 @@ def _selection_roots(
         op = predicate.get("op", query_data.DEFAULT_OP)
         if type(op) is not str or op not in query_data._OPS:
             return None
-    return None if projected_roots(manifest, roots) else roots
+    return roots
 
 
 def projected_roots(manifest: collections.CollectionManifest, roots: set[str]) -> list[str]:

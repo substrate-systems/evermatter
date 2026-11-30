@@ -675,6 +675,19 @@ def test_filters_that_read_every_row_name_their_cause_when_the_budget_runs_out(m
     assert "manual" in owner.details["remediation"] and "without filters" not in owner.details["remediation"]
 
 
+def test_filters_on_a_link_name_the_cause_that_reads_every_row_first(tmp_path, monkeypatch):
+    """A field that shadows a system column also reads every row, and filtering on a plain field would not help."""
+    text = manifest("json-v1").replace("    status: {type: string}\n", "    status: {type: string}\n"
+                                       "    manual: {type: link}\n    ambiguous: {type: string}\n")
+    by_manual = {"column": "manual", "op": "eq", "value": "Open Guide"}
+    with stocked(tmp_path, "json-v1", text=text) as writer, monkeypatch.context() as tight:
+        tight.setitem(query_runtime.PROFILES["records"], "timeout_ms", 0)
+        refused = pytest.raises(OpError, query, writer, timeline={"field": "location"}, filters=[by_manual]).value
+
+    assert refused.code == "QUERY_TIMEOUT"
+    assert "manual" not in refused.details["remediation"] and "without filters" in refused.details["remediation"]
+
+
 def test_a_link_timeline_is_refused_while_the_link_index_is_coming(manual_lamps, monkeypatch):
     """Without the index every bare-title link reads as absent, so an answer then would report false absences."""
     writer = manual_lamps

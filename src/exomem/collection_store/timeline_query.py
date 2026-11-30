@@ -383,14 +383,13 @@ def _scanned(writer, manifest, filters, strings: frozenset[str]) -> tuple[list[i
     operation = writer._operation
     if not raw_protection.has_unrestricted_access(operation.root, operation.who):
         return None, "You are not this collection's owner" + _EVERY_ROW + _WITHOUT_FILTERS
-    roots = record_formats._selection_roots(manifest, filters=filters, sort_by=None, date_column=None,
+    # A link, list or object field is the last cause that `_selection_roots` meets, so it is named only alone.
+    roots = record_formats._selection_reads(manifest, filters=filters, sort_by=None, date_column=None,
                                             date_from=None, date_to=None, aggregate=None, expand_children=False,
                                             expand_child=None)
     if roots is None:
-        named = record_formats.selection_columns(manifest, filters=filters, sort_by=None, date_column=None,
-                                                 date_from=None, date_to=None, aggregate=None)
-        if not (projected := record_formats.projected_roots(manifest, named or set())):
-            return None, cannot
+        return None, cannot
+    if projected := record_formats.projected_roots(manifest, roots):
         fields = "fields" if len(projected) > 1 else "field"
         return None, (f"These filters name the link, list or object {fields} {', '.join(projected)}" + _EVERY_ROW
                       + "Filter on a field that holds plain values instead.")
