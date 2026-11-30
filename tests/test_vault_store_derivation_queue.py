@@ -42,7 +42,17 @@ from exomem import (
 from exomem import vault as vault_module
 from exomem.cli_ops import OpError
 from exomem.collection_store import connection, runtime
-from exomem.vault_store import derivation, derive, mode, projection, read, rederive, verify, write
+from exomem.vault_store import (
+    derivation,
+    derive,
+    mode,
+    name_mention_pass,
+    projection,
+    read,
+    rederive,
+    verify,
+    write,
+)
 
 SMALL = "Knowledge Base/Notes/Small.md"
 LARGE = "Knowledge Base/Notes/Large.md"
@@ -261,6 +271,50 @@ def test_an_entity_whose_name_walk_fails_reports_its_mention_list_incomplete(sto
     failing = commands.op_list_inbound_links(stored, target=AMBER, limit=64)["derived_mentions"]
     assert (failing["status"], len(failing["mentions"])) == ("incomplete", 20)
     assert failing["outcome"] == epistemic_graph.NAME_MENTIONS_INCOMPLETE_OUTCOME
+
+
+def test_a_restarted_walk_reads_incomplete_until_it_passes_the_page_that_failed(stored, writer, monkeypatch):  # noqa: F811
+    """A restart sends a failed walk back to its first page. Its first step there succeeded over pages that
+    had never failed and cleared the failed attempts, so the list read `pending` before the walk was back
+    at the failing page: a withheld Entity's edit changed what a reader of the visible Entity heard."""
+    name_amber_in_notes(writer, 45)
+    queue_amber(writer, monkeypatch)
+    broken = {"Knowledge Base/Notes/Name repair 30.md"}
+    real = derive._Derivation._graph_page
+
+    def graph_page(self, rel):
+        if rel in broken:
+            raise RuntimeError("the page broke")
+        return real(self, rel)
+
+    monkeypatch.setattr(derive._Derivation, "_graph_page", graph_page)
+    frozen = derivation._now()
+    monkeypatch.setattr(derivation, "_now", lambda: frozen)
+    derivation.drain(stored, writer)
+    assert [attempts for (attempts,) in store_rows(stored, "SELECT attempts FROM graph_name_mention_pass")] == [1]
+
+    def status():
+        return commands.op_list_inbound_links(stored, target=AMBER, limit=64)["derived_mentions"]["status"]
+
+    def one_step():
+        # The store thread runs one walk step per stretch.
+        derivation.drain(stored, writer, deadline=time.monotonic() + 600)
+        return status()
+
+    # A withheld Entity takes the name as an alias, and its commit restarts the key's walk.
+    with writer.handle.transaction() as tx:
+        name_mention_pass.restart(tx, {"Knowledge Base/Entities/Organizations/Quarry Office.md": {
+            "amber registry": {"Amber Registry"},
+        }})
+    # The recorded pages, the candidates up to where the walk failed, then the failing step again.
+    assert [status(), one_step(), one_step(), one_step()] == ["incomplete"] * 4
+
+    broken.clear()
+    later = frozen + timedelta(seconds=derivation.RETRY_SECONDS * 8)
+    monkeypatch.setattr(derivation, "_now", lambda: later)
+    assert one_step() == "pending"
+    derivation.drain(stored, writer)
+    assert status() == "available"
 
 
 def test_name_walk_survives_an_interrupted_step(stored, writer, monkeypatch):  # noqa: F811

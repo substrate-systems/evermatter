@@ -15356,9 +15356,10 @@ class LexicalStore:
             generation = row[0]
             seek = f"index:{generation}:"
             # Unchanged pages keep their rowids during a delta. A whole build can
-            # renumber them, so its new generation starts the seek from zero.
+            # renumber them, so its new generation starts the seek from zero. Padded,
+            # so that positions order as their rowids do.
             position = int(after.removeprefix(seek)) if after.startswith(seek) else 0
-            return [(path, f"{seek}{rowid}") for rowid, path in name_mention_candidates(
+            return [(path, f"{seek}{rowid:020d}") for rowid, path in name_mention_candidates(
                 conn, identity, after=position, limit=limit, indexed=True,
             )]
 

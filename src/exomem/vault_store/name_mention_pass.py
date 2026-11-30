@@ -45,7 +45,7 @@ SCAN = "scan:"
 #: The store's Entity name generation: a new value whenever a commit may change the Entity names.
 ENTITY_NAMES = "vault_store_entity_names"
 
-_WALK_COLUMNS = "name_key, phase, after, attempts, retry_at, spellings"
+_WALK_COLUMNS = "name_key, phase, after, attempts, retry_at, spellings, failed_phase, failed_after"
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,13 +61,19 @@ class Walk:
     #: The spellings of the name that the changed Entities had before and have now. A page whose
     #: rows the change may move holds one of them, or a spelling that an Entity answers to now.
     spellings: frozenset[str] = frozenset()
+    #: The (phase, position) where the furthest failed step started. The walk keeps its failed
+    #: attempts until a step takes it past that position, also after a restart sends it back.
+    failed_at: tuple[int, str] | None = None
 
 
 class Candidates(Protocol):
     """Where a walk finds the pages that may mention a name, and their sources."""
 
     def seek(self, key: str, after: str, size: int) -> list[tuple[str, str]] | None:
-        """Up to ``size`` (path, position) pages after ``after`` that may hold ``key``; None with no index."""
+        """Up to ``size`` (path, position) pages after ``after`` that may hold ``key``; None with no index.
+
+        Positions order as strings, as their pages do in the seek.
+        """
 
     def scan(self, after: str, size: int) -> list[tuple[str, str]]:
         """Up to ``size`` (path, position) pages after ``after``, positions ordered as ``SCAN`` says."""
@@ -81,7 +87,7 @@ def create_schema(conn: Connection) -> None:
         CREATE TABLE IF NOT EXISTS {TABLE} (
             name_key TEXT PRIMARY KEY, phase INTEGER NOT NULL,
             after TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, retry_at TEXT,
-            spellings TEXT NOT NULL DEFAULT '[]'
+            spellings TEXT NOT NULL DEFAULT '[]', failed_phase INTEGER, failed_after TEXT
         )
     """)
     conn.execute(f"""
@@ -108,8 +114,11 @@ def _walks(conn: Connection, where: str, parameters: tuple, *, limit: int = -1) 
             raise
         return []  # The owner upgrade has not created the table yet.
     return [
-        Walk(key, frozenset(json.loads(paths)), phase, after, attempts, retry_at, frozenset(json.loads(spellings)))
-        for key, phase, after, attempts, retry_at, spellings, paths in rows
+        Walk(
+            key, frozenset(json.loads(paths)), phase, after, attempts, retry_at, frozenset(json.loads(spellings)),
+            None if failed_phase is None else (failed_phase, failed_after),
+        )
+        for key, phase, after, attempts, retry_at, spellings, failed_phase, failed_after, paths in rows
     ]
 
 
@@ -162,9 +171,10 @@ def restarted(walks: Sequence[Walk], changed: Mapping[str, Mapping[str, Collecti
     """``walks`` with each changed key of an Entity started again; a key that did not change keeps its progress.
 
     ``changed`` maps each Entity to its changed keys and their spellings (``name_mentions.changed_spellings``).
-    A key started again keeps the spellings, the Entities and the failed attempts of its earlier walk:
-    pages after that walk's position may still hold those spellings, and a reader who may see one of
-    those Entities still hears of the walk, and of its failure until a step succeeds. It runs now.
+    A key started again keeps the spellings, the Entities, the failed attempts and the failed position
+    of its earlier walk: pages after that walk's position may still hold those spellings, and a reader
+    who may see one of those Entities still hears of the walk, and of its failure until a step passes
+    the place where it failed. It runs now.
     """
     held = {walk.name_key: walk for walk in walks}
     fresh: dict[str, Walk] = {}
@@ -175,6 +185,7 @@ def restarted(walks: Sequence[Walk], changed: Mapping[str, Mapping[str, Collecti
                 key, frozenset({path}) | (earlier.paths if earlier else frozenset()),
                 attempts=earlier.attempts if earlier else 0,
                 spellings=frozenset(spellings) | (earlier.spellings if earlier else frozenset()),
+                failed_at=earlier.failed_at if earlier else None,
             )
     kept = [walk for walk in walks if walk.name_key not in fresh]
     return sorted((*kept, *fresh.values()), key=lambda walk: walk.name_key)
@@ -207,9 +218,9 @@ def continuing(
 def store(conn: Connection, remaining: Sequence[Walk], ended: Sequence[Walk]) -> None:
     """Record the walks that continue, and drop the ones that ended, in the caller's transaction."""
     conn.executemany(
-        f"INSERT OR REPLACE INTO {TABLE}({_WALK_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?)",
-        [(walk.name_key, walk.phase, walk.after, walk.attempts, walk.retry_at,
-          json.dumps(sorted(walk.spellings))) for walk in remaining],
+        f"INSERT OR REPLACE INTO {TABLE}({_WALK_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        [(walk.name_key, walk.phase, walk.after, walk.attempts, walk.retry_at, json.dumps(sorted(walk.spellings)),
+          *(walk.failed_at or (None, None))) for walk in remaining],
     )
     # A walk's Entities only grow while it runs, so a continuing walk adds rows and removes none.
     conn.executemany(
@@ -221,11 +232,34 @@ def store(conn: Connection, remaining: Sequence[Walk], ended: Sequence[Walk]) ->
 
 
 def record_failure(conn: Connection, keys: Sequence[str], retry_at: Callable[[int], str]) -> None:
-    """Count a failed step against each walk of ``keys``; ``retry_at`` gives the retry time of an attempt count."""
+    """Count a failed step against each walk of ``keys``; ``retry_at`` gives the retry time of an attempt count.
+
+    The step started at the walk's position, so that is where it failed, unless an earlier failure
+    lies further on and the walk has not passed it yet.
+    """
+    rows = []
+    for walk in for_keys(conn, keys):
+        here = (walk.phase, walk.after)
+        mark = walk.failed_at if walk.failed_at is not None and not _passed(here, walk.failed_at) else here
+        rows.append((walk.attempts + 1, retry_at(walk.attempts + 1), *mark, walk.name_key))
     conn.executemany(
-        f"UPDATE {TABLE} SET attempts = ?, retry_at = ? WHERE name_key = ?",
-        [(walk.attempts + 1, retry_at(walk.attempts + 1), walk.name_key) for walk in for_keys(conn, keys)],
+        f"UPDATE {TABLE} SET attempts = ?, retry_at = ?, failed_phase = ?, failed_after = ? WHERE name_key = ?",
+        rows,
     )
+
+
+def _passed(position: tuple[int, str], mark: tuple[int, str]) -> bool:
+    """Whether a walk at ``position`` has gone past ``mark``, a (phase, position) pair.
+
+    Positions of one phase order as strings. A seek position and a scan position come from different
+    orders, so neither passes the other; the start of a phase passes nothing.
+    """
+    (phase, after), (mark_phase, mark_after) = position, mark
+    if phase != mark_phase:
+        return phase > mark_phase
+    if after and mark_after and after.startswith(SCAN) != mark_after.startswith(SCAN):
+        return False
+    return after > mark_after
 
 
 def make_due(conn: Connection) -> bool:
@@ -292,7 +326,11 @@ def advance(
     mentioned: dict[str, frozenset[str]] = {}
 
     def advanced(walk: Walk, **changes: object) -> None:
-        states[walk.name_key] = replace(walk, attempts=0, retry_at=None, **changes)
+        moved = replace(walk, retry_at=None, **changes)
+        # A step over pages before the failed one proves nothing about it, as after a restart.
+        if walk.failed_at is None or _passed((moved.phase, moved.after), walk.failed_at):
+            moved = replace(moved, attempts=0, failed_at=None)
+        states[walk.name_key] = moved
 
     def mentions(path: str, texts: Mapping[str, str]) -> frozenset[str]:
         if path not in mentioned:
@@ -431,9 +469,10 @@ class StoreCandidates:
         if not self._indexed:
             return None
         # A rowid seek is indexed. A rewritten row moves only when its graph re-derives with the
-        # current names. A position from the scan starts the seek over.
+        # current names. A position from the scan starts the seek over. Padded, so that positions
+        # order as their rowids do.
         held = int(after.removeprefix("index:")) if after.startswith("index:") else 0
-        return [(path, f"index:{rowid}") for rowid, path in lexstore.name_mention_candidates(
+        return [(path, f"index:{rowid:020d}") for rowid, path in lexstore.name_mention_candidates(
             self.conn, key, after=held, limit=size, indexed=True,
         )]
 
