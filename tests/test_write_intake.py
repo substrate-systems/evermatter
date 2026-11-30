@@ -3559,6 +3559,9 @@ def test_a_refreshed_logins_own_older_failed_save_counts_as_its_own_with_partial
     monkeypatch.setattr(auth_sessions, "current_receipt_family", {refreshed: "family-a"}.get)
     monkeypatch.setattr(auth_sessions, "legacy_receipt_family",
                         lambda _who: (auth_sessions.OriginLogin.VALID, "family-a"))
+    # On a loaded host the alias steps miss their short lock window; the service's 30 s pause before the
+    # next try would outlast this test's wait.
+    monkeypatch.setattr(write_intake, "_SCOPE_INDEX_RETRY_SECONDS", 0.2)
     claim_head = write_intake._claim_head
     monkeypatch.setattr(write_intake, "_claim_head", lambda _root: 0.05)
     remember = _command("remember")
