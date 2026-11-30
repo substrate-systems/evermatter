@@ -2,7 +2,7 @@
 
 ### Requirement: A Store-Mode Save Occupies The Store Thread Only For Its Commit Unit
 
-In a store-mode vault, a governed save that declares a commit unit SHALL run its preflight on the request worker and only the commit unit on the collection store thread. The commit unit SHALL hold the boundary, the stamp check, source closure, the commit transaction, the generation bump and the outcome record. Routing, reads, the corpus context, contract evaluation and advice MUST NOT run on the store thread.
+In a store-mode vault, a governed save that has a validity stamp and whose command declares a commit unit SHALL run its preflight on the request worker and only the commit unit on the collection store thread. The unit SHALL hold the boundary, the stamp check, source closure, the commit transaction, the generation bump and the outcome record. Routing, reads, the corpus context, contract evaluation and advice MUST NOT run on the store thread.
 
 #### Scenario: A slow preflight does not delay another save
 
@@ -18,16 +18,16 @@ In a store-mode vault, a governed save that declares a commit unit SHALL run its
 
 ### Requirement: A Save's Preflight Reads One Revision And Never Writes
 
-A save's preflight SHALL read every input from one store revision, through a snapshot that refuses writes. A write that a preflight attempts MUST fail loudly. A preflight MUST NOT run on the store thread as a fallback when no writer is open. It SHALL open the writer first, then prepare.
+A save's preflight SHALL read every input from one store revision, through a snapshot that refuses store writes, and SHALL release its store checkout once the snapshot opens. A store write that a preflight attempts MUST fail with an error. A preflight MUST NOT run on the store thread when no writer is open. It SHALL open the writer first, then prepare.
 
 #### Scenario: A commit lands between two reads of one preflight
 
 - **WHEN** another save commits after a preflight read a page and before it reads that page's relationships
 - **THEN** both reads answer at the revision the preflight began with
 
-#### Scenario: A preflight attempts a write
+#### Scenario: A preflight attempts a store write
 
-- **WHEN** code in a preflight attempts a write
+- **WHEN** code in a preflight attempts a store write
 - **THEN** the attempt fails with an error and nothing commits
 
 #### Scenario: No writer is open
@@ -36,19 +36,41 @@ A save's preflight SHALL read every input from one store revision, through a sna
 - **THEN** the writer opens before the preflight reads
 - **AND** the preflight does not run on the store thread
 
-### Requirement: A Moved Revision Returns The Save To Its Worker
+#### Scenario: A long preflight leaves the checkout free
 
-When the store revision has moved since a save's preflight, the commit unit SHALL NOT revalidate. It SHALL return the save to its worker, which revalidates at the new revision and resubmits until the save's answer budget runs out. The save SHALL then answer the retryable `COLLECTION_STORE_BASIS_MOVED` with `committed: false` and keep its input.
+- **WHEN** a preflight runs for several seconds
+- **THEN** it holds a read snapshot and no store checkout
+- **AND** other requests still get a checkout
+
+### Requirement: A Preflight Pins A Revision That Derivation Has Reached
+
+A preflight SHALL pin its revision R only when derivation holds no work at or below R, because unit-reference checks read derived links. It SHALL wait for derivation within a share of the answer budget and hold no store connection while it waits. When derivation is still behind at the end of that wait, the save SHALL answer the retryable `COLLECTION_STORE_BUSY` with `committed: false` and keep its input.
+
+#### Scenario: Derivation is behind at the first look
+
+- **WHEN** a save arrives while derivation holds work for an earlier commit
+- **THEN** the preflight waits and pins R once that work is derived
+- **AND** its unit-reference checks read links that are current at R
+
+#### Scenario: Derivation stays behind
+
+- **WHEN** derivation is still behind when the wait ends
+- **THEN** the save answers `COLLECTION_STORE_BUSY` with `committed: false`
+- **AND** the caller's input is kept
+
+### Requirement: A Stale Validity Stamp Returns The Save To Its Worker
+
+When the validity stamp is stale at the commit unit, the unit SHALL NOT revalidate. It SHALL return the save to its worker, which revalidates against the current store state and resubmits until the save's answer budget runs out. The save SHALL then answer the retryable `COLLECTION_STORE_BASIS_MOVED` with `committed: false` and keep its input.
 
 #### Scenario: Another save commits after the preflight
 
 - **WHEN** another save commits a different page after this save's preflight
 - **THEN** the commit unit hands the save back without validating again
-- **AND** the worker revalidates at the new revision and the save commits once
+- **AND** the worker revalidates and the save commits once
 
-#### Scenario: The revision keeps moving until the budget ends
+#### Scenario: The stamp keeps going stale until the budget ends
 
-- **WHEN** every resubmission finds the revision moved and the answer budget runs out
+- **WHEN** every resubmission finds the stamp stale and the answer budget runs out
 - **THEN** the save answers `COLLECTION_STORE_BASIS_MOVED` with `committed: false`
 - **AND** the caller's input is kept and nothing committed
 
@@ -62,6 +84,21 @@ When the store revision has moved since a save's preflight, the commit unit SHAL
 
 - **WHEN** two saves target the same title or the same page
 - **THEN** the second save receives the refusal it receives today
+
+### Requirement: A Save Without A Validity Stamp Runs Whole
+
+When a save's preflight yields no validity stamp, the save SHALL run its whole leaf on the store thread, as a leaf without the flag does. The commit unit MUST NOT hand such a save back for a moved revision, because no later check can make it current. A stamp is absent for a restricted caller, unmatched status dependencies or a stale definitions witness.
+
+#### Scenario: A restricted caller saves
+
+- **WHEN** a restricted caller saves a page
+- **THEN** the save runs its whole leaf on the store thread
+- **AND** it never answers `COLLECTION_STORE_BASIS_MOVED`
+
+#### Scenario: The witness goes stale during the preflight
+
+- **WHEN** the definitions witness is stale when the preflight ends
+- **THEN** the save runs its whole leaf and does not return to its worker
 
 ### Requirement: A Leaf Declares Whether Its Save Splits
 
@@ -84,31 +121,50 @@ A write leaf SHALL declare, as a flag on its command, that it supplies its commi
 
 ### Requirement: Advice Runs Off The Store Thread And Cannot Change A Committed Outcome
 
-After a save commits, its advisory steps SHALL run off the store thread, and none of them SHALL change the committed outcome. An advisory step that writes SHALL run as its own unit, which makes one attempt and never waits for the store thread.
+After a save commits, its advisory steps SHALL run on the request worker, outside the store-thread call, and none SHALL change the committed outcome. A step that writes advice state SHALL run under its own review-state lock, as today, and MUST NOT be skipped because the store is busy. A vocabulary advice step SHALL probe the boundary once and never wait for it.
 
 #### Scenario: Slow advice does not hold the store thread
 
 - **WHEN** a committed save's advice takes several seconds
-- **THEN** another save's commit unit runs on the store thread meanwhile
+- **THEN** another save runs on the store thread meanwhile
 
 #### Scenario: Advice fails after the commit
 
 - **WHEN** an advisory step fails after its save committed
 - **THEN** the save's committed outcome is unchanged
 
-#### Scenario: A writing advisory step meets a busy store thread
+#### Scenario: A writing step runs while the store is busy
 
-- **WHEN** an advisory step that writes finds the store thread busy
-- **THEN** it does not wait
+- **WHEN** a step that writes advice state runs while the store thread is busy
+- **THEN** it still runs under its own review-state lock
 - **AND** the save's committed outcome is unchanged
+
+### Requirement: Records Routing Reads The Committed Revision Under The Caller's Release Filter
+
+Records routing for a save's advice SHALL run on the request worker, in a read context opened after the commit, so that it sees the saved page. It SHALL apply the caller's own release filter. Its data source SHALL be the maintained claims projection, not a reread of every Records collection per save. A caller MUST NOT see an item that an ordinary Records read hides from it.
+
+#### Scenario: Routing sees the page just saved
+
+- **WHEN** a save of a page into a Records collection commits
+- **THEN** its routing advice is computed from a read context that includes that page
+
+#### Scenario: A restricted caller saves
+
+- **WHEN** a restricted caller saves and a Records item is hidden from that caller
+- **THEN** the routing advice names nothing from that item
+
+#### Scenario: No projection exists
+
+- **WHEN** the claims projection is absent
+- **THEN** routing advice is empty and the save's committed outcome is unchanged
 
 ### Requirement: Store-Thread Occupancy Is Recorded Per Take
 
-The collection store SHALL record each request it takes and each background tick: request id, execution mode, call site and seconds on the store thread. Timing SHALL start at the take, so queue wait stays separate. A record SHALL hold no vault content.
+The collection store SHALL record each request it takes and each background tick: request id, execution mode, call site and seconds on the store thread. Timing SHALL start at the take, so queue wait stays separate. It SHALL also export the WAL frames that open snapshots hold and the publications it refused. A record SHALL hold no vault content.
 
 #### Scenario: A save's occupancy is attributable
 
-- **WHEN** a save's commit unit runs
+- **WHEN** a save runs on the store thread
 - **THEN** its record gives the seconds on the store thread by execution mode and call site
 - **AND** the save's queue wait is not part of those seconds
 
@@ -116,3 +172,8 @@ The collection store SHALL record each request it takes and each background tick
 
 - **WHEN** the store thread derives owed work for one slice
 - **THEN** a record exists for that tick
+
+#### Scenario: An open snapshot holds the write log
+
+- **WHEN** a reader's snapshot keeps WAL frames from being copied
+- **THEN** the held frame count is exported with the refused publications

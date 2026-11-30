@@ -1,44 +1,58 @@
-## 1. S0: the instrument and the drill's write cell (D5, D6)
+## 1. S0: the instrument, the served write harness and the bars (D6, D7)
 
 S0 lands and its "before" is recorded before S1 merges, so the before and the after use the same instrument.
 
 - [ ] 1.1 Record one content-free occupancy record per take and per tick in the store server's `_serve` and `_run`: request id, execution mode, call site and seconds on the store thread. Start timing at the take, so queue wait stays separate.
-- [ ] 1.2 Export the record through the existing metrics registry, as `exomem_boundary_hold_ms` is. Label it by execution mode and call site only, never by content.
-- [ ] 1.3 Add a write cell to the store load drill (`.github/workflows/store-load-drill.yml`, read-only today). Run `observe`, `remember` and `edit` uncontended, then with 8 concurrent clients at half writer load, on the drill's generated vault (20,000 pages, 10,000-link hub).
-- [ ] 1.4 Declare the bars as rows in `request_latency_contract.json`, provisional until S1 passes. Each row cites its requirement. The bars are:
-  - store-thread seconds per save at or under about 1 s at p95;
+- [ ] 1.2 Add sub-spans inside the preflight for the time that no span attributes today.
+- [ ] 1.3 Export the occupancy through the existing metrics registry, as `exomem_boundary_hold_ms` is. Export the WAL frames that open snapshots hold and the publications refused. Label by execution mode and call site only, never by content.
+- [ ] 1.4 Build a served write harness. It drives saves through `StoreServer` and the governed save path, not through the leaf in process. It reads the switch of 2.12 per save, so that both arms interleave in one job from one fixed save script and each case pairs with its counterpart by index.
+- [ ] 1.5 Add the cells to the store load drill (`.github/workflows/store-load-drill.yml`, read-only today): one uncontended, one with 8 concurrent clients at half writer load, and one conflict cell. Run `observe`, `remember` and `edit`, at least 200 saves per arm per cell. The generated vault has 20,000 pages, a 10,000-link hub and seeded Records collections. An overlay change lands mid-run.
+- [ ] 1.6 Declare each bar as a new row in `request_latency_contract.json`, provisional until S1 passes. Each row cites its requirement:
+  - store-thread seconds per save, ticks that it owes included: at or under 1000 ms at p95 in the uncontended cell;
+  - request queue wait: at or under 250 ms at p95 in the 8-client cell (the unit's queue wait after S2);
+  - contended save latency: at or under 1500 ms at p95 in the 8-client cell;
   - `ordinary-write-warm` p95 under 1000 ms, read in the uncontended cell;
-  - `COLLECTION_STORE_BASIS_MOVED` plus busy answers at or under 1% of saves;
-  - zero corpus builds on the store thread;
-  - a conflict cell (two saves of one title, two edits of one page) gives the same refusals as today.
-- [ ] 1.5 Run the write cell on main with the new instrument and keep the result as the drill's artefact. Report each later comparison as the per-case difference with its confidence interval, on the same generated vault and host.
+  - `COLLECTION_STORE_BASIS_MOVED`, busy and `MUTATION_WARMING` answers at or under 1% of saves outside the overlay change window;
+  - WAL frames that open snapshots hold at or under `CHECKPOINT_WAL_PAGES` at the end of each cell, and no more publication refusals than the other arm;
+  - zero corpus builds or reconciles on the store thread;
+  - the conflict cell gives the same refusals as today;
+  - after S2: the share of saves that ran whole, by reason.
+- [ ] 1.7 Run the harness on main with the new instrument and keep the result as the drill's artefact. Report each comparison as the per-case difference between paired arms with its bootstrap confidence interval. Name both runners for any comparison across dispatches, and claim no same host.
 
-## 2. S1: split `observe`, `remember` and `edit` behind a switch (D1, D2, D3, D4)
+## 2. S1: make each phase cost O(delta) on the store thread, with no new concurrency model (D1, D2, D3)
 
-- [ ] 2.1 **Gate: the canonical-stamp soundness check. S1 does not ship until it passes.** List every input that the contract verdict reads. Show that each is canonical page bytes, a registry, the parser version, or carries its own revision inside the stamp. Check `unit_edges.with_stored_facts` (stored relationships) and the media bindings (`media_bindings.py`, which keep their own revision). Prove it with a test that runs a derivation batch between the preflight and the commit and gets the verdict a fresh evaluation gets. If it fails, give derivation its own counter and key the stamp on that.
-- [ ] 2.2 Add one boolean to `Command`, beside `busy_intake`, that a leaf sets when it supplies its commit as a unit. Make `_attempt_store_write` choose the split or the whole path from it, never from a list of command names.
-- [ ] 2.3 Give `observe`, `remember` and `edit` their commit as a closure (`commit_existing`, `commit_creation`), with the preflight outside it.
-- [ ] 2.4 Run the preflight beside the store thread: `read_beside(..., queue=False)`, page reads bound to the handle's transaction so everything reads one revision, and an empty unit that opens the writer when none is admitted. Never fall back to the store thread.
-- [ ] 2.5 Run the commit unit through `call_store_unit`: boundary, stamp check, source closure, manifest, creation lock, the commit transaction, the generation bump and the outcome record. Confirm where the outcome record is written, and carry it in the unit.
-- [ ] 2.6 Hand a moved revision back to the worker. The worker revalidates at the new revision and resubmits until W runs out. Then it answers `COLLECTION_STORE_BASIS_MOVED` and keeps the input. Test the stale-basis case and the livelock bound.
-- [ ] 2.7 Key the validity stamp on the last audit sequence, with the registry revisions and the configuration entries (after 2.1).
-- [ ] 2.8 Run the advice off the store thread, still inside the save reply. Make the steps that write (`take_advisory`, `promotions.record_page_write`) their own probe-only units that never wait.
-- [ ] 2.9 Count corpus builds that start on the store thread (`_build_corpus_context_with_census` with `on_store_thread` true), without refusing them yet.
-- [ ] 2.10 Ship the split behind one switch that restores the whole-leaf path. It defaults on only after the S1 bars hold in the drill. S4 removes it.
-- [ ] 2.11 Records routing is not part of this change. Branch `perf/cheaper-saves-on-store-thread` carries it. Report the S1 "after" with that branch merged. If it has not merged, report the "after" with and without it.
-- [ ] 2.12 Rerun the write cell and compare with 1.5. All bars of 1.4 hold, and the conflict cell matches today's refusals. Decide the user note for the pull request.
+- [ ] 2.1 **Gate: the soundness check. S1 does not ship until it passes.** List every input of the contract verdict and of the corpus context. Show that each is canonical and moved by a commit, covered by its own revision in the stamp, or read only at a revision where derivation has caught up. The list includes relationship-only commits, derived unit links (`graph_unit_links`, read by `unit_references.require_kept`), media bindings (`media_bindings.py`), `unit_edges.with_stored_facts`, the registries, the overlay and the access-policy fingerprint. Prove it with a test per commit kind (page, relationship-only, refresh-only, import, held correction, binary move) that the counter advances, and a test that a derivation batch leaves it where it was. If the corpus context reads a stored relationship fact, record that a counter move with no audit row is a miss for the advance.
+- [ ] 2.2 Add the commit counter as a column on `store_mode`, in a store-schema migration. `write.commit` advances it inside its own transaction. Derivation and rederivation never touch it. Check `VAULT_STORE_READ_SCHEMA_VERSION` in `collection_store/schema.py`. Decide whether a rollback can undo the migration. If not, add an entry to `infra/contracts/upgrade-barriers-v1.json` and its chart copy, as `CONTRIBUTING.md` requires.
+- [ ] 2.3 Give a corpus context its point C, the pair of commit counter and last audit sequence read in one snapshot. Keep it beside the census.
+- [ ] 2.4 Advance a context from its point: read C, pin R at or after C, read the audit rows after C's audit sequence, then apply the existing page delta forward to R. Never advance backward, and publish only forward. A delta over `_PAGE_DELTA_LIMIT`, a changed registry, overlay or policy input, or a counter move that the audit rows do not explain (2.1) is left to the builder of 2.5.
+- [ ] 2.5 Add a background corpus builder. It starts with the service and wakes when a save is refused. It reads the pages in bounded snapshots, records the audit sequence before its first batch, re-reads every path that the audit names after it in rounds until the delta is within the limit, and publishes at the point of its last snapshot. No one snapshot stays open for the whole build.
+- [ ] 2.6 Refuse a corpus build or reconcile on the store thread. `_build_corpus_context_with_census` and the census-walk reconcile raise `MUTATION_WARMING` (retryable, `committed: false`) when `on_store_thread(root)` is true, and wake the builder. Ship it as a refusal, not a counter. Keep the page-delta advance of `on_store_commit` on the store thread.
+- [ ] 2.7 Make a save ask the builder for a cold context and never run the build on its own thread, so that the first save does not own a cold build. Test a cold start with a keyed and an unkeyed save.
+- [ ] 2.8 Run records routing after the commit, on the request worker. Open its read context after the commit, apply the caller's release filter, and read the maintained claims projection. Test that a restricted caller sees no item that an ordinary Records read hides, and that routing sees the page just saved.
+- [ ] 2.9 Compute advice outside the store-thread call at the commit seam. The leaf returns its committed state and an advice closure. `_attempt_store_write` runs the closure on the worker after `server.call` returns. `take_advisory` and `promotions.record_page_write` run there under their own review-state lock and are never skipped when the store is busy. Test a busy store with a pending notice.
+- [ ] 2.10 Make the vocabulary carrier advice probe the boundary once and never wait for it. Move `prime_resolver_from_entries` out of the store-thread call, to the worker after the commit.
+- [ ] 2.11 Find why the `config_changed` and `registry_not_live` corpus-cache misses fire, and fix the cause or record why it stays.
+- [ ] 2.12 Ship S1 behind one switch that restores the pre-change path. The switch is read per save, so that the harness of 1.4 interleaves both arms. It defaults on only after the S1 bars hold in the drill. S4 removes it.
+- [ ] 2.13 The records-routing fix is not part of this change. Branch `perf/cheaper-saves-on-store-thread` carries it. Report the S1 "after" with that branch merged. If it has not merged, report the "after" with and without it.
+- [ ] 2.14 Rerun the harness and compare with 1.7. If every bar of 1.6 holds, record in `proposal.md` that S2 is not built, and close S2 as not applicable. Otherwise start S2. Decide the user note for the pull request.
+- [ ] 2.15 Give the S1 result to `keep-every-write-attempt` as the evidence for its default. This change does not turn that switch on.
 
-## 3. S2: fast checks (D1, D3)
+## 3. S2: split the preflight from the commit unit, only if 2.14 says so (D4)
 
-- [ ] 3.1 Advance the corpus context from the audit delta: read the paths changed since the context's audit sequence from `store_audit`, then apply the existing page delta. A delta over `_PAGE_DELTA_LIMIT` pages, or a changed registry, overlay or policy input, falls back to the established reconcile or rebuild on the worker.
-- [ ] 3.2 Make the vocabulary carrier advice probe the boundary once and never wait for it.
-- [ ] 3.3 Move `prime_resolver_from_entries` out of the commit unit, to the worker after the commit.
-- [ ] 3.4 Add sub-spans inside the preflight for the time that no span attributes today.
-- [ ] 3.5 Find why the `config_changed` and `registry_not_live` corpus-cache misses fire, and fix the cause or record why it stays.
-- [ ] 3.6 Rerun the write cell. If the warm preflight is not well under W at 20,000 pages, apply "what would change this design" in `design.md` before continuing.
-- [ ] 3.7 Give the S1 and S2 results to `keep-every-write-attempt` as the evidence for its default. This change does not turn that switch on.
+S2 starts only when the S1 "after" still misses a bar of 1.6. If 2.14 closes S2, mark 3.1 to 3.10 not applicable.
 
-## 4. S3: advice past the budget by reference (D2)
+- [ ] 3.1 Add one boolean to `Command`, beside `busy_intake`, that a leaf sets when it supplies its commit as a unit. Make `_attempt_store_write` choose the split or the whole path from it, never from a list of command names.
+- [ ] 3.2 Give `observe`, `remember` and `edit` their commit as a closure (`commit_existing`, `commit_creation`), with the preflight outside it.
+- [ ] 3.3 Run the preflight beside the store thread: `read_beside(..., queue=False)`, page reads bound to the handle's transaction so everything reads one revision, and an empty unit that opens the writer when none is admitted. Never fall back to the store thread. Release the store checkout once the snapshot opens.
+- [ ] 3.4 Pin R in this order: read the context point C, pin R at or after C, then advance forward. Pin R only when `derivation.holds_back(conn, R)` is false, with a bounded wait as `_caught_up` does, holding no store connection. If derivation is still behind, answer retryable `COLLECTION_STORE_BUSY`. Test a derivation backlog at the first look.
+- [ ] 3.5 Run the commit unit through `call_store_unit`: boundary, stamp check, source closure, manifest, creation lock, the commit transaction, the generation bump and the outcome record. Confirm where the outcome record is written, and carry it in the unit.
+- [ ] 3.6 Key the validity stamp on the commit counter of 2.2, with the registry revisions and the configuration entries. Test a derivation batch between the preflight and the commit (the stamp stays current), and a relationship-only commit (the stamp goes stale).
+- [ ] 3.7 Run a save without a stamp whole: a restricted caller (`corpus_validity_token` returns None), unmatched status dependencies, or a stale definitions witness. It never returns to its worker on a moved revision. Test each of the three, and that none answers `COLLECTION_STORE_BASIS_MOVED`.
+- [ ] 3.8 Remove both revalidation paths of `commit_existing` for a split save, so that the stamp alone decides staleness. Remove the early path (`revalidated_early`) in store mode for every save. The whole-leaf path keeps its one in-boundary revalidation, because it has no worker to return to.
+- [ ] 3.9 Hand a stale stamp back to the worker. The worker revalidates and resubmits until W runs out. Then it answers `COLLECTION_STORE_BASIS_MOVED` and keeps the input. This depends on `unify-durable-write-receipts` (the open pull request), which defines the code. Test the stale-stamp case and the livelock bound.
+- [ ] 3.10 Rerun the harness with 8 clients, and the conflict cell. All bars of 1.6 hold, including the share of saves that ran whole. If the unit is slower under GIL contention or retries exceed 1%, apply "what would change this design" in `design.md` before continuing.
+
+## 4. S3: advice past the budget by reference (D3)
 
 Blocked on the operator's answer to the open question in `proposal.md`. Tasks 1 to 3 and 5 do not wait for it.
 
@@ -47,10 +61,9 @@ Blocked on the operator's answer to the open question in `proposal.md`. Tasks 1 
 - [ ] 4.3 Prove the new replies on real models, with realistic and hostile inputs. State the cost and the question it answers, and wait for agreement before a run that costs a dollar or more.
 - [ ] 4.4 Ship it behind `EXOMEM_SYNCHRONOUS_SAVE_ANSWER`.
 
-## 5. S4: the other leaves, the refusal, and the end of the whole-leaf path (D4, D6)
+## 5. S4: the other leaves, and the end of the switch (D5, D7)
 
-- [ ] 5.1 Move each remaining write leaf through the plan function of `one-write-pipeline`. Each declares the flag of 2.2.
-- [ ] 5.2 Turn the counter of 2.9 into the `MUTATION_WARMING` refusal once no leaf prepares on the store thread.
-- [ ] 5.3 Delete the whole-leaf path and the switch of 2.10.
-- [ ] 5.4 Rerun the write cell and the conflict cell on the final shape.
-- [ ] 5.5 Sync the deltas into `hosted-mutation-safety` and `write-path-resilience`, and archive this change with `openspec archive`. Run the strict gate before and after.
+- [ ] 5.1 If S2 shipped, move each remaining write leaf through the plan function of `one-write-pipeline`. Each declares the flag of 3.1. If S2 did not ship, mark 5.1 not applicable.
+- [ ] 5.2 Delete the switch of 2.12. Keep the whole-leaf path for saves without a stamp and for leaves without the flag, and record their share.
+- [ ] 5.3 Rerun the harness and the conflict cell on the final shape.
+- [ ] 5.4 Sync the deltas into `hosted-mutation-safety` and `write-path-resilience`, and archive this change with `openspec archive`. Run the strict gate before and after. If S2 was not built, first remove from the delta the requirements that only S2 satisfies: the commit unit, the preflight snapshot, the revision pin, the stale stamp, the save without a stamp and the leaf flag in `hosted-mutation-safety`, and the stamp requirement in `write-path-resilience`.
