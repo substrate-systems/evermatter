@@ -13966,10 +13966,6 @@ class LexicalStore:
         its current payload hash costs one read and no write. False means a hash may be missing: the next
         lookup in this process applies these paths again first (`retry_payload_commits`).
         """
-        if self._reads_store():
-            # The commit derived these rows in its own transaction. Reading a page file that store mode never
-            # wrote would leave the page pending, and the next lookup would apply it for nothing.
-            return True
         missing = self._apply_payload_commits(rel_paths)
         if missing:
             with self._payload_lock:
@@ -13998,6 +13994,10 @@ class LexicalStore:
         """
         from . import duplicates
 
+        if self._reads_store():
+            # The commit derived these rows in its own transaction. Reading a page file that store mode
+            # never wrote would leave the page pending, and the next lookup would apply it for nothing.
+            return []
         if self._failed:
             return list(rel_paths)
         stale: dict[str, Path] = {}
