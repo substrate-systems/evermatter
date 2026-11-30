@@ -344,6 +344,9 @@ class ReadSession:
         self._estimated_visits = 0
         # Fields the projection can change; `project_with` is the only way to install one.
         self._projected_fields = frozenset()
+        # The link values a projection showed as text because they name no page yet, by the field that held
+        # them, for the reply to name; every link projector of this session adds to it, related rows' included.
+        self.links_without_page = {}
         self._attached = False  # whether the derived-rows file is attached read-only as ``derived``
         self._sources = {}
 

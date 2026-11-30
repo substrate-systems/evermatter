@@ -112,7 +112,7 @@ def test_a_withheld_page_warns_exactly_like_a_missing_one(world):
     missing = append(world, {"page": "Absent"}, key=K2)
     assert [w.replace("Secret", "X") for w in link_warnings(hidden)] == [
         w.replace("Absent", "X") for w in link_warnings(missing)] != []
-    assert stored(world)["page"] == "Secret", "a withheld title is stored as written, never as its ref"
+    assert stored(world)["page"] == "[[Secret]]", "a withheld title is stored as a wikilink, never as its ref"
 
 
 @pytest.mark.parametrize("path_", ["append", "update", "bulk"])
@@ -137,11 +137,14 @@ def test_every_write_path_stores_the_ref_and_reports_it_as_supplied_and_stored(w
         assert [w for w in link_warnings(result) if "Nowhere" in w]
         keys = [row["item_key"] for row in result["rows"]]
         assert json.loads(world._item(LOG, keys[0])["values_json"])["page"] == ref
-        assert json.loads(world._item(LOG, keys[1])["values_json"])["page"] == "Nowhere"
+        assert json.loads(world._item(LOG, keys[1])["values_json"])["page"] == "[[Nowhere]]"
     if path_ != "bulk":
         assert stored(world)["page"] == ref
-    # A value stored as written is warned about, not reported as changed.
-    assert result["canonical_links"] == {"count": 1, "items": [{"field": "page", "supplied": "Alpha", "stored": ref}]}
+    changed = [{"field": "page", "supplied": "Alpha", "stored": ref}]
+    if path_ == "bulk":
+        # A title that names no page yet is stored as a wikilink, and reported like a ref.
+        changed.append({"field": "page", "supplied": "Nowhere", "stored": "[[Nowhere]]"})
+    assert result["canonical_links"] == {"count": len(changed), "items": changed}
 
 
 def test_link_notes_join_the_reference_warnings_instead_of_replacing_them(store):
@@ -279,7 +282,7 @@ def test_an_import_stores_refs_and_reports_the_values_it_stored_as_written(store
     keys = [key for (key,) in store.handle.connection.execute(
         "SELECT item_key FROM items WHERE collection_id=?", (CID,)).fetchall()]
     pages = sorted(json.loads(store._item(CID, key)["values_json"])["page"] for key in keys)
-    assert pages == ["exomem://memory/" + ALPHA, "gone"]
+    assert pages == ["[[gone]]", "exomem://memory/" + ALPHA]
     assert [entry["not_indexed"] for entry in result["link_check"]] == [1]
     assert any(text.startswith("LINK_UNRESOLVED") and "'page'" in text for text in result["warnings"])
 
@@ -291,6 +294,15 @@ def _rows_as(store, who):
     with request_scope(who):
         return {item["label"]: item for item in route.run(
             store, LOG, {"version": 1, "select": ["label", "pages"]}, facade_profile="records")["rows"]}
+
+
+def _reply_as(store, who):
+    with request_scope(who):
+        return route.run(store, LOG, {"version": 1, "select": ["label", "page", "pages"]}, facade_profile="records")
+
+
+def _by_label(reply):
+    return {item["label"]: item for item in reply["rows"]}
 
 
 def _row_refs_world(world):
@@ -308,9 +320,10 @@ def _row_refs_world(world):
 
 
 def test_a_row_ref_in_a_link_reads_only_for_a_reader_of_that_row(world):
-    """A withheld row and a missing row drop out of the link identically; a readable row stays."""
+    """For a restricted reader a withheld row and a missing row drop out of the link identically; a readable
+    row stays. The owner reads the missing row's ref back as it was saved."""
     refs = _row_refs_world(world)
-    assert _rows_as(world, owner_principal())["01"]["pages"] == refs[:2]
+    assert _rows_as(world, owner_principal())["01"]["pages"] == refs
     assert _rows_as(world, _external())["01"]["pages"] == refs[:1]
 
 
@@ -370,3 +383,44 @@ def test_a_row_that_links_a_page_saved_moments_before_publishes_its_item_view_wi
         assert f"- **Related:** [[{saved.removesuffix('.md')}|Thresholds]]" in view
     finally:
         service.stop()
+
+
+# --- reads: a value that names no page -------------------------------------------------------
+
+
+def test_the_owner_reads_a_value_that_names_no_page_back_as_saved_and_marked(world):
+    """Defect: the write committed, then every read left the field out, so the owner thought it was lost."""
+    append(world, {"page": "Knowledge Base/Notes/Nope.md", "pages": ["[[Nope]]", "Absent"]})
+    reply = _reply_as(world, owner_principal())
+    assert _by_label(reply)["c1"]["page"] == "Knowledge Base/Notes/Nope.md"
+    assert _by_label(reply)["c1"]["pages"] == ["[[Nope]]", "[[Absent]]"]
+    assert reply["links_without_page"]["fields"] == ["page", "pages"]
+
+
+def test_a_restricted_reader_gets_no_field_for_a_withheld_page_or_a_missing_one(world):
+    """Only a reader with unrestricted access sees a value that names no page; anyone else must not be able
+    to tell a page withheld from them from one that does not exist."""
+    page(world.root, "Private/Secret.md", "Secret", HIDDEN)
+    write_scope(world.root, paths="Private/**")
+    write_rule(world.root, ceiling=0)
+    append(world, {"page": "Secret"}, key=K1)
+    append(world, {"page": "Absent"}, key=K2)
+    append(world, {"page": "Alpha"}, key=K3)
+    assert stored(world, K1)["page"] == f"exomem://memory/{HIDDEN}", "the owner may read the page, so it is a ref"
+    rows = _by_label(reply := _reply_as(world, _external()))
+    assert "page" not in rows["c1"] and "page" not in rows["c2"]
+    assert rows["c1"].keys() == rows["c2"].keys()
+    assert "links_without_page" not in reply
+    assert rows["c3"]["page"] == f"exomem://memory/{ALPHA}", "a page the reader may see still links"
+
+
+def test_a_title_that_names_no_page_yet_is_stored_as_a_wikilink_that_links_once_the_page_exists(world):
+    """A read never resolves a bare title, so one stored as written would stay text after its page appears."""
+    result = append(world, {"page": "Later"})
+    assert stored(world)["page"] == "[[Later]]"
+    assert result["canonical_links"]["items"] == [{"field": "page", "supplied": "Later", "stored": "[[Later]]"}]
+    assert _reply_as(world, owner_principal())["links_without_page"]["fields"] == ["page"]
+    page(world.root, "Notes/Later.md", "Later", BETA)
+    reply = _reply_as(world, owner_principal())
+    assert _by_label(reply)["c1"]["page"] == "[[Later]]"
+    assert "links_without_page" not in reply

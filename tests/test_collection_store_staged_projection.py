@@ -22,9 +22,7 @@ def test_store_query_keeps_columns_established_by_excluded_rows(store):
     target.parent.mkdir(parents=True)
     target.write_text("# Visible\n")
     link = "[[Knowledge Base/Notes/visible]]"
-    store.append_record(CID, item={"title": "Excluded", "count": 0,
-                                  "one_link": "[[Knowledge Base/Notes/missing]]",
-                                  "two_link": link}, why="observe")
+    store.append_record(CID, item={"title": "Excluded", "count": 0, "two_link": link}, why="observe")
     store.append_record(CID, item={"title": "Returned", "count": 1,
                                   "one_link": link}, why="observe")
     store.reconcile_views()
@@ -40,12 +38,13 @@ def test_store_query_keeps_columns_established_by_excluded_rows(store):
     assert result.columns.index("two_link") < result.columns.index("one_link")
 
 
-@pytest.mark.parametrize("field_spec, value", [
-    ("{type: link}", "[[Knowledge Base/Notes/missing]]"),
-    ("{type: array, items: {type: string}}", []),
+@pytest.mark.parametrize("field_spec, value, matched", [
+    # The owner reads a link that names no page as its saved text, so a filter on that text matches.
+    ("{type: link}", "[[Knowledge Base/Notes/missing]]", 1),
+    ("{type: array, items: {type: string}}", [], 0),
 ])
-def test_store_query_filters_on_governed_values(store, field_spec, value):
-    """A raw predicate would count a withheld link or an array that projection removes."""
+def test_store_query_filters_on_governed_values(store, field_spec, value, matched):
+    """A raw predicate would disagree with the read: it would count an array that projection removes."""
     text = manifest_text().replace(
         "    count: {type: integer}\n", f"    count: {{type: integer}}\n    target: {field_spec}\n",
     )
@@ -58,7 +57,7 @@ def test_store_query_filters_on_governed_values(store, field_spec, value):
             store.root, CID, filters=[{"column": "target", "op": "eq", "value": value}],
         )
 
-    assert result.total_matched == 0 and result.returned == 0 and result.rows == []
+    assert result.total_matched == matched and result.returned == matched
 
 
 def test_optional_schema_collision_cannot_remove_synthesized_store_metadata(store):

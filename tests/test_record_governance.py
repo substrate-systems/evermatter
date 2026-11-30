@@ -1900,6 +1900,21 @@ def test_empty_columns_through_record_memory_still_withholds_link_fields(tmp_pat
     assert row["status"] == "completed"
 
 
+def test_the_owners_flat_query_returns_a_link_that_names_no_page_and_names_its_field(tmp_path: Path) -> None:
+    """The flat grammar returns the owner's saved value and marks it, and its reply checks let the mark through."""
+    manifest = _empty_columns_fixture(tmp_path)
+    (tmp_path / "Knowledge Base" / "Vehicle.md").write_text("# Vehicle\n", encoding="utf-8")
+
+    with request_scope(owner_principal(surface="mcp")):
+        result = record_memory.record_memory(
+            tmp_path, "query", collection=manifest.path,
+            filters=[{"column": "record_id", "op": "eq", "value": "33333333-3333-4333-8333-333333333333"}],
+        )
+
+    assert [(row["asset"], row["receipt"]) for row in result["rows"]] == [("[[Vehicle]]", "[[Missing Receipt]]")]
+    assert result["links_without_page"]["fields"] == ["receipt"]
+
+
 def test_a_default_query_skips_rendering_only_where_the_surface_drops_it(tmp_path: Path) -> None:
     """The MCP `query_records` reply never serves `rendered`, so the leaf renders — and bounds —
     nothing there; a direct call keeps its rendered default."""

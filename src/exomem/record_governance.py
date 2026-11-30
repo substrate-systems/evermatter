@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 import stat
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
@@ -43,7 +43,7 @@ from .collection_store.preview import (
     require_file_collection,
     selected_writer,
 )
-from .governance import egress
+from .governance import egress, raw_protection
 from .governance.principal import OWNER_AUDIENCE, effective_principal
 from .kbdir import managed_split
 
@@ -961,6 +961,7 @@ egress.register_projector(
         "view",
         "agent_history",
         "unresolved_links",
+        "links_without_page",
     ),
 )
 egress.register_projector(
@@ -1164,11 +1165,17 @@ class _LinkProjector:
     corpus_coming: bool = False
     # Whether a walk for the index stopped at one of its caps, so links it did not index were withheld.
     walk_stopped_short: bool = False
-    # The stripped link values withheld unchecked while a corpus is coming or after a walk stopped short,
-    # and what held them: a top-level field by name, and a child column by `id`, because two child
-    # tables may declare equal columns (`_link_fields` reads both).
+    # The stripped link values withheld unchecked for want of the index, and what held each one that a
+    # corpus coming or a walk that stopped short withheld: a top-level field by name, and a child column
+    # by `id`, because two child tables may declare equal columns (`_link_fields` reads both).
     unchecked_values: set[str] = dataclass_field(default_factory=set)
     unchecked: set[str | int] = dataclass_field(default_factory=set)
+    # The stripped link values that a reader with unrestricted access got back as stored text because they
+    # name no page that reader can open, by what held them, named as `unchecked` names them. A read may pass
+    # one map to all its projectors, so related rows add to it too.
+    without_page: dict[str | int, set[str]] = dataclass_field(default_factory=dict)
+    # Whether this reader has unrestricted access, decided once, on the first value that names no page.
+    shows_text: bool | None = None
     # The published corpus generation lent for this projector's life, when the index came
     # from it instead of a walk, and its per-identity owner lookup.
     borrowed: Any | None = None
@@ -1197,6 +1204,7 @@ class _LinkProjector:
         authorize_path: Callable[[str], bool] | None = None,
         visible_path: Callable[[str], bool] | None = None,
         row_label: Callable[[tuple[str, str, str]], str | None] | None = None,
+        without_page: dict[str | int, set[str]] | None = None,
     ) -> _LinkProjector:
         # Keep the common numeric/event query path independent of vault-wide
         # link lookup. Even link-bearing collections defer that lookup until a
@@ -1215,7 +1223,8 @@ class _LinkProjector:
         # authorized as today.
         empty = vault.WikilinkResolver.from_entries(root, ())
         return cls(root, manifest, empty, {}, {}, None, {}, {}, policy, authorize_path,
-                   visible_path, cold_index, row_label=row_label)
+                   visible_path, cold_index, row_label=row_label,
+                   without_page={} if without_page is None else without_page)
 
     def _borrow_index(self) -> None:
         """Borrow the published generation, once. Without one, settle the index unless this projector walks for it."""
@@ -1447,7 +1456,13 @@ class _LinkProjector:
 
     def _project_value(self, value: Any, spec: collections.FieldSpec, holder: str | int | None = None) -> Any:
         """`value` as this reader may see it; `holder`, the field or column that holds it, is noted when
-        a value is withheld unchecked."""
+        a value is withheld unchecked or shown as text that names no page.
+
+        A reader with unrestricted access gets a value that names no page it can open back as stored, so a
+        saved value never reads as lost; when that page exists the same value links. Every other reader
+        gets nothing, so a withheld page reads exactly like a missing one. A value withheld for want of the
+        index stays withheld for every reader.
+        """
         if not self.carries_links(spec):
             return value
         if spec.type == "array" and spec.items is not None and isinstance(value, list | tuple):
@@ -1460,9 +1475,17 @@ class _LinkProjector:
             return value
         if self._allowed(value):
             return value
-        if holder is not None and value.strip() in self.unchecked_values:
-            self.unchecked.add(holder)
-        return None
+        if value.strip() in self.unchecked_values:
+            if holder is not None and (self.corpus_coming or self.walk_stopped_short):
+                self.unchecked.add(holder)
+            return None
+        if self.shows_text is None:
+            self.shows_text = raw_protection.has_unrestricted_access(self.root, effective_principal())
+        if not self.shows_text:
+            return None
+        if holder is not None:
+            self.without_page.setdefault(holder, set()).add(value.strip())
+        return value
 
     def _allowed(self, value: str) -> bool:
         raw = value.strip()
@@ -1577,9 +1600,8 @@ class _LinkProjector:
         return allowed
 
     def _unchecked(self, raw: str) -> bool:
-        """Withhold `raw` for want of the index, noting it when a corpus is coming or a walk stopped short."""
-        if self.corpus_coming or self.walk_stopped_short:
-            self.unchecked_values.add(raw)
+        """Withhold `raw` for want of the index, noting it."""
+        self.unchecked_values.add(raw)
         return False
 
     def _names_file(self, key: str) -> bool:
@@ -1789,33 +1811,76 @@ def query_collection(
                     raise
                 raise _with_readable_columns(error, readable, kwargs) from error
             # Only a field that lost a value to a missing index can answer wrongly or be marked.
-            unchecked = _link_fields(readable, result.query, links)
+            unchecked = _link_fields(readable, result.query, links.unchecked)
             if lost := tuple(name for name in selected if name in unchecked):
                 raise _link_index_incomplete(lost)
-            if returned := tuple(name for name in _returned_link_fields(result, readable) if name in unchecked):
-                result = replace(result, unresolved_links=returned)
+            returned = _returned_link_fields(result, readable)
+            if unresolved := tuple(name for name in returned if name in unchecked):
+                result = replace(result, unresolved_links=unresolved)
+            shown = _link_fields(readable, result.query, links.without_page)
+            # Only a `latest` aggregate returns a row, and only then does it return link fields.
+            rows = result.rows if result.aggregate is None else [result.aggregate["row"]] if returned else []
+            if as_text := fields_shown_as_text(rows, [name for name in returned if name in shown], links.without_page):
+                result = replace(result, links_without_page=as_text)
         egress.emit_boundary_receipt(collector)
         return result
 
 
+def fields_shown_as_text(
+    reply: Any, names: Collection[str], without_page: Mapping[str | int, set[str]]
+) -> tuple[str, ...]:
+    """The `names` that key a value in `reply`, at any depth, that holds a link text a projector showed for want
+    of a page, sorted. A query reads more rows than it returns, so the reply alone decides what it names."""
+    texts = set().union(*without_page.values())
+    found: set[str] = set()
+
+    def holds(value: Any) -> bool:
+        if isinstance(value, str):
+            return value.strip() in texts
+        if isinstance(value, Mapping):
+            return any(holds(item) for item in value.values())
+        return isinstance(value, list | tuple) and any(holds(item) for item in value)
+
+    def walk(value: Any) -> None:
+        if isinstance(value, Mapping):
+            for key, item in value.items():
+                if key in names and key not in found and holds(item):
+                    found.add(key)
+                walk(item)
+        elif isinstance(value, list | tuple):
+            for item in value:
+                walk(item)
+
+    if texts and names:
+        walk(reply)
+    return tuple(sorted(found))
+
+
+def links_without_page(fields: Iterable[str]) -> dict[str, Any]:
+    """The reply note naming the returned link fields that hold a value shown as text because it names no page yet."""
+    return {"fields": list(fields),
+            "note": "Some values in these fields name no single page yet, so they show the text that was saved. "
+                    "Each one becomes a link by itself once exactly one page matches it."}
+
+
 def _link_fields(
-    manifest: collections.CollectionManifest, query: Any, unchecked_in: _LinkProjector | None = None
+    manifest: collections.CollectionManifest, query: Any, held: Collection[str | int] | None = None
 ) -> tuple[str, ...]:
     """The fields of a reply to `query` whose link values projection can withhold, named as its columns name
     them, in manifest order: each top-level link field, the link columns of the child table it expands,
-    and each other child table that carries links. With `unchecked_in`, only those in which that projector
-    withheld a value unchecked.
+    and each other child table that carries links. With `held`, only those that a projector noted in it
+    (`_LinkProjector.unchecked` or `_LinkProjector.without_page`).
     """
     expanded = _expanded_child(manifest, query)
     tables = {table.field: table for table in manifest.child_tables}
     names: list[str] = []
     for name, spec in manifest.schema.fields.items():
         if (table := tables.get(name)) is None:
-            if _LinkProjector.carries_links(spec) and (unchecked_in is None or name in unchecked_in.unchecked):
+            if _LinkProjector.carries_links(spec) and (held is None or name in held):
                 names.append(name)
             continue
         columns = [column.field for column in table.columns if column.type == "link"
-                   and (unchecked_in is None or id(column) in unchecked_in.unchecked)]
+                   and (held is None or id(column) in held)]
         names.extend(columns if name == expanded else [name] if columns else [])
     return tuple(names)
 
@@ -3058,6 +3123,8 @@ def project_query_result(
         or (result.continuation is not None and type(result.continuation) is not str)
         or not isinstance(result.unresolved_links, tuple)
         or not set(result.unresolved_links) <= set(_link_fields(manifest, result.query))
+        or not isinstance(result.links_without_page, tuple)
+        or not set(result.links_without_page) <= set(_link_fields(manifest, result.query))
         or (
             isinstance(result.continuation, str)
             and not record_formats.validate_continuation(
@@ -3111,6 +3178,7 @@ def project_query_result(
         columns=columns,
         view=dict(result.view) if isinstance(result.view, Mapping) else None,
         unresolved_links=result.unresolved_links,
+        links_without_page=result.links_without_page,
     )
     rendered = None
     if output_format is not None:
@@ -3140,6 +3208,8 @@ def project_query_result(
             "view": typed.view,
             **({"agent_history": dict(agent_history)} if agent_history is not None else {}),
             **({"unresolved_links": list(typed.unresolved_links)} if typed.unresolved_links else {}),
+            **({"links_without_page": links_without_page(typed.links_without_page)}
+               if typed.links_without_page else {}),
             **({"rendered": rendered} if rendered is not None else {}),
         }
     )
