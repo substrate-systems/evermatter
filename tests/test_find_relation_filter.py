@@ -73,6 +73,28 @@ def test_symmetric_relation_ignores_direction(tmp_path: Path) -> None:
     assert _paths(vault, relations=["contradicts"], relation_direction="outbound") == {A, C}
 
 
+def test_a_parent_is_found_from_the_childs_side(tmp_path: Path) -> None:
+    """`epistemic-relation-registry` "A parent found from the child's side": the graph keeps one
+    row per edge and no inverse row, so the child's page reads `parent_of` inbound."""
+    vault = tmp_path / "vault"
+    parent = "Knowledge Base/Entities/People/Mara.md"
+    child = "Knowledge Base/Entities/People/Noor.md"
+    person = "---\ntype: entity\nentity_type: person\n---\n# {name}\n\n## Relations\n\n{edges}"
+    _write(
+        vault, parent,
+        person.format(name="Mara", edges="- parent_of [[Knowledge Base/Entities/People/Noor]]\n"),
+    )
+    _write(vault, child, person.format(name="Noor", edges="\n"))
+    epistemic_graph.EpistemicGraphIndex(vault).rebuild_all()
+
+    assert _paths(
+        vault, relations=["parent_of"], relation_of=child, relation_direction="inbound"
+    ) == {parent}
+    assert _paths(
+        vault, relations=["parent_of"], relation_of=parent, relation_direction="outbound"
+    ) == {child}
+
+
 def test_relation_of_alone_matches_all_edges(tmp_path: Path) -> None:
     # An anchor with no relation keys must match every typed edge touching it,
     # never a silent empty (A supports B, A contradicts C).
