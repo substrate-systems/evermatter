@@ -73,7 +73,7 @@ In a store-mode vault, a save SHALL advance a resident corpus context by applyin
 
 ### Requirement: No Corpus Build Or Reconcile Runs On The Store Thread
 
-A corpus build or reconcile SHALL run only on the background builder, which reads in bounded snapshots and then advances by the audit delta. Work on the store thread that needs a context that is not current SHALL be refused at once with retryable `MUTATION_WARMING` and `committed: false`, and SHALL wake the builder. A save on its worker SHALL join the builder's build for at most its answer budget and MUST NOT own the build. Applying a page delta within the limit is not a build.
+A corpus build or reconcile SHALL run only on the background builder, which reads in bounded snapshots and then advances by the commit path record. Work on the store thread that needs a context that is not current SHALL be refused at once with retryable `MUTATION_WARMING` and `committed: false`, and SHALL wake the builder. A save on its worker SHALL join the builder's build for at most its answer budget and MUST NOT own the build. Applying a page delta within the limit is not a build.
 
 #### Scenario: Store-thread work meets a context that is not current
 
@@ -95,5 +95,5 @@ A corpus build or reconcile SHALL run only on the background builder, which read
 #### Scenario: The builder does not pin the write log
 
 - **WHEN** the builder reads a large vault
-- **THEN** it reads in bounded snapshots, then re-reads the pages that the audit log names after its first read
+- **THEN** it reads in bounded snapshots, then re-reads the pages that the commit path record names after its first read
 - **AND** no one snapshot stays open for the whole build

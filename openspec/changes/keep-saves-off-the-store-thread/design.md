@@ -28,7 +28,7 @@ Terms used in this change, each with one meaning:
 
 - A save answers within about a second at the load target: 20,000 pages and a hub that 10,000 pages link to (the store load drill).
 - Every check of a save costs in proportion to what changed, not to the vault.
-- A save holds the store thread for 130 ms on average, ticks that it owes included. D6 derives that figure from the one-second answer.
+- A save holds the store thread for 95 ms on average, ticks that it owes included, and spends at most 250 ms at p95 on the worker after its leaf. D6 derives both figures from the one-second answer.
 - Nothing is lost: advice that an answer cannot carry stays durable.
 
 **Non-Goals:**
@@ -81,14 +81,28 @@ If the corpus context itself reads a stored relationship fact, the record's rela
 
 ### D3. The reply is built on the worker, and advice runs outside the store-thread call
 
-**Move the call inward (S1).** For a store-mode write, `invoke_command` runs on the request worker, and only the leaf goes to the store thread. The leaf is the `get_manager().invoke(...)` call with its idempotency record. `_attempt_store_write` carries it. Four things then leave the store thread, because they sit in `invoke_command` around the leaf:
+**Move the call inward (S1).** For a store-mode write, `invoke_command` runs on the request worker, and only the leaf goes to the store thread. The leaf is the `get_manager().invoke(...)` call with its idempotency record. `_attempt_store_write` carries it. Three things then leave the store thread, because they sit in `invoke_command` around the leaf:
 
 - the terminal egress filter (`postfilter`, and `postfilter_error` for a raised payload);
 - the disclosure receipt (`emit_boundary_receipt`);
-- the read of a stored replay result;
 - the advice blocks.
 
-Each advice block passes the same terminal filter as the rest of the reply, so a restricted caller sees no more than before. S1 changes no reply content. A replay keeps its advice: the worker attaches the advice blocks to the stored outcome before it replies, and a replay returns what was stored, through the filter. A crash between the commit and the attach loses only advice, which cannot change a committed outcome. Where the outcome record is written, and whether the attach is one short store-thread unit, is open for evidence (task 2.10).
+Reading a stored replay result stays inside the leaf, on the store thread (`LeaseManager.invoke` in `writer_lease.py` does it). Only the filter of a replayed result moves to the worker.
+
+**The read context on the worker.** The egress code branches on `bound_writer`, so a worker without a bound writer would decide differently:
+
+- `restricted_release_filter` applies the release walk filter to every caller under a bound store, the owner included. Without a bound writer the owner keeps the unfiltered file-mode answer.
+- The release identity and the decision context differ under a bound writer (`release_decision_context`, `_bound_operation_decides_as`). The bound operation must be this caller's principal, purpose and policy.
+- `routing_visibility` reads the bound writer's operation.
+
+So the worker runs the filter, the receipt and the advice inside one served snapshot, bound as the writer for this caller. That is `StoreServer.read_beside` (or `read_served`) over a `SnapshotHandle`, bound through `preview_store`. It refuses store writes, pins the policy and reads the last commit, which is at or after this save's. Every release decision then matches the store-thread path, for the owner and for a restricted caller (inferred: tasks 2.8 and 2.10 prove it).
+
+- The terminal filter must always run. It takes the queueing fallback of `read_beside`, which runs the work on the store thread when no writer is admitted. A missing writer then costs time, never a filter.
+- The advice does not queue (`queue=False`). With no admitted writer, the reply carries no advice. Right after a leaf committed the writer is admitted, so this is rare.
+- A step that writes review state is not a store write, so the snapshot's refusal does not reach it.
+- The filter and the advice add CPU on the worker, which shares the GIL with the store thread (inferred). D6 gives worker-side time its own bar.
+
+S1 changes no reply content, and each advice block passes the same filter as the rest of the reply. A replay keeps its advice: the worker attaches the advice blocks to the stored outcome before it replies, and a replay returns what was stored, through the filter. A crash between the commit and the attach loses only advice, which cannot change a committed outcome. Where the outcome record is written, and whether the attach is one short store-thread unit, is open for evidence (task 2.10).
 
 **Must finish before the reply:**
 
@@ -105,9 +119,9 @@ Each advice block passes the same terminal filter as the rest of the reply, so a
 **Records routing: read context and data source.**
 
 - With a writer bound, `due_state.routing_targets` recomputes the claims of every Records collection per save (`_recompute_claims`), and filters through the bound writer. That is the cost the diagnosis found, and it runs on the store thread.
-- After this change routing runs on the worker after the commit. Its read context is opened after the commit, so it sees the saved page. It applies the caller's own release filter (`routing_visibility`, with the principal and purpose), not the commit's writer.
+- After this change routing runs on the worker after the commit, in the served snapshot bound as the writer, which is opened after the commit and so sees the saved page. It decides release as the store-thread path does (`routing_visibility`, with the bound operation of this caller).
 - Its data source is the maintained claims projection (`_load_shared`), which keeps each collection's row. The branch `perf/cheaper-saves-on-store-thread` carries that change. With no projection, routing is quiet.
-- Disclosure is the risk of the move. A caller must see no item that an ordinary Records read hides. Tasks 2.9 and 2.10 prove it with a restricted caller against every advice block.
+- Disclosure is the risk of the move. A caller must see no item that an ordinary Records read hides. Tasks 2.9 and 2.10 prove it with the owner and a restricted caller against every advice block.
 
 **Open for the operator:** whether advice past the answer budget may arrive by reference or on the next turn, not in the save reply (stage S3). The recommendation is to do it behind the `keep-every-write-attempt` switch, with a real-model proof, because agents see the change. Stages S1 and S2 keep advice in the reply.
 
@@ -131,7 +145,7 @@ S2 gives a save a preflight on the request worker and one short commit unit on t
 
 **Gap: one revision R for everything the preflight reads.** `read.request_snapshot` and the `SnapshotHandle` open two readers. Page reads must bind to the handle's transaction, as `records_page_snapshot` already does (inferred).
 
-**Gap: the `read_beside` fallback.** When no writer is admitted, `_read_beside` falls back to running the work on the store thread. A write's preflight must never take that path. It sends an empty unit first to open the writer, then prepares (inferred).
+**Gap: the `read_beside` fallback.** When no writer is admitted, `_read_beside` falls back to running the work on the store thread. A write's preflight must never take that path. It sends an empty unit first to open the writer, then prepares (inferred). The terminal filter of D3 does the opposite on purpose, because a filter that does not run is worse than a slow one.
 
 **On the store thread, one short unit:**
 
@@ -168,7 +182,7 @@ Such a save runs its whole leaf on the store thread. It never loops on `BASIS_MO
 **The gap, which is the custom work:**
 
 - The commit counter and the commit path record that a context point reads. Both are `store_meta` keys.
-- The move of the store-thread call inward, so that the terminal filter, the disclosure receipt, the replay read and the advice leave the store thread, and the attach of advice to the stored outcome.
+- The move of the store-thread call inward, so that the terminal filter, the disclosure receipt and the advice leave the store thread and run in a served snapshot bound as the writer, and the attach of advice to the stored outcome.
 - A background builder that reads in bounded snapshots, then advances by delta. It is a new job with its own wake rule.
 - The refusal on the store thread.
 - For S2 only: leaves write their commit as a closure (`commit_existing` and `commit_creation` come first, and the plan function of `one-write-pipeline` later gives every leaf one seam), and the one-reader snapshot.
@@ -191,20 +205,22 @@ Such a save runs its whole leaf on the store thread. It never loops on `BASIS_MO
 
 **Load derivation.** The load target (`make-vault-store-canonical`) fixes the vault (20,000 pages, a 10,000-link hub) and a one-second answer. It records no save rate. This change derives one, so the bars cannot conflict.
 
-1. A save answers within W = 1000 ms at p95. The p95 of wait plus service is at most the p95 of wait plus the p95 of service.
-2. Model the store thread as one server. Saves arrive at random, and service times have an exponential spread. Let m be the mean service time and ρ the utilisation. The service p95 is m·ln 20, about 3.0 m. The wait p95 is m·ln(20ρ)/(1−ρ).
-3. Take ρ = 0.5, the meaning of "half writer load". The wait p95 is then about 4.6 m.
-4. So 3.0 m + 4.6 m = 7.6 m must stay at or under 1000 ms. That gives m at or under 130 ms (7.6 × 130 = 988 ms).
-5. The bars follow: service p95 at or under 400 ms (3.0 × 130 = 390 ms), wait p95 at or under 600 ms (4.6 × 130 = 598 ms), and contended latency p95 at or under 1000 ms.
-6. The rate follows: λ = ρ / m = 0.5 / 0.130, about 3.8 saves per second, with open-loop arrivals spread over 8 clients.
+1. A save answers within W = 1000 ms at p95. Its time is queue wait, plus store-thread service, plus worker-side time: the terminal filter, the disclosure receipt, the advice blocks and GIL contention. For these independent, light-tailed times the p95 of the sum is below the sum of the p95s. The harness also measures the sum directly.
+2. Give worker-side time its own share: 250 ms at p95. This is an allowance, not a measurement. S0's sub-spans measure the filter and advice time today. The allowance changes only on that evidence, and the derivation is then redone. The store thread keeps the other 750 ms.
+3. Model the store thread as one server. Saves arrive at random, and service times have an exponential spread. Let m be the mean service time and ρ the utilisation. The service p95 is m·ln 20, about 3.0 m. The wait p95 is m·ln(20ρ)/(1−ρ).
+4. Take ρ = 0.5, the meaning of "half writer load". The wait p95 is then about 4.6 m.
+5. So 3.0 m + 4.6 m = 7.6 m must stay at or under 750 ms. That gives m at or under 98 ms. Take m = 95 ms (7.6 × 95 = 722 ms).
+6. The bars follow: service p95 at or under 285 ms (3.0 × 95), wait p95 at or under 437 ms (4.6 × 95), worker-side p95 at or under 250 ms, and contended latency p95 at or under 1000 ms (285 + 437 + 250 = 972 ms).
+7. The rate follows: λ = ρ / m = 0.5 / 0.095, about 5.3 saves per second, with open-loop arrivals spread over 8 clients.
 
-The exponential spread is an assumption. The harness reports the measured mean, spread and utilisation. If the measured coefficient of variation is above 1.5, redo steps 2 to 5 with it before judging a queue bar. The wait scales with (1 + c²) / 2.
+The exponential spread is an assumption. The harness reports the measured mean, spread and utilisation. If the measured coefficient of variation is above 1.5, redo steps 3 to 6 with it before judging a queue bar. The wait scales with (1 + c²) / 2.
 
 **Bars.** Each is a new row in `request_latency_contract.json`, provisional until S1 passes.
 
-- Mean store-thread seconds per save at or under 130 ms in each cell. Ticks are attributed as total store-thread seconds of the cell, ticks included, divided by the saves committed in it.
-- Store-thread service time per save at or under 400 ms at p95 in the uncontended cell.
-- Request queue wait at or under 600 ms at p95 in the contended cell. After S2 it is the unit's queue wait.
+- Mean store-thread seconds per save at or under 95 ms in each cell. Ticks are attributed as total store-thread seconds of the cell, ticks included, divided by the saves committed in it.
+- Store-thread service time per save at or under 285 ms at p95 in the uncontended cell.
+- Request queue wait at or under 437 ms at p95 in the contended cell. After S2 it is the unit's queue wait.
+- Worker-side time per save (the terminal filter, the disclosure receipt, the advice blocks, GIL contention), measured from the leaf's return to the reply, at or under 250 ms at p95 in the contended cell.
 - Contended save latency at or under 1000 ms at p95.
 - Measured store-thread utilisation in the contended cell, reported.
 - `ordinary-write-warm` p95 under 1000 ms, read in the uncontended cell.
@@ -233,10 +249,10 @@ The exponential spread is an assumption. The harness reports the measured mean, 
 
 **The S1-to-S2 rule.** Bars alone never start S2, and neither does the queueing arithmetic. S2 starts only when both hold:
 
-1. A bar of task 1.6 fails in a cell whose load was as designed. In the contended cell, measured utilisation must be within 0.1 of 0.5. The wait and contended-latency bars count only when both service bars hold, because the derivation makes them follow from those two. A wait bar that fails while utilisation is above the design is the arithmetic of a slow service time, not evidence for S2.
+1. A bar of task 1.6 fails in a cell whose load was as designed. In the contended cell, measured utilisation must be within 0.1 of 0.5. The wait bar counts only when both service bars hold, because the derivation makes it follow from them. A wait bar that fails while utilisation is above the design is the arithmetic of a slow service time, not evidence for S2. The contended-latency bar counts only when the occupancy records place its excess in store-thread wait or service, not in worker-side time.
 2. The occupancy records show that more than half of the store-thread seconds per save are preflight work that S2 moves to the worker.
 
-A failure whose seconds sit in the commit transaction, in derivation ticks or in an O(N) step is a defect of S1 or of the commit, and it gets its own fix.
+A failure whose seconds sit in the commit transaction, in derivation ticks, in an O(N) step, or in worker-side filter or advice time is a defect of S1 or of the commit, and it gets its own fix. S2 would add worker CPU, so it cannot cure a worker-side miss.
 
 ## Alternatives considered
 

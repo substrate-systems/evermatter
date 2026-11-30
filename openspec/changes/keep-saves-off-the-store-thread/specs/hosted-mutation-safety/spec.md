@@ -121,7 +121,7 @@ A write leaf SHALL declare, as a flag on its command, that it supplies its commi
 
 ### Requirement: A Store-Mode Write's Reply Is Built On The Request Worker
 
-For a store-mode write, the request worker SHALL run the command's wrapper, and only the leaf SHALL run on the store thread. The terminal egress filter, the disclosure receipt and the read of a stored replay result SHALL run on the worker. The reply's content MUST NOT change.
+For a store-mode write, the request worker SHALL run the command's wrapper, and only the leaf SHALL run on the store thread, with its read of a stored replay result. The terminal egress filter, the disclosure receipt and the advice blocks SHALL run on the worker in a served snapshot bound as the writer, so each decision matches the store-thread path. The reply's content MUST NOT change.
 
 #### Scenario: A slow terminal filter does not hold the store thread
 
@@ -133,10 +133,16 @@ For a store-mode write, the request worker SHALL run the command's wrapper, and 
 - **WHEN** a restricted caller saves a page
 - **THEN** the reply holds the content that the terminal filter allowed before this change
 
-#### Scenario: A replay is filtered on the worker
+#### Scenario: The owner gets the same reply
+
+- **WHEN** the owner saves a store-owned page or a Records item
+- **THEN** the reply holds what the store-thread path returned for the owner
+
+#### Scenario: A replay is read in the leaf and filtered on the worker
 
 - **WHEN** a keyed save is replayed
-- **THEN** the stored result passes the terminal filter on the worker and the reply is unchanged
+- **THEN** the leaf reads the stored result on the store thread
+- **AND** the stored result passes the terminal filter on the worker and the reply is unchanged
 
 ### Requirement: Advice Runs Off The Store Thread And Cannot Change A Committed Outcome
 
@@ -163,14 +169,19 @@ After a save commits, its advisory steps SHALL run on the request worker, outsid
 - **WHEN** a restricted caller saves and an advice block names an item hidden from that caller
 - **THEN** the filter removes that item from the reply
 
+#### Scenario: The owner receives the advice of the store-thread path
+
+- **WHEN** the owner saves into a store-owned page or a Records item
+- **THEN** each advice block decides release as the store-thread path did, in the served snapshot bound as the writer
+
 #### Scenario: A replay returns the same advice
 
 - **WHEN** a keyed save is replayed after its first reply carried advice
 - **THEN** the replay returns the same advice
 
-### Requirement: Records Routing Reads The Committed Revision Under The Caller's Release Filter
+### Requirement: Records Routing Reads The Committed Revision And Decides Release As Before
 
-Records routing for a save's advice SHALL run on the request worker, in a read context opened after the commit, so that it sees the saved page. It SHALL apply the caller's own release filter. Its data source SHALL be the maintained claims projection, not a reread of every Records collection per save. A caller MUST NOT see an item that an ordinary Records read hides from it.
+Records routing for a save's advice SHALL run on the request worker, in the served snapshot bound as the writer and opened after the commit, so that it sees the saved page. It SHALL decide release as the store-thread path does. Its data source SHALL be the maintained claims projection, not a reread of every Records collection per save. A caller MUST NOT see an item that an ordinary Records read hides from it.
 
 #### Scenario: Routing sees the page just saved
 
