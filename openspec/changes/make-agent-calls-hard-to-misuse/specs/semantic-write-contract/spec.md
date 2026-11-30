@@ -10,7 +10,7 @@ edit_record and edit_plan_item SHALL refuse a `record` or `item` value shaped li
 
 ### Requirement: A Row Write Returns The Id The Next Edit Takes
 
-A committed add_record, edit_record, add_plan_item or edit_plan_item reply SHALL carry the row's short id at its committed version, under the name a query row would use. An edit by that id SHALL pass the stale-edit check while the row is unchanged.
+A committed add_record, edit_record, add_plan_item or edit_plan_item reply SHALL carry the row's short id at its committed version as `id`. An edit by that id SHALL pass the stale-edit check while the row is unchanged.
 
 #### Scenario: Edit the row just added
 - **WHEN** a client adds a record and then edits it by the `id` from the add reply

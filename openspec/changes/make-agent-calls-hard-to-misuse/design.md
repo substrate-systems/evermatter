@@ -16,4 +16,4 @@ Accepting the key and binding it to the current version was rejected: it would a
 
 ## Reply id
 
-The Records and Planning write receipts already carry the row key and its committed version. The reply adds `id = part_id(key, version)` beside them, or `row_id` where the collection declares its own `id` field, the same rule that query rows follow. A queued write's reply carries no `id` until it commits.
+The Records and Planning write receipts already carry the row key and its committed version. The reply adds `id = part_id(key, version)` beside them. A reply carries no collection columns, so a collection's own `id` field cannot collide with it, and edit_record and edit_plan_item already accept the short id under `id`. A queued write's reply carries no `id` until it commits.
