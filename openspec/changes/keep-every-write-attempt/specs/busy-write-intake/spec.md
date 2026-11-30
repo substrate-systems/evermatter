@@ -145,7 +145,7 @@ A busy covered save that the intake does not queue SHALL be kept as a `kept` row
 
 ### Requirement: A covered save answers within the answer budget
 
-While the synchronous answer is on, a covered save in the serving process SHALL answer with its own outcome within the answer budget W from entry: applied, refused with its reason, or busy. W SHALL be configuration, 1000 ms by default. The save SHALL absorb a busy store inline and queue no row. A success SHALL be the save's own reply, rendered under the caller's own request.
+While the synchronous answer is on, a covered save in the serving process SHALL answer with its own outcome within the answer budget W from entry: applied, refused with its reason, or busy. W SHALL be configuration, 1000 ms by default. The save SHALL absorb a busy store inline and queue no row. A request that the store took waits up to the ceiling; a save with no store request runs to its end once it holds the boundary. A success SHALL be the save's own reply, under the caller's own request.
 
 #### Scenario: An edit by row id commits inside the budget
 
@@ -172,21 +172,26 @@ While the synchronous answer is on, a covered save in the serving process SHALL 
 - **THEN** the absorb ends no later than W
 - **AND** the save is answered within W of entry, applied, refused or busy
 
-#### Scenario: Stdio and the CLI absorb up to W
+#### Scenario: Stdio and the CLI absorb up to W while the switch is on
 
-- **WHEN** a covered save meets a busy store on stdio or the CLI
+- **WHEN** the synchronous answer is on and a covered save meets a busy store on stdio or the CLI
 - **THEN** it absorbs up to W and no longer, where today it absorbs up to 40 s
 - **AND** past W it returns the busy refusal with its content kept and no notice
 
 ### Requirement: The synchronous answer is behind one switch
 
-The synchronous answer SHALL run only while `EXOMEM_SYNCHRONOUS_SAVE_ANSWER` is on. The switch SHALL default to off until the measurement gate passes and the changes that shorten store holds have landed. Off, a busy covered save SHALL behave as `unify-durable-write-receipts` specifies. Kept rows, redeem and the kept caps SHALL NOT depend on the switch.
+The synchronous answer SHALL run only while `EXOMEM_SYNCHRONOUS_SAVE_ANSWER` is on. The switch SHALL default to off until the measurement gate passes and the changes that shorten store holds have landed. Off, a busy covered save SHALL behave as `unify-durable-write-receipts` specifies, and stdio and the CLI SHALL keep today's absorb. Kept rows, redeem and the kept caps SHALL NOT depend on the switch.
 
 #### Scenario: Off, a busy save queues as before
 
 - **WHEN** the switch is off and the store is busy
 - **AND** the owner sends an eligible keyed covered save
 - **THEN** the intake queues it and the reply is the accepted reference
+
+#### Scenario: Off, stdio and the CLI keep today's absorb
+
+- **WHEN** the switch is off and a keyed write meets a busy store on stdio or the CLI
+- **THEN** it absorbs as it does today, not capped at W
 
 #### Scenario: Kept rows do not depend on the switch
 
@@ -336,7 +341,7 @@ While the synchronous answer is on, an interactive covered save SHALL queue no i
 
 ### Requirement: A save whose request the store took is waited for up to a ceiling
 
-A save SHALL have started only when the store took its request. When W ends after the store took a covered save's request, the call SHALL wait for the request's end until the ceiling C from entry, 3000 ms by default and configurable. An outcome inside C SHALL be the reply. Past C the reply SHALL lead with "Not confirmed yet" and name the open receipt, and its outcome SHALL reach the caller's next call. A taken request SHALL NOT be recalled.
+A save SHALL have started only when the store took its request or, with no store request, when it holds the boundary; then it runs to its end. When W ends after the store took the request, the call SHALL wait until the ceiling C from entry, 3000 ms by default, configurable. An outcome inside C SHALL be the reply. Past C the reply SHALL lead with "Not confirmed yet" and name the open receipt, and its outcome SHALL reach the caller's next call. A taken request SHALL NOT be recalled.
 
 #### Scenario: A request that ends between the budget and the ceiling is answered
 
@@ -354,6 +359,12 @@ A save SHALL have started only when the store took its request. When W ends afte
 
 - **WHEN** a covered save is in the capture line or the store's request line at W, with its request not taken
 - **THEN** it answers busy and starts nothing
+
+#### Scenario: A save with no store request runs to its end
+
+- **WHEN** a covered save does not route to the store, as for a file-backed collection, and it holds the boundary before W ends
+- **THEN** it runs to its end and the reply is its own outcome
+- **AND** W bounded only its wait for the boundary
 
 ### Requirement: No covered save applies after its call answered refused or busy
 
@@ -1188,7 +1199,7 @@ A Cloud cell SHALL keep refused saves, redeem them through their reference and s
 
 ### Requirement: An accepted save has a durable receipt before dispatch
 
-The service SHALL persist a covered save and its resume inputs before it reports the save accepted. With the synchronous answer on, an interactive save is never reported accepted: it answers applied, refused or busy within the budget. Heavy work and early receipts mode SHALL return a pollable reference. A Source batch file SHALL stay outside acceptance until the service can retain it. A refusal that reads only the request SHALL be immediate; one that reads vault state SHALL come from the replay.
+The service SHALL persist a covered save and its resume inputs before it reports the save accepted. With the synchronous answer on, an interactive save answers applied, refused or busy within the budget instead. Heavy work and early receipts mode SHALL return a pollable reference. A Source batch file SHALL stay outside acceptance until the service can retain it. For a save reported accepted, a refusal that reads vault state SHALL come from the replay, except the declared value refusal.
 
 #### Scenario: The store cannot take an interactive write
 
@@ -1405,11 +1416,11 @@ Before accepting a save, the serving process SHALL apply its argument checks: co
 - **AND** an owner sends an edit of a page that a queued save will create, and that save has not been applied yet
 - **THEN** the edit is queued behind it, not refused for the missing page
 
-#### Scenario: An edit of a page that an open save creates is not refused
+#### Scenario: With the synchronous answer on, an edit of a page that an in-flight save creates runs on its own
 
-- **WHEN** an owner sends an edit of a page that an open save will create
-- **AND** that open save has not been applied yet
-- **THEN** the edit proceeds behind it, not refused for the missing page
+- **WHEN** the synchronous answer is on and an interactive save that will create a page is still in flight
+- **AND** an owner sends an interactive edit of that page
+- **THEN** the edit runs and, while the page is absent, gets its own missing-page refusal with its input kept
 
 #### Scenario: An argument refusal comes back when the egress filter faults
 

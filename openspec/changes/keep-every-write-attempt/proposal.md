@@ -8,7 +8,6 @@ The operator's requirements (2026-11-30) are:
 
 - No save is ever lost. Every write attempt keeps its full content until it is applied, superseded or dismissed.
 - A save returns its real outcome before the tool returns, in under a second at p95: committed, or refused with the exact reason. An overloaded store answers busy with a retry hint and keeps the input, instead of accepting a save and failing it later. Normal use needs no queue positions, replay identities, row versions or polling.
-- The trade is plain. Under a store hold longer than the answer budget, a save answers busy where `unify-durable-write-receipts` queues it and it lands later. The direction prefers a busy answer to a late failure. It meets "subsecond" for a long hold only if holds shrink. So the synchronous answer ships behind one switch, off by default until the measurement gate passes and `shorten-mutation-critical-section` and the boundary-hold fixes have landed.
 - A failure that the caller did not hear of in its reply shows on the caller's next reply, reads included.
 - A trivial mistake repairs itself, such as an exact scalar mismatch.
 - An edit names its row by its versioned row id and keeps the stale-edit check. The change `make-agent-calls-hard-to-misuse` refuses a bare record key before anything queues and puts the versioned row id in add and edit replies. This change builds on it and does not specify either rule; it merges first.
@@ -17,10 +16,10 @@ The operator's requirements (2026-11-30) are:
 
 - Keep the arguments of every refused knowledge save, after authorization, as a `kept` row in the existing intake. The refusal names the row's reference and the one call that redeems it. A typed tool's wire and translate refusals are kept too. Authority refusals, delegated sessions and Records refusals that write a held candidate keep nothing.
 - Let one writer, the write-intake seam, record every synchronous exit. Absorbed busy retries, saves that the drainer owns and intake replays write no extra row.
-- In the serving process, answer every interactive covered save with its own outcome within an answer budget W of 1000 ms from entry, with no queued row. The save absorbs a busy store inline: one deadline bounds the contention wait, the capture line and the store's take of its request. The outcome is applied (the save's own reply), refused with its reason, or busy. A busy answer is a refusal and never an acceptance: it keeps the input and carries a retry hint (`COLLECTION_STORE_BUSY`, `retry_after_ms`, in the existing refusal envelope).
+- Behind one switch, `EXOMEM_SYNCHRONOUS_SAVE_ANSWER`, answer every interactive covered save in the serving process with its own outcome within an answer budget W of 1000 ms from entry, with no queued row. The switch ships off (see the open question). The save absorbs a busy store inline: one deadline bounds the contention wait, the capture line and the store's take of its request. The outcome is applied (the save's own reply), refused with its reason, or busy. A busy answer is a refusal and never an acceptance: it keeps the input and carries a retry hint (`COLLECTION_STORE_BUSY`, `retry_after_ms`, in the existing refusal envelope).
 - Release the retry binding on a busy answer: the seam deletes the save's idempotency claim, so an identical resend runs. Let that resend, when it commits, settle the kept row as applied.
 - Answer busy at once when waiting cannot help: the login's share of parked-writer slots (2 by default) or the process cap is full, or the boundary has been held longer than W. If the store has not taken the request by W, the store drops it and the call answers busy. Wait for a request that the store took up to a ceiling of 3000 ms from entry. No interactive save applies after its call answered refused or busy.
-- Cap the inline absorb at W on stdio and the CLI too.
+- With the switch on, cap the inline absorb at W on stdio and the CLI too. Off, they keep today's absorb.
 - Leave explicit heavy work (fetched multi-file Source batches and file uploads) on its progress receipts, and leave early receipts mode on its queued receipt.
 - Turn `MUTATION_ACKNOWLEDGEMENT_PENDING` and `MUTATION_COMMITTED_ACKNOWLEDGEMENT_UNCERTAIN` into an open receipt that the wait up to the ceiling resolves. The reply "Not confirmed yet" stays for a request that the store took and that outlives the ceiling. The receipt is written first, and it has one settler: a late commit settles it, and an uncommitted refusal leaves it to the drainer's replay.
 - Check unknown fields, required fields and the named row against the served snapshot before a save runs, when no open save in any scope could change the answer.
@@ -60,3 +59,12 @@ It changes the reply of every refused covered save and, with the switch on, of e
 Two pieces come from the pending-batch outcome work, specified in the `unify-durable-write-receipts` delta. The first is the result key `unapplied`, which ends a partly applied save as failed. The second is the retryable code `COLLECTION_STORE_BASIS_MOVED`. This change uses both and does not specify them again.
 
 The operator approved the real-model check of the new replies on 2026-11-30, at an estimated US$5-10.
+
+## Open question for the operator
+
+When does the synchronous answer become the default? Under a store hold longer than the answer budget, a save answers busy where `unify-durable-write-receipts` queues it and it lands later. The direction prefers a busy answer to a late failure, but a long hold meets "subsecond" only if holds shrink.
+
+- (a) Recommended: ship the synchronous answer behind its switch, off, and turn it on by default after `shorten-mutation-critical-section` and the boundary-hold fixes land and the measurement gate passes.
+- (b) Ship it on now and accept busy answers during long holds.
+
+This change proceeds as (a) until the operator decides.
