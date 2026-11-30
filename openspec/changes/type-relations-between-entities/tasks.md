@@ -13,7 +13,7 @@
 
 ## 3. Vocabulary
 
-- [ ] 3.1 Add `spouse_of`, `partner_of`, `friend_of`, `colleague_of`, `manages`, `reports_to` and `knows` to the core relations pack with person endpoints and `knows` carrying a new `fallback` behaviour that ranks it last whatever its usage, and update the relation compatibility golden. Check: the menu for two persons lists them first and `knows` last even when the vault uses it most; a vault alias `partner_of` saved earlier keeps its binding, and the menu spells the core relation `core.partner_of`.
+- [ ] 3.1 Add `spouse_of`, `partner_of`, `friend_of`, `colleague_of`, `manages`, `reports_to` and `knows` to the core relations pack with person endpoints and `knows` carrying a new `fallback` behaviour that usage never ranks higher, and update the relation compatibility golden. Check: the menu for two persons lists them first and `knows` last even when the vault uses it most; a vault alias `partner_of` saved earlier keeps its binding, and the menu spells the core relation `core.partner_of`.
 
 ## 4. Teaching
 

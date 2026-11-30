@@ -332,7 +332,7 @@ def test_a_vault_subtype_of_person_inherits_the_named_relation_rule() -> None:
         proposal={
             "schema_version": 1,
             "entity_types": {
-                "crew_member": {
+                "crew-member": {
                     "folder": "Crew",
                     "label": "Crew member",
                     "aliases": [],
@@ -344,9 +344,9 @@ def test_a_vault_subtype_of_person_inherits_the_named_relation_rule() -> None:
             },
         }
     )
-    crew = relation_endpoints.page_kind(relation_endpoints.ENTITY_ROLE, "crew_member", types)
+    crew = relation_endpoints.page_kind(relation_endpoints.ENTITY_ROLE, "crew-member", types)
 
-    assert types.requires_named_relation("crew_member") is True
+    assert types.requires_named_relation("crew-member") is True
     assert types.requires_named_relation("organization") is False
     assert (
         relation_options.plain_link_allowed(relation_registry.core_registry(), crew, crew, types)

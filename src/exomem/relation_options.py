@@ -54,10 +54,9 @@ def ranked_options(
     fits = sorted(
         (
             tier,
-            # A fallback relation stays last in its tier: usage would otherwise lift the weakest
-            # answer above the named ones once agents start writing it.
-            registry.has(definition.key, "fallback"),
-            -usage.get(definition.key, 0),
+            # Usage never lifts a fallback relation: it would otherwise rise above the named
+            # ones once agents start writing it.
+            0 if registry.has(definition.key, "fallback") else -usage.get(definition.key, 0),
             rank,
             order,
             definition,

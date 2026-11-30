@@ -81,7 +81,7 @@ The core pack adds these relations after `kin_of`, each with `origins: [semantic
 | `knows` | symmetric | Knows; use only when no more specific relation is known. Carries `fallback`. |
 
 They go in the core pack because every personal memory holds people.
-With `kin_of` they fill the eight menu slots for two people. `knows` carries a new closed behaviour, `fallback`, and `ranked_options` sorts a fallback relation after the rest of its tier before it applies usage, so a vault that writes `knows` often still sees the named relations first. `supplies` moves to the full list, which the refusal links.
+With `kin_of` they fill the eight menu slots for two people. `knows` carries a new closed behaviour, `fallback`, and `ranked_options` gives a fallback relation no usage boost, so a vault that writes `knows` often still sees the named person relations first and `knows` last among them. `supplies` moves to the full list, which the refusal links.
 A vault that saved an alias equal to a new core key, such as `partner_of`, keeps that binding with a `core_shadowed` warning (`relation_registry.load_registry`).
 A menu option for such a core relation carries `write: core.partner_of`, the spelling that resolves to the core relation, and the retry route uses it.
 

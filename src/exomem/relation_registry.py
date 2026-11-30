@@ -67,8 +67,8 @@ RELATION_BEHAVIOURS = frozenset(
         "names_assessed_claim",
         "earlier_than_target",
         "later_than_target",
-        # The weakest relation for its pages: menus rank it after every relation that names
-        # the pages as firmly, however often the vault uses it (`relation_options`).
+        # The weakest relation for its pages: a menu never ranks it higher for its usage, so
+        # it stays behind the named relations however often the vault writes it.
         "fallback",
     )
 )

@@ -4,7 +4,7 @@
 
 The core pack SHALL define `spouse_of`, `partner_of`, `friend_of`, `colleague_of`, `manages`, its inverse `reports_to`, and `knows`, with person endpoints on both sides.
 `partner_of` SHALL NOT assert marriage; `kin_of` stays the relation for relatives.
-`knows` SHALL carry the new `fallback` behaviour, which ranks a relation last in its menu tier whatever its usage.
+`knows` SHALL carry the new `fallback` behaviour, and a menu SHALL NOT rank a fallback relation higher for its usage.
 A saved vault alias equal to one of these keys SHALL keep its binding with a warning.
 
 #### Scenario: Two people get person relations first
