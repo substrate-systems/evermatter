@@ -2160,6 +2160,11 @@ class Admission:
 
     def _queue_again(self, intake_id: str) -> dict[str, Any]:
         """Queue a gave-up save again for its matching resend, under the same reference, behind every save so far."""
+        from .governance.principal import effective_principal
+
+        # Queueing a save again admits it, so the caller's login passes the same check as a new acceptance.
+        principal = effective_principal()
+        _check_admission_authority(principal, accepted=False)
         now = time.time()
 
         def reopen() -> tuple[sqlite3.Row | None, int | None, bool]:
@@ -2175,6 +2180,7 @@ class Admission:
         row, position, reopened = _with_store_retry(reopen)
         if reopened:
             self.drainer.note_accepted(self.origin, intake_id)
+            _release_admission(principal)
         # Another resend of the same save may have queued it again, or the owner dismissed it, in between.
         if row is None:
             raise _scoped_retry_unavailable()
@@ -2386,7 +2392,7 @@ class Admission:
                 if not write_intake_access.row_matches(row, self.receipt_scopes):
                     raise _receipt_unavailable()
                 return _receipt(row, position=_position(conn, row["seq"], self.receipt_scopes)), None
-            claimed = self._insert_row(conn, intake_id, now, reason, encoded=self.encoded,
+            claimed = self._insert_row(conn, intake_id, now, reason, encoded=self._stored_arguments(),
                                        title=_stored_title(self.arguments))
             if claimed is not None:
                 try:
@@ -2407,6 +2413,15 @@ class Admission:
             row = conn.execute("SELECT * FROM intake WHERE id = ?", (intake_id,)).fetchone()
             position = _position(conn, row["seq"], self.receipt_scopes) if self.early_origin is None else None
             return _receipt(row, position=position), intake_id
+
+    def _stored_arguments(self) -> str:
+        """The arguments the receipt keeps. A fetched Source settles through its identical claim and never fetches
+        again, so it keeps its file ids and none of the caller's signed download links."""
+        if self.source_schema is None:
+            return self.encoded
+        from .write_intake_inputs import without_download_links
+
+        return _json(without_download_links(self.arguments))
 
     def _enforce_capacity(self, conn: sqlite3.Connection) -> None:
         from . import write_intake_capacity
@@ -3579,12 +3594,17 @@ def _list_receipts(
     return rows
 
 
+#: SQLite's largest rowid: a continuation past it names no save and cannot bind as a query value.
+_MAX_SEQUENCE = 2**63 - 1
+
+
 def _list_after(continuation: str | None) -> tuple[str, int] | None:
     """Read a list continuation: the segment and sequence of the last save the previous page listed."""
     if continuation is None:
         return None
     segment, digits = (continuation[:1], continuation[1:]) if isinstance(continuation, str) else ("", "")
-    if segment not in (_OPEN_SEGMENT, _FAILED_SEGMENT) or not digits.isdigit() or not digits.isascii():
+    if (segment not in (_OPEN_SEGMENT, _FAILED_SEGMENT) or not digits.isdigit() or not digits.isascii()
+            or len(digits) > len(str(_MAX_SEQUENCE)) or int(digits) > _MAX_SEQUENCE):
         raise OpError(
             "INVALID_REVIEW", "this queued-write continuation is not valid",
             "Pass the continuation from the previous queued-write list unchanged, or omit it to start again.",
