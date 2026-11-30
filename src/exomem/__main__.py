@@ -3957,6 +3957,8 @@ def _install_hook_main(argv: list[str]) -> int:
                     destination = result["settings"] or "print-only output"
                     print(f"Installed hooks for {row['client']} into {destination}.")
                     print_alternates(result)
+                    if warning := hook_module.stamp_warning(result):
+                        print(f"evermatter install-hook: {warning}", file=sys.stderr)
                 else:
                     print(
                         f"Failed to install hooks for {row['client']}: {row['error']}",
@@ -3991,6 +3993,8 @@ def _install_hook_main(argv: list[str]) -> int:
     if report["wired"]:
         print(f"Wired into {report['settings']}.")
         print_alternates(report)
+        if warning := hook_module.stamp_warning(report):
+            print(f"evermatter install-hook: {warning}", file=sys.stderr)
         print(f"Restart {client_label} to activate. Triggers log to:")
         home = report["hook_home"] if args.activation_mode else (
             "~/.codex" if report["client"] == "codex" else "~/.claude"

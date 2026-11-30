@@ -103,6 +103,17 @@ Deferred capture reminder. When the Stop hook runs with
 session instead of blocking. This hook adds that reminder to the session's next prompt once,
 whatever its own gates decided, and drops one older than 6 hours (see `exomem_capture_nudge.py`).
 
+Stale hooks. `install-hook` stamps the release that copied these scripts beside them
+(`evermatter-hook-stamp.json`, one entry per settings file). On a session's first prompt this hook
+compares that release with the `version` the service's unauthenticated `/health` reports, and when the
+hooks are older it adds one line that names this machine's exact refresh. Silent without an entry for
+this profile, under `CLAUDE_PLUGIN_ROOT`, when the service does not answer, or when the versions
+agree. One GET a day per hook home with a 1 s timeout; the answer, a failed one included, is cached
+beside the cooldown stamps, and no GET goes out unless that cache can be saved. A request in flight is
+recorded apart from a finished check, so a second session stays silent instead of reading it as a
+cached failure. It runs after the retrieval ladder and only inside the ladder's own budget. See
+`_stale_hooks_line`.
+
 Contract (Claude Code / Codex UserPromptSubmit hook): read the event JSON on
 stdin (incl. `prompt`); on exit 0, print
 `{"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": ...}}`
@@ -119,6 +130,7 @@ import json
 import os
 import re
 import secrets
+import shlex
 import shutil
 import stat
 import subprocess
@@ -705,6 +717,230 @@ def _deferred_capture_reminder(data: object) -> str:
         if age > _DEFERRED_REMINDER_MAX_AGE_SEC:
             return ""
         return _capture_hook().deferred_reminder()
+    except Exception:  # noqa: BLE001 - hook must never break prompt submission
+        return ""
+
+
+#: Mirrors `hook_stamp.STAMP_NAME`, which this standalone script cannot import;
+#: `tests/test_hook_stamp.py` pins the pair.
+_STAMP_NAME = "evermatter-hook-stamp.json"
+_STAMP_MAX_BYTES = 64 * 1024
+_STALE_CHECK_NAME = "stale_hooks_check.json"
+#: One `/health` read per day, a failed one included: an unreachable service costs one timeout a day.
+_STALE_CHECK_TTL_SECONDS = 24 * 3600
+_STALE_HEALTH_TIMEOUT_SECONDS = 1.0
+#: How long a saved attempt counts as a request still in flight. The hook's own timeout is 10 s, so
+#: one older than this was killed, and the day is not lost to it.
+_STALE_ATTEMPT_WINDOW_SECONDS = 30.0
+#: The sessions already checked, newest last, in the one check file rather than a marker file each.
+_STALE_SESSIONS_MAX = 64
+#: A stamp string reaches the agent's context, so it must be one short printable line.
+_STALE_TEXT_MAX_CHARS = 600
+#: Where a person upgrades an install whose route the installer could not tell.
+_INSTALL_DOCS_URL = "https://github.com/substrate-systems/evermatter/blob/main/QUICKSTART.md"
+_STALE_LINE = (
+    "[Evermatter hooks out of date] The hooks in this profile are {stamped} but the service runs "
+    "{running}. Tell the person once and give them this refresh: {steps}"
+)
+
+
+def _stale_text(value: object) -> str | None:
+    if isinstance(value, str) and 0 < len(value) <= _STALE_TEXT_MAX_CHARS and value.isprintable():
+        return value
+    return None
+
+
+def _stale_list(value: object) -> list[str] | None:
+    items = [_stale_text(item) for item in value] if isinstance(value, list) else None
+    return items if items is not None and None not in items else None
+
+
+def _version_key(value: object) -> tuple[int, ...] | None:
+    """`0.10.2` as numbers, so 0.9.0 < 0.10.0. Anything but dotted digits (a dev or local
+    build) has no order here and gives None, which stays silent rather than guess."""
+    parts = value.split(".") if isinstance(value, str) and len(value) <= 40 else []
+    if not parts or not all(part.isascii() and part.isdigit() for part in parts):
+        return None
+    return tuple(int(part) for part in parts)
+
+
+def _is_older(stamped: object, running: object) -> bool:
+    old, new = _version_key(stamped), _version_key(running)
+    if old is None or new is None:
+        return False
+    width = max(len(old), len(new))
+    return old + (0,) * (width - len(old)) < new + (0,) * (width - len(new))
+
+
+def _shell_quote(value: str) -> str:
+    return subprocess.list2cmdline([value]) if os.name == "nt" else shlex.quote(value)
+
+
+def _stamped_entry() -> dict | None:
+    """This profile's entry in the stamp `install-hook` wrote beside this script, or None.
+
+    The profile is found the way the installer keyed it: the absolute path of the settings file
+    in this hook's home (`install_hook._default_home`, `_hook_home` here). When `--hook-home`
+    names a directory other than the settings file's, that key misses, so the entry that records
+    this hook home is used instead, if exactly one does.
+    """
+    home, client = _hook_home(), _hook_client()
+    key = os.path.abspath(os.path.expanduser(str(home / ("hooks.json" if client == "codex" else "settings.json"))))
+    try:
+        with open(Path(__file__).with_name(_STAMP_NAME), "rb") as stream:
+            raw = stream.read(_STAMP_MAX_BYTES + 1)
+        profiles = json.loads(raw)["profiles"] if len(raw) <= _STAMP_MAX_BYTES else None
+        entry = profiles.get(key)
+        if entry is None:
+            mine = os.path.abspath(os.path.expanduser(str(home)))
+            named = [
+                found for found in profiles.values()
+                if isinstance(found, dict) and found.get("client") == client and found.get("hook_home") == mine
+            ]
+            entry = named[0] if len(named) == 1 else None
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+    return entry if isinstance(entry, dict) else None
+
+
+def _read_service_version(url: str) -> str | None:
+    """The release `/health` reports, or None: no credential module here (the Cloud archive), the
+    service unreachable or slow, not 200, not JSON, or a version with no order. The 1 s bound is
+    wall-clock (`_bounded`); the socket timeout alone does not cover name resolution."""
+    credentials = _local_credentials()
+    if credentials is None:
+        return None
+
+    def _get():
+        status, body = credentials.get(url, _STALE_HEALTH_TIMEOUT_SECONDS, _STAMP_MAX_BYTES)
+        payload = json.loads(body) if status == 200 else None
+        version = payload.get("version") if isinstance(payload, dict) else None
+        return version if _version_key(version) is not None else None
+
+    return _bounded(_get, _STALE_HEALTH_TIMEOUT_SECONDS)
+
+
+def _stale_required(value: object) -> str:
+    text = _stale_text(value)
+    if text is None:
+        raise ValueError("unusable stamp field")
+    return text
+
+
+def _stale_steps(entry: dict, running: str) -> str:
+    """What this machine runs to refresh: the upgrade its install route needs, pinned to the
+    service's release, then `install-hook` for this exact profile.
+
+    A managed host gets only `install-hook`, run as the `evermatter` on PATH: the managed CLI that
+    `scripts/upgrade.sh` keeps at the service's release, and the command `doctor` gives. It never
+    gets an interpreter path, because each managed release lives in a `releases/<id>` venv that
+    the next upgrade prunes. It is not told to upgrade the live service: the managed upgrade
+    refreshes only Claude Code profiles and skips an owner capture-gate composition, so a stale
+    Codex profile there is routine and the service is already current. A route the installer
+    could not tell gets `install-hook` and the install docs. Raises `ValueError` on a stamp field
+    that is not a plain printable line.
+    """
+    route = entry.get("route") if isinstance(entry.get("route"), dict) else {}
+    kind, python = route.get("kind"), _stale_text(route.get("python"))
+    if entry.get("client") not in {"claude", "codex"}:
+        raise ValueError("unusable stamp client")
+    # nosemgrep: ep-word-set -- the install routes `hook_stamp.detect_route` writes, a closed set this code defines
+    launcher = f"{_shell_quote(python)} -m exomem" if kind in {"pip", "editable"} and python else "evermatter"
+    refresh = (
+        f"{launcher} install-hook --client {entry['client']}"
+        f" --hook-dir {_shell_quote(_stale_required(entry.get('hook_dir')))}"
+        f" --settings {_shell_quote(_stale_required(entry.get('settings')))}"
+    )
+    if entry.get("activation_mode") in {"mcp", "working-set"}:
+        refresh += (
+            f" --activation-mode {entry['activation_mode']}"
+            f" --hook-home {_shell_quote(_stale_required(entry.get('hook_home')))}"
+        )
+    if kind == "managed":
+        return refresh
+    if kind == "editable":
+        return f"update your checkout, then {refresh}"
+    package, extras, withs = (
+        _stale_text(route.get("package")), _stale_list(route.get("extras") or []), _stale_list(route.get("with") or [])
+    )
+    # nosemgrep: ep-word-set -- the install routes `hook_stamp.detect_route` writes, a closed set this code defines
+    if package and extras is not None and withs is not None and kind in {"uv-tool", "pipx", "pip"}:
+        pinned = _shell_quote(f"{package}[{','.join(extras)}]=={running}" if extras else f"{package}=={running}")
+        if kind == "uv-tool":
+            return f"uv tool install --force {pinned}{''.join(' --with ' + _shell_quote(w) for w in withs)} && {refresh}"
+        if kind == "pipx":
+            return f"pipx install --force {pinned} && {refresh}"
+        if python:
+            return f"{_shell_quote(python)} -m pip install --upgrade {pinned} && {refresh}"
+    return f"upgrade Evermatter as its install docs describe ({_INSTALL_DOCS_URL}), then {refresh}"
+
+
+def _stale_hooks_line(data: object, deadline: float) -> str:
+    """One line telling the session its hooks are older than the service, or `""`.
+
+    Checked on a session's first substantive prompt and never again in that session. The
+    release comes from `/health`, not from the installed package: the hooks match a stale
+    package, so only the service says what is current. Never raises.
+
+    The caller runs this last, after the retrieval ladder, and prints at once. Four guarantees:
+    - No GET goes out unless the attempt time is first saved: a state that cannot be written
+      sends nothing, so an unwritable state costs no request on any prompt.
+    - The attempt is its own field, `attempt_at`; only a finished check sets `checked_at` and
+      `version`. A session that finds a recent attempt and no fresh result sends nothing and marks
+      nothing, so a request in flight in another session is never read as a cached failure.
+    - The GET starts only with its full one-second bound left before `deadline`, the ladder's own
+      budget under the hook timeout; with less, nothing is sent or marked and the next prompt tries.
+    - The session is marked in the write just before the line is returned, and the line is
+      dropped if that write fails, so a session is never marked told without the line.
+    """
+    try:
+        if (
+            not isinstance(data, dict)
+            or os.environ.get("CLAUDE_PLUGIN_ROOT")
+            or os.environ.get("EXOMEM_RETRIEVE_NUDGE_DISABLE")
+            or _prominence() == "off"
+            or not _prompt(data).strip()
+            or _is_task_control_event(data)
+        ):
+            return ""
+        entry = _stamped_entry()
+        url = entry.get("health_url") if entry else None
+        if not isinstance(url, str) or not url.startswith(("http://", "https://")):
+            return ""
+        session = str(data.get("session_id") or data.get("sessionId") or time.strftime("%Y-%m-%d"))
+        digest = hashlib.sha256(f"{_hook_client()}\0{session}".encode("utf-8", "surrogatepass")).hexdigest()[:32]
+        path = _hook_home() / ".cache" / "exomem-nudge" / _STALE_CHECK_NAME
+        try:
+            state = json.loads(path.read_bytes()[:_STAMP_MAX_BYTES])
+        except (OSError, ValueError):
+            state = None
+        state = state if isinstance(state, dict) else {}
+        seen = state.get("sessions") if isinstance(state.get("sessions"), list) else []
+        if digest in seen:
+            return ""
+        checked_at, attempt_at, now = state.get("checked_at"), state.get("attempt_at"), time.time()
+        same_service = state.get("url") == url
+
+        def save(sessions: list, *, version: object = None, checked: object = None, attempt: object = None) -> None:
+            document = {
+                "url": url, "checked_at": checked, "version": version, "attempt_at": attempt,
+                "sessions": sessions[-_STALE_SESSIONS_MAX:],
+            }
+            _state_core().write_nudge_file(path, json.dumps(document).encode("utf-8"))
+
+        if same_service and isinstance(checked_at, (int, float)) and 0 <= now - checked_at < _STALE_CHECK_TTL_SECONDS:
+            running = state.get("version")
+        else:
+            if same_service and isinstance(attempt_at, (int, float)) and 0 <= now - attempt_at < _STALE_ATTEMPT_WINDOW_SECONDS:
+                return ""  # a request is in flight elsewhere: no request, no mark, ask again on the next prompt
+            if deadline - time.monotonic() < _STALE_HEALTH_TIMEOUT_SECONDS:
+                return ""
+            save(seen, attempt=now)  # a failed write raises to the handler below, before any request
+            running, checked_at = _read_service_version(url), now
+        older = _is_older(entry.get("version"), running)
+        # The finished check: a failed write drops the line rather than leave the session unmarked.
+        save(seen + [digest], version=running, checked=checked_at)
+        return _STALE_LINE.format(stamped=entry["version"], running=running, steps=_stale_steps(entry, running)) if older else ""
     except Exception:  # noqa: BLE001 - hook must never break prompt submission
         return ""
 
@@ -3922,7 +4158,7 @@ def _refresh_process(
     return result
 
 
-def _refresh_main(args, data: object) -> bool:
+def _refresh_main(args, data: object, deadline: float) -> bool:
     client, home = _hook_client(), _hook_home()
     if not args.refresh and _inject_mode() != _MCP_MODE:
         return False
@@ -4008,9 +4244,9 @@ def _refresh_main(args, data: object) -> bool:
     if result["status"] in {"evidence_observed", "association_cleared"} and _prominence() != "off":
         context += "\n" + _REFRESH_GAP_GUIDANCE
     if event == "UserPromptSubmit":
-        reminder = _deferred_capture_reminder(data)
-        if reminder:
-            context += "\n" + reminder
+        for extra in (_deferred_capture_reminder(data), _stale_hooks_line(data, deadline)):
+            if extra:
+                context += "\n" + extra
     output = {"hookEventName": event, "additionalContext": context}
     if result["status"] == "exhausted":
         output.update(
@@ -4159,6 +4395,7 @@ def _fetch_context(session_id: str, data: dict, turn: str, *, session_only: bool
 
 
 def main(argv: list[str] | None = None) -> int:
+    deadline = time.monotonic() + INJECT_BUDGET_SECONDS  # the hook's own budget, under its registered timeout
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument("--client", choices=("claude", "codex"))
     home = parser.add_mutually_exclusive_group()
@@ -4255,13 +4492,16 @@ def main(argv: list[str] | None = None) -> int:
     ):
         data = {"hook_event_name": args.refresh_event}
 
-    if _refresh_main(args, data):
+    if _refresh_main(args, data, deadline):
         return 0
     additional_context = _prompt_context(data)
     # Delivered after the retrieval work, so a hook the client kills mid-ladder leaves the marker for the next prompt.
     reminder = _deferred_capture_reminder(data)
-    if reminder:
-        additional_context = f"{additional_context}\n\n{reminder}" if additional_context else reminder
+    # Last, so it marks a session told only just before this output carries the line, and only with its second left.
+    stale = _stale_hooks_line(data, deadline)
+    for extra in (reminder, stale):
+        if extra:
+            additional_context = f"{additional_context}\n\n{extra}" if additional_context else extra
     if additional_context:
         print(json.dumps({"hookSpecificOutput": {
             "hookEventName": "UserPromptSubmit",

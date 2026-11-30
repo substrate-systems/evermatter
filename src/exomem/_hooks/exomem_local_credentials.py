@@ -1,14 +1,15 @@
 """Local-service credentials for self-hosted hooks, never shipped in Cloud archives.
 
-Native-MCP hooks do not load this module. The local installer deploys it beside
-the canonical hook scripts for their existing REST and loopback transports; the
-retrieve and capture hooks load it only on those transports, and a missing copy
-reads as "no credential configured".
+The local installer deploys this module beside the canonical hook scripts. The
+retrieve and capture hooks load it for their REST and loopback transports. In
+every activation mode, native MCP included, the retrieve hook also loads it for the
+one credential-free `/health` read of its stale-hooks check. A missing copy reads
+as "no credential configured" and that check stays silent.
 
 This module owns every read of a credential from the user's machine and every
-request that carries one. A hook receives a `Lane`, an opaque route that sends
-the authenticated request for a URL and body, and never holds the secret or
-opens a connection itself.
+request that carries one, plus `get`, the one request that carries none. A hook
+receives a `Lane`, an opaque route that sends the authenticated request for a URL
+and body, and never holds the secret or opens a connection itself.
 
 Sources, in the order a lane resolves them:
 
@@ -51,6 +52,22 @@ def _open_request(request: urllib.request.Request, timeout: float):
     return urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect()).open(
         request, timeout=timeout
     )
+
+
+def get(url: str, timeout: float, max_bytes: int) -> tuple[int, bytes]:
+    """One GET that carries no credential, with no redirect, for the unauthenticated `/health`.
+
+    It lives here because this is the one hook-side module that opens a network connection, and
+    the one the Cloud archive omits. An HTTP error status returns with an empty body; a
+    transport failure raises.
+    """
+    # Bot filters in front of a service commonly refuse urllib's default user agent, so the request names its client.
+    request = urllib.request.Request(url, headers={"User-Agent": "evermatter-hooks"})
+    try:
+        with urllib.request.build_opener(_NoRedirect()).open(request, timeout=timeout) as response:
+            return response.getcode(), response.read(max_bytes)
+    except urllib.error.HTTPError as error:
+        return error.code, b""
 
 
 class Lane:
