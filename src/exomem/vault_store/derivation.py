@@ -285,7 +285,7 @@ def started(root: Path, writer: CollectionWriter) -> None:
         tx.execute("UPDATE store_derivation_queue SET retry_at = NULL WHERE retry_at IS NOT NULL")
         waiting = tx.execute("SELECT 1 FROM store_derivation_queue LIMIT 1").fetchone() is not None
         # A start retries each failed name walk too.
-        waiting = name_mention_pass.make_due(tx) or waiting
+        waiting = name_mention_pass.make_due(tx, _stamp(_now())) or waiting
     if waiting:
         owe(root)
 

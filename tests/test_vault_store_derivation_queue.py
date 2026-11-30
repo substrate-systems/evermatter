@@ -324,6 +324,63 @@ def test_a_restarted_walk_reads_incomplete_until_it_passes_the_page_that_failed(
     assert status() == "available"
 
 
+def test_a_failed_walk_steps_alone_only_while_it_waits_to_retry(stored, writer, monkeypatch):  # noqa: F811
+    """A walk that had failed stepped alone until it got past its failing page. After a restart sent it back
+    to its first page, with that page healed, every walk that sorts after it stood still meanwhile."""
+    zinc = "Knowledge Base/Entities/Organizations/Zinc Works.md"
+    name_amber_in_notes(writer, 3)
+    write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "test", puts=tuple(
+        write.PagePut(f"Knowledge Base/Notes/Zinc report {number:02}.md", b"---\ntype: insight\n---\n\nZinc Works shipped.\n")
+        for number in range(65)
+    )))
+    queue_amber(writer, monkeypatch)
+    derivation.drain(stored, writer)
+    # Zinc Works' walk stops after the step that its own commit runs.
+    with monkeypatch.context() as patch:
+        patch.setattr(derivation, "_walk_name_mentions", lambda *_args: False)
+        write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "test", puts=(write.PagePut(
+            zinc, b"---\ntitle: Zinc Works\ntype: entity\nentity_type: organization\nstatus: active\n---\n",
+        ),)))
+
+    def walk(key):
+        return store_rows(stored, "SELECT phase, after, attempts FROM graph_name_mention_pass WHERE name_key = ?", key)
+
+    def one_step():
+        derivation.drain(stored, writer, deadline=time.monotonic() + 600)
+
+    def failed_amber(**fields):
+        # Amber Registry's walk failed in a step that would have ended at its last recorded page.
+        with writer.handle.transaction() as tx:
+            name_mention_pass.store(tx, [name_mention_pass.Walk(
+                "amber registry", frozenset({AMBER}), spellings=frozenset({"Amber Registry"}), attempts=1,
+                failed_at=(name_mention_pass.RECORDED, "Knowledge Base/Notes/Name repair 02.md"), **fields,
+            )], ())
+
+    # A restart sent the walk back to its first page, and the page has healed.
+    failed_amber()
+    waiting = walk("zinc works")
+    one_step()
+    assert walk("amber registry") == []
+    assert walk("zinc works") != waiting
+
+    # A walk whose page still fails steps alone when its retry comes, also after a store start.
+    real = derive._Derivation._graph_page
+
+    def graph_page(self, rel):
+        if rel == "Knowledge Base/Notes/Name repair 01.md":
+            raise RuntimeError("the page broke")
+        return real(self, rel)
+
+    monkeypatch.setattr(derive._Derivation, "_graph_page", graph_page)
+    failed_amber(retry_at=derivation._stamp(derivation._now() - timedelta(seconds=1)))
+    waiting = walk("zinc works")
+    one_step()
+    derivation.started(stored, writer)
+    one_step()
+    assert [attempts for _phase, _after, attempts in walk("amber registry")] == [3]
+    assert walk("zinc works") == waiting
+
+
 def test_name_walk_survives_an_interrupted_step(stored, writer, monkeypatch):  # noqa: F811
     name_amber_in_notes(writer, 21)
     queue_amber(writer, monkeypatch)

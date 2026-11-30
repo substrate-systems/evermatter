@@ -144,17 +144,19 @@ def for_keys(conn: Connection, keys: Sequence[str]) -> list[Walk]:
 def due_keys(conn: Connection, now: str) -> list[str]:
     """The keys of the walks that the next step runs, among those whose retry time has come.
 
-    A walk that failed before steps alone, as a failed intent derives alone, so that a page that
-    keeps failing holds back no other walk. Otherwise the step takes up to ``NAME_MENTION_BATCH``
-    walks that have not failed.
+    A walk that waits to retry a failed step steps alone when its retry comes, as a failed intent
+    derives alone, so that a page that keeps failing holds back no other walk. Otherwise the step
+    takes up to ``NAME_MENTION_BATCH`` walks that wait for no retry. A step that succeeds ends the
+    wait, and the walk's failed attempts and failure mark then speak only to status: a restarted
+    walk keeps them until it gets past its failing page, and it steps beside the other walks.
     """
     due = "retry_at IS NULL OR retry_at <= ?"
     first = _walks(conn, due, (now,), limit=1)
     if not first:
         return []
-    if first[0].attempts:
+    if first[0].retry_at is not None:
         return [first[0].name_key]
-    return [walk.name_key for walk in _walks(conn, f"({due}) AND attempts = 0", (now,), limit=NAME_MENTION_BATCH)]
+    return [walk.name_key for walk in _walks(conn, "retry_at IS NULL", (), limit=NAME_MENTION_BATCH)]
 
 
 def schedule(conn: Connection, now: str) -> tuple[bool, str | None]:
@@ -287,10 +289,13 @@ def _further(mark: tuple[int, str], other: tuple[int, str]) -> tuple[int, str]:
     return mark if _passed(mark, other) else END
 
 
-def make_due(conn: Connection) -> bool:
-    """Make every walk due, as a store start does for every intent; whether any walk waits."""
+def make_due(conn: Connection, now: str) -> bool:
+    """Make every walk due at ``now``, as a store start does for every intent; whether any walk waits.
+
+    A walk that waits to retry keeps a retry time, ``now``, so it still steps alone.
+    """
     try:
-        conn.execute(f"UPDATE {TABLE} SET retry_at = NULL WHERE retry_at IS NOT NULL")
+        conn.execute(f"UPDATE {TABLE} SET retry_at = ? WHERE retry_at > ?", (now, now))
         return conn.execute(f"SELECT 1 FROM {TABLE} LIMIT 1").fetchone() is not None
     except OperationalError:
         if present(conn):
