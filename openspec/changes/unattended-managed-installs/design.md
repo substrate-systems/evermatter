@@ -34,7 +34,7 @@ Items 2 and 3 change the supervisor. Item 1 delivers them, so its logic lives in
 
 ## Decisions
 
-### D1. Refresh the launcher from bash, run detached, on the supervisor's own report
+### D1. Refresh the launcher from bash, run detached, on triggers read from named sources
 
 `upgrade.sh --unattended` runs these steps:
 
@@ -64,8 +64,10 @@ Rejected alternatives:
 A refresh is due when any of these holds:
 
 - **Blocked supervisor.** The supervisor's `--status` reports `upgrade_blocker`.
-- **Changed supervisor code.** The supervisor revision of the serving release differs from the launcher's. The revision is a digest of the shipped supervisor and operator modules: `service_manager.py`, `service_ingress.py`, `service_upgrade.py`, `local_ingress.py` (the local listener the supervisor serves) and `artifact_lifecycle.py` (the lifecycle ids the supervisor passes to workers). The script computes it in each venv from the installed module files, under `status.active.python` for the serving release and under the launcher for the launcher. It imports nothing, so a launcher of any age reports a digest. Nobody bumps a number by hand. A comment-only edit to one of these modules costs one extra restart, which is cheaper than a forgotten bump.
+- **Newer, changed supervisor code.** The serving release's version is newer than the launcher's, and its supervisor revision differs from the launcher's. A worker rollback therefore never refreshes the launcher downward. The revision is a digest of the shipped supervisor and operator modules: `service_manager.py`, `service_ingress.py`, `service_upgrade.py`, `local_ingress.py` (the local listener the supervisor serves) and `artifact_lifecycle.py` (the lifecycle ids the supervisor passes to workers). The script computes it in each venv from the installed module files, under `status.active.python` for the serving release and under the launcher for the launcher. It imports nothing, so a launcher of any age reports a digest. Nobody bumps a number by hand. A comment-only edit to one of these modules costs one extra restart, which is cheaper than a forgotten bump.
 - **Missing lifecycle support.** The worker's `/health/ready` reports the `original_storage` block with reason `launcher_support_unproven`.
+
+The five-file digest is a cost choice, not a complete set. The supervisor also runs code it does not cover: `state_migration`, the collection store's `handoff_state`, `authority`, `connection`, `capability` and `schema`, `writer_lease`, `governance.raw_protection`, `server_auth` and `auth_sessions` through `local_ingress`, and the third-party pins. A digest over that real set would change on nearly every release, which is the rejected option of refreshing on every upgrade. A fix outside the five files reaches a host through `upgrade.sh --refresh-launcher`, or through an edit to one of the hashed files.
 
 The module list is a closed set of source files that the supervisor runs. It is not a category set and needs no vocabulary registry.
 
@@ -90,13 +92,19 @@ So the stop runs only when every check below passes. The requirement "An unatten
 5. The unit's main PID is the only listener on the service port.
 6. No full lexical repair is running.
 7. A dry-run install of the serving release into the launcher resolves (`uv pip install --dry-run`).
-8. The rollback install resolves from the local cache: `uv pip install --offline --dry-run exomem[<profile>]==<launcher version>`.
+8. The rollback install works offline. The run freezes the launcher's current package set, installs it with `uv pip install --offline` into a throwaway venv under the run's own scratch directory, then deletes that venv. A dry run would prove nothing: the launcher already holds those versions, so uv never reads the cache. A failed install means no stop.
 9. The backup of D4 succeeds and verifies.
 10. Ingress is quiet: consecutive status reads over a bounded window show active 0 and queued 0. Otherwise the run stops nothing.
 
-The stop then relies on the supervisor's existing graceful shutdown. Its uvicorn servers stop accepting and give in-flight requests 10 seconds (`timeout_graceful_shutdown=10` in `serve()`), and the ingress gets another 10 seconds to close in `serve()`'s `finally`. So the real cost is narrow: only a request that starts in the gap after the last quiet read and runs past that grace is lost. Its client sees a dropped connection and retries, and a cut write's outcome stays uncertain to that client until it reads again. Every refresh uses this check, so no supervisor needs a new control command and no refresh waits for a person.
+The unit has `KillMode=control-group`. A plain `systemctl stop` sends SIGTERM to the supervisor and the worker at once, and the worker's own uvicorn grace is 2 seconds (`timeout_graceful_shutdown` in `server.py`). So the stop signals the supervisor first:
 
-Rejected: a new `pause` control command. It reaches a host only after a refresh, so the first refresh would still need another check, and graceful shutdown already covers what it would add.
+1. Signal only the main process: `systemctl --user kill --kill-whom=main --signal=SIGTERM <unit>`.
+2. Wait, bounded, for the supervisor to exit. Its own shutdown stops accepting, gives in-flight calls its 10-second grace while the worker still answers them, closes the ingress within another 10 seconds, and then stops the worker itself.
+3. Run `systemctl --user stop <unit>`. This also covers a supervisor that outlived the bounded wait.
+
+Against this sequence, the cost is narrow: only a call that starts after the last quiet read and runs longer than the supervisor's 10-second grace is cut. Its client sees a dropped connection and retries, and a cut write's outcome stays uncertain to that client until it reads again. Every refresh uses this check, so no supervisor needs a new control command and no refresh waits for a person.
+
+Rejected: a new `pause` control command. It would save only that late call that outlasts 10 seconds. It also reaches a host only after a refresh, so the first refresh would still need the quiet check.
 
 ### D4. Backup check
 
@@ -111,19 +119,19 @@ An unconfigured backup means no stop. A refresh with no restorable snapshot woul
 
 The maintenance is the runbook's offline procedure, run by the script:
 
-1. Record the launcher's current version as the rollback version.
+1. Record the launcher's frozen package set and version as the rollback set.
 2. Create the transition receipt.
-3. Stop the unit. Prove that the main PID, the listener and the whole service cgroup are gone.
+3. Stop the unit with the sequence of D3. Prove that the main PID, the listener and the whole service cgroup are gone.
 4. Back up `service.env` and the unit file beside themselves.
 5. Install the serving release (`status.active.version`) into the launcher with the matching profile.
 6. Verify the unit, reload the user manager and start the unit.
 7. Check `--status`, `/health/ready`, and that unauthenticated `/mcp` returns 401.
 
-When step 5 fails, the run reinstalls the rollback version with `uv --offline` from the cache, then starts and verifies. The offline install cannot fail on an unreachable index. When the start or the check fails, the run leaves the unit stopped, as the runbook requires. It never starts an older worker over state that may have moved.
+When step 5 fails, the run reinstalls the rollback set with `uv pip install --offline`, then starts and verifies. Precondition 8 already proved that this install works without an index. When the start or the check fails, the run leaves the unit stopped, as the runbook requires. It never starts an older worker over state that may have moved.
 
 ### D6. Wait for full warm before staging
 
-After the maintenance restart, the run waits until `/health/ready` reports the warm finished: the catalogue repair done and the embedding matrix warm. Today the matrix warm is only a log line (`embedding matrix warm finished` in `server_runtime.py`). This change adds a worker-side readiness field for it, with the states `running`, `finished`, `skipped` and `failed`. The wait ends on any state but `running`, inside the cold-start budget, and the report shows a `skipped` or `failed` warm. Only then does the run stage the target. A standby warm beside a worker that is still repairing competes with that repair, and a running full lexical repair blocks the stop in D3.
+After the maintenance restart, the run waits until `/health/ready` reports the warm finished: the catalogue repair done and the embedding matrix warm. Today the matrix warm is only a log line (`embedding matrix warm finished` in `server_runtime.py`). This change adds a worker-side readiness field for it, with the states `running`, `finished`, `skipped` and `failed`. The wait ends on any state but `running`, inside the cold-start budget, and the report shows a `skipped` or `failed` warm. A serving release that predates the field reports none. Then the run waits for the lexical repair to finish, then for a bounded settle window inside the cold-start budget, and the report records the warm state as `unknown`. Only then does the run stage the target. A standby warm beside a worker that is still repairing competes with that repair, and a running full lexical repair blocks the stop in D3.
 
 ### D7. No automatic resume
 
@@ -185,7 +193,7 @@ The closest existing tool is `scripts/store_mode_rehearsal.py`. Its isolation pr
 
 ### Primary sources
 
-This design follows the "Runtime authority and security" pattern. NVIDIA's "Where Security Fits in an AI Agent Stack" (2026-08-21) says that the harness proposes, the runtime decides, and every external effect crosses enforcement. OpenAI's "Control Room" (2026-11-09) describes an independent stop that fails closed when control is unavailable. Here, the automatic launcher stop runs only on the supervisor's own report and on script-checked preconditions, never on an agent's inference. On any failed check the script stops and reports instead of improvising.
+This design follows the "Runtime authority and security" pattern. NVIDIA's "Where Security Fits in an AI Agent Stack" (2026-08-21) says that the harness proposes, the runtime decides, and every external effect crosses enforcement. OpenAI's "Control Room" (2026-11-09) describes an independent stop that fails closed when control is unavailable. Here, the automatic launcher stop runs only on triggers read from their named sources and on script-checked preconditions, never on an agent's inference. On any failed check the script stops and reports instead of improvising.
 
 ## Risks / Trade-offs
 
@@ -193,19 +201,20 @@ This design follows the "Runtime authority and security" pattern. NVIDIA's "Wher
 - A retained standby holds memory after a failure until `--resume` or shutdown. Mitigation: the service already budgets two workers for the standby warm.
 - A long-held request keeps delaying a release. Mitigation: the patience window bounds the delay, and the record names the holder.
 - A release that changes a hashed supervisor module costs one cold restart at the next unattended install. A comment-only edit costs the same.
-- A request that starts after the last quiet read and outlasts the graceful-shutdown grace is cut. Its client retries.
+- A call that starts after the last quiet read and outlasts the supervisor's 10-second grace is cut. Its client retries.
+- A supervisor fix outside the five hashed files waits for `--refresh-launcher` or for an edit to a hashed file.
 
 ## Migration / Rollout
 
 1. Ship the release. Hosts keep their launcher until a trigger of D2 fires.
 2. Each `upgrade.sh --unattended` refreshes the launcher when a trigger fires, then stages the target.
 
-Rollback: install the previous worker release with `upgrade.sh`. A later unattended install then refreshes the launcher to match it. No stored data changes.
+Rollback: install the previous worker release with `upgrade.sh`. The launcher keeps its newer release, because the digest trigger fires only for a newer serving release. To move the launcher back too, run `upgrade.sh --refresh-launcher` after the worker rollback. No stored data changes.
 
 ## Proof plan
 
 - Item 3: fault injection in `tests/test_service_manager.py`. The stop proof fails after the standby is ready, `--status` names the failed step, and `--resume` promotes the standby with no second warm. A migrator failure promotes with `migrated=True` and a re-proof. A failed promotion still discards (`test_a_failed_promotion_retains_recovery_state_and_stops_every_owned_process`). A dead retained standby gives a cold start with its reason. A shutdown discards a retained standby.
 - Item 2: `tests/test_managed_service_e2e.py` runs a real request that outlasts one drain. Expect one standby spawn, a completed handoff and a holder recorded without arguments. `tests/test_service_manager.py` replaces `test_a_failed_drain_discards_the_standby_before_resuming` and covers the attempt bound and queued calls served after a failed attempt. `tests/test_service_ingress.py` covers labels and ages.
-- Item 1: `tests/test_platform_upgrade.py` covers refusal without the flag, a stale backup, the digest trigger, a rollback that does not resolve from the cache, busy ingress, the install rollback and a failed start that leaves the unit stopped. A readiness test covers each matrix warm state. `tests/test_service_upgrade.py` covers the drift report.
+- Item 1: `tests/test_platform_upgrade.py` covers refusal without the flag, a stale backup, the digest trigger, an offline rollback install that fails, busy ingress, the install rollback and a failed start that leaves the unit stopped. A readiness test covers each matrix warm state. `tests/test_service_upgrade.py` covers the drift report.
 - Items 2 and 3 reach the supervisor only through the launcher. One copy rehearsal whose launcher holds this release proves them in place. A rehearsal on the serving release does not run them.
 - Item 1: a copy rehearsal with an older launcher runs `upgrade.sh --unit-file <transient unit> --unattended --package-version TARGET`. Expect one restart, `upgrade_blocker` null, a completed handoff and all four rehearsal checks passing. Repeat with a serving release that does not resolve; expect no stop.

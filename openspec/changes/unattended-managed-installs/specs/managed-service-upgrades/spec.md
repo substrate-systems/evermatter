@@ -2,7 +2,7 @@
 
 ### Requirement: Unattended installs refresh a drifted supervisor
 
-The upgrade script SHALL offer an unattended install, run as a transient user unit, that refreshes the launcher venv to the serving release when the supervisor needs it, waits for full warm, then stages and hands off the target. A refresh SHALL be due only when the supervisor's status reports `upgrade_blocker`, the serving release's supervisor modules differ from the launcher's, or the worker's readiness reports launcher support for original storage unproven.
+The upgrade script SHALL offer an unattended install, run as a transient user unit, that refreshes the launcher venv to the serving release when the supervisor needs it, waits for full warm, then stages and hands off the target. A refresh SHALL be due only when the supervisor's status reports `upgrade_blocker`, a newer serving release's supervisor modules differ from the launcher's, or the worker's readiness reports launcher support for original storage unproven.
 
 #### Scenario: The supervisor reports drift and every precondition passes
 
@@ -10,12 +10,23 @@ The upgrade script SHALL offer an unattended install, run as a transient user un
 - **THEN** the script backs up and verifies the vault under the active worker's interpreter, installs the serving release into the launcher and restarts the unit once
 - **AND** it waits until readiness reports the catalogue repair done and the embedding matrix warm no longer running before it stages the target and hands off
 - **AND** the supervisor then reports no `upgrade_blocker`
+
+#### Scenario: The serving release predates the matrix warm field
+
+- **WHEN** readiness after the maintenance restart reports no embedding matrix warm state
+- **THEN** the script waits for the lexical repair to finish, then for a bounded settle window inside the cold-start budget
+- **AND** the report records the warm state as unknown
 - **AND** no step reads the vault's state through the launcher's own command-line tool
 
 #### Scenario: The serving release ships different supervisor code
 
-- **WHEN** the digest of the supervisor modules installed for the serving release differs from the launcher's, and no blocker is reported
+- **WHEN** the serving release is newer than the launcher's, the digest of its supervisor modules differs from the launcher's, and no blocker is reported
 - **THEN** the unattended install refreshes the launcher once before it stages the target
+
+#### Scenario: A worker rollback serves an older release
+
+- **WHEN** the serving release is older than the launcher's and its supervisor modules differ
+- **THEN** the unattended install does not refresh the launcher
 
 #### Scenario: No refresh is due
 
@@ -34,7 +45,7 @@ The upgrade script SHALL offer an unattended install, run as a transient user un
 
 ### Requirement: An unattended launcher stop requires proven preconditions
 
-Before a launcher refresh stops the unit, the script SHALL prove the opt-in, each trigger read from its named source, a ready supervisor with no transition, a distinct active interpreter with its release intact, the main process as sole listener, no full lexical repair, a resolving launcher install, a rollback install that resolves from the local cache, a verified backup under the active interpreter, and quiet ingress over a bounded window. A failed precondition SHALL stop nothing.
+Before a launcher refresh stops the unit, the script SHALL prove the opt-in, each trigger read from its named source, a ready supervisor with no transition, a distinct active interpreter with its release intact, the main process as sole listener, no full lexical repair, a resolving launcher install, a working offline install of the launcher's package set, a verified backup under the active interpreter, and quiet ingress over a bounded window. A failed precondition SHALL stop nothing.
 
 #### Scenario: The install runs without the opt-in
 
@@ -50,7 +61,8 @@ Before a launcher refresh stops the unit, the script SHALL prove the opt-in, eac
 
 - **WHEN** a refresh is due and every other precondition passes
 - **THEN** the script stops the unit only after consecutive status reads over a bounded window show no active and no queued requests
-- **AND** the supervisor's graceful shutdown lets in-flight requests finish within its grace, so only a request that starts after the last read and outlasts that grace is cut, and its client retries
+- **AND** the script signals only the supervisor first, so its shutdown gives in-flight calls its grace and then stops the worker, before the unit is stopped
+- **AND** only a call that starts after the last read and outlasts that grace is cut, and its client retries
 
 #### Scenario: Ingress stays busy
 
