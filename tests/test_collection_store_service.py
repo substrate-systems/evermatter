@@ -5430,8 +5430,9 @@ def test_a_row_edit_whose_collection_another_write_moves_while_it_reads_its_sour
 
     def edit():
         try:
+            # A body that cites the original sends the edit through the path that reads its sources off the store.
             results.append(call(root, "record_memory", action="update", collection=CID, changes={"count": 2},
-                                why="count the observation", **selected))
+                                body=body, why="count the observation", **selected))
         except BaseException as error:  # noqa: BLE001 - report the caller's failure on the test thread
             failures.append(error)
 
