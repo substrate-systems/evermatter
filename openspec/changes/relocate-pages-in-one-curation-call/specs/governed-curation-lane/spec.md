@@ -305,7 +305,7 @@ the batch. A step whose witness did not commit SHALL NOT complete.
 
 `resume` of a run blocked as uncertain on a `move` or `unmove` step with no rename
 intent SHALL retry the step when its page is still at its old path with the sealed
-bytes. It SHALL record the step committed only when the source is absent, the
+bytes and nothing is at its destination. It SHALL record the step committed only when the source is absent, the
 destination holds the sealed bytes and the store records the move. Otherwise it
 SHALL stay blocked with no receipt and name what differs.
 
