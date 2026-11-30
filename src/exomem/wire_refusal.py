@@ -101,8 +101,8 @@ class _Pointer:
     def sentences(self, key: str) -> list[str]:
         lines = [f"`{key}` is not a field of this tool."]
         if self.tools:
-            lines.append(f"{', '.join(self.tools)} takes `{key}`.")
-        if self.typed and (self.tools or self.move is None):
+            lines.append(f"{', '.join(self.tools)} {'takes' if len(self.tools) == 1 else 'take'} `{key}`.")
+        if self.typed and self.move is None:
             lines.append(f"In this tool, {names(self.typed)} {'takes' if len(self.typed) == 1 else 'take'} that type of value.")
         elif self.typed:
             lines.append(f"`{self.typed[0]}` takes it {'as a list' if self.wrapped else 'as it is'}.")
@@ -126,14 +126,14 @@ def _pointer(
     elsewhere = elsewhere if len(elsewhere) <= _MAX_TOOLS else []
     known = sorted(model.model_fields)
     close = [] if elsewhere else get_close_matches(key, known, n=3)
-    # A required field that the call lacks and that takes the value is the first one a refusal names, whatever
-    # else takes the type. Otherwise the other tools named for this field answer it, and this tool's same-type
-    # fields would only add noise; with none named, one fitting field is the place and several are not.
+    # The other tools named for this field answer it, and this tool's same-type fields would only add noise,
+    # so none is named. With no tool named, every free field of this tool that takes the type is named, a
+    # required one that the call lacks first.
     needed = [field for field in fits if model.model_fields[field].is_required()]
-    typed = needed or ([] if elsewhere else list(fits) if len(fits) == 1 else [])
+    typed = [] if elsewhere else [*needed, *(field for field in fits if field not in needed)][:_MAX_FIELDS]
     # A type says nothing about meaning, so a retry moves the value only where no other free field takes its
     # type: with a second text field free, a `note` would land in `why` as the audit reason and leave the row.
-    move = typed[0] if len(typed) == 1 and len(fits) == 1 else None
+    move = typed[0] if typed and len(fits) == 1 else None
     return _Pointer(typed, move, any(fits[f] == "list" for f in typed), elsewhere, close, known)
 
 

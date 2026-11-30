@@ -15,12 +15,22 @@ A typed tool's argument refusal SHALL name every missing required field, every u
 
 ### Requirement: A Misplaced Field Is Pointed To Where It Belongs
 
-When a typed tool refuses an unknown field, the refusal SHALL name the field of this tool, or the other typed tools, that take a value of that type under that name or under another declared name. A required field that the call lacks and that takes the value's type SHALL be named first. When another typed tool is named, the refusal SHALL list no candidate fields of this tool. The pointer SHALL be decided from declared field names and value types only.
+When a typed tool refuses an unknown field, the refusal SHALL name the other typed tools that take the value's type under that name. When none is named, it SHALL list as `candidates` every free field of this tool that takes the value's type, a required field that the call lacks first. When another typed tool is named, it SHALL list no candidate field of this tool. The pointer SHALL be decided from declared field names and value types only.
 
 #### Scenario: A text query on query_records
 - **WHEN** a client calls query_records with a text `query`
 - **THEN** the refusal names search_memory
 - **AND** the refusal does not list the other text fields of query_records
+
+#### Scenario: A note that other typed tools take
+- **WHEN** a client calls edit_record with an unknown `note` and without `why`
+- **THEN** the refusal names add_observation, edit_note and supersede_note with a plural verb
+- **AND** the refusal lists no candidate field of edit_record and carries no `candidates`
+
+#### Scenario: An unknown text field that no typed tool takes
+- **WHEN** a client calls edit_record with an unknown text field that no other typed tool declares, and without `why`
+- **THEN** `candidates` lists `why` first, then up to four other free fields of edit_record that take text
+- **AND** the refusal carries no `retry`, because more than one free field takes the value
 
 #### Scenario: A reply field name passed where the call takes the row
 - **WHEN** a client calls edit_record with `id` holding a row id and every other required field present

@@ -6,7 +6,7 @@
 
 ## Where a misplaced field belongs
 
-The lookup reads the `TOOLS` table, which is schema data. For an unknown field name it finds the typed tools whose models declare that name and whose field type accepts the caller's value type. When the current tool declares a field of the same value type under another name, that field is named instead. A required field of this tool that the call lacks and that takes the value's type is ranked first. When another typed tool takes the field, the refusal names that tool and does not also list this tool's same-type fields. When nothing fits, the refusal keeps today's close matches. A moved field rides in `retry` only when the moved call validates against the tool's own model, which means the move also supplies every missing required value. No word list decides meaning: the match is on declared field names and value types only.
+The lookup reads the `TOOLS` table, which is schema data. For an unknown field name it finds the typed tools whose models declare that name and whose field type accepts the caller's value type. When the current tool declares a field of the same value type under another name, that field is named instead. When another typed tool takes the field, the refusal names that tool and does not also list this tool's same-type fields. Otherwise it lists every free field of this tool that takes the value's type, up to five, a required field that the call lacks first. When nothing fits, the refusal keeps today's close matches. A moved field rides in `retry` only when the moved call validates against the tool's own model, which means the move also supplies every missing required value. No word list decides meaning: the match is on declared field names and value types only.
 
 ## Record key refusal
 

@@ -116,6 +116,31 @@ def test_a_note_under_an_unknown_name_is_never_moved_into_why_by_a_retry(build) 
         assert note not in str(error), "the caller's value is not echoed"
 
 
+def test_a_note_that_other_tools_take_is_pointed_to_them_and_lists_no_field_of_this_tool(build) -> None:  # noqa: F811
+    async def scenario(client):
+        return await _call(client, "edit_record", {
+            "collection": "Workouts", "record": "abcdefg.abcd", "changes": {"distance_km": 12.4},
+            "note": "Felt strong"})
+
+    error = _session(build(), scenario)["error"]
+
+    assert "add_observation, edit_note, supersede_note take `note`" in error["message"], error
+    assert "In this tool" not in error["message"] and "candidates" not in error, error
+
+
+def test_an_unknown_text_field_that_no_tool_takes_names_every_free_text_field_required_first(build) -> None:  # noqa: F811
+    async def scenario(client):
+        return await _call(client, "edit_record", {
+            "collection": "Workouts", "record": "abcdefg.abcd", "changes": {"distance_km": 12.4},
+            "remark": "Felt strong"})
+
+    error = _session(build(), scenario)["error"]
+
+    assert error["candidates"][0] == "why", error
+    assert {"body", "held"} <= set(error["candidates"]), error
+    assert "retry" not in error, error
+
+
 def test_a_record_key_is_refused_before_queueing_while_the_store_is_busy(served, service, monkeypatch) -> None:  # noqa: F811
     edit_record = {"collection": CID, "why": "Count it", "changes": {"count": 3}}
     edit_item = {"collection": "Delivery plan", "why": "Done", "status": "done"}
