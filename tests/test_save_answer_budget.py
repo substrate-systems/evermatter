@@ -53,7 +53,10 @@ _W_SECONDS = 0.3
 
 
 @pytest.fixture(autouse=True)
-def _answer_budget(monkeypatch: pytest.MonkeyPatch):
+def _answer_budget(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch):
+    if "service" in request.fixturenames:
+        # The store's own setup saves run before the budget applies: a busy takeover must not answer them busy.
+        request.getfixturevalue("service")
     monkeypatch.setenv("EXOMEM_SYNCHRONOUS_SAVE_ANSWER", "1")
     monkeypatch.setenv("EXOMEM_SAVE_ANSWER_BUDGET_MS", str(int(_W_SECONDS * 1000)))
     monkeypatch.setenv("EXOMEM_SAVE_ANSWER_CEILING_MS", "1500")
