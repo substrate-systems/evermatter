@@ -517,9 +517,9 @@ def test_a_link_rewrite_commits_under_the_vault_boundary(vault: Path, monkeypatc
     held_in_batch: dict[str, bool] = {}
     real_finalize = curation._finalize_witness_batch
 
-    def observe_the_batch(vault_root, step, binding, writes, content):  # noqa: ANN001, ANN202
+    def observe_the_batch(vault_root, step, binding, writes, content, landed):  # noqa: ANN001, ANN202
         held_in_batch[step["kind"]] = writer_lease.active_manager().holds_mutation_boundary(vault_root)
-        return real_finalize(vault_root, step, binding, writes, content)
+        return real_finalize(vault_root, step, binding, writes, content, landed)
 
     monkeypatch.setattr(curation, "_finalize_witness_batch", observe_the_batch)
 

@@ -21,10 +21,11 @@ from test_vault_store_migration import ALPHA, BETA, DIAGRAM, DIAGRAM_BYTES, vaul
 from test_vault_store_read_write import stored, writer  # noqa: F401
 from test_workflow_contracts import _proposal as workflow_contract_proposal
 
-from exomem import bm25, commands, deferred_index, mode, note, workflow_contracts
+from exomem import bm25, commands, curation_witness, deferred_index, mode, note, workflow_contracts
 from exomem import vault as vault_module
 from exomem.cli_ops import OpError
 from exomem.collection_store import connection, preview, runtime
+from exomem.curation import CurationError
 from exomem.governance import artifact_census
 from exomem.vault_store import availability, derivation, projection, read, verify, write
 from exomem.vault_store import batch as store_batch
@@ -728,6 +729,117 @@ def test_a_relocation_of_two_pages_seals_and_completes_in_a_store_mode_vault(ser
     with read.snapshot(served) as view:
         for rel in (ALPHA, BETA):
             assert "project: meadow" in view.page(rel).body.decode()
+
+
+MOVED = {
+    ALPHA: "Knowledge Base/Notes/Alpha Moved.md",
+    BETA: "Knowledge Base/Notes/Beta Moved.md",
+}
+
+
+def propose_moves(root, *pages):
+    """A sealed run that moves each page to its new path."""
+    plan = {
+        "version": 1,
+        "title": "Rename pages",
+        "steps": [
+            {
+                "step_id": f"move-{number:04d}",
+                "kind": "move",
+                "args": {"old_path": page, "new_path": MOVED[page]},
+            }
+            for number, page in enumerate(pages, 1)
+        ],
+    }
+    return commands.op_maintain_memory(root, mode="curation", curation_action="propose", plan=plan)
+
+
+def curation_status(root, proposed):
+    return commands.op_maintain_memory(
+        root, mode="curation", curation_action="status", run_id=proposed["run_id"]
+    )
+
+
+def block_on_a_move_that_committed_without_its_witness(root, monkeypatch, *pages):
+    """The state that every store-mode move once left: the page moved, its witness never committed."""
+    proposed = propose_moves(root, *pages)
+    with monkeypatch.context() as patch:
+        patch.setattr(curation_witness, "augment_batch", lambda writes, **_: (writes, None))
+        with pytest.raises(CurationError) as blocked:
+            apply_curation_run(root, proposed)
+    assert blocked.value.code == "CURATION_OUTCOME_UNCERTAIN"
+    with read.snapshot(root) as view:
+        assert view.page(pages[0]) is None and view.page(MOVED[pages[0]]) is not None
+    return proposed
+
+
+def test_a_curation_move_that_changes_a_pages_path_completes_in_a_store_mode_vault(served):
+    """A store-mode move lands its page in the store transaction, not as a planned write, so its
+    witness never committed with it: the page moved and the run blocked as uncertain."""
+    proposed = propose_moves(served, ALPHA)
+
+    done = apply_curation_run(served, proposed)
+
+    assert done["phase"] == "completed"
+    with read.snapshot(served) as view:
+        assert view.page(ALPHA) is None and view.page(MOVED[ALPHA]) is not None
+    receipts = curation_status(served, proposed)["receipts"]
+    assert [(r["step_id"], r["outcome"]) for r in receipts] == [("move-0001", "committed")]
+
+
+def test_a_run_blocked_by_a_move_that_committed_without_its_witness_finishes_on_resume(
+    served, monkeypatch
+):
+    """A run that the missing witness blocked: resume stopped on a stale binding and wrote a failed
+    receipt for a move that had committed, and status offered that resume."""
+    proposed = block_on_a_move_that_committed_without_its_witness(
+        served, monkeypatch, ALPHA, BETA
+    )
+    assert curation_status(served, proposed)["next_action"] == "resume"
+
+    done = commands.op_maintain_memory(
+        served, mode="curation", curation_action="resume",
+        run_id=proposed["run_id"], plan_id=proposed["plan_id"],
+    )
+    while done["phase"] == "executing":
+        done = commands.op_maintain_memory(
+            served, mode="curation", curation_action="resume",
+            run_id=proposed["run_id"], plan_id=proposed["plan_id"],
+        )
+
+    assert done["phase"] == "completed"
+    with read.snapshot(served) as view:
+        for page in (ALPHA, BETA):
+            assert view.page(page) is None and view.page(MOVED[page]) is not None
+    receipts = curation_status(served, proposed)["receipts"]
+    assert [(r["step_id"], r["outcome"], r["effect"].get("reconciled")) for r in receipts] == [
+        ("move-0001", "recovered-committed", "postcondition"),
+        ("move-0002", "committed", None),
+    ]
+
+
+def test_a_blocked_move_whose_page_changed_after_it_moved_stays_blocked_with_no_receipt(
+    served, writer, monkeypatch  # noqa: F811
+):
+    """Reconciling a move that its page's later edit changed would record a step that the vault does
+    not show: it stays blocked and says what differs."""
+    proposed = block_on_a_move_that_committed_without_its_witness(served, monkeypatch, ALPHA)
+    edit = write.PagePut(MOVED[ALPHA], b"---\ntitle: Alpha\n---\n# Alpha\n\nEdited after the move.\n")
+    write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "test", puts=(edit,)))
+
+    status = curation_status(served, proposed)
+    assert status["next_action"] is None
+    assert MOVED[ALPHA] in status["needs_inspection"]
+    with pytest.raises(CurationError) as refused:
+        commands.op_maintain_memory(
+            served, mode="curation", curation_action="resume",
+            run_id=proposed["run_id"], plan_id=proposed["plan_id"],
+        )
+
+    assert refused.value.code == "CURATION_OUTCOME_UNCERTAIN"
+    assert MOVED[ALPHA] in refused.value.reason
+    after = curation_status(served, proposed)
+    assert after["phase"] == "blocked" and after["receipts"] == []
 
 
 def test_a_binary_delete_that_the_disk_already_made_queues_no_removal(stored, writer):  # noqa: F811
