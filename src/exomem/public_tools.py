@@ -1194,7 +1194,9 @@ class MemorySettings(Wire):
         default=None,
         description='Settings to change, by name, such as {"involvement": "light"}. Only when the person asks.')
     reset: list[str] | None = Field(default=None, description="Settings to return to their defaults, by name.")
-    context: Literal["conversation", "coding"] | None = Field(
+    # Same order as prominence.CONTEXTS: typing caches a Literal union by its members, so a
+    # different order here would reorder the command parameter's choices on Python 3.11-3.13.
+    context: Literal["coding", "conversation"] | None = Field(
         default=None,
         description="conversation or coding: change only that context's involvement; without it the change applies everywhere.")
     why: str | None = Field(default=None, description="Why the person wants it, in their words; kept with a notice change.")

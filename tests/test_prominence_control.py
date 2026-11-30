@@ -65,7 +65,7 @@ def test_saved_level_reaches_a_new_bootstrap_and_workflow_projection(vault, leve
         assert "engagement" in saved, saved
         assert saved["engagement"]["level"] == level
         assert saved["engagement"]["envelope"]["level"] == level
-        assert saved["engagement"]["change_with"].startswith("memory_settings:")
+        assert saved["engagement"]["change_with"].startswith("configure_memory:")
         bootstrap_command = next(c for c in commands.PRODUCT_COMMANDS if c.name == "bootstrap")
         result = writer_lease.invoke_command(bootstrap_command, vault, profile="compact")
         assert result["engagement"]["level"] == level
@@ -858,7 +858,8 @@ def test_a_surface_without_the_preference_control_is_taught_a_route_it_can_take(
 def test_a_surface_that_serves_the_control_still_names_it(vault):
     payload = commands.op_bootstrap(vault, profile="compact", section="all")
 
-    assert payload["engagement"]["change_with"] == prominence.configuration_route()
+    # The default bootstrap describes the MCP surface, which carries settings through memory_settings.
+    assert payload["engagement"]["change_with"] == prominence.configuration_route(plain_settings=True)
     assert payload["engagement"]["change_with"].startswith("memory_settings:")
 
 

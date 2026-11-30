@@ -11,7 +11,7 @@ Run `uv run python scripts/generate-capabilities.py --check` to verify it is cur
 - Product commands: 45
 - Tier 1 commands: 40
 - Tier 2 commands: 5
-- Public MCP tools: 37
+- Public MCP tools: 36
 - REST commands: 41
 - CLI commands: 41
 - Hand-registered MCP tools: none
@@ -45,7 +45,6 @@ REST and CLI calls keep the grouped commands in the following registry.
 | bootstrap | instructions | bootstrap |
 | browse_memory | overview, folder-list | browse_memory |
 | capture_source | Direct inputs | capture_source |
-| configure_memory | Direct inputs | configure_memory |
 | connect_memory | Direct inputs | connect_memory |
 | coordination_status | Direct inputs | coordination_status |
 | create_note | Direct inputs | remember |
@@ -83,7 +82,7 @@ REST and CLI calls keep the grouped commands in the following registry.
 | Command | Tier | Surfaces | Mode | Destructive | CLI positional | Routes | Parameters | Summary |
 | --- | ---: | --- | --- | --- | --- | --- | --- | --- |
 | served_context | 2 | REST, CLI | read | no | - | served_context | served_context_id | Inspect retained composed response metadata with verified owner authority. |
-| configure_memory | 1 | MCP, REST, CLI | write | yes | - | configure_memory | action, prominence, expected_revision, context, response_detail | Inspect or change saved Evermatter engagement for this vault. |
+| configure_memory | 1 | REST, CLI | write | yes | - | configure_memory | action, prominence, expected_revision, context, response_detail | Inspect or change saved Evermatter engagement for this vault. |
 | memory_settings | 1 | MCP | write | no | - | memory_settings | change, reset, context, why, response_detail | See and change how Evermatter works for the person, and what it is doing now. |
 | inspect_captured_sources | 1 | MCP, REST, CLI | read | no | - | inspect_captured_sources | system*, record_id, cursor, limit | List canonical captured revisions with complete-publication and exact-index observations. |
 | inspect_capture_erasure_policy | 1 | MCP, REST, CLI | read | no | - | - | system* | Read whether current host policy enables erasure for one opaque identity system. |

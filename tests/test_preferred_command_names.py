@@ -33,9 +33,10 @@ def test_name_resolution_preserves_filtered_command_identity() -> None:
         assert resolve_command(command.public_name, ()) is None
         assert resolve_command(command.name, ()) is None
     # 41 MCP commands (five of them the Source capture protocol, erasure and inventory reads, one the
-    # owner's face control, one the plain settings tool), two Cloud-only commands and one owner CLI/REST readout.
+    # owner's face control, one the plain settings tool), two Cloud-only commands and two owner CLI/REST
+    # commands (a readout and configure_memory, which MCP carries through the plain settings tool).
     assert len(commands.PRODUCT_COMMANDS) == len(set(commands.PRODUCT_PUBLIC_NAMES)) == 45
-    assert len(commands.product_commands_for("mcp")) == 42
+    assert len(commands.product_commands_for("mcp")) == 41
     assert any(command.name == "served_context" for command in commands.product_commands_for("rest"))
     assert all(command.name != "served_context" for command in commands.product_commands_for("mcp"))
     assert sum(command.public_name != command.name for command in commands.PRODUCT_COMMANDS) == 7

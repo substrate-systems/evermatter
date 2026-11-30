@@ -1019,7 +1019,7 @@ def op_bootstrap(
     # otherwise the custom-instructions block — never the command line, which a
     # connector-only user has no machine to type on.
     engagement_policy["change_with"] = (
-        prominence_module.configuration_route()
+        prominence_module.configuration_route(plain_settings=listed("memory_settings", "write"))
         if listed("configure_memory", "write") or listed("memory_settings", "write")
         else prominence_module.custom_instructions_route()
     )
