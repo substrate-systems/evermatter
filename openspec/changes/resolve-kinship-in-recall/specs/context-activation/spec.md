@@ -7,7 +7,7 @@ For the vault owner only, recall SHALL treat an owner marker followed by a role 
 #### Scenario: The owner names a relative by role
 
 - **WHEN** the owner's turn says "my mother caught a cold on her trip" and exactly one entity holds the role `mother`
-- **THEN** that entity resolves with `exact_alias` and no retrieval carry runs
+- **THEN** that entity resolves with `exact_alias` and the retrieval carry runs no query
 
 #### Scenario: Someone else's relative never resolves
 

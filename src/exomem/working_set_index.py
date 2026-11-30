@@ -1616,6 +1616,12 @@ def _folded_relationship(frontmatter: Mapping[str, Any]) -> str:
     return normalize(value) if isinstance(value, str) else ""
 
 
+def is_entity_page(rel: str, frontmatter: Mapping[str, Any], *, kb: str) -> bool:
+    """Whether a vault page is an entity page: under the managed `Entities` folder with `type: entity`."""
+    inside = rel.removeprefix(f"{kb}/")
+    return inside.split("/", 1)[0] == "Entities" and normalize(frontmatter.get("type")) == "entity"
+
+
 def _page_anchor_kind(
     rel: str, frontmatter: Mapping[str, Any], *, kb: str, conventions: Any
 ) -> str | None:
@@ -1637,7 +1643,7 @@ def _page_anchor_kind(
     inside = rel.removeprefix(f"{kb}/")
     head = inside.split("/", 1)[0]
     if head == "Entities":
-        return "entity" if normalize(frontmatter.get("type")) == "entity" else None
+        return "entity" if is_entity_page(rel, frontmatter, kb=kb) else None
     # Append-only raw material (`Sources/`, `Evidence/`) and the governance
     # trees (`_Schema`, `_Governance`, `_Adoption`) are never an anchor,
     # whatever their tags or type — a captured article or a preserved receipt

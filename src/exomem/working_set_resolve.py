@@ -3260,10 +3260,6 @@ def spelled_tokens_of(anchor: CandidateFacts | ResolvedAnchor) -> frozenset[str]
     )
 
 
-def _spelled_tokens(anchor: ResolvedAnchor) -> frozenset[str]:
-    return spelled_tokens_of(anchor)
-
-
 def _without_named_apart(group: Sequence[ResolvedAnchor]) -> list[ResolvedAnchor]:
     """Drop the members of a same-kind group the turn named APART from the rest.
 
@@ -3278,7 +3274,7 @@ def _without_named_apart(group: Sequence[ResolvedAnchor]) -> list[ResolvedAnchor
     still asks), and two members spelled with a shared word ("tide model
     rollout", "tide model research") still compete.
     """
-    spelled = [_spelled_tokens(anchor) for anchor in group]
+    spelled = [spelled_tokens_of(anchor) for anchor in group]
     counts = Counter(token for tokens in spelled for token in tokens)
     all_spelled = all(spelled)
     kept: list[ResolvedAnchor] = []

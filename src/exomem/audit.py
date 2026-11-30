@@ -159,7 +159,14 @@ from . import vault as vault_module
 from .collection_store import ownership
 from .collection_store.aliases import link_target as retired_link_target
 from .collection_store.preview import canonical_read, selected_writer
-from .kbdir import managed_form, managed_join, managed_relative, managed_root, managed_split
+from .kbdir import (
+    managed_form,
+    managed_join,
+    managed_relative,
+    managed_root,
+    managed_root_rel,
+    managed_split,
+)
 from .planning_values import PlanningValues
 from .structure_promotion import BREADTH_SLUG_SUFFIXES, BREADTH_TAGS
 from .vault import (
@@ -177,6 +184,8 @@ RELATION_GENERIC_SHARE_CATEGORY = "relation_generic_share"
 RELATIONSHIP_ORPHAN = "relationship_orphan"
 #: An entity page's `relationship` value that names no role of the `relationship-roles` registry.
 RELATIONSHIP_ROLE_UNMAPPED = "relationship_role_unmapped"
+# How many pages an unmapped-relationship item names as examples; `page_count` gives the whole number.
+_UNMAPPED_ROLE_EXAMPLES = 5
 #: A Source kept on purpose with no note expected (`custody_only: true`); the unprocessed pass emits it.
 CUSTODY_SOURCE = "custody_source"
 
@@ -3031,18 +3040,17 @@ def _check_unmapped_relationship_roles(
     relative or partner of the owner becomes a role or a form through the proposal the finding carries.
     """
     from .vocabulary import registry
-    from .working_set_index import normalize
+    from .working_set_index import is_entity_page, normalize
 
     roles = relationship_roles_module.load(vault_root)
-    prefix = managed_join("Entities/")
+    kb = managed_root_rel()
     held: dict[str, tuple[str, list[str]]] = {}
     for page in pages:
         request_budget.checkpoint()
         value = page.frontmatter.get("relationship")
-        # The index records `relationship` for the same pages: an entity page under `Entities/`.
+        # The index records `relationship` for the same pages, through the same predicate.
         if (
-            not page.rel_path.startswith(prefix)
-            or normalize(page.frontmatter.get("type")) != "entity"
+            not is_entity_page(page.rel_path, page.frontmatter, kb=kb)
             or not isinstance(value, str)
             or not value.strip()
             or roles.role_of(value) is not None
@@ -3059,7 +3067,16 @@ def _check_unmapped_relationship_roles(
     findings: list[AuditFinding] = []
     for folded, (spelling, paths) in sorted(held.items(), key=lambda item: (-len(item[1][1]), item[0])):
         paths.sort()
-        meta: dict[str, Any] = {"value": spelling, "page_count": len(paths), "signal_version": content_hash(folded)[:16]}
+        # The item is the value's, not its pages': the signal version is the folded value and no page list joins the
+        # fingerprint, so a dismissal holds while pages with the value come and go. It anchors on the first page by
+        # path, which only a new page that sorts earlier, or the removal of that page, moves. `examples` is bounded.
+        meta: dict[str, Any] = {
+            "value": spelling,
+            "page_count": len(paths),
+            "examples": paths[:_UNMAPPED_ROLE_EXAMPLES],
+            "review_partition": folded,
+            "signal_version": content_hash(folded)[:16],
+        }
         fix = (
             "If this value is not a relative or partner of the vault owner (a colleague, a friend), dismiss this item: "
             "recall leaves the value alone."
@@ -3076,8 +3093,7 @@ def _check_unmapped_relationship_roles(
                 category=RELATIONSHIP_ROLE_UNMAPPED,
                 severity="info",
                 path=paths[0],
-                paths=paths if len(paths) > 1 else None,
-                detail=f"Relationship {spelling!r} names no role in the relationship-roles registry.",
+                detail=f"Unmapped relationship: {spelling}",
                 proposed_fix=fix,
                 meta=meta,
             )

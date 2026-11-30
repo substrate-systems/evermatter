@@ -90,7 +90,7 @@ def test_audit_reports_a_value_that_names_no_role_once_and_the_saved_proposal_ma
     [finding] = audit_module.audit(tmp_path, categories=[audit_module.RELATIONSHIP_ROLE_UNMAPPED]).findings
 
     assert finding.path == first
-    assert finding.paths == [first, second]
+    assert finding.meta["examples"] == [first, second]
     assert finding.meta["page_count"] == 2
     with library_scope():
         saved = commands.op_schema_memory(
@@ -105,8 +105,9 @@ def test_audit_reports_a_value_that_names_no_role_once_and_the_saved_proposal_ma
     assert audit_module.audit(tmp_path, categories=[audit_module.RELATIONSHIP_ROLE_UNMAPPED]).findings == []
 
 
-def test_an_unmapped_value_that_is_no_family_role_can_be_dismissed(tmp_path: Path) -> None:
-    """Many values ("colleague") are deliberately not roles, so the item must be dismissible, unlike an unregistered type."""
+def test_an_unmapped_value_that_is_no_family_role_stays_dismissed_as_pages_join_it(tmp_path: Path) -> None:
+    """Many values ("colleague") are deliberately not roles, so the item must be dismissible, unlike an unregistered
+    type. It used to reopen whenever the owner saved another page with the same value."""
     _write_person(tmp_path, "Piret Oja", "colleague")
     [item] = attention_module.attention(
         tmp_path, categories=[audit_module.RELATIONSHIP_ROLE_UNMAPPED], state="open"
@@ -116,6 +117,8 @@ def test_an_unmapped_value_that_is_no_family_role_can_be_dismissed(tmp_path: Pat
         tmp_path, ref=item.ref, action="dismiss", why="A colleague is no family role.",
         expected_fingerprint=item.fingerprint,
     )
+
+    _write_person(tmp_path, "Zelda Quorn", "colleague")
 
     assert attention_module.attention(
         tmp_path, categories=[audit_module.RELATIONSHIP_ROLE_UNMAPPED], state="open"

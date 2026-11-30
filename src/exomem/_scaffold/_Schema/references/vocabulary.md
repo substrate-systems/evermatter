@@ -101,7 +101,8 @@ after the owner has seen that risk.
 
 `audit` reports each `relationship` value that names no role once, as the attention item
 `relationship_role_unmapped`, and its `fix` carries the call that adds the value as a role. Many values
-("colleague", "public-figure") are not family roles on purpose: dismiss those items.
+("colleague", "public-figure") are not family roles on purpose, so the item stays out of the default Inbox:
+list it by its category, and dismiss the values that are not roles.
 
 ## Recorded positions
 

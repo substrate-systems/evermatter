@@ -17,7 +17,7 @@
    - The core pack ships common family and partner roles with English and Estonian forms.
 2. **Exact value mapping.** An entity's `relationship` value, folded with NFKC and casefold, maps to a role when it equals the key or a label.
    - "mother-in-law" maps to nothing unless the overlay lists it.
-   - Audit reports each unmapped value once as an attention item with a ready overlay proposal. Unlike an unregistered entity type, the owner can dismiss it, because many values ("colleague") are deliberately not family roles.
+   - Audit reports each unmapped value once as an attention item with a ready overlay proposal. Unlike an unregistered entity type, the owner can dismiss it, because many values ("colleague") are deliberately not family roles. For the same reason it stays out of the default Inbox union and is listed by its category.
    - `find`'s referent lane keeps its own matching on the same field; aligning it is out of scope.
    - The shipped skill documents that `relationship` is relative to the vault owner.
 3. **Owner markers in the activation conventions.** A flat `owner_markers` list ("my", "minu", "mu"), with a vault `add` hook like stopwords. It goes into the conventions turn hash, so editing it rebuilds nothing.
@@ -42,6 +42,8 @@
   - "my late mother" does not match: the marker must be adjacent.
   - The Estonian reflexive "oma" ("helistasin oma emale") is not seeded, because it also refers to people other than the owner. It is a known miss; the owner may add it knowing that.
   - A role assigned to the wrong person by an agent resolves that person. Documenting the field as owner-relative reduces this.
+  - Compounds resolve: "my mother tongue" names the mother and "my sister company" the sister.
+  - A form with a second meaning misleads. The Estonian forms of `parent` ("vanem") also mean "older", so the core pack leaves them out; a vault may add them.
 - **Bare forms over-match.** If the owner opts a form into `bare`, it matches wherever it appears:
   - in English compounds ("soccer mom");
   - after another person's name or possessive ("Mari's mom", "her mom");

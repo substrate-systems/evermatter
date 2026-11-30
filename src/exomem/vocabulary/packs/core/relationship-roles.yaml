@@ -20,7 +20,9 @@ entries:
     aliases: [fathers, dad, dads, daddy, papa, isa, isad, isal, isale, isalt, isast, isas, isaga, isaks, isana]
   parent:
     label: Parent
-    aliases: [parents, vanem, vanema, vanemad, vanemal, vanemale, vanemalt, vanemast, vanemaga]
+    # The Estonian forms (vanem, vanema, ...) are left out: they also mean "older", so "minu vanem vend"
+    # ("my older brother") would name the parent. A vault may add them in its overlay knowing that.
+    aliases: [parents]
   sister:
     label: Sister
     aliases: [sisters, sis, õde, õed, õe, õel, õele, õelt, õest, õega, õeks]

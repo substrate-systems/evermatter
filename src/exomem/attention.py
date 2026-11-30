@@ -68,9 +68,6 @@ DEFAULT_ATTENTION_CATEGORIES: tuple[str, ...] = (
     "relation_debt",
     audit_module.RELATIONSHIP_ORPHAN,
     "entity_type_unregistered",
-    # A `relationship` value that names no role. The owner can dismiss it, as many values are
-    # deliberately not family roles, so it ranks beside the other registry-gap queue.
-    audit_module.RELATIONSHIP_ROLE_UNMAPPED,
     # Last, and deliberately not mid-list: this queue fires on a binding a person
     # authored in a manifest, which is the `prediction_window` argument for being
     # in the default union at all, but it is the newest and the least-evidenced of
@@ -115,6 +112,9 @@ ATTENTION_CATEGORIES: tuple[str, ...] = (
     # Listed only by name, never in the default union or the due block: a custody Source
     # waits by choice, so nothing pushes it.
     audit_module.CUSTODY_SOURCE,
+    # Listed only by name: many `relationship` values (colleague, source-author) are deliberately not family roles,
+    # so in the default union an upgrade would fill the Inbox.
+    audit_module.RELATIONSHIP_ROLE_UNMAPPED,
 )
 _SEVERITY_RANK: dict[str, int] = {"info": 0, "warn": 1, "error": 2}
 _SEVERITY_BY_RANK: dict[int, str] = {v: k for k, v in _SEVERITY_RANK.items()}
@@ -608,6 +608,9 @@ def _decided_findings(vault_root: Path, findings: list[AuditFinding]) -> list[Au
             and finding.meta
             and "truncated" in finding.meta
         )
+        # Relationship roles are the owner's alone, and the item's count and examples span pages a restricted
+        # caller may not see.
+        and not (restricted and finding.category == audit_module.RELATIONSHIP_ROLE_UNMAPPED)
         and visible(finding.path)
         and all(visible(path) for path in finding.paths or ())
     ]
@@ -759,6 +762,8 @@ def activation(
 _TRIAGEABLE_CATEGORIES: tuple[str, ...] = (
     *DEFAULT_ATTENTION_CATEGORIES,
     *audit_module.EPISTEMIC_REVIEW_CATEGORIES,
+    # Opt-in, and dismissable by design: a value that is no family role is put down here.
+    audit_module.RELATIONSHIP_ROLE_UNMAPPED,
 )
 
 

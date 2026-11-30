@@ -17,7 +17,7 @@ from test_governance_egress import _external
 from test_recorded_positions import TURN as POSITIONS_TURN
 from test_recorded_positions import _lead_linking_to_a_long_page, _ready, _starve
 from test_working_set_carry import CARRY_TURN, _seed_carry_pages, seed_ordinary_notes
-from test_working_set_index import _seed_structure
+from test_working_set_index import _seed_structure, _write
 
 from exomem import (
     capabilities,
@@ -225,6 +225,29 @@ def test_a_reply_the_budget_cut_names_the_blocks_the_subject_and_the_call_that_f
     assert reply["args"] == {"turn": SLED_TURN, "trigger": "task_refresh", "conversation": {"focus": "Cargo Sled"}}
     assert len(reply["say"]) <= read_next_action.MAX_CHARS
     assert "task context" in reply["say"] and '"Cargo Sled"' in reply["say"] and "continuity" in reply["say"]
+
+
+LONG_TITLE = "Annelise Marguerite Vandenbroucke Oyelaran-Castellanos"
+
+
+def test_a_long_subject_title_reaches_the_refresh_call_whole(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The follow-up used to drop a subject whose quoted title did not fit `say`, so the refresh lost its focus."""
+    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    _seed_structure(vault)
+    _write(
+        vault / "Knowledge Base" / "Entities" / "People" / f"{LONG_TITLE}.md",
+        f"---\ntype: entity\nentity_type: person\nstatus: active\n---\n\n# {LONG_TITLE}\n\n## Summary\n\nA rope-access instructor.\n",
+    )
+    _built(vault).close()
+    lexstore.ensure_fresh(vault)
+    turn = f"What does {LONG_TITLE} teach?"
+    for stage in ("working_set.task_context", "working_set.positions", "working_set.profiles"):
+        _starve(monkeypatch, stage)
+    reply = _activate_within(vault, 50, caller=MCP_OWNER, max_chars=8000, turn=turn)[0]["next_action"]
+
+    assert reply["state"] == "task_refresh"
+    assert reply["args"]["conversation"] == {"focus": LONG_TITLE}
+    assert len(reply["say"]) <= read_next_action.MAX_CHARS
 
 
 @pytest.mark.parametrize(
