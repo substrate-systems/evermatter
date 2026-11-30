@@ -50,3 +50,64 @@ The conversion SHALL apply only to the fields that an append or update writes. E
 - **WHEN** a revision changes a field from `integer` to `string`
 - **AND** stored items hold integers in that field
 - **THEN** revalidation converts none of the stored values
+
+### Requirement: An edit names its row by row id, record id or natural key
+
+`edit_record.record` SHALL take a versioned row id, a record id or a single-field natural key value, tried in that order, and SHALL resolve each to one row as a row id resolves. A versioned row id SHALL keep its strict guard: a stale one is refused with `STALE_ITEM` and the current id. A record id or a natural key value SHALL bind the row's current version. A natural key value that two rows share SHALL be refused, naming both ids.
+
+#### Scenario: An edit by record id binds the current version
+
+- **WHEN** another save changed a row after the agent read it
+- **AND** the agent sends `edit_record` naming the row by its record id
+- **THEN** the edit commits on the current version of the row
+- **AND** the call is not refused with `ITEM_ID_IS_KEY`
+
+#### Scenario: An edit by natural key finds its row
+
+- **WHEN** a collection declares a single-field natural key
+- **AND** the agent sends `edit_record` naming a row by that key's value
+- **THEN** the edit commits on that row
+
+#### Scenario: A stale versioned id keeps its guard
+
+- **WHEN** the agent sends `edit_record` with a versioned row id after another save changed the row
+- **THEN** the call is refused with `STALE_ITEM` and the row's current id
+
+#### Scenario: Natural key twins are refused
+
+- **WHEN** two rows hold the same natural key value
+- **AND** the agent sends `edit_record` naming that value
+- **THEN** the call is refused, and the refusal names both rows' ids
+
+#### Scenario: A record id wins over a natural key value
+
+- **WHEN** a string is one row's record id and another row's natural key value
+- **THEN** `edit_record` with that string edits the row whose record id it is
+
+### Requirement: Edits bound by a stable identity land field by field
+
+When a row bound by record id or natural key changes between the bind and the commit, the writer SHALL bind it once more and apply the sent fields over the newer row. Fields that the edit does not send SHALL keep the newer row's values. Two edits of one field SHALL land in commit order, and the later SHALL win. A list or body field sent whole SHALL replace the stored one.
+
+#### Scenario: Two edits of different fields both land
+
+- **WHEN** two agents edit the same row by its record id at the same time, one changing `status` and one changing `owner`
+- **THEN** the row holds both new values
+
+#### Scenario: The later edit of one field wins
+
+- **WHEN** two agents edit the same field of a row by its record id at the same time
+- **THEN** the row holds the value of the edit that committed last
+
+#### Scenario: A whole list replaces the stored list
+
+- **WHEN** an edit by record id sends a list field
+- **THEN** the row holds exactly the sent list
+
+### Requirement: Record replies carry the record id and the row id
+
+The replies of `add_record` and `edit_record` SHALL carry `record_id` and `id`, the row's versioned id after the write, so an agent can name the row in a later edit without a query.
+
+#### Scenario: An added record can be edited by the id its reply gave
+
+- **WHEN** the agent adds a record and then edits it by the `record_id` that the add's reply carried
+- **THEN** the edit commits on that row

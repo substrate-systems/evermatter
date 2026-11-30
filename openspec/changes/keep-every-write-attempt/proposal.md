@@ -2,34 +2,54 @@
 
 A knowledge save that Evermatter refuses keeps nothing today. The content survives only in the agent's context. This holds for a refusal of the typed call, for a schema or validation refusal while the vault is idle, and for a busy save that the intake cannot queue. It holds as well for a save the intake cannot store, for a busy refusal raised before queueing, and for every Planning and note refusal. An inline save that times out keeps its key and result for 600 s, never its arguments. A process that dies before the commit keeps nothing for an inline save. Fetched or held file bytes of a failed file batch are deleted, or expire after an hour with no notice.
 
-The operator's requirement (2026-11-30) is that no save is ever lost. Every write attempt keeps its full content durably. The caller hears of the failure in the same reply whenever that reply still reaches it, and never as a bare "queued" or "saved". A failure that happens later shows in recall and in review until it is resolved. A scalar type mismatch that has one exact repair is repaired, or takes one step to repair.
+A busy save that the intake queues answers at once with a receipt, so the agent has to poll for the outcome. A queued edit that names a row by its stable id fails at replay, and the agent hears of it only in a later block on a save or recall reply. Reads carry no sign of a failed save.
+
+The operator's requirements (2026-11-30) are:
+
+- No save is ever lost. Every write attempt keeps its full content until it is applied, superseded or dismissed.
+- A save commits or fails before the tool returns. Normal use needs no queue positions, replay identities, row versions or polling.
+- A failure that the caller did not hear of in its reply shows on the caller's next reply, reads included.
+- A trivial mistake repairs itself: an exact scalar mismatch, and an edit that names a row by its stable id or natural key.
 
 ## What Changes
 
-- Keep the arguments of every refused knowledge save, after authorization, as a `kept` row in the existing intake. The refusal names the row's ref and the one call that redeems it. Authority refusals and Cloud read-only refusals keep nothing.
-- Keep a busy covered save that the intake cannot queue, the busy Records declared-value refusal and a busy file capture that answers `committed: null`, as a `kept` row. The intake still queues exactly what it queues today.
-- Store a keyed save's arguments on its idempotency claim until the outcome is known. A dead-owner sweep in the serving process settles an `executing` claim whose process died. It reads the commit evidence first, then the save's declared target.
-- Write the kept row for a refusal that happens after the caller's wait has ended, and end `MUTATION_OUTCOME_UNKNOWN` as a failed row with its arguments.
-- Add one write operation, `redeem_save`. It takes a ref and field overrides, validates the merged call with the tool's own rules and runs it once, under a new identity.
-- Leave rows whose outcome is unknown to the owner. An agent can prepare the owner's review decision. Only the person can complete it.
-- Let a later successful save to the same target supersede a kept row. Each covered operation declares its target fields as data on its operation entry.
-- Pin the staged bytes of a failed file as a hold that counts against the kept-input caps. Drop a kept row's signed download links after the grace.
+- Keep the arguments of every refused knowledge save, after authorization, as a `kept` row in the existing intake. The refusal names the row's reference and the one call that redeems it. Authority refusals, delegated sessions and Records refusals that write a held candidate keep nothing.
+- Let one writer, the write-intake seam, record every synchronous exit. Absorbed busy retries, queued busy saves and intake replays write no extra row.
+- In the serving process, wait up to 8 s from entry for the save's own outcome, holding no tool worker. The wait has a cap of 2 per client login and 64 in total. A save that cannot settle in time answers "Not saved yet", and its outcome reaches the caller on its next call.
+- Turn `MUTATION_ACKNOWLEDGEMENT_PENDING` and `MUTATION_COMMITTED_ACKNOWLEDGEMENT_UNCERTAIN` into an open receipt that the same wait resolves. The receipt is written first, so a late outcome always finds it.
+- Check unknown fields, required fields and the named row against the served snapshot before a save queues, when no open save could change the answer.
+- Let `edit_record` and `edit_plan_item` name a row by its versioned id, its stable id or a single-field natural key. For the last two, the server binds the current version, and edits land field by field with the later write winning. Add and edit replies carry the stable id and `id`.
+- Store a keyed save's arguments on its idempotency claim until the outcome is known. A dead-owner sweep settles an `executing` claim whose process died, by the commit evidence first and then by a target check that each operation's declared effect kind defines.
+- Add redeem as the operation `review.redeem_save` of `manage_memory`. It takes a reference and field overrides, validates the merged call with the tool's own rules and runs it once. It never queues.
+- Leave rows whose outcome is unknown to the owner. An agent prepares a settlement or a dismissal through `decide_review_item`. Only the person completes it, on the personal confirmation page or in Cloud Home.
+- Let a later successful save to the same target supersede a kept row, found by one indexed point lookup.
+- Pin the staged bytes of a failed file. A busy capture that stored some files says "Partly saved" and redeems only the rest.
+- Put a one-line failure notice on every owner reply from the serving process, reads included.
 - Bound kept rows with a row cap and a byte cap per caller scope. At either cap, the reply says that the input was not kept.
-- Repair a Records or Planning scalar whose conversion is exact, such as an integer sent for a string field. Report the repair as `coerced` in the reply.
+- Repair a Records or Planning scalar whose conversion is exact. Report the repair as `coerced` in the reply.
 - Name every failing field when a typed tool refuses a call, not only the first.
 
 ## Capabilities
 
 ### Modified Capabilities
 
-- `busy-write-intake` owns kept rows, claim custody, the dead-owner sweep, `redeem_save`, the owner's settlement of rows with an unknown outcome, supersede by target, pinned holds and the caps.
-- `records` owns exact scalar coercion on Records and Planning appends and updates.
+- `busy-write-intake` owns kept rows, the commit-or-fail wait, open receipts for uncertain outcomes, snapshot checks before queueing, claim custody, the dead-owner sweep, redeem, the owner's settlement and dismissal, supersede by target, pinned holds, the notice and the caps.
+- `records` owns exact scalar coercion, edit identity for Records and the ids in Records replies.
+- `planning` owns edit identity for plan items and the ids in plan item replies.
 - `command-surface` owns the typed refusal that names every failing field.
 
 ## Impact
 
-The change reuses the intake database, its drainer, the `unsettled_writes` block, the idempotency store and held uploads. It adds columns to the intake and the idempotency claim, two intake states (`kept`, `redeeming`), a sweep timer and the public `redeem_save` tool. It changes the reply of every refused covered save. It also adds an owner confirmation step for settling rows whose outcome is unknown.
+The change reuses the intake database, its drainer, the `unsettled_writes` block, the idempotency store and held uploads. It adds:
 
-Two pieces come from the pending-batch outcome work on `fix/keep-pending-batch-outcomes`. The first is the result key `unapplied`, which ends a partly applied save as failed. The second is the retryable code `COLLECTION_STORE_BASIS_MOVED` at the real race sites. This change uses both and does not specify them again.
+- columns on the intake and the idempotency claim;
+- two intake states (`kept`, `redeeming`) and a superseded mark;
+- a settlement signal from the drainer to waiting calls;
+- a sweep timer;
+- one operation on `manage_memory`, one decision on `decide_review_item` and the `save_notice` reply field.
 
-The metered real-model check of the "Not saved" reply waits for the operator's approval of its cost.
+It changes the reply of every refused covered save and of every contended save. A contended save may now take up to 8 s to answer; the measurement gate reports that cost against the write budget.
+
+Two pieces come from the pending-batch outcome work, specified in the `unify-durable-write-receipts` delta. The first is the result key `unapplied`, which ends a partly applied save as failed. The second is the retryable code `COLLECTION_STORE_BASIS_MOVED`. This change uses both and does not specify them again.
+
+The operator approved the real-model check of the new replies on 2026-11-30, at an estimated US$5-10.
