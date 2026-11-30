@@ -787,6 +787,31 @@ def test_a_curation_move_that_changes_a_pages_path_completes_in_a_store_mode_vau
     assert [(r["step_id"], r["outcome"]) for r in receipts] == [("move-0001", "committed")]
 
 
+def test_an_undo_of_a_store_mode_move_moves_the_page_back(served):
+    """The inverse move lands its page in the store transaction too, so its witness needs the same
+    landed bytes: an undo that blocked would leave the page at its new path with no way back."""
+    proposed = propose_moves(served, ALPHA)
+    assert apply_curation_run(served, proposed)["phase"] == "completed"
+    before = {"run_id": proposed["run_id"]}
+
+    undo = commands.op_maintain_memory(
+        served, mode="curation", curation_action="propose-compensation", **before
+    )
+    result = commands.op_maintain_memory(
+        served, mode="curation", curation_action="apply-compensation", **before,
+        plan_id=undo["plan_id"], expected_plan_fingerprint=undo["plan_fingerprint"],
+        why="Undone in the test.",
+    )
+    while result["phase"] == "executing":
+        result = commands.op_maintain_memory(
+            served, mode="curation", curation_action="resume", **before, plan_id=undo["plan_id"]
+        )
+
+    assert result["phase"] == "compensated"
+    with read.snapshot(served) as view:
+        assert view.page(ALPHA) is not None and view.page(MOVED[ALPHA]) is None
+
+
 def test_a_run_blocked_by_a_move_that_committed_without_its_witness_finishes_on_resume(
     served, monkeypatch
 ):
