@@ -7454,6 +7454,7 @@ def _find_semantic(
                 degraded_out.append("graph")
             return None
 
+    store_rows = lexstore.store_rows_serve(vault_root)
     try:
         bundle = find_candidates.collect_candidates(
             vault_root,
@@ -7478,10 +7479,10 @@ def _find_semantic(
             # A store-mode vault's rows are this call's snapshot, so they rank without a parse.
             ranking_metadata=(
                 _ranking_metadata
-                if (snapshot.requires_live_recall and lexstore._catalog_usable())
-                or lexstore.store_rows_serve(vault_root)
+                if (snapshot.requires_live_recall and lexstore._catalog_usable()) or store_rows
                 else None
             ),
+            bounded_ranking=store_rows,
             keyword_match_paths=_keyword_lane,
             outbound_wikilink_paths=_outbound_wikilink_paths,
             get_query_resolver=_optional_graph_resolver,
@@ -7571,7 +7572,6 @@ def _find_semantic(
         )
         return fallback_hits
 
-    fused = bundle.fused
     vector_ranking = bundle.vector_ranking
     bm25_ranking = bundle.bm25_ranking
     keyword_ranking = bundle.keyword_ranking
@@ -7675,7 +7675,7 @@ def _find_semantic(
         )
 
     def ranked_paths() -> Iterable[str]:
-        for path, _score in fused:
+        for path, _score in bundle.in_order():
             if path in seen:
                 continue
             seen.add(path)
@@ -7706,7 +7706,7 @@ def _find_semantic(
     if (
         select_pages is not None and not may_rerank
         and not any((types, projects, tags, speakers, file_types, exclude_file_types))
-        and all(bundle.ranking_pages.get(path) is not None for path, _score in fused)
+        and bundle.every_fused_page_has_row()
     ):
         prefix = []
         for path in paths:

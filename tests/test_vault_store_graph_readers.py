@@ -2576,6 +2576,92 @@ def test_store_hub_ranking_reads_yaml_only_for_selected_pages(stored, writer, ca
     assert larger["yaml_decodes"] <= sample["yaml_decodes"], (sample, larger)
 
 
+@pytest.mark.timeout(500)
+def test_a_store_hub_find_gives_every_caller_the_hits_that_ranking_its_whole_pool_gives(
+    stored, writer, monkeypatch,  # noqa: F811
+):
+    """Store-mode find ranks a hub's pool only as deep as its answer needs. Here the pool is deeper
+    than that window, and the multipliers lift insights from below the window's raw order above
+    the superseded notes that fill it. Every caller must get the hits of a pass over the whole
+    pool, and never a withheld page, including a withheld insight that would lead the answer."""
+    from exomem import find_candidates
+    from exomem.ranking_config import DEFAULT_RANKING
+
+    limit = 5
+    hub = "Knowledge Base/Notes/Hub"
+    pages, withheld_tags = {}, {}
+
+    def page(rel, kind, tag, day, body):
+        pages[rel] = (
+            f"---\ntitle: {PurePosixPath(rel).stem}\ntype: {kind}\nupdated: {day}\n"
+            + ("status: superseded\n" if kind == "note" and "Superseded" in rel else "")
+            + f"tags: [{tag}]\n---\n# {PurePosixPath(rel).stem}\n\n{body}\n"
+        ).encode()
+        withheld_tags[rel] = tag
+
+    # Newest first in the keyword lane, and a second mention ranks the superseded notes first in
+    # BM25: they fill the raw order past the window, in cohorts that no caller withholds.
+    window = max(limit * DEFAULT_RANKING.candidate_multiplier, DEFAULT_RANKING.candidate_floor)
+    superseded = window + 10
+    for n in range(superseded):
+        page(f"{hub}/Superseded-{n:03d}.md", "note", f"cohort-{6 + n % 4}", f"2026-06-{28 - n % 28:02d}",
+             "The lantern, the lantern again, as [[Lantern Claim]] says.")
+    insights = []
+    for n in range(24):
+        rel = f"{hub}/Insight-{n:03d}.md"
+        insights.append(rel)
+        # The first four sit in the cohort that every restricted caller withholds.
+        page(rel, "insight", "cohort-0" if n < 4 else f"cohort-{6 + n % 4}", f"2026-04-{28 - n:02d}",
+             "The lantern, as [[Lantern Claim]] says.")
+    for n in range(80):
+        page(f"{hub}/Note-{n:03d}.md", "note", f"cohort-{n % 6}", f"2026-02-{28 - n % 28:02d}",
+             "The keeper wrote a long entry about the weather, the tide, the boats and the lantern, "
+             "as [[Lantern Claim]] says.")
+    write.commit(writer, put(CLAIM, PAGES[CLAIM].encode()))
+    write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "hub", puts=tuple(
+        write.PagePut(rel, body) for rel, body in pages.items()
+    )))
+    restrict_external(stored, 'tags: ["cohort-0"]')
+    scope = stored / "Knowledge Base/_Governance/scopes/secret.yaml"
+    collect, oracle_runs = find_candidates.collect_candidates, []
+
+    def ranking_the_whole_pool(*args, **kwargs):
+        oracle_runs.append(1)
+        return collect(*args, **{**kwargs, "bounded_ranking": False})
+
+    def answer(caller, whole_pool):
+        find.reset_result_cache()
+        with pytest.MonkeyPatch.context() as patch:
+            if whole_pool:
+                patch.setattr(find_candidates, "collect_candidates", ranking_the_whole_pool)
+            with library_scope(), request_scope(EXTERNAL) if caller != "owner" else contextlib.nullcontext():
+                return find.find(stored, query="lantern", relation_of=CLAIM, limit=limit)
+
+    # Most withheld keeps six of the ten cohorts out, so its admitted pool still exceeds the window.
+    selectors = {"owner": 0, "few withheld": 1, "most withheld": 6, "homonym": 1}
+    twin = "Knowledge Base/Notes/Hidden/Insight-000.md"
+    for caller, cohorts in selectors.items():
+        withheld = {f"cohort-{index}" for index in range(cohorts)}
+        scope.write_text(scope.read_text().split("tags:")[0] + f"tags: {json.dumps(sorted(withheld))}\n")
+        if caller == "homonym":
+            # A withheld namesake of an answer page, newer and more on topic than every page above.
+            page(twin, "insight", "cohort-0", "2026-07-01", "The lantern, the lantern, as [[Lantern Claim]] says.")
+            write.commit(writer, put(twin, pages[twin]))
+        bounded, runs = answer(caller, whole_pool=False), len(oracle_runs)
+        whole = answer(caller, whole_pool=True)
+        assert len(oracle_runs) > runs, "the comparison pass ran, or this test compares an answer with itself"
+
+        assert [hit.path for hit in bounded] == [hit.path for hit in whole], caller
+        assert bounded == whole, caller
+        assert len(bounded) == limit, caller
+        if caller != "owner":
+            assert not {hit.path for hit in bounded} & {
+                rel for rel, tag in withheld_tags.items() if tag in withheld
+            }, caller
+        # The answer comes from below the window's raw order, or this test proves nothing.
+        assert {hit.path for hit in bounded} <= set(insights) | {twin}, caller
+
+
 def test_a_stores_ordering_rows_equal_its_full_ranking_rows_field_for_field(stored, writer):  # noqa: F811
     """Find orders its whole candidate pool from slim rows; each field they hold or decode on demand
     must be the full ranking row's, including a status that is not a plain string."""
