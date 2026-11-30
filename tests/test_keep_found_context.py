@@ -227,26 +227,31 @@ def test_a_reply_the_budget_cut_names_the_blocks_the_subject_and_the_call_that_f
     assert "task context" in reply["say"] and '"Cargo Sled"' in reply["say"] and "continuity" in reply["say"]
 
 
-LONG_TITLE = "Annelise Marguerite Vandenbroucke Oyelaran-Castellanos"
+LONG_TITLES = (
+    "Annelise Marguerite Vandenbroucke Oyelaran-Castellanos",
+    "Bartholomew Ignatius Fairweather-Montgomery Okonkwo",
+    "Constance Evangeline Whitcombe-Harrington Lindqvist",
+)
 
 
-def test_a_long_subject_title_reaches_the_refresh_call_whole(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The follow-up used to drop a subject whose quoted title did not fit `say`, so the refresh lost its focus."""
+def test_long_subject_titles_reach_the_refresh_call_whole(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The follow-up used to drop subjects whose quoted titles did not fit `say`, so the refresh lost its focus. It
+    then pointed a turn too long for `args` at `args` the reply left out."""
     monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
     _seed_structure(vault)
-    _write(
-        vault / "Knowledge Base" / "Entities" / "People" / f"{LONG_TITLE}.md",
-        f"---\ntype: entity\nentity_type: person\nstatus: active\n---\n\n# {LONG_TITLE}\n\n## Summary\n\nA rope-access instructor.\n",
-    )
+    for title in LONG_TITLES:
+        _write(
+            vault / "Knowledge Base" / "Entities" / "People" / f"{title}.md",
+            f"---\ntype: entity\nentity_type: person\nstatus: active\n---\n\n# {title}\n\n## Summary\n\nA rope-access instructor.\n",
+        )
     _built(vault).close()
     lexstore.ensure_fresh(vault)
-    turn = f"What does {LONG_TITLE} teach?"
-    for stage in ("working_set.task_context", "working_set.positions", "working_set.profiles"):
-        _starve(monkeypatch, stage)
+    turn = f"What do {LONG_TITLES[0]}, {LONG_TITLES[1]} and {LONG_TITLES[2]} teach?"
+    _starve(monkeypatch, "working_set.task_context")
     reply = _activate_within(vault, 50, caller=MCP_OWNER, max_chars=8000, turn=turn)[0]["next_action"]
 
     assert reply["state"] == "task_refresh"
-    assert reply["args"]["conversation"] == {"focus": LONG_TITLE}
+    assert sorted(reply["args"]["conversation"]["focus"].split(", ")) == sorted(LONG_TITLES)
     assert len(reply["say"]) <= read_next_action.MAX_CHARS
 
     # A turn too long to repeat in `args` leaves them out, so the text must not send the agent to them.
