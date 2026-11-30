@@ -100,6 +100,14 @@ not start an older release over a possibly migrated state root. Supervisor or
 host restarts interrupt public connections and require normal client
 reconnection.
 
+A failure after the stop and before promotion keeps a running standby, and the
+handoff record shows `"standby": "retained"`. The `pending` record names the
+step that failed in `failed_step`. `--resume` repeats the stop proof and any
+migrator, then promotes that standby, recorded as `promoted_retained`. A
+retained standby that exited or lost cutover readiness is discarded, and the
+resume starts the target cold, recorded as `cold:<reason>`. A failed promotion
+or a supervisor shutdown stops the retained standby.
+
 A handoff that is taking minutes is not the same thing as a failed one. Read
 `--status` before reaching for `--resume`: a transition still in flight reports
 `phase: upgrading` with a `transition` id and a `pending` record naming the

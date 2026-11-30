@@ -1257,6 +1257,12 @@ class _StandbyRuntime(_Runtime):
         self.standby_failure = None
         self.migration = (False, "declared_none")
         self.promoted = None
+        # None, "warm" while the candidate runs, or "exited" once it died on its own.
+        self.standby_state = None
+
+    @property
+    def standby_alive(self):
+        return self.standby_state == "warm"
 
     async def start_standby(self, target, timeout):
         self.events.append("start-standby")
@@ -1265,12 +1271,19 @@ class _StandbyRuntime(_Runtime):
             raise TimeoutError("standby warm budget expired")
         if self.standby_failure == "spawn":
             raise RuntimeError("standby could not be spawned")
+        self.standby_state = "warm"
         return "standby-upstream"
+
+    async def retained_standby(self, target):
+        if self.standby_state == "exited":
+            return None, "exited"
+        return ("standby-upstream", None) if self.standby_alive else (None, None)
 
     async def discard_standby(self, timeout=10):
         self.events.append("discard-standby")
         if self.standby_failure == "cleanup":
             raise TimeoutError("candidate exit was not proven")
+        self.standby_state = None
 
     def migration_required(self, target):
         return self.migration
@@ -1278,6 +1291,7 @@ class _StandbyRuntime(_Runtime):
     async def promote_standby(self, *, migrated, timeout):
         self.events.append("promote")
         assert self.pid == 0, "promotion overlapped the previous worker"
+        self.standby_state = None
         self.promoted = migrated
         self.pid = 200
         # As the real runtime does: the record is retained as soon as the
@@ -1501,12 +1515,23 @@ def test_an_owned_forward_over_the_stop_allowance_blocks_migration_and_promotion
             assert manager.records.pending()["worker_pid"] == runtime.pid == 100
             assert manager.records.active() is None
             assert ingress.events[-1] == "unavailable"
+            # The standby never owned state, so it waits for the resume, and
+            # the status names the step to fix before resuming.
+            assert result["handoff"]["standby"] == "retained"
+            assert "discard-standby" not in runtime.events
+            assert manager.status()["pending"]["failed_step"] == "stopping"
             release.set()
             await asyncio.to_thread(worker.join)
             resumed = await manager.upgrade(None, resume=True)
             assert resumed["ok"]
             assert runtime.pid == 200
-            assert "migrate" in runtime.events and "start" in runtime.events
+            # The resume repeats the stop proof and the migrator, then promotes
+            # the same standby: no second warm and no cold start.
+            assert runtime.events.count("start-standby") == 1
+            assert "start" not in runtime.events
+            assert runtime.events[-3:] == ["stop", "migrate", "promote"]
+            assert runtime.promoted is True
+            assert resumed["handoff"]["standby"] == "promoted_retained"
             assert manager.records.pending() is None
         finally:
             release.set()
@@ -1525,6 +1550,134 @@ def test_a_failed_promotion_retains_recovery_state_and_stops_every_owned_process
         assert runtime.events[-1] == "stop"
         assert manager.records.pending()["phase"] == "failed"
         assert ingress.events[-1] == "unavailable"
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("failed_step", ["migrating", "collections-rerun"])
+def test_a_resume_after_a_state_migration_re_proves_the_retained_standby(tmp_path, failed_step):
+    """The retained standby warmed against the state before the migration.
+
+    Promoting it with the cheap checkpoint comparison would serve a snapshot
+    that the migration changed, even when the resume itself has no state
+    migration left to run because the first attempt finished it.
+    """
+    async def scenario():
+        manager, ingress, runtime, target = _standby_supervisor(tmp_path)
+        runtime.migration = (True, "descriptors_changed")
+
+        def declared(requested):
+            runtime.collections_migration = {"state": "requested"}
+            return runtime.migration
+
+        async def rerun(requested):
+            runtime.events.append("rerun")
+            if runtime.failure == "rerun":
+                raise RuntimeError("the collections store is still held")
+
+        runtime.migration_required = declared
+        runtime.rerun_pending_collections = rerun
+        runtime.failure = "migrate" if failed_step == "migrating" else "rerun"
+        result = await manager.upgrade(target)
+        assert not result["ok"]
+        assert result["handoff"]["standby"] == "retained"
+        assert manager.status()["pending"]["failed_step"] == failed_step
+
+        runtime.failure = None
+        if failed_step == "collections-rerun":
+            # The first attempt's migrator finished the state migration.
+            runtime.migration = (False, "declared_none")
+        resumed = await manager.upgrade(None, resume=True)
+        assert resumed["ok"], resumed
+        assert runtime.events.count("start-standby") == 1
+        assert "start" not in runtime.events
+        assert runtime.promoted is True
+        assert resumed["handoff"]["standby"] == "promoted_retained"
+
+    asyncio.run(scenario())
+
+
+def test_a_resume_whose_retained_standby_died_starts_the_target_cold_and_says_why(tmp_path):
+    async def scenario():
+        manager, ingress, runtime, target = _standby_supervisor(tmp_path)
+        runtime.migration = (True, "descriptors_changed")
+        runtime.failure = "migrate"
+        result = await manager.upgrade(target)
+        assert result["handoff"]["standby"] == "retained"
+        # The candidate exits on its own while the transition waits for the operator.
+        runtime.standby_state = "exited"
+        runtime.failure = None
+        resumed = await manager.upgrade(None, resume=True)
+        assert resumed["ok"], resumed
+        assert "promote" not in runtime.events
+        assert runtime.events[-1] == "start" and runtime.pid == 200
+        assert resumed["handoff"]["standby"] == "cold:exited"
+
+    asyncio.run(scenario())
+
+
+def test_a_supervisor_shutdown_stops_a_retained_standby(tmp_path):
+    """The retained standby is the supervisor's child; nothing else would stop it."""
+    module = _manager()
+
+    class _ClosingIngress(_Ingress):
+        async def aclose(self):
+            self.events.append("aclose")
+
+    async def scenario():
+        ingress, runtime = _ClosingIngress(), _StandbyRuntime()
+        target = {"python": sys.executable, "version": "1.2.3"}
+        manager = module.Supervisor(
+            module.private_directory(tmp_path / "managed"),
+            initial_target=target,
+            ingress=ingress,
+            runtime=runtime,
+            identity={"unit": "sample.service", "invocation": "abc", "boot": "boot"},
+        )
+        runtime.migration = (True, "descriptors_changed")
+        runtime.failure = "migrate"
+        result = await manager.upgrade(target)
+        assert result["handoff"]["standby"] == "retained" and runtime.standby_alive
+        serving = asyncio.create_task(module.serve(manager, host="127.0.0.1", port=0))
+        async with asyncio.timeout(10):
+            while not ingress.events.count("unavailable") >= 2:
+                await asyncio.sleep(0.02)
+        serving.cancel()
+        await asyncio.gather(serving, return_exceptions=True)
+        assert not runtime.standby_alive
+        assert "discard-standby" in runtime.events
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    ("returncode", "ready", "promotable", "reason"),
+    [
+        (None, {"cutover": {"cutover_ready": True}}, True, None),
+        (-9, {"cutover": {"cutover_ready": True}}, False, "exited"),
+        (None, {"cutover": {"cutover_ready": False}}, False, "not cutover-ready"),
+    ],
+)
+def test_a_retained_standby_is_offered_only_while_it_runs_and_stays_cutover_ready(
+    tmp_path, returncode, ready, promotable, reason
+):
+    module = _manager()
+
+    class _RetainedClient(_PromotingClient):
+        async def get(self, path):
+            if path == "/health":
+                return _FakeResponse(200, {"version": "1.2.3"})
+            return _FakeResponse(200, ready)
+
+    async def scenario():
+        runtime = module.WorkerRuntime(tmp_path / "worker.sock", host="127.0.0.1", port=1)
+        assert await runtime.retained_standby({"version": "1.2.3"}) == (None, None)
+        runtime.standby = _FakeChild()
+        runtime.standby.returncode = returncode
+        runtime.standby_client = _RetainedClient()
+        client, why = await runtime.retained_standby({"version": "1.2.3"})
+        assert (client is runtime.standby_client) is promotable
+        assert why == reason
 
     asyncio.run(scenario())
 
@@ -2222,6 +2375,7 @@ class _SlowReplacementRuntime(_StandbyRuntime):
     async def promote_standby(self, *, migrated, timeout):
         self.events.append("promote")
         assert self.pid == 0, "promotion overlapped the previous worker"
+        self.standby_state = None
         self.promoted = migrated
         self.pid = 200
         # Ownership changes hands when the POST is accepted, before readiness.

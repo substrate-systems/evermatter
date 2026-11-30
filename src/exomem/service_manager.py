@@ -445,6 +445,10 @@ class Supervisor:
         #: The exit status of the last serving worker that exited on its own;
         #: None until one has.
         self.last_exit_code: int | None = None
+        #: Whether a state migration ran after the current standby warmed. A
+        #: standby retained across a failed attempt keeps this, so its
+        #: promotion re-proves the snapshot even when the resume migrates nothing.
+        self._standby_saw_migration = False
 
     def _replacement_budget(self) -> float:
         """How long a replacement may take to report ready with nothing serving."""
@@ -584,10 +588,9 @@ class Supervisor:
         """
         if resume:
             # A recorded transition has already stopped its worker; there is
-            # nothing left to warm beside.
-            return self._environment_notes(
-                {"standby": "unsupported", "reason": "resuming a recorded transition"}
-            ), None
+            # nothing left to warm beside. Only a standby that an earlier
+            # attempt of this transition retained can still be promoted.
+            return await self._reuse_retained_standby(target)
         if not getattr(self.runtime, "standby_capable", False):
             return self._environment_notes(
                 {"standby": "unsupported", "reason": "target release has no standby mode"}
@@ -615,6 +618,31 @@ class Supervisor:
                 }
             ), None
         return self._environment_notes({"standby": "ready"}), standby
+
+    async def _reuse_retained_standby(
+        self, target: dict[str, Any]
+    ) -> tuple[dict[str, Any], Any]:
+        """Offer a resume the standby a failed attempt kept, or record why it starts cold.
+
+        A retained standby that exited or lost cutover readiness is discarded,
+        and the handoff record names the reason as `cold:<reason>`.
+        """
+        retained = getattr(self.runtime, "retained_standby", None)
+        client, reason = (None, None) if retained is None else await retained(target)
+        if client is not None:
+            return self._environment_notes({"standby": "retained"}), client
+        if reason is None:
+            # Nothing was retained: the attempt had no standby, or this
+            # supervisor restarted since and its standby went with it.
+            return self._environment_notes(
+                {"standby": "unsupported", "reason": "resuming a recorded transition"}
+            ), None
+        self._standby_saw_migration = False
+        if not await self._discard_standby("retained"):
+            return self._environment_notes(
+                {"standby": "discard_failed", "reason": f"retained standby {reason}"}
+            ), None
+        return self._environment_notes({"standby": f"cold:{reason}"}), None
 
     async def _discard_standby(self, candidate: Any) -> bool:
         """Stop a candidate without ever signalling the worker that is serving.
@@ -709,10 +737,25 @@ class Supervisor:
             # still serving. The transition is in progress from here, which is
             # what a polling operator has to be able to see.
             self.phase = "upgrading"
+            if not resume:
+                self._standby_saw_migration = False
             if cleanup:
                 handoff, standby = {"standby": "unsupported", "reason": "current-runtime upload cleanup required"}, None
+                # The cleanup path promotes nothing, so a retained standby has no use.
+                if resume and not await self._discard_standby("retained"):
+                    handoff = {"standby": "discard_failed", "reason": "retained standby not needed"}
             else:
                 handoff, standby = await self._warm_standby(target, resume=resume)
+            reused = handoff.get("standby") == "retained"
+            if resume and handoff.get("standby") == "discard_failed":
+                # Nothing serves on a resume, and a cold start beside a standby
+                # whose exit is unproven would run two workers.
+                self.phase = "recovery-required"
+                return {
+                    "ok": False,
+                    "error": "the retained standby's exit is unproven; resume required",
+                    "handoff": handoff,
+                }
             if handoff.get("standby") in {"discarded", "discard_failed"}:
                 # A rejected candidate must not turn a serving worker into a cold start.
                 self.phase = "ready"
@@ -755,6 +798,10 @@ class Supervisor:
                     }
             compatibility_refused = False
             cutover_started = False
+            # A standby offered promotion may already own state; before that it owns nothing.
+            promoting = False
+            # The collections rerun keeps the record's `migrating` phase; this names it on failure.
+            rerunning = False
             try:
                 # The separate readiness budget starts after the stop and offline preparation.
                 cutover = Deadline(deadline.remaining(CUTOVER_SECONDS))
@@ -803,6 +850,8 @@ class Supervisor:
                     }
                     if migrate or collections:
                         self.records.phase("migrating", worker_pid=0)
+                        if migrate and standby is not None:
+                            self._standby_saw_migration = True
                         try:
                             await self.runtime.migrate(
                                 target, timeout=deadline.remaining(MIGRATION_SECONDS)
@@ -814,10 +863,12 @@ class Supervisor:
                 # Outside the cutover budget: its one rerun first waits out a lease TTL.
                 rerun = getattr(self.runtime, "rerun_pending_collections", None)
                 if rerun is not None and collections:
+                    rerunning = True
                     try:
                         await rerun(target)
                     finally:
                         self._collections_note(handoff)
+                    rerunning = False
                 # Nothing is serving from here, and no rollback remains: the only
                 # question left is whether the replacement becomes ready, so it
                 # gets the same window a cold start gets. Ending the wait sooner
@@ -830,15 +881,22 @@ class Supervisor:
                 replacement_budget = self._replacement_budget()
                 if standby is not None:
                     self.records.phase("promoting", worker_pid=0)
+                    promoting = True
                     # Only a state migration makes promotion re-run the whole
                     # source proof. The collections step writes the store, its
                     # marker and replica, the state manifest's descriptor and
                     # the coordinator's fence, none of which a graph snapshot
-                    # proves, so it keeps the cheap checkpoint comparison.
+                    # proves, so it keeps the cheap checkpoint comparison. A
+                    # retained standby also re-proves after a migration that
+                    # an earlier attempt ran.
                     client, promotion = await self.runtime.promote_standby(
-                        migrated=migrate, timeout=replacement_budget
+                        migrated=migrate or self._standby_saw_migration,
+                        timeout=replacement_budget,
                     )
+                    self._standby_saw_migration = False
                     handoff["promotion"] = promotion
+                    if reused:
+                        handoff["standby"] = "promoted_retained"
                 else:
                     self.records.phase("starting", worker_pid=0)
                     client = await self.runtime.start(target, timeout=replacement_budget)
@@ -886,7 +944,24 @@ class Supervisor:
                     }
                 self.phase = "recovery-required"
                 self.ingress.unavailable()
-                await self._discard_standby(standby)
+                # The step that failed, before `failed` replaces the phase. A
+                # resume that fails before its first step keeps the earlier one.
+                pending = self.records.pending() or {}
+                failed_step = "collections-rerun" if rerunning else pending.get("phase")
+                if failed_step == "failed":
+                    failed_step = pending.get("failed_step")
+                if (
+                    standby is not None
+                    and not promoting
+                    and getattr(self.runtime, "standby_alive", False)
+                ):
+                    # Never offered promotion, it owns no state, so a resume
+                    # can promote it without a second warm. A shutdown
+                    # discards it with every other owned process.
+                    handoff["standby"] = "retained"
+                else:
+                    await self._discard_standby(standby)
+                    self._standby_saw_migration = False
                 # A promotion that was accepted before the failure is the single
                 # most useful fact for whoever resumes: it says the state was
                 # handed over, so the next start is a restart, not a rollback.
@@ -911,7 +986,9 @@ class Supervisor:
                     handoff["replacement_waiting"] = waiting
                 # Error text from subprocesses can contain configuration or
                 # vault content. Retain phase and identity, not arbitrary text.
-                self.records.phase("failed", worker_pid=self.runtime.pid)
+                self.records.phase(
+                    "failed", worker_pid=self.runtime.pid, failed_step=failed_step
+                )
                 try:
                     await self.runtime.stop(timeout=5)
                 except Exception:  # noqa: BLE001 - never claim an unproven process exit
@@ -1294,7 +1371,9 @@ class WorkerRuntime:
     """Own every state-touching child through stop, migration and readiness.
 
     At most two owned worker trees exist at once: the one serving and, during an
-    upgrade, the childless standby warming beside it. Retiring the serving
+    upgrade, the childless standby warming beside it. A failure before promotion
+    may retain that standby until a resume promotes it or a shutdown stops it.
+    Retiring the serving
     worker proves every descendant has exited, excluding only that standby.
     Only one of them ever owns state, and promotion is the single moment that
     changes.
@@ -2135,6 +2214,39 @@ class WorkerRuntime:
             except (httpx.HTTPError, TimeoutError, ValueError):
                 pass
             await asyncio.sleep(min(0.1, deadline.remaining(0.1)))
+
+    @property
+    def standby_alive(self) -> bool:
+        """Whether a standby process is still running; it owns no state before promotion."""
+        return self.standby is not None and self.standby.returncode is None
+
+    async def retained_standby(
+        self, target: dict[str, Any], timeout: float = 5.0
+    ) -> tuple[Any, str | None]:
+        """The standby a failed attempt kept, while it still reports cutover readiness.
+
+        Returns its client, or None and the reason it cannot be promoted. Returns
+        None and None when no standby was retained.
+        """
+        import httpx
+
+        if self.standby is None:
+            return None, None
+        if self.standby.returncode is not None:
+            return None, "exited"
+        if self.standby_client is None:
+            return None, "unreachable"
+        try:
+            async with asyncio.timeout(timeout):
+                payload = await self._probe(self.standby_client, target)
+        except (httpx.HTTPError, TimeoutError, ValueError):
+            return None, "unreachable"
+        except RuntimeError:
+            # `_probe` raises this only for a standby serving another release.
+            return None, "different release"
+        if (payload.get("cutover") or {}).get("cutover_ready") is not True:
+            return None, "not cutover-ready"
+        return self.standby_client, None
 
     async def discard_standby(self, timeout: float = 10) -> None:
         """Stop the candidate's tree without touching the serving worker's."""
