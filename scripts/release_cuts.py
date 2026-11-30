@@ -20,7 +20,6 @@ from pathlib import Path
 from urllib.parse import quote
 
 import release_evidence as evidence
-import user_notes
 from check_release_pr_files import _extra_files, unreleased_changes, version_updates
 
 # These names are the controller's closed GitHub protocol, not product vocabulary.
@@ -700,6 +699,9 @@ def reconcile_files(root: Path, record: dict, notes: str) -> None:
     except subprocess.TimeoutExpired:
         failure = "the notes step timed out"
     if failure is None:
+        # Imported here: `verify-tag` runs this file alone, copied out of the checkout without its siblings.
+        import user_notes
+
         try:
             released = json.loads(answer.stdout)
             if not all(isinstance(name, str) and user_notes.is_note_path(name) for name in released["released"]):
