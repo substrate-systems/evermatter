@@ -235,6 +235,28 @@ def test_a_collection_without_a_folded_key_keeps_its_plan_and_the_trigger_starts
     assert store.connection.execute("SELECT 1 FROM store_meta WHERE key LIKE ?", (title_index_failure.PREFIX + "%",)).fetchone() is None
 
 
+def test_the_trigger_reads_the_store_in_a_fixed_number_of_statements(store, monkeypatch):
+    """Defect: the once-per-handle check reads each collection separately, so a store with many collections makes
+    the serving thread run a statement per collection on every restart."""
+    derive_title_folds(monkeypatch)
+    statements = []
+    store.connection.set_trace_callback(statements.append)
+
+    def check_count():
+        statements.clear()
+        assert index_migrations.folded_due(store.connection)
+        return len(statements)
+
+    for cid, name in ((CID, "Archive"), (OTHER, "Annex")):
+        create(store, cid, name)
+        add(store, cid, "First")
+    first_count = check_count()
+    create(store, TWIN, "Stacks")
+    add(store, TWIN, "First")
+    create(store, "7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d", "Plain", title_lookup=False)
+    assert check_count() == first_count
+
+
 def test_a_folded_plan_builds_beside_writes_and_leaves_a_store_that_passes_its_checks(store, monkeypatch, tmp_path):
     """Defect: a store carrying a folded key fails its integrity or snapshot checks, drops a row written during the
     build, or builds a key under another Unicode database than the one it records."""

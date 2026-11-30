@@ -2667,6 +2667,7 @@ class StoreServer:
         from ..governance import principal
         from . import capability, index_migrations, reference_index
         from .preview import _mutate, preview_store
+        from .typed_storage import TypedStorageError
 
         if self.runtime is None or self._idle_released() or not capability.records_summary_enabled(self.root):
             return IMPORT_IDLE_SECONDS
@@ -2689,7 +2690,7 @@ class StoreServer:
         if self._folds_checked is not self.runtime._handle:
             # Once per writer handle, like the seeding above: a collection whose manifest derives a folded
             # key that its ready plan lacks gets a targeted build, which the batches below then advance. A
-            # build that ends starts the next one itself, so this plain read is the only per-handle cost.
+            # build that ends starts the next one itself, so this one read is the only per-handle cost.
             try:
                 handle = self.runtime._handle
                 with connection.store_reader(self.runtime.path, self.runtime.reader_pool()) as reader:
@@ -2697,7 +2698,13 @@ class StoreServer:
                 if folded:
                     with principal.library_scope(), preview_store(self.root, self.runtime) as writer:
                         for collection_id in folded:
-                            _mutate(self.root, writer.begin_folded_build, collection_id)
+                            try:
+                                _mutate(self.root, writer.begin_folded_build, collection_id)
+                            except (ValueError, KeyError, TypeError, TypedStorageError):
+                                # This collection's own data refused the build. It is skipped until the next
+                                # writer handle, and the others still start theirs and the backfill below runs.
+                                logger.warning("folded index build of %s could not start; skipping it for this writer "
+                                               "handle", collection_id, exc_info=True)
                         handle = writer.handle
                 self._folds_checked = handle
             except Exception:  # noqa: BLE001 - a store that cannot check now is retried next tick

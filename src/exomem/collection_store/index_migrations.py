@@ -64,6 +64,11 @@ def _key(key):
             **({"fold": key.fold, "unicode": key.unicode_version} if key.fold is not None else {})}
 
 
+def _is_folded(index) -> bool:
+    """Whether a decoded descriptor index is a folded one."""
+    return any("fold" in key for key in index["keys"])
+
+
 def _folded_spec(index):
     (key,) = index["keys"]
     # nosemgrep: ep-word-set -- The persisted projection wire fixes a folded key's parts.
@@ -120,7 +125,7 @@ def _plan(cid, generation, encoded, *, connection=None, published=False, payload
         if payload.encoding != typed_storage.TYPED_V2:
             raise typed_storage.TypedStorageError("native query requires a native payload descriptor")
     # A folded index is the store's own: it bypasses the declaration validator, which refuses a `fold` key.
-    folded = [index for index in raw["indexes"] if any("fold" in key for key in index["keys"])]
+    folded = [index for index in raw["indexes"] if _is_folded(index)]
     definitions = {index["name"]: {"keys": index["keys"]} for index in raw["indexes"] if index not in folded}
     if len(definitions) + len(folded) != len(raw["indexes"]):
         raise ValueError("duplicate query projection index")
@@ -468,8 +473,11 @@ def _manifest_data(conn, collection_id):
     return vault.parse_frontmatter(text, strict=True)[0]
 
 
+FOLD_SOURCE_KEY = "title_lookup"  # The manifest schema fixes this key; ``derived_folds`` reads only it.
+
+
 def derived_folds(data) -> tuple[IndexSpec, ...]:
-    """The folded indexes that a manifest's ``title_lookup`` derives for its native plan.
+    """The folded indexes that a manifest's ``FOLD_SOURCE_KEY`` derives for its native plan.
 
     Release N derives none, so the targeted build trigger finds nothing on a real manifest. The next
     release returns ``query_indexes.folded_index`` of the declared title field here.
@@ -477,38 +485,57 @@ def derived_folds(data) -> tuple[IndexSpec, ...]:
     return ()
 
 
+def _identity(key):
+    """What a build must hold for a folded key: its field, fold and the Unicode version that built it."""
+    return key.field, key.fold, key.unicode_version
+
+
 def _folded_keys(plan):
-    return {(key.field, key.fold, key.unicode_version) for index in plan.indexes for key in index.keys
-            if key.fold is not None}
+    return {_identity(key) for index in plan.indexes for key in index.keys if key.fold is not None}
+
+
+def _absent(wanted, held) -> tuple[IndexSpec, ...]:
+    """The wanted folded indexes whose key ``held`` lacks. A key under another Unicode version counts as lacking:
+    the build folds every key again."""
+    return tuple(index for index in wanted if _identity(index.keys[0]) not in held)
 
 
 def _missing_folds(conn, collection_id, data):
-    """The derived folded indexes that the ready native plan lacks, or none when it has no native plan.
-
-    A key with another Unicode version counts as missing: the build folds every key again.
-    """
+    """The derived folded indexes that the ready native plan lacks, or none when it has no native plan."""
     from .native_projections import NativeProjectionPlan
 
     wanted = derived_folds(data)
     ready = ready_plan(conn, collection_id) if wanted else None
     if not isinstance(ready, NativeProjectionPlan):
         return ()
-    held = _folded_keys(ready)
-    return tuple(index for index in wanted if (index.keys[0].field, index.keys[0].fold, index.keys[0].unicode_version)
-                 not in held)
+    return _absent(wanted, _folded_keys(ready))
 
 
 def folded_due(conn) -> tuple[str, ...]:
     """The collections whose manifest derives a folded key that the ready native plan lacks.
 
-    One plain read for the serving store thread, taken once per writer handle: a collection that
-    has no ready native plan is converted by its own build, not by this one. A manifest that does
-    not parse derives nothing; a governed revise repairs it.
+    One statement reads the current manifest and the ready plan of every collection that declares
+    ``FOLD_SOURCE_KEY``, however many collections the store holds, and each manifest is parsed once.
+    The text match only bounds that read: a manifest that names the key without declaring it derives
+    nothing. Only a native plan carries a folded key, so a collection without a ready native plan is
+    left out and its own build converts it. A manifest or plan that cannot be read derives nothing here,
+    so one damaged collection never hides another; ``begin_folded`` reads the plan again, under its
+    hash check, before it builds.
     """
     due = []
-    for (collection_id,) in conn.execute("SELECT collection_id FROM collections ORDER BY collection_id").fetchall():
+    for collection_id, text, encoded in conn.execute(
+            "SELECT c.collection_id,m.manifest_text,p.plan_json FROM collections c "
+            "JOIN collection_manifests m ON m.collection_id=c.collection_id AND m.manifest_version=c.manifest_version "
+            "JOIN query_projection_mappings p ON p.collection_id=c.collection_id AND p.state='ready' "
+            "WHERE c.encoding=? AND instr(m.manifest_text,?)>0 ORDER BY c.collection_id",
+            (typed_storage.TYPED_V2, FOLD_SOURCE_KEY)).fetchall():
         try:
-            if _missing_folds(conn, collection_id, _manifest_data(conn, collection_id)):
+            wanted = derived_folds(vault.parse_frontmatter(text, strict=True)[0])
+            if not wanted:
+                continue
+            raw = json.loads(encoded)
+            held = {_identity(key) for index in raw["indexes"] if _is_folded(index) for key in _folded_spec(index).keys}
+            if raw["version"] == 2 and _absent(wanted, held):
                 due.append(collection_id)
         except (ValueError, KeyError, TypeError):
             continue

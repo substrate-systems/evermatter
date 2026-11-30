@@ -80,6 +80,7 @@ from exomem.collection_store import (
 )
 from exomem.collection_store.connection import CollectionStoreError
 from exomem.collection_store.query_indexes import folded_index
+from exomem.collection_store.writer import CollectionWriter
 from exomem.governance import egress
 from exomem.governance.principal import RequestPrincipal, owner_principal, request_scope
 from exomem.lease_coordinator import SQLiteLeaseStore
@@ -830,12 +831,17 @@ def test_the_service_builds_a_revised_rollup_and_publishes_the_summary_page(serv
     _until(lambda: published(root / path, "rollups:"))
 
 
+TITLED = sqlite_text(manifest_text().replace("lifecycle: active\n", "lifecycle: active\ntitle_lookup:\n  field: title\n"))
+
+
 @pytest.fixture
 def derived_title_fold(monkeypatch):
     """Stand in for the release that derives a folded title key from a manifest; this release derives none."""
-    monkeypatch.setattr(index_migrations, "derived_folds", lambda data: (folded_index("title"),))
+    monkeypatch.setattr(index_migrations, "derived_folds",
+                        lambda data: (folded_index("title"),) if index_migrations.FOLD_SOURCE_KEY in data else ())
 
 
+@pytest.mark.parametrize("service", [TITLED], indirect=True)
 def test_the_serving_tick_gives_a_store_the_folded_key_its_manifest_derives(derived_title_fold, service):
     """Defect: the targeted build never runs on the serving store thread, so a store whose manifest derives a
     folded key keeps its old plan and the lookup that needs the key stays unavailable."""
@@ -845,6 +851,46 @@ def test_the_serving_tick_gives_a_store_the_folded_key_its_manifest_derives(deri
         return plan is not None and any(key.fold for index in plan.indexes for key in index.keys)
 
     _until(folded, seconds=30)
+
+
+@pytest.fixture
+def refused_folded_build(monkeypatch):
+    """Make the collection C refuse its folded build, as one whose own data cannot be read does."""
+    refused = []
+    begin = CollectionWriter.begin_folded_build
+
+    def begin_or_refuse(self, collection):
+        if collection == CID:
+            refused.append(collection)
+            raise collections.CollectionError("INVALID_MANIFEST", "this collection cannot start the build")
+        return begin(self, collection)
+
+    monkeypatch.setattr(CollectionWriter, "begin_folded_build", begin_or_refuse)
+    return refused
+
+
+@pytest.mark.parametrize("service", [TITLED], indirect=True)
+def test_a_collection_whose_folded_build_cannot_start_leaves_the_other_backfills_running(
+        derived_title_fold, refused_folded_build, service):
+    """Defect: one collection that refuses its folded build ends every tick early, so no other collection's
+    derived state ever advances."""
+    root = service.root
+    _until(lambda: refused_folded_build)
+    activity = "77777777-7777-4777-8777-777777777777"
+    path = manifest_path().replace("Work", "Activity")
+    text = sqlite_text(manifest_text().replace(CID, activity).replace("title: Work", "title: Activity")
+                        .replace("    count: {type: integer}\n", "    count: {type: integer}\n    day: {type: date}\n"))
+    call(root, "record_memory", action="create", manifest_path=path, manifest_text=text, why="activity")
+    call(root, "record_memory", action="append", collection=activity, item={"title": "a", "day": "2026-10-01",
+                                                                            "count": 3}, why="row")
+    guards = call(root, "record_memory", action="inspect", collection=activity)["lifecycle_guards"]
+    rollup = "rollups:\n  daily:\n    bucket: day\n    timestamp: day\n    values:\n      count: [sum]\n"
+    call(root, "record_memory", action="revise", collection=activity, manifest_text=text.removesuffix("---\n")
+         + rollup + "---\n", why="daily rollup", **guards)
+    daily = {"version": 1, "group_by": [{"field": "day", "bucket": "day"}],
+             "aggregates": {"total": {"op": "sum", "field": "count"}}, "mode": "explain"}
+    _until(lambda: call(root, "record_memory", action="query", collection=activity,
+                        query=daily)["plan"]["strategy"] == "rollup", seconds=30)
 
 
 def test_the_release_lever_stops_the_service_building_derived_state(service, monkeypatch):
