@@ -787,6 +787,8 @@ class Drainer:
         self._capacity_retry_at = 0.0
         self._condition = threading.Condition()
         self._stop = threading.Event()
+        #: When this drainer's loop started; the head wait counts no time before it, so downtime never ends a save.
+        self._run_started = time.time()
         self._thread: threading.Thread | None = None
         self._starting = False
         #: Open saves, or None while unknown: a store that could not be read counts as non-empty.
@@ -837,6 +839,7 @@ class Drainer:
                 log.warning("write intake could not read its store at start; the backlog is unknown", exc_info=True)
             with self._condition:
                 if not self._stop.is_set():
+                    self._run_started = time.time()
                     thread = threading.Thread(
                         target=contextvars.Context().run, args=(self._loop,), name="exomem-write-intake", daemon=True,
                     )
@@ -1281,7 +1284,7 @@ class Drainer:
             return math.inf
         if isinstance(claimed, float):
             return claimed
-        _apply(self.vault_root, claimed, stop=self._stop)
+        _apply(self.vault_root, claimed, stop=self._stop, run_started=self._run_started)
         self._refresh_open()
         return None
 
@@ -1410,18 +1413,22 @@ def command_named(name: str) -> Any:
     return None
 
 
-def _apply(vault_root: Path, claim: _Claim, *, stop: threading.Event | None = None) -> None:
+def _apply(
+    vault_root: Path, claim: _Claim, *, stop: threading.Event | None = None, run_started: float = 0.0,
+) -> None:
     """Replay one claimed save in a fresh context and record its outcome."""
-    contextvars.Context().run(_apply_in_context, vault_root, claim, stop)
+    contextvars.Context().run(_apply_in_context, vault_root, claim, stop, run_started)
 
 
-def _apply_in_context(vault_root: Path, claim: _Claim, stop: threading.Event | None = None) -> None:
+def _apply_in_context(
+    vault_root: Path, claim: _Claim, stop: threading.Event | None = None, run_started: float = 0.0,
+) -> None:
     outcome = _replay(vault_root, claim, stop=stop)
     if outcome[0] == APPLIED:
         _with_store_retry(lambda: _finish_applied(vault_root, claim, outcome[1]))
         _prune_applied(vault_root)
     elif outcome[0] == QUEUED:
-        if not _with_store_retry(lambda: _requeue(vault_root, claim, outcome[1])):
+        if not _with_store_retry(lambda: _requeue(vault_root, claim, outcome[1], run_started=run_started)):
             _with_store_retry(lambda: _finish_failed(vault_root, claim, *_gave_up(claim, outcome[1])))
     else:
         _with_store_retry(lambda: _finish_failed(vault_root, claim, *outcome[1:]))
@@ -1578,10 +1585,12 @@ def invoke_in_background(principal: Any, descriptor: Any, command: Any, /, *args
         return writer_lease.invoke_command(command, *args, **kwargs)
 
 
-def _requeue(vault_root: Path, claim: _Claim, code: str) -> bool:
+def _requeue(vault_root: Path, claim: _Claim, code: str, *, run_started: float = 0.0) -> bool:
     """Queue the claim again after a retryable refusal; False, leaving it applying, once the head wait has passed.
 
     The head wait starts at the first retryable refusal. Order is strict, so only the head save requeues.
+    It counts only time this drainer ran with the save at the head: a stored start from before the
+    service last started counts from that start, so sleep or a stopped service never ends a save.
     """
     delay = min(MAX_BACKOFF_SECONDS, FIRST_BACKOFF_SECONDS * 2 ** max(0, claim.attempts - 1))
     now = time.time()
@@ -1589,7 +1598,7 @@ def _requeue(vault_root: Path, claim: _Claim, code: str) -> bool:
         _add_held_since(conn)
         held = conn.execute("SELECT held_since FROM intake WHERE id = ? AND state = ? AND generation = ?",
                             (claim.id, APPLYING, claim.generation)).fetchone()
-        if held is not None and held[0] is not None and now - held[0] >= head_wait_seconds():
+        if held is not None and held[0] is not None and now - max(held[0], run_started) >= head_wait_seconds():
             return False
         conn.execute(
             "UPDATE intake SET state = ?, owner = NULL, updated_at = ?, next_attempt_at = ?, error_code = ?, "

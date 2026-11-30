@@ -126,7 +126,7 @@ The kept originals of a failed save SHALL count against the admission byte bound
 
 ### Requirement: The save at the head of the queue gives up after a set wait
 
-When retryable refusals have held the save at the head of the queue for longer than the head wait, the service SHALL end that save as failed once no attempt is running, and move on to the save behind it. `EXOMEM_WRITE_INTAKE_HEAD_WAIT_SECONDS` sets the head wait; the default is 1800 seconds. The failed save SHALL keep its original input, so it can be re-sent.
+When retryable refusals have held the save at the head of the queue for longer than the head wait, the service SHALL end that save as failed once no attempt is running, and move on to the save behind it. `EXOMEM_WRITE_INTAKE_HEAD_WAIT_SECONDS` sets the head wait; the default is 1800 seconds. The head wait SHALL count only time the service ran with the save at the head: it counts from the later of the first retryable refusal and the last service start, so time while the service was stopped or the machine slept never counts. The failed save SHALL keep its original input, so it can be re-sent.
 
 #### Scenario: A dependency stays down longer than the head wait
 
@@ -135,6 +135,12 @@ When retryable refusals have held the save at the head of the queue for longer t
 - **AND** its commit reads not committed when no attempt reached the commit, and unknown when one did
 - **AND** the save behind it is attempted and applied
 - **AND** the failed save keeps its arguments and original files until the owner dismisses it
+
+#### Scenario: A restart starts the head wait again
+
+- **WHEN** the save at the head of the queue met a retryable refusal before the service stopped
+- **AND** the service starts again after longer than the head wait
+- **THEN** the save's next retryable refusal queues it again and does not end it as failed
 
 #### Scenario: The head wait is not configured
 

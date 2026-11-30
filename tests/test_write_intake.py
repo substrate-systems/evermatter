@@ -1164,6 +1164,52 @@ def test_a_save_held_at_the_head_past_the_head_wait_fails_with_its_input_kept_an
     assert len(_pages_titled(vault, "Queued save 41")) == 1
 
 
+def test_a_service_stop_longer_than_the_head_wait_does_not_end_the_head_save(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Defect: the head wait counted the hours the service was stopped, so a save that met one busy
+    refusal before a sleep failed on its first refusal after the restart."""
+    _writer, holder = managers
+    monkeypatch.setenv("EXOMEM_WRITE_INTAKE_HEAD_WAIT_SECONDS", "60")
+    real_invoke = write_intake.invoke_in_background
+    restarted, refused_after_restart = threading.Event(), threading.Event()
+
+    def busy_until_one_refusal_after_the_restart(principal, descriptor, command, *args, **kwargs):
+        if command.name == "observe_memory" and not refused_after_restart.is_set():
+            if restarted.is_set():
+                refused_after_restart.set()
+            raise OpError("COLLECTION_STORE_BUSY", "the collection store is busy", "Retry shortly.",
+                          details={"committed": False, "status": "retryable"})
+        return real_invoke(principal, descriptor, command, *args, **kwargs)
+
+    monkeypatch.setattr(write_intake, "invoke_in_background", busy_until_one_refusal_after_the_restart)
+    observation = {
+        "path": "Knowledge Base/Notes/Insights/percentage-based-feature-flag-rollout.md",
+        "operation": "add", "category": "operating_constraint", "content": "A stopped service must not end a save",
+    }
+    with _Hold(holder, vault):
+        queued = _send(_command("observe_memory"), vault, observation)
+    ref = queued["queued_write"]["ref"]
+    deadline = time.monotonic() + _LAND_SECONDS
+    while True:
+        with write_intake._store(vault, mode="read") as conn:
+            columns = {row[1] for row in conn.execute("PRAGMA table_info(intake)")}
+            held = (conn.execute("SELECT held_since FROM intake").fetchone()[0]
+                    if "held_since" in columns else None)
+        if held is not None:
+            break
+        assert time.monotonic() < deadline, "the first busy refusal never held the save at the head"
+        time.sleep(0.1)
+    write_intake.stop(vault)
+    # An hour of downtime: every stored time of the held save moves an hour into the past.
+    with write_intake._write(vault) as conn:
+        conn.execute("UPDATE intake SET held_since = held_since - 3600, next_attempt_at = next_attempt_at - 3600")
+    restarted.set()
+    write_intake.start(vault)
+    _wait_for_state(vault, ref, "applied")
+    assert refused_after_restart.is_set()
+
+
 def test_a_save_behind_queued_saves_is_queued_at_once_without_the_intake_wait(
     vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
