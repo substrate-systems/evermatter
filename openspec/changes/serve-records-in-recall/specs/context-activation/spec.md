@@ -2,16 +2,16 @@
 
 ### Requirement: Recall serves current rows of the collections a turn reaches
 
-`recall_context` SHALL serve a bounded `records` block with the newest released rows, read time and `query_records` call of each collection the turn resolves, routes to by claims, names exactly by title or alias, or selects as a method. A collection the turn only resembles SHALL get a header and the call. Store-held collections SHALL be read without a collection writer.
+`recall_context` SHALL serve a bounded `records` block with the newest released rows, read time and `query_records` call of each collection the turn resolves, routes to by claims, names exactly by title or alias, or selects as a method. A collection reached only through a weak route (a lexical partial, an ambiguous, carried or named match, a related lead or a skills-block turn item) SHALL get a header and the call. Store-held collections SHALL be read without a collection writer.
 
 #### Scenario: A turn names a collection
 
 - **WHEN** a turn names a Records collection exactly, by title or alias, and the collection holds rows whose read is bounded
 - **THEN** the reply serves its newest rows with keys, state fields, dates, read time and the call that reads the rest
 
-#### Scenario: A turn only resembles a collection
+#### Scenario: A collection is reached only through a weak route
 
-- **WHEN** a collection reaches the turn only by similarity or as a related lead
+- **WHEN** a collection reaches the turn only as a lexical partial, an ambiguous, carried or named match, a related lead or a skills-block turn item
 - **THEN** the reply serves the collection's header and the call that reads it, without rows
 
 #### Scenario: The collection is store-held

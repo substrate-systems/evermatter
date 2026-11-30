@@ -42,7 +42,7 @@ Ordinary release ships it. Replies gain a block that older clients ignore. Undo 
 ## Proof
 
 - On generated vaults, a turn that names a collection, or routes to it through its claims, serves its newest rows with keys, scalar fields, dates, `read_at` and the pointer. One collection's fields are all plain strings and it declares no dates, so rows order by last write.
-- A turn that only resembles a collection gets the header and pointer, not rows.
+- A collection reached only through a weak route gets the header and pointer, not rows. A collection matched only by the similarity band gets no entry.
 - Hook clients render the block.
 - For a declared order, the block's rows equal the first page of the call it names.
 - When only one reader slot is free, the block reports unavailable, and the agent's `query_records` still runs.
@@ -51,4 +51,4 @@ Ordinary release ships it. Replies gain a block that older clients ignore. Undo 
 - Busy, deadline and spent-budget cases report their states, with no partial read shown as whole.
 - A statement-count test at one and three collections.
 - Before and after on the Records benchmark fixture at 5,000 and 100,000 rows, and recall latency on the same instrument.
-- A real-model check: given the block, the agent states the recorded status instead of calling it unknown. Given only a header for a resembling collection, the agent queries it before answering.
+- A real-model check: given the block, the agent states the recorded status instead of calling it unknown. Given only a header for a weakly reached collection, the agent queries it before answering.
