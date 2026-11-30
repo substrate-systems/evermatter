@@ -2378,6 +2378,23 @@ def test_a_lookup_after_a_failed_payload_commit_applies_that_page_alone(tmp_path
     assert lexstore.payload_candidates(tmp_path, duplicates.text_payload_sha256("the first capture")) == (first,)
 
 
+def test_a_commit_probe_that_cannot_open_the_catalogue_leaves_its_page_to_the_next_lookup(tmp_path, monkeypatch):
+    """A commit that runs after the canonical write must answer False, never raise, when the catalogue cannot be
+    opened: the save is already committed, and the page must stay pending so the next lookup finds its hash."""
+    _built(tmp_path)
+    second = _write_source(tmp_path, "second", "the second capture")
+
+    def cannot_open(self):
+        raise OSError("disk I/O error")
+
+    with monkeypatch.context() as unreadable:
+        unreadable.setattr(lexstore.LexicalStore, "_query_connection", cannot_open)
+        assert not lexstore.record_payload_commit(tmp_path, [second])
+    _forbid_whole_reconcile(monkeypatch)
+
+    assert lexstore.payload_candidates(tmp_path, duplicates.text_payload_sha256("the second capture")) == (second,)
+
+
 def test_a_lookup_answers_without_a_page_whose_file_has_still_not_landed(tmp_path, monkeypatch):
     """The catalogue holds only pages on disk, as a whole reconcile would leave it, so a page whose file never
     landed does not keep every later lookup unavailable."""

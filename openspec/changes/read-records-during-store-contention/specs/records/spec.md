@@ -19,13 +19,6 @@ When the service admits the query to an independent snapshot, it SHALL answer wi
 - **WHEN** a query requests one named row, an aggregate, or agent history, or would require an unbounded release census
 - **THEN** the service uses its ordinary store route and release checks
 
-#### Scenario: A plan's items query needs a whole read
-
-- **WHEN** the store thread is busy with competing work
-- **AND** an agent queries a plan's items
-- **THEN** the service answers that query through its ordinary store route
-- **AND** the query does not read a detached snapshot, because it reads the whole plan collection
-
 #### Scenario: A row commits during the read
 
 - **WHEN** an append commits after the query establishes its source proof

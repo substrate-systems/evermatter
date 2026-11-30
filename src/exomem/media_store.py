@@ -1432,7 +1432,7 @@ class OffloadBatch:
         # Both read before the walk, so that a change during the walk is seen when `usage` confirms it.
         self._generation = read_commit_generation(self._vault)
         self._replacements = replacements
-        self._usage = media_allowance.reference_usage(self._vault, hold_boundary=False)
+        self._usage = media_allowance.advisory_reference_usage(self._vault)
         self._confirmed = False
 
     def usage(self, ledger: MediaJobStore) -> media_allowance.ReferenceUsage:

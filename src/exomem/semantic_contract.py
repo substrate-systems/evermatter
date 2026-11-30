@@ -4257,8 +4257,8 @@ def warm_writer_enrichment(vault_root: Path) -> None:
     """Fill the enrichment memo under each key that a writer's preflight reads.
 
     Without it the first write after a start enriches every page itself. A creation's structural
-    check supplies no registries. A move's preflight supplies the loaded registries in every vault,
-    and so do an edit and a creation's relation review in an armed vault (`corpus_registry_overrides`).
+    check supplies no registries. An edit and a creation's relation review supply
+    `corpus_registry_overrides`, which only an armed vault fills, so an armed vault needs two builds.
     """
     if not corpus_context_cache_enabled():
         return  # With no memo to fill, a build would enrich every page and keep nothing.
@@ -4268,84 +4268,14 @@ def warm_writer_enrichment(vault_root: Path) -> None:
     # An owner-local warm-up. Unbound, an armed vault's caller may not load the public registries,
     # and its build withholds pages, so it keeps no memo.
     with library_scope():
-        registry = relation_registry.load_registry(root)
-        language = semantic_language_registry.load_registry(root)
+        registry, language = corpus_registry_overrides(
+            root,
+            relation_registry.load_registry(root),
+            semantic_language_registry.load_registry(root),
+        )
         build_corpus_context_with_census(root)
-        build_corpus_context_with_census(root, registry=registry, language_registry=language)
-
-
-def _enrichment_lags(memo: tuple | None, context: SemanticCorpusContext) -> bool:
-    """Whether a preflight reading `context` would enrich more pages than a patch's worth again: the kept
-    enrichment is missing, or more than `_PAGE_DELTA_LIMIT` of the context's page states are not the ones it
-    enriched, as after a rebuild from nothing. Fewer pages are enriched under the boundary, as they always were."""
-    if memo is None:
-        return True
-    if memo[0] is context:
-        return False
-    kept = memo[0].pages
-    behind = 0
-    for path, state in context.pages.items():
-        if kept.get(path) is not state:
-            behind += 1
-            if behind > _PAGE_DELTA_LIMIT:
-                return True
-    return False
-
-
-def warm_writer_corpus_before_boundary(vault_root: Path, *, build_missing: bool = True) -> None:
-    """Bring the corpus context and the enrichment that a write's preflight reads up to date before the write
-    takes the mutation boundary.
-
-    Under the boundary, a preflight patches a cached context by the pages that changed and enriches only those
-    pages. It builds the context from nothing when none is cached or a configuration input changed
-    (`_markdown_census_delta` gives no page delta), and it enriches every page again whenever the context was
-    rebuilt since the enrichment was kept, while every other write waits. This does that work first, with no
-    boundary held, as the owner, as the warm-up does: the enrichment is shared state that each caller reads
-    through its own filter. A commit that lands after this is patched by the preflight, as any commit is.
-    `build_missing=False` leaves a missing context alone, for a caller that does not know whether the write
-    reads one: a one-shot process that has built none then pays nothing.
-    Best effort: a failure here only means that the write builds where it did before.
-    """
-    if not corpus_context_cache_enabled():
-        return
-    from . import mutation_lock
-    from .governance.principal import owner_local_producer
-
-    if mutation_lock.current_thread_holds_boundary():
-        return  # The preflight builds under this hold either way.
-    root = Path(vault_root)
-    cache_key = _corpus_cache_key(root)
-
-    def cached() -> tuple[tuple[tuple, SemanticCorpusContext] | None, bool]:
-        """The cached entry, and whether an enrichment that `warm_writer_enrichment` keeps lags it."""
-        with _CORPUS_CONTEXT_CACHE_LOCK:
-            entry = _CORPUS_CONTEXT_CACHE.get(cache_key)
-            # The two keys that `warm_writer_enrichment` fills: without and with supplied registries.
-            memos = tuple(_ENRICHED_CONTEXT_MEMO.get((cache_key, supplied)) for supplied in (False, True))
-        return entry, entry is not None and any(_enrichment_lags(memo, entry[1]) for memo in memos)
-
-    try:
-        entry, lags = cached()
-        if entry is None and not build_missing:
-            return
-        if entry is not None and not lags:
-            config = _config_census(root)
-            # An unreadable census proves nothing either way; the preflight decides as it did.
-            if config is None or _without_store_revision(config) == _without_store_revision(
-                _stored_config_census(entry[0])
-            ):
-                return
-        for _attempt in range(2):
-            with owner_local_producer(root, "semantic_corpus_warm"):
-                warm_writer_enrichment(root)
-            # A store commit that lands during the enrichment, such as the derivation after the last
-            # write, replaces the cached context and the enrichment is not kept; one more pass keeps it.
-            if not cached()[1]:
-                return
-    except AssertionError:
-        raise
-    except Exception as error:  # noqa: BLE001 - a best-effort warm never refuses a write
-        log.warning("semantic corpus pre-boundary warm failed: %s", type(error).__name__)
+        if registry is not None or language is not None:
+            build_corpus_context_with_census(root, registry=registry, language_registry=language)
 
 
 def build_corpus_context_with_census(

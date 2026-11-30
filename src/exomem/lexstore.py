@@ -13858,7 +13858,7 @@ class LexicalStore:
                     row = conn.execute("SELECT payload_hash FROM pages WHERE path = ?", (rel,)).fetchone()
                     if row is None or row[0] != payload.sha256:
                         stale[rel] = path
-        except sqlite3.Error as error:
+        except (sqlite3.Error, OSError) as error:
             log.info("lexical payload commit probe failed (%s)", error)
             return list(rel_paths)
         missing = [] if absent_is_settled else unread

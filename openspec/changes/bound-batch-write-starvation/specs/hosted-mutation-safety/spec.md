@@ -2,7 +2,7 @@
 
 ### Requirement: Foreground writes are not starved by batch or background media work
 
-A keyed write's place in the arrival-order queue SHALL end when its attempt holds the vault mutation boundary, not when its command returns. A multi-unit writer (a multi-path media request or the background media worker) SHALL give way between units to a keyed write that waits in line or at the boundary, for at most a bounded wait per unit, so batch work slows but never stops. Work that publishes a commit's derived registries SHALL NOT keep the boundary held past a short fixed bound: when it cannot finish within the bound, it SHALL complete after the boundary is released, in commit order, closing the commit's publication intents itself, and the boundary SHALL NOT be held for a cold whole-vault corpus build beyond that bound. A lookup or an admission check that runs while the boundary is held SHALL NOT walk the whole vault or rebuild a whole index: it reads only its own named paths, or it reads the vault before the hold and confirms under the hold that no commit landed since, returning its work to the queue when one did.
+A keyed write's place in the arrival-order queue SHALL end when its attempt holds the vault mutation boundary, not when its command returns. A multi-unit writer (a multi-path media request or the background media worker) SHALL give way between units to a keyed write that waits in line or at the boundary, for at most a bounded wait per unit, so batch work slows but never stops. Work that publishes a commit's derived registries SHALL NOT keep the boundary held past a short fixed bound: when it cannot finish within the bound, it SHALL complete after the boundary is released, in commit order, closing the commit's publication intents itself, and the boundary SHALL NOT be held for a cold whole-vault corpus build beyond that bound. A background offload batch SHALL count the vault's owner references with no boundary held and confirm that count under its own short hold, returning the member to its queue when a commit landed since the count began. A duplicate lookup under a storing door's boundary SHALL apply again only the pages whose payload commit failed, and SHALL NOT reconcile or rebuild the whole lexical index.
 
 #### Scenario: A keyed edit during a multi-path reprocess commits within about one unit's hold
 
@@ -26,14 +26,19 @@ A keyed write's place in the arrival-order queue SHALL end when its attempt hold
 - **AND** the handed-off publication is not republished inside the boundary and mints no full-index receipt
 - **AND** the boundary is not held for a cold whole-vault corpus build beyond that bound
 
-#### Scenario: A lookup, an offload admission or a corpus rebuild does not walk the whole vault under the boundary
+#### Scenario: An offload batch counts owner references outside the boundary
 
-- **WHEN** a background offload counts the vault's owner references for its admission
+- **WHEN** a background offload batch counts the vault's owner references for its admission
 - **AND** a keyed write arrives while the count runs
 - **THEN** the write acquires the boundary within the batch hold bound
 - **AND** an offload whose count spans a commit returns to its queue without admitting, and its next try counts again
-- **AND** a duplicate lookup under a door's boundary applies again only the pages whose payload commit failed, and never rebuilds the whole lexical index
-- **AND** a save or a curation step after a change to the access policy rebuilds the corpus context before it takes the boundary, and under the boundary enriches only the pages it changes
+
+#### Scenario: A duplicate lookup applies only the pages whose payload commit failed
+
+- **WHEN** a door's payload commit could not record a page's payload hash
+- **AND** a later duplicate lookup runs under a door's boundary
+- **THEN** the lookup applies that page again by its path and answers
+- **AND** the lookup does not reconcile the whole catalogue or rebuild the lexical index
 
 ### Requirement: Media publication lands in whole bounded batches
 

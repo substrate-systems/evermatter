@@ -284,13 +284,9 @@ UNREADABLE = (
 )
 
 
-def reference_usage(vault_root: Path, *, hold_boundary: bool = True) -> ReferenceUsage:
-    """Read complete current custody; a failed read never becomes an empty total.
-
-    `hold_boundary=False` walks with no boundary held, for a caller that confirms under its own short hold
-    that no mutation committed since the walk began (`media_store.OffloadBatch`).
-    """
-    return _reference_usage(vault_root, hold_boundary=hold_boundary)
+def reference_usage(vault_root: Path) -> ReferenceUsage:
+    """Read complete current custody; a failed read never becomes an empty total."""
+    return _reference_usage(vault_root, hold_boundary=True)
 
 
 def advisory_reference_usage(vault_root: Path) -> ReferenceUsage:
