@@ -2355,7 +2355,7 @@ def test_allowance_worker_retains_demand_until_current_quota_admits_it(vault: Pa
     assert media_jobs.tool_status(vault)["offload_refusals"] == []
 
 
-def test_allowance_refusal_reports_the_current_unknown_or_exceeded_code(vault: Path, selected_store):
+def test_allowance_refusal_reports_the_current_unknown_or_exceeded_code(vault: Path, selected_store, monkeypatch):
     import os
 
     from exomem import media_jobs, media_store, media_worker
@@ -2380,6 +2380,7 @@ def test_allowance_refusal_reports_the_current_unknown_or_exceeded_code(vault: P
     assert refused.value.code == "MEDIA_ALLOWANCE_EXCEEDED"
     config.write_text(json.dumps({"vaults": {str(vault): values}}))
     assert media_store.enqueue_offloads(vault) == 1
+    _pass_the_rearm_wait(monkeypatch)
     assert media_worker.run_child(vault, parent_pid=os.getpid(), idle_seconds=0.05) == 0
     assert originals.original_state(vault, path).state == "cached"
 
