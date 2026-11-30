@@ -3173,7 +3173,7 @@ def op_find(
         # principal so the edge view a relation filter or `unit.dimension` reads decides under the
         # purpose the release gate below decides under, or a purpose-conditioned rule withholds a
         # page from the hits and not from the filter that names it. Undeclared, nothing is rebound.
-        with principal_module.declared_purpose_scope(purpose):
+        with principal_module.declared_purpose_scope(purpose), find_module.reading_within_budget():
             hits = find_module.find(
                 vault_root,
                 query=query,
@@ -3235,7 +3235,8 @@ def op_find(
                     "status": "disabled",
                     "reason": "explain_does_not_trace_dataset_values",
                 }
-            else:
+            elif not request_budget_module.skipped_at_deadline(dataset_values_module.LANE):
+                # The lane stops at the deadline card by card, so it starts whenever time is left.
                 with find_module._span(timings, "dataset_values"):
                     value_lane = dataset_values_module.search(
                         vault_root, query=query, scope=scope, admit_path=admit_path, limit=retrieval_limit

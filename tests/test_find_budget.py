@@ -12,10 +12,9 @@ from pathlib import Path
 
 import pytest
 
-from exomem.governance.principal import library_scope
-
 from exomem import commands, request_budget
 from exomem import context_pack as context_pack_module
+from exomem.governance.principal import library_scope
 
 
 @pytest.fixture
@@ -71,6 +70,9 @@ def _pack(result) -> dict:
 
 
 QUERY = "metabolism"
+#: Time for the search itself but for no heavy stage's reserve. A budget that has already run out
+#: would also cut the search's own lanes at their deadline, which `test_request_paths_budget` covers.
+TIGHT = min(request_budget.RERANK_RESERVE_SECONDS, request_budget.PACK_RESERVE_SECONDS) - 1.0
 
 
 def test_the_reranker_reorders_when_it_is_afforded(
@@ -89,7 +91,7 @@ def test_rerank_is_skipped_under_a_tight_budget(
 ) -> None:
     unreranked = _paths(commands.op_find(vault, query=QUERY, rerank=False, limit=5))
 
-    budget = bind_budget(0.001)
+    budget = bind_budget(TIGHT)
     result = commands.op_find(vault, query=QUERY, rerank=True, limit=5)
 
     assert budget.skipped == ["rerank"]
@@ -135,7 +137,7 @@ def test_skipped_rerank_does_not_cache_an_incomplete_result(
         return score(query, passages)
 
     monkeypatch.setattr(embeddings, "rerank_pairs", counted_scores)
-    budget = bind_budget(0.001)
+    budget = bind_budget(TIGHT)
     skipped = commands.op_find(vault, query=QUERY, rerank=True, limit=5)
     assert budget.skipped == ["rerank"]
     assert calls == []
@@ -189,7 +191,7 @@ def test_graph_enrich_is_skipped_when_only_the_pack_fits(
 def test_the_deep_pack_is_skipped_when_it_cannot_be_afforded(
     vault: Path, bind_budget
 ) -> None:
-    budget = bind_budget(0.001)
+    budget = bind_budget(TIGHT)
 
     result = commands.op_find(vault, query=QUERY, pack=True, limit=5)
 
@@ -280,7 +282,7 @@ def test_a_tight_budget_with_nothing_to_skip_carries_no_budget_key(
     """The block is advisory, so a call that lost nothing must not carry it."""
     unbudgeted = commands.op_find(vault, query=QUERY, limit=5)
 
-    budget = bind_budget(0.001)
+    budget = bind_budget(TIGHT)
     budgeted = commands.op_find(vault, query=QUERY, limit=5)
 
     assert budget.skipped == []
@@ -292,7 +294,7 @@ def test_a_tight_budget_with_nothing_to_skip_carries_no_budget_key(
 def test_the_compact_recall_product_says_a_skipped_stage_in_one_notice(
     vault: Path, bind_budget, reversing_reranker
 ) -> None:
-    budget = bind_budget(0.001)
+    budget = bind_budget(TIGHT)
 
     result = commands.op_ask_memory(
         vault, query=QUERY, rerank=True, detail="compact", limit=5

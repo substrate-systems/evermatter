@@ -307,19 +307,25 @@ _BUDGET_CHECK_INSTRUCTIONS = 10_000
 
 
 class BudgetStop:
-    """Whether a catalogue query run inside `stopping_at_budget` was stopped by the request budget."""
+    """Whether a catalogue query run inside `stopping_at_budget` was stopped by the request budget.
 
-    __slots__ = ("hit",)
+    `bound_waits` says how the scope's queries wait for what another reader holds: a SQLite lock waits
+    within the remaining budget rather than failing at once, and a single-flight catalogue row fill is
+    waited for and read within it (`_bounded_fill`).
+    """
 
-    def __init__(self) -> None:
+    __slots__ = ("hit", "bound_waits")
+
+    def __init__(self, *, bound_waits: bool = False) -> None:
         self.hit = False
+        self.bound_waits = bound_waits
 
 
 _STOP_AT_BUDGET: ContextVar[BudgetStop | None] = ContextVar("catalogue_stop_at_budget", default=None)
 
 
 @contextlib.contextmanager
-def stopping_at_budget() -> Iterator[BudgetStop]:
+def stopping_at_budget(*, bound_waits: bool = False) -> Iterator[BudgetStop]:
     """Stop each catalogue query run inside this scope once the request budget has no time left.
 
     The query answers `CatalogReadiness(DEADLINE_STATUS, False)` and schedules no repair, and the
@@ -330,8 +336,12 @@ def stopping_at_budget() -> Iterator[BudgetStop]:
 
     The guard applies once the query has an admitted reader. Opening and pinning file or store
     snapshots and proving readiness retain their own lock waits and can finish after the deadline.
+
+    With `bound_waits`, a query keeps waiting for a SQLite lock as long as the budget lasts, so a
+    caller that opened the scope before its deadline gets the answer it would get without it; and
+    the catalogue row fills a query depends on wait and read within the budget too (`BudgetStop`).
     """
-    stop = BudgetStop()
+    stop = BudgetStop(bound_waits=bound_waits)
     token = _STOP_AT_BUDGET.set(stop)
     try:
         yield stop
@@ -379,9 +389,11 @@ def _interrupt_at_budget(conn: sqlite3.Connection) -> Iterator[None]:
     token = _CATALOGUE_PROGRESS.set((*active, (conn, check)))
     try:
         # SQLite starts a fresh busy timeout on every lock wait and does not
-        # call the VM handler while waiting. Fail immediately on contention.
+        # call the VM handler while waiting. Fail immediately on contention,
+        # or, for a scope that bounds its waits, wait no longer than the budget.
         if original_ms:
-            conn.execute("PRAGMA busy_timeout=0")
+            waited_ms = min(original_ms, int(budget.remaining() * 1000.0)) if scope.bound_waits else 0
+            conn.execute(f"PRAGMA busy_timeout={waited_ms}")
         conn.set_progress_handler(check, _BUDGET_CHECK_INSTRUCTIONS)
         try:
             require_time()
@@ -405,6 +417,30 @@ def _interrupt_at_budget(conn: sqlite3.Connection) -> Iterator[None]:
             _CATALOGUE_PROGRESS.reset(token)
             if previous is not None:
                 conn.set_progress_handler(previous, _BUDGET_CHECK_INSTRUCTIONS)
+
+
+@contextlib.contextmanager
+def _bounded_fill(fill: threading.Lock, conn: sqlite3.Connection) -> Iterator[None]:
+    """Hold a single-flight catalogue row fill, and read under it, within a `bound_waits` scope's budget.
+
+    Outside such a scope, or with no budget bound, the fill is waited for and read whole. Inside one, a
+    request that waits for another request's fill stops waiting at its own deadline, which leaves that
+    fill running for its owner; and a request's own fill stops at its deadline and keeps nothing.
+    Either way the request ends as a stopped catalogue query does (`_CatalogueDeadline`).
+    """
+    scope = _STOP_AT_BUDGET.get()
+    budget = request_budget.current()
+    if scope is None or not scope.bound_waits or budget is None:
+        with fill:
+            yield
+        return
+    if not fill.acquire(timeout=budget.remaining()):
+        raise _CatalogueDeadline(scope)
+    try:
+        with _interrupt_at_budget(conn):
+            yield
+    finally:
+        fill.release()
 
 
 def _admitted_catalog_checkpoint(vault_root: Path, scope: str) -> object | None:
@@ -12834,6 +12870,8 @@ class LexicalStore:
         it; a request at another key never waits for that fill. The caller pins the snapshot.
 
         Lock order: a recall-row fill lock, then a catalogue row fill lock, then `_term_frequency_cache_lock`.
+        Inside a `stopping_at_budget(bound_waits=True)` scope both fills end at the request's deadline
+        (`_bounded_fill`).
         """
         position = _journal_position(conn)
         key = (generation, position)
@@ -12843,7 +12881,7 @@ class LexicalStore:
                 return held
             fill = self._catalogue_row_fills.setdefault(key, threading.Lock())
         try:
-            with fill:
+            with _bounded_fill(fill, conn):
                 with self._term_frequency_cache_lock:
                     held = self._catalogue_row_states.get(key)
                     bases = list(reversed(self._catalogue_row_states.values()))
@@ -12857,7 +12895,9 @@ class LexicalStore:
                 return state
         finally:
             with self._term_frequency_cache_lock:
-                if self._catalogue_row_fills.get(key) is fill:
+                # A request that stopped waiting at its deadline (`_bounded_fill`) leaves the entry to the
+                # request still filling it, so the next request waits for that fill rather than reading again.
+                if self._catalogue_row_fills.get(key) is fill and not fill.locked():
                     del self._catalogue_row_fills[key]
 
     @staticmethod
@@ -14516,6 +14556,10 @@ class LexicalStore:
                 if not self._recall_checkpoint_current(conn, scope, checkpoint):
                     return None
                 return self._snapshot_recall_rows(conn, scope, self._snapshot_generation(conn))
+        except _CatalogueDeadline as stopped:
+            # The rows exist; this request ran out of time to read them. None would send the caller to a
+            # fallback walk or a repair, so the stop reaches it as a catalogue that cannot answer in time.
+            raise CatalogUnavailable(CatalogReadiness(DEADLINE_STATUS, False, backend_name)) from stopped
         except sqlite3.Error as error:
             self._catalog_readiness_error(error, backend_name)
             return None
@@ -14545,7 +14589,7 @@ class LexicalStore:
                 return rows
             fill = self._admitted_recall_row_fills.setdefault(key, threading.Lock())
         try:
-            with fill:
+            with _bounded_fill(fill, conn):
                 with self._term_frequency_cache_lock:
                     rows = self._admitted_recall_rows.get(key)
                 if rows is None:
@@ -14583,7 +14627,9 @@ class LexicalStore:
                 return rows
         finally:
             with self._term_frequency_cache_lock:
-                if self._admitted_recall_row_fills.get(key) is fill:
+                # A request that stopped waiting at its deadline (`_bounded_fill`) leaves the entry to the
+                # request still filling it, so the next request waits for that fill rather than reading again.
+                if self._admitted_recall_row_fills.get(key) is fill and not fill.locked():
                     del self._admitted_recall_row_fills[key]
 
     def _serve_from_ready_catalog_result(

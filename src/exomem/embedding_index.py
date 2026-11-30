@@ -255,6 +255,9 @@ CATCHUP_MAX_ROUNDS = 8
 # that read; the wait starts short, so a transient failure (a busy lock) costs
 # seconds of dense recall, and doubles with each consecutive failure up to 64x.
 MATRIX_LOAD_RETRY_SECONDS = 5.0
+#: How often a managed request waiting for `_unit_lock` checks whether the background unit
+#: load holds it, so a request never waits out a full load (`_unit_lock_unless_loading`).
+_UNIT_LOAD_POLL_SECONDS = 0.05
 # Rows the background load copies between two yields to a request in flight. Measured
 # at 3.5 ms (dim 384) to 8.6 ms (dim 768), well inside a progress turn
 # (`foreground_priority.MAX_BULK_WORK_SECONDS`), so a request waits one short copy.
@@ -1122,6 +1125,10 @@ class EmbeddingIndex:
         # Serializes unit-matrix loads apart from `_lock`, so a unit reload never
         # stalls a chunk write's `_patch_cache`.
         self._unit_lock = threading.Lock()
+        # Guards `_unit_load`, the one background unit-matrix load that a managed runtime's
+        # request starts instead of loading on its own thread (`_unit_vectors`). A leaf.
+        self._unit_load_lock = threading.Lock()
+        self._unit_load: threading.Thread | None = None
         # Guards `_matrix_load`, the one background corpus-matrix load.
         self._matrix_load_lock = threading.Lock()
         self._matrix_load: threading.Thread | None = None
@@ -3600,12 +3607,15 @@ class EmbeddingIndex:
         validate: bool = True,
         incomplete_out: list[str] | None = None,
         encoded_for: recall_space.SpaceIdentity | None | object = _UNSPECIFIED_SPACE,
+        defer_cold_load: bool = False,
     ) -> list[SemanticUnitVectorHit]:
         """Rank selected units from neutral rows and one coverage snapshot.
 
         Admission precedes scoring; selected suppression, reference filtering and
         deduplication precede result and validation limits. Raw windows widen until
         their omitted-score bound proves the selected prefix, including cutoff ties.
+        `defer_cold_load` behaves as in `search`: a resident matrix that needs a full
+        load starts the one background load and raises `recall_space.CorpusMatrixCold`.
         """
         if k <= 0 or not self.path.exists():
             return []
@@ -3645,7 +3655,9 @@ class EmbeddingIndex:
         freshness_by_stamp: dict[tuple[str, str, str, int], bool] = {}
         ranked: list[SemanticUnitVectorHit] = []
         walked = 0
-        with self._unit_blocks(allowed) as (blocks, conn, coverage, unproved, identity):
+        with self._unit_blocks(allowed, defer_cold_load=defer_cold_load) as (
+            blocks, conn, coverage, unproved, identity
+        ):
             if encoded_for is not _UNSPECIFIED_SPACE:
                 recall_space.require_same_space(
                     SimpleNamespace(identity=identity), encoded_for, query
@@ -3732,7 +3744,7 @@ class EmbeddingIndex:
         )
 
     @contextlib.contextmanager
-    def _unit_blocks(self, allowed: Callable[[str], bool]) -> Iterator[tuple]:
+    def _unit_blocks(self, allowed: Callable[[str], bool], *, defer_cold_load: bool = False) -> Iterator[tuple]:
         """Rows, compact coverage and lazy summaries share one SQLite read snapshot.
 
         Local queries reuse a neutral resident matrix only under the exact snapshot
@@ -3746,7 +3758,7 @@ class EmbeddingIndex:
             self._observe_identity(identity, token)
             width = identity.dim if identity is not None else recall_space.current_dim()
             if cloud_cell.resource_policy() != "service-v1":
-                cached = self._unit_vectors(conn, token, width)
+                cached = self._unit_vectors(conn, token, width, defer_cold_load)
                 source = ((cached.block, _unit_mask(cached.block, allowed)),)
                 yield lambda: source, conn, cached.coverage, cached.unproved, identity
                 return
@@ -3766,9 +3778,16 @@ class EmbeddingIndex:
             conn.close()
 
     def _unit_vectors(
-        self, conn: sqlite3.Connection, token: tuple[int, int, int, int], width: int
+        self, conn: sqlite3.Connection, token: tuple[int, int, int, int], width: int,
+        defer_cold_load: bool = False,
     ) -> _UnitCache:
-        """Reuse a neutral matrix and proof only at this read transaction's token."""
+        """Reuse a neutral matrix and proof only at this read transaction's token.
+
+        With `defer_cold_load`, a matrix that only a full load can bring current is
+        loaded by the one background thread (`_load_unit_matrix`), and this raises
+        `recall_space.CorpusMatrixCold` instead of reading every row on the caller's
+        thread or waiting for the thread that does. A catch-up still runs here.
+        """
         epoch, _chunk_generation, instance, generation = token
 
         def current(cached: _UnitCache | None) -> bool:
@@ -3780,8 +3799,9 @@ class EmbeddingIndex:
             ) == (epoch, generation, instance, width)
 
         served = self._unit_cache
+        cold = False
         if not current(served):
-            with self._unit_lock:
+            with self._unit_lock_unless_loading(defer_cold_load):
                 served = self._unit_cache
                 if not current(served):
                     changed = self._unit_delta(conn, served, token, width)
@@ -3806,6 +3826,8 @@ class EmbeddingIndex:
                             served.generation,
                         )
                         served = self._unit_cache = patched
+                    elif defer_cold_load:
+                        cold = True
                     else:
                         # Release this lane's stale matrix before allocating its replacement.
                         served = self._unit_cache = None
@@ -3817,8 +3839,58 @@ class EmbeddingIndex:
                             generation,
                             epoch,
                         )
+        if cold:
+            # Started once `_unit_lock` is released: it is a leaf, and the thread takes it.
+            self._start_unit_load()
+            raise recall_space.CorpusMatrixCold("semantic-unit matrix is loading")
         self._hits += 1
         return served
+
+    @contextlib.contextmanager
+    def _unit_lock_unless_loading(self, defer_cold_load: bool) -> Iterator[None]:
+        """Hold `_unit_lock`; when deferring, give up with `CorpusMatrixCold` while the background load holds it."""
+        if not defer_cold_load:
+            with self._unit_lock:
+                yield
+            return
+        while not self._unit_lock.acquire(timeout=_UNIT_LOAD_POLL_SECONDS):
+            if self._unit_loading() is not None:
+                raise recall_space.CorpusMatrixCold("semantic-unit matrix is loading")
+        try:
+            yield
+        finally:
+            self._unit_lock.release()
+
+    def _unit_loading(self) -> threading.Thread | None:
+        with self._unit_load_lock:
+            loading = self._unit_load
+            return loading if loading is not None and loading.is_alive() else None
+
+    def _start_unit_load(self) -> None:
+        """Start the one background unit-matrix load, unless it is running."""
+        with self._unit_load_lock:
+            if self._unit_load is None or not self._unit_load.is_alive():
+                self._unit_load = threading.Thread(
+                    target=self._load_unit_matrix, name="exomem-unit-matrix-load", daemon=True
+                )
+                self._unit_load.start()
+
+    def _load_unit_matrix(self) -> None:
+        """Bring the resident unit matrix to the sidecar's snapshot, as a request's `_unit_blocks` reads it."""
+        try:
+            conn = self._connect()
+            try:
+                conn.execute("BEGIN")
+                token = self._build_token(conn)
+                identity = recall_space.read_identity(conn, tables=_VECTOR_TABLES)
+                self._observe_identity(identity, token)
+                width = identity.dim if identity is not None else recall_space.current_dim()
+                self._unit_vectors(conn, token, width)
+            finally:
+                conn.rollback()
+                conn.close()
+        except Exception:  # noqa: BLE001 - the next request that needs the matrix starts the load again
+            log.warning("background semantic-unit matrix load failed", exc_info=True)
 
     def _unit_delta(
         self,

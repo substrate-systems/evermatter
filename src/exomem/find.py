@@ -783,9 +783,13 @@ class FreshnessSnapshot:
             from . import lexstore
 
             # Pending custody replaces only its child links; parent authority stays live below.
-            published = lexstore.get_store(self._root).recall_emitted_parents(
-                scope, self._expected_recall_checkpoints.get(scope)
-            )
+            try:
+                published = lexstore.get_store(self._root).recall_emitted_parents(
+                    scope, self._expected_recall_checkpoints.get(scope)
+                )
+            except lexstore.CatalogUnavailable as exc:
+                # Only the request's deadline stops the admitted rows' read (`reading_within_budget`).
+                raise _deadline_refusal("projection_unavailable", "recall_projection") from exc
             pending = self._pending
             stable = paths if pending is None or pending.empty else paths - pending.paths
             if published is not None and stable <= published.keys():
@@ -897,6 +901,8 @@ class FreshnessSnapshot:
         # holds it. A single shared name accumulated all three into one scalar
         # that was simultaneously a root stage and nested inside two others.
         stage = _nested_name(self._timings, "recall_projection")
+        from . import lexstore
+
         with _span(self._timings, stage):
             try:
                 root = self._root.absolute()
@@ -905,7 +911,6 @@ class FreshnessSnapshot:
                 # projection the admission already identity-checked, so it does
                 # not additionally require a live registry.
                 stale = scope in self._stale_recall_scopes
-                from . import lexstore
 
                 if lexstore.store_rows_serve(self._root):
                     self._load_store_recall_projection(scope)
@@ -1028,6 +1033,10 @@ class FreshnessSnapshot:
                     site="projection_unavailable",
                     status="temporarily_unavailable",
                 ) from exc
+            except lexstore.CatalogUnavailable as exc:
+                # Only the request's deadline stops the admitted rows' read (`reading_within_budget`).
+                _set_recall_projection_timing_outcome(self._timings, "unavailable")
+                raise _deadline_refusal("projection_unavailable", "recall_projection") from exc
 
 
 class _EmptyPendingCoverage:
@@ -4044,6 +4053,8 @@ def _vector_unit_candidates(
             validate=False,
             incomplete_out=incomplete,
             encoded_for=encoded_for,
+            # A long-running service never loads the whole unit matrix on a request thread.
+            defer_cold_load=readiness.runtime_managed(),
         )
         if incomplete and not hits:
             # Unproved coverage is never a proved miss. The status, reason and
@@ -5178,8 +5189,42 @@ class RetrievalIndexWarming(cli_ops.OpError):
         super().__init__("RETRIEVAL_INDEX_WARMING", message, details=details)
 
 
+#: What a search tells its caller when the request's deadline stopped a read that the answer needs.
+_DEADLINE_MESSAGE = (
+    "this search ran out of time before it could finish reading the index; retry it, or narrow it"
+)
+
+
+def _deadline_refusal(site: str, stage: str) -> RetrievalIndexWarming:
+    """The refusal of a search whose required read `stage` the request's deadline stopped.
+
+    Only a search that a bound budget stops gets here (`reading_within_budget`): its client is about to
+    stop listening, so the call ends now and its budget names the cut stage.
+    """
+    request_budget.note_truncated(stage)
+    return RetrievalIndexWarming(site=site, status="temporarily_unavailable", message=_DEADLINE_MESSAGE)
+
+
+@contextmanager
+def reading_within_budget() -> Iterator[None]:
+    """Run a search's catalogue reads within the bound request budget, as a find or ask_memory call does.
+
+    Before the deadline every read answers as it would without this scope, lock waits included. At the
+    deadline a read stops: a lane that ranks without it is cut and named on the budget, and a read that
+    the answer needs ends the search (`_deadline_refusal`). Without a bound budget nothing changes.
+    """
+    from . import lexstore
+
+    with lexstore.stopping_at_budget(bound_waits=True):
+        yield
+
+
 def _raise_catalog_outcome(readiness: object) -> None:
     outcome = str(getattr(readiness, "status", "stale"))
+    from . import lexstore
+
+    if outcome == lexstore.DEADLINE_STATUS:
+        raise _deadline_refusal("catalog_outcome", "search")
     # Closed `CatalogReadiness` statuses that index warm-up does not resolve.
     public_status = (
         "temporarily_unavailable"
@@ -8798,6 +8843,10 @@ def _keyword_match_paths(
             k=persistent_k,
             allowed_paths=allowed_paths,
         )
+        if catalog_result.readiness.status == lexstore.DEADLINE_STATUS:
+            # The request's deadline stopped the scan (`reading_within_budget`); the search ends with a
+            # retry, and its budget names the lane.
+            request_budget.note_truncated("keyword")
         if not catalog_result.readiness.complete:
             _raise_catalog_outcome(catalog_result.readiness)
         return _merged(list(catalog_result.value or []))
@@ -9494,7 +9543,12 @@ def recall_resolver_snapshot(
     try:
         # A store-mode vault's entries are the store's own page rows; under the python switch the
         # walk below reads the store corpus.
-        entries = lexstore.get_store(root).recall_resolver_entries("vault", checkpoint)
+        try:
+            entries = lexstore.get_store(root).recall_resolver_entries("vault", checkpoint)
+        except lexstore.CatalogUnavailable as exc:
+            # Only the request's deadline stops the admitted rows' read (`reading_within_budget`); an optional
+            # graph lane is then omitted, as for any other refusal at this site.
+            raise _deadline_refusal("resolver_entries_unavailable", "graph") from exc
         if entries is None:
             if not allow_fallback and not find_corpus.store_serves(root):
                 lexstore.request_repair(

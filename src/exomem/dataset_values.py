@@ -40,6 +40,7 @@ from . import (
     freshness,
     media_store,
     query_data,
+    request_budget,
     reserved_paths,
     source_inspection,
     state_paths,
@@ -333,20 +334,38 @@ class _CardCache(NamedTuple):
     checkpoint: object  # the recall checkpoint of that key, where the next delta starts
     paths: frozenset[str]  # every card path of the projection at that key
     cards: tuple[Card, ...]
-    unread: tuple[str, ...]  # card paths that gave no page during start-up, read again on the next search
+    # card paths that gave no page during start-up, or that a request's deadline left unread: read again
+    # on the next search
+    unread: tuple[str, ...]
     missed: frozenset[str] = frozenset()  # card paths that gave no page after start-up, read again on a key move
 
 
 _CARDS: dict[tuple[str, str], _CardCache] = {}
 
 
-def _qualify(vault_root: Path, paths: Iterable[str]) -> tuple[list[Card], list[str]]:
-    """`(qualified cards, paths that gave no page)` for card paths of the recall projection."""
+def _deadline_passed() -> bool:
+    """Whether the request's budget has run out, so the lane reads nothing more and its budget names it cut.
+
+    Each card and each original is a read that can wait on a cold disk, so the lane checks before each one.
+    """
+    budget = request_budget.current()
+    if budget is None or budget.remaining() > 0:
+        return False
+    budget.note_truncated(LANE)
+    return True
+
+
+def _qualify(vault_root: Path, paths: Iterable[str]) -> tuple[list[Card], list[str], list[str]]:
+    """`(qualified cards, paths that gave no page, paths the request's deadline left unread)` for card
+    paths of the recall projection."""
     from . import find as find_module
 
     qualified: list[Card] = []
     unread: list[str] = []
-    for path in paths:
+    ordered = list(paths)
+    for index, path in enumerate(ordered):
+        if _deadline_passed():
+            return qualified, unread, ordered[index:]
         page = find_module._resolve_page(vault_root, path)
         if page is None:
             unread.append(path)
@@ -354,7 +373,7 @@ def _qualify(vault_root: Path, paths: Iterable[str]) -> tuple[list[Card], list[s
         card = _card_of(page)
         if card is not None and access.is_indexable(vault_root, card.original):
             qualified.append(card)
-    return qualified, unread
+    return qualified, unread, []
 
 
 def _cards_in_scope(
@@ -397,18 +416,20 @@ def _cards_in_scope(
         else:
             reread = (paths & touched) | (paths - known.paths) | (paths & (set(known.unread) | known.missed))
             kept = tuple(card for card in known.cards if card.card_path in paths and card.card_path not in reread)
-        found, unread = _qualify(vault_root, sorted(reread))
+        # A card the deadline left unread is read on the next search whatever `settled` says: no read of
+        # it explains its absence.
+        found, unread, cut = _qualify(vault_root, sorted(reread))
         cards = tuple(sorted(kept + tuple(found), key=lambda card: card.card_path))
         _CARDS[key] = known = _CardCache(
             version, checkpoint, paths, cards,
-            () if settled else tuple(unread), frozenset(unread) if settled else frozenset(),
+            (() if settled else tuple(unread)) + tuple(cut), frozenset(unread) if settled else frozenset(),
         )
     elif known.unread:
-        found, unread = _qualify(vault_root, known.unread)
+        found, unread, cut = _qualify(vault_root, known.unread)
         merged = tuple(sorted(known.cards + tuple(found), key=lambda card: card.card_path))
         _CARDS[key] = known = known._replace(
             cards=merged,
-            unread=() if settled else tuple(unread),
+            unread=(() if settled else tuple(unread)) + tuple(cut),
             missed=(known.missed | frozenset(unread)) if settled else known.missed,
         )
     cards = {
@@ -474,7 +495,7 @@ def _reconcile(
 
     Returns the originals whose row was built from the card's current bytes, the only rows a
     search may read, whether datasets are still unindexed, and whether an original read gave
-    no bytes this request.
+    no bytes this request. A build the request's deadline leaves for later is still unindexed.
     """
     stored = {
         original: (card_path, card_hash)
@@ -489,6 +510,8 @@ def _reconcile(
     pending = [card for original, card in cards.items() if original not in current]
     missed = False
     for card in pending[:MAX_BUILDS_PER_REQUEST]:
+        if _deadline_passed():
+            return frozenset(current), True, missed
         data = _read_original(vault_root, card)
         if data is None:
             missed = True
@@ -906,11 +929,12 @@ def search(
     compact_only.sort(key=lambda entry: entry[0])
     compact_only.sort(key=lambda entry: updated(entry[0]), reverse=True)
     ordered = (word + compact_only)[: max(0, min(limit, MAX_VALUE_HITS))]
-    hits = [
-        hit
-        for original, match in ordered
-        if (hit := _hit(vault_root, cards[original], match, needles)) is not None
-    ]
+    hits = []
+    for original, match in ordered:
+        if _deadline_passed():
+            break
+        if (hit := _hit(vault_root, cards[original], match, needles)) is not None:
+            hits.append(hit)
     # A hit drops when its original reads nothing at this point, as a build read can.
     loading = _loading(settled, unread or missed or len(hits) < len(ordered))
     return Lane(hits, warming=(LANE,) if unindexed else loading)

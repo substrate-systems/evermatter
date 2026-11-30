@@ -310,6 +310,27 @@ def can_afford(reserve: float) -> bool:
     return True if budget is None else budget.can_afford(reserve)
 
 
+def note_truncated(stage: str) -> None:
+    """Record on the call's budget, when one is bound, that `stage` started and stopped at its deadline."""
+    budget = current()
+    if budget is not None:
+        budget.note_truncated(stage)
+
+
+def skipped_at_deadline(stage: str) -> bool:
+    """Whether the call's deadline has passed, so `stage` must not start; records it as skipped when so.
+
+    For a stage whose cost is reads that can each wait on a cold disk: once the client has stopped
+    listening, starting one serves nobody. With time left, or no budget bound, it answers False and
+    records nothing, so a call inside its budget runs every stage it ran before.
+    """
+    budget = current()
+    if budget is None or budget.remaining() > 0:
+        return False
+    budget.note_skipped(stage)
+    return True
+
+
 def commit_may_start() -> bool:
     """Whether this call's write may take the mutation boundary to start its commit.
 
