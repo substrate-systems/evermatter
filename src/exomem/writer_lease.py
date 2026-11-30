@@ -9798,10 +9798,11 @@ def invoke_command(
     from .collection_store import connection as store_connection
     from .collection_store import governance as store_governance
     from .collection_store import ownership
+    from .governance import membership as governance_membership
 
     if not read_only:
         # Ownership rechecks must see collections committed since preflight, including this mutation's own.
-        with ownership.mutation_fence_scope():
+        with ownership.mutation_fence_scope(), governance_membership.admitted_writes_scope():
             try:
                 # The same fixed phase labels as the read-only path below.
                 with body_meter as measured, call_spans.span("command.body", measured):

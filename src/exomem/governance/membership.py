@@ -18,7 +18,9 @@ import os
 import sqlite3
 import time
 from collections import OrderedDict
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from itertools import islice
@@ -383,6 +385,7 @@ def subject_inputs(root: Path, policy: Policy) -> tuple:
 
 def _page_membership(
     page: ParsedPage, policy: Policy, assigned: frozenset[str] | None, *, content_hash: str | None = None,
+    proposed: bool = False,
 ) -> frozenset[str]:
     subject = markdown_subject(page)
     if policy.sensitivity_scopes and page.vault_root is not None:
@@ -391,7 +394,50 @@ def _page_membership(
             proof = sensitivity_proofs(page.vault_root, {page.rel_path: digest}).get(page.rel_path)
             if proof is not None:
                 subject = replace(subject, sensitivity=proof.classes.effective)
+            elif proposed or (page.rel_path, digest) in (_ADMITTED_WRITES.get() or ()):
+                subject = replace(subject, sensitivity=_proposed_classes(page))
     return evaluate_subject(page.vault_root, subject, policy, assigned)
+
+
+#: Each (path, sha256) of bytes that the running mutation's write boundary admitted for its caller.
+_ADMITTED_WRITES: ContextVar[set[tuple[str, str]] | None] = ContextVar("admitted_writes", default=None)
+
+
+@contextmanager
+def admitted_writes_scope() -> Iterator[None]:
+    """Remember, for one mutation and its answer, the bytes its write boundary admitted.
+
+    The answer is decided after the commit and before the store has proven the new pages' classes, so a
+    page whose stored bytes are bytes the boundary admitted reads the classes those bytes carry, as the
+    boundary did. A later request waits for the proof.
+    """
+    token = _ADMITTED_WRITES.set(set())
+    try:
+        yield
+    finally:
+        _ADMITTED_WRITES.reset(token)
+
+
+def admit_write(path: str, sha256: str) -> None:
+    """Record bytes the write boundary admitted, for the answer of the mutation that is running."""
+    if (admitted := _ADMITTED_WRITES.get()) is not None:
+        admitted.add((path, sha256))
+
+
+def _proposed_classes(page: ParsedPage) -> frozenset[str] | None:
+    """The classes that bytes not yet committed carry: their own, and their floor less their mask.
+
+    No proof exists for such bytes. Their fields hold every class they inherit from a page the writer may
+    read, because the carry-over step writes those into the floor; a binding to a page it may not read
+    already withholds the page being replaced, which the write boundary refuses before it gets here.
+    """
+    from ..vault_store import sensitivity_legacy
+
+    local = sensitivity_legacy.local_fields(page.vault_root, page.frontmatter or {})
+    if local is None:
+        return None
+    own, floor, mask = local
+    return own | (floor - mask)
 
 
 def sensitivity_proofs(root: Path, hashes: Mapping[str, str]) -> dict[str, Current]:
@@ -1008,7 +1054,7 @@ def cached_snapshot_membership(
 
 
 def evaluate_snapshot(
-    page: ParsedPage, policy: Policy, *, content_hash: str
+    page: ParsedPage, policy: Policy, *, content_hash: str, proposed: bool = False,
 ) -> frozenset[str]:
     """Evaluate membership for immutable bytes already held by the caller.
 
@@ -1027,12 +1073,13 @@ def evaluate_snapshot(
             return inherited
         return inherited | _page_membership(
             page, policy, _registry_assignment(page.vault_root, page.rel_path, policy),
-            content_hash=content_hash,
+            content_hash=content_hash, proposed=proposed,
         )
     inherited = _container_membership(page, policy)
     if inherited is not None or policy.sensitivity_scopes:
         return (inherited or frozenset()) | _page_membership(
             page, policy, _registry_assignment(page.vault_root, page.rel_path, policy), content_hash=content_hash,
+            proposed=proposed,
         )
     key = _snapshot_key(page.vault_root, page.rel_path, policy, content_hash)
     cached = _SNAPSHOT_MEMO.get(key)

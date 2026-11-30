@@ -485,7 +485,8 @@ def _membership_sets(root: Path, path: str, compiled: policy.Policy,
         page = find_corpus.parse_page(root / path, 0, root, content=raw)
         if page is None:
             raise BoundaryUnavailable()
-        return (membership.evaluate_snapshot(page, compiled, content_hash=hashlib.sha256(raw).hexdigest()),)
+        return (membership.evaluate_snapshot(page, compiled, content_hash=hashlib.sha256(raw).hexdigest(),
+                                             proposed=content is not None),)
     return (membership.evaluate_path_only(root, path, compiled, proposed_companion=proposed_companion,
                                           artifact_copy=artifact_copy).require_classified(),)
 
@@ -854,6 +855,8 @@ def require_write(
         raise refused from None
     if not admitted(path, content=content, proposed_companion=companion):
         raise refused
+    if content is not None:
+        membership.admit_write(path, hashlib.sha256(content).hexdigest())
 
 
 def requirement_relative_path() -> str:
