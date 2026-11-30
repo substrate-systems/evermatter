@@ -121,6 +121,44 @@ def test_only_the_newest_twenty_releases_with_notes_are_kept(notes, repo, monkey
     assert versions == ["1.3.0", "1.2.0"]
 
 
+def test_a_note_whose_file_its_release_deleted_stays_in_that_release_read_from_the_tag(notes, repo):
+    """Each release's reconciliation deletes its notes' files; the cell must still tell people what those releases brought."""
+    repo.commit("2026-01-01", {"user-notes/first.md": note_file("First", "First change.")})
+    repo.tag("v1.0.0")
+    repo.git("rm", "-q", "user-notes/first.md")
+    repo.commit("2026-01-02")  # the reconciliation of 1.0.0
+    repo.commit("2026-01-03", {"user-notes/second.md": note_file("Second", "Second change.")})
+    repo.tag("v1.1.0")
+    repo.git("rm", "-q", "user-notes/second.md")
+    repo.commit("2026-01-04")
+    repo.commit("2026-01-05", {"user-notes/third.md": note_file("Third", "Third change.")})
+
+    document = notes.generate(repo.path, "1.2.0")
+
+    assert [(release["version"], [note["title"] for note in release["notes"]]) for release in document["releases"]] == [
+        ("1.2.0", ["Third"]),
+        ("1.1.0", ["Second"]),
+        ("1.0.0", ["First"]),
+    ]
+
+
+def test_the_read_stops_once_the_newest_twenty_releases_with_notes_are_complete(notes, repo, monkeypatch, capsys):
+    """Reading every tag's tree on each build would grow without end as releases accumulate."""
+    monkeypatch.setattr(notes, "KEEP_RELEASES", 2)
+    repo.commit("2026-01-01", {"user-notes/broken.md": note_file("Broken", "Use **bold**.")})
+    repo.tag("v1.0.0")
+    repo.git("rm", "-q", "user-notes/broken.md")
+    for minor in range(1, 4):
+        repo.commit(f"2026-01-0{minor + 1}", {f"user-notes/n{minor}.md": f"Change {minor}.\n"})
+        repo.tag(f"v1.{minor}.0")
+        repo.git("rm", "-q", f"user-notes/n{minor}.md")
+
+    versions = [release["version"] for release in notes.generate(repo.path, "1.4.0")["releases"]]
+
+    assert versions == ["1.3.0", "1.2.0"]
+    assert capsys.readouterr().out == ""  # the oldest release's broken note was never read, so it raised no warning
+
+
 def test_a_shallow_clone_is_refused_rather_than_dating_every_note_from_its_boundary(notes, repo, tmp_path):
     repo.commit("2026-01-01", {"user-notes/a.md": "A change.\n"})
     repo.commit("2026-01-02", {"code": "x"})
@@ -260,6 +298,23 @@ def test_the_check_reads_the_added_note_from_the_pull_requests_files(notes, repo
     repo.commit("2026-01-03", {"user-notes/photos.md": note_file("Photos keep their date", "Use **bold**.")})
     assert notes.main(argv) == 1
     assert "user-notes/photos.md: the note uses Markdown syntax" in capsys.readouterr().err
+
+
+def test_a_note_added_under_the_name_of_a_shipped_note_is_refused_and_a_fresh_name_passes(notes, repo, capsys):
+    """A stale branch that brings back a released note's file would announce that note again."""
+    repo.commit("2026-01-01", {"user-notes/photos.md": GOOD})
+    repo.git("rm", "-q", "user-notes/photos.md")
+    repo.commit("2026-01-02")  # the release's reconciliation deleted it
+    base = repo.git("rev-parse", "HEAD").strip()
+    repo.commit("2026-01-03", {"user-notes/photos.md": GOOD})
+    argv = ["check", "--repo", str(repo.path), "--base", base, "--head", "HEAD", "--title", "fix: dates"]
+
+    assert notes.main(argv) == 1
+    assert "user-notes/photos.md: an earlier note already used this file name; choose another file name" in capsys.readouterr().err
+
+    repo.git("rm", "-q", "user-notes/photos.md")
+    repo.commit("2026-01-04", {"user-notes/photo-dates.md": GOOD})
+    assert notes.main(argv) == 0
 
 
 def test_a_note_that_skipped_the_pull_request_check_is_left_out_with_a_warning_and_the_build_goes_on(notes, repo, capsys):

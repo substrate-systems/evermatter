@@ -39,4 +39,17 @@ The pull-request check reads the title type, the note files the pull request add
 
 ## How notes reach people
 
-The release build gives each note to the first release tag whose history contains the commit that added the file. Files stay in the tree after release, and no release step edits or deletes them. Never rename or move a note file: the build reads a renamed file as a new note and announces it again in the next release. To reword a note or its title, edit the file in place; an edit does not announce it again.
+1. The release build gives each note to the first release tag whose history contains the commit that added the file.
+2. Each release writes its notes at the top of its `CHANGELOG.md` entry, under "What's new".
+3. The same release removes the files of those notes from this folder.
+4. Home keeps showing a released note: the release build reads it from the release tag.
+
+This folder holds only notes that are not released yet.
+
+Never reuse a file name. The check refuses a note whose file name an earlier note used, because a release would announce it again.
+
+Never rename or move a note file. The build reads a renamed file as a new note and announces it again in the next release.
+
+To reword a note that is not released yet, edit the file in place. An edit does not announce it again.
+
+To fix a released note, edit its line in `CHANGELOG.md`. Home keeps the text that shipped.

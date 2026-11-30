@@ -105,7 +105,10 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # `about`'s item bound on save_episode and the two envelope settings memory_settings gained
 # (link_suggestions, structure_suggestions) grew the wire to 34,808 B (PR #3477 review
 # follow-ups); each ceiling rounds the measurement up to 10, and so does the total.
-TOTAL_BUDGET = 34_810
+# `upload_files.files`, the attached file handles the call routes through the save tools, and the read door's
+# `uploads.status` operation joined on 2026-11-30 (route-attachments-on-upload); the total rounds
+# the wire's measured size up to 10.
+TOTAL_BUDGET = 35_560
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
@@ -125,7 +128,7 @@ TOOL_CEILINGS: dict[str, int] = {
     # inspect_name_drift joined the read door on 2026-11-23 (align-names-with-titles); faces.status on 2026-11-27
     # (add-face-search) took it to 2,265 B. `files.classify` joined the read door's preview enum on 2026-11-25
     # (classify-sensitive-material-at-capture).
-    "inspect_memory": 2300,
+    "inspect_memory": 2320,
     "list_review_items": 750,
     # faces.set, faces.name and faces.delete joined the write door on 2026-11-27 (add-face-search): 2,679 B.
     # `files.classify` joined the write door on 2026-11-25 (classify-sensitive-material-at-capture).
@@ -146,7 +149,7 @@ TOOL_CEILINGS: dict[str, int] = {
     # A pointer to edit_note's supersede_observation joined 2026-11-24
     # (add-unit-level-supersession).
     "supersede_note": 1410,
-    "upload_files": 1010,
+    "upload_files": 1730,
 }
 
 #: A Cloud cell serves the local surface minus the tools it withholds plus the Cloud-only

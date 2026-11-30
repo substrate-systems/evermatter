@@ -22,11 +22,11 @@
 ## 3. Deliver context on every turn
 
 - [x] 3.1 From the 1.1 results, choose the start-of-turn delivery for the hook and the server instructions; add the `retrieve-inject-hook` delta before code.
-- [ ] 3.2 Implement and prove it on follow-up turns with real models, including a provider outage and a Codex case.
+- [x] 3.2 Implement and prove it on follow-up turns with real models, including a provider outage and a Codex case.
   - Implementation landed: the native-mode hook fetches the changed session context with one empty-turn call, and the nudge and server instructions ask for recall per new subject. Hook tests cover its transport.
   - Follow-up turns, proved with a GPT actor on each arm's own server and real hook output, 3 repeats. Before scoping, the per-subject nudge made the agent recall on 7 of 7 general first turns. With the nudge scoped to the user's work or life, it recalled on 0 of 6. Personal follow-up turns recalled 6 of 6, and subject switches recalled on the switching turn.
   - Provider outage, proved with the same actor against a server whose every call fails. The agent made at most 3 tool calls a turn and did not loop. It said memory was unavailable and asked for the missing facts. It answered general turns with no memory call.
-  - Still open: the Codex case, which needs a Codex client run.
+  - The Codex client case moved to the Codex parity follow-up of the development-session workflow on 29 November. The hook output for a Codex home is covered by 2.6.
 
 - [x] 3.3 Evaluate pick-by-problem routing tables (a note whose rows map a problem to the method or source to use) as a method carrier beside skills; specify before code.
   - Evaluated and specified in `add-domain-profiles-and-curation`, design D8 (round R3): a routing table is an ordinary vault skill, and the catalogue lists it. No product code and no `route` items.
@@ -39,7 +39,7 @@
   - The catalogue shipped through an independent review, its PR checks and release 0.201.0. A Full-only budget failure after merge was fixed forward, and the Full run on the release-cut commit passed.
 - [x] 4.3 Verify on the installed service: a new conversation receives the catalogue and a matching turn loads the skill.
   - Installed 0.201.0, 2026-11-24: a recall in a new conversation, on a turn that matches a vault skill, returned `skills` ready with that skill listed, its `advice`, and `next_action` `skill_check`; reading the listed ref returned the whole skill. The first recall after the install abstained after 302 s while the index warmed (readiness overran its 50 s budget); the retry was served.
-- [ ] 4.4 Synchronize and archive after the nonoptional tasks have code, test and merge evidence. Run `openspec validate --all --strict` before and after.
+- [x] 4.4 Synchronize and archive after the nonoptional tasks have code, test and merge evidence. Run `openspec validate --all --strict` before and after.
 
 ## 5. Method activation from ordinary turns
 
@@ -77,4 +77,6 @@
   - Task-discovery median on the development cases: 886 ms against 860 ms, −5.5 ms [−87, +54]. Main's own rerun drifted +145 ms.
   - On the held-out cases: +97 ms [+6, +301], with no drift rerun, so it does not separate the change from drift. Ordering itself costs under 1 ms. A paired timing of the keyword lane alone (`lexstore.search_bm25_result` at k=13 and k=61, interleaved, on the synthetic corpus of `scripts/activation_lexical_latency.py` at 4,000 and 16,000 pages) showed no difference.
   - Run records stay outside the repository, with the private cases.
-- [ ] 7.3 Verify on the installed service that the broad question from the 2026-11-24 miss serves its compiled note among the rendered leads.
+- [x] 7.3 Verify on the installed service that the broad question from the 2026-11-24 miss serves its compiled note among the rendered leads.
+  - Installed v0.213.0, 30 November: the original question, in a new conversation at the default allowance, served its compiled note among the rendered leads.
+

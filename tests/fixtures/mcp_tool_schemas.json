@@ -744,6 +744,7 @@
             "episodes.inspect",
             "episodes.candidates",
             "episodes.coverage",
+            "uploads.status",
             "schema.inspect",
             "schema.preview",
             "schema.history",
@@ -1762,7 +1763,7 @@
     }
   },
   "upload_files": {
-    "description": "Get a way to send a file too large to attach, then follow next_action. Evidence with scope and category is saved on arrival; other files wait for save_source or save_evidence.",
+    "description": "Keep attached files, or get a way to send a file too large to attach. With `files`, evidence with scope and category is saved as save_evidence saves it; other files go to save_source or save_evidence. Without `files`, follow the reply's next step.",
     "inputSchema": {
       "properties": {
         "lane": {
@@ -1799,6 +1800,47 @@
         },
         "description": {
           "type": "string"
+        },
+        "files": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "download_url": {
+                "type": "string"
+              },
+              "file_id": {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              "mime_type": {
+                "maxLength": 255,
+                "type": "string"
+              },
+              "file_name": {
+                "type": "string"
+              },
+              "diarize": {
+                "type": "boolean",
+                "description": "Request or skip speaker labels for this audio or video file."
+              },
+              "tracks": {
+                "items": {
+                  "type": "object"
+                },
+                "maxItems": 16,
+                "type": "array",
+                "description": "Separate microphones, as media.process takes `tracks`: [{name, stream, channel}]."
+              }
+            },
+            "required": [
+              "download_url",
+              "file_id"
+            ],
+            "type": "object"
+          },
+          "type": "array",
+          "description": "Attached files, up to eight."
         },
         "detail": {
           "enum": [
