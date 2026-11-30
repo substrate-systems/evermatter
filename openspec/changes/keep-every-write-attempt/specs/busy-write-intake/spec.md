@@ -64,7 +64,7 @@ The write-intake seam SHALL record every synchronous outcome of a covered save, 
 
 ### Requirement: Covered operations declare custody, effect and targets as data
 
-Each covered operation SHALL declare on its operation entry that it keeps its input, its effect kind (`create`, `append` or `update`) and its target fields. An `update` entry SHALL also declare each guard argument as a path, with how its value is read. The service SHALL derive the covered saves, their target keys, their target check and the redeem guard from those entries, with no second list of commands, kinds, fields or guards in code.
+Each covered operation SHALL declare on its operation entry that it keeps its input, its effect kind (`create`, `append` or `update`) and its target fields. An `update` entry SHALL also declare each guard argument as a path, with how its value is read and which arguments writing it replaces. The service SHALL derive the covered saves, their target keys, their target check and the redeem guard from those entries, with no second list of commands, kinds, fields or guards in code.
 
 #### Scenario: An operation entry decides custody
 
@@ -461,7 +461,7 @@ Only one redeem of a row SHALL run at a time, under an identity derived from the
 
 ### Requirement: A redeemed edit applies only to the version it was kept on
 
-An `update` row SHALL record its resolved target and guard values. A redeem resolving to that row SHALL send them in the entry's guard paths, or check them before dispatch if the leaf has none; one resolving elsewhere SHALL bind that row's current version. When the target changed, overrides change a guard, or none was recorded while it exists, it SHALL write nothing, keep the row, say a new edit closes it, name no leaf retry, and show current values its read decision and egress filter pass.
+An `update` row SHALL record its resolved target and guard values. A redeem that resolves to that target SHALL send them in the entry's guard paths, dropping what each written path replaces, or check them just before dispatch where the leaf has no guard; one that resolves to another row SHALL bind that row's current version. The redeem SHALL be refused when the target changed since, when the overrides state another version of the target, or when no value was recorded and the target exists.
 
 #### Scenario: A redeem of an edit whose target changed refuses
 
@@ -489,6 +489,18 @@ An `update` row SHALL record its resolved target and guard values. A redeem reso
 - **THEN** the redeem binds that row's current version and commits as a new edit would
 - **AND** the kept row stays
 
+#### Scenario: A leaf-form guard-free update by item key redeems
+
+- **WHEN** a kept `record_memory` `update` named its row by `item_key` with no guards, and the row has not changed since
+- **AND** the agent redeems it
+- **THEN** the redeem sends the recorded versioned id in `item_id`, without `item_key`, and the update commits on that version
+
+#### Scenario: A kept relation acceptance holds to the page it was kept on
+
+- **WHEN** a kept acceptance of a review item named it by its id, and the source page changed after it was kept
+- **AND** the agent redeems it
+- **THEN** the redeem sends the recorded page hash in place of the id, writes nothing and keeps the row
+
 #### Scenario: Overrides that send another guard value are refused
 
 - **WHEN** a kept `edit_record` named its row by a versioned id, and another save changed the row since
@@ -503,17 +515,21 @@ An `update` row SHALL record its resolved target and guard values. A redeem reso
 - **THEN** the redeem writes nothing and shows the refusal for a changed target
 - **AND** a new `bulk_upsert` to that collection that commits supersedes the kept row
 
-#### Scenario: A withheld field is named without its value
-
-- **WHEN** a redeem is refused because the target changed
-- **AND** the caller's read of the target withholds one of the fields that the row sets
-- **THEN** the reply names that field as withheld and shows no value for it
-
 #### Scenario: A redeem of an edit whose target is unchanged commits
 
 - **WHEN** a kept edit's target has not changed since the edit was kept
 - **AND** the agent redeems it with a corrected value
 - **THEN** the edit commits on that version of the target
+
+### Requirement: A refused redeem shows the current values
+
+A redeem refused under the redeemed-edit version rule SHALL write nothing and leave the row as it was. Its reply SHALL say that the target changed after the save was kept and that a new edit closes the row, and SHALL NOT carry the leaf's remedy of retrying with the current id. It SHALL show the current values of the fields that the row sets which the target's read decision and the caller's egress filter both pass, and name each withheld field without its value.
+
+#### Scenario: A withheld field is named without its value
+
+- **WHEN** a redeem is refused because the target changed
+- **AND** the caller's read of the target withholds one of the fields that the row sets
+- **THEN** the reply names that field as withheld and shows no value for it
 
 ### Requirement: The sweep resolves a redeem whose process died
 
@@ -569,7 +585,7 @@ No MCP tool, REST command or bearer credential SHALL complete a decision. A pers
 
 #### Scenario: The person confirms that the save did not land
 
-- **WHEN** the person signs in on the confirmation page and confirms `not_landed`
+- **WHEN** the person signs in on the confirmation page and confirms `not_landed` for a row that holds its arguments
 - **THEN** the row is `failed` with `committed: false`
 - **AND** `review.redeem_save` on its reference runs the save
 
@@ -597,6 +613,22 @@ No MCP tool, REST command or bearer credential SHALL complete a decision. A pers
 
 - **WHEN** a Cloud cell receives a completion without a gateway confirmation assertion for that row
 - **THEN** the cell refuses it
+
+### Requirement: A settlement keeps the row's custody
+
+A settlement SHALL keep the row's kept-custody mark, setting and clearing none. For a row written without arguments, the confirmation page SHALL say that the input was not kept where it shows stored arguments, and `not_landed` SHALL leave a `failed` row that says "input not kept; send the save again". `review.redeem_save` on that row SHALL write nothing and say the same.
+
+#### Scenario: A row without arguments settles as not landed
+
+- **WHEN** an outcome-unknown row was written without arguments at a full cap
+- **AND** the person confirms `not_landed` on a confirmation page that says the input was not kept and shows no stored arguments
+- **THEN** the row is `failed` with `committed: false` and says "input not kept; send the save again"
+- **AND** `review.redeem_save` on its reference writes nothing and says the same
+
+#### Scenario: A settled row counts in the kept caps as before
+
+- **WHEN** the person confirms `not_landed` for an outcome-unknown row that holds its arguments
+- **THEN** the kept caps count the `failed` row as they counted the outcome-unknown row
 
 #### Scenario: The local command settles a row
 
@@ -1128,13 +1160,19 @@ Every recall reply, and every reply to a save the intake admits, to an owner cal
 
 ### Requirement: The unsettled block names how to clear a failed save
 
-The `unsettled_writes` block SHALL name how to clear each failed or kept save. `kept` rows and `failed` rows with `committed: false` SHALL name the full `review.redeem_save` call. An outcome-unknown row SHALL tell the agent to check whether the save landed, then prepare the owner's settlement. A personal install SHALL name `evermatter intake dismiss <ref>` on the vault's host. A Cloud cell SHALL name no local command; while its switch is off, outcome-unknown rows SHALL ask for the check alone.
+The `unsettled_writes` block SHALL say how each row clears. `kept` rows and `failed` rows with `committed: false` SHALL name the full `review.redeem_save` call or, holding no arguments, ask for the save again. An outcome-unknown row SHALL ask for a check that the save landed, then the settlement. A personal install SHALL name `evermatter intake dismiss <ref>` on the vault host. A Cloud cell SHALL name no local command; while its switch is off, outcome-unknown rows SHALL ask for the check alone.
 
 #### Scenario: A login with a failed save learns how it is cleared
 
 - **WHEN** a login's queued edit has failed with `committed: false` on a personal install
 - **THEN** that login's replies name the `review.redeem_save` call for it
 - **AND** they name `evermatter intake dismiss <ref>` on the machine that hosts the vault
+
+#### Scenario: A row stored without arguments asks for the save again
+
+- **WHEN** a login's outcome-unknown row was written without arguments at a full cap, and the owner settled it as `not_landed`
+- **THEN** that login's replies say that the input was not kept and ask the agent to send the save again
+- **AND** they name no `review.redeem_save` call for it
 
 #### Scenario: A row with an unknown outcome names the owner's settlement
 
