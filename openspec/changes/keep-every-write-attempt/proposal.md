@@ -7,7 +7,7 @@ The operator's requirement (2026-11-30) is that no save is ever lost. Every writ
 ## What Changes
 
 - Keep the arguments of every refused knowledge save, after authorization, as a `kept` row in the existing intake. The refusal names the row's ref and the one call that redeems it. Authority refusals and Cloud read-only refusals keep nothing.
-- Keep a busy covered save that the intake cannot queue, and the busy Records declared-value refusal, as a `kept` row. The intake still queues exactly what it queues today.
+- Keep a busy covered save that the intake cannot queue, the busy Records declared-value refusal and a busy file capture that answers `committed: null`, as a `kept` row. The intake still queues exactly what it queues today.
 - Store a keyed save's arguments on its idempotency claim until the outcome is known. A dead-owner sweep in the serving process settles an `executing` claim whose process died. It reads the commit evidence first, then the save's declared target.
 - Write the kept row for a refusal that happens after the caller's wait has ended, and end `MUTATION_OUTCOME_UNKNOWN` as a failed row with its arguments.
 - Add one write operation, `redeem_save`. It takes a ref and field overrides, validates the merged call with the tool's own rules and runs it once, under a new identity.
