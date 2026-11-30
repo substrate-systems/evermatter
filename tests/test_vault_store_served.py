@@ -468,15 +468,17 @@ QUOKKA = {
 @pytest.mark.parametrize(("save", "watched"), [
     pytest.param("move", False, id="move-before-the-watcher-sees-the-change"),
     pytest.param("edit", False, id="edit-before-the-watcher-sees-the-change"),
+    pytest.param("curation", False, id="curation-frontmatter-step-before-the-watcher-sees-the-change"),
     pytest.param("move", True, id="move-after-the-watcher-rebuilt-the-corpus"),
 ])
 def test_a_save_after_an_access_policy_change_rebuilds_the_corpus_before_it_holds_every_other_writer(
     stored, service, corpus_cache_on, monkeypatch, save, watched,  # noqa: F811
 ):
-    """Defect (2026-11-30): after the access policy changed, a move rebuilt the whole corpus context and
-    enriched every page again on the store thread, under the mutation boundary, so every other write waited
-    for both. When the file watcher had already rebuilt the context, the move still enriched every page there.
-    A save now does both on its request thread first; on the store thread it enriches only what it changes."""
+    """Defect (2026-11-30): after the access policy changed, a move, and a curation step that set one
+    frontmatter field, rebuilt the whole corpus context and enriched every page again on the store thread,
+    under the mutation boundary, so every other write waited for both. When the file watcher had already
+    rebuilt the context, a move still enriched every page there. A save now does both on its request thread
+    first; on the store thread it enriches only what it changes."""
     from exomem import access, semantic_contract
 
     # More pages than a preflight patches by (`semantic_contract._PAGE_DELTA_LIMIT`), so a rebuild shows.
@@ -489,6 +491,9 @@ def test_a_save_after_an_access_policy_change_rebuilds_the_corpus_before_it_hold
     # An earlier move, so the enrichment that a move reads is kept, as in a service that has run one.
     folder = probe.rpartition("/")[0]
     call(stored, "manage_memory_file", operation="move", old_path=earlier, new_path=f"{folder}/Earlier moved.md")
+    # A plan that sets one frontmatter field, sealed before the change; only its apply is measured.
+    relocation = call(stored, "maintain_memory", mode="curation", curation_action="relocate",
+                      pages=[ALPHA], to_project="meadow") if save == "curation" else None
     pages = len(semantic_contract.build_corpus_context(stored).pages)
     census = semantic_contract._config_census(stored)
     policy = access.access_config_path(stored)
@@ -519,10 +524,17 @@ def test_a_save_after_an_access_policy_change_rebuilds_the_corpus_before_it_hold
     monkeypatch.setattr(semantic_contract, "enrich_page_state", enriching)
     if save == "move":
         call(stored, "manage_memory_file", operation="move", old_path=probe, new_path=f"{folder}/Moved census.md")
-    else:
+    elif save == "edit":
         call(stored, "edit_memory", path=probe, why="a corrected count", operation={
             "kind": "replace_string", "old_string": "population grew", "new_string": "population shrank",
         })
+    else:
+        run = {"run_id": relocation["run_id"], "plan_id": relocation["plan_id"]}
+        result = call(stored, "maintain_memory", mode="curation", curation_action="apply", **run,
+                      expected_plan_fingerprint=relocation["plan_fingerprint"], why="Approved in the test.")
+        while result["phase"] == "executing":
+            result = call(stored, "maintain_memory", mode="curation", curation_action="resume", **run)
+        assert result["phase"] == "completed", result
 
     assert holding["built"] == 0, holding
     # Only the pages that the save changes, never a pass over every page.

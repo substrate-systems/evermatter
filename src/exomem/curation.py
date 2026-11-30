@@ -5150,6 +5150,10 @@ def _execute_step(
     scoped = not writer_lease.active_manager().holds_mutation_boundary(root)
 
     def under_boundary() -> dict[str, Any]:
+        from . import semantic_contract
+
+        # The step's semantic preflight reads the corpus context under the hold; a rebuild runs here instead.
+        semantic_contract.warm_writer_corpus_before_boundary(root)
         # A step that is not a clean self-guarded one is decided again under one hold, from fresh reads.
         with _step_boundary(root, "curation_step"):
             return _execute_next(

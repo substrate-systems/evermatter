@@ -4314,23 +4314,34 @@ def warm_writer_corpus_before_boundary(vault_root: Path, *, build_missing: bool 
     if mutation_lock.current_thread_holds_boundary():
         return  # The preflight builds under this hold either way.
     root = Path(vault_root)
-    try:
-        cache_key = _corpus_cache_key(root)
+    cache_key = _corpus_cache_key(root)
+
+    def cached() -> tuple[tuple[tuple, SemanticCorpusContext] | None, bool]:
+        """The cached entry, and whether an enrichment that `warm_writer_enrichment` keeps lags it."""
         with _CORPUS_CONTEXT_CACHE_LOCK:
             entry = _CORPUS_CONTEXT_CACHE.get(cache_key)
             # The two keys that `warm_writer_enrichment` fills: without and with supplied registries.
             memos = tuple(_ENRICHED_CONTEXT_MEMO.get((cache_key, supplied)) for supplied in (False, True))
+        return entry, entry is not None and any(_enrichment_lags(memo, entry[1]) for memo in memos)
+
+    try:
+        entry, lags = cached()
         if entry is None and not build_missing:
             return
-        if entry is not None and not any(_enrichment_lags(memo, entry[1]) for memo in memos):
+        if entry is not None and not lags:
             config = _config_census(root)
             # An unreadable census proves nothing either way; the preflight decides as it did.
             if config is None or _without_store_revision(config) == _without_store_revision(
                 _stored_config_census(entry[0])
             ):
                 return
-        with owner_local_producer(root, "semantic_corpus_warm"):
-            warm_writer_enrichment(root)
+        for _attempt in range(2):
+            with owner_local_producer(root, "semantic_corpus_warm"):
+                warm_writer_enrichment(root)
+            # A store commit that lands during the enrichment, such as the derivation after the last
+            # write, replaces the cached context and the enrichment is not kept; one more pass keeps it.
+            if not cached()[1]:
+                return
     except AssertionError:
         raise
     except Exception as error:  # noqa: BLE001 - a best-effort warm never refuses a write
