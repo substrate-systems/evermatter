@@ -1567,8 +1567,13 @@ def adopt(
         "overview": scan,
     }
     if mode == "scan-only":
+        from .governance import egress
+
+        # The census reduces every page body and counts raw directory entries against a budget, so no
+        # filter of its result removes what a withheld page added: only the owner reads it.
+        restricted = egress.owner_only_aggregate(root_path)
         try:
-            report["semantic_census"] = semantic_census.scan(
+            report["semantic_census"] = restricted if restricted is not None else semantic_census.scan(
                 root_path,
                 path=path,
                 include_hidden=include_hidden,
