@@ -2305,24 +2305,26 @@ def test_a_failed_sources_kept_file_refuses_an_over_cap_save_until_it_is_dismiss
     monkeypatch.setattr(write_intake, "invoke_in_background", refuse_the_first_replay)
 
     def capture(title, file_id):
-        with write_intake.receipt_delivery(managed_receipts=True, source_mode="accept"):
-            return _send(_command("capture_source"), vault, {
-                "title": title, "source_type": "research-report",
-                "files": [{"download_url": f"https://files.example/{file_id}", "file_id": file_id}],
-            }, principal=caller, scope=retry, injected=(schema_module.load_source_schema(vault),))
-
-    write_intake.start(vault)
-    try:
         deadline = time.monotonic() + _LAND_SECONDS
         while True:
             try:
-                failed = capture("First figures", "file-a")["queued_write"]["ref"]
-                break
+                with write_intake.receipt_delivery(managed_receipts=True, source_mode="accept"):
+                    return _send(_command("capture_source"), vault, {
+                        "title": title, "source_type": "research-report",
+                        "files": [{"download_url": f"https://files.example/{file_id}", "file_id": file_id}],
+                    }, principal=caller, scope=retry, injected=(schema_module.load_source_schema(vault),))
             except OpError as error:
-                # The drainer enrolls the queue's capacity accounting just after it starts; a client retries.
-                if error.details.get("cause") != "write_intake_capacity_unavailable" or time.monotonic() > deadline:
+                # While the drainer starts and enrolls its capacity accounting, the queue answers that it cannot
+                # check yet; a client retries those, and only those.
+                unchecked = error.code == "QUEUED_WRITE_STATUS_UNAVAILABLE" or (
+                    error.details.get("cause") == "write_intake_capacity_unavailable")
+                if not unchecked or time.monotonic() > deadline:
                     raise
                 time.sleep(0.05)
+
+    write_intake.start(vault)
+    try:
+        failed = capture("First figures", "file-a")["queued_write"]["ref"]
         assert _wait_for_state(vault, failed, "failed")["error"]["code"] == "INVALID_SOURCE"
         with pytest.raises(OpError) as full:
             capture("Second figures", "file-b")
