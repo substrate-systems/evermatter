@@ -177,9 +177,9 @@ _RELATIVES = {
 }
 
 
-@pytest.fixture(scope="module")
-def ada_vault(tmp_path_factory: pytest.TempPathFactory):
-    vault = tmp_path_factory.mktemp("ada") / "vault"
+@pytest.fixture
+def ada_vault(tmp_path: Path):
+    vault = tmp_path / "vault"
     _person(vault, "Ada", "".join(_stint(name.lower(), name, **rows) for name, rows in _RELATIVES.items()))
     for name in _RELATIVES:
         _person(vault, name)
