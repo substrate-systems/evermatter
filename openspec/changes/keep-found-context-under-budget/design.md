@@ -15,10 +15,11 @@
 ## Decisions
 
 1. **The guard keeps a checked prefix on the deadline only.**
-   - **Check order.** The guard checks selected methods first, then other methods, then candidates in rank order.
+   - **Check order.** The guard checks in compile's allocation order: selected methods first, then each lead in rank order followed by its own methods.
    - **What a deadline keeps.** When the deadline stops it, the block keeps every item whose check already passed, recomputes its generation for that subset, sets its state to `partial`, and adds `{role: task_context, reason: budget}` to `missing`. The block keeps the reset value that compile gave it.
    - **The owner's path.** It treats `TaskDeadline` in `_current_methods` as a deadline, not a mismatch.
-   - **Compile.** `_revalidate` treats `TaskDeadline` as a deadline: held methods it could not check are withheld with a budget reason and no reset. A budget exception reaching compile's catch-all likewise gives a partial block with no reset. So a deadline never resets on any path.
+   - **Compile.** `_revalidate` treats `TaskDeadline` as a deadline. Held methods it could not check stay in continuity, unchecked, and the next call rechecks them. `missing` gains the budget reason, and nothing resets.
+   - **Compile's catch-all.** For `TaskDeadline` and `BudgetExhausted` only, it returns an empty `partial` block with no reset, and the reach records the budget reason rather than a lane failure. So a deadline never resets on any path.
    - **What still withholds.** A version mismatch, missing record, failed admission or any other error keeps today's behaviour: the whole block is withheld, with a reset.
    - **Logging.** The guard logs `kept` and `found` counts.
 2. **Positions run right after task context**, before profiles and skills. Map and stance stay first, because the slice and the guard depend on the map.
@@ -60,7 +61,8 @@ Deferred to later changes, each needing its own evidence:
 
 1. **Tests through recall:**
    - a deadline during the guard keeps the checked items, selected methods first, with no reset on the owner's path or a restricted path;
-   - a deadline during compile's revalidation withholds unchecked methods without a reset;
+   - a deadline during compile's revalidation keeps unchecked held methods in continuity, without a reset, and the next call rechecks them;
+   - a budget exception reaching compile's catch-all gives an empty partial block, no reset, and positions report the budget reason;
    - a version mismatch still withholds the block and resets;
    - positions are served when profiles exhaust the budget;
    - a cut reply gives `task_refresh` with the right blocks, subjects and arguments;
