@@ -5403,11 +5403,12 @@ def test_a_row_edit_whose_collection_another_write_moves_while_it_reads_its_sour
     refusal, when another write moved the collection while the edit read the Source its row cites. Its replay could
     only fail `STALE_RECORD`, and inline the busy intake queued it instead of refusing it at once. An edit by `item_id`
     binds its guards again on each attempt, so it stays retryable."""
-    from exomem import provenance
+    from exomem import provenance, runtime_resources
     from exomem.collection_store import record_inputs
 
     service, reference, _original, expected, _source_path = original_service
     root = service.root
+    monkeypatch.setenv(runtime_resources.SYNC_WORKERS_ENV, "2")
     body = provenance.encode_origin({"inputs": {"original": {"representation": "original",
         "reference": reference, "version": hashlib.sha256(expected).hexdigest(), "size": len(expected)}},
         "assessments": [], "bindings": []}) + "\nRetain the observation.\n"
@@ -5420,22 +5421,33 @@ def test_a_row_edit_whose_collection_another_write_moves_while_it_reads_its_sour
                     "expected_item_version": row["item_version"]}
     else:
         selected = {"item_id": row["id"]}
-    acquire, independent = record_inputs.acquire, []
+    acquire, entered, release, failures, results = record_inputs.acquire, threading.Event(), threading.Event(), [], []
 
-    def another_write_while_acquiring(*args, **kwargs):
+    def paused_acquire(*args, **kwargs):
         acquire(*args, **kwargs)
-        writer = threading.Thread(target=lambda: independent.append(call(
-            root, "record_memory", action="append", collection=CID, item={"title": "Independent"}, item_key=LATER,
-            why="independent write")))
-        writer.start()
-        writer.join(20)
+        entered.set()
+        assert release.wait(20), "test did not release the edit"
 
-    monkeypatch.setattr(record_inputs, "acquire", another_write_while_acquiring)
-    with pytest.raises(OpError) as refused:
-        call(root, "record_memory", action="update", collection=CID, changes={"count": 2}, why="count the observation",
-             **selected)
-    assert [reply["outcome"] for reply in independent] == ["committed"]
-    assert refused.value.code == ("STALE_RECORD" if selector == "guards" else "COLLECTION_STORE_BASIS_MOVED")
+    def edit():
+        try:
+            results.append(call(root, "record_memory", action="update", collection=CID, changes={"count": 2},
+                                why="count the observation", **selected))
+        except BaseException as error:  # noqa: BLE001 - report the caller's failure on the test thread
+            failures.append(error)
+
+    monkeypatch.setattr(record_inputs, "acquire", paused_acquire)
+    caller = threading.Thread(target=edit)
+    caller.start()
+    try:
+        assert entered.wait(10), f"the edit never read its sources: replies={results}; failures={failures}"
+        assert call(root, "record_memory", action="append", collection=CID, item={"title": "Independent"},
+                    item_key=LATER, why="independent write")["outcome"] == "committed"
+    finally:
+        release.set()
+        caller.join(20)
+    assert not caller.is_alive() and not results, results
+    (refused,) = failures
+    assert refused.code == ("STALE_RECORD" if selector == "guards" else "COLLECTION_STORE_BASIS_MOVED"), refused
     assert sorted(titles(root, CID)) == ["Independent", "Observation"]
 
 
