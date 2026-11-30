@@ -376,3 +376,23 @@ def test_an_ended_relation_corroborates_no_referent_of_the_present(kin_vault) ->
     )
 
     assert {fact.candidate_path for fact in facts if fact.typed} == {CEDAR}
+
+
+def test_the_taught_doubt_about_a_relation_is_a_belief_unit_that_assesses_it() -> None:
+    """The skill's own example must commit: a refused example teaches agents to put doubt in the relation unit."""
+    text = (
+        "## Timeline event\n- id: worked-together\n"
+        "- relations: colleague_of: [[Owner page]], evidenced_by: [[2025-03-14 call notes]]\n"
+        "- as_of: 2019-01-01\n- as_of_precision: year\n- until: 2021-06-30\n- until_precision: month\n\n"
+        "Worked together at a previous employer.\n\n"
+        "## Belief\n- credence_holder: Owner name\n- credence: likely\n"
+        "- relations: assesses: [[#worked-together]]\n\n"
+        "The owner thinks they worked together at that employer, and is not certain.\n"
+    )
+
+    document = semantic_units.parse_semantic_units(text, path=ADA)
+
+    assert not document.errors and not document.warnings
+    relation, belief = document.units
+    assert (relation.until, relation.until_precision) == ("2021-06-30", "month")
+    assert [(item.kind, item.target) for item in belief.relations] == [("assesses", "[[#worked-together]]")]

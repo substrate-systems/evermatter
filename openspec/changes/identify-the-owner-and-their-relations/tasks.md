@@ -31,5 +31,5 @@
 
 ## 6. Proof
 
-- [ ] 6.1 Real-model run on a fixture vault: "who are my friends", "save that Sam is my colleague", "save that my sister Noor lives in Oslo", "Sam used to work with me" (no date), and "how is my mother?" after migration.
-- [ ] 6.2 Unit tests named in the design's proof plan.
+- [x] 6.1 Real-model run on a fixture vault: "who are my friends", "save that Sam is my colleague", "save that my sister Noor lives in Oslo", "Sam used to work with me" (no date), and "how is my mother?" after migration.
+- [x] 6.2 Unit tests named in the design's proof plan.
