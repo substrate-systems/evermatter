@@ -706,6 +706,22 @@ def _refused_before_commit(error: OpError, *, body_started: bool) -> bool:
     )
 
 
+def store_busy_refusal(error: OpError) -> OpError:
+    """Add a file capture's retry answer to a collection-store busy refusal, by its commit mark.
+
+    A `committed: false` refusal can say the files are safe to resend unchanged; without it the
+    call may have kept some, so the refusal claims nothing about what was saved.
+    """
+    if error.code != "COLLECTION_STORE_BUSY":
+        return error
+    outcome = (
+        "Nothing was saved; send the same files again."
+        if error.details.get("committed") is False
+        else "Files a resend keeps come back `already_stored`."
+    )
+    return OpError(error.code, f"{error.message} — {outcome}", details=error.details)
+
+
 #: The three terminal states one preserved file can end in. `outcome` mirrors
 #: them for one release -- an existing client branching on `stored`/`failed`
 #: keeps working, and `already_stored` reports `outcome="stored"` beside a

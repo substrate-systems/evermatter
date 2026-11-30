@@ -620,6 +620,8 @@ _TOOL_HELP = {
     "repair_memory": ("write", "Repair memory", "Apply admitted maintenance repairs with their current guards. Curation proposals persist workflow state."),
     "read_import": ("read", "Read import", "Scan material without importing it, inspect import runs or read a work item. Stage a folder outside the vault first: `evermatter import <folder>` (Cloud: `evermatter cloud import <folder>`), then file the path it prints with import_memory file. Without a shell, give the person that command; never upload files yourself. A personal server also takes a folder sent as one archive: read_instructions upload_files. Status without run_id reports windows, budgets, the file limit (`unknown` is not zero) and unfiled members; keep the source while `keep_source.keep` is true."),
     "import_memory": ("write", "Import memory", "Import selected originals and optional draft notes without changing original files. Staged folder: repeat file with its continuation until filing is not working; an uploaded archive is filed with its upload token in place of a path. Other kinds are the step path: select folder rules with adopt_as, note_type, project and domain; carry continuations through plan and apply; finish records coverage."),
+    "read_upload": ("read", "Read uploads", "Read the state a destination upload ticket's reply named, or deliver a stored original. uploads.status serves only the session the ticket binds."),
+    "upload_memory": ("write", "Transfer files", "Prepare a session-bound upload handoff, or cancel held uploads this session still owns."),
 }
 
 
@@ -784,6 +786,17 @@ _REMAINING = {
         _row("disposition", "record_episode", ("episode", "candidate", "disposition", "reason", "input_revision", "journal_digest"), verb="saved", queues_when_busy=False),  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation; only its outcome verb changed.
         _row("resume", "record_episode", ("episode", "candidate", "input_revision", "journal_digest", "order", "max_leaves", "postcommit"), verb="saved", queues_when_busy=False),  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation; only its outcome verb changed.
     ), True),
+    "transfer_artifact": ("operation", (
+        # Protocol steps: every reply names the caller's next step, so none may queue behind a busy
+        # boundary. Cancel releases session-private bytes, so the lease classifies it as a read.
+        _row("upload", "upload_memory", ("lane", "expected_sha256", "hold", "import_identity",
+                                         "size_bytes", "scope", "category", "description"),
+             verb="updated", queues_when_busy=False),
+        _row("download", "read_upload", ("artifact", "artifacts", "expected_sha256"),
+             queues_when_busy=False),
+        _row("cancel", "read_upload", ("uploads",), ("uploads",), queues_when_busy=False),
+        _row("status", "read_upload", ("status",), ("status",)),
+    )),
 }
 
 

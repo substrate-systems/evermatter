@@ -237,7 +237,7 @@ def test_agent_handoff_cli_upload_and_capture_keep_exact_bytes_for_one_login(cel
     # The descriptor the agent saves has passed the cell's real output filter.
     descriptor = _run(app, prepare)
     assert set(descriptor) == {"token", "upload_url", "ttl_seconds", "hold", "lane", "expected_sha256",
-                               "max_bytes", "handoff_status", "committed", "next"}
+                               "max_bytes", "handoff_status", "committed", "outcome", "next"}
     assert descriptor["upload_url"] == UPLOAD_URL and descriptor["committed"] is False
     assert 0 < descriptor["ttl_seconds"] <= 900
     (tmp_path / "handoff.json").write_text(json.dumps(descriptor))
@@ -273,7 +273,7 @@ def test_the_replys_own_send_line_holds_the_file_through_the_gateway(cell, tmp_p
     descriptor = _run(app, lambda client: _tool(
         client, "upload_files", _prepare_arguments(), _mcp_origin(key, LOGIN_A)))
     (tmp_path / "original.bin").write_bytes(ORIGINAL)
-    send, _ = descriptor["next"]
+    send = next(step for step in descriptor["next"] if step["step"] == "send")
 
     url, request = curl_request(send["shell"], token=descriptor["token"], file=str(tmp_path / "original.bin"))
     with httpx.Client(transport=_Gateway(key, app)) as gateway:

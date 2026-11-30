@@ -888,10 +888,23 @@ class _OriginalDownloadResponse(Response):
 async def _receive_ticket_upload(vault_root: Path, request: Request, ticket: dict) -> JSONResponse:
     """Receive one claimed ticket's file into a held upload; the ticket fixes lane and limit."""
     status, body = await _hold_ticket_upload(vault_root, request, ticket)
+    if "destination" in ticket:
+        _record_send_outcome(vault_root, ticket, status, body)
     if status != 201:
         # The claim spent the ticket, so a refusal must say that a retry needs a new upload.
         body = {**body, "reason": f"{body['reason']}. {upload_handoff.SPENT_REMEDY}"}
     return JSONResponse(body, status_code=status)
+
+
+def _record_send_outcome(vault_root: Path, ticket: dict, status: int, body: dict) -> None:
+    """Move a destination ticket's status to what its one send settled: refused, held or saved."""
+    key = hashlib.sha256(ticket["nonce"].encode("ascii")).hexdigest()
+    if status != 201:
+        upload_handoff.update_status(vault_root, key, state="refused", code=body.get("code"))
+    elif body.get("save") is not None:
+        upload_handoff.update_status(vault_root, key, state="held", file=body.get("file"))
+    else:
+        upload_handoff.update_status(vault_root, key, state="saved", receipt=body)
 
 
 async def _hold_ticket_upload(vault_root: Path, request: Request, ticket: dict) -> tuple[int, dict]:

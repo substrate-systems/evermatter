@@ -94,7 +94,11 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # 328 B on 2026-11-27 (keep-speech-results-in-cloud): with the `sensitivity` list above, the wire measures 33,379 B,
 # the two ceilings rise to 1,850 B and 1,650 B, and the total to 33,400 B. The handle names the shape that
 # `media.process` publishes, in 164 B each.
-TOTAL_BUDGET = 33_400
+# `upload_files.files`, the attached file handles the call routes through the save tools, added 735 B on
+# 2026-11-30 (route-attachments-on-upload): it measures 1,662 B so its ceiling rises to 1,700 B. The read
+# door's `uploads.status` operation added 17 B the same day, and the wire measures 33,972 B, so the total
+# rises to 34,000 B.
+TOTAL_BUDGET = 34_000
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
@@ -133,7 +137,7 @@ TOOL_CEILINGS: dict[str, int] = {
     # A pointer to edit_note's supersede_observation joined 2026-11-24
     # (add-unit-level-supersession).
     "supersede_note": 1410,
-    "upload_files": 940,
+    "upload_files": 1700,
 }
 
 #: A Cloud cell serves the local surface minus the tools it withholds plus the Cloud-only

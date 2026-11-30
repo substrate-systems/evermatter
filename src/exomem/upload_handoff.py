@@ -46,6 +46,9 @@ UNAVAILABLE_REASON = "no usable upload handoff"
 TICKET_UNUSABLE_REASON = f"{UNAVAILABLE_REASON}; request a new one with upload_files"
 #: A claimed ticket is spent whatever the send's outcome, so every refusal after the claim says so.
 SPENT_REMEDY = "This upload is used now; a retry needs a new one from upload_files."
+#: The private store of per-ticket status records. It is never the ticket store: `claim_upload`
+#: deletes a ticket record to spend it, while its status lives on to the record's `expires`.
+STATUS_STORE_DIRNAME = "upload-status"
 _now = time.time
 
 
@@ -138,6 +141,68 @@ def upload_endpoint(value: str) -> str:
     return value
 
 
+def status_name(ticket_key: str) -> str:
+    """The bearer-free name of a ticket's status record: the ticket digest's first 16 hex."""
+    return "upload-" + ticket_key[:16]
+
+
+def _write_status(vault_root: Path, name: str, record: dict) -> None:
+    """Write one status record whole. A store write never stops an upload or its send."""
+    try:
+        store = private_state.store(vault_root, STATUS_STORE_DIRNAME)
+        private_state.write_record(store, name, record, temp_suffix=".part")
+    except OSError:
+        pass
+
+
+def update_status(vault_root: Path, ticket_key: str, **fields: object) -> None:
+    """Merge fields into the status record a ticket left, when one exists.
+
+    Only a personal destination ticket records a status, so the claim, refusal and receipt
+    writes all no-op on every other ticket shape.
+    """
+    try:
+        store = private_state.store(vault_root, STATUS_STORE_DIRNAME)
+        name = status_name(ticket_key)
+        try:
+            record = json.loads((store / f"{name}.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+        if not isinstance(record, dict):
+            return
+        private_state.write_record(store, name, {**record, **fields}, temp_suffix=".part")
+    except OSError:
+        pass
+
+
+def read_status(vault_root: Path, name: object) -> dict:
+    """The bound session's view of one upload ticket's state, or the one shared not-found answer.
+
+    Unknown, expired and other sessions' records answer identically, so a foreign session learns
+    nothing; a record never carries the ticket secret or another session's held handle.
+    """
+    answer = {"status": "", "state": "not_found"}
+    try:
+        # The name is a store stem, so it must keep the issued shape exactly.
+        if (not isinstance(name, str) or len(name) != len("upload-") + 16
+                or not name.startswith("upload-")
+                or any(character not in "0123456789abcdef" for character in name[7:])):
+            return answer
+        store = private_state.store(vault_root, STATUS_STORE_DIRNAME)
+        record = json.loads((store / f"{name}.json").read_text(encoding="utf-8"))
+        if float(record.get("expires", 0)) <= _now():
+            private_state.remove(store / f"{name}.json")
+            return answer
+        if record.get("binding") and record["binding"] == held_uploads.principal_binding(
+            principal.effective_principal()
+        ):
+            return {"status": name,
+                    **{key: value for key, value in record.items() if key not in ("binding", "expires")}}
+    except (OSError, ValueError, TypeError, AttributeError):
+        pass
+    return answer
+
+
 def _send_step(endpoint: str, lane: str, what: str, placeholder: str) -> dict:
     """The one send line of every ticket lane, with the token and the file left for the agent to fill in.
 
@@ -151,6 +216,33 @@ def _send_step(endpoint: str, lane: str, what: str, placeholder: str) -> dict:
         "shell": (f'curl -sS -H "Authorization: Bearer <token>" -F lane={lane} -F hold=1 '
                   f"-F 'file=@{placeholder}' {shlex.quote(endpoint)}"),
     }
+
+
+def _attachment_step(saved_to: dict | None) -> dict:
+    """The first step of every ticket reply: an agent holding a file handle needs no ticket."""
+    if saved_to is not None:
+        text = (f"Holding the file as an attachment? Skip this ticket: pass it in `files` of "
+                f"save_evidence with scope {saved_to['scope']} and category {saved_to['category']}.")
+    else:
+        text = ("Holding the file as an attachment? Skip this ticket: pass it in `files` of "
+                "save_source with a title, or save_evidence with scope and category.")
+    return {"step": "attachments", "text": text}
+
+
+def _outcome(lane: str, saved_to: dict | None, resumable: bool, status: str | None) -> str:
+    """One repeatable line: the file is not kept yet, and a failed send names its own network."""
+    keeps = (
+        "the send files the archive and imports.file unpacks it" if lane == held_uploads.IMPORT_LANE
+        else "the send resumes the Source upload" if resumable
+        else "the send saves it as Evidence on arrival" if saved_to is not None
+        else "the send holds it for the save call"
+    )
+    named = f" inspect_memory's uploads.status operation reads it as `{status}`." if status else ""
+    return (
+        "Evermatter answered; the file is not kept yet, " + keeps + "." + named
+        + " A failed name lookup from your sandbox is the client's network, not an Evermatter outage; a "
+        "timeout or a refused connection leaves the outcome unknown."
+    )
 
 
 def _import_steps(token: str, endpoint: str) -> list[dict]:
@@ -171,7 +263,7 @@ def _destination_steps(endpoint: str, page_url: str | None) -> list[dict]:
                       "its path. A refused send also uses up this upload."}]
     if page_url is not None:
         steps.append({"step": "page", "url": page_url,
-                      "text": "With no shell, give the person this link. They open it on the device that holds the "
+                      "text": "With no shell or no network, give the person this link. They open it on the device that holds the "
                               "file, pick the file, and the server saves it as Evidence. The link works once, "
                               "for this upload's lifetime."})
     return steps
@@ -346,11 +438,22 @@ def prepare_upload(
                 **({"size_bytes": size_bytes} if resumable else {}),
                 **({"destination": saved_to} if saved_to is not None else {}),
             }, temp_suffix=".part")
+        # Only a personal destination ticket records a status; a Cloud cell's send never reaches one.
+        name = status_name(key) if saved_to is not None and route is None else None
+        if name is not None:
+            _write_status(vault_root, name, {
+                "binding": binding, "expires": expires + held_uploads.HOLD_TTL_SECONDS,
+                "state": "not_received",
+            })
         return {
             "token": token, "upload_url": endpoint,
             "ttl_seconds": ttl, "hold": not resumable, "lane": lane,
             "expected_sha256": expected, "max_bytes": limit,
-            "handoff_status": "handoff_prepared", "committed": False, "next": steps,
+            "handoff_status": "handoff_prepared", "committed": False,
+            "outcome": _outcome(lane, saved_to, resumable, name),
+            # An import archive is filed by imports.file, never by the file-handle saves, so it has no attachment route.
+            "next": steps if lane == held_uploads.IMPORT_LANE else [_attachment_step(saved_to), *steps],
+            **({"status": name} if name is not None else {}),
             **({"saves_to": saved_to} if saved_to is not None else {}),
             **({"warnings": destination_warnings} if destination_warnings else {}),
             **({"size_bytes": size_bytes, "resumable": upload_sessions.handoff(endpoint.removesuffix("/upload"), lane=lane)} if resumable else {}),
@@ -449,6 +552,8 @@ async def claim_upload(
             if resumable:
                 raise SourceTicketSpent(TICKET_UNUSABLE_REASON) from None
             raise _unavailable() from None
+    # The ticket is spent; its destination status record, when one exists, moves to arriving.
+    update_status(vault_root, key, state="arriving")
     return {**record, "principal": who, "nonce": secret,
             **({"source_handoff": {"principal": record["principal"], "binding": record["binding"],
                                   "deployment": record["deployment"], "ticket_sha256": key}} if resumable else {})}

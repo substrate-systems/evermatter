@@ -2284,7 +2284,7 @@ def op_bootstrap(
                 "fallback": {
                     "tool": "transfer_artifact",
                     "args": {"operation": "upload", "lane": "evidence", "scope": "<scope>", "category": "<category>"},
-                    "when": "no file handles: the send saves on arrival; with no shell, give the person the page link",
+                    "when": "no file handles: the send saves on arrival; with no shell or no network, give the person the page link",
                 },
             },
             "original_recovery": {
@@ -9921,10 +9921,15 @@ def op_capture_source(
                 vault_root, source_schema=source_schema, title=title, correction=correction, **source_fields,
             )
         else:
-            captured = client_artifacts.capture_source_artifacts(
-                vault_root, source_schema=source_schema, title=title, files=files, adoption=adoption,
-                correction=plan, import_key=import_key, **source_fields,
-            )
+            from .cli_ops import OpError
+
+            try:
+                captured = client_artifacts.capture_source_artifacts(
+                    vault_root, source_schema=source_schema, title=title, files=files, adoption=adoption,
+                    correction=plan, import_key=import_key, **source_fields,
+                )
+            except OpError as error:
+                raise client_artifacts.store_busy_refusal(error) from error
         _note_committed_artifact_targets(captured)
         out = captured
         # Stored/replayed are the successful outcomes fixed by the artifact receipt protocol.
@@ -10438,22 +10443,26 @@ def op_preserve_artifacts(
     """
     from . import client_artifacts
     from . import due_state as due_state_module
+    from .cli_ops import OpError
 
     # One invocation preserves N artifacts. The batch scope is what keeps that
     # one counters block rather than N: see `due_state.batch_scope`.
     with due_state_module.batch_scope(vault_root):
-        result = client_artifacts.preserve_artifacts(
-            vault_root,
-            scope=scope,
-            category=category,
-            files=files,
-            adoption=adoption,
-            transcriptions=transcriptions,
-            raw_protection=raw_protection,
-            archive=archive,
-            description=description,
-            sensitivity=sensitivity,
-        )
+        try:
+            result = client_artifacts.preserve_artifacts(
+                vault_root,
+                scope=scope,
+                category=category,
+                files=files,
+                adoption=adoption,
+                transcriptions=transcriptions,
+                raw_protection=raw_protection,
+                archive=archive,
+                description=description,
+                sensitivity=sensitivity,
+            )
+        except OpError as error:
+            raise client_artifacts.store_busy_refusal(error) from error
     _note_committed_artifact_targets(result)
     # No batch deltas: Evidence blobs author no predictions, questions,
     # experiments or supersession pointers, so this leaf's own writes never move
@@ -10467,6 +10476,26 @@ def op_preserve_artifacts(
 _DOWNLOAD_BATCH_MAX = public_tools_module.DOWNLOAD_BATCH_MAX
 
 
+def _download_outcome(handoffs: list[dict]) -> str:
+    """One repeatable line for a download batch: who opens each file, its proof, and every refused page."""
+    ready = [h for h in handoffs if "error" not in h]
+    refused = [str(h["page"]) for h in handoffs if "error" in h]
+    lines = [f"Evermatter answered: {len(ready)} of {len(handoffs)} ready" + (
+        f", {len(refused)} refused ({', '.join(refused)})." if refused else ".")]
+    for h in ready:
+        found = h.get("artifact") or {}
+        if h.get("next_step"):
+            how = "run its next_step on a computer with the command-line client and network"
+        elif "https" in (h.get("deliveries") or {}):
+            how = "give the person its link to open on their own device"
+        else:
+            how = "read its MCP resource"
+        lines.append(f"{found.get('file_name') or h['page']}: {how}; {found.get('size')} bytes, "
+                     f"SHA-256 {found.get('sha256')}.")
+    lines.append("A failed name lookup from your sandbox is the client's network, not an Evermatter outage.")
+    return " ".join(lines)
+
+
 def op_transfer_artifact(
     vault_root: Path, operation: str = "upload", lane: str = "evidence",
     artifact: str | None = None, expected_sha256: str | None = None,
@@ -10477,12 +10506,15 @@ def op_transfer_artifact(
     scope: str | None = None,
     category: str | None = None,
     description: str | None = None,
+    status: str | None = None,
 ) -> dict:
-    """Prepare a file transfer or cancel owned waiting uploads.
+    """Prepare a file transfer, cancel owned waiting uploads or read one ticket's status.
 
     Upload: hold=true, expected_sha256; use evermatter attach --handoff-file or POST upload_url.
     Capture its handle. Download: supply artifact or artifacts; use MCP or HTTPS delivery.
     Cancel: supply uploads, with each held reference from the same authenticated session.
+    Status: supply the upload- name a destination ticket's reply carried; only the session the
+    ticket binds gets its state back.
 
     Args:
         artifact: Vault-relative stored original or its custody page for download.
@@ -10498,9 +10530,26 @@ def op_transfer_artifact(
         scope: Evidence upload only: with category, the send saves the file there on arrival.
         category: Evidence upload only: with scope, the send saves the file there on arrival.
         description: Evidence upload with scope and category only: one caption for the saved file.
+        status: Status read only: the `upload-` name a destination ticket's reply carried.
     """
     from . import cloud_cell
     from .cli_ops import OpError
+
+    if operation == "status":
+        stray = next(
+            (name for name, value in (
+                ("artifact", artifact), ("artifacts", artifacts), ("uploads", uploads),
+                ("expected_sha256", expected_sha256), ("hold", True if hold else None),
+                ("import_identity", import_identity), ("size_bytes", size_bytes),
+                ("scope", scope), ("category", category), ("description", description),
+            ) if value is not None),
+            None,
+        )
+        if stray is not None:
+            raise ValueError(f"INVALID_MODE: uploads.status takes only `status`; remove `{stray}`")
+        from . import upload_handoff
+
+        return upload_handoff.read_status(vault_root, status)
 
     if import_identity is not None and (
         operation != "upload" or lane != "source" or expected_sha256 is None
@@ -10516,11 +10565,20 @@ def op_transfer_artifact(
     held_only = hold
     destination = None
     if scope is not None or category is not None or description is not None:
-        if (operation != "upload" or lane != "evidence" or scope is None or category is None
-                or artifact is not None or artifacts is not None or uploads is not None
-                or import_identity is not None or size_bytes is not None):
-            raise ValueError("INVALID_MODE: scope and category save an evidence upload on arrival; "
-                             "pass both with lane evidence and no artifact")
+        given = next(name for name, value in
+                     (("scope", scope), ("category", category), ("description", description))
+                     if value is not None)
+        if operation != "upload" or lane != "evidence" or scope is None or category is None:
+            raise ValueError(
+                f"INVALID_MODE: `{given}` belongs to an evidence upload that saves on arrival; "
+                "remove it, or pass both scope and category with lane evidence"
+            )
+        for name, value in (("artifact", artifact), ("artifacts", artifacts), ("uploads", uploads),
+                            ("import_identity", import_identity), ("size_bytes", size_bytes)):
+            if value is not None:
+                raise ValueError(
+                    f"INVALID_MODE: an evidence upload that saves on arrival takes no `{name}`; remove it"
+                )
         destination = {"scope": scope, "category": category, "description": description}
 
     if operation == "cancel":
@@ -10577,6 +10635,7 @@ def op_transfer_artifact(
                 # One refused page leaves the others deliverable; the reply names which one failed.
                 handoffs.append({"page": named, "error": {"message": str(error)}})
         return {
+            "outcome": _download_outcome(handoffs),
             "handoff_status": "handoff_prepared" if any("error" not in h for h in handoffs) else "refused",
             "committed": False,
             "artifacts": handoffs,
@@ -10623,7 +10682,7 @@ def op_transfer_artifact(
 
         return artifact_recovery.prepare(vault_root, artifact, expected_sha256=expected_sha256)
     if operation not in ("upload", "download"):
-        raise ValueError("INVALID_MODE: operation must be 'upload' or 'download'")
+        raise ValueError("INVALID_MODE: operation must be 'upload', 'download', 'cancel' or 'status'")
     if lane not in upload_tokens.UPLOAD_LANES:
         raise ValueError(
             f"INVALID_MODE: transfer_artifact lane must be one of {upload_tokens.UPLOAD_LANES}"
