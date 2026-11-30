@@ -626,7 +626,8 @@ list after a promotion means the worker is paying the whole warm again.
 | --- | --- | --- |
 | Standby warm | 300 s | `EVERMATTER_STANDBY_WARM_SECONDS` in the unit's environment file |
 | Cutover (pause to the migrator) | 40 s | supervisor `transition_timeout` |
-| Drain of active finite requests | 30 s | within the cutover budget |
+| Drain of active finite requests | 30 s per attempt, up to 3 attempts | within the cutover budget |
+| Drain retries (patience window) | the standby warm budget | `EVERMATTER_STANDBY_WARM_SECONDS` |
 | Replacement readiness after the stop | 300 s, never under 120 s | `EVERMATTER_COLD_START_SECONDS` |
 | Detached stream reattachment | 40 s | ingress `reattach_budget` |
 
@@ -648,6 +649,25 @@ Admission is unchanged through the longer wait: ingress stays paused, and a
 request that outlasts its own 45-second queue budget is answered explicitly as
 undispatched rather than held. It is never left queued without a bound.
 
+A drain attempt that a long request holds does not discard the standby. The
+supervisor gives admission back to the serving worker, which answers the calls
+that queued behind the pause, and keeps the standby warm. Before each attempt it
+waits until no finite request has run longer than 5 seconds, then pauses and
+drains again. It makes at most 3 attempts inside a patience window equal to the
+warm budget. When the attempts or the window run out, it discards the standby
+and the existing worker keeps serving. The handoff record shows the attempts
+and up to 5 requests that held the last failed attempt, each named by method,
+path and, for an MCP call, its tool, never by its arguments:
+
+```json
+{"handoff": {"standby": "discarded", "reason": "the drain was held",
+             "drain": {"attempts": 3,
+                       "holders": [{"call": "POST /mcp search", "age_s": 52.4}]}}}
+```
+
+`scripts/upgrade.sh` then reports that the service is still serving and names
+the first holder; run the upgrade again once that call has finished.
+
 A candidate that does not reach cutover readiness inside the warm budget is
 discarded, and the existing worker keeps serving. The handoff record shows
 `"standby": "discarded"` and names the component the candidate was waiting on.
@@ -665,7 +685,8 @@ connection open for it would turn any client read timeout into a false failure
 while promotion proceeded regardless. Poll `--status` for the outcome: it
 carries `transition` (in flight) and `last_transition` (the finished record,
 including the handoff). `scripts/upgrade.sh` does this for you, with a deadline
-covering the warm, the cutover and the cold-start budgets — a client that gives
+covering the warm, the drain retries' patience window, the cutover and the
+cold-start budgets — a client that gives
 up sooner would report a failure for a handoff that was still going to succeed.
 
 ### The migration record
@@ -1107,7 +1128,8 @@ Admission during handoff allows at most 64 queued requests, 64 MiB total and
 32 MiB per request. A queued request has 45 seconds from reservation, including
 body intake. The cutover has a 40-second deadline, with up to 30 seconds for
 active finite requests to drain. If draining expires, the old worker keeps
-serving. Requests refused before dispatch report that they were not executed;
+serving and answers the queued requests, and the supervisor retries the drain
+as described under Budgets. Requests refused before dispatch report that they were not executed;
 requests already dispatched are never replayed.
 
 A queued request's 45 seconds is deliberately shorter than the replacement

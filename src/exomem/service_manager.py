@@ -262,6 +262,18 @@ RESTART_WINDOW_SECONDS = 600.0
 STOP_ALLOWANCE_SECONDS = 10.0
 #: The shared window for stopping the old worker and doing offline preparation.
 CUTOVER_SECONDS = 40.0
+#: How long one drain attempt waits for active finite requests, inside the cutover
+#: budget. A longer drain would expire the calls queued behind the pause, which have
+#: 45 s (`IngressLimits.queue_timeout`), so a held drain is retried instead (D9 of
+#: `unattended-managed-installs`): admission reopens, the standby stays warm, and up
+#: to this many attempts start within a patience window equal to the warm budget.
+DRAIN_SECONDS = 30.0
+DRAIN_ATTEMPTS = 3
+#: An attempt pauses only once no finite request has run longer than this; one that
+#: has is likely to outlast the drain and hold the queued calls for all of it.
+DRAIN_START_AGE_SECONDS = 5.0
+#: How many of the requests that held a failed attempt its record names.
+DRAIN_HOLDERS = 5
 #: How long a promotion request without a migration may take. The supervisor
 #: sends this budget in the request, and the standby spends at most
 #: `service_standby.PROMOTION_REPROOF_SHARE` of it, 12 s, re-proving a snapshot
@@ -411,6 +423,8 @@ class Supervisor:
         restart_limit: int = RESTART_LIMIT,
         restart_window: float = RESTART_WINDOW_SECONDS,
         clock: Callable[[], float] = time.monotonic,
+        drain_timeout: float = DRAIN_SECONDS,
+        drain_start_age: float = DRAIN_START_AGE_SECONDS,
     ):
         self.records = ReleaseRecords(directory)
         self.initial_target = initial_target
@@ -427,6 +441,8 @@ class Supervisor:
         self.cold_start_floor = (
             COLD_START_FLOOR_SECONDS if cold_start_floor is None else cold_start_floor
         )
+        self.drain_timeout = drain_timeout
+        self.drain_start_age = drain_start_age
         self.lock = asyncio.Lock()
         self.phase = "unavailable"
         self.transition_task: asyncio.Task | None = None
@@ -644,6 +660,57 @@ class Supervisor:
             ), None
         return self._environment_notes({"standby": f"cold:{reason}"}), None
 
+    async def _drain(
+        self, handoff: dict[str, Any], standby: Any
+    ) -> tuple[Deadline, float] | str:
+        """Pause ingress and drain it, retrying a held drain with the standby kept warm.
+
+        Returns the transition deadline and pause time of the attempt that drained,
+        with ingress paused. Once the attempts or the patience window run out, or
+        the standby stops on its own, it returns the error to report instead, with
+        admission open again. `handoff["drain"]` records the attempts and the
+        requests that held the last failed one, labelled only then.
+        """
+        held = "active requests exceeded the drain budget; current worker is still serving"
+        record: dict[str, Any] = {"attempts": 0, "holders": []}
+        handoff["drain"] = record
+        # The patience window equals the warm budget, and `_transition_budget()`
+        # in `service_upgrade` grows by the same amount for the polling operator.
+        patience = time.monotonic() + self.standby_warm_timeout
+        while record["attempts"] < DRAIN_ATTEMPTS:
+            while (age := self.ingress.oldest_age()) is not None and age >= self.drain_start_age:
+                remaining = patience - time.monotonic()
+                if remaining <= 0:
+                    record["holders"] = self.ingress.holders(DRAIN_HOLDERS)
+                    return held
+                await asyncio.sleep(min(0.1, remaining))
+            if time.monotonic() >= patience:
+                return held
+            # A standby kept through a failed attempt can exit while it waits; the
+            # serving worker must not be stopped for a promotion that cannot happen.
+            # The first attempt follows the warm that just proved it ready.
+            if (
+                record["attempts"]
+                and standby is not None
+                and not getattr(self.runtime, "standby_alive", True)
+            ):
+                handoff["reason"] = "exited while the drain was retried"
+                return "the standby exited while the drain was retried; current worker is still serving"
+            deadline = Deadline(self.transition_timeout)
+            paused_at = time.monotonic()
+            self.ingress.pause()
+            record["attempts"] += 1
+            try:
+                drained = await self.ingress.drain(deadline.remaining(self.drain_timeout))
+            except TimeoutError:
+                drained = False
+            if drained:
+                return deadline, paused_at
+            # Labelled before the resume, while the requests that held it still run.
+            record["holders"] = self.ingress.holders(DRAIN_HOLDERS)
+            self.ingress.resume()
+        return held
+
     async def _discard_standby(self, candidate: Any) -> bool:
         """Stop a candidate without ever signalling the worker that is serving.
 
@@ -764,28 +831,28 @@ class Supervisor:
                     "error": "standby could not reach cutover readiness; current worker is still serving",
                     "handoff": handoff,
                 }
-            deadline = Deadline(self.transition_timeout)
             # Bound before the try so the failure path can tell a handoff that
             # burned the whole replacement window from one that died at the
             # stop, without claiming a measurement it never took.
             stopped_at: float | None = None
-            # The window operators care about: nobody is served between here and
-            # the resume below.
-            paused_at = time.monotonic()
-            self.ingress.pause()
-            if not resume:
-                try:
-                    drained = await self.ingress.drain(deadline.remaining(30))
-                except TimeoutError:
-                    drained = False
-                if not drained:
-                    await self._discard_standby(standby)
-                    self.ingress.resume()
+            if resume:
+                # Nothing serves on a resume, so there is nothing to drain.
+                deadline = Deadline(self.transition_timeout)
+                paused_at = time.monotonic()
+                self.ingress.pause()
+            else:
+                drained = await self._drain(handoff, standby)
+                if isinstance(drained, str):
+                    # Admission is already open again; the standby has no use left.
+                    if standby is not None:
+                        cleaned = await self._discard_standby(standby)
+                        handoff["standby"] = "discarded" if cleaned else "discard_failed"
+                        handoff.setdefault("reason", "the drain was held")
                     self.phase = "ready"
-                    return {
-                        "ok": False,
-                        "error": "active requests exceeded the drain budget; current worker is still serving",
-                    }
+                    return {"ok": False, "error": drained, "handoff": handoff}
+                # The window operators care about runs from the pause that drained:
+                # nobody is served between it and the resume below.
+                deadline, paused_at = drained
                 try:
                     self.records.begin(target, worker_pid=self.runtime.pid, identity=self.identity)
                 except OSError:

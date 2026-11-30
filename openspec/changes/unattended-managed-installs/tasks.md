@@ -12,8 +12,8 @@
 
 ## 3. Retry a drain and keep the standby (D9)
 
-- [ ] 3.1 Record each active finite request's start time in the ingress. Derive labels only at a failed drain, for at most five holders, without arguments; an underivable label reads `unknown`. Proof: `tests/test_service_ingress.py` covers ages, labels, the cap and the absence of arguments.
-- [ ] 3.2 Wait before each pause until no finite request is older than the threshold. Resume ingress and keep the standby after a failed attempt. Retry up to three attempts within the patience window, then discard. Record `drain: {attempts, holders}`. Grow `_transition_budget()` by the patience window. Proof: `tests/test_service_manager.py` replaces `test_a_failed_drain_discards_the_standby_before_resuming`, and covers the attempt bound and queued calls served after a failed attempt. `tests/test_managed_service_e2e.py` runs a real request that outlasts one drain; expect one standby spawn, a completed handoff and a holder recorded without arguments.
+- [x] 3.1 Record each active finite request's start time in the ingress. Derive labels only at a failed drain, for at most five holders, without arguments; an underivable label reads `unknown`. Proof: `tests/test_service_ingress.py` covers ages, labels, the cap and the absence of arguments.
+- [x] 3.2 Wait before each pause until no finite request is older than the threshold. Resume ingress and keep the standby after a failed attempt. Retry up to three attempts within the patience window, then discard. Record `drain: {attempts, holders}`. Grow `_transition_budget()` by the patience window. Proof: `tests/test_service_manager.py` replaces `test_a_failed_drain_discards_the_standby_before_resuming`, and covers the attempt bound and queued calls served after a failed attempt. `tests/test_managed_service_e2e.py` runs a real request that outlasts one drain; expect one standby spawn, a completed handoff and a holder recorded without arguments.
 
 ## 4. Refresh a drifted launcher unattended (D1 to D8, D11)
 

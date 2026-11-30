@@ -113,8 +113,18 @@ def test_stop_proves_a_worker_process_group_has_exited(tmp_path: Path) -> None:
 class _Ingress:
     def __init__(self):
         self.events = []
+        # One answer for every attempt, or a list answered in turn.
         self.drained = True
         self.stats = {"active": 0, "queued": 0}
+        # The oldest active request's age, and what `holders` reports.
+        self.oldest = None
+        self.holding = []
+
+    def oldest_age(self):
+        return self.oldest
+
+    def holders(self, limit=5):
+        return self.holding[:limit]
 
     def pause(self):
         self.events.append("pause")
@@ -127,6 +137,8 @@ class _Ingress:
 
     async def drain(self, timeout):
         self.events.append("drain")
+        if isinstance(self.drained, list):
+            return self.drained.pop(0)
         return self.drained
 
     async def detach_streams(self):
@@ -185,7 +197,8 @@ def test_failed_drain_resumes_old_worker_without_signalling_it(tmp_path):
         result = await manager.upgrade(target)
         assert result["ok"] is False
         assert runtime.events == ["inspect"]
-        assert ingress.events == ["pause", "drain", ("resume", None)]
+        assert ingress.events == ["pause", "drain", ("resume", None)] * 3
+        assert result["handoff"]["drain"]["attempts"] == 3
         assert manager.records.pending() is None
 
     asyncio.run(scenario())
@@ -1456,14 +1469,144 @@ def test_a_target_that_cannot_stand_by_reports_the_one_worker_sequence(tmp_path)
     asyncio.run(scenario())
 
 
-def test_a_failed_drain_discards_the_standby_before_resuming(tmp_path):
+_HOLDER = {"call": "POST /mcp search", "age_s": 30.0}
+
+
+def test_a_held_drain_keeps_the_standby_and_a_later_attempt_promotes_it(tmp_path):
+    async def scenario():
+        manager, ingress, runtime, target = _standby_supervisor(tmp_path)
+        ingress.drained = [False, True]
+        ingress.holding = [_HOLDER]
+        result = await manager.upgrade(target)
+        assert result["ok"] is True
+        # One warm serves both attempts: no second spawn and no discard.
+        assert runtime.events == ["inspect", "start-standby", "stop", "promote"]
+        assert ingress.events == [
+            "pause", "drain", ("resume", None),
+            "pause", "drain", "detach", ("resume", "new-upstream"),
+        ]
+        assert result["handoff"]["drain"] == {"attempts": 2, "holders": [_HOLDER]}
+
+    asyncio.run(scenario())
+
+
+def test_a_drain_held_through_every_attempt_discards_the_standby_and_keeps_serving(tmp_path):
     async def scenario():
         manager, ingress, runtime, target = _standby_supervisor(tmp_path)
         ingress.drained = False
+        ingress.holding = [_HOLDER]
         result = await manager.upgrade(target)
         assert result["ok"] is False
         assert runtime.events == ["inspect", "start-standby", "discard-standby"]
+        assert ingress.events == ["pause", "drain", ("resume", None)] * 3
+        assert result["handoff"]["drain"] == {"attempts": 3, "holders": [_HOLDER]}
+        assert result["handoff"]["standby"] == "discarded"
+        assert manager.phase == "ready"
+        assert manager.records.pending() is None
+
+    asyncio.run(scenario())
+
+
+def test_a_long_request_holds_off_the_pause_until_the_patience_window_ends(tmp_path):
+    async def scenario():
+        manager, ingress, runtime, target = _standby_supervisor(
+            tmp_path, standby_warm_timeout=0.3
+        )
+        ingress.oldest = 60.0
+        ingress.holding = [_HOLDER]
+        result = await manager.upgrade(target)
+        assert result["ok"] is False
+        # Never paused: the queued calls would only have waited behind it.
+        assert ingress.events == []
+        assert runtime.events == ["inspect", "start-standby", "discard-standby"]
+        assert result["handoff"]["drain"] == {"attempts": 0, "holders": [_HOLDER]}
+        assert manager.phase == "ready"
+
+    asyncio.run(scenario())
+
+
+def test_a_standby_that_exits_between_drain_attempts_leaves_the_old_worker_serving(tmp_path):
+    async def scenario():
+        manager, ingress, runtime, target = _standby_supervisor(tmp_path)
+        ingress.drained = [False, True]
+        resume = ingress.resume
+
+        def exits_while_resumed(client=None):
+            runtime.standby_state = "exited"
+            resume(client)
+
+        ingress.resume = exits_while_resumed
+        result = await manager.upgrade(target)
+        assert result["ok"] is False
+        assert "stop" not in runtime.events
         assert ingress.events == ["pause", "drain", ("resume", None)]
+        assert result["handoff"]["standby"] == "discarded"
+        assert result["handoff"]["reason"] == "exited while the drain was retried"
+        assert manager.phase == "ready"
+
+    asyncio.run(scenario())
+
+
+def test_calls_queued_behind_a_failed_drain_reach_the_serving_worker_once(tmp_path):
+    import httpx
+
+    from exomem.service_ingress import ServiceIngress
+
+    async def scenario():
+        manager, _, runtime, target = _standby_supervisor(
+            tmp_path, drain_timeout=0.3, drain_start_age=0.2
+        )
+        ingress = ServiceIngress()
+        manager.ingress = ingress
+        paused = asyncio.Event()
+        pause = ingress.pause
+
+        def observed_pause():
+            pause()
+            paused.set()
+
+        ingress.pause = observed_pause
+        slow_entered, release = asyncio.Event(), asyncio.Event()
+        quick_calls = 0
+
+        async def worker(request):
+            nonlocal quick_calls
+            if request.url.path == "/slow":
+                slow_entered.set()
+                await release.wait()
+                return httpx.Response(200, json={"worker": "old", "call": "slow"})
+            quick_calls += 1
+            return httpx.Response(200, json={"worker": "old", "call": "quick"})
+
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(worker), base_url="http://worker"
+        ) as upstream, httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=ingress), base_url="http://service"
+        ) as client:
+            ingress.resume(upstream)
+            slow = asyncio.create_task(client.get("/slow"))
+            await asyncio.wait_for(slow_entered.wait(), 1)
+            upgrade = asyncio.create_task(manager.upgrade(target))
+            await asyncio.wait_for(paused.wait(), 1)
+            queued = asyncio.create_task(client.get("/quick"))
+            async with asyncio.timeout(1):
+                while ingress.stats["queued"] != 1:
+                    await asyncio.sleep(0.01)
+            assert quick_calls == 0
+            quick = await asyncio.wait_for(queued, 2)
+            # Answered by the serving worker once the attempt failed, not refused.
+            assert quick.json() == {"worker": "old", "call": "quick"}
+            assert not upgrade.done()
+            release.set()
+            assert (await asyncio.wait_for(slow, 1)).json()["call"] == "slow"
+            result = await asyncio.wait_for(upgrade, 2)
+        assert result["ok"] is True
+        assert quick_calls == 1
+        assert runtime.events == ["inspect", "start-standby", "stop", "promote"]
+        drain = result["handoff"]["drain"]
+        assert drain["attempts"] == 2
+        assert [holder["call"] for holder in drain["holders"]] == ["GET /slow"]
+        await ingress.aclose()
 
     asyncio.run(scenario())
 
@@ -2875,7 +3018,7 @@ def test_admission_during_the_longer_wait_stays_bounded_and_explicit(tmp_path):
     asyncio.run(scenario())
 
 
-def test_the_operator_polling_deadline_covers_the_cold_start_budget(monkeypatch):
+def test_the_operator_polling_deadline_covers_the_warm_patience_and_cold_start_budgets(monkeypatch):
     """The client must not report failure while the supervisor legitimately waits."""
     from exomem import service_upgrade
 
@@ -2883,9 +3026,12 @@ def test_the_operator_polling_deadline_covers_the_cold_start_budget(monkeypatch)
     monkeypatch.delenv(module.STANDBY_WARM_ENV, raising=False)
     monkeypatch.delenv(module.COLD_START_ENV, raising=False)
     budget = service_upgrade._transition_budget()
-    assert budget >= module.standby_warm_budget() + module.cold_start_window()
+    # The warm, then the drain retries' patience window, which equals it.
+    assert budget >= 2 * module.standby_warm_budget() + module.cold_start_window()
     monkeypatch.setenv(module.COLD_START_ENV, "900")
     assert service_upgrade._transition_budget() >= budget + 600
+    monkeypatch.setenv(module.STANDBY_WARM_ENV, "900")
+    assert service_upgrade._transition_budget() >= budget + 600 + 2 * 600
 
 
 def test_a_successful_handoff_reports_how_long_the_replacement_took(tmp_path):
