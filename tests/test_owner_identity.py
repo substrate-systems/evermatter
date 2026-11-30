@@ -70,6 +70,23 @@ def _mark_by_hand(vault: Path, *rels: str) -> None:
         page.write_text(page.read_text(encoding="utf-8").replace("status: active\n", "status: active\nself: true\n", 1), encoding="utf-8")
 
 
+def _leave_pending(vault: Path, rel: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Change a page, then change it again while the catalogue folds it, so its path stays pending."""
+    absolute = vault / rel
+    absolute.write_text(absolute.read_text(encoding="utf-8") + "\nAdded before the fold.\n", encoding="utf-8")
+    read = context_catalogue._read_page
+
+    def read_then_rewrite(path: Path, root: Path):
+        page = read(path, root)
+        path.write_text(path.read_text(encoding="utf-8") + "\nAdded after the parse.\n", encoding="utf-8")
+        return page
+
+    with monkeypatch.context() as patch:
+        patch.setattr(context_catalogue, "_read_page", read_then_rewrite)
+        context_catalogue.ContextCatalogue(vault).update([rel])
+    assert rel in context_catalogue.ContextCatalogue(vault).pending()
+
+
 def _guest() -> principal.RequestPrincipal:
     return principal.RequestPrincipal(audience_id="external", surface="mcp")
 
@@ -117,6 +134,49 @@ def test_the_audit_names_both_pages_that_claim_the_mark(vault: Path) -> None:
     assert finding["category"] == "owner_identity"
     assert set(finding["paths"]) == {ADA, GRACE}
     assert "Ada Lovelace" in finding["detail"] and "Grace Hopper" in finding["detail"]
+
+
+def test_the_audit_proposes_no_page_as_the_one_to_clear(vault: Path) -> None:
+    _mark_by_hand(vault, ADA, GRACE)
+    _built(vault)
+
+    (finding,) = commands.op_audit(vault, categories=["owner_identity"])["findings"]
+
+    assert "'path': '<path of a page the owner says is not theirs>'" in finding["proposed_fix"]
+    assert f"'path': '{ADA}'" not in finding["proposed_fix"] and f"'path': '{GRACE}'" not in finding["proposed_fix"]
+
+
+def test_a_mark_written_by_hand_on_a_type_that_cannot_carry_it_claims_nothing_and_the_audit_names_it(
+    vault: Path,
+) -> None:
+    concept = "Knowledge Base/Entities/Concepts/Envelope.md"
+    _mark_by_hand(vault, concept)
+    _built(vault)
+
+    assert _owner_page(vault)["state"] == "unidentified"
+    (finding,) = commands.op_audit(vault, categories=["owner_identity"])["findings"]
+    assert finding["paths"] == [concept]
+    assert "Envelope" in finding["detail"]
+    assert "one of: organization, person" in finding["proposed_fix"]
+
+
+def test_a_page_waiting_to_be_folded_does_not_hide_the_stored_owner(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _mark_by_hand(vault, ADA)
+    _built(vault)
+    _leave_pending(vault, GRACE, monkeypatch)
+
+    assert _owner_page(vault)["title"] == "Ada Lovelace"
+
+
+def test_a_page_waiting_to_be_folded_leaves_a_vault_with_no_stored_owner_unknown(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _built(vault)
+    _leave_pending(vault, GRACE, monkeypatch)
+
+    assert _owner_page(vault)["state"] == "unknown"
 
 
 def test_a_catalogue_that_is_not_loaded_is_unknown_and_asks_the_agent_for_nothing(vault: Path) -> None:

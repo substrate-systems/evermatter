@@ -65,7 +65,7 @@ log = logging.getLogger(__name__)
 #: 3: the raw boolean stance mark narrows global-unit reads without a corpus walk.
 #: 4: a skill page stores its frontmatter name and its authored description, so skill rows rebuild.
 #: 5: a page of a profile note type carries a marker, so profile serving reads no corpus walk.
-#: 6: the owner's self mark (a page field with the identity role) is indexed, so the owner's page is read without a scan.
+#: 6: the owner's self mark (a page field with the identity role) and the page's entity type are indexed, so the owner's page is read without a scan.
 SCHEMA_VERSION = 6
 SIDECAR_NAME = ".context-catalogue.sqlite"
 
@@ -152,8 +152,12 @@ class Entry:
     tags: tuple[str, ...] = ()
     stance: bool = False
     #: Whether the page carries the raw boolean mark of an identity-role page field (the owner's `self: true`).
-    #: Whether its type may carry it is judged when the owner's page is resolved, never here.
+    #: Whether its type may carry it is judged when the owner's page is resolved (`owner_identity.resolve`), by
+    #: this row's `entity_type`, never here.
     self_mark: bool = False
+    #: The page's raw `entity_type` frontmatter value, empty when it has none. Which types may carry the mark is
+    #: the entity-types registry's call, read when the owner's page is resolved.
+    entity_type: str = ""
     #: The frontmatter `name` of an Agent Skills page (`vault_skills.recognise`), empty for any other page.
     skill: str = ""
     #: Whether the page's note type is a profile type. Which domain it covers is read from `topics` when served.
@@ -167,7 +171,7 @@ class Entry:
                 self.description_origin, self.status, self.lifecycle_class, self.activity,
                 self.thread_key, self.thread_order, self.source_signature,
                 self.topics, self.projects, self.sources, self.tags, self.stance, self.skill, self.profile,
-                self.self_mark,
+                self.self_mark, self.entity_type,
             ],
             separators=(",", ":"),
         )
@@ -294,6 +298,7 @@ class ContextCatalogue:
                 skill TEXT NOT NULL DEFAULT '',
                 profile INTEGER NOT NULL DEFAULT 0,
                 self_mark INTEGER NOT NULL DEFAULT 0,
+                entity_type TEXT NOT NULL DEFAULT '',
                 entry_digest TEXT NOT NULL
             )
             """
@@ -307,6 +312,8 @@ class ContextCatalogue:
             conn.execute("ALTER TABLE entries ADD COLUMN profile INTEGER NOT NULL DEFAULT 0")
         if "self_mark" not in columns:
             conn.execute("ALTER TABLE entries ADD COLUMN self_mark INTEGER NOT NULL DEFAULT 0")
+        if "entity_type" not in columns:
+            conn.execute("ALTER TABLE entries ADD COLUMN entity_type TEXT NOT NULL DEFAULT ''")
         conn.execute("CREATE INDEX IF NOT EXISTS entries_thread ON entries(thread_key)")
         conn.execute("CREATE INDEX IF NOT EXISTS entries_stance ON entries(stance) WHERE stance = 1")
         conn.execute("CREATE INDEX IF NOT EXISTS entries_skill ON entries(skill) WHERE skill != ''")
@@ -421,6 +428,11 @@ class ContextCatalogue:
         """Only entries with the schema boolean mark, without loading declarations."""
         conn = self._connect()
         return [] if conn is None else [row[0] for row in conn.execute("SELECT entry_id FROM entries WHERE stance = 1")]
+
+    def has_pending(self) -> bool:
+        """Whether any page's entry may be behind the vault, without reading the table."""
+        conn = self._connect()
+        return conn is not None and conn.execute("SELECT EXISTS (SELECT 1 FROM pending)").fetchone()[0] == 1
 
     def self_mark_ids(self) -> list[str]:
         """Only entries that carry the owner's self mark, without loading declarations."""
@@ -770,7 +782,7 @@ class ContextCatalogue:
 _ENTRY_COLUMNS = (
     "entry_id", "kind", "anchor_kind", "path", "ref", "title", "description", "description_origin",
     "status", "lifecycle_class", "activity", "thread_key", "thread_order", "source_signature", "stance", "skill",
-    "profile", "self_mark",
+    "profile", "self_mark", "entity_type",
 )
 
 
@@ -1192,6 +1204,7 @@ class _Fold:
             tags=_tags(frontmatter.get("tags")),
             stance=frontmatter.get("stance") is True,
             self_mark=any(frontmatter.get(name) is True for name in self.identity_fields),
+            entity_type=str(frontmatter.get("entity_type") or "").strip(),
             skill=skill.name if skill else "",
             profile=self.types.selects(activation.normalized_page_type(frontmatter.get("type")), note_types.profile),
         )

@@ -283,6 +283,16 @@ class EntityTypeRegistry:
             current = self.resolve(current.parent) if current.parent else None
         return False
 
+    def carries_self_mark(self, value: str) -> bool:
+        """Whether a page of the entity type `value` (an id, alias or folder) may carry the owner's self mark."""
+        definition = self.resolve(value)
+        return definition is not None and definition.self_identity
+
+    @property
+    def self_identity_ids(self) -> tuple[str, ...]:
+        """The active type ids whose pages may carry the owner's self mark, sorted."""
+        return tuple(sorted(item.id for item in self.active_definitions if item.self_identity))
+
     def resolve(self, value: str) -> EntityTypeDefinition | None:
         normalized = _normalized(value)
         direct = (

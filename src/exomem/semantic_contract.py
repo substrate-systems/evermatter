@@ -7151,7 +7151,7 @@ def _self_mark_findings(
     refuses only the write that sets the mark: a mark that two pages already carry is reported by the
     `owner_page` state, and it blocks no unrelated edit of either page.
     """
-    from . import entity_types, page_fields
+    from . import page_fields
 
     findings: list[ContractFinding] = []
     for name in sorted(page_fields.identity_fields(corpus.vault_root)):
@@ -7168,9 +7168,8 @@ def _self_mark_findings(
         if page.frontmatter[name] is not True:
             continue
         types = entity_type_registry(corpus.vault_root)
-        definition = types.resolve(str(page.frontmatter.get("entity_type") or ""))
-        if definition is None or not definition.self_identity:
-            allowed = ", ".join(sorted(item.id for item in types.active_definitions if item.self_identity))
+        if not types.carries_self_mark(str(page.frontmatter.get("entity_type") or "")):
+            allowed = ", ".join(types.self_identity_ids)
             findings.append(ContractFinding(
                 code="SELF_MARK_TYPE", severity="error", path=page.path, span=None,
                 detail=f"{name}: true marks the owner's own page, and this page's entity type does not allow it",

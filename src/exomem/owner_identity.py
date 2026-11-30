@@ -1,14 +1,18 @@
 """The owner's own page: the one live page that carries the self mark.
 
 The mark is a page field with the `identity` role (`page_fields`), and the context catalogue indexes it
-(`Entry.self_mark`), so a request thread reads the owner's page from stored rows without a scan. This module
-turns those rows into one answer for the owner: `identified` with the page, or `unidentified`, `ambiguous` or
-`unknown`, never an empty value. It reads the catalogue as it stands and never builds, folds or schedules it, so
-a bootstrap pays three small reads. A caller that something could be withheld from gets no answer at all.
+(`Entry.self_mark`) with the page's entity type, so a request thread reads the owner's page from stored rows
+without a scan. This module turns those rows into one answer for the owner: `identified` with the page, or
+`unidentified`, `ambiguous` or `unknown`, never an empty value. It reads the catalogue as it stands and never
+builds, folds or schedules it, so a bootstrap pays three small reads. A caller that something could be withheld
+from gets no answer at all.
 
-`unknown` means the rows cannot say: the catalogue is off, unreadable or not built yet, a page is waiting to
-be folded, or a marked page has no usable lifecycle class. It asks the agent for nothing. Two live marked pages
-are `ambiguous`, and neither is the owner's page: Evermatter never picks one.
+Only a page whose entity type sets `self_identity` can claim to be the owner's. A mark that an editor wrote by
+hand on any other page claims nothing, and `OwnerPage.misplaced` names it for the audit.
+
+`unknown` means the rows cannot say: the catalogue is off, unreadable or not built yet, a marked page has no
+usable lifecycle class, or a page is waiting to be folded and the rows hold no owner. It asks the agent for
+nothing. Two live claimant pages are `ambiguous`, and neither is the owner's page: Evermatter never picks one.
 """
 
 from __future__ import annotations
@@ -40,6 +44,8 @@ class OwnerPage:
 
     state: str
     pages: tuple[context_catalogue.Entry, ...] = ()
+    #: Pages that carry the mark on an entity type that cannot hold it, whatever their lifecycle. They claim nothing.
+    misplaced: tuple[context_catalogue.Entry, ...] = ()
 
     def wire(self, vault_root: Path) -> dict[str, Any]:
         """The `owner_page` block: a short outcome the agent can repeat, then the state's own fields."""
@@ -104,6 +110,17 @@ def mark_call(vault_root: Path, path: str, value: bool) -> str:
     )
 
 
+def types_that_carry_the_mark(vault_root: Path) -> tuple[str, ...]:
+    """The entity type ids whose pages may carry the owner's self mark, sorted."""
+    return _entity_types(Path(vault_root)).self_identity_ids
+
+
+def _entity_types(root: Path) -> Any:
+    from .semantic_contract import entity_type_registry  # the registry the writer judges the mark by
+
+    return entity_type_registry(root)
+
+
 def resolve(vault_root: Path) -> OwnerPage:
     """The owner's page as the context catalogue's stored rows state it, with no side effect."""
     root = Path(vault_root)
@@ -115,24 +132,33 @@ def resolve(vault_root: Path) -> OwnerPage:
         if not catalogue.built():
             return OwnerPage(UNKNOWN)
         marked = catalogue.entries_by_id(catalogue.self_mark_ids())
-        waiting = bool(catalogue.pending())
+        waiting = catalogue.has_pending()
     except sqlite3.Error:
         log.debug("owner page unavailable: the context catalogue could not be read", exc_info=True)
         return OwnerPage(UNKNOWN)
     finally:
         catalogue.close()
-    # A page waiting to be folded may carry a mark the rows do not show yet, or have lost the one they show.
-    if waiting or any(entry.lifecycle_class is None for entry in marked):
-        return OwnerPage(UNKNOWN)
+    types = _entity_types(root)
+    claimants: list[context_catalogue.Entry] = []
+    stray: list[context_catalogue.Entry] = []
+    for entry in marked:
+        (claimants if types.carries_self_mark(entry.entity_type) else stray).append(entry)
+    misplaced = tuple(sorted(stray, key=lambda entry: entry.path))
+    if any(entry.lifecycle_class is None for entry in claimants):
+        return OwnerPage(UNKNOWN, misplaced=misplaced)
     live = tuple(
         sorted(
-            (entry for entry in marked if lifecycle_statuses.Classification(entry.lifecycle_class).live),
+            (entry for entry in claimants if lifecycle_statuses.Classification(entry.lifecycle_class).live),
             key=lambda entry: entry.path,
         )
     )
-    if len(live) > 1:
-        return OwnerPage(AMBIGUOUS, live)
-    return OwnerPage(IDENTIFIED, live) if live else OwnerPage(UNIDENTIFIED)
+    if len(live) == 1:
+        # Unrelated pages are usually the ones waiting to be folded, so a stored owner stays the answer.
+        return OwnerPage(IDENTIFIED, live, misplaced)
+    # A page waiting to be folded may carry a mark the rows do not show yet, or have lost the one they show.
+    if waiting:
+        return OwnerPage(UNKNOWN, misplaced=misplaced)
+    return OwnerPage(AMBIGUOUS if live else UNIDENTIFIED, live, misplaced)
 
 
 def block_for_caller(vault_root: Path, *, compact: bool = False) -> dict[str, Any] | None:

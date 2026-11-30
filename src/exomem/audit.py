@@ -27,9 +27,9 @@ Checks (all read-only; no writes ever):
   `tenant:` set on a page of a project the registry does not declare
   `tenant_scoped`, patterns using `project:` (singular)
   instead of `projects:` (plural list)
-- `owner_identity`: two or more live pages that carry the owner's self mark. Reported at `warn`, naming every
-  page, as one finding for the vault; the check reads the stored context catalogue and reports coverage
-  `unknown` when it cannot say yet
+- `owner_identity`: two or more live pages that carry the owner's self mark, and any page that carries it on an
+  entity type that cannot. Each is one finding for the vault at `warn`, naming every page; the check reads the
+  stored context catalogue and reports coverage `unknown` when it cannot say yet
 - `stale_review`: active compiled conclusion that is old AND rarely surfaced in
   `find` AND low inbound-link degree — a measurement-only review candidate.
   Surfaces it for the reader to judge (keep / supersede / archive); never
@@ -1255,34 +1255,59 @@ def _check_path_variants(vault_root: Path) -> list[AuditFinding]:
 
 @call_spans.timed("audit.owner_identity")
 def _check_owner_identity(vault_root: Path) -> tuple[list[AuditFinding], str]:
-    """Report two or more live pages that carry the owner's self mark, and the coverage of the read.
+    """Report the pages that disturb the owner's identity, and the coverage of the read.
 
-    Neither page is the owner's until the owner says which one is. The rows are the context catalogue's
-    stored ones, so a catalogue that cannot say yet leaves the check `unknown`, never clean.
+    Two or more live pages that carry the owner's self mark leave none of them the owner's page until the owner
+    says which one is. A mark on an entity type that cannot carry it claims nothing, and is reported too. The
+    rows are the context catalogue's stored ones, so a catalogue that cannot say yet leaves the check `unknown`,
+    never clean.
     """
     from . import owner_identity
 
     resolved = owner_identity.resolve(vault_root)
-    if resolved.state == owner_identity.UNKNOWN:
+    if resolved.state == owner_identity.UNKNOWN and not resolved.misplaced:
         return [], "unknown"
-    if resolved.state != owner_identity.AMBIGUOUS:
-        return [], "complete"
-    pages = resolved.pages
-    named = ", ".join(f'{page.path} ("{page.title}")' for page in pages)
-    fix = "; ".join(owner_identity.mark_call(vault_root, page.path, False) for page in pages[1:])
-    return [
-        AuditFinding(
-            category="owner_identity",
-            severity="warn",
-            path=pages[0].path,
-            detail=f"{len(pages)} live pages carry the owner's self mark, so none is the owner's page: {named}",
-            proposed_fix=(
-                "Ask the owner which page is theirs, then clear the mark on the others, for example with "
-                f"`{fix}`"
-            ),
-            paths=[page.path for page in pages],
+    findings: list[AuditFinding] = []
+    if resolved.misplaced:
+        stray = resolved.misplaced
+        allowed = ", ".join(owner_identity.types_that_carry_the_mark(vault_root))
+        clear = owner_identity.mark_call(vault_root, "<path of one page above>", False)
+        findings.append(
+            AuditFinding(
+                category="owner_identity",
+                severity="warn",
+                path=stray[0].path,
+                detail=(
+                    f"{len(stray)} page(s) carry the owner's self mark on an entity type that cannot hold it, "
+                    "so none is the owner's page: " + ", ".join(f'{page.path} ("{page.title}")' for page in stray)
+                ),
+                proposed_fix=(
+                    f"For each page above, clear the mark with `{clear}`; or, when the owner says it is their "
+                    f"page, give it an entity type that can carry the mark (one of: {allowed})"
+                ),
+                paths=[page.path for page in stray],
+            )
         )
-    ], "complete"
+    if resolved.state == owner_identity.UNKNOWN:
+        return findings, "unknown"
+    if resolved.state == owner_identity.AMBIGUOUS:
+        pages = resolved.pages
+        named = ", ".join(f'{page.path} ("{page.title}")' for page in pages)
+        clear = owner_identity.mark_call(vault_root, "<path of a page the owner says is not theirs>", False)
+        findings.append(
+            AuditFinding(
+                category="owner_identity",
+                severity="warn",
+                path=pages[0].path,
+                detail=f"{len(pages)} live pages carry the owner's self mark, so none is the owner's page: {named}",
+                proposed_fix=(
+                    f"Ask the owner which of {', '.join(page.path for page in pages)} is theirs, "
+                    f"then clear the mark on each page they say is not theirs with `{clear}`"
+                ),
+                paths=[page.path for page in pages],
+            )
+        )
+    return findings, "complete"
 
 
 @call_spans.timed("audit.duplicated_sidecars")
