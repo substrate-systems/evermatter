@@ -1030,6 +1030,54 @@ def test_a_resend_during_an_inline_source_capture_answers_as_before_when_no_atta
     assert "queued_write" not in first["reply"] and fetched == ["file-a"]
 
 
+def test_an_acknowledgement_pending_source_receipt_keeps_no_signed_link_and_settles_once(
+    vault: Path, tmp_path: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Defect: a Source resent while its identical claim ran kept the caller's signed download links in its receipt."""
+    writer, holder = managers
+    caller, retry = _remote_owner(tmp_path, monkeypatch)
+    fetched = _fetch_figures(monkeypatch, tmp_path)
+    stage, staging, release = client_artifacts.stage_artifact, threading.Event(), threading.Event()
+    monkeypatch.setattr(writer.idempotency, "wait_seconds", 0.3)
+    capture, schema = _command("capture_source"), schema_module.load_source_schema(vault)
+    real_drainer_for = write_intake.drainer_for
+    first: list = []
+
+    def other_process_send() -> None:
+        first.append(_send(capture, vault, _FIGURES_CAPTURE, principal=caller, scope=retry, injected=(schema,)))
+
+    # The first claim runs as another process would: its own lease manager, outside this process's intake.
+    other_process = threading.Thread(target=other_process_send)
+
+    def held_stage(*args, **kwargs):  # noqa: ANN002, ANN003, ANN202
+        if threading.current_thread() is other_process:
+            staging.set()
+            assert release.wait(_HOLD_SECONDS)
+        return stage(*args, **kwargs)
+
+    monkeypatch.setattr(client_artifacts, "stage_artifact", held_stage)
+    monkeypatch.setattr(writer_lease, "get_manager",
+                        lambda: holder if threading.current_thread() is other_process else writer)
+    monkeypatch.setattr(write_intake, "drainer_for",
+                        lambda root: None if threading.current_thread() is other_process else real_drainer_for(root))
+    other_process.start()
+    try:
+        assert staging.wait(_HOLD_SECONDS)
+        with write_intake.receipt_delivery(managed_receipts=True, source_mode="accept"):
+            receipt = _send(capture, vault, _FIGURES_CAPTURE, principal=caller, scope=retry, injected=(schema,))
+        assert receipt["state"] == "queued" and receipt["committed"] is None, receipt
+    finally:
+        release.set()
+        other_process.join(_HOLD_SECONDS)
+    ref = receipt["queued_write"]["ref"].removeprefix(write_intake.REF_PREFIX)
+    with write_intake._store(vault, mode="read") as database:
+        stored = database.execute("SELECT arguments FROM intake WHERE id = ?", (ref,)).fetchone()["arguments"]
+    assert "download_url" not in stored and "files.example" not in stored, stored
+    # The receipt settles through the first claim, which fetched the file once; it never fetches a link itself.
+    _wait_for_state(vault, receipt["queued_write"]["ref"], "applied")
+    assert fetched == ["file-a"]
+
+
 def test_a_source_whose_class_the_vault_declares_later_is_accepted_and_applied(
     vault: Path, tmp_path: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
