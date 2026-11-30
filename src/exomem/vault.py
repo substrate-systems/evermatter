@@ -3503,6 +3503,7 @@ class _BatchWorkspace:
                                     device = os.fstat(parent.descriptor).st_dev
                                     chunks = copied.enter_context(contextlib.closing(media_capacity.metered_chunks(
                                         artifact.allocation_vault, device, chunks,
+                                        upload_size=os.fstat(artifact.descriptor).st_size,
                                     )))
                             published = held_fs.publish_bytes(
                                 filesystem,

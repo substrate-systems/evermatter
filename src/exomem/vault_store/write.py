@@ -819,12 +819,12 @@ def _reserve_payload_pages(
         depth = 1 + max(1, math.ceil(math.log(before + touched + 1, 4)))
         prepared = {}
         overflow_pages = 0
-        upload_size = 0
+        # Only the originals put here are media; a move's own page bytes never choose the upload floor.
+        upload_size = sum(len(put.body) for put in originals)
         scrub = bool(moves) and conn.execute("PRAGMA secure_delete").fetchone()[0] == 1
         scrub_bytes = 0
         for rel, body, fields, mtime_ns, old_bytes in _original_inputs(conn, originals, moves, scrub=scrub):
             prepared[rel] = _PreparedOriginal(fields, mtime_ns)
-            upload_size += len(body)
             scrub_bytes += old_bytes
             # Both the page table and the store_pages_meta covering index store frontmatter.
             record_size = len(body) + 2 * len((fields or "").encode()) + trees * len(rel.encode())
@@ -865,13 +865,14 @@ def _record_page_count(room: Any, database: Path, conn: Connection, page_size: i
 @contextmanager
 def derived_room(
     writer: CollectionWriter, tx: Connection, metered: list[str], sources: tuple[str, ...],
-    *, graph_continuation: bool = False,
+    *, graph_continuation: bool = False, moved: frozenset[str] = frozenset(),
 ) -> Iterator[tuple[dict[str, derive._LexicalPage], derive.ReserveGraph | None, Callable[[], None]]]:
     """Protect the derived rows that an original causes on the vault device, for one drain batch.
 
     An original's page, the path its move vacated, and its linking pages draw on this reservation.
     A continuation reserves room for its graph rows and its receipt. The context yields prepared
-    lexical rows, the graph reservation callback, and the settle step.
+    lexical rows, the graph reservation callback, and the settle step. A moved page's own bytes
+    never choose the upload floor, as in ``_reserve_payload_pages``.
     """
     from .. import media_capacity
 
@@ -903,7 +904,8 @@ def derived_room(
             body, mtime_ns = found
             lexical = derive.prepare_lexical_page(writer.root, rel, body, mtime_ns, basis)
             prepared[rel] = lexical
-            upload_size += len(body)
+            if rel not in moved:
+                upload_size += len(body)
             overflow_pages += (_lexical_allocation_bytes(lexical.rows) + usable - 1) // usable
         removed_postings, removed_content = _source_fts_delete_bytes(conn, sources, scrub=scrub)
         overflow_pages += (removed_postings + usable - 1) // usable
