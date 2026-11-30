@@ -6,14 +6,12 @@
 
 ## Where a misplaced field belongs
 
-The lookup reads the `TOOLS` table, which is schema data. For an unknown field name it finds the typed tools whose models declare that name and whose field type accepts the caller's value type. When the current tool declares a field of the same value type under another name, that field is named instead. When nothing fits, the refusal keeps today's close matches. No word list decides meaning: the match is on declared field names and value types only.
+The lookup reads the `TOOLS` table, which is schema data. For an unknown field name it finds the typed tools whose models declare that name and whose field type accepts the caller's value type. When the current tool declares a field of the same value type under another name, that field is named instead. A required field of this tool that the call lacks and that takes the value's type is ranked first. When another typed tool takes the field, the refusal names that tool and does not also list this tool's same-type fields. When nothing fits, the refusal keeps today's close matches. A moved field rides in `retry` only when the moved call validates against the tool's own model, which means the move also supplies every missing required value. No word list decides meaning: the match is on declared field names and value types only.
 
-## Record and plan item id shape
+## Row identity binding
 
-A row id is `<head>.<version>` (`page_ids.part_id`). A record key is the memory id that `memory_refs.normalize_id` accepts. The typed model for `edit_record` and `edit_plan_item` refuses a value that `normalize_id` accepts as a key, and a value that is neither shape, before translation. Both refusals say to pass the row `id` from the write reply or from `query_records`. The check reads no page: pre-queue validation must not refuse an edit whose row an earlier queued save will create. Binding the id to a row stays at commit, where `ITEM_NOT_FOUND`, `AMBIGUOUS_ITEM` and stale-id refusals keep their current behaviour.
-
-Accepting the key and binding it to the current version was rejected: it would apply an edit to a version the agent never read, which the short-id guard exists to prevent.
+The keep-every-write-attempt change owns identity binding. This change adds no id-shape check to `edit_record` or `edit_plan_item`.
 
 ## Reply id
 
-The Records and Planning write receipts already carry the row key and its committed version. The reply adds `id = part_id(key, version)` beside them. A reply carries no collection columns, so a collection's own `id` field cannot collide with it, and edit_record and edit_plan_item already accept the short id under `id`. A queued write's reply carries no `id` until it commits.
+The Records and Planning write receipts already carry the row key and its committed version. The reply adds `id = part_id(key, version)` beside them. A reply carries no collection columns, so a collection's own `id` field cannot collide with it, and edit_record and edit_plan_item already accept the short id as `record` and `plan_item`. A queued write's reply carries no `id` until it commits.
