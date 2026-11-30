@@ -1,5 +1,17 @@
 ## ADDED Requirements
 
+### Requirement: A Record Key Is Refused Before Queueing
+
+edit_record and edit_plan_item SHALL refuse a `record` or `plan_item` value that is a bare record key before the write is queued. The refusal SHALL name the row `id` of the add or edit reply and of the query row, and SHALL state that nothing was saved. The check SHALL read no page and refuse no other string.
+
+#### Scenario: The record key is refused at once while the store is busy
+- **WHEN** a client calls edit_record with a row's record key while writes are being queued
+- **THEN** the call is refused before queueing, the refusal names the row `id`, and no save is queued
+
+#### Scenario: A well-formed row id still queues while the store is busy
+- **WHEN** a client calls edit_record with a row id while writes are being queued
+- **THEN** the write is queued
+
 ### Requirement: A Row Write Returns The Id The Next Edit Takes
 
 A committed add_record, edit_record, add_plan_item or edit_plan_item reply SHALL carry the row's short id at its committed version as `id`. An edit by that id SHALL pass the stale-edit check while the row is unchanged.

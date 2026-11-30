@@ -8,10 +8,11 @@
 ## 2. Row identity
 
 - [x] 2.1 Return the committed row id in Records and Planning write replies.
+- [x] 2.2 Refuse a bare record key as `record` or `plan_item` in edit_record and edit_plan_item before translation, reading no page.
 
 ## 3. Proof
 
-- [x] 3.1 Add one table-driven test over every typed write tool: a call missing everything gets one refusal naming every required field.
+- [x] 3.1 Add one table-driven test over every typed write tool: a call missing everything gets one refusal naming every required field; a record key is refused with nothing queued while the store is busy, and a row id still queues.
 - [ ] 3.2 Replay the observed calls against a served instance and record the replies.
 - [ ] 3.3 Run the base-versus-changed replay cases on real models.
 
