@@ -19,7 +19,7 @@ import pytest
 import yaml
 from granted_writer import grant_writer
 
-from exomem import commands, curation, memory_refs, page_fields, relocate, writer_lease
+from exomem import commands, curation, memory_refs, page_fields, relocate, request_budget, writer_lease
 from exomem.governance.principal import owner_principal, request_scope
 from exomem.vault import find_body_wikilinks, parse_frontmatter
 
@@ -540,12 +540,17 @@ def test_a_relocation_with_many_referrers_rewrites_them_in_bounded_disjoint_step
 
 
 class _TwoStepBudget:
-    """A request budget that covers two prepared steps of a call: the second check runs short."""
+    """A request budget that covers two prepared steps of a call: the second check runs short.
+
+    A check before the first step asks only for the delivery reserve, and this budget covers it.
+    """
 
     def __init__(self) -> None:
         self.checks = 0
 
-    def can_afford(self, _reserve: float) -> bool:
+    def can_afford(self, reserve: float) -> bool:
+        if reserve <= request_budget.DELIVERY_RESERVE_SECONDS:
+            return True
         self.checks += 1
         return self.checks < 2
 

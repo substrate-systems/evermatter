@@ -527,3 +527,45 @@ def test_a_batch_too_large_to_seal_shrinks_and_names_the_pages_left_for_the_next
     assert 0 < moved < len(batch)
     assert proposed["summary"]["deferred_to_next_batch"]["count"] == len(batch) - moved
     assert len(prepared) == proposed["steps"], "a step was prepared for a plan that did not seal"
+
+
+class _SpentBudget:
+    """A request budget that the corpus scan has already spent: it affords no further work."""
+
+    def can_afford(self, _reserve: float) -> bool:
+        return False
+
+
+def test_a_rename_batch_that_outlives_every_request_scans_the_corpus_once_and_seals(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Failure caught: on a vault whose scan alone spends the request budget, each repeat of the
+    identical call scans the whole corpus again and then prepares one step, so a batch of many
+    renames overruns every call and never seals. The batch is chosen by the first call and kept,
+    each later call goes on from it, and the repeats end in a sealed plan."""
+    from exomem import curation
+
+    for number in range(1, 13):
+        _put(vault, f"{AREA}/pier-note-{number}.md", _page(f"Pier note {number}", number=60 + number))
+    due_state.reconcile(vault)
+    ref = name_drift.item_ref(vault)
+    scans: list[list[str]] = []
+    pages_for_review = name_drift.pages_for_review
+
+    def counted(vault_root: Path) -> list[str]:
+        scans.append(pages_for_review(vault_root))
+        return scans[-1]
+
+    monkeypatch.setattr(name_drift, "pages_for_review", counted)
+    monkeypatch.setattr(curation, "_call_budget", _SpentBudget)
+
+    answers = [_maintain(vault, "relocate", review_ref=ref)]
+    while answers[-1].get("phase") == "preparing" and len(answers) < 80:
+        answers.append(_maintain(vault, "relocate", review_ref=ref))
+
+    *pending, sealed = answers
+    assert sealed["sealed"] is True and sealed["next_action"] == "apply"
+    assert len(pending) >= 3, "the batch fits one call, so the proof covers nothing"
+    assert all(answer["next_action"] == "relocate" for answer in pending)
+    assert all(answer["progress"]["pages"] > 0 for answer in pending)
+    assert len(scans) == 1, "a repeat of the call scanned the corpus again"

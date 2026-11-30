@@ -119,17 +119,7 @@ def propose(
     and keeps the steps it prepared for the same call made again (`_keep_paused`).
     """
     root = Path(vault_root)
-    raw = _requested(root, pages, review_ref)
-    if to_project is None and (folder is not None or from_project is not None):
-        raise _error(
-            "INVALID_RELOCATION", "folder and from_project apply only to a relocation with to_project"
-        )
-    registry, registers = _destination_registry(root, to_project, folder)
-    selected, refused = _select(root, raw)
-    #: The Sources a leaf refused at preparation: each keeps its keys and is listed as refused.
-    held_sources: set[str] = set()
-    deferred: list[str] = []
-    exclusions = halvings = 0
+    # The request's deadline, taken first so the phases before the steps spend from it too.
     budget = curation._call_budget()  # noqa: SLF001 -- the lane's one request deadline
     preparation_key = _preparation_key(
         root,
@@ -141,13 +131,31 @@ def propose(
             "from_project": from_project,
         }
     )
-    preparation = curation.Preparation()
     paused = _paused(root, preparation_key)
-    resumed = paused is not None and set(paused["selected"]) <= {item.path for item in selected}
+    # The same call goes on from the batch it chose, so the review item's scan of the whole corpus
+    # runs once for the batch, not once per call.
+    raw = list(paused["selected"]) if paused is not None else _requested(root, pages, review_ref)
+    if to_project is None and (folder is not None or from_project is not None):
+        raise _error(
+            "INVALID_RELOCATION", "folder and from_project apply only to a relocation with to_project"
+        )
+    registry, registers = _destination_registry(root, to_project, folder)
+    selected, refused = _select(root, raw)
+    resumed = (
+        paused is not None
+        and not refused
+        and {item.path for item in selected} == set(paused["selected"])
+    )
+    if paused is not None and not resumed:
+        # A page of the kept batch is gone or refused now: derive the call afresh.
+        paused = None
+        selected, refused = _select(root, _requested(root, pages, review_ref))
+    #: The Sources a leaf refused at preparation: each keeps its keys and is listed as refused.
+    held_sources: set[str] = set()
+    deferred: list[str] = []
+    exclusions = halvings = 0
+    preparation = curation.Preparation()
     if paused is not None and resumed:
-        # The same call goes on from the preparation it paused, with the batch it chose then.
-        chosen = set(paused["selected"])
-        selected = [item for item in selected if item.path in chosen]
         refused = list(paused["refused"])
         deferred = list(paused["deferred"])
         held_sources = set(paused["held_sources"])
@@ -231,8 +239,11 @@ def propose(
             return False
         return not budget.can_afford(slowest + request_budget.DELIVERY_RESERVE_SECONDS)
 
-    def pause(derived: _Derived) -> dict[str, Any]:
-        """Keep what this call prepared for the same call to go on from, and say how far it got."""
+    def pause(derived: _Derived | None) -> dict[str, Any]:
+        """Keep what this call prepared for the same call to go on from, and say how far it got.
+
+        Before the plan is derived the step count is not known, and `progress` says so (`None`).
+        """
         _keep_paused(
             root,
             preparation_key,
@@ -253,18 +264,31 @@ def propose(
             "sealed": False,
             "phase": "preparing",
             "progress": {
-                "steps": len(derived.steps),
+                "pages": len(selected),
+                "steps": len(derived.steps) if derived is not None else None,
                 "prepared": len(preparation.steps),
                 "this_call": preparation.this_call,
             },
             "next_action": "relocate",
         }
 
+    def spent_before_steps() -> bool:
+        """Whether this call stops before its steps, keeping the batch it chose.
+
+        Only a call that did not go on from a kept preparation stops here: it has chosen the batch,
+        which the same call made again goes on from. A call that went on from one prepares at least
+        a step (`_prepare_manifest`), so every call advances and the retry loop below ends.
+        """
+        return not resumed and out_of_time(0.0)
+
     # Each pass either returns, raises, pauses, spends one bounded exclusion or halving, or leaves
     # at least one page of a review item's batch out. A pass keeps the steps an earlier pass
     # prepared while they open its plan unchanged (`curation.Preparation`).
     try:
         while True:
+            if spent_before_steps():
+                # The scan, the batch's pages or an earlier derivation spent the request's time.
+                return pause(None)
             derived = _derive(
                 root,
                 selected,
@@ -293,6 +317,8 @@ def propose(
                     "folder; omit folder to register the default one",
                 )
             plan = {"version": 1, "title": _title(derived, to_project), "steps": derived.steps}
+            if spent_before_steps():
+                return pause(derived)
             try:
                 prepared = curation.prepare_proposal(
                     root, plan, derived_by="relocate", preparation=preparation, stop=out_of_time
