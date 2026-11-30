@@ -105,7 +105,8 @@ _RESULT_KINDS = frozenset({"extraction", "failure", "pending", "offload", "scene
 #: The result kinds that ask the serving process to commit what only it can: the media child does
 #: not serve the vault's store, so an offload's publication and a video's scene frames wait for the
 #: parent in a result of their own kind. The parent completes them one at a time, apart from the
-#: batch that publishes sidecar text (`MediaWorker._start_handoff`).
+#: batch that publishes sidecar text (`MediaWorker._start_handoff`). Like `_RESULT_KINDS`, a closed set
+#: of this ledger's own protocol values, not vocabulary.
 HANDOFF_KINDS = frozenset({"offload", "scene_frames"})
 #: The result kinds that a claim records after its OCR stage ran or was skipped.
 _OCR_RAN_KINDS = frozenset({"extraction", "scene_frames"})
