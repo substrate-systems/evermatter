@@ -359,6 +359,26 @@ def _hydration_outcome(error: Exception) -> _ProcessOutcome:
     raise error
 
 
+#: How a failed offload settles: it waits for shared capacity or a busy writer and spends no attempt
+#: (`_OFFLOAD_WAIT`), or it fails (`_OFFLOAD_FAIL`).
+_OFFLOAD_WAIT = "wait"
+_OFFLOAD_FAIL = "fail"
+
+
+def _offload_disposition(error: BaseException) -> str:
+    """The one rule for an offload's failure, which the child and the serving process both settle by.
+
+    The child's `run_child` also defers any stage's transient `OpError`, by the same codes.
+    """
+    from . import media_store
+
+    if isinstance(error, media_store.MediaStoreError) and error.code == media_store.STORE_BUSY_CODE:
+        return _OFFLOAD_WAIT  # D12, choice 3: a wait for the shared capacity spends no attempt
+    if isinstance(error, OpError) and error.code in _TRANSIENT_OPERATION_CODES:
+        return _OFFLOAD_WAIT
+    return _OFFLOAD_FAIL
+
+
 def _content_digest(path: Path) -> str | None:
     """Small-file optimistic identity used to protect a sidecar commit."""
     try:
@@ -697,6 +717,9 @@ class MediaWorker:
         thread = self._thread
         if thread is not None and thread is not threading.current_thread():
             thread.join(timeout=5)
+        handoff = self._handoff_thread
+        if handoff is not None and handoff is not threading.current_thread():
+            handoff.join(timeout=5)  # an offload in progress ends before the store shuts down, or the wait ends
 
     def join(self, timeout: float | None = None) -> None:
         """Block until the queue drains — used in tests."""
@@ -814,8 +837,7 @@ class MediaWorker:
         if outcome.state == _HANDOFF:
             return outcome
         if offload_error is not None:
-            # An offload that waits for the shared capacity spends no attempt (D12, choice 3).
-            if isinstance(offload_error, media_store.MediaStoreError) and offload_error.code == media_store.STORE_BUSY_CODE:
+            if _offload_disposition(offload_error) == _OFFLOAD_WAIT:
                 if not (job.do_ocr or job.do_clip or job.do_reembed):
                     return _ProcessOutcome(_RETURNED, str(offload_error))
                 # The other stages ran, so the row keeps only its offload stage when it completes.
@@ -857,11 +879,12 @@ class MediaWorker:
             outcome = self._run_extraction(job)
         if outcome.state == _HANDOFF:
             return outcome
-        # A handed-off result ends the claim, so it would drop an extraction outcome that is blocked or stale;
-        # such a claim leaves the CLIP stage on its row for the retry.
-        clip_may_hand_off = outcome.state == _COMPLETE or not self._hands_work_to_parent()
-        if job.do_clip and clip_may_hand_off and self._run_clip(job):
-            return _ProcessOutcome(_HANDOFF)  # the parent completes the CLIP stage's frames; the other stages queue
+        if job.do_clip:
+            # A handed-off result ends the claim, so a claim whose extraction came out blocked or stale
+            # keeps the CLIP vectors and gives up the frames, which only add to them.
+            frames_end_the_claim = outcome.state == _COMPLETE or not self._hands_work_to_parent()
+            if self._run_clip(job) if frames_end_the_claim else self._run_clip(job, hand_off_frames=False):
+                return _ProcessOutcome(_HANDOFF)  # the parent completes the CLIP stage's frames; the other stages queue
         if job.do_reembed:
             self._run_reembed(job)
         return outcome
@@ -2112,7 +2135,7 @@ class MediaWorker:
                 )
         return False
 
-    def _run_clip(self, job: _Job) -> bool:
+    def _run_clip(self, job: _Job, *, hand_off_frames: bool = True) -> bool:
         """CLIP-embed an image (one vector) or a video (per-keyframe vectors) so it's
         findable by visual content — video at the specific moment, not as one blur.
 
@@ -2208,6 +2231,7 @@ class MediaWorker:
                 scene_pairs,
                 parent_clip_samples=parent_clip_samples,
                 expected_binary=expected_binary,
+                hand_off=hand_off_frames,
             )
         return False
 
@@ -2218,6 +2242,7 @@ class MediaWorker:
         *,
         parent_clip_samples: tuple[projected_retrieval.ProjectionClipSample, ...],
         expected_binary: tuple[tuple[int, int, int, int, int], str | None] | None = None,
+        hand_off: bool = True,
     ) -> bool:
         """Write scene JPEGs + pending sidecars, then queue each frame for OCR only.
 
@@ -2230,6 +2255,9 @@ class MediaWorker:
         store thread, which the media child does not have (`_hand_scene_frames_to_parent`).
         """
         if self._hands_work_to_parent():
+            if not hand_off:
+                log.info("scene frames for %s dropped: this claim has another outcome to settle", job.binary_path.name)
+                return False
             return self._hand_scene_frames_to_parent(
                 job, pairs, parent_clip_samples=parent_clip_samples, expected_binary=expected_binary
             )
@@ -2315,8 +2343,11 @@ class MediaWorker:
         job: _Job,
         prepared: scene_frames.PreparedSceneFrames,
         expected_binary: tuple[tuple[int, int, int, int, int], str | None] | None,
-    ) -> None:
-        """Publish prepared frames under one hold, fan them out, and queue each for OCR; closes ``prepared``."""
+    ) -> bool:
+        """Publish prepared frames under one hold, fan them out, and queue each for OCR; closes ``prepared``.
+
+        False when the vault boundary stayed busy, so the caller may try again.
+        """
         publication_intents: list[object] = []
 
         def commit():
@@ -2354,9 +2385,9 @@ class MediaWorker:
             log.info(
                 "scene frames for %s skipped: the vault boundary stayed busy", job.binary_path.name
             )
-            return
+            return False
         if committed is None:
-            return
+            return True
         written, handoff, receipts, epoch_published = committed
         # The frames are committed. Their index fan-out runs with no boundary held.
         self._complete_deferred_graph_completion(
@@ -2389,6 +2420,7 @@ class MediaWorker:
             log.info(
                 "scene frames: wrote %d frame(s) for %s", len(written), job.binary_path.name
             )
+        return True
 
     def _launch_child(self) -> subprocess.Popen:
         args = [
@@ -2846,23 +2878,26 @@ class MediaWorker:
         thread = self._handoff_thread
         if thread is not None and thread.is_alive():
             return
-        results = self._store.pending_results(limit=_HANDOFF_PASS_LIMIT, handoff=True)
-        if not results:
+        keys = self._store.pending_result_keys(limit=_HANDOFF_PASS_LIMIT, handoff=True)
+        if not keys:
             return
         self._handoff_thread = threading.Thread(
-            target=self._complete_handoffs, args=(results,), name="exomem-media-handoff", daemon=True
+            target=self._complete_handoffs, args=(keys,), name="exomem-media-handoff", daemon=True
         )
         self._handoff_thread.start()
 
-    def _complete_handoffs(self, results: list[media_jobs.MediaJobResult]) -> None:
+    def _complete_handoffs(self, keys: list[tuple[int, int]]) -> None:
+        """Complete the results that these keys name, loading one payload at a time."""
+        assert self._store is not None
         try:
-            for result in results:
+            for key in keys:
                 if self._stop_event.is_set():
                     return
                 try:
-                    self._complete_handoff(result)
+                    for result in self._store.pending_results(limit=1, keys=[key], handoff=True):
+                        self._complete_handoff(result)
                 except Exception:  # noqa: BLE001 - the result stays recorded; the next pass completes it
-                    log.warning("media handoff deferred for job %s", result.job_id, exc_info=True)
+                    log.warning("media handoff deferred for job %s", key[0], exc_info=True)
         finally:
             self._offload_batch.end()
             self._wake.set()  # the stages that the hand-off left queued are claimable now
@@ -2884,9 +2919,8 @@ class MediaWorker:
         job = result.job
         try:
             media_store.offload(self._vault_root, job.binary_path, batch=self._offload_batch, job=job)
-        except Exception as error:  # noqa: BLE001 - every failure of an offload fails the claim, as in the child
-            if isinstance(error, media_store.MediaStoreError) and error.code == media_store.STORE_BUSY_CODE:
-                # An offload that waits for the shared capacity spends no attempt (D12, choice 3).
+        except Exception as error:  # noqa: BLE001 - an offload's failure is settled by `_offload_disposition`
+            if _offload_disposition(error) == _OFFLOAD_WAIT:
                 settled = self._store.return_result_for_retry(result, str(error))
             else:
                 log.warning("media offload of %s failed", job.binary_path.name, exc_info=True)
@@ -2925,8 +2959,8 @@ class MediaWorker:
                 prepared = scene_frames.prepare_scene_frames(
                     self._vault_root, job.binary_path, pairs, parent_clip_samples=samples
                 )
-                if prepared is not None:
-                    self._commit_prepared_scene_frames(job, prepared, current)
+                if prepared is not None and not self._commit_prepared_scene_frames(job, prepared, current):
+                    return  # the boundary stayed busy; the recorded result waits for the next pass
             except Exception:  # noqa: BLE001 - persistence is strictly additive
                 log.exception("scene frame persistence failed for %s", job.binary_path.name)
         else:

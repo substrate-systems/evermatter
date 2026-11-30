@@ -110,7 +110,6 @@ _RESULT_KINDS = frozenset({"extraction", "failure", "pending", "offload", "scene
 HANDOFF_KINDS = frozenset({"offload", "scene_frames"})
 #: The result kinds that a claim records after its OCR stage ran or was skipped.
 _OCR_RAN_KINDS = frozenset({"extraction", "scene_frames"})
-_MAX_SCENE_FRAMES = 256
 _MAX_SCENE_FRAME_BYTES = 16 * 1024 * 1024
 _MAX_CLIP_VECTOR_LENGTH = 4096
 # Typed blocked reasons (the `blocked_reason` column), a closed set this module
@@ -233,7 +232,7 @@ def _validated_scene_frames(payload: dict[str, object]) -> dict[str, object] | N
     if (
         not isinstance(frames, list)
         or not isinstance(samples, list)
-        or not 0 < len(frames) <= _MAX_SCENE_FRAMES
+        or not frames  # the sampler bounds the count (`EXOMEM_MAX_VIDEO_KEYFRAMES`); the byte bounds below hold the rest
         or len(samples) != len(frames)
     ):
         return None
@@ -732,9 +731,6 @@ RETRY_FIRST_SECONDS = 60
 RETRY_LIMIT_SECONDS = 15 * 60
 #: The wait before a returned row's next claim, in SQL: doubles with each return up to the limit.
 _RETRY_WAIT_SQL = f"MIN({RETRY_LIMIT_SECONDS}, {RETRY_FIRST_SECONDS} * (1 << MIN(returns, 4)))"
-# A failed offload that the scan arms again waits as above. After this many failed attempts, about five
-# hours at the longest wait, it stays failed until a person retries it or the original changes.
-MAX_OFFLOAD_ATTEMPTS = 24
 _ORDINARY_JOB = f"media_type != '{PREVIEW_MEDIA_TYPE}'"
 _PENDING_PREVIEW = f"state = 'pending' AND media_type = '{PREVIEW_MEDIA_TYPE}'"
 _PENDING_PREVIEW_RECEIPT = f"{_PENDING_PREVIEW} AND preview_finish_error IS NOT NULL"
@@ -1577,24 +1573,23 @@ class MediaJobStore:
         """Return a failed or blocked attempt's retained offload demand to the queue.
 
         The row waits before its next claim, from `RETRY_FIRST_SECONDS` doubling to `RETRY_LIMIT_SECONDS`,
-        so a scan that arms every failed offload again never lets them crowd out the other stages. A
-        row that has failed `MAX_OFFLOAD_ATTEMPTS` times stays failed; `explicit` (a person's retry)
-        arms it again from the first wait.
+        so a scan that arms every failed offload again never lets them crowd out the other stages. The
+        row keeps its last error while it waits, so the reason shows. `explicit` (a person's retry) skips
+        the wait and clears the error.
         """
         conn = self._connect()
         try:
             now = time.time()
             with conn:
                 return conn.execute(
-                    "UPDATE jobs SET state = 'pending', last_error = NULL, blocked_reason = NULL, "
-                    "blocked_context = NULL, updated_at = ?, "
-                    "attempts = CASE WHEN ? THEN 0 ELSE attempts END, returns = CASE WHEN ? THEN 0 ELSE returns + 1 END, "
+                    "UPDATE jobs SET state = 'pending', blocked_reason = NULL, blocked_context = NULL, "
+                    "updated_at = ?, last_error = CASE WHEN ? THEN NULL ELSE last_error END, "
+                    "returns = CASE WHEN ? THEN 0 ELSE returns + 1 END, "
                     f"retry_at = ? + CASE WHEN ? THEN 0 ELSE {_RETRY_WAIT_SQL} END "
                     "WHERE id = ? AND claim_revision = ? "
-                    "AND do_offload = 1 AND state IN ('failed', 'blocked') AND (? OR attempts < ?) AND NOT EXISTS "
+                    "AND do_offload = 1 AND state IN ('failed', 'blocked') AND NOT EXISTS "
                     "(SELECT 1 FROM media_job_results WHERE media_job_results.job_id = jobs.id)",
-                    (now, int(explicit), int(explicit), now, int(explicit),
-                     job.id, job.claim_revision, int(explicit), MAX_OFFLOAD_ATTEMPTS),
+                    (now, int(explicit), int(explicit), now, int(explicit), job.id, job.claim_revision),
                 ).rowcount == 1
         finally:
             conn.close()
@@ -2411,6 +2406,26 @@ class MediaJobStore:
                     continue
                 results.append(result)
             return results
+        finally:
+            conn.close()
+
+    def pending_result_keys(self, *, handoff: bool, limit: int) -> list[tuple[int, int]]:
+        """The (job id, claim revision) of the oldest results of the kinds `pending_results` narrows by `handoff`.
+
+        It reads no payload, so a caller that works through the results loads one at a time.
+        """
+        kinds = sorted(HANDOFF_KINDS)
+        conn = self._connect()
+        try:
+            rows = conn.execute(
+                f"""
+                SELECT job_id, claim_revision FROM media_job_results
+                WHERE kind {'IN' if handoff else 'NOT IN'} ({','.join('?' for _kind in kinds)})
+                ORDER BY updated_at, job_id LIMIT ?
+                """,
+                (*kinds, limit),
+            ).fetchall()
+            return [(int(row[0]), int(row[1])) for row in rows]
         finally:
             conn.close()
 

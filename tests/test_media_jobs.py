@@ -2092,26 +2092,18 @@ def test_a_failed_offload_that_a_scan_arms_again_waits_while_other_stages_run(va
     assert later is not None and later.do_offload and later.binary_path.name == "failing.bin"
 
 
-def test_a_failed_offload_stops_re_arming_after_its_attempt_cap_until_a_person_retries(
-    vault: Path, monkeypatch
+def test_a_failed_offload_with_hundreds_of_attempts_arms_again_behind_a_wait_and_keeps_its_error(
+    vault: Path,
 ) -> None:
-    """Catches a scan that re-arms a failed offload forever (hundreds of attempts a day on a store that never
-    comes back), and a cap that a person's retry cannot lift."""
+    """Catches an upgrade that strands the offloads which already failed hundreds of times on the old code:
+    each stays failed, and nothing arms it again."""
     store = media_jobs.MediaJobStore(vault)
     failed = _failed_offload(store, vault, "failing.bin")
-    now = time.time()
-    monkeypatch.setattr(media_jobs.time, "time", lambda: now)
+    with sqlite3.connect(store.path) as ledger:
+        ledger.execute("UPDATE jobs SET attempts = 300 WHERE id = ?", (failed.id,))
 
-    for _attempt in range(media_jobs.MAX_OFFLOAD_ATTEMPTS - 1):
-        assert store.rearm_offload(failed)
-        now += media_jobs.RETRY_LIMIT_SECONDS + 1
-        failed = store.claim_next()
-        assert failed is not None and failed.do_offload
-        assert store.mark(failed, media_jobs.FAILED, "StoreNotServed: no running service serves this vault's store")
+    assert store.rearm_offload(failed)
 
-    assert failed.attempts == media_jobs.MAX_OFFLOAD_ATTEMPTS
-    assert not store.rearm_offload(failed)
-    assert store.get(failed.id).state == media_jobs.FAILED
-    assert store.rearm_offload(failed, explicit=True)
-    retried = store.claim_next()
-    assert retried is not None and retried.do_offload and retried.attempts == 1
+    waiting = store.get(failed.id)
+    assert waiting.state == media_jobs.PENDING and "StoreNotServed" in waiting.last_error
+    assert store.claim_next() is None
