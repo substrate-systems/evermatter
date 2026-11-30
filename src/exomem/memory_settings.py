@@ -189,12 +189,12 @@ def _state_sentences(vault_root: Path) -> list[str]:
             if waiting:
                 sentences.append(
                     f"{_count(waiting, 'save')} {'is' if waiting == 1 else 'are'} still waiting "
-                    f"to be applied; {call} shows it."
+                    f"to be applied; {call} shows {'it' if waiting == 1 else 'them'}."
                 )
             if failed:
                 sentences.append(
                     f"{_count(failed, 'save')} failed and {'stays' if failed == 1 else 'stay'} "
-                    f"listed until dismissed; {call} shows it."
+                    f"listed until dismissed; {call} shows {'it' if failed == 1 else 'them'}."
                 )
     except Exception:  # noqa: BLE001 - an unreadable part says so, never a zero
         sentences.append("Saves waiting to be applied could not be counted.")
@@ -205,10 +205,11 @@ def _state_sentences(vault_root: Path) -> list[str]:
         served = due_state.served(vault_root)
         call = capabilities.active_call_text("review_memory", {"mode": "attention"})
         if served is not None and served.get("outstanding_total"):
+            total = served["outstanding_total"]
             sentences.append(
-                f"{_count(served['outstanding_total'], 'item')} "
-                f"{'waits' if served['outstanding_total'] == 1 else 'wait'} for the person's "
-                f"review; {call} lists them."
+                f"{_count(total, 'item')} "
+                f"{'waits' if total == 1 else 'wait'} for the person's "
+                f"review; {call} lists {'it' if total == 1 else 'them'}."
             )
     except Exception:  # noqa: BLE001 - same unreadable-part rule
         sentences.append("Items waiting for review could not be counted.")
@@ -222,7 +223,8 @@ def _state_sentences(vault_root: Path) -> list[str]:
         if total:
             sentences.append(
                 f"{_count(total, 'held item')} "
-                f"{'waits' if total == 1 else 'wait'} for a choice; {call} shows it."
+                f"{'waits' if total == 1 else 'wait'} for a choice; {call} shows "
+                f"{'it' if total == 1 else 'them'}."
             )
     except Exception:  # noqa: BLE001 - same unreadable-part rule
         sentences.append("Held items could not be counted.")
@@ -239,7 +241,7 @@ def _state_sentences(vault_root: Path) -> list[str]:
             call = capabilities.active_call_text("transfer_artifact", {"operation": "upload"})
             sentences.append(
                 f"{_count(uploads, 'uploaded file')} {'is' if uploads == 1 else 'are'} waiting "
-                f"to be saved; finish it with {call}."
+                f"to be saved; finish {'it' if uploads == 1 else 'them'} with {call}."
             )
     except Exception:  # noqa: BLE001 - same unreadable-part rule
         sentences.append("Uploads waiting to be saved could not be counted.")
@@ -279,8 +281,16 @@ def _show(vault_root: Path, session_id: str | None) -> dict[str, Any]:
     revision = inspected["revision"]
     if session_id:
         note_shown(session_id, revision)
+    level = prominence.levels()[applied]["level"]
+    attention = len(state)
+    user_summary = (
+        f"Involvement is {level} in {applied}. Nothing needs attention."
+        if attention == 0
+        else f"Involvement is {level} in {applied}. "
+             f"{attention} {'thing needs' if attention == 1 else 'things need'} attention; see state."
+    )
     return {
-        "user_summary": "Evermatter's settings for this person, and what it is doing for them now.",
+        "user_summary": user_summary,
         "settings": _settings_view(vault_root, applied),
         "state": state,
     }
@@ -415,8 +425,9 @@ def op_memory_settings(
         note_shown(session_id, current)
         raise OpError(
             "SETTINGS_STALE",
-            f"The settings changed since they were last shown: "
-            f"{_current_values_text(vault_root)} Send the same change again to apply it.",
+            "The settings changed since they were last shown. "
+            f"Now: {_current_values_text(vault_root)} "
+            "Send the same change again to apply it.",
             details={"retry_call": call, "retry_same": True},
         )
     prior = _prior_values(vault_root, context or _applied())

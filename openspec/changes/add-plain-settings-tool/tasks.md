@@ -9,4 +9,4 @@
 ## 2. Proof
 
 - [x] 2.1 Tests for every scenario, the identifier gate on the new text, and a real show on a fixture vault.
-- [ ] 2.2 One subscription before/after at one draw on an existing incident case that changes engagement, if one exists. Otherwise say none applies.
+- [x] 2.2 One subscription before/after at one draw on an existing incident case that changes engagement, if one exists. Otherwise say none applies. (no incident case exercises settings; covered by tests)

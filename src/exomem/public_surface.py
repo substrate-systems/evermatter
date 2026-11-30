@@ -316,7 +316,7 @@ class PublicSurface:
         )
         refusal = OpError(
             "SETTINGS_OPERATION_MOVED",
-            f"{operation} moved: {door} no longer carries it; memory_settings does.",
+            "This is now done with memory_settings.",
             details={"retry_call": retry_call, "retryable": True},
         )
         refusal.command = command
