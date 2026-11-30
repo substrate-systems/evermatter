@@ -107,10 +107,10 @@ A run's size is its session count, and its cost follows from the model and the c
 | Run | Sessions |
 |---|---|
 | A fix with three targeted cases and no text change | 18 |
-| A change to the shipped skills, which nearly every case loads, plus three targeted cases | about 126 |
+| A change to the shipped skills, which nearly every case loads, plus three targeted cases | about 146 |
 | A change to one workflow skill that only some client classes load, plus three targeted cases | about 68 |
-| A model or judge change, every case on two arms | 108 |
-| The release run | 54 |
+| A model or judge change, every case on two arms | 128 |
+| The release run | 64 |
 
 The author states a run's cost before starting it, as the runner's README asks. Runs with the `openai` actor are metered and need agreement before they run.
 
