@@ -20,13 +20,14 @@ The pick-by-problem row "The model keeps misusing a tool/MCP surface" of the eng
 Goals:
 
 1. **Nothing lost.** Every knowledge save that Evermatter refuses, or whose outcome it cannot confirm, keeps its full arguments until it is applied, superseded or dismissed, on personal installs and Cloud cells alike (decision 14).
-2. **Answer every save within a second.** In the serving process, a covered save answers with its own outcome within the answer budget W from entry, 1000 ms by default: applied, refused with the exact reason, or busy. An overloaded store answers busy with a retry hint and keeps the input; it never accepts a save and fails it later. Normal use needs no queue positions, replay identities, row versions or polling.
+2. **Answer every save within a second.** In the serving process, a covered save answers with its own outcome within the answer budget W from entry, 1000 ms by default: applied, refused with the exact reason, or busy. An interactive save never queues: it absorbs the wait inline, bounded by W, and an overloaded store answers busy with a retry hint and keeps the input. It never accepts a save and fails it later. Normal use needs no queue positions, replay identities, row versions or polling. The answer sits behind one switch that stays off until the measurement gate passes (decision 4).
 3. **Trivial mistakes repair themselves.** An exact scalar mismatch is converted. An edit that spells its versioned row id as JSON text binds that row.
 
 Non-goals:
 
-- The cause of long store holds is a separate change. Under a hold longer than W, a save now answers busy with its input kept.
+- Shortening long store holds is separate work: `shorten-mutation-critical-section` and the boundary-hold fixes. This change does not do it, and the synchronous answer is not turned on by default until they land (Prerequisites). Under a hold longer than W, a save answers busy with its input kept, where `unify-durable-write-receipts` queues it and it lands later.
 - Explicit heavy work keeps its progress receipts: fetched multi-file Source batches (the accept path of `unify-durable-write-receipts`) and file uploads (upload custody). They are the "explicit heavy work" population of `ordinary-write-warm`, and the answer budget does not apply to them.
+- Early receipts mode (`EXOMEM_EARLY_WRITE_RECEIPTS`, off by default) keeps its queued receipt. It is an opt-in mode outside this budget (decision 4).
 - Reads that fail on a busy store are a separate change.
 - The pending-batch outcome work specifies two pieces in the `unify-durable-write-receipts` delta (Prerequisites): the `unapplied` key with `SAVE_INCOMPLETE`, and the retryable `COLLECTION_STORE_BASIS_MOVED`. This change uses both and does not respecify them.
 - Authority refusals keep nothing.
@@ -34,7 +35,7 @@ Non-goals:
 ## Operator decisions (2026-11-30)
 
 - **Retention.** A refused save's content is kept until the owner dismisses it in review. Identical attempts collapse into one entry. A per-login cap stops new entries, and the reply says "input not kept".
-- **Answer every save within a second (2026-11-30, replacing the earlier decision to wait for a settlement).** A queued save that is accepted and then fails at apply time is not acceptable: queueing only patches the failure, and an agent that sees saves fail late uses them less. A save call returns its real outcome (committed, or refused with the exact reason) synchronously, in under a second at p95. An overloaded store answers busy with a retry hint instead of accepting and failing later. The queue stays only as an internal mechanism while the call still waits for the commit within that budget (decision 4).
+- **Answer every save within a second (2026-11-30, replacing the earlier decision to wait for a settlement).** A queued save that is accepted and then fails at apply time is not acceptable: queueing only patches the failure, and an agent that sees saves fail late uses them less. A save call returns its real outcome (committed, or refused with the exact reason) synchronously, in under a second at p95. An overloaded store answers busy with a retry hint instead of accepting and failing later. An interactive save never queues: the call absorbs the wait inline within that budget. The intake queue stays only for open receipts, explicit heavy work and early receipts mode (decision 4).
 - **Edit identity (2026-11-30, replacing the plan-time decision).** An edit names its row by its versioned row id, and the stale-edit check stays: a changed row refuses with `STALE_ITEM` and the current id. A bare record key (a record id or a `plan_id`) is refused before anything queues, and add and edit replies carry the versioned row id. A natural key value is no bare record key: it names no row and fails with `ITEM_NOT_FOUND` (decision 10). No edit binds the current version of a row. The change `make-agent-calls-hard-to-misuse` specifies the key refusal and the reply id, and this change builds on it (Prerequisites).
 - **Tool surface.** Every owner reply carries a one-line failure notice: "1 save failed: <title>. See review." Redeem is an operation on `manage_memory`, and settling is a decision on `decide_review_item`. No listed tool is added.
 - **Real-model check.** Approved: about US$5-10, run on the built change before release (task 10.1).
@@ -44,9 +45,12 @@ Non-goals:
 
 These rulings change or extend an operator decision. Each is open to challenge.
 
-- **The inline absorb counts inside the answer budget.** The absorb loop's default intake wait is 2 s, longer than W. The absorb ends at W at the latest, so with the defaults it fills W, and the queue serves a backlog, early receipts mode and an intake wait set below W (decision 4).
+- **The inline absorb is the whole wait.** One deadline, W from entry, bounds the contention wait, the capture line and the store's `take_before`. An interactive save never queues, so no replay can land after the call answered (decision 4). This replaces an earlier shape in which a busy save queued and the call waited on its row.
+- **The synchronous answer ships behind one switch, off by default.** Under a store hold longer than W the answer is busy, where `unify-durable-write-receipts` queues the save and it lands later. The shorter budget fits "subsecond" only if holds shrink, so the switch turns on by default only after the measurement gate passes and the hold-shortening changes land (Load target and Prerequisites).
+- **A busy answer releases its retry binding.** The seam deletes the save's idempotency claim, so an identical resend runs. A retained busy outcome would answer every resend with the same refusal for 600 s (decision 4).
+- **Early receipts mode keeps its queued receipt.** It is opt-in and off by default. Its purpose is the accepted reference before dispatch, which the inline shape removes, and keeping it needs no change to `unify-durable-write-receipts`' early path (decision 4).
 - **An identical resend settles any kept row.** The packet named busy rows. The lookup key of decision 3 (scope, command, argument digest) is the same for every kept row, so the rule covers them all and adds no second key (decision 15).
-- **Early receipts mode answers within the budget.** `unify-durable-write-receipts` returns the accepted reference at once. This change modifies that requirement so that only explicit heavy work keeps it.
+- **The accepted reference at once is for heavy work and early receipts mode.** `unify-durable-write-receipts` returns it for every covered save that meets a busy store. This change modifies that requirement: with the switch on, an interactive save answers within the budget instead, and only explicit heavy work and early receipts mode keep the reference.
 - **The notice carries counts only.** The approved wording was "1 save failed: <title>. See review." The notice now reads "1 save failed; see review." and names no title (decision 17). A title is stored display text. Showing it on a read needs today's login check and stored-detail disclosure check (`write_intake.py:3111-3123`, `write_intake.py:3143-3158`) on every read, and those checks do not fit the `records-query` budget. The titles stay in the full `unsettled_writes` block on save replies and recall, which runs both checks.
 - **Cloud cells keep inputs now; the person-facing parts wait** (decision 19). Kept rows, redeem and supersede run on Cloud from the start, while the parts that need the person wait for the gateway confirmation assertion. Kept content on Cloud lasts until dismissal, as the retention decisions require; until the switch is on, the owner cannot dismiss there, so the caps alone bound it (decision 14).
 
@@ -106,9 +110,9 @@ The seam `_busy_write_intake` (`writer_lease.py:9244`) writes every synchronous 
 | An uncommitted refusal (`committed: false`) | `kept`, with its arguments |
 | A Records refusal that wrote a held candidate (hold on by default, `record_memory.py:501`) | None. The held candidate's resume is the one way back |
 | A busy refusal that the absorb loop retries (`writer_lease.py:7912-7934`) | None: the retry is the same call |
-| A busy refusal while `queues_busy_refusal()` is true (`write_intake.py:619-624`, `write_intake.py:2040-2051`) | The save queues for the answer budget; the queued row is its entry for arrival order and crash cover, and a withdrawal turns it into the `kept` row (decision 4) |
+| A busy answer of an interactive covered save with the switch on: a wait cap full, a boundary held longer than W, or an absorb that ends at W with its store request not taken (decision 4) | `kept`, by one upsert. No intake row is queued |
+| A busy save of explicit heavy work, in early receipts mode, or with the switch off, that the intake queues (`write_intake.py:619-624`, `write_intake.py:2040-2051`) | The queued row, as `unify-durable-write-receipts` specifies; no `kept` row |
 | A busy save that the intake cannot queue: unkeyed, signed-link files, `queues_when_busy=False`, no drainer | `kept` |
-| A busy answer at once (a wait cap full, or a boundary held longer than W), or an inline absorb that ends at W with no request started (decision 4) | `kept` |
 | The busy Records declared-value refusal (`record_memory.py:998-1040`) | `kept`; it writes no held candidate |
 | A busy file capture that stored some files, `committed: null` (`client_artifacts.py:733-743`) | `kept` with each file's state; decision 13 |
 | `MUTATION_ACKNOWLEDGEMENT_PENDING` or `MUTATION_COMMITTED_ACKNOWLEDGEMENT_UNCERTAIN` in the serving process, past the ceiling | An open receipt, written before the reply; decision 5 |
@@ -124,55 +128,61 @@ No delivery signal decides an ending. `release_receipt` passes even for calls th
 
 Every row write is one upsert keyed on the caller scope, the command and the digest of the stored arguments. A second identical refusal increments the row's attempt count and records the latest refusal, so identical attempts collapse into one entry. An open receipt and a `kept` row for the same idempotency identity never coexist: the second writer finds the first by that identity.
 
-A row that the caller learned of in a reply waits out a grace of 600 s, the implicit retry window (`writer_lease.py:94`), before it counts in `unsettled_writes` and the notice. This covers a synchronous refusal, a busy answer and a queued save refused inside the answer budget (decision 4), which the reply marks as told. A row written after the caller stopped waiting has no grace, because no reply carried its reference. This covers a late refusal (decision 6), a sweep row (decision 8) and the replay of an open receipt that fails after "Not confirmed yet" (decision 5).
+A row that the caller learned of in a reply waits out a grace of 600 s, the implicit retry window (`writer_lease.py:94`), before it counts in `unsettled_writes` and the notice. This covers a synchronous refusal and a busy answer (decision 4), which the reply marks as told. A row written after the caller stopped waiting has no grace, because no reply carried its reference. This covers a late refusal (decision 6), a sweep row (decision 8) and the replay of an open receipt that fails after "Not confirmed yet" (decision 5).
 
-### 4. Answer within the budget
+### 4. Answer within the budget, without queueing
 
 In the serving process, a covered save answers with its own outcome within the answer budget W from entry. W is configuration (`EXOMEM_SAVE_ANSWER_BUDGET_MS`), 1000 ms by default. The answer is one of three outcomes:
 
 | Outcome | Reply |
 |---|---|
-| Applied | The save's own success reply, rendered from the full result, with no reference to poll |
+| Applied | The save's own success reply, rendered from the call's own result, with no reference to poll |
 | Refused | "Not saved: <reason>. Your input is kept as <ref>." with the redeem call. The row is marked told |
 | Busy | The refusal envelope of the MCP surface (`return-minimal-agent-replies`) with `error.code` `COLLECTION_STORE_BUSY` and `error.message` "Not saved: Evermatter is busy. Your input is kept." The row is marked told |
 
-One exception exists: a save whose store request has started and outlives the ceiling C (below).
+One exception exists: a save whose store request the store took and that outlives the ceiling C (below).
 
-**Busy is a refusal, never an acceptance.** The busy reply says "Not saved", never queued or accepted. Its kept row is a refused row: redeemable under decision 11, counted and capped under decision 14, and settled as applied by an identical resend (decision 15). The reply adds no field to the envelope:
+**The switch.** The synchronous answer sits behind one switch, `EXOMEM_SYNCHRONOUS_SAVE_ANSWER`, off by default until the measurement gate passes (Load target) and the hold-shortening changes land (Prerequisites). Off, a busy covered save behaves as `unify-durable-write-receipts` specifies: the intake queues it and answers an accepted reference. On, this decision holds. The switch gates only the budget, the ceiling and the no-queue rule. Kept rows, redeem, the caps and the open receipt of decision 5 do not depend on it.
 
-- The producer states its wait as `retry_after_ms` in its details, from the age of the current hold and the number of saves queued ahead, bounded to 1000 to 30000 ms.
+**An interactive save never queues.** One deadline, W from entry, bounds every wait of the call:
+
+1. The absorb loop's contention wait (`writer_lease.py:5440-5455`, `_run_absorbing_capture_contention`).
+2. The call's place in the capture line (`wait_turn`, `writer_lease.py:5163`, `writer_lease.py:5294-5297`), which no longer waits its own 40 s.
+3. The store's `take_before` (`collection_store/runtime.py:1688`), which becomes the same deadline in place of the intake wait (`write_intake.busy_wait_cap`).
+
+The intake wait and the 40 s capture wait govern no interactive save. The store already removes a request that it has not taken at its deadline (`collection_store/runtime.py:1709-1745`), so past W the call has nothing in the line, nothing in the store and nothing in the queue.
+
+**Started means taken.** A request has started when the store took it: `request.taken`, set under the store's condition. Waiting in the line, holding a worker or sitting in the absorb is not started.
+
+- **Taken before W.** The call waits for the request to end, up to the ceiling C from entry (`EXOMEM_SAVE_ANSWER_CEILING_MS`, 3000 ms by default). An outcome inside C is the reply: applied, or refused with its kept reference. Past C the call writes the open receipt and replies "Not confirmed yet" (decision 5).
+- **Not taken by W.** The store drops the request. The call answers busy. It writes the kept row by the upsert of decision 3 and deletes its idempotency claim, then replies. It queues no intake row, so nothing can apply later.
+
+**Busy is a refusal, never an acceptance.** The busy reply says "Not saved", never queued or accepted. Its kept row is a refused row: redeemable under decision 11, counted and capped under decision 14. The reply adds no field to the envelope:
+
+- The producer states its wait as `retry_after_ms` in its details, from the age of the current hold, bounded to 1000 to 30000 ms.
 - The refusal seam (`agent_refusal.reply`) turns it into `error.retry` with the same tool and `after_s`, which is N in whole seconds, and appends "Try again in about N seconds." itself. `error.retry` carries no arguments, because a plain resend repeats the call. Nothing writes the wait into the message.
 - The kept reference stays out of the lead and goes in the diagnostics part: an identical resend settles the row, so the agent has no reason to redeem it by reference.
 
 The agent-facing shape is agreed with the owner of `make-agent-calls-hard-to-misuse`.
 
-**Refuse at once when waiting cannot help.** The call answers busy without waiting when the per-login wait cap (2) or the per-process cap (64) is full, or when the current hold of the boundary is already older than W. It keeps its input through the upsert of decision 3 and queues nothing.
+**A busy answer releases the retry binding.** An MCP save carries an implicit idempotency key from its scope and argument digest, kept 600 s (`writer_lease.py:94`, `writer_lease.py:5029-5034`). A retained busy outcome would answer every identical resend with the same refusal for that window, and the resend is what the retry hint asks for. So the busy path deletes the claim after it writes the kept row, as the absorbed busy retry does (`writer_lease.py:7912-7934`), and holds no retained outcome. The identical resend runs as a new call. When it commits, it settles the kept row as applied (decision 15). A crash between the upsert and the delete leaves a claim that the sweep turns into the same row by the same upsert key (decision 8). `unify-durable-write-receipts` says a retained failure answers a matching resend without running it; this change modifies that requirement for a busy refusal (Prerequisites).
 
-**The wait.** Otherwise:
+**Refuse at once when waiting cannot help.** The call answers busy without waiting when its login already holds its share of parked-writer slots, when the process cap is full, or when the current hold of the boundary is already older than W. It keeps its input through the upsert of decision 3 and queues nothing.
 
-1. The tool body keeps its inline absorb (`write_intake.py:2040-2043`). The absorb counts inside W: its bound is the smaller of the intake wait (2 s by default) and the time that W leaves.
-2. A save that finds a backlog, or that the absorb leaves with time still in W, queues. The tool body returns a pending marker to the async layer, which frees the worker from the shared pool, which has 8 workers by default (`command_surface.py:178`, `runtime_resources.py:88`).
-3. The async layer awaits the row's settlement until W.
+- The parked-writer cap is process-wide, half the tool worker pool (`_capture_waiter_cap`, `writer_lease.py:5248-5275`), and has no share per login today. This change adds one: each login holds at most 2 slots, configuration (`EXOMEM_SAVE_ABSORB_PER_LOGIN`). One login's excess saves answer busy at once, so a login that saves faster than the others never takes their slots.
+- The absorb holds a tool worker, from the shared pool of 8 by default (`command_surface.py:178`, `runtime_resources.py:88`), for at most W. The process cap bounds how many hold one at once, so reads keep the rest of the pool. Past the cap a save answers busy and holds none.
 
-The intake registers a waiter for the row under the drainer's condition, before the row's insert commits, so a settlement cannot pass unseen. `note_finished` resolves each waiter of the row through its event loop's thread-safe call. A waiter that ends is removed. Every call that waits on a row answers from the row's outcome, so a resend with the same identity joins the row and gets the same answer.
+**Stdio and the CLI.** They run no drainer, so they get no queue, no notice and no kept-row wait. W caps their absorb as it caps the serving process's: a keyed write there absorbs up to W, where today it absorbs up to 40 s, and then answers the busy refusal with its content kept. The in-process caller that sets `absorb_unkeyed` is bound by W the same way. A Cloud cell runs the drainer and the same shape: a busy save there gets the busy refusal with its content kept, where it used to get a receipt to poll. Its notice and the person's settlement still wait for the gateway assertion (decision 19).
 
-Each client login holds at most 2 waits, and the process at most 64, both configuration. One login's excess saves answer busy at once, so a login that saves faster than the others never takes their waits.
+**Early receipts mode and heavy work keep their queue.** Early receipts mode (`EXOMEM_EARLY_WRITE_RECEIPTS`, off by default) queues every covered save before dispatch and answers the accepted reference, as `unify-durable-write-receipts` specifies. It is an opt-in mode outside this budget. The inline shape would remove its one purpose, an accepted reference before dispatch, and keeping it is the smaller change. Explicit heavy work keeps its queue the same way. The drainer and the intake queue remain only for open receipts, explicit heavy work and early receipts mode. With the switch on and early receipts mode on, early receipts mode decides.
 
-**Wake on release.** A row with a live waiter is retried when the boundary frees, not on the drainer's exponential backoff (`write_intake.py:105-106`), because the backoff's 1 s floor alone would spend W. Only a row with no waiter keeps the backoff: an open receipt, heavy work or crash cover.
+**No late apply.** No covered interactive save applies after its call answered refused or busy. A busy answer means the store dropped the request, the claim is gone and no queued row exists, so no replay can run. The one answer that leaves a later apply possible is the one for a request that the store took: "Not confirmed yet", or its bare `MUTATION_ACKNOWLEDGEMENT_PENDING` refusal where no open receipt exists (decision 5). A call whose client left still ends by the same deadlines. A request that the store took finishes and its outcome is in the claim, as today.
 
-**Withdraw at W.** When W ends and the row's store request has not started, the seam withdraws the row under the drainer's condition, by one conditional update on state and generation, from `queued` to the `kept` row of decision 3. The drainer applies a row only from `queued`, so after the update it never applies the row, and every call that waits on it answers busy. A row that a replay returned to `queued` after a contention refusal has no running request and is withdrawn the same way.
-
-**A started request cannot be withdrawn.** The conditional update misses once the drainer has claimed the row, and an inline attempt whose store request runs is started too. The call then waits for that request's end up to the ceiling C from entry (`EXOMEM_SAVE_ANSWER_CEILING_MS`, 3000 ms by default). An outcome inside C is the reply: applied, or refused with its kept reference. Past C the reply is "Not confirmed yet" (decision 5), for this case only, and its outcome reaches the next call.
-
-**No late apply.** No covered save applies after its call answered refused, busy or withdrawn. The one answer that leaves a later apply possible is the one for a started request: "Not confirmed yet", or its bare `MUTATION_ACKNOWLEDGEMENT_PENDING` refusal where no open receipt exists (decision 5). A call that ends with no answer, because its client left or its process died, leaves its row queued: the caller heard nothing, a resend with the same identity joins the row, and the drainer applies it.
-
-**The reply on success is the full reply.** `note_finished` hands each waiter the full result of the replay, held in memory, not the compact stored outcome, which is cut to 16 KiB (`write_intake.py:145`, `write_intake.py:1704-1740`). The async layer renders that result as the reply of the caller's own request: its surface, its envelope and its egress filter. The replay ran as the stored principal, and nothing it rendered is reused. So a successful `add_record` inside the budget carries the same ids as a direct call does. When no full result is in memory, the reply gives the stored compact outcome and its reference.
-
-Stdio and the CLI run no drainer, so they get no queue, no wait and no notice: a busy save there gets today's synchronous busy refusal, now with its content kept. A Cloud cell runs the drainer and takes the same budget: a busy save there gets the busy refusal with its content kept, where it used to get a receipt to poll. Its notice and the person's settlement still wait for the gateway assertion (decision 19). Early receipts mode (`EXOMEM_EARLY_WRITE_RECEIPTS`, off by default) queues every covered save before dispatch, and takes the same budget and ceiling. The measurement covers that mode.
+**A call that finishes inside C answers from its own result**, as a direct call does: its surface, its envelope and its egress filter. Nothing is handed off or re-rendered. So a successful `add_record` carries the same ids as a direct call does.
 
 ### 5. Uncertain outcomes in the serving process
 
-`MUTATION_ACKNOWLEDGEMENT_PENDING` and `MUTATION_COMMITTED_ACKNOWLEDGEMENT_UNCERTAIN` become an open receipt bound to the idempotency origin, as `unify-durable-write-receipts` defines. The receipt's row carries `replay_key`, the identity of the original claim. The call's wait up to the ceiling C (decision 4) resolves the receipt: the call waits for the store request's end, and the seam writes the receipt only when C passes. A save that meets either code before C, such as a resend of a call whose claim still executes, waits the same way.
+`MUTATION_ACKNOWLEDGEMENT_PENDING` and `MUTATION_COMMITTED_ACKNOWLEDGEMENT_UNCERTAIN` become an open receipt bound to the idempotency origin, as `unify-durable-write-receipts` defines. The receipt's row carries `replay_key`, the identity of the original claim. The call's wait up to the ceiling C (decision 4) resolves the receipt: the call waits for the end of the request that the store took, and the seam writes the receipt only when C passes. A save that meets either code before C, such as a resend of a call whose claim still executes, waits the same way.
 
 **One settler per open receipt.** Two paths could settle the receipt: the store request that still runs in this process, and the drainer. The drainer replays the receipt through the original identity (`writer_lease.py:6601-6603`). The retry path blocks a new execution only when the row is marked `commit_reached` (`existing_only`, `writer_lease.py:4212`, `writer_lease.py:7694`). So:
 
@@ -184,7 +194,7 @@ Stdio and the CLI run no drainer, so they get no queue, no wait and no notice: a
 
 Take the race in which the drainer claims the row just before the late commit settles it. The commit's update then misses. The drainer's replay finds the completed claim through the retry path and settles the row as applied from it. Either way the save writes once and settles once.
 
-Step 2 has a cost: the saves queued behind the receipt wait with it. Each keeps its own budget, so one still queued at W is withdrawn and answers busy (decision 4). The head frees only when the request ends, so a long request turns the saves behind it into busy answers.
+Step 2 has a cost that falls only on queued rows: heavy work and early-receipt rows behind the receipt wait with it. An interactive save queues nothing, so it never waits behind the receipt. It absorbs inline, and the store's request line serves it or drops it at W (decision 4).
 
 Step 2 also keeps the replay able to run. Were the drainer to replay the receipt while the request runs, the replay would meet that request's own acknowledgement-pending refusal. That refusal marks the row `commit_reached` (`write_intake.py:1666-1673`), and from then on the replay only reads an existing outcome (`existing_only`). A receipt whose earlier claim runs in another process, such as the CLI, can still take that path. If that claim then refuses uncommitted, the receipt ends outcome unknown, for the owner (decision 12).
 
@@ -197,7 +207,8 @@ A keyed store-routed write runs its whole idempotent invocation inside the store
 The claim site writes a `kept` row only when the running store request is marked abandoned, which happens after `MUTATION_ACKNOWLEDGEMENT_PENDING` without a receipt (stdio, the CLI and a Cloud cell). It writes no row in these cases:
 
 - an absorbed busy retry, which deletes the claim and runs the same call again;
-- a queued busy save;
+- a save that the drainer owns, which is a queued row of heavy work or early receipts mode;
+- a busy answer, whose seam writes the kept row and deletes the claim itself (decision 4);
 - an authority refusal;
 - an intake replay;
 - a request with an open receipt, which the drainer replays (decision 5);
@@ -205,22 +216,22 @@ The claim site writes a `kept` row only when the running store request is marked
 
 An abandonment can race the delete site. The store request then runs a completion hook after it sets `done` (`collection_store/runtime.py:2575`, and `collection_store/runtime.py:2302` for acquisition requests). The hook writes the `kept` row from the arguments that the caller captured, through the same upsert, so a second write is a no-op. Covered unkeyed saves use only the hook, because they have no claim.
 
-### 7. Checks before queueing
+### 7. Checks before the save runs
 
-Before a save queues, the service checks what it can from the `read_served` snapshot (`collection_store/runtime.py:1152`). Today's declared-value checks stay. The snapshot also checks:
+Before a save runs, the service checks what it can from the `read_served` snapshot (`collection_store/runtime.py:1152`). Today's declared-value checks stay. The snapshot also checks:
 
 - unknown fields;
 - required fields;
 - the binding of the named row and any version the call states (decision 10). A row that the snapshot does not hold refuses with `ITEM_NOT_FOUND`. A stated version that differs from the snapshot's refuses with `STALE_ITEM` and the current id, when no open save names the row. A version only moves forward, so a later commit cannot make a stale version current.
 
-A check refuses only when a snapshot is available and no open save could change the answer. Two kinds of open save could change it:
+A check refuses only when a snapshot is available and no open save could change the answer. An open save is a queued row or an in-flight covered save of this process. An interactive save queues no row, so the seam keeps the in-flight saves in memory from entry until each answers: its declaration flag and the row that it names, with no store read. Two kinds of open save could change the answer:
 
-- **A declaration change.** `may_change_declaration` (`write_intake.py:366-382`) decides it when the save is accepted. This change extends it to a queued Records save that declares new fields or a new collection, such as an `add_record` with `new_fields` or `new_collection`.
+- **A declaration change.** `may_change_declaration` (`write_intake.py:366-382`) decides it for a queued row. This change extends it to a Records save that declares new fields or a new collection, such as an `add_record` with `new_fields` or `new_collection`, and the seam applies it to an in-flight save at entry.
 - **A save that names the row.** It could move the row's version, so a stated version refuses only when no open save in any scope names the row.
 
 No open add can create the row that an edit names. An edit's versioned id comes from the reply of a committed write or from a query, so the row exists when the edit is sent, and a missing row refuses at once.
 
-Otherwise the save queues and the replay runs the check inside W, with the content kept in the queued row. A Cloud cell runs the snapshot checks before queueing only once its switch is on (decision 19). Today's declared-value checks stay on every cell, Cloud included. Every refusal here keeps its content (decision 2), and implementation adds no new check before kept rows exist.
+Otherwise the save runs, and the leaf runs the check inside the call with the content kept on a refusal. A Cloud cell runs the snapshot checks before the save runs only once its switch is on (decision 19). Today's declared-value checks stay on every cell, Cloud included. Every refusal here keeps its content (decision 2), and implementation adds no new check before kept rows exist.
 
 ### 8. Crash cover and the sweep
 
@@ -285,7 +296,7 @@ An edit names its row by its versioned row id, which keeps today's strict guard:
 
 **JSON object text.** `edit_record.record` and `edit_plan_item.plan_item` stay strict strings (`public_tools.py:1040-1042`, `public_tools.py:1086-1088`); this change does not widen the public tool surface. So an object at the wire is refused at once with `INVALID_ARGUMENT` and never queues. Today that refusal names no fix. It will name the accepted form, a versioned row id, and custody keeps the save (decision 1).
 
-A queued edit can carry its row's identity as JSON text inside the `record` string, such as `{"record_id": "rec-1", "item_version": "v1"}`. No row has that text as its id, so today the replay fails `ITEM_NOT_FOUND`. Today's intake stores the leaf form, where `edit_record` has filled `item_id` from `record`, so the binder reads the text in `item_id`, and the reading below serves the wire and leaf forms alike.
+An edit can carry its row's identity as JSON text inside the `record` string, such as `{"record_id": "rec-1", "item_version": "v1"}`. No row has that text as its id, so today the leaf fails `ITEM_NOT_FOUND`. Today's intake stores the leaf form, where `edit_record` has filled `item_id` from `record`, so the binder reads the text in `item_id`, and the reading below serves the wire and leaf forms alike.
 
 The row binder reads such text as an object, but only after the string named no row. Real ids are tried first, so the reading never takes a row from them, and it uses a JSON parser. The key names are data, not literals in the binder:
 
@@ -294,7 +305,7 @@ The row binder reads such text as an object, but only after the string named no 
 
 Text with exactly the id key and the version key binds as the versioned row id that the two name (`page_ids.part_id`), under that id's strict guard. Text with the id key alone is read as that record id or `plan_id` and gets the reply that the bare key gets: the key refusal reads only the shape of a bare key, so it does not refuse the JSON text, and the binder or the snapshot check of decision 7 answers it. JSON text with any other key, or with no id key, is refused with `INVALID_ARGUMENT`, names the accepted form and is kept. The binder never guesses a row from a partial match.
 
-Object text with a version therefore binds that version at replay instead of failing `ITEM_NOT_FOUND`, and a changed row refuses with `STALE_ITEM` and the current id. A record id string fails today with `ITEM_ID_IS_KEY` (`collection_refs.py:134-143`): after it queues when the store is busy, at once when the store is idle. A natural key value names no row and fails with `ITEM_NOT_FOUND` in the same two ways. The key refusal of `make-agent-calls-hard-to-misuse` moves the record id's refusal before queueing. When the snapshot can prove an identity error, such as a natural key value that no row holds, the save fails before queueing and is kept (decision 7).
+Object text with a version therefore binds that version when the save runs instead of failing `ITEM_NOT_FOUND`, and a changed row refuses with `STALE_ITEM` and the current id. A record id string fails today with `ITEM_ID_IS_KEY` (`collection_refs.py:134-143`), in the leaf, after any wait. A natural key value names no row and fails with `ITEM_NOT_FOUND` the same way. The key refusal of `make-agent-calls-hard-to-misuse` moves the record id's refusal before the save runs. When the snapshot can prove an identity error, such as a natural key value that no row holds, the save fails before it runs and is kept (decision 7).
 
 ### 11. Redeem
 
@@ -476,6 +487,7 @@ Each reply leads with a sentence that the agent can repeat to the person as it s
 | Keeping failed | "Not saved: <reason>. Evermatter could not keep your input this time. Send the save again with the correction." The reply carries `kept: unavailable` |
 | Busy | `error.message` "Not saved: Evermatter is busy. Your input is kept." The refusal seam appends "Try again in about N seconds." and sets `error.retry` to the same tool with `after_s` and no arguments. The kept reference is in diagnostics (decision 4) |
 | Busy, not kept at a cap | "Not saved: Evermatter is busy. Your input was not kept, because <the cap>." with the same retry, which the agent sends again with the same arguments |
+| Busy, keeping failed | "Not saved: Evermatter is busy. Your input was not kept." with the same retry, and `kept: unavailable` in diagnostics. The agent sends the save again with the same arguments |
 | Uncertain past the ceiling | "Not confirmed yet: Evermatter is still finishing <title> and will tell you the outcome on your next call." |
 | Outcome unknown | "Not confirmed: Evermatter cannot tell whether <title> was saved. Check whether it is there, then ask the person to settle it with the link below." |
 | Outcome unknown, on a Cloud cell whose switch is off | "Not confirmed: Evermatter cannot tell whether <title> was saved. Check once whether it is there and tell the person. Nothing more is needed from you; it stays listed as not confirmed." |
@@ -512,7 +524,7 @@ The notice carries counts and the full-cap line only: no title, reference, argum
 
 Unknown counts read "Evermatter could not check for failed saves; see review." until a recount succeeds. A failed load at start makes them unknown at once, and the timer retries the load. Delegated sessions, stdio and the CLI get no notice, and a Cloud cell gets none until its switch is on (decision 19).
 
-Against `records-query` (p95 under 100 ms): a reply adds one pragma on an open connection, a check of the deadline list and, after an intake commit, one point read of the change sequence. A recount runs off the reply path. No reply adds a login check, a disclosure check or a row read. The gate measures this under concurrent intake writes from this process and from another (gate step 4).
+Against `records-query` (p95 under 100 ms): a reply adds one pragma on an open connection, a check of the deadline list and, after an intake commit, one point read of the change sequence. A recount runs off the reply path. No reply adds a login check, a disclosure check or a row read. The gate measures this under concurrent intake writes from this process and from another (gate step 3).
 
 ### 18. Tool surface
 
@@ -534,7 +546,7 @@ A Cloud cell runs the write intake: the serving runtime starts the drainer wheth
 One Cloud switch holds the rest. The switch stays off until the gateway sets the confirmation assertion. It covers:
 
 - the notice;
-- the snapshot checks before queueing; the replay runs them;
+- the snapshot checks before the save runs; the leaf runs them;
 - preparing, settling and dismissing through the person.
 
 While the switch is off, no Cloud reply promises settlement in Cloud Home and none names a local command. The `unsettled_writes` block on Cloud names the redeem call for kept rows and for failed rows with `committed: false`. For an outcome-unknown row it tells the agent to check once whether the save landed and to tell the person what it found. After that check nothing more is needed from the agent, and the reply says so: "Nothing more is needed from you; it stays listed as not confirmed." The row stays listed as not confirmed until the person settles or dismisses it once the switch is on. Open receipts stay off on Cloud, as in `unify-durable-write-receipts`: a Cloud save that meets `MUTATION_ACKNOWLEDGEMENT_PENDING`, a started request that outlives the ceiling included, gets the bare refusal, and the claim site keeps a later uncommitted refusal (decision 6).
@@ -550,7 +562,11 @@ The cost: until the switch is on, only a redeem or a supersede closes a Cloud ro
 The product's load target is 20,000 pages (`make-vault-store-canonical`, restated in `adopt-root-vault-layout/design.md:285`). The budgets come from `src/exomem/request_latency_contract.json`:
 
 - `ordinary-write-warm` (line 20): p95 under 1000 ms over all terminal outcomes of ordinary warm writes. Its owning requirement keeps cold start, contended requests and explicit heavy work as separate populations (`bound-request-latency-across-surfaces`, "Ordinary warm public writes meet the subsecond target"). This change adds work to that population, so it must hold the bar.
+- `durable-write-reference` (line 54): p95 under 4000 ms over all terminal outcomes of durable writes. `accelerate-durable-write-acknowledgement` also requires warm public-write p95 below 4.0 s at its 2,000-page and 8,000-page gates.
+- `post-canonical-bound` (line 57): at most 2000 ms from the proven canonical commit to the acknowledgement, at p100.
 - `records-query`: p95 under 100 ms, which the notice must keep (decision 17).
+
+A contended request is a separate population of `ordinary-write-warm`, and `durable-write-reference` allows 4000 ms at p95, so these bars still allow a contended covered save to take seconds. This change's budget for covered saves is tighter: W plus 200 ms at p95 under steady load, and C for every call under a hold. No contract bar is added for it. The measurement gate below is its proof.
 
 Contended saves are their own population, and this change gives it its own bounds. Under steady load, a covered save answers within W plus 200 ms of kept-write and scheduling margin at p95, and at most 1% of covered saves answer busy. Under a hold, every call answers within the ceiling C. Explicit heavy work is a third population and keeps its progress receipts (Goals and non-goals).
 
@@ -558,24 +574,24 @@ Added work per uncontended request:
 
 - A successful keyed save writes its arguments into a claim insert that already happens, and clears them in a terminal update that already happens. It makes two indexed point lookups when an intake store exists: one for a kept row of the same call (decision 15) and one for the target.
 - A refused covered save makes one intake upsert, bounded at 200 ms. Like every intake transaction, it also updates the change sequence row. A refused `update` save whose call bound no version adds one read of its target; a refused `decide_review_item` accept refused before the leaf's binding binds through the review queues (decision 11).
-- A contended save adds one intake insert and a waiter. Its answer adds one conditional update (a withdrawal) or one upsert (a busy answer at once), under the same 200 ms bound.
+- A contended interactive save adds no queued row. Its busy answer adds one intake upsert and one claim delete, under the same 200 ms bound. The wait itself is the absorb, bounded by W, and holds a tool worker for at most W.
 - A reply reads the notice from memory, after one pragma, and after an intake commit one point read of the change sequence. The counts carry the cap state, so the full-cap line adds no read.
 - A redeem refused by its version guard reads the target's current values once, through the read decision and the egress filter. A row with no recorded guard value adds one target read first.
 - The sweep runs off the request path, in bounded batches.
 
 The intake gains indexes on (scope, command, argument digest), on (target collection, target item key, state, scope) and on the claim key. A reply never scans rows.
 
-The gate is a measurement. Every step runs on a generated vault of 20,000 pages with the drainer active:
+The gate is a measurement. Every step runs on a generated vault of 20,000 pages with the drainer active. The switch of decision 4 turns on by default only when steps 4, 5 and 6 pass.
 
-1. Measure uncontended covered saves, with and without early receipts mode, in argument-size buckets up to 4 MiB. Include refused saves in the mix, among them `decide_review_item` accepts refused before the leaf's binding, whose keep-time bind reads the review queues (decision 11). Measure before and after on the same instrument: `ordinary-write-warm` over all terminal outcomes (p95 under 1000 ms, the unchanged bar) and `records-query` with the notice present.
-2. Measure `records-query` p95 with the notice on while intake writes commit at a steady rate, from the serving process and from another process, the CLI's dismissals included. Each commit moves `data_version`, so this run shows the cost of the pragma, the change-sequence read and single-flight recounts.
-3. Steady load: run 8 concurrent clients, each its own login, which is the tool worker pool size (`command_surface.py:178`). They save at a rate that keeps the writer about half busy, and the rate comes from the measured uncontended commit time. Report p95 time to answer for all covered saves (budget: W + 200 ms) and the busy share (budget: at most 1%).
-4. Held-store profile: generate repeated holds longer than W and one much longer hold. Report that every call answers within C, the busy share, the "Not confirmed yet" share and the number of late applies, which must be zero.
-5. Fairness: let one client save at ten times the rate of the others. The busy share of every other client stays at or under 1%.
-6. Report the retries of rows with a live waiter: each starts when the boundary frees, and none waits on the drainer's backoff (decision 4).
+1. Before value: on today's build, before any of this change is built, measure `ordinary-write-warm` p95 over all terminal outcomes on the generated vault. Every later step compares against it on the same instrument (task 9.1).
+2. Measure uncontended covered saves, with and without early receipts mode, in argument-size buckets up to 4 MiB. Include refused saves in the mix, among them `decide_review_item` accepts refused before the leaf's binding, whose keep-time bind reads the review queues (decision 11). Report `ordinary-write-warm` over all terminal outcomes (p95 under 1000 ms, the unchanged bar) and `records-query` with the notice present, each against the step 1 value.
+3. Measure `records-query` p95 with the notice on while intake writes commit at a steady rate, from the serving process and from another process, the CLI's dismissals included. Each commit moves `data_version`, so this run shows the cost of the pragma, the change-sequence read and single-flight recounts.
+4. Steady load: run 8 concurrent clients, each its own login, which is the tool worker pool size (`command_surface.py:178`). They save at a rate that keeps the writer about half busy, and the rate comes from the measured uncontended commit time. Report p95 time to answer for all covered saves (budget: W + 200 ms) and the busy share (budget: at most 1%).
+5. Held-store profile: replay a profile of store holds whose durations follow a distribution recorded privately from a real install. The spec and its tasks name no number from it. On that profile, the busy share of covered saves is at most 1%, "Not confirmed yet" is at most 0.1%, and late applies are zero. Every call answers within C.
+6. Fairness: let one client save at ten times the rate of the others. The busy share of every other client stays at or under 1%.
 7. Under the same load, count kept-write misses. The ceiling is 0.1% of refused covered saves, busy answers included. Above it, fix the bound or the store before release.
 8. Measure the redeem's refusal path for `update` rows with no recorded guard value, on the same vault, against `ordinary-write-warm`. It covers the one target read and the current-values read through the target's read decision and the egress filter (decision 11), for Records, Planning and page edits.
-9. Keep the chosen shape (exit-time custody plus claim arguments plus the target lookup plus the answer budget) when its p95 stays inside the budgets above.
+9. Keep the chosen shape (exit-time custody plus claim arguments plus the target lookup plus the synchronous answer) when its p95 stays inside the budgets above.
 10. Switch to synced write-ahead (an intake row before every covered call) if that stays within the same p95 margin, because it also covers unkeyed saves.
 11. Drop the claim arguments, the target lookup or the identical-resend lookup if any of them moves p95 beyond the run's noise, and name the coverage that this loses.
 12. If crash rows turn out common, measure a durable commit-gate marker for inline keyed saves. The gate already marks replays (`writer_lease.py:8937-8939`). The marker would give crash rows `committed: false`, at the cost of one synced write per save.
@@ -593,8 +609,9 @@ The gate is a measurement. Every step runs on a generated vault of 20,000 pages 
 - A file whose link was never fetched before a kept row's grace ends cannot be redeemed; the row asks for the file again.
 - On a local install, an agent with shell access as the owner's OS user can run the settlement and dismissal commands.
 - On a Cloud cell, the notice, the snapshot checks and the person's settlement and dismissal wait for the gateway's confirmation assertion (decision 19). Until then only a redeem or a supersede closes a Cloud row, so a scope can reach its cap, and stranded scopes can fill the cell total; later refusals there keep nothing and say "input not kept".
-- Under a store hold longer than W, a save answers busy with its input kept. The cause of long holds is separate work, and until it lands an agent meets busy answers during them. Each busy answer keeps its input, so one hold can fill a scope's kept caps with distinct saves; later busy answers there say the input was not kept.
-- A started request cannot be withdrawn. Past the ceiling its call answers "Not confirmed yet", or the bare refusal where receipts are off, and the save may still apply.
+- The trade of the synchronous answer: under a store hold longer than W, a save answers busy with its input kept, where `unify-durable-write-receipts` queues it and it lands later. The direction prefers a busy answer to accepting a save and failing it later. It meets "subsecond" for a hold only if holds shrink, so `shorten-mutation-critical-section` and the boundary-hold fixes are a prerequisite for turning it on by default (Prerequisites). Until then it ships off. Each busy answer keeps its input, so one hold can fill a scope's kept caps with distinct saves; later busy answers there say the input was not kept.
+- A request that the store took cannot be recalled. Past the ceiling its call answers "Not confirmed yet", or the bare refusal where receipts are off, and the save may still apply.
+- Arrival order holds among queued rows only. An interactive save queues no row, so it is not ordered behind a queued row of heavy work or early receipts mode. It waits in the store's own request line, bounded by W.
 
 ## Alternatives rejected
 
@@ -603,16 +620,19 @@ The gate is a measurement. Every step runs on a generated vault of 20,000 pages 
 - Held candidates for every command: one store per command family.
 - A separate journal: two owners for each attempt.
 - Accept a busy save and answer later, with a queued receipt to poll: the caller learns of a failure on a later call, and an agent that sees saves fail late uses them less.
+- Queue an interactive save and wait on its row until W: it needs a waiter registry, a pending marker, a full-result handoff, a withdrawal and a wake on release, and a drainer replay that has claimed the row can still land after the call answered. The inline absorb under one deadline needs none of them, and no row exists to apply late.
+- The inline shape for early receipts mode: it would remove the mode's one purpose, an accepted reference before dispatch.
 - An agent-settable "effect checked" flag on MCP: it would let an agent duplicate a non-repeatable write.
 - A per-caller delivery mark for the notice: a notice given once is lost with a reply that never arrives.
 - An in-memory target index: it is one more cache to keep correct, where a point lookup on an index already meets the budget.
 
 ## Prerequisites
 
-1. Archive `unify-durable-write-receipts` before this change. Seven of this change's MODIFIED and REMOVED blocks rest on that change's versions:
+1. Archive `unify-durable-write-receipts` before this change. Eight of this change's MODIFIED blocks rest on that change's versions:
    - "An accepted save has a durable receipt before dispatch";
+   - "The same receipt resolves to one terminal outcome" (a busy refusal holds no retained outcome, decision 4);
    - "The intake stays off the uncontended path";
-   - "Queued saves land once, in arrival order" (removed, and replaced by a requirement of the same rules);
+   - "Queued saves land once, in arrival order" (narrowed to queued rows);
    - "An acknowledgement-pending covered save names its receipt";
    - "Unsettled saves stay on every reply until their state settles";
    - "The unsettled block names how to clear a failed save";
@@ -624,3 +644,4 @@ The gate is a measurement. Every step runs on a generated vault of 20,000 pages 
 
    This change's MODIFIED blocks carry those scenarios unchanged.
 3. Merge `make-agent-calls-hard-to-misuse` before this change's Records and Planning parts are built. Its `semantic-write-contract` delta holds "A Record Key Is Refused Before Queueing" and "A Row Write Returns The Id The Next Edit Takes". This change builds on both and does not specify them: its key-only redeem (decision 11) and tasks 4.2, 6.1, 8.25 and 8.26 assume the refusal before queueing and the versioned row id in the reply.
+4. Land `shorten-mutation-critical-section` and the boundary-hold fixes (`yield-boundary-to-interactive-writes`) before the synchronous answer turns on by default. The switch ships off, so these changes do not block the merge. They block the default flip (decision 4, Load target).
