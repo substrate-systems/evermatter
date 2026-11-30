@@ -79,7 +79,8 @@ def release_document(repo: Path, tag: str, head: str | None = None) -> dict:
     that of the code running this script.
     """
     fmt = user_notes._notes_format()
-    everything = user_notes.generate(repo, tag.removeprefix("v"), head=head or f"refs/tags/{tag}")  # it refuses a shallow clone
+    # keep=1: the release ranks first, so its own tree completes it and no older tag is read. It refuses a shallow clone.
+    everything = user_notes.generate(repo, tag.removeprefix("v"), head=head or f"refs/tags/{tag}", keep=1)
     own = fmt.version_text(fmt.parse_version(tag.removeprefix("v")))
     return {**everything, "releases": [entry for entry in everything["releases"] if entry["version"] == own]}
 

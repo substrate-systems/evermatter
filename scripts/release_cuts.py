@@ -20,6 +20,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 import release_evidence as evidence
+import user_notes
 from check_release_pr_files import _extra_files, unreleased_changes, version_updates
 
 # These names are the controller's closed GitHub protocol, not product vocabulary.
@@ -669,7 +670,8 @@ def reconcile_files(root: Path, record: dict, notes: str) -> None:
     # The user notes: the entry gains the release's "What's new" section and the notes' files go.
     # The note code needs PyYAML and markdown-it, which this controller's bare python3 lacks.
     # A notes failure must not stop the release train: this entry then keeps the page as it is,
-    # with no section, and no note file goes; the next reconciliation deletes those files.
+    # with no section, and no note file goes; the next reconciliation deletes those files. This is
+    # the clone's first `uv run`, so the timeout also covers the environment's sync.
     try:
         answer = subprocess.run(
             (
@@ -690,7 +692,7 @@ def reconcile_files(root: Path, record: dict, notes: str) -> None:
             text=True,
             encoding="utf-8",
             capture_output=True,
-            timeout=180,
+            timeout=600,
             cwd=root,
             env=child_environment(root),
         )
@@ -698,8 +700,13 @@ def reconcile_files(root: Path, record: dict, notes: str) -> None:
     except subprocess.TimeoutExpired:
         failure = "the notes step timed out"
     if failure is None:
-        released = json.loads(answer.stdout)
-    else:
+        try:
+            released = json.loads(answer.stdout)
+            if not all(isinstance(name, str) and user_notes.is_note_path(name) for name in released["released"]):
+                failure = "the notes step named a file outside user-notes"
+        except (ValueError, KeyError, TypeError) as error:
+            failure = f"the notes step printed no result: {error}"
+    if failure is not None:
         print(
             f"::warning::user notes left out of the changelog for {record['tag']}: {failure}",
             file=sys.stderr,
