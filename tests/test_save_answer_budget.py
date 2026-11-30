@@ -10,6 +10,7 @@ from __future__ import annotations
 import sqlite3
 import threading
 import time
+from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 
@@ -31,6 +32,7 @@ from exomem import (
     auth_sessions,
     cli_ops,
     request_budget,
+    vocabulary_gate,
     write_intake,
     writer_lease,
 )
@@ -210,6 +212,84 @@ def test_a_busy_answer_whose_kept_write_missed_says_the_input_was_not_kept(
     after = reply["retry"]["after_s"]
     assert reply["message"] == f"Not saved: Evermatter is busy. Your input was not kept. Try again in about {after} seconds."
     assert reply["diagnostics"]["kept"] == "unavailable"
+
+
+# --------------------------------------------------------------------------- an identical claim still executing
+
+
+_PAGE = "Knowledge Base/Notes/Insights/percentage-based-feature-flag-rollout.md"
+_PENDING_SAVE = {"path": _PAGE, "operation": "add", "category": "operating_constraint",
+                 "content": "A pending claim settles once"}
+
+
+def _first_claim_held(
+    vault: Path, managers, caller, retry: str, monkeypatch: pytest.MonkeyPatch,
+) -> tuple[threading.Thread, threading.Event, list]:
+    """Start the save as another process would, so it holds its claim; returns its thread, release and replies."""
+    writer, holder = managers
+    entered, release, replies = threading.Event(), threading.Event(), []
+    real_context, real_drainer_for = vocabulary_gate.operation_context, write_intake.drainer_for
+
+    def send() -> None:
+        replies.append(_send(_command("observe_memory"), vault, _PENDING_SAVE, principal=caller, scope=retry))
+
+    other_process = threading.Thread(target=send)
+
+    @contextmanager
+    def held_leaf(*args, **kwargs):
+        if threading.current_thread() is other_process:
+            entered.set()
+            assert release.wait(30)
+        with real_context(*args, **kwargs) as context:
+            yield context
+
+    monkeypatch.setattr(vocabulary_gate, "operation_context", held_leaf)
+    monkeypatch.setattr(writer_lease, "get_manager",
+                        lambda: holder if threading.current_thread() is other_process else writer)
+    monkeypatch.setattr(write_intake, "drainer_for",
+                        lambda root: None if threading.current_thread() is other_process else real_drainer_for(root))
+    other_process.start()
+    assert entered.wait(10)
+    return other_process, release, replies
+
+
+def test_a_resend_waits_for_the_earlier_claim_until_the_ceiling_then_answers_not_confirmed_yet(
+    vault: Path, tmp_path: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Defect: the resend waited the claim's own 5 s, past the ceiling, before it learned there was a receipt."""
+    caller, retry = test_write_intake._remote_owner(tmp_path, monkeypatch)  # noqa: SLF001
+    first, release, replies = _first_claim_held(vault, managers, caller, retry, monkeypatch)
+    try:
+        started = time.monotonic()
+        receipt = _send(_command("observe_memory"), vault, _PENDING_SAVE, principal=caller, scope=retry)
+        elapsed = time.monotonic() - started
+    finally:
+        release.set()
+        first.join(10)
+
+    assert 1.4 <= elapsed < 3.0  # the ceiling C of 1.5 s from entry, with room for a loaded machine
+    assert receipt["user_summary"].startswith("Not confirmed yet:")
+    ref = receipt["queued_write"]["ref"]
+    test_write_intake._wait_for_state(vault, ref, "applied")  # noqa: SLF001
+    assert replies and "error" not in replies[0]
+    assert (vault / _PAGE).read_text(encoding="utf-8").count("A pending claim settles once") == 1
+
+
+def test_a_resend_that_meets_the_earlier_claims_outcome_inside_the_ceiling_answers_with_it(
+    vault: Path, tmp_path: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    caller, retry = test_write_intake._remote_owner(tmp_path, monkeypatch)  # noqa: SLF001
+    first, release, _replies = _first_claim_held(vault, managers, caller, retry, monkeypatch)
+    threading.Timer(0.5, release.set).start()
+    try:
+        reply = _send(_command("observe_memory"), vault, _PENDING_SAVE, principal=caller, scope=retry)
+    finally:
+        release.set()
+        first.join(10)
+
+    assert "queued_write" not in reply and reply.get("committed") is not False
+    assert (vault / _PAGE).read_text(encoding="utf-8").count("A pending claim settles once") == 1
+    assert _intake_states(vault) == []
 
 
 # --------------------------------------------------------------------------- no queue, caps and refusal at once
