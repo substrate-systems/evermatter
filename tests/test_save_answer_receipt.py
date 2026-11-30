@@ -155,3 +155,57 @@ def test_a_request_that_ends_while_the_receipt_is_written_is_settled_by_the_call
     (row,) = _rows(root)
     assert row["attempts"] == 0 and row["kept_custody"] == 0
     assert titles(root, CID) == ["Canonical", "Receipted row"]
+
+
+def _end_during_the_receipt(monkeypatch: pytest.MonkeyPatch, outcome: OpError) -> None:
+    """Make the request end with `outcome` while its caller writes the open receipt."""
+    release = _hold_the_append(monkeypatch, then=lambda *_args, **_kwargs: (_ for _ in ()).throw(outcome))
+    accept = write_intake.Admission._accept  # noqa: SLF001
+
+    def accept_slowly(self, **kwargs):
+        receipt = accept(self, **kwargs)
+        release.set()
+        time.sleep(0.5)  # the request ends before the caller checks whether it is done
+        return receipt
+
+    monkeypatch.setattr(write_intake.Admission, "_accept", accept_slowly)
+
+
+def test_a_request_refused_while_the_receipt_is_written_answers_with_the_refusal_and_keeps_the_input(
+    service, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The caller learns of a certain refusal before it leaves: its answer is that refusal and the kept input, not a receipt."""
+    root = service.root
+    write_intake.start(root)
+    _end_during_the_receipt(monkeypatch, OpError("ITEM_NOT_ALLOWED", "refused for this test", details={"committed": False}))
+    try:
+        with pytest.raises(OpError) as refused:
+            _slow_save(root, "refused-during-receipt")
+    finally:
+        write_intake.stop(root)
+
+    assert refused.value.code == "ITEM_NOT_ALLOWED"
+    (row,) = _rows(root)
+    assert row["state"] == "kept" and row["kept_custody"] == 1 and row["has_arguments"] == 1
+    assert titles(root, CID) == ["Canonical"]
+
+
+def test_a_request_that_ends_uncertain_while_the_receipt_is_written_leaves_the_receipt_unconfirmed(
+    service, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Defect if the receipt were deleted: an uncertain end would leave the caller a reference to nothing."""
+    root = service.root
+    write_intake.start(root)
+    monkeypatch.setattr(write_intake, "_claim_head", lambda _root: 60.0)  # the drainer waits, so the row is read as left
+    _end_during_the_receipt(monkeypatch, OpError(
+        "MUTATION_COMMITTED_ACKNOWLEDGEMENT_UNCERTAIN", "the commit could not be acknowledged",
+        details={"committed": None},
+    ))
+    try:
+        reply = _slow_save(root, "uncertain-during-receipt")
+    finally:
+        write_intake.stop(root)
+
+    assert reply["queued_write"]["ref"].startswith(write_intake.REF_PREFIX) and reply["user_summary"] == _SUMMARY
+    assert _rows(root) == [{"state": "queued", "attempts": 0, "commit_reached": 1, "replay_key": 1,
+                            "has_arguments": 1, "error": None, "kept_custody": 0}]
