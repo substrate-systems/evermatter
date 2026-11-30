@@ -3457,6 +3457,8 @@ def test_stateless_reads_only_disclose_explicit_owned_pending_receipts(vault, ma
             offline.setattr(write_intake, "_store", unreadable)
             result = _send(_command("read_memory"), vault, {"path": ref}, principal=sender, scope=None)
             assert result["pending_write_refs"] is None
+            # An unreadable intake is unknown: the summary must not tell the agent the save stopped waiting.
+            assert "could not read" in result["user_summary"]
     applied = _wait_for_state(vault, ref, "applied")
     assert applied["status"] == "committed"
     result = _send(_command("read_memory"), vault, {"path": ref}, principal=sender, scope=None)
