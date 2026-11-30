@@ -1238,6 +1238,38 @@ def test_entity_name_repair_serves_reads_while_pending_and_survives_a_supersedin
     assert not mentions()
 
 
+def test_an_entity_page_that_sets_name_mentions_skip_loses_its_edges_until_it_sets_it_back(
+    vault: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """File mode: the field changes the Entity's names, so the name walk drops and restores its edges."""
+    entity = "Knowledge Base/Entities/Libraries/Amber Registry.md"
+    (vault / entity).parent.mkdir(parents=True)
+    active = "---\ntitle: Amber Registry\ntype: entity\nentity_type: library\nstatus: active\n---\n"
+    (vault / PAGE_B).write_text(_page("Earlier note", "Amber Registry replied."), encoding="utf-8")
+    _seed_live_freshness(vault)
+    graph = EpistemicGraphIndex(vault)
+    graph.rebuild_all()
+
+    def mentions() -> set[str]:
+        with closing(sqlite3.connect(graph.path)) as conn:
+            return {rel for (rel,) in conn.execute("SELECT source_path FROM graph_edges WHERE origin = 'name_mention'")}
+
+    states = (
+        (active, {PAGE_B}),
+        (active.replace("active\n", "active\nname_mentions: skip\n"), set()),
+        (active, {PAGE_B}),
+    )
+    for raw, expected in states:
+        _write_without_graph_repair(vault, monkeypatch, {entity: raw})
+        epistemic_graph.clear_publication_memos()
+        for _ in range(8):
+            if not deferred_index.list_graph_paths(vault):
+                break
+            index_sync.drain_graph_work(vault)
+        assert not deferred_index.list_graph_paths(vault)
+        assert mentions() == expected
+
+
 def test_an_entity_name_change_keeps_the_graph_readable_while_its_walk_runs(vault: Path) -> None:
     entity = "Knowledge Base/Entities/Libraries/Amber Registry.md"
     (vault / entity).parent.mkdir(parents=True)

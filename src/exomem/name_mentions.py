@@ -106,6 +106,8 @@ def index_frontmatter(root: Path, pages: Iterable[tuple[str, Mapping[str, Any]]]
         definitions = instances.DefinitionsSelection(root, ("entity-types",), configured=configuration)
         by_instance: dict[str | None, list[tuple[str, Mapping[str, Any]]]] = {}
         for path, frontmatter in pages:
+            if frontmatter.get(entity_types.NAME_MENTIONS_FIELD) == entity_types.NAME_MENTIONS_SKIP:
+                continue  # The owner keeps this Entity's names out, as a retired Entity's are.
             try:
                 scope = instances.page_scope(root, path, dict(frontmatter), configured=configuration)
             except RegistryError:
@@ -117,12 +119,7 @@ def index_frontmatter(root: Path, pages: Iterable[tuple[str, Mapping[str, Any]]]
                 registry = definitions.snapshot("entity-types", scope).typed
             except RegistryError:
                 continue
-            # The registry's attribute decides which types' names derive mentions, never a type key.
-            entries.extend(
-                entry
-                for entry in entity_recurrence.registry_from_frontmatter(members, entity_types=registry).entries
-                if registry.by_id[entry.entity_type].name_mentions == entity_types.DERIVE_NAME_MENTIONS
-            )
+            entries.extend(entity_recurrence.registry_from_frontmatter(members, entity_types=registry).entries)
     return build_index(entries)
 
 
@@ -220,15 +217,23 @@ _REGIONS: OrderedDict[bytes, ProseRegions] = OrderedDict()
 _REGIONS_LOCK = threading.Lock()
 
 
-def holds_extracted_text(frontmatter: Mapping[str, Any]) -> bool:
-    """Whether the page is the companion of an image, a recording or a video, so that its body is
-    text a model read out of the media (screen fragments, labels, speech), never an author's prose.
+def media_text_spans(text: str, frontmatter: Mapping[str, Any]) -> tuple[Span, ...]:
+    """Where a model wrote the page's text: the extraction of an image, a recording or a video.
 
-    The page declares it in `media_type`, a kind that `media_types` fixes. The engine that reads
-    the kind says whether a model ran: that is the closed attribute, so no heading or word decides.
+    Screen fragments, labels and speech are no author's prose, so they name nothing. The page
+    declares its kind in `media_type`, which `media_types` fixes, and the engine that reads the
+    kind says whether a model ran. `preserve.machine_text_span` finds the extraction by the
+    sidecar's own boundaries, so the caption and the owner's notes still derive. Document kinds
+    read their text without a model and are not covered.
     """
     kind = frontmatter.get("media_type")
-    return isinstance(kind, str) and media_engines.engine_for(kind) in media_engines.MODEL_ENGINES
+    engine = media_engines.engine_for(kind) if isinstance(kind, str) else None
+    if engine not in media_engines.MODEL_ENGINES:
+        return ()
+    from . import preserve  # Imported here: preserve reaches audit, which reaches this module.
+
+    start, end = preserve.machine_text_span(text)
+    return ((start, end),) if end > start else ()
 
 
 def page_prose_regions(
@@ -237,13 +242,15 @@ def page_prose_regions(
     """The same positional prose for the graph and its candidate lookup, parsed once per page.
 
     This is the one place that decides which page text the matcher reads. The graph rows, the
-    lexical candidate terms and a name walk's check all come through it, in both modes, so a page
-    that holds extracted text has no prose to read in any of them.
+    lexical candidate terms and a name walk's check all come through it, in both modes, so text
+    that a model extracted is no prose to read in any of them.
     """
-    if holds_extracted_text(frontmatter):
-        return ProseRegions(((0, len(text)),), ())
     carriers = carriers or {}
-    excluded = (*carriers.get("owned", ()), *carriers.get("withheld", ()))
+    excluded = (
+        *carriers.get("owned", ()),
+        *carriers.get("withheld", ()),
+        *media_text_spans(text, frontmatter),
+    )
     key = hashlib.blake2b(
         repr(excluded).encode() + b"\0" + text.encode("utf-8", "surrogatepass"), digest_size=16,
     ).digest()

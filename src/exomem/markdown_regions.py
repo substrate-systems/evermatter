@@ -281,10 +281,10 @@ class MarkupRegions:
 def markup_regions(text: str) -> MarkupRegions:
     """Read the exact source regions that prose scanning and wikilink detection skip.
 
-    Both skip code, links, images, raw HTML and comments. Prose also skips headings,
-    where an authored wikilink can still resolve, and Obsidian `%%` comments, which a
-    reader never sees. Raises `MarkdownPositionError` when a parser position cannot be
-    bound to the original text.
+    Both skip code, links, images, raw HTML and comments. Prose also skips headings and
+    table header rows, where an authored wikilink can still resolve, and Obsidian `%%`
+    comments, which a reader never sees. Raises `MarkdownPositionError` when a parser
+    position cannot be bound to the original text.
     """
     if not text.strip():
         return MarkupRegions((), ())
@@ -297,7 +297,23 @@ def markup_regions(text: str) -> MarkupRegions:
         html.record(text, span)
     excluded = _merge([*code, *locations.inert, *locations.html_tags, *html.spans, *comments])
     hidden = _comments(text, code, "%%", "%%") if "%%" in text else ()
-    return MarkupRegions(_merge([*excluded, *locations.headings, *hidden]), excluded)
+    tables = table_header_spans(text)
+    return MarkupRegions(_merge([*excluded, *locations.headings, *hidden, *tables]), excluded)
+
+
+def table_header_spans(text: str) -> tuple[Span, ...]:
+    """The source line of each table's header row: its cells name columns, not what a column holds.
+
+    The parser decides what a table is, so a pipe in prose, in code or in a fence is no table.
+    """
+    if "|" not in text:
+        return ()
+    starts, ends = line_bounds(text)
+    return _merge([
+        (starts[token.map[0]], ends[token.map[1] - 1])
+        for token in _BLOCK_PARSER.parse(text)
+        if token.type == "thead_open" and token.map is not None
+    ])
 
 
 def outside(text: str, index: int, code: tuple[Span, ...]) -> bool:

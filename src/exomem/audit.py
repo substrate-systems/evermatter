@@ -2838,8 +2838,6 @@ def _check_unregistered_entity_types(
                     facet_type: {facet.name: facet.as_dict() for facet in declared}
                     for facet_type, declared in registry.facets.items()
                 }
-            if registry.name_mentions:
-                proposal["name_mentions"] = dict(registry.name_mentions)
             validation = entity_types_module.validate_proposal(proposal)
             if not validation:
                 proposal_cache[cache_key] = (candidate_entry, proposal, None)

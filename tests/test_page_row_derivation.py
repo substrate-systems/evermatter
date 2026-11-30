@@ -352,45 +352,81 @@ def _mention_targets(index: epistemic_graph.EpistemicGraphIndex, source: str) ->
             if edge["origin"] == relation_registry.NAME_MENTION_ORIGIN]
 
 
-def test_a_media_companion_page_derives_no_mention_while_an_authored_note_does(tmp_path: Path) -> None:
-    entity = "Knowledge Base/Entities/Libraries/Flint Registry.md"
-    _write(tmp_path, entity, "---\ntitle: Flint Registry\ntype: entity\nentity_type: library\nstatus: active\n---\n")
-    words = "Flint Registry logged the change."
-    companion = "Knowledge Base/Sources/Images/window-capture.md"
-    _write(tmp_path, companion, (
-        "---\ntype: source\ntitle: Window capture\nmedia_type: image\nextracted_by: ocr-engine\n"
-        "evidence_file: Knowledge Base/Sources/Images/window-capture.png\n---\n"
-        f"## Extracted text\n\n{words}\n"
+def _entity(root: Path, title: str) -> str:
+    rel = f"Knowledge Base/Entities/Libraries/{title}.md"
+    _write(root, rel, f"---\ntitle: {title}\ntype: entity\nentity_type: library\nstatus: active\n---\n")
+    return rel
+
+
+def _companion(root: Path, rel: str, *, media_type: str, extracted: str, caption: str = "", notes: str = "",
+               boundary: str = "<!-- exomem:sidecar-preserved-notes -->\n") -> None:
+    """A sidecar page as the preserve writer lays it out: caption, extracted text, then the owner's notes."""
+    description = f"## Description\n\n{caption}\n\n" if caption else ""
+    after = f"\n{boundary}## Preserved notes\n\n{notes}\n" if notes else ""
+    _write(root, rel, (
+        f"---\ntype: source\ntitle: Capture\nmedia_type: {media_type}\nextracted_by: ocr-engine\n---\n"
+        f"# Capture\n\n{description}## Extracted text\n\n{extracted}\n{after}"
     ))
-    _write(tmp_path, FRESH, f"---\ntitle: New record\ntype: insight\n---\n# New record\n\n{words}\n")
+
+
+def test_an_image_companion_derives_no_mention_from_its_extracted_text_alone(tmp_path: Path) -> None:
+    flint, harbour, nacre = (_entity(tmp_path, title) for title in ("Flint Registry", "Harbour Exchange", "Nacre Station"))
+    companion = "Knowledge Base/Sources/Images/window-capture.md"
+    _companion(
+        tmp_path, companion, media_type="image", extracted="Flint Registry logged the change.",
+        caption="Harbour Exchange sketched on a whiteboard.", notes="Nacre Station owns the follow-up.",
+    )
+    _write(tmp_path, FRESH, "---\ntitle: New record\ntype: insight\n---\n# New record\n\nFlint Registry logged the change.\n")
     index = epistemic_graph.EpistemicGraphIndex(tmp_path)
     index.rebuild_all()
 
-    assert _mention_targets(index, FRESH) == [f"file:{entity}"]
+    assert _mention_targets(index, FRESH) == [f"file:{flint}"]
+    assert sorted(_mention_targets(index, companion)) == sorted([f"file:{harbour}", f"file:{nacre}"])
+    # A name walk finds a page to re-derive by the same reading, so it offers no key for the extraction.
+    names = name_mentions.index_frontmatter(tmp_path, [(rel, {
+        "type": "entity", "entity_type": "library", "status": "active", "title": Path(rel).stem})
+        for rel in (flint, harbour, nacre)])
+    assert name_mentions.keys_in_prose(companion, (tmp_path / companion).read_text(), names) == {
+        "harbour exchange", "nacre station"}
+
+
+def test_a_legacy_companion_without_an_ownership_boundary_derives_nothing(tmp_path: Path) -> None:
+    """Behind non-empty extracted text, a `## Preserved notes` title alone proves no owner for what follows."""
+    _entity(tmp_path, "Nacre Station")
+    companion = "Knowledge Base/Sources/Images/legacy-capture.md"
+    _companion(tmp_path, companion, media_type="image", extracted="Dock plan v2.", notes="Nacre Station owns the follow-up.",
+               boundary="")
+    index = epistemic_graph.EpistemicGraphIndex(tmp_path)
+    index.rebuild_all()
+
     assert _mention_targets(index, companion) == []
-    # A name walk finds a page to re-derive by the same reading, so it offers the companion no key.
-    names = name_mentions.index_frontmatter(tmp_path, [(entity, {
-        "type": "entity", "entity_type": "library", "status": "active", "title": "Flint Registry"})])
-    assert name_mentions.keys_in_prose(FRESH, (tmp_path / FRESH).read_text(), names) == {"flint registry"}
-    assert name_mentions.keys_in_prose(companion, (tmp_path / companion).read_text(), names) == frozenset()
 
 
-def test_a_concept_title_derives_no_mention_until_the_overlay_turns_it_on(tmp_path: Path) -> None:
-    concept = "Knowledge Base/Entities/Concepts/Surface.md"
-    library = "Knowledge Base/Entities/Libraries/Flint Registry.md"
-    _write(tmp_path, concept, "---\ntitle: Surface\ntype: entity\nentity_type: concept\nstatus: active\n---\n")
-    _write(tmp_path, library, "---\ntitle: Flint Registry\ntype: entity\nentity_type: library\nstatus: active\n---\n")
-    _write(tmp_path, FRESH, "---\ntitle: New record\ntype: insight\n---\n# New record\n\n"
-                            "Surface check passed. Flint Registry logged the change.\n")
+def test_a_document_extraction_still_derives_a_mention(tmp_path: Path) -> None:
+    """A document's text is read without a model, so only the model engines' kinds are masked."""
+    flint = _entity(tmp_path, "Flint Registry")
+    report = "Knowledge Base/Sources/Documents/report.md"
+    _companion(tmp_path, report, media_type="pdf", extracted="Flint Registry logged the change.")
     index = epistemic_graph.EpistemicGraphIndex(tmp_path)
     index.rebuild_all()
-    assert _mention_targets(index, FRESH) == [f"file:{library}"]
 
-    _write(tmp_path, "Knowledge Base/_Schema/entity-types.yaml",
-           "schema_version: 1\nname_mentions:\n  concept: derive\n")
-    entity_types.clear_cache()
+    assert _mention_targets(index, report) == [f"file:{flint}"]
+
+
+def test_a_table_header_cell_derives_no_mention_while_a_prose_sentence_does(tmp_path: Path) -> None:
+    surface = _entity(tmp_path, "Surface")
+    table = "| Surface | Result |\n| --- | --- |\n| left | passed |\n"
+    _write(tmp_path, FRESH, f"---\ntitle: New record\ntype: insight\n---\n# New record\n\n{table}\nSurface check passed.\n")
+    headed = "Knowledge Base/Notes/headed.md"
+    _write(tmp_path, headed, f"---\ntitle: Headed\ntype: insight\n---\n# Headed\n\n{table}")
+    index = epistemic_graph.EpistemicGraphIndex(tmp_path)
     index.rebuild_all()
-    assert sorted(_mention_targets(index, FRESH)) == sorted([f"file:{concept}", f"file:{library}"])
+
+    [edge] = [e for e in index.edges(source_path=FRESH) if e["origin"] == relation_registry.NAME_MENTION_ORIGIN]
+    assert edge["dst_key"] == f"file:{surface}"
+    # The one match is the sentence on body line 7, not the header cell on line 3.
+    assert (edge["metadata"]["count"], edge["metadata"]["line"]) == (1, 7)
+    assert _mention_targets(index, headed) == []
 
 
 def test_inbound_and_orphan_audit_keep_mentions_separate_from_links(tmp_path: Path) -> None:
