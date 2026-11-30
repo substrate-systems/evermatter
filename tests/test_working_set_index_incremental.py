@@ -24,6 +24,7 @@ CATALOGUE = (
     "anchor_aliases",
     "anchor_categories",
     "anchor_entity_types",
+    "anchor_relationships",
     "anchor_links",
     "anchor_term_rows",
     "page_names",
