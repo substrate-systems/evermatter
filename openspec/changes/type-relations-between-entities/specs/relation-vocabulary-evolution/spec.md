@@ -69,14 +69,17 @@ Its code, reason and remediation SHALL agree on the routes it offers.
 - **WHEN** a write adds a generic relation between two person entities
 - **THEN** the refusal is `GENERIC_RELATION_REFUSED` with the specific and propose routes and no plain-link route
 
-### Requirement: A retry between two entities names a default only for a relation made for the pair
+### Requirement: A retry between two entities names no default relation
 
-Between two entities, the specific route SHALL name a default relation only when that relation's own endpoints name both pages by type.
-Otherwise it SHALL name a placeholder key and tell the writer to use the listed relation that the evidence states.
+Between two entities, the specific route SHALL name a placeholder key, not a listed relation, and SHALL tell the writer to use the listed relation that the evidence states.
 
 #### Scenario: A retry between two things names no default claim
 - **WHEN** a plain link between two entities of a vault-defined equipment type is refused
 - **THEN** the first candidate is `compatible_with`, and the retry names a placeholder key, not `compatible_with` or `supports`
+
+#### Scenario: A retry between two people names no default either
+- **WHEN** a plain link between two person entities is refused
+- **THEN** the retry names a placeholder key, not `kin_of`
 
 ## MODIFIED Requirements
 

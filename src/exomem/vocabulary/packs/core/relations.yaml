@@ -55,7 +55,7 @@ relations:
   used_by: {description: Is used by, family: use, direction: directed, inverse: uses, origins: [semantic_relation], endpoints: {subject: [entity:*], object: [entity:person, entity:organization]}}
   lives_in: {description: Lives in, family: residence, direction: directed, inverse: home_of, origins: [semantic_relation], endpoints: {subject: [entity:person], object: [entity:*]}}
   home_of: {description: Is home to, family: residence, direction: directed, inverse: lives_in, origins: [semantic_relation], endpoints: {subject: [entity:*], object: [entity:person]}}
-  compatible_with: {description: Works with or fits, family: compatibility, direction: symmetric, origins: [semantic_relation], endpoints: {subject: [entity:*], object: [entity:*]}}
+  compatible_with: {description: "Works with or fits, for things such as equipment, parts or software; never for people", family: compatibility, direction: symmetric, origins: [semantic_relation], endpoints: {subject: [entity:*], object: [entity:*]}}
   part_of: {description: Is a part of, family: composition, direction: directed, inverse: contains, origins: [semantic_relation]}
   contains: {description: Contains as a part, family: composition, direction: directed, inverse: part_of, origins: [semantic_relation]}
   extends: {description: Extends or specializes, family: specialization, direction: directed, origins: [semantic_relation]}

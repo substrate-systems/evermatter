@@ -68,7 +68,7 @@ def ranked_options(
         for tier, rank, order, definition in _admissible(registry, subject, target, types, accepts)
     )
     options: list[dict[str, Any]] = []
-    for _fallback, tier, *_, definition in fits[:limit]:
+    for *_, definition in fits[:limit]:
         option = {
             "key": definition.key,
             "label": relation_registry.display_label(registry, definition.key),
@@ -77,9 +77,6 @@ def ranked_options(
         }
         if definition.core and registry.resolve(definition.key).canonical != definition.key:
             option["write"] = f"{relation_registry.CORE_PREFIX}{definition.key}"
-        if tier == _NAMES_BOTH_PAGES:
-            # Only such an option is safe to name as the default retry: the others fit any pair.
-            option["names_both_pages"] = True
         options.append(option)
     return options
 

@@ -121,16 +121,15 @@ class Refusal:
 
     def _routes(self) -> dict[str, Any]:
         top = self.options[0] if self.options else None
-        # Between two entities a default is named only when a relation is made for that pair.
-        if top is not None and (self.plain_link or top.get("names_both_pages")):
+        # Between two entities the route names no default: the evidence must state the relation.
+        if top is not None and self.plain_link:
             specific = (
                 f"Repeat this call with the edge written as {self._edge(top.get('write') or top['key'])} "
                 "when that relation is true; otherwise use the key of the listed relation that is "
                 "true, spelled as its `write` value when it has one."
             )
         else:
-            # No listed relation is made for this pair, so naming one would hand a lazy writer a
-            # claim the evidence may not hold.
+            # Naming a listed relation would hand a lazy writer a claim the evidence may not hold.
             specific = (
                 f"Repeat this call with the edge written as {self._edge('<key>')}, where <key> is "
                 "the listed relation that the evidence states, spelled as its `write` value when it "

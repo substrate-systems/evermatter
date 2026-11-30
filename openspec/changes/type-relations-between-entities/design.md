@@ -17,7 +17,7 @@ Between two entities a relation says how two real things relate, so the plain li
 
 The owner chose this scope: "Typed links across things, entities, everything."
 An earlier draft refused only where a relation's own endpoints named both pages, and then only for people.
-Between two concepts or two things few relations are made for the pair: `compatible_with` leads the menu and epistemic relations such as `supports` follow, so the refusal names no default there and leans on its "leave the edge out" route instead of a relation that claims more than the evidence holds.
+Between two concepts or two things few relations are made for the pair: `compatible_with` leads the menu and epistemic relations such as `supports` follow, so the refusal leans on its "leave the edge out" route instead of a relation that claims more than the evidence holds.
 The new relations in decision 6 give the common pairs an honest name, and the menu ranks them first (decision 6).
 
 The predicate reads the note-type role only.
@@ -44,7 +44,7 @@ The new code is `UNTYPED_ENTITY_RELATION_REFUSED`.
 The refusal carries the ranked menu, the route to the full list, the `specific` route and the `propose` route; it has a `plain_link` route and a plain-link candidate only when the predicate allows the plain link.
 A generic relation between two people therefore gets `GENERIC_RELATION_REFUSED` without the plain-link route, and its reason and remediation say so.
 When one write adds both a generic relation and a refused plain link, the generic refusal comes first.
-The `specific` route tells the writer to use the listed relation that is true, not any listed key. It names the top relation as the default only where the plain link is allowed, or where that relation's own endpoints name both pages by type; otherwise it names a placeholder, so a lazy retry between two things or concepts has no claim to copy.
+The `specific` route tells the writer to use the listed relation that is true, not any listed key. It names the top relation as the default only where the plain link is allowed; between two entities it names a placeholder, so a lazy retry has no claim to copy.
 
 ### 4. Privacy is unchanged
 

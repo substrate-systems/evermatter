@@ -74,7 +74,9 @@ def test_a_plain_link_between_two_people_is_refused_with_person_relations_and_no
     assert "plain link" not in error["remediation"].replace("A plain link between two entities", "")
     assert [option["key"] for option in error["options"]] == PERSON_RELATIONS
     assert set(error["routes"]) == {"specific", "propose"}
-    assert '"kind": "kin_of"' in error["routes"]["specific"]["do"]
+    # The retry names no default relation, so a lazy writer has no claim to copy.
+    assert '"kind": "<key>"' in error["routes"]["specific"]["do"]
+    assert "kin_of" not in error["routes"]["specific"]["do"]
     assert not (vault / "Knowledge Base/Entities/People/Cy Dock.md").exists()
 
     committed = _entity(call, "person", "Cy Dock", relations=[{"kind": "friend_of", "target": ben}])
