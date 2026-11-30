@@ -21,7 +21,7 @@
 
 - [x] 4.1 Teach the owner's page, the relation direction, the full record and the `find` lookup in the skill scaffold's People section and relation guidance.
 - [x] 4.2 Change the untyped-relation refusal remediation in `relation_barrier.py` to name the owner's page.
-- [ ] 4.3 Add one grouped, paged upkeep item that lists person pages whose `relationship` field is set and which have no relation to the owner's page; a dismissed page stays dismissed.
+- [x] 4.3 Add one review family, an item per page, counted as one group, that lists person pages whose `relationship` field is set and which have no relation to the owner's page; a dismissed page stays dismissed.
 - [x] 4.4 Teach the relations that fit an organization owner, and the belief unit that assesses a relation unit.
 
 ## 5. Migration of an existing vault
