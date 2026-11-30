@@ -98,7 +98,7 @@ Inspection SHALL report, to the vault owner only, one finding for each wiki link
 
 ### Requirement: Malformed skills are owner findings and switched-off skills are information
 
-Inspection SHALL report, to the vault owner only, each `SKILL.md` page in the Knowledge Base, outside Sources and Evidence, without a string `name` and a string `description`. Inspection SHALL also report the count and paths of the skills that the status filter leaves out, as information that is no finding: it SHALL NOT add them to the count of actionable findings or propose switching a skill on as work to do. None of these reports SHALL block a write, a turn or the catalogue.
+Inspection SHALL report, to the vault owner only, each `SKILL.md` page in the Knowledge Base, outside Sources and Evidence, without a string `name` and a string `description`. Inspection SHALL also list the skills that the status filter leaves out, by count and paths and saying when the paths are cut, as information: it SHALL NOT report them as findings or count them as actionable. None of these reports SHALL block a write, a turn or the catalogue.
 
 #### Scenario: Switched-off skills are counted as information
 

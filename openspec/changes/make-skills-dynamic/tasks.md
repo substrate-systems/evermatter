@@ -21,7 +21,7 @@
 ## 3. Status and findings
 
 - [x] 3.1 Leave out non-live skills on every serving path; keep unclassified skills live and leave collections unfiltered.
-  - Evidence: `vault_skills.switched_off` is the one test of a registry class other than `live`; the catalogue, the method-fit candidates, the task-context method items and `read_memory` of a switched-off page use it; `tests/test_skill_block.py` covers each path.
+  - Evidence: `vault_skills.switched_off` is the one test of a registry class other than `live`; the catalogue, the task-context candidates, the method-fit candidates, the task-context method items and `read_memory` of a switched-off page use it; `tests/test_skill_block.py` covers each path.
 - [x] 3.2 Add the owner findings to inspection and the receipt note to writes that leave a skill page without its fields.
   - Evidence: `src/exomem/skill_findings.py` runs as the owner-only `skill_findings` audit category; `semantic_writes.receipt_warnings` adds the receipt note; `tests/test_skill_findings.py` covers both.
 

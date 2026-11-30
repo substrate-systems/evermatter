@@ -85,7 +85,11 @@ def _report(root: Path) -> dict:
 
 @pytest.mark.parametrize(
     ("switched_off", "sentence"),
-    [(1, "1 skill is switched off by status, so no turn offers it."), (3, "3 skills are switched off by status, so no turn offers them.")],
+    [
+        (1, "1 skill is switched off by status, so no turn offers it."),
+        (3, "3 skills are switched off by status, so no turn offers them."),
+        (7, "7 skills are switched off by status, so no turn offers them."),
+    ],
 )
 def test_skills_a_status_switched_off_are_information_with_their_count_and_no_work(skills_vault, switched_off, sentence):
     for number in range(switched_off):
@@ -96,9 +100,12 @@ def test_skills_a_status_switched_off_are_information_with_their_count_and_no_wo
     info = report["metadata"][skill_findings.SWITCHED_OFF]
 
     assert info["count"] == switched_off
-    assert info["paths"] == [f"{KB}/Skills/off-{number}/SKILL.md" for number in range(switched_off)]
+    listed = min(switched_off, skill_findings._SHOWN)
+    assert info["paths"] == [f"{KB}/Skills/off-{number}/SKILL.md" for number in range(listed)]
     assert info["detail"].startswith(sentence)
-    # The owner chose this, so it is no finding and adds to no count of work.
+    # A cut list says that it is cut.
+    assert info["detail"].endswith(f"The first {listed} of {switched_off} paths are listed.") == (switched_off > listed)
+    # A status is the owner's to set, so it is no finding and adds to no count of work.
     assert [finding for finding in report["findings"] if finding["path"].startswith(f"{KB}/Skills/off-")] == []
     assert report["presentation"]["actionable_count"] == len(_findings(skills_vault))
 

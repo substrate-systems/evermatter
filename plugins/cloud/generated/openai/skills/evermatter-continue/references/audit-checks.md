@@ -150,7 +150,8 @@ Each kind has `meta.class`, and a kind lists at most 50 findings, then one `omit
   `description`, so it is no skill. A write that leaves a page like that says so on its receipt.
 - `not_checked` (`info`): skill pages that changed since the catalogue last read them. Run the audit again later.
 
-Skills whose status class is not live are switched off on purpose, so they are no finding and add no work. The audit
-reports their count and paths under `metadata.switched_off_skills`, as information.
+Skills whose status class is not live are switched off, usually on purpose, so they are no finding and add no work. The
+audit reports their count and up to five paths under `metadata.switched_off_skills`, as information; check the list
+for a skill that an imported status switched off by mistake.
 
 When `meta.coverage.skill_findings` is `unknown`, the catalogue is not built yet, so no skill was checked.

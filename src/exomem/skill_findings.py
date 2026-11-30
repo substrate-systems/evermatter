@@ -158,7 +158,11 @@ def _broken_links(
 
 
 def _switched_off(paths: list[str]) -> dict[str, Any]:
-    """The skills a status switched off, as information: the owner chose this, so it is no work and no finding."""
+    """The skills a status switched off, as information beside the findings.
+
+    A status is usually the owner's choice, so these are no finding and no work; the paths let the owner spot a skill
+    that an imported status switched off by mistake. The list is cut at `_SHOWN` paths and says so when it is.
+    """
     count = len(paths)
     if count == 1:
         detail = "1 skill is switched off by status, so no turn offers it. "
@@ -166,8 +170,10 @@ def _switched_off(paths: list[str]) -> dict[str, Any]:
     else:
         detail = f"{count} skills are switched off by status, so no turn offers them. "
         undo = "give one a live status, or remove its status"
+    shown = paths[:_SHOWN]
+    cut = f" The first {len(shown)} of {count} paths are listed." if count > len(shown) else ""
     return {
         "count": count,
-        "paths": paths[:_SHOWN],
-        "detail": f"{detail}This is information, not work to do: {undo} only to offer it again.",
+        "paths": shown,
+        "detail": f"{detail}This is information, not work to do: {undo} only to offer it again.{cut}",
     }
