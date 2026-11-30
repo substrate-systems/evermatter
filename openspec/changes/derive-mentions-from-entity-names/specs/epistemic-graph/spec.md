@@ -15,26 +15,36 @@ For each unlinked Entity name in prose, the graph SHALL derive one `mentions` ed
 - **WHEN** a note names `Marin`, which two active Entities list as an alias, and names `Kestrel`, an active Entity, in prose while it links `Kestrel` elsewhere in its body
 - **THEN** the graph holds no `name_mention` edge for either name
 
-### Requirement: A page that holds media-extracted text derives no mention
+### Requirement: Text that a model extracted from media derives no mention
 
-A page whose frontmatter `media_type` is a kind that a model reads (image, audio or video) holds text that a model extracted from the media. It SHALL derive no name mention. The graph rows, the lexical candidate terms and a name walk's check SHALL all read the page's text through the one function that decides this, in file mode and in store mode.
+An image, audio or video companion page SHALL derive no name mention from the text that a model extracted, which the sidecar's own boundaries locate. The page's caption and the owner's notes SHALL still derive. A legacy page with no ownership boundary SHALL derive none. The graph rows, the lexical candidate terms and a name walk's check SHALL read that text through one function, in both modes.
 
-#### Scenario: A screenshot's text names an Entity and derives nothing
+#### Scenario: A screenshot's text names an Entity and its caption names another
 
-- **WHEN** the extracted text of an image companion page holds the exact title of an active Entity, and an authored note holds the same words
-- **THEN** the graph holds a `name_mention` edge from the note to the Entity
-- **AND** the graph holds no `name_mention` edge from the companion page
-- **AND** a name walk for that title offers the companion page no candidate key
+- **WHEN** an image companion page names Entity A in its extracted text and Entity B in its caption, and an authored note names Entity A
+- **THEN** the graph holds an edge from the note to A and an edge from the companion page to B
+- **AND** the graph holds no edge from the companion page to A
+- **AND** a name walk for A's title offers the companion page no candidate key
 
-### Requirement: An Entity type decides whether its names derive mentions
+### Requirement: A table header row derives no mention
 
-The entity-types registry SHALL give each type the closed attribute `name_mentions`, either `derive` or `skip`, `derive` by default. The core pack SHALL set `skip` for `concept`. The names of an Entity whose type is `skip` SHALL derive no mention. A vault SHALL set the value of any active type in its entity-types overlay; the overlay value replaces the pack's. Code SHALL branch on the attribute value, never on a type key.
+The cells of a Markdown table's header row SHALL derive no name mention. A cell in the table body and a sentence beside the table SHALL still derive.
 
-#### Scenario: A concept titled with an ordinary word derives nothing until the overlay says so
+#### Scenario: A common word heads a column
 
-- **WHEN** a Concept Entity is titled `Surface`, and a note holds the word `Surface` in ordinary text
-- **THEN** the graph holds no `name_mention` edge from the note to that Entity, while it holds one to a Library Entity that the note also names
-- **AND** after the overlay sets `concept` to `derive`, the graph holds the edge to the Concept Entity as well
+- **WHEN** an Entity is titled `Surface`, a note holds a table whose header cell is `Surface`, and the note also holds the sentence `Surface check passed.`
+- **THEN** the graph holds one edge from the note to the Entity, whose first line is the sentence's line
+- **AND** a note that holds only the table has no edge to the Entity
+
+### Requirement: An Entity page can keep its names out of mention derivation
+
+An Entity page's frontmatter field `name_mentions` SHALL be `derive` by default, or `skip`. The titles and aliases of a `skip` Entity SHALL derive no mention. Setting the field SHALL end the Entity's derived edges, and removing it SHALL restore them, in both modes.
+
+#### Scenario: An owner sets the field and then clears it
+
+- **WHEN** an active Entity page sets `name_mentions: skip`, and later drops the field
+- **THEN** the graph holds no `name_mention` edge to that Entity while the field says `skip`
+- **AND** the graph holds the edges again once the field is gone
 
 ### Requirement: The connection follows the Entity's names
 
