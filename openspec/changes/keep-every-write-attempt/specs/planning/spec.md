@@ -44,3 +44,83 @@ The replies of `add_plan_item` and `edit_plan_item` SHALL carry `plan_id` and `i
 
 - **WHEN** the agent adds a plan item and then edits it by the `plan_id` that the add's reply carried
 - **THEN** the edit commits on that item
+
+## MODIFIED Requirements
+
+### Requirement: Guarded Planning mutation and audit
+
+Planning `create`, `add`, `update` and `triage` SHALL require a non-empty single-line reason of at most 512 UTF-8 bytes, serialize per vault, validate the final schema and hierarchy before staging, publish in a guarded batch and return the exact receipt. They SHALL honor every exact container and item guard sent, a versioned item id included. An update or triage by `plan_id` or natural key with no guards SHALL bind the current item inside the commit, on every surface that reaches the leaf.
+
+#### Scenario: Exact add retry creates one item
+
+- **WHEN** a client retries one add with the same identity and payload
+- **THEN** Planning returns the existing committed item without adding a duplicate
+
+#### Scenario: A reused plan ID with different content refuses
+
+- **WHEN** an add reuses an existing plan ID with a different normalized payload
+- **THEN** Planning refuses the add and changes nothing
+
+#### Scenario: A missing ID never falls back to fuzzy matching
+
+- **WHEN** a call names an item ID that no item holds
+- **THEN** Planning refuses the call
+- **AND** it does not pick an item by a similar title or body
+
+#### Scenario: Stale update preserves direct edit
+
+- **WHEN** a user changes a canonical item before an agent update carrying prior hashes
+- **THEN** update refuses and every canonical byte from the user's edit remains unchanged
+
+#### Scenario: A guard-free update by plan id lands on every surface
+
+- **WHEN** a caller sends a `plan_memory` update with a `plan_id` and no guards, through MCP, REST or the CLI
+- **AND** another save changed the item after the caller read it
+- **THEN** the update binds the current item inside the commit, under the vault mutation boundary, and applies its changes to it
+
+#### Scenario: An update replaces one property per change
+
+- **WHEN** an update sends `changes`
+- **THEN** each non-null value replaces one authored top-level property
+- **AND** null deletes only optional `health`, `window_start`, `window_end`, `area`, `parent`, `progress_evidence`, `execution`, `tags` or a manifest-declared optional domain field
+- **AND** null refuses for required core fields, required domain fields and all system and audit fields
+- **AND** the complete resulting item validates before publication, and a deleted field is absent rather than persisted as YAML null
+
+#### Scenario: A successful mutation returns the exact receipt
+
+- **WHEN** a Planning mutation or an exact add replay succeeds
+- **THEN** it returns exactly `_plan_receipt: "exomem.planning-mutation"`, `receipt_version: 1`, `operation`, `collection_id`, `plan_id` (null for create), `before_item_hash`, `after_item_hash`, `before_container_hash`, `after_container_hash`, `affected_paths`, `payload_hash`, `outcome` and `audit_correlation`
+- **AND** each hash is lowercase SHA-256 or null as appropriate, `operation` is `create`, `add`, `update` or `triage`, `outcome` is `committed` or `replayed`, and the correlation is 24 lowercase hex
+
+#### Scenario: A mutation records its audit head and item marker
+
+- **WHEN** a Planning mutation commits
+- **THEN** a new manifest carries `plan_audit: {version: 1, head: <24-lowercase-hex-transition-id>}`
+- **AND** each agent-touched Markdown item carries exactly one latest content-free YAML comment `# exomem-plan-audit: <transition-id>`
+
+#### Scenario: Activity lines carry the Planning audit prefix
+
+- **WHEN** a Planning mutation writes its activity line
+- **THEN** the line starts with `Planning audit-v1 ` followed by the existing strict content-free event keys, with operation `plan_create`, `plan_add`, `plan_update` or `plan_triage`
+- **AND** a create event has a null `item_key` and names the declared source as `canonical_path`
+- **AND** an add, update or triage event has the normalized UUID in `item_key` and a canonical Markdown item path inside the declared source
+
+#### Scenario: Failed semantic validation publishes nothing
+
+- **WHEN** hierarchy, schema, governance, or drift validation refuses
+- **THEN** no item, manifest audit head, activity event, or committed terminal is published
+
+#### Scenario: Caught publication error rolls back
+
+- **WHEN** a caught error occurs after one planned replacement but before the guarded batch completes
+- **THEN** Exomem restores every completed replacement and returns no committed receipt
+
+#### Scenario: Abrupt interruption remains detectable
+
+- **WHEN** the process terminates after canonical replacement but before the activity event is durable
+- **THEN** canonical Markdown remains truth and report-only inspection returns a positive audit gap
+
+#### Scenario: Same-vault writes serialize
+
+- **WHEN** cooperating agents mutate one Planning collection concurrently
+- **THEN** the existing writer boundary prevents torn or silently lost updates while separate vaults remain independent

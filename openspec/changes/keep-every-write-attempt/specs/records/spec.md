@@ -110,6 +110,28 @@ An edit that names its row by record id or natural key SHALL carry no item-versi
 - **WHEN** an edit by record id sends a list field
 - **THEN** the row holds exactly the sent list
 
+### Requirement: A guard-free Records update binds on every surface that reaches the leaf
+
+`record_memory` update SHALL honor every exact `expected_container_hash` and `expected_item_version` guard that the caller sends, a versioned row id included. An update that names its row by `item_key` with no guards SHALL bind the current row inside the commit, as an edit by record id does. That leaf path SHALL be open on every surface that reaches it: MCP, REST and the CLI. The leaf is the one place the rule lives.
+
+#### Scenario: A guard-free update by item key lands through REST
+
+- **WHEN** a REST caller sends a `record_memory` update with an `item_key` and no guards
+- **AND** another save changed the row after the caller read it
+- **THEN** the update binds the current row inside the commit and applies its changes to it
+
+#### Scenario: A sent guard stays exact
+
+- **WHEN** a caller sends a `record_memory` update with an `item_key` and a stale `expected_item_version`
+- **THEN** the update is refused as stale and the row is unchanged
+
+#### Scenario: An outside edit during the write refuses the save and keeps it
+
+- **WHEN** a guard-free update has read a file-backed row
+- **AND** an edit from outside Evermatter changes that file before the writer replaces it
+- **THEN** the writer's own file check refuses the update uncommitted
+- **AND** the outside edit is unchanged, and the refused update is kept
+
 ### Requirement: Record replies carry the record id and the row id
 
 The replies of `add_record` and `edit_record` SHALL carry `record_id` and `id`, the row's versioned id after the write, so an agent can name the row in a later edit without a query.

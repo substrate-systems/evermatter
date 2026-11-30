@@ -2,7 +2,7 @@
 
 ### Requirement: A refused covered save keeps its input
 
-When the service refuses a covered save after authorization, it SHALL keep the save's full arguments as one `kept` row before it replies. A typed tool's wire and translate refusals SHALL carry the tool's command, so they count. It SHALL keep nothing for an authority refusal (an invalid credential, the owner check, a session grant, egress, Cloud read-only), a delegated session, or a Records refusal that wrote a held candidate. Stored arguments SHALL NOT carry a session credential.
+When the service refuses a covered save after authorization, on any cell, Cloud included, it SHALL keep the save's full arguments as one `kept` row before it replies. Typed wire and translate refusals SHALL count. It SHALL keep nothing for an authority refusal (credential, owner check, session grant, egress, Cloud read-only), a delegated session, or a Records refusal that wrote a held candidate. Stored arguments SHALL NOT carry a session credential.
 
 #### Scenario: A refused typed call is kept after authorization only
 
@@ -133,7 +133,7 @@ A busy covered save that the intake does not queue SHALL be kept as a `kept` row
 
 ### Requirement: A covered save answers with its own outcome within 8 s
 
-In the serving process, a covered save SHALL get its own outcome within 8 s of entry. After the inline absorb it SHALL queue and free its tool worker while the call awaits the row's settlement. An outcome inside the wait SHALL be the reply. A success SHALL be rendered from the replay's full result under the caller's own request: its surface, envelope and egress filter. Past the wait the reply SHALL lead with "Not saved yet." and give one reference and no queue position.
+In the serving process, a covered save SHALL get its own outcome within 8 s of entry, except on a Cloud cell whose switch is off. After the inline absorb it SHALL queue and free its tool worker while the call awaits settlement. An outcome inside the wait SHALL be the reply; a success SHALL be rendered from the replay's full result under the caller's own request. Past the wait the reply SHALL lead with "Not saved yet." and give one reference and no position.
 
 #### Scenario: An edit by record id commits inside the wait
 
@@ -191,7 +191,7 @@ Each client login SHALL hold at most 2 waits, and the process at most 64. A cove
 
 ### Requirement: One settler settles each open receipt
 
-The seam SHALL write an uncertain save's open receipt before it marks the store request abandoned, then check whether the request finished. The drainer SHALL skip a receipt whose request still runs in this process. A late commit SHALL settle the receipt as applied. A late uncommitted refusal SHALL settle nothing and leave the receipt to the drainer, whose replay under the same identity is safe. Every settlement SHALL be conditional on the row's state and generation.
+The seam SHALL write an uncertain save's open receipt before it marks the store request abandoned, then check whether the request finished. While the receipt's request still runs here, the receipt SHALL hold the queue's head. A late commit SHALL settle the receipt as applied. A late uncommitted refusal SHALL settle nothing and leave the receipt to the drainer, whose replay under the same identity is safe. Every settlement SHALL be conditional on the row's state and generation.
 
 #### Scenario: A late refusal leaves the receipt to the drainer's replay
 
@@ -207,10 +207,12 @@ The seam SHALL write an uncertain save's open receipt before it marks the store 
 - **THEN** the caller settles the receipt with that outcome
 - **AND** the request writes no row of its own
 
-#### Scenario: The drainer skips a receipt whose request still runs
+#### Scenario: A receipt whose request still runs holds the head
 
-- **WHEN** the drainer reaches an open receipt whose store request still runs in this process
-- **THEN** it leaves the receipt queued and replays nothing
+- **WHEN** an open receipt's store request still runs in this process
+- **AND** saves are queued behind the receipt
+- **THEN** the drainer replays nothing until the request ends
+- **AND** a save behind it whose wait ends first answers "Not saved yet"
 
 #### Scenario: A late commit and the drainer settle the receipt once
 
@@ -334,7 +336,7 @@ The sweep SHALL check commit evidence first, with the invocation's own check; ve
 
 ### Requirement: Snapshot checks run before queueing
 
-Before a Records or store-owned Planning save queues, the service SHALL check unknown fields, required fields and the named row's binding against the served snapshot. It SHALL refuse at once only when a snapshot is served and no open save in any scope could change the answer. A save with new fields or a new collection SHALL count as a declaration change. An add whose item key is not derivable before replay SHALL count as creating the named row. Each refusal SHALL keep the save.
+Before a Records or store-owned Planning save queues, the service SHALL check unknown and required fields and the named row's binding against the served snapshot, except on a Cloud cell whose switch is off. It SHALL refuse only when a snapshot is served and no open save in any scope could change the answer. A save adding fields or a collection SHALL count as a declaration change, and an add with no derivable item key as creating the named row. Each refusal SHALL keep the save.
 
 #### Scenario: An unknown field behind the queue is refused at once
 
@@ -465,7 +467,7 @@ A `redeeming` row SHALL record the redeem key, its owner attempt and its phase: 
 
 ### Requirement: An agent prepares the owner's settlement or dismissal
 
-Through `decide_review_item`, an agent SHALL prepare the decision `settle` with an outcome of `landed` or `not_landed` for a row marked outcome unknown, or the decision `dismiss` for a kept or failed row, with its reason. Preparing SHALL change nothing else. The reply SHALL give a sentence for the person and a confirmation link bound to the row, its version and the decision, single-use and valid for 24 hours.
+Through `decide_review_item`, an agent SHALL prepare the decision `settle` with an outcome of `landed` or `not_landed` for a row marked outcome unknown, or the decision `dismiss` for a kept or failed row, with its reason. Preparing SHALL change nothing else. The reply SHALL give a sentence for the person and a confirmation link bound to the row, its version and the decision, single-use and valid for 24 hours. A Cloud cell SHALL refuse a prepare until its switch is on.
 
 #### Scenario: An agent prepares a settlement
 
@@ -632,7 +634,7 @@ The kept write SHALL have its own wait bound within the write budget. A write th
 
 ### Requirement: Kept content lasts until the owner dismisses it
 
-A `kept` row, a superseded row and a `failed` row SHALL keep their arguments until they are applied or the owner dismisses them, with no time limit. Dismissal SHALL delete the row and release its pinned files. Owner lists SHALL show `kept` and superseded rows with the failed saves.
+A `kept` row, a superseded row and a `failed` row SHALL keep their arguments until they are applied or the owner dismisses them, with no time limit. Dismissal SHALL delete the row and release its pinned files. On a Cloud cell, dismissal SHALL wait for the Cloud switch. Owner lists SHALL show `kept` and superseded rows with the failed saves.
 
 #### Scenario: An unanswered kept row stays
 
@@ -646,7 +648,7 @@ A `kept` row, a superseded row and a `failed` row SHALL keep their arguments unt
 
 ### Requirement: Every owner reply carries a count-only save notice
 
-Every reply from the serving process to an owner caller, reads included, SHALL carry a one-line `save_notice` while the caller has unresolved saves. It SHALL carry counts only, with no title or reference, and count outcome-unknown saves apart from failed ones. The counts SHALL live in memory, reload when the intake store's change counter moves, and take in a kept row when its grace ends. The service SHALL record no delivery. Delegated sessions, stdio and the CLI SHALL get none.
+Every reply from the serving process to an owner caller, reads included, SHALL carry a one-line `save_notice` while the caller has unresolved saves. It SHALL carry counts only, with no title or reference, and count outcome-unknown saves apart from failed ones. The service SHALL record no delivery. Delegated sessions, stdio, the CLI and a Cloud cell whose switch is off SHALL get none.
 
 #### Scenario: A read carries the notice
 
@@ -669,15 +671,14 @@ Every reply from the serving process to an owner caller, reads included, SHALL c
 - **WHEN** a scope holds three failed rows written by an earlier release
 - **THEN** each owner reply carries "3 saves failed and are kept; see review." until the owner dismisses them
 
-#### Scenario: A count that could not load is visible
+### Requirement: Notice counts stay current without slowing a reply
 
-- **WHEN** the serving process could not load the counts
-- **THEN** the notice says that Evermatter could not check for failed saves
+The serving process SHALL keep the notice counts in memory and take in a kept row when its grace ends, with no store read. Each move of the intake store's `data_version` SHALL start one recount off the reply path, single-flight. Replies SHALL use the last known counts and never wait for a recount. The counts SHALL turn unknown only when a load or a recount fails, never because a recount is slow.
 
 #### Scenario: A dismissal from the CLI clears the notice
 
 - **WHEN** a scope's only failed row is dismissed with `evermatter intake dismiss <ref>` while the service runs
-- **THEN** the next owner reply from the service carries no notice
+- **THEN** once the recount that the change starts has finished, the service's owner replies carry no notice
 
 #### Scenario: A kept row enters the notice when its grace ends
 
@@ -685,26 +686,65 @@ Every reply from the serving process to an owner caller, reads included, SHALL c
 - **AND** its 600 s grace passes with no other intake change
 - **THEN** the next owner reply carries "1 save failed; see review."
 
+#### Scenario: A slow recount does not make the counts unknown
+
+- **WHEN** a recount is still running as replies arrive
+- **THEN** each of those replies carries the notice from the last known counts
+- **AND** none says that Evermatter could not check for failed saves
+
+#### Scenario: Concurrent changes start one recount at a time
+
+- **WHEN** many intake writes commit while a recount runs
+- **THEN** at most one further recount follows the running one
+
+#### Scenario: A count that could not load is visible
+
+- **WHEN** the serving process's load or recount of the counts failed
+- **THEN** the notice says that Evermatter could not check for failed saves
+
 #### Scenario: The notice adds no query when nothing changed
 
 - **WHEN** no intake row changed since the counts loaded
 - **THEN** a read that carries the notice runs no intake query beyond the change check
 
-### Requirement: A Cloud cell keeps today's replies until the gateway confirms
+### Requirement: A Cloud cell keeps inputs while the person's parts wait for the gateway
 
-On a Cloud cell, kept rows, redeem, the 8 s wait, the new snapshot checks before queueing, settlement, dismissal and the notice SHALL stay off until the gateway sets a confirmation assertion for each completion. Until then a Cloud cell SHALL give today's replies, and no Cloud reply SHALL promise settlement in Cloud Home. Edit identity and exact coercion SHALL apply on Cloud.
+A Cloud cell SHALL keep refused saves, redeem them through their reference and supersede them, within the same per-scope caps. One Cloud switch SHALL hold the notice, the 8 s wait, the snapshot checks before queueing, and preparing, settling and dismissing. It SHALL stay off until the gateway confirmation assertion exists. While it is off, those parts SHALL give today's replies, and no Cloud reply SHALL promise settlement in Cloud Home or name a local command.
 
-#### Scenario: A refusal on a Cloud cell keeps today's reply
+#### Scenario: A refusal on a Cloud cell is kept and redeemable
 
-- **WHEN** a Cloud cell whose gateway sets no confirmation assertion refuses a covered save
-- **THEN** the reply is today's refusal, with no kept reference
-- **AND** the cell writes no `kept` row
-- **AND** the reply names no review in Cloud Home
+- **WHEN** a Cloud cell refuses a covered save because one value has the wrong type
+- **THEN** the reply names the kept reference and the complete `review.redeem_save` call
+- **AND** a redeem with the corrected value commits once
+
+#### Scenario: A corrected save on a Cloud cell supersedes the kept row
+
+- **WHEN** a Cloud login's save was kept
+- **AND** a later save of that login to the same target commits
+- **THEN** the kept row is superseded and leaves `unsettled_writes`
+
+#### Scenario: A Cloud scope at its cap keeps nothing new
+
+- **WHEN** a Cloud scope holds as many kept rows as its row cap allows
+- **AND** the cell refuses another covered save of that scope
+- **THEN** the reply says that the input was not kept, and why
+
+#### Scenario: A busy Cloud save gets today's queued reply
+
+- **WHEN** the Cloud switch is off and the store is busy
+- **AND** a Cloud login sends an eligible keyed save
+- **THEN** the save is queued and the reply is today's queued reply, without the 8 s wait
 
 #### Scenario: A Cloud read carries no notice
 
-- **WHEN** a Cloud login has a failed queued save
+- **WHEN** the Cloud switch is off and a Cloud login has a failed queued save
 - **THEN** its reads carry no `save_notice`
+
+#### Scenario: A Cloud cell refuses a prepare while its switch is off
+
+- **WHEN** the Cloud switch is off and an agent sends `decide_review_item` with `settle` for a Cloud row
+- **THEN** the call is refused and the row is unchanged
+- **AND** the refusal names no review in Cloud Home and no local command
 
 #### Scenario: A Cloud edit by record id still binds the current row
 
@@ -901,7 +941,7 @@ Every recall reply, and every reply to a save the intake admits, to an owner cal
 
 ### Requirement: The unsettled block names how to clear a failed save
 
-The `unsettled_writes` block SHALL name how to clear each failed or kept save. A `kept` row and a `failed` row with `committed: false` SHALL name the complete `review.redeem_save` call. An outcome-unknown row SHALL tell the agent to check whether the save landed, then prepare the owner's settlement. A personal install SHALL name `evermatter intake dismiss <ref>` on the machine that hosts the vault for the owner to drop a row. A Cloud cell SHALL keep today's block until the gateway confirms.
+The `unsettled_writes` block SHALL name how to clear each failed or kept save. A `kept` row and a `failed` row with `committed: false` SHALL name the complete `review.redeem_save` call. An outcome-unknown row SHALL tell the agent to check whether the save landed, then prepare the owner's settlement. A personal install SHALL name `evermatter intake dismiss <ref>` on the vault's host. A Cloud cell SHALL name no local command and, while its switch is off, no settlement.
 
 #### Scenario: A login with a failed save learns how it is cleared
 
@@ -915,11 +955,11 @@ The `unsettled_writes` block SHALL name how to clear each failed or kept save. A
 - **THEN** that login's replies tell the agent to check whether it landed and to prepare the owner's settlement
 - **AND** they name no `review.redeem_save` call for it
 
-#### Scenario: A Cloud login keeps today's block
+#### Scenario: A Cloud login is sent to redeem, not to a local command
 
-- **WHEN** a Cloud login has a failed queued save before the gateway confirms
-- **THEN** its replies carry today's `unsettled_writes` text
-- **AND** they name no `review.redeem_save` call and no review in Cloud Home
+- **WHEN** the Cloud switch is off and a Cloud login has a kept save
+- **THEN** its replies name the `review.redeem_save` call for it
+- **AND** they name no local command and no review in Cloud Home
 
 ### Requirement: Callers can read a queued save's outcome
 
@@ -954,7 +994,7 @@ The `unsettled_writes` block SHALL name how to clear each failed or kept save. A
 
 ### Requirement: A save its arguments condemn is refused, not queued
 
-Before the intake accepts a save, the serving process SHALL apply the argument-only checks that exist for it: compact observation metadata, an episode recap's own validation, and the argument rules of `record_memory` and `plan_memory`. A save that one of them refuses SHALL get that refusal at once, SHALL be kept and SHALL NOT be queued, also when the egress filter faults. A refusal that reads vault state SHALL stay at the replay, except the declared value and snapshot checks defined here.
+Before the intake accepts a save, the serving process SHALL apply its argument checks: compact observation metadata, an episode recap's own validation, and the argument rules of `record_memory` and `plan_memory`. A save that one of them refuses SHALL get that refusal at once and be kept, not queued, also when the egress filter faults. Refusals that read vault state SHALL stay at the replay, except the declared value checks and the snapshot checks, which a Cloud cell runs only once switched on.
 
 #### Scenario: An oversized recap behind the queue is refused at once
 
@@ -979,7 +1019,7 @@ Before the intake accepts a save, the serving process SHALL apply the argument-o
 
 ### Requirement: A Records value its declared fields refuse is refused before queueing
 
-Before queueing a `record_memory` append or update, the service SHALL check supplied values against declared types, formats, enums and nested field rules. It SHALL refuse at once only if the route is open and the writer would give that value refusal first. Other saves SHALL queue. A guarded edit SHALL queue if any save is open at the mark or enters the intake during the check. Unknown and required fields and the named row SHALL follow the snapshot checks. Each refusal SHALL keep the save.
+Before queueing a `record_memory` append or update, the service SHALL check values against declared types, formats, enums and nested field rules. It SHALL refuse at once only if the route is open and the writer would refuse that value first; others SHALL queue. A guarded edit SHALL queue if any save is open at the mark or enters the intake during the check. Unknown and required fields and the named row SHALL follow the snapshot checks and their Cloud exception. Each refusal SHALL keep the save.
 
 #### Scenario: An undeclared Records value behind the queue is refused at once
 
@@ -1037,7 +1077,7 @@ For store-owned Planning saves, the intake SHALL check supplied values, includin
 
 ### Requirement: The declared value refusal keeps the save and names the redeem
 
-A declared Records refusal SHALL carry the refusal code, the field, the allowed values in its message and the per-field issues. A declared Planning refusal SHALL carry the code and message that the commit's rule gives for that value. Each SHALL hold no candidate and SHALL keep the save as a `kept` row. Its remediation SHALL name the `review.redeem_save` call with a corrected value. It SHALL leave through the same terminal egress filter as a direct refusal.
+A declared Records refusal SHALL carry the refusal code, the field, the allowed values in its message and the per-field issues. A declared Planning refusal SHALL carry its commit rule's code and message for that value. Each SHALL hold no candidate and keep the save as a `kept` row, on a Cloud cell too. Its remediation SHALL name the `review.redeem_save` call with a corrected value, or at a cap a resend with one. It SHALL leave through the same terminal egress filter as a direct refusal.
 
 #### Scenario: A busy refusal leaves through the egress filter as a direct one does
 
@@ -1045,3 +1085,10 @@ A declared Records refusal SHALL carry the refusal code, the field, the allowed 
 - **AND** an owner sends an `add_record` with an undeclared value, once directly and once behind the queue
 - **THEN** both calls return `SCHEMA_ENUM` with the credential blocked
 - **AND** the busy refusal says that its input is kept and names the `review.redeem_save` call
+
+#### Scenario: A Cloud declared value refusal names the redeem
+
+- **WHEN** the Cloud switch is off and the store is busy
+- **AND** a Cloud login sends an `add_record` with an undeclared value
+- **THEN** the refusal says that its input is kept and names the `review.redeem_save` call with a corrected value
+- **AND** it names no local command
