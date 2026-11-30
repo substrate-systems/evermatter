@@ -161,11 +161,11 @@ from . import find as find_module
 from . import provenance as provenance_module
 from . import review_state as review_state_module
 from . import vault as vault_module
-from .owner_relation_review import CATEGORY as OWNER_RELATION_MISSING
 from .collection_store import ownership
 from .collection_store.aliases import link_target as retired_link_target
 from .collection_store.preview import canonical_read, selected_writer
 from .kbdir import managed_form, managed_join, managed_relative, managed_root, managed_split
+from .owner_relation_review import CATEGORY as OWNER_RELATION_MISSING
 from .planning_values import PlanningValues
 from .structure_promotion import BREADTH_SLUG_SUFFIXES, BREADTH_TAGS
 from .vault import (
