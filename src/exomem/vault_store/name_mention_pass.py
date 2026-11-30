@@ -338,8 +338,11 @@ def advance(
     """One bounded step of ``walks``: the pages to re-derive, the walks that continue, the walks that ended.
 
     ``lookups`` bounds the index probes, ``pages`` the re-derived pages, and ``checks`` the candidate
-    pages whose prose the step reads. A page in ``covered`` derives anyway and costs nothing. Walks
-    that use the scan share one: it visits each page once and checks it against every name behind it.
+    pages whose prose the step reads. A page in ``covered`` derives anyway and costs nothing. Each walk
+    takes at most an even share of the pages and checks left for the walks still owed a turn, so a
+    long walk holds back no other walk; what a walk leaves passes to the walks after it. Walks that
+    use the scan share one, with what the other walks left: it visits each page once and checks it
+    against every name behind it.
 
     The pages draw on no derived room: only an original and a move of one are metered paths, and an
     original has no Entity names, so no walk starts at a metered path.
@@ -362,6 +365,13 @@ def advance(
             moved = replace(moved, attempts=0, failed_at=None)
         states[walk.name_key] = moved
 
+    # Each walk is owed one turn; a walk that reaches its candidates in its turn over recorded pages
+    # takes that turn there.
+    owed = len(states)
+
+    def share(left: int) -> int:
+        return max(1, left // max(owed, 1))
+
     def mentions(path: str, texts: Mapping[str, str]) -> frozenset[str]:
         if path not in mentioned:
             text = texts.get(path)
@@ -374,25 +384,25 @@ def advance(
             stopped = True
             break
         budget.lookups -= 1
-        size = budget.pages + len(seen) + 1
+        room = share(budget.pages)
+        size = room + len(seen) + 1
         rows = _recorded(conn, walk.name_key, walk.after, size)
         after, complete = walk.after, True
         for path, position in rows:
             if path not in seen:
-                if budget.pages == 0:
+                if room == 0:
                     complete = False
                     break
                 found.append(path)
                 seen.add(path)
+                room -= 1
                 budget.pages -= 1
             after = position
         if complete and len(rows) < size:
             advanced(walk, phase=CANDIDATES, after="")
         else:
             advanced(walk, after=after)
-            if not complete:
-                stopped = True
-                break
+            owed -= 1
 
     scanning: list[Walk] = []
     seeking = not stopped
@@ -405,33 +415,34 @@ def advance(
             stopped = True
             break
         budget.lookups -= 1
-        size = budget.checks + 1
+        checks, room = share(budget.checks), share(budget.pages)
+        size = checks + 1
         rows = candidates.seek(walk.name_key, walk.after, size)
         if rows is None:
             # No index now: this walk and every later one share one scan.
             seeking = False
             scanning.append(walk)
             continue
-        texts = candidates.sources(_unseen(rows, seen, budget.checks))
+        owed -= 1
+        texts = candidates.sources(_unseen(rows, seen, checks))
         after, complete = walk.after, True
         for path, position in rows:
             if path not in seen:
-                if budget.checks == 0 or budget.pages == 0:
+                if checks == 0 or room == 0:
                     complete = False
                     break
+                checks -= 1
                 budget.checks -= 1
                 if walk.name_key in mentions(path, texts):
                     found.append(path)
                     seen.add(path)
+                    room -= 1
                     budget.pages -= 1
             after = position
         if complete and len(rows) < size:
             ended[walk.name_key] = states.pop(walk.name_key)
         else:
             advanced(walk, after=after)
-            if not complete:
-                stopped = True
-                break
 
     if scanning and not stopped and budget.lookups and budget.checks and budget.pages:
         budget.lookups -= 1

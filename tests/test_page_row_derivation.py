@@ -255,6 +255,41 @@ def test_name_walks_without_an_index_share_one_scan() -> None:
     assert not remaining and len(ended) == 3
 
 
+class _Indexed(_Pages):
+    """A catalogue with a name index: each walk seeks the pages that may hold its key."""
+
+    def seek(self, key: str, after: str, size: int) -> list[tuple[str, str]]:
+        held = [(path, f"index:{path}") for path in sorted(self.texts) if key in self.texts[path].lower()]
+        return [(path, position) for path, position in held if position > after][:size]
+
+
+def test_a_long_name_walk_leaves_a_later_walk_its_share_of_a_step() -> None:
+    """A step spent its budget on the walks in key order, so a long walk held back every walk that
+    sorts after it until it ended."""
+    conn = sqlite3.connect(":memory:")
+    epistemic_graph.create_row_schema(conn, publication=False)
+    index = name_mentions.build_index([
+        SimpleNamespace(path="E/Reed.md", names=("Reed Harbour",)),
+        SimpleNamespace(path="E/Willow.md", names=("Willow Lane",)),
+    ])
+    texts = {f"Notes/reed-{number:02}.md": "Reed Harbour opened." for number in range(60)}
+    texts.update({f"Notes/willow-{number:02}.md": "Willow Lane opened." for number in range(60)})
+    walks = [
+        name_mention_pass.Walk("reed harbour", frozenset({"E/Reed.md"}), phase=name_mention_pass.CANDIDATES),
+        name_mention_pass.Walk("willow lane", frozenset({"E/Willow.md"}), phase=name_mention_pass.CANDIDATES),
+    ]
+
+    found, remaining, ended = name_mention_pass.advance(
+        conn, walks, names=index, covered=(), candidates=_Indexed(texts),
+    )
+
+    assert not ended
+    positions = {walk.name_key: walk.after for walk in remaining}
+    assert positions["reed harbour"] > "index:Notes/reed-00.md"
+    assert positions["willow lane"] > "index:Notes/willow-00.md"
+    assert len(found) == name_mention_pass.NAME_MENTION_BATCH
+
+
 def test_unlinked_entity_names_derive_page_and_unit_edges(tmp_path: Path) -> None:
     fields = {"type": "entity", "entity_type": "library", "status": "active"}
     titles = ("Sable Atlas", "Nacre Station", "Oriole Cabinet", "Juniper Ledger", "Ibis Desk", "Rose Vault",
