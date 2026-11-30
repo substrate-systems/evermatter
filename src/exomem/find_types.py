@@ -31,13 +31,16 @@ class GraphProvenance:
     direction: str
     seed: str
     relation_label: str | None = None
+    #: The edge's authoring unit has ended: the hit is a former relation, not a current one.
+    history: bool = False
 
-    def as_dict(self) -> dict[str, str | None]:
+    def as_dict(self) -> dict[str, str | bool | None]:
         return {
             "relation_type": self.relation_type,
             "relation_label": self.relation_label,
             "direction": self.direction,
             "seed": self.seed,
+            **({"history": True} if self.history else {}),
         }
 
 

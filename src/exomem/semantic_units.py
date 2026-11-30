@@ -1419,12 +1419,10 @@ def _rich_unit(
     rich_as_of, as_of_error = _rich_date(block, key="as_of", path=path, line_by_number=line_by_number)
     rich_until, until_error = _rich_date(block, key="until", path=path, line_by_number=line_by_number)
     rich_as_of_precision, as_of_precision_error = _rich_precision(
-        block, row="as_of", date_written=rich_as_of is not None, path=path,
-        line_by_number=line_by_number,
+        block, row="as_of", date_value=rich_as_of, path=path, line_by_number=line_by_number,
     )
     rich_until_precision, until_precision_error = _rich_precision(
-        block, row="until", date_written=rich_until is not None, path=path,
-        line_by_number=line_by_number,
+        block, row="until", date_value=rich_until, path=path, line_by_number=line_by_number,
     )
     rows, row_problems = _governed_rows(
         block.metadata, kind=block.type,
@@ -2414,7 +2412,7 @@ def precision_value(row: str, raw: object) -> str | None:
 
 
 def _rich_precision(
-    block: semantic_blocks.SemanticBlock, *, row: str, date_written: bool, path: str,
+    block: semantic_blocks.SemanticBlock, *, row: str, date_value: str | None, path: str,
     line_by_number: dict[int, _SourceLine],
 ) -> tuple[str | None, SemanticUnitDiagnostic | None]:
     """Validate a date row's precision row against the date-precision pack.
@@ -2422,6 +2420,7 @@ def _rich_precision(
     A value the pack does not accept for this row is an error that names the accepted values. A
     precision beside no date states nothing, so it is a warning that a clearing edit never trips. A
     precision beside an invalid date is not reported again: the date's own error says what to fix.
+    A month or year that its date does not close is a warning that names the date to write.
     """
     key = f"{row}_precision"
     raw = block.metadata.get(key)
@@ -2434,8 +2433,15 @@ def _rich_precision(
             message=f"invalid rich semantic-unit {key}",
             remediation=f"Use one of: {', '.join(date_precision.keys_for(row))}.",
         )
-    if date_written:
-        return value, None
+    if date_value is not None:
+        expected = date_precision.expected_date(row, date_value, value)
+        if expected is None or expected.isoformat() == date_value:
+            return value, None
+        return value, replace(_invalid_rich_metadata(
+            block, key=key, path=path, line_by_number=line_by_number,
+            message=f"{row} {date_value} does not match {key} {value}: a {value} {row} is {expected.isoformat()}",
+            remediation=f"Set {row} to {expected.isoformat()}, or change {key}.",
+        ), code=f"{key}_date_mismatch", severity="warning")
     if block.metadata.get(row) is not None:
         return None, None
     return None, replace(_invalid_rich_metadata(

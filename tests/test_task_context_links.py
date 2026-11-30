@@ -80,6 +80,30 @@ def test_a_lead_lists_typed_links_first_and_adds_no_neighbour_as_a_lead(vault: P
     assert all("graph" not in item["origins"] for item in task["candidates"])
 
 
+def test_a_lead_lists_an_ended_relation_last_and_marks_it_as_history(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The ended relation is authored first and still comes after the current one; only it says it ended."""
+    former = _linked(vault, "former-relative")
+    current = _linked(vault, "current-relative")
+    lead = _page(vault, "alignment-visit", body=(
+        f"{LEAD_BODY}\n"
+        f"## Claim\n\n- id: former\n- relations: kin_of: [[{former.removesuffix('.md')}]]\n- until: 2020-06-30\n\n"
+        "The visit lead was a relative of the former contact.\n\n"
+        f"## Claim\n\n- id: current\n- relations: kin_of: [[{current.removesuffix('.md')}]]\n\n"
+        "The visit lead is a relative of the current contact.\n"
+    ))
+    monkeypatch.setattr(
+        find, "borrow_query_resolver",
+        lambda root, visible=None, **kwargs: find._get_query_resolver(root),
+    )
+
+    links = _lead(_discover(vault, monkeypatch), lead)["links"]
+
+    assert [(link["relation"], link["target_ref"], link.get("history", False)) for link in links] == [
+        ("kin_of", current, False),
+        ("kin_of", former, True),
+    ]
+
+
 def test_a_lead_with_more_links_than_five_counts_the_rest(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A heavily linked page lists five links and says how many it left out, never a silent cut."""
     targets = [_linked(vault, f"reference-{index}") for index in range(7)]

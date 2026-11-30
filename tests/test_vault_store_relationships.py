@@ -98,6 +98,44 @@ def test_relationship_only_commit_queues_both_pages_without_changing_their_bytes
     assert stored_body(served, BETA) == second
 
 
+def test_a_stored_relationship_carries_its_unit_dates_and_is_history_once_the_unit_ended(
+    served, writer,  # noqa: F811
+):
+    first = (
+        b"# Alpha\n\n## Claim\n- category: rule\n- id: tide\n- until: 2020-06-30\n- until_precision: month\n\n"
+        b"Check the tide.\n\n## Claim\n- category: rule\n- id: ebb\n- as_of: 2019-01-01\n"
+        b"- as_of_precision: year\n\nCheck the ebb.\n"
+    )
+    second = b"# Beta\n\n- [rule] Light the lamp. ^lamp\n"
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Record the rules.",
+        puts=(write.PagePut(ALPHA, first), write.PagePut(BETA, second)),
+    ))
+    vault_module.batch_atomic_write(
+        (), vault_root=served,
+        _relationship_change=relationships.Change(
+            actor="owner",
+            identities=(relationships.UnitIdentity("tide-id", ALPHA, "tide"),
+                        relationships.UnitIdentity("ebb-id", ALPHA, "ebb"),
+                        relationships.UnitIdentity("lamp-id", BETA, "lamp")),
+            added=(relationships.Relationship("tide-edge", "tide-id", "supports", "lamp-id"),
+                   relationships.Relationship("ebb-edge", "ebb-id", "supports", "lamp-id")),
+            reason="Link the rules.",
+        ),
+    )
+
+    with library_scope():
+        ended = unit_edges.relationship_page(served, ALPHA, "tide").as_dict()["items"]
+        current = unit_edges.relationship_page(served, ALPHA, "ebb").as_dict()["items"]
+
+    assert [(item["id"], item["until"], item["until_precision"], item["history"]) for item in ended] == [
+        ("tide-edge", "2020-06-30", "month", True),
+    ]
+    assert [(item["id"], item["as_of"], item["as_of_precision"], "history" in item) for item in current] == [
+        ("ebb-edge", "2019-01-01", "year", False),
+    ]
+
+
 def test_a_relationship_commit_with_a_missing_end_leaves_page_and_identity_unchanged(
     stored, writer,  # noqa: F811
 ):

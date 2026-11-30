@@ -10,12 +10,13 @@ import uuid
 from collections import Counter, OrderedDict
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import closing, contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
+from datetime import date
 from itertools import islice
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import relation_registry
+from . import date_precision, relation_registry
 from .vault_store import relationships
 
 if TYPE_CHECKING:
@@ -57,6 +58,8 @@ class RelationshipPage:
     edges: tuple[relationships.BoundRelationship, ...] = ()
     total: int | None = None
     next_after: tuple[str, str] | None = None
+    #: The dates the source unit states, and `history` once its end has passed: each listed edge takes them.
+    dates: Mapping[str, object] = field(default_factory=dict)
 
     def as_dict(self) -> dict:
         if self.total is None:
@@ -71,6 +74,7 @@ class RelationshipPage:
                     "kind": edge.relationship.relation_type,
                     "target_path": edge.target_path,
                     "target_anchor": edge.target.anchor if edge.target is not None else None,
+                    **self.dates,
                 }
                 for edge in self.edges
             ],
@@ -135,10 +139,13 @@ def relationship_page(
                     if restricted and path not in egress.full_release_among(root, [path]):
                         return RelationshipPage(total=0)
                     source = _current_parent(snapshot, source_view, path)
+                    unit_at = None if source is None else source.structure.resolve_fragment(anchor).index
                     if (source is None or source.metadata.get("parent_ref") != identity.parent_ref
-                            or source.structure.resolve_fragment(anchor).index is None):
+                            or unit_at is None):
                         return RelationshipPage(total=0)
                     registry = source.relations
+                    # The relationships hang on this one unit, so its dates are theirs, by the shared rule.
+                    dates = date_precision.record(source.structure.units[unit_at], date.today())
 
                 found: list[relationships.BoundRelationship] = []
                 endpoints: OrderedDict[str, _RelationshipEndpoint | None] = OrderedDict()
@@ -175,7 +182,7 @@ def relationship_page(
                         cursor = _relationship_key(batch[-1])
                 check()
                 next_after = _relationship_key(found[-1]) if more else None
-                return RelationshipPage(tuple(found), total, next_after)
+                return RelationshipPage(tuple(found), total, next_after, dates)
             except (TimeoutError, request_budget.ReadBudgetExhausted, _RelationshipReadUnavailable):
                 return RelationshipPage()
             except OpError as error:

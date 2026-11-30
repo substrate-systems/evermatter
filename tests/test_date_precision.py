@@ -11,7 +11,14 @@ from pathlib import Path
 
 import pytest
 
-from exomem import currency_boundary, date_precision, epistemic_graph, lexstore, semantic_units
+from exomem import (
+    currency_boundary,
+    date_precision,
+    epistemic_graph,
+    lexstore,
+    referent_runtime,
+    semantic_units,
+)
 from exomem import find as find_module
 
 KB = "Knowledge Base"
@@ -128,6 +135,44 @@ def test_a_precision_with_no_date_is_a_warning_so_clearing_a_date_stays_writable
 
     assert not document.errors
     assert [warning.code for warning in document.warnings] == ["until_precision_without_date"]
+
+
+@pytest.mark.parametrize(
+    ("rows", "code", "expected"),
+    [
+        (("until: 2021-03-15", "until_precision: month"), "until_precision_date_mismatch", "2021-03-31"),
+        (("until: 2021-03-15", "until_precision: year"), "until_precision_date_mismatch", "2021-12-31"),
+        (("until: 2024-02-10", "until_precision: month"), "until_precision_date_mismatch", "2024-02-29"),
+        (("as_of: 2019-06-15", "as_of_precision: month"), "as_of_precision_date_mismatch", "2019-06-01"),
+        (("as_of: 2019-06-15", "as_of_precision: year"), "as_of_precision_date_mismatch", "2019-01-01"),
+    ],
+)
+def test_a_month_or_year_that_its_date_does_not_close_is_a_warning_naming_the_date(rows, code, expected) -> None:
+    document = _parse(*rows)
+
+    assert not document.errors
+    assert [warning.code for warning in document.warnings] == [code]
+    assert expected in document.warnings[0].message and expected in document.warnings[0].remediation
+    # The warning never rewrites the unit: the date stays as written.
+    assert rows[0].split(": ")[1] in (document.units[0].until, document.units[0].as_of)
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        ("until: 2021-03-31", "until_precision: month"),
+        ("until: 2021-12-31", "until_precision: year"),
+        ("as_of: 2019-06-01", "as_of_precision: month"),
+        ("as_of: 2019-01-01", "as_of_precision: year"),
+        ("until: 2021-03-15", "until_precision: day"),
+        ("until: 2021-03-15", "until_precision: on_or_before"),
+        ("until: 2021-03-15",),
+    ],
+)
+def test_a_date_that_closes_its_period_or_names_a_day_warns_of_nothing(rows) -> None:
+    document = _parse(*rows)
+
+    assert not document.errors and not document.warnings
 
 
 # --------------------------------------------------------------------------
@@ -297,3 +342,50 @@ def test_a_current_relation_to_a_page_outweighs_an_ended_one(tmp_path: Path) -> 
     assert [hit.path for hit in hits] == [f"{KB}/Entities/People/Birch.md"]
     match = hits[0].as_dict()["relation_match"]
     assert "history" not in match and match["as_of"] == "2023-05-01"
+
+
+# --------------------------------------------------------------------------
+# Every reader that serves a relation marks the ended one as history
+# --------------------------------------------------------------------------
+
+BIRCH = f"{KB}/Entities/People/Birch.md"
+CEDAR = f"{KB}/Entities/People/Cedar.md"
+
+
+@pytest.fixture
+def kin_vault(tmp_path: Path) -> Path:
+    """Ada was a relative of Birch until 2021 and is one of Cedar: one link shape, one ended. The clock is real."""
+    vault = tmp_path / "vault"
+    _person(vault, "Ada", _stint("former", "Birch", until="2021-03-31") + _stint("current", "Cedar", as_of="2023-05-01"))
+    for name in ("Birch", "Cedar"):
+        _person(vault, name)
+    epistemic_graph.EpistemicGraphIndex(vault).rebuild_all()
+    return vault
+
+
+def test_the_graph_neighbours_of_a_page_mark_the_ended_relation_as_history(kin_vault) -> None:
+    neighbors = epistemic_graph.EpistemicGraphIndex(kin_vault).neighbors_for([ADA])
+
+    kin = {neighbor.other_rel: neighbor.history for neighbor in neighbors if neighbor.relation_type == "kin_of"}
+    assert kin == {BIRCH: True, CEDAR: False}
+
+
+@pytest.mark.skipif(not lexstore.fts5_available(), reason="this SQLite build lacks FTS5")
+def test_the_recall_graph_lane_names_the_ended_relation_as_history_and_ranks_it_after_the_current_one(kin_vault) -> None:
+    lexstore.ensure_fresh(kin_vault)
+
+    hits = find_module.find(kin_vault, query="Ada", mode="keyword", limit=10)
+
+    by_path = {hit.path: hit for hit in hits}
+    ended, current = by_path[BIRCH].as_dict()["graph"], by_path[CEDAR].as_dict()["graph"]
+    assert (ended["relation_type"], ended["history"]) == ("kin_of", True)
+    assert current["relation_type"] == "kin_of" and "history" not in current
+    assert [hit.path for hit in hits].index(CEDAR) < [hit.path for hit in hits].index(BIRCH)
+
+
+def test_an_ended_relation_corroborates_no_referent_of_the_present(kin_vault) -> None:
+    facts = referent_runtime._edge_facts(
+        kin_vault, anchors=[ADA], entity_paths=frozenset({BIRCH, CEDAR}), graph=True, anchor_cap=10,
+    )
+
+    assert {fact.candidate_path for fact in facts if fact.typed} == {CEDAR}

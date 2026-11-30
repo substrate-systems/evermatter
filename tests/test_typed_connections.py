@@ -490,6 +490,35 @@ def test_a_governed_caller_keeps_a_graph_pointer_without_a_quote(
     assert [(item.path, item.why) for item in items] == [(report, "supersedes (inbound)")]
 
 
+def test_a_connection_to_an_ended_relation_is_a_pointer_marked_as_history(
+    vault: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seed = "Knowledge Base/Entities/People/Calibration Coordinator.md"
+    former = _page(vault, "former-relative", body=UNRELATED)
+    current = _page(vault, "current-relative", body=UNRELATED)
+    _write(
+        vault, seed,
+        "---\ntype: entity\nentity_type: person\nstatus: active\n---\n\n# Calibration Coordinator\n\n" + LEAD_BODY
+        + f"\n## Claim\n\n- id: former\n- relations: kin_of: [[{former.removesuffix('.md')}]]\n- until: 2020-06-30\n\n"
+        "The coordinator was a relative of the former contact.\n"
+        + f"\n## Claim\n\n- id: current\n- relations: kin_of: [[{current.removesuffix('.md')}]]\n\n"
+        "The coordinator is a relative of the current contact.\n",
+    )
+    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "anchors")
+    _built(vault).close()
+    lexstore.ensure_fresh(vault)
+    _warm_resolver(monkeypatch)
+
+    with request_scope(owner_principal(surface="library")):
+        packet = working_set_runtime.serve(
+            vault, turn="Tell me about the Calibration Coordinator", anchor=seed, max_chars=6000,
+        )
+
+    pointers = {pointer["ref"]: pointer for pointer in packet["pointers"]}
+    assert pointers[former]["history"] is True
+    assert "history" not in pointers[current]
+
+
 @pytest.fixture
 def graph_reason_pages(vault: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[str, str]:
     seed = "Knowledge Base/Entities/People/Calibration Coordinator.md"

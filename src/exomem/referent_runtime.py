@@ -115,6 +115,9 @@ def _edge_facts(
     for neighbor in index.neighbors_for(
         anchors[: max(0, anchor_cap)], keep=keep, resolver=resolver
     ):
+        if neighbor.history:
+            # A relation that has ended corroborates no referent of the present.
+            continue
         if neighbor.other_rel in entity_paths:
             facts.add(
                 EdgeFact(

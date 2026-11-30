@@ -10,6 +10,7 @@ decides an ended unit or edge calls it, so the readers cannot drift apart.
 
 from __future__ import annotations
 
+import calendar
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date, timedelta
@@ -22,6 +23,7 @@ PACK = "date-precisions.yaml"
 #: The unit date rows that carry a precision: the unit language fixes them, with their precision rows.
 # nosemgrep: ep-word-set -- the two date rows of the unit language, fixed by its spec, not vocabulary.
 DATE_ROWS = ("as_of", "until")
+_START_ROW = DATE_ROWS[0]
 _KEYS = tuple(key for row in DATE_ROWS for key in (row, f"{row}_precision"))
 #: How much of a date is known. Each is implemented in `history_start`.
 # nosemgrep: ep-word-set -- the closed grains of an ISO calendar date, fixed by the calendar.
@@ -102,6 +104,26 @@ def history_start(until: object, precision: object = None) -> date | None:
     return None if ended == date.max else ended + timedelta(days=1)
 
 
+def expected_date(row: str, value: object, precision: object) -> date | None:
+    """The date a row that names a whole month or year should carry, or None when it names a day.
+
+    A start (`as_of`) is the first day of its period and an end (`until`) is the last, so a unit says
+    "ended in 2021" with `until: 2021-12-31` and `until_precision: year`. The precision and the date
+    still decide history as written; a reader that finds them apart warns the author with this date.
+    """
+    try:
+        given = date.fromisoformat(str(value)[:10])
+    except ValueError:
+        return None
+    grain = precisions()[effective(precision)].grain
+    if grain == "day":
+        return None
+    if row == _START_ROW:
+        return given.replace(month=1, day=1) if grain == "year" else given.replace(day=1)
+    month = 12 if grain == "year" else given.month
+    return given.replace(month=month, day=calendar.monthrange(given.year, month)[1])
+
+
 def is_history(until: object, precision: object, today: date) -> bool:
     """Whether a unit or edge that ends at `until`, to `precision`, is history on `today`."""
     start = history_start(until, precision)
@@ -114,3 +136,15 @@ def stated(unit: object) -> dict[str, str]:
     A precision that is absent stays absent here; a reader that shows a date applies `effective`.
     """
     return {key: value for key in _KEYS if (value := getattr(unit, key, None))}
+
+
+def record(unit: object, today: date) -> dict[str, object]:
+    """What a reader serves of a unit's dates: the stated rows, and `history: True` once its end has passed.
+
+    Every reader that serves a relation authored by a unit copies this, so none of them decides an
+    ended edge itself.
+    """
+    out: dict[str, object] = dict(stated(unit))
+    if is_history(getattr(unit, "until", None), getattr(unit, "until_precision", None), today):
+        out["history"] = True
+    return out

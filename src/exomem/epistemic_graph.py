@@ -497,6 +497,11 @@ class GraphEdge:
         }
 
 
+def edge_is_history(edge: Mapping[str, Any]) -> bool:
+    """Whether `GraphView.edge` marked this edge as ended: its authoring unit's `until` has passed."""
+    return (edge.get("metadata") or {}).get("history") is True
+
+
 @dataclass(frozen=True)
 class GraphNeighbor:
     """One typed edge touching a find-lane seed, resolved to file endpoints.
@@ -512,6 +517,8 @@ class GraphNeighbor:
     direction: str
     plain_link: bool
     relation_label: str | None = None
+    #: The authoring unit has ended: a reader marks the edge history and does not count it as current.
+    history: bool = False
 
     @property
     def typed(self) -> bool:
@@ -10597,6 +10604,7 @@ class EpistemicGraphIndex:
                                     if definition
                                     else None
                                 ),
+                                history=edge_is_history(edge),
                             ),
                         )
                     )
@@ -10863,7 +10871,7 @@ class EpistemicGraphIndex:
                 return
             paths.add(page)
             facts = edge.get("metadata") or {}
-            ended = facts.get("history") is True
+            ended = edge_is_history(edge)
             held = provenance.get(page)
             # The first admitted match owns page provenance. A current edge replaces an ended one, so
             # a page with both is not described by the relation that has ended.
@@ -17318,9 +17326,7 @@ class GraphView:
                     **({"block_kind": unit.kind} if unit.form == "rich" else {}),
                 )
                 # A unit's relation takes the unit's dates; its end makes the edge history, by the shared rule.
-                metadata.update(date_precision.stated(unit))
-                if unit.until and date_precision.is_history(unit.until, unit.until_precision, date.today()):
-                    metadata["history"] = True
+                metadata.update(date_precision.record(unit, date.today()))
             row = {
                 **row,
                 "relation_type": resolution.canonical,
