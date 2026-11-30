@@ -249,6 +249,11 @@ def test_a_long_subject_title_reaches_the_refresh_call_whole(vault: Path, monkey
     assert reply["args"]["conversation"] == {"focus": LONG_TITLE}
     assert len(reply["say"]) <= read_next_action.MAX_CHARS
 
+    # A turn too long to repeat in `args` leaves them out, so the text must not send the agent to them.
+    long_turn = turn + " Some background on the course." * 40
+    reply = _activate_within(vault, 50, caller=MCP_OWNER, max_chars=8000, turn=long_turn)[0]["next_action"]
+    assert reply["state"] == "task_refresh" and "args" not in reply and "args" not in reply["say"]
+
 
 @pytest.mark.parametrize(
     ("stage", "block"),

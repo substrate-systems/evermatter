@@ -301,11 +301,16 @@ def _follow_up(packet: Mapping[str, Any], selected: str, turn: str) -> dict[str,
     blocks = _cut_blocks(packet)
     activate = capabilities.active_call_text("activate_context", {})
     search = capabilities.active_call_text("search_memory", {})
-    # Quoted titles, shorter and shorter; then a pointer to `args`; then no subject text at all. `args` keeps them whole.
+    # A long turn is repeated by the agent from its own copy, never sent twice, so a refresh then carries no `args`.
+    # A search needs no turn when it has subjects.
+    short_turn = bool(turn.strip()) and len(turn) <= _ARGS_TURN_MAX_CHARS
+    has_args = short_turn or (selected != "task_refresh" and bool(focus))
+    # Quoted titles, shorter and shorter; then a pointer to `args`, only when the reply carries them; then no subject
+    # text at all.
     namings = [
         ", ".join(json.dumps(_shortened(subject, limit), ensure_ascii=False) for subject in subjects)
         for limit in (_SUBJECT_MAX_CHARS, 40, 24)
-    ] + ["the subjects in its args", ""] if focus else [""]
+    ] + (["the subjects in its args"] if has_args else []) + [""] if focus else [""]
     for named in namings:
         if selected == "task_refresh":
             text = (
@@ -323,8 +328,7 @@ def _follow_up(packet: Mapping[str, Any], selected: str, turn: str) -> dict[str,
     if len(text) > MAX_CHARS:
         raise ValueError("next-action prose exceeds its protocol bound")
     follow_up: dict[str, Any] = {"say": text}
-    # A long turn is repeated by the agent from its own copy, never sent twice.
-    if turn.strip() and len(turn) <= _ARGS_TURN_MAX_CHARS:
+    if has_args:
         if selected == "task_refresh":
             arguments: dict[str, Any] = {"turn": turn, "trigger": "task_refresh"}
             if focus:
