@@ -1,0 +1,338 @@
+"""The newest released rows of one Records collection, read within a bound, for recall's `records` block.
+
+One job: read at most a handful of rows of one collection in a stated order, or say why none were read. The block
+that serves them (`records_digest`) decides which collections to ask and how the answer reads.
+
+A store-held collection is read through one `ReadSession` the caller owns, never a collection writer. Its rows come
+from the query engine, so they pass the engine's own admission and release and equal the first page of the call the
+block names. A collection that releases its rows one at a time (`LookupAdmission.uniform` false) is not read: the
+engine would admit every row of it first, and a reason that never mentions size cannot hint at a withheld row.
+A file collection is read through the governed Records query under a wall-clock bound.
+
+The order is the first of these a collection has: the declared `subject.order` date, the date a declared index
+leads with, its only date field. The query engine orders a store collection only by a field its published projection
+holds, so a date no declared index covers cannot order it. A store collection with none is read by last write
+(`updated_txn`), newest first, and only while it is small enough to order whole (`scan_rows`); a file collection with
+none is not read. A collection whose order field is covered by an index it does not lead is read only while it is
+small enough to scan. Nothing here knows a field
+name or a state value: the collection's own schema decides.
+
+Each row shows its natural key, then its declared non-link scalar fields in schema order. Whatever the caller may not
+read is never selected, shown, counted or used to order. When the key holds a link field or a withheld part, a row
+of a hashed-key collection shows its record ref in place of the key; under the ordered scheme the ref would spell
+the key, so the collection is not read. Link fields are left out, so recall needs no link projection.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import itertools
+import json
+import logging
+import os
+from contextlib import closing
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import Any, NamedTuple
+
+from . import item_keys, request_budget, structured_collections
+from .collection_store import derived_rows, index_migrations
+from .query_engine import typed_rows, typed_sql, validation
+from .query_engine.errors import QueryError
+from .working_set_state import bounded_statement
+
+log = logging.getLogger(__name__)
+
+READY, PARTIAL, HEADER, UNAVAILABLE = "ready", "partial", "header", "unavailable"
+#: The order token of a collection read by last write: not a field name, so no schema field can collide with it.
+LAST_CHANGE = "<last change>"
+#: A total past this many rows is stated as unknown, never counted whole.
+COUNT_CAP = 10_000
+#: At most this many fields ride a row, and a value or a key is cut to these lengths (link-safe).
+MAX_FIELDS = 12
+VALUE_CHARS = 80
+KEY_CHARS = 120
+
+# The reasons a collection is not read, each as a sentence the agent can repeat. None names a size except `TOO_LARGE`.
+ROWS_NOT_READ = "Its rows are not read here."
+TOO_LARGE = "It is too large to read within recall's time bound."
+NO_ORDER = "It has no date to order its rows by."
+KEY_NOT_SHOWN = "Its row keys cannot be shown here."
+BUILDING = "Its index is still being built."
+UNREADABLE = "It could not be read this time."
+BUSY = "The store's readers were busy."
+TIMED_OUT = "The read ran out of time."
+
+# The field types the item schema fixes, not vocabulary: a collection's own declaration says which field holds a date.
+# nosemgrep: ep-word-set -- the date field types the item schema fixes
+_DATE_TYPES = frozenset({"date", "datetime"})
+
+
+class Row(NamedTuple):
+    """One row as served: its natural key or its record ref, its last write time, its readable values in order."""
+
+    key: str | None
+    ref: str | None
+    changed: str | None
+    values: tuple[tuple[str, Any], ...]
+
+
+@dataclass(frozen=True, slots=True)
+class Read:
+    """What one collection's read found. A header or unavailable read carries a reason and no rows.
+
+    ``total`` is the exact number of rows the caller may read, or None when it was not counted (`more_than` then
+    says how far a bounded count got). ``fields_left`` counts the readable fields no row shows.
+    """
+
+    state: str
+    title: str = ""
+    reason: str = ""
+    order: str | None = None
+    rows: tuple[Row, ...] = ()
+    total: int | None = None
+    more_than: int | None = None
+    fields_left: int = 0
+    #: Whether the query engine served the rows, so a version-1 query reads the same page; a file read has no such call.
+    engine: bool = False
+
+
+def _now() -> dt.datetime:
+    return dt.datetime.now(dt.UTC)
+
+
+def read_store(session, collection_id: str, *, rows: int, scan_rows: int) -> Read:
+    """The newest ``rows`` of a store-held collection, or the reason none were read.
+
+    A collection the caller may not read raises `QueryError` COLLECTION_NOT_FOUND, which the caller leaves out.
+    Any other refusal, such as a spent deadline, propagates to the caller, which reports it as the entry's state.
+    """
+    lookup = session.admit_lookup(collection_id, visit_rows=False)
+    manifest, plan = lookup.manifest, lookup.plan
+    title = manifest.title
+    if not lookup.uniform:
+        return Read(HEADER, title, ROWS_NOT_READ)
+    scheme = session.connection.execute(
+        "SELECT item_key_scheme FROM collections WHERE collection_id=?", (collection_id,)).fetchone()
+    scheme = scheme[0] if scheme is not None else None
+    fields = manifest.schema.fields
+    natural = manifest.schema.natural_key
+    # The key shows as text only while every part of it is a readable plain value; otherwise the ref stands for it,
+    # and only a hashed key makes a ref that spells nothing (an ordered one spells the key it replaces).
+    by_ref = any(_is_link(fields[name]) for name in natural) or plan.natural_key_withheld
+    if plan.item_key_withheld or (by_ref and scheme != item_keys.HASHED_V1):
+        return Read(HEADER, title, KEY_NOT_SHOWN)
+    key_parts = () if by_ref else tuple(natural)
+    shown, fields_left = _shown(manifest, plan, key_parts)
+    ready = index_migrations.ready_plan(session.connection, collection_id)
+    if ready is None:
+        return Read(UNAVAILABLE, title, BUILDING)
+    order = _order_field(manifest, ready)
+    as_of = _now().isoformat()
+    if order is None:
+        return _by_last_write(session, lookup, shown, key_parts, by_ref, rows, scan_rows, fields_left)
+    select = (*key_parts, *shown, *(("item_key",) if by_ref else ()))
+    query = _query(collection_id, lookup, select, order, rows)
+    known = None
+    if typed_sql.compile_rows(query, ready, as_of=as_of).usable_index is None:
+        known = _scan_count(session, lookup, scan_rows)
+        if known is None:
+            return Read(HEADER, title, TOO_LARGE)
+    page = typed_rows.execute_rows(session.admit_query(query, as_of=as_of))
+    served = tuple(_row(collection_id, record, key_parts, shown, by_ref) for record in page.rows)
+    read = Read(READY, title, order=order, rows=served, fields_left=fields_left, engine=True)
+    return _totalled(session, lookup, read, has_more=page.has_more, known=known)
+
+
+def _is_link(spec) -> bool:
+    return spec.type == "link" or spec.references is not None
+
+
+def _shown(manifest, plan, key_parts: tuple[str, ...]) -> tuple[tuple[str, ...], int]:
+    """The readable non-link scalar fields in schema order beyond the key, the first `MAX_FIELDS`, and how many were left out."""
+    eligible = [name for name, spec in manifest.schema.fields.items()
+                if spec.type in structured_collections.NON_LINK_SCALAR_TYPES and spec.references is None
+                and name not in key_parts and plan.admits_path(name)]
+    return tuple(eligible[:MAX_FIELDS]), max(0, len(eligible) - MAX_FIELDS)
+
+
+def _order_field(manifest, ready) -> str | None:
+    """The date field the newest rows are ordered by, or None when the collection has none to order by.
+
+    A store-held collection's engine orders only by a field its ready projection holds (an index key), so it passes
+    ``ready``; a file collection passes None and may order by any date field. None sends a store collection to last write.
+    """
+    fields = manifest.schema.fields
+    projected = None if ready is None else {scalar.field for scalar in ready.scalars}
+
+    def dated(name: str | None) -> bool:
+        spec = fields.get(name) if name is not None else None
+        return spec is not None and spec.type in _DATE_TYPES and spec.references is None
+
+    def orderable(name: str | None) -> bool:
+        return dated(name) and (projected is None or name in projected)
+
+    subject = manifest.subject
+    if subject is not None and orderable(subject.order):
+        return subject.order
+    for index in () if ready is None else ready.indexes:
+        if index.keys and dated(index.keys[0].field):
+            return index.keys[0].field
+    only = [name for name in fields if dated(name)]
+    return only[0] if len(only) == 1 and orderable(only[0]) else None
+
+
+def _query(collection_id: str, lookup, select: tuple[str, ...], order: str, limit: int):
+    """The version-1 query the block's call repeats: the newest rows by ``order``, the engine's own tie-break."""
+    raw = {"version": 1, "select": list(select), "order_by": [{"field": order, "direction": "desc"}],
+           "page": {"limit": limit}}
+    declaration = typed_rows.declaration(lookup.manifest, lookup.basis, item_key_withheld=lookup.plan.item_key_withheld)
+    result = validation.normalize_query(raw, declarations={collection_id: declaration}, collection=collection_id)
+    if result.findings:
+        raise QueryError("QUERY_UNAVAILABLE", "the block's own query was refused")
+    return result.query
+
+
+def _scan_count(session, lookup, scan_rows: int) -> int | None:
+    """The rows of the collection when it holds at most ``scan_rows``, counted from the index only; else None."""
+    found = _counted(session, lookup, scan_rows + 1)
+    return found if found <= scan_rows else None
+
+
+def _counted(session, lookup, cap: int) -> int:
+    """The rows of the collection, counting no further than ``cap``."""
+    with closing(session.connection.execute(
+            f"SELECT count(*) FROM (SELECT 1 FROM {lookup.source.items} WHERE collection_id=? LIMIT ?)",  # noqa: S608
+            (lookup.collection_id, cap))) as cursor:
+        found = cursor.fetchone()[0]
+    session.charge_visits(found)
+    return found
+
+
+def _totalled(session, lookup, read: Read, *, has_more: bool, known: int | None = None) -> Read:
+    """``read`` with its total: exact when the rows served are all there is or a bounded count was already made.
+
+    Every row of a uniform collection is released alike, so a count of its rows is exact. A count the deadline cuts,
+    or one that passes `COUNT_CAP`, leaves the rows served and the total unknown: a partial read, never a zero.
+    """
+    if known is not None or not has_more:
+        return replace(read, total=known if known is not None else len(read.rows))
+    if lookup.source is not derived_rows.STORE:
+        return replace(read, state=PARTIAL)
+    try:
+        found = _counted(session, lookup, COUNT_CAP + 1)
+    except QueryError as error:
+        session.check()  # a spent session fails every later read; one that only failed here keeps its rows
+        log.debug("records digest: the total of %s was not counted: %s", lookup.collection_id, error)
+        return replace(read, state=PARTIAL)
+    if found > COUNT_CAP:
+        return replace(read, state=PARTIAL, more_than=COUNT_CAP)
+    return replace(read, total=found)
+
+
+def _by_last_write(session, lookup, shown, key_parts, by_ref, rows, scan_rows, fields_left) -> Read:
+    """The newest rows by their last write, for a collection that declares no date; only while it is small."""
+    title = lookup.manifest.title
+    if lookup.source is not derived_rows.STORE:
+        return Read(HEADER, title, NO_ORDER)
+    total = _scan_count(session, lookup, scan_rows)
+    if total is None:
+        return Read(HEADER, title, TOO_LARGE)
+    with closing(session.connection.execute(
+            "SELECT i.row_id,i.item_key,t.committed_at FROM items i JOIN txns t ON t.txn_id=i.updated_txn "
+            "WHERE i.collection_id=? ORDER BY i.updated_txn DESC,i.item_key ASC LIMIT ?",
+            (lookup.collection_id, rows))) as cursor:
+        found = cursor.fetchall()
+    session.charge_visits(len(found))
+    served = []
+    for row_id, raw_key, committed in found:
+        record = dict(session.lookup_values(lookup.collection_id, row_id, (*key_parts, *shown)))
+        if by_ref:
+            record["item_key"] = typed_rows.decode_item_key(lookup.layout, raw_key)
+        served.append(_row(lookup.collection_id, record, key_parts, shown, by_ref, changed=str(committed)))
+    return Read(READY, title, order=LAST_CHANGE, rows=tuple(served), total=total, fields_left=fields_left)
+
+
+def _row(collection_id: str, record: dict[str, Any], key_parts, shown, by_ref: bool, *, changed: str | None = None) -> Row:
+    """One served row from the values the read selected; a null value is left out, so absence reads as not recorded."""
+    key = ref = None
+    if by_ref:
+        ref = structured_collections.record_ref(collection_id, record["item_key"])
+    else:
+        parts = [record.get(name) for name in key_parts]
+        text = " · ".join(str(part) for part in parts if part is not None)
+        key = bounded_statement(text, KEY_CHARS) if text else None
+    values = tuple((name, _value(record[name])) for name in shown if record.get(name) is not None)
+    return Row(key, ref, changed, values)
+
+
+def _value(value: Any) -> Any:
+    """A value as served: a string cut link-safe, a number or boolean as it is, anything else as compact JSON."""
+    if isinstance(value, bool) or isinstance(value, int | float):
+        return value
+    if isinstance(value, str):
+        return bounded_statement(value, VALUE_CHARS)
+    return bounded_statement(json.dumps(value, ensure_ascii=False, separators=(",", ":")), VALUE_CHARS)
+
+
+def read_file(vault_root: Path, path: str, *, rows: int, scan_rows: int, seconds: float) -> Read | None:
+    """The newest ``rows`` of a file collection by its date, or the reason none were read; None leaves it out.
+
+    The collection is read through the governed Records query, which releases only what the caller may read, under a
+    wall-clock bound of ``seconds``. A directory of item files is counted first, so a large one is never opened.
+    """
+    from . import record_governance
+
+    try:
+        manifest = structured_collections.load_manifest(vault_root, path)
+    except Exception:  # noqa: BLE001 - a manifest that cannot be read leaves the collection out
+        log.debug("records digest: manifest of %s could not be read", path, exc_info=True)
+        return None
+    if manifest.semantic_profile != "records":
+        return None
+    title = manifest.title
+    order = _order_field(manifest, None)
+    if order is None:
+        return Read(HEADER, title, NO_ORDER)
+    if _directory_exceeds(vault_root, manifest, scan_rows):
+        return Read(HEADER, title, TOO_LARGE)
+    try:
+        with request_budget.bound_to(seconds) as budget, request_budget.checking(request_budget.ReadCheckpoint(budget)):
+            result = record_governance.query_collection(
+                vault_root, manifest, semantic_profile="records", sort_by=order, descending=True, limit=rows,
+                # No vault-wide link index is built to serve an optional block (see the query's own docstring).
+                late_link_projection=True)
+    except request_budget.ReadBudgetExhausted:
+        return Read(UNAVAILABLE, title, TIMED_OUT)
+    except structured_collections.CollectionError as error:
+        return None if error.code == "COLLECTION_NOT_FOUND" else Read(UNAVAILABLE, title, UNREADABLE)
+    except Exception:  # noqa: BLE001 - an optional block's read failure is its entry's state, never the request's
+        log.debug("records digest: %s could not be read", path, exc_info=True)
+        return Read(UNAVAILABLE, title, UNREADABLE)
+    natural = manifest.schema.natural_key
+    key_parts = () if any(_is_link(manifest.schema.fields[name]) for name in natural) else tuple(natural)
+    eligible = tuple(name for name, spec in manifest.schema.fields.items()
+                     if spec.type in structured_collections.NON_LINK_SCALAR_TYPES and spec.references is None
+                     and name not in key_parts)
+    shown = eligible[:MAX_FIELDS]
+    served = []
+    for record in result.rows:
+        # A part the caller may not read is absent from the row, so the key is shown only when every part is there.
+        parts = key_parts if all(record.get(name) is not None for name in key_parts) else ()
+        served.append(_row(manifest.collection_id, record, parts, shown, False))
+    return Read(READY, title, order=order, rows=tuple(served), total=int(result.total_matched),
+                fields_left=max(0, len(eligible) - MAX_FIELDS))
+
+
+def _directory_exceeds(vault_root: Path, manifest, scan_rows: int) -> bool:
+    """Whether a directory of item files holds more than ``scan_rows`` entries; a single file is bounded by the wall clock."""
+    if manifest.storage.strategy != "markdown-items":
+        return False
+    source = Path(vault_root) / manifest.storage.source
+    try:
+        if not source.is_dir():
+            return False
+        with os.scandir(source) as entries:
+            return sum(1 for _ in itertools.islice(entries, scan_rows + 1)) > scan_rows
+    except OSError:
+        return False

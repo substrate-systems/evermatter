@@ -157,6 +157,10 @@ class WallDeadline(Deadline):
             return QueryError("QUERY_TIMEOUT", "the read passed its wall-clock bound")
         return None
 
+    def seconds_left(self) -> float:
+        """Wall-clock seconds before the instant, for a read that holds no session (a file collection)."""
+        return max(0.0, self._until - time.monotonic())
+
 
 class _QueryCheckpoint(request_budget.ReadCheckpoint):
     waits_for_store_locks = True
@@ -737,6 +741,10 @@ class SharedSnapshot:
     free for the caller's own queries, and the deadline that bounds opening and reading is shared. A refusal to open
     is remembered, so a later block reports the same refusal without asking the store again. Close it when the
     request ends; nothing is opened before the first read, so a request that reads nothing costs nothing.
+
+    Every engine query (`ReadSession.admit_query`) of the request must run inside one `session`: a query's temporary
+    tables are named by its ordinal within its session, and ending a session does not drop them, so a second session
+    that admits a query on the same snapshot would meet the first one's tables.
     """
 
     def __init__(self, store_path: Path, *, limits: QueryLimits, deadline: Deadline, leave_free: int = 1) -> None:
