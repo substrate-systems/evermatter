@@ -127,7 +127,7 @@ An edit that names its row by record id or natural key SHALL carry no item-versi
 
 #### Scenario: An outside edit during the write refuses the save and keeps it
 
-- **WHEN** a guard-free update has read a file-backed row
+- **WHEN** the writer of a guard-free update has read a file-backed row inside its commit
 - **AND** an edit from outside Evermatter changes that file before the writer replaces it
 - **THEN** the writer's own file check refuses the update uncommitted
 - **AND** the outside edit is unchanged, and the refused update is kept

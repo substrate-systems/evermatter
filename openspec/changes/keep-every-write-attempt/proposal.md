@@ -20,12 +20,12 @@ The operator's requirements (2026-11-30) are:
 - Check unknown fields, required fields and the named row against the served snapshot before a save queues, when no open save in any scope could change the answer.
 - Let `edit_record` and `edit_plan_item` name a row by its versioned id, its stable id or a single-field natural key. For the last two, the writer binds the current version inside its commit, and edits land field by field with the later write winning. Add and edit replies carry the stable id and `id`.
 - Store a keyed save's arguments on its idempotency claim until the outcome is known. A dead-owner sweep settles an `executing` claim whose process died, by the commit evidence first and then by a target check that each operation's declared effect kind defines.
-- Add redeem as the operation `review.redeem_save` of `manage_memory`. It takes a reference and field overrides, validates the merged call with the tool's own rules and runs it once as the target command, under that command's own guards. It never queues.
+- Add redeem as the operation `review.redeem_save` of `manage_memory`. It takes a reference and field overrides, validates the merged call with the tool's own rules and runs it once as the target command, under that command's own guards. It never queues. A redeemed edit applies only to the version that it was kept on; when the target changed since, the redeem writes nothing and shows the current values.
 - Leave rows whose outcome is unknown to the owner. An agent prepares a settlement or a dismissal through `decide_review_item`. Only the person completes it, on the personal confirmation page or with the local command.
 - Let a later successful save to the same target supersede a kept row, found by one indexed point lookup.
 - Pin the staged bytes of a failed file. A busy capture that stored some files says "Partly saved" and redeems only the rest.
 - Put a one-line notice on every owner reply from the serving process, reads included. It counts failed saves and saves not confirmed, and names no title.
-- Bound kept rows with a row cap and a byte cap per caller scope. At either cap, the reply says that the input was not kept.
+- Bound kept rows with a row cap and a byte cap per caller scope (by default 64 rows and 64 MiB) and a total per cell (256 rows and 256 MiB). At any cap, the reply says that the input was not kept. Pending an operator decision, a Cloud cell deletes kept content 30 days after it was kept until the person's review exists there, and says "kept until <date>"; personal installs keep it until dismissed.
 - Repair a Records or Planning scalar whose conversion is exact. Report the repair as `coerced` in the reply.
 - Name every failing field when a typed tool refuses a call, not only the first.
 - On Cloud cells, keep refused saves, redeem and supersede from the start. Hold the notice, the wait, the new snapshot checks, settlement and dismissal behind one Cloud switch until the gateway can confirm the person's decision.
@@ -34,7 +34,7 @@ The operator's requirements (2026-11-30) are:
 
 ### Modified Capabilities
 
-- `busy-write-intake` owns kept rows, the commit-or-fail wait, open receipts for uncertain outcomes, snapshot checks before queueing, claim custody, the dead-owner sweep, redeem, the owner's settlement and dismissal, supersede by target, pinned holds, the notice and the caps.
+- `busy-write-intake` owns kept rows, the commit-or-fail wait, open receipts for uncertain outcomes, snapshot checks before queueing, claim custody, the dead-owner sweep, redeem, the owner's settlement and dismissal, supersede by target, pinned holds, the notice, the caps and the Cloud expiry.
 - `records` owns exact scalar coercion, edit identity for Records, the guard-free `record_memory` update and the ids in Records replies.
 - `planning` owns edit identity for plan items, the guard rule of Planning mutations and the ids in plan item replies.
 - `command-surface` owns the typed refusal that names every failing field.
