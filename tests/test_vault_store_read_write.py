@@ -16,6 +16,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from contextvars import copy_context
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from hard_kill import KILLED, kill_self
@@ -29,7 +30,7 @@ from test_vault_store_migration import (  # noqa: F401
     vault,
 )
 
-from exomem import commands, epistemic_graph, reserved_paths, semantic_contract, state_migration
+from exomem import commands, epistemic_graph, reserved_paths, semantic_contract, state_migration, working_set
 from exomem import vault as vault_module
 from exomem.cli_ops import OpError
 from exomem.collection_store import connection
@@ -143,6 +144,26 @@ def test_store_drain_relinks_earlier_prose_as_entity_names_change(stored, writer
     put_and_compare(other, entity("Quartz Archive", "TM Services"), [(notes[0][0], f"file:{original}")])
     put_and_compare(original, entity("Brass Registry", ""), [(notes[1][0], f"file:{other}")])
     put_and_compare(other, entity("Quartz Archive", "TM Services", status="retired"), [])
+
+
+def test_a_store_an_older_build_set_up_serves_an_entitys_mentions_before_its_owner_pass(stored, writer):
+    """A store that an older build set up has no name-mention index until its owner pass creates it.
+    A connections read that named that index failed on every such store."""
+    entity = "Knowledge Base/Entities/Libraries/Flint Registry.md"
+    note = "Knowledge Base/Notes/Registry use.md"
+    write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "test", puts=(
+        write.PagePut(entity, b"---\ntitle: Flint Registry\ntype: entity\nentity_type: library\nstatus: active\n---\n"),
+        write.PagePut(note, b"---\ntitle: Registry use\ntype: insight\n---\n\nFlint Registry logged the change.\n"),
+    )))
+    with writer.handle.transaction() as tx:
+        tx.execute("DROP INDEX idx_graph_name_mentions")
+    by_path = {path: SimpleNamespace(status="active", ref=path, title=path) for path in (entity, note)}
+
+    served = working_set.read_connections(stored, [entity], by_path=by_path, visible=None, per_seed=1)
+
+    assert {seed: [(item.target_path, item.origin) for item in listed] for seed, (listed, _omitted) in served.items()} == {
+        entity: [(note, "name_mention")],
+    }
 
 
 @pytest.mark.parametrize("related, linked", [

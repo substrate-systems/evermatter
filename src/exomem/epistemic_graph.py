@@ -3573,7 +3573,7 @@ class EpistemicGraphIndex:
             "CREATE INDEX IF NOT EXISTS idx_graph_edges_dst_page ON graph_edges(dst_page_key)"
         )
         conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_graph_name_mentions "
+            f"CREATE INDEX IF NOT EXISTS {_NAME_MENTIONS_INDEX} "
             "ON graph_edges(dst_page_key, source_path) "
             f"WHERE origin = '{relation_registry.NAME_MENTION_ORIGIN}'"
         )
@@ -10987,6 +10987,8 @@ class EpistemicGraphIndex:
             }
             if derived_per_seed > 0:
                 pinned = store_read.request_memo(self.vault_root) is not None
+                # Read once, in the read's own transaction, so the seeks name only an index its schema holds.
+                pin = _has_index(conn, _NAME_MENTIONS_INDEX)
                 want = derived_per_seed + 1
                 pages = sorted(set(seed_rel_by_key.values()))
                 # One more than the bound tells a seed that went past it.
@@ -10995,7 +10997,7 @@ class EpistemicGraphIndex:
                     ("inbound", {_file_key(page): page for page in pages}),
                 ):
                     found, stopped = _seek_admitted(
-                        functools.partial(_derived_neighbour_pages, conn, direction, size=want),
+                        functools.partial(_derived_neighbour_pages, conn, direction, size=want, pin=pin),
                         functools.partial(
                             _derived_neighbours_seen, seed_of, _serves, view if pinned and keep is not None else None
                         ),
@@ -12850,12 +12852,24 @@ def edge_columns(alias: str = "e") -> str:
 EDGE_COLUMNS = edge_columns()
 
 
+#: The partial index that holds the derived mention rows in neighbour order, by the page key they land on.
+_NAME_MENTIONS_INDEX = "idx_graph_name_mentions"
+
+
+def _has_index(conn: sqlite3.Connection, name: str) -> bool:
+    """Whether the schema that `conn` reads holds the index `name`.
+
+    A store that an older build set up lacks a newer index until its owner pass creates it.
+    """
+    return conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?", (name,)).fetchone() is not None
+
+
 def derived_edge_sql(alias: str = "e") -> str:
     """SQL that is true for an edge derived from the vault's Entity names, not written in its page."""
     # The derived origins are closed, schema-checked identifiers, so they can be quoted inline.
     origins = sorted(relation_registry.DERIVED_ORIGINS)
     if len(origins) == 1:
-        # SQLite uses the partial index `idx_graph_name_mentions` for an equality, never for an IN list.
+        # SQLite uses the partial index `_NAME_MENTIONS_INDEX` for an equality, never for an IN list.
         return f"{alias}.origin = '{origins[0]}'"
     return f"{alias}.origin IN ({', '.join(f'{origin!r}' for origin in origins)})"
 
@@ -18551,20 +18565,21 @@ _VIEW_ROW_FLOOR = 64
 
 
 def _derived_neighbour_pages(
-    conn: sqlite3.Connection, direction: str, last: dict[str, tuple[Any, ...] | None], *, size: int,
+    conn: sqlite3.Connection, direction: str, last: dict[str, tuple[Any, ...] | None], *, size: int, pin: bool,
 ) -> dict[str, list[tuple[Any, ...]]]:
     """Each seed's next `size` derived edges in one direction after the last row read for it, in neighbour order.
 
     An edge derives from its own page's text and lands on its target's page key, so each seed reads one
     index range. A row is `neighbors_for`'s (source path, rowid, seed key, other path, edge columns), with
-    no other path when no node holds that end.
+    no other path when no node holds that end. `pin` says the schema holds `_NAME_MENTIONS_INDEX`.
     """
     column, seed_end, other_end = (
         ("source_path", "src_key", "dst_key") if direction == "outbound" else ("dst_page_key", "dst_key", "src_key")
     )
     # With planner statistics the page-key index can win and sort every mention of an Entity; this partial
-    # index holds the rows of the one derived origin in neighbour order.
-    indexed = "" if direction == "outbound" else " INDEXED BY idx_graph_name_mentions"
+    # index holds the rows of the one derived origin in neighbour order. Without it the same rows are read,
+    # only slower.
+    indexed = f" INDEXED BY {_NAME_MENTIONS_INDEX}" if direction == "inbound" and pin else ""
     seeks = [[key, *(("", 0) if row is None else row[:2])] for key, row in last.items()]
     pages: dict[str, list[tuple[Any, ...]]] = {}
     for seek_key, *row in conn.execute(
