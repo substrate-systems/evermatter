@@ -53,30 +53,35 @@ just in time, instead of free-text labels spread over every person page.
   for it; neither option builds it.
 - A data migration without the owner's confirmation.
 
-## Decision 1, for the owner: where the identity lives
+## Decision 1: where the identity lives (decided: option A)
 
-### Option A: a page field on the owner's person page (recommended)
+### Option A: a page field on the owner's own page (chosen)
 
-The owner's person page carries `self: true`. The core `page-fields` pack
+The owner's own page carries `self: true`. The core `page-fields` pack
 declares the field with a new closed role, `identity`. Code reads the role, not
 the key.
 
-- The create-entity writer and `edit_note` accept the field only on a person
-  page. A write that would give a second live page the field is refused, and
+- The owner need not be a person. A company that runs a vault marks its
+  organization page. An entity type allows the mark when its registry entry
+  sets the closed attribute `self_identity: true`; the core pack sets it on
+  `person` and `organization`. Code reads the attribute, never a type key.
+- The create-entity writer and `edit_note` accept the field only on a page of
+  such a type. A write that would give a second live page the field is refused, and
   the refusal names the page that holds it.
 - When two live pages carry it after an outside edit or a sync conflict,
   Evermatter reports the identity as `ambiguous` and raises an upkeep finding
   that names both pages. It never picks one.
 - The context catalogue indexes the field as it indexes `stance: true`, so a
   request thread reads the owner's page without a scan.
-- The mark travels with the page: a move, a rename or a plain Markdown editor
-  keeps it.
+- The mark travels with the page: a move, a rename, a plain Markdown editor
+  and the single-store backend all keep it, because it is a field of the page,
+  not a file.
 
 Cost: one page field, a new closed role in `page-fields`, a catalogue column,
 one uniqueness check at write and one finding. It names the owner only. A guest
 audience has no page.
 
-### Option B: a vault identity file
+### Option B, not chosen: a vault identity file
 
 `_Schema/identity.yaml` names the owner's page by its stable reference, in an
 `audiences` map whose first key is `owner`. A governed `manage_memory`
@@ -92,7 +97,7 @@ operation writes it.
 Cost: a new overlay file, a write operation, a dangling-reference check and a
 doctor line.
 
-### Why A is recommended
+### Why A
 
 Each vault has one owner today: a cloud cell serves one owner, and a guest
 audience reads but does not author the owner's relations. A covers that with the
@@ -104,13 +109,13 @@ Two other places were rejected. Inferring the owner from the global profile or
 from a name guesses where a fact belongs. A host setting, like the remote owner
 binding, ties vault data to one machine's environment.
 
-## Decision 2, for the owner: the `relationship:` field
+## Decision 2: the `relationship:` field (decided: option 1)
 
 A value holds up to three things: a relation to the owner ("friend", "mother"),
 a role ("recruiter", "source-author"), and history or context ("former",
 "current", "via a friend"). The options differ in where each part goes.
 
-### Option 1: add typed links, keep the owner's words (recommended)
+### Option 1: add typed links, keep the owner's words (chosen)
 
 - The field stays, in the owner's own words. It keeps the detail that a
   relation key cannot hold: "mother" and "father" are both `parent_of`, and
@@ -118,15 +123,15 @@ a role ("recruiter", "source-author"), and history or context ("former",
   `resolve-kinship-in-recall` keeps reading it, so "my mother" goes on
   resolving.
 - Where the value names a relation, Evermatter also writes a typed relation
-  between the person's page and the owner's page (decision 4). A "former"
-  value with known dates becomes a dated unit (decision 5). A "former" value
-  with no date gets no edge; its words stay in the field.
+  between the person's page and the owner's page (decision 4). A former
+  relation is recorded in full, with or without a known date (decision 5).
 - The agent reads each value and drafts the relation lines it names, in a
   migration proposal grouped by relation. This is the model's judgement of the
   owner's words, not a code list of relation words. The owner confirms the
   exact lines; an unconfirmed page gets no edge.
-- From then on, the skill teaches the agent to write both: the typed relation
-  and the owner's words.
+- From then on, the skill teaches the agent to write both: the typed relation,
+  with the full record of decision 5 when more is known, and the owner's
+  words.
 - An upkeep item names a person page whose field is set and which has no
   relation to the owner's page. It reads no words. The owner's dismissal of an
   item holds, so a role-only page is asked about once.
@@ -135,7 +140,7 @@ Cost: one migration, two records of one relation, and one upkeep item per
 person page without an owner relation. Result: the graph follows "my friends", and the owner's
 words and the kinship resolution stay as they are.
 
-### Option 2: keep the field as it is
+### Option 2, not chosen: keep the field as it is
 
 The field stays the only record of how a person relates to the owner. The owner
 page is an identity only. Typed relations cover people other than the owner.
@@ -143,7 +148,7 @@ page is an identity only. Typed relations cover people other than the owner.
 Cost: none now. The graph still cannot follow "my friends", and a former
 relationship stays a word in a string.
 
-### Option 3: move everything out and retire the field
+### Option 3, not chosen: move everything out and retire the field
 
 The relation part becomes a typed relation, the role part becomes tags, and the
 writer refuses new `relationship:` values.
@@ -190,23 +195,53 @@ example `- friend_of [[Owner name]]`.
   `manages [[Owner name]]`. The graph stores one row per edge and no inverse
   row, so a read from the owner's side asks for the relation inbound.
 
-### 5. Former relationships and kin detail
+### 5. The full record of a relation
 
-A rich unit of a governed kind carries the relation with dates and a body:
+The owner asked that a relation carry everything known about it, not only its
+key. A plain bullet (`- friend_of [[Owner name]]`) records a current relation
+with nothing more to say. When more is known, a rich unit of a governed kind
+carries the relation, and each part of the record has one place:
+
+| Part | Where it goes | Example |
+|---|---|---|
+| The relation | `relations:` row | `colleague_of: [[Owner name]]` |
+| When it started | `as_of` | `2019` |
+| When it ended | `until`, or `until: unknown` | `2021-06` |
+| How we know | an `evidenced_by` or `derived_from` row to the Source | `[[2025-03-14 call notes]]` |
+| How sure the owner is | the unit kind `belief`, with `credence` | `likely` |
+| The owner's own words and detail | the unit body | "former colleague; now a collaborator" |
 
 ```markdown
 ## Timeline event
-- relations: spouse_of: [[Owner name]]
-- as_of: 2015-06-01
-- until: 2021-03-31
+- relations: colleague_of: [[Owner name]], evidenced_by: [[2025-03-14 call notes]]
+- as_of: 2019
+- until: 2021-06
 
-Married in 2015; divorced in 2021.
+Worked together at a previous employer. The owner calls them "former colleague;
+now a collaborator".
 ```
 
-An edge from a rich unit takes the unit's `as_of` and `until`. A read treats an
-edge past its `until` date as history: it still shows on the page, and it is
-not reported as a current relation. The `find` relation filter returns such an
-edge marked as history, so a caller sees both states.
+Three additions make this honest:
+
+- **Dates of any precision.** `as_of` and `until` accept a year (`2019`) or a
+  month (`2021-06`) as well as a day, and keep the precision they were given.
+  A read never pads `2019` to a day.
+- **Ended, date unknown.** `until: unknown` records a relation that has ended
+  at a time nobody recorded. It is history, not current, and a read says
+  "ended, date unknown". This is how an undated "former colleague" becomes an
+  edge.
+- **The edge keeps its unit.** An edge from a rich unit takes the unit's
+  `as_of` and `until`, and points to the unit. A read that returns the edge
+  shows the unit's dates, source, credence and words beside it.
+
+A relation that changes is two units, not one edited unit: "former colleague,
+now friend" is an ended `colleague_of` and a current `friend_of`. A unit that
+corrects an earlier one uses the existing unit-level `supersedes` row.
+
+A read treats an edge past its `until` date, or with `until: unknown`, as
+history: it still shows on the page, and it is not reported as a current
+relation. The `find` relation filter returns such an edge marked as history,
+so a caller sees both states.
 
 ### 6. Kin relations
 
@@ -238,8 +273,8 @@ of thousands of pages. Under option A the owner reference is one catalogue row,
 read like `stance`. The relation lookup in decision 3 is the existing `find`
 filter, which pages its results.
 
-Edge dates (decision 5) change the graph schema: `graph_edges` has no date
-columns today. The change bumps the graph sidecar's schema version, and each
+Edge dates and the edge's unit pointer (decision 5) change the graph schema:
+`graph_edges` has no date columns today. The change bumps the graph sidecar's schema version, and each
 vault rebuilds its graph once on upgrade. The proof plan measures that rebuild
 on a generated vault of production size.
 
@@ -266,12 +301,13 @@ colleague", and "save that my sister Noor lives in Oslo". It passes when the
 answers follow the typed edges, and the saves write `colleague_of` on Sam's page
 and `sibling_of` on Noor's. Unit tests cover the uniqueness refusal, the
 `ambiguous` and `unknown` states, a directed kin relation read from the owner's
-side, and an edge past `until`. Under option 1 the run also asks "how is my
+side, an edge past `until`, an edge with `until: unknown`, a year-only date
+that a read does not pad, and a mark on an organization page. Under option 1 the run also asks "how is my
 mother?" after the migration and passes when the kinship resolution still
 finds her.
 
-## After the choice
+## Coordination
 
-The deltas for decisions 1 and 2, and `tasks.md`, follow the owner's choice.
-Tell the owner of `type-relations-between-entities` and the owner of
-`resolve-kinship-in-recall` when the choice lands.
+The owner of `type-relations-between-entities` changes nothing; this change
+updates its scaffold text and refusal remediation (task 4). The owner of
+`resolve-kinship-in-recall` changes nothing; the field it reads stays.

@@ -37,3 +37,18 @@ A writer SHALL set or move the owner's page only after the owner confirms that e
 #### Scenario: Unconfirmed migration line
 - **WHEN** a migration proposal lists a relation for a person page and the owner does not confirm it
 - **THEN** that page stays unchanged
+
+### Requirement: One Page Carries The Self Mark
+The owner's page SHALL be the one live page whose frontmatter carries `self: true`, a page field with the closed role `identity`. A writer SHALL accept the field only on a page whose entity type sets `self_identity: true`, and SHALL refuse a write that would give a second live page the field, naming the page that holds it. The context catalogue SHALL index the field so that a request thread reads the owner's page without a scan.
+
+#### Scenario: A second mark is refused
+- **WHEN** a write would set `self: true` on a page while another live page carries it
+- **THEN** the write is refused and the refusal names the page that holds the mark
+
+#### Scenario: A company marks its organization page
+- **WHEN** the owner sets `self: true` on an organization page and no other live page carries it
+- **THEN** bootstrap reports that organization page as `owner_page`
+
+#### Scenario: A type that cannot be the owner
+- **WHEN** a write sets `self: true` on a page whose entity type does not set `self_identity: true`
+- **THEN** the write is refused and names the types that allow the mark

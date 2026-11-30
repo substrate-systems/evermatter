@@ -1,0 +1,33 @@
+## 1. Owner identity (decision 1, option A)
+
+- [ ] 1.1 Add the `self` page field with the closed role `identity` to the core `page-fields` pack, and the `self_identity` attribute to `person` and `organization` in `entity-types.yaml`.
+- [ ] 1.2 Index `self: true` in the context catalogue beside `stance`, and resolve `owner_page` with the states `unidentified`, `ambiguous` and `unknown`.
+- [ ] 1.3 Refuse a second live mark and a mark on a type without `self_identity`, at write and in validation; raise the upkeep finding for two marks.
+- [ ] 1.4 Report `owner_page` in bootstrap and `recall_context` to the owner audience only.
+
+## 2. The full record of a relation (decision 5)
+
+- [ ] 2.1 Accept year and year-month precision in `as_of` and `until`, and `until: unknown`; keep the written precision on read.
+- [ ] 2.2 Store the unit's dates and a unit pointer on each edge that a rich unit authors; bump the graph sidecar schema version.
+- [ ] 2.3 Mark ended edges as history in reads and in the `find` relation filter.
+- [ ] 2.4 Measure the one-time graph rebuild on a generated vault of production size, before and after.
+
+## 3. Kin relations (decision 6)
+
+- [ ] 3.1 Add `parent_of`, `child_of` and `sibling_of` to the core relations pack.
+
+## 4. Teaching (decisions 3, 4 and 8)
+
+- [ ] 4.1 Teach the owner's page, the relation direction, the full record and the `find` lookup in the skill scaffold's People section and relation guidance.
+- [ ] 4.2 Change the untyped-relation refusal remediation in `relation_barrier.py` to name the owner's page.
+- [ ] 4.3 Add the upkeep item for a person page whose `relationship` field is set and which has no relation to the owner's page; the owner's dismissal holds.
+
+## 5. Migration of an existing vault
+
+- [ ] 5.1 Give agents a route that drafts, per person page, the relation lines and full records that its `relationship` value names, grouped by relation, for the owner to confirm.
+- [ ] 5.2 Write only the confirmed lines.
+
+## 6. Proof
+
+- [ ] 6.1 Real-model run on a fixture vault: "who are my friends", "save that Sam is my colleague", "save that my sister Noor lives in Oslo", "Sam used to work with me" (no date), and "how is my mother?" after migration.
+- [ ] 6.2 Unit tests named in the design's proof plan.
