@@ -16421,6 +16421,21 @@ def busy_intake_applies(command: Command, arguments: Mapping[str, Any]) -> bool:
     return operations.queues_when_busy(action, arguments)
 
 
+def save_custody(command: Command, arguments: Mapping[str, Any]) -> operation_entries.Custody | None:
+    """The custody of the write these JSON `arguments` select, read from the operation entries.
+
+    A command without operation entries reads its custody rows (`SINGLETON_CUSTODY`). None keeps
+    today's refusal: the call is no covered save.
+    """
+    operations = operation_entries.register_operations(command.name)
+    if operations is None:
+        return operation_entries.singleton_custody(command.name, arguments)
+    action = None
+    if operations.selector is not None:
+        action = _resolved_invocation_selector(command, dict(arguments), operations.selector)
+    return operations.custody(action, arguments)
+
+
 def _observation_argument_refusal(arguments: Mapping[str, Any]) -> Exception | None:
     error = observe_memory_module.argument_refusal(arguments)
     return None if error is None else error.leaf_error()
