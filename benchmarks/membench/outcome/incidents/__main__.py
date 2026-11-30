@@ -798,7 +798,7 @@ def _amounts(text: str) -> frozenset[tuple[str, Decimal]]:
     amounts: set[tuple[str, Decimal]] = set()
     for amount in CURRENCY_AMOUNT.findall(text):
         currency = re.search(_CURRENCY, amount)
-        digits = re.search(r"-?\d[\d,.]*", amount)
+        digits = re.search(r"-?[\d,]*\d(?:\.\d+)?", amount)
         if currency is None or digits is None:
             continue
         code = _SYMBOL_CODES.get(currency.group(0), currency.group(0))

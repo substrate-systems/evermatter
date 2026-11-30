@@ -675,4 +675,10 @@ def test_every_key_of_a_real_packet_is_classified(activation_vault):
             f"relevant_due_refs: {item_key}" for item_key in item
             if item_key not in recall_summary.DUE_ITEM_KEEP and item_key not in ITEM_DIAGNOSTICS
         ]
+    for block_name in recall_summary._TOP_LEVEL_ITEM_LISTS:
+        for item in packet.get(block_name) or []:
+            bad += [
+                f"{block_name}: {item_key}" for item_key in item
+                if item_key not in recall_summary.ITEM_KEEP and item_key not in ITEM_DIAGNOSTICS
+            ]
     assert not bad, "unclassified packet keys: " + ", ".join(bad)

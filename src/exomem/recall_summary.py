@@ -472,7 +472,9 @@ def project(packet: dict[str, Any], detail: str = "compact") -> dict[str, Any]:
             # The agent-facing part of an abstention is its reason; a `full`
             # reply keeps the producer's build diagnostics with it.
             if key == "abstention" and isinstance(value, Mapping) and detail != "full":
-                compact[key] = {"reason": value.get("reason")}
+                reason = value.get("reason")
+                if reason is not None:
+                    compact[key] = {"reason": reason}
             else:
                 compact[key] = value
 

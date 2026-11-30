@@ -1186,7 +1186,7 @@ def bind_vault(
                         pass
                 if isinstance(result, dict):
                     if (
-                        current_rendering() == "query_records"
+                        serves_no_rendered()
                         and kwargs.get("output_format") is None
                         and "rendered" in result
                     ):

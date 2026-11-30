@@ -124,7 +124,7 @@ TOOL_CEILINGS: dict[str, int] = {
     "query_plan_items": 1050,
     # `options` names `query`, the typed version-1 query that a derived collection also answers, added 32 B on
     # 2026-11-25 (legacy arguments on a derived collection).
-    "query_records": 1190,
+    "query_records": 1200,
     "read_instructions": 780,
     "read_page": 800,
     "recall_context": 2930,

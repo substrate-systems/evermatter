@@ -894,7 +894,7 @@ class QueryRecords(Wire):
     collection: str | None = None
     title: str | None = Field(default=None, description="Exact work title. Use with collection, limit or more only.")
     filters: Filters = None
-    columns: list[str] | None = Field(default=None, description="Columns to return.")
+    columns: list[str] | None = Field(default=None, description="Columns to return; rows keep their id.")
     sort_by: str | None = None
     descending: bool | None = None
     limit: int | None = None

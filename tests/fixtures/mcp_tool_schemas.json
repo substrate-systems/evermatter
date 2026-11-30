@@ -1077,7 +1077,7 @@
             "type": "string"
           },
           "type": "array",
-          "description": "Columns to return."
+          "description": "Columns to return; rows keep their id."
         },
         "sort_by": {
           "type": "string"
