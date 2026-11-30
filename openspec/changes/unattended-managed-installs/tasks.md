@@ -2,13 +2,13 @@
 
 - [x] 1.1 In `docs/managed-service-upgrades.md` under "Budgets", state that a candidate that misses its warm budget is discarded while the existing worker keeps serving, as the code and the scenario "Standby misses its warm budget" say. Only `"standby": "unsupported"` takes the one-worker path. Proof: the runbook text matches `service_manager.py` and the spec scenario; strict OpenSpec gate and privacy gate pass.
 - [x] 1.2 In the rehearsal steps, build the copy's launcher at the live launcher's version. Proof: the runbook's step 2 names the live launcher version.
-- [ ] 1.3 After a failed managed upgrade, make `scripts/upgrade.sh` read `--status`: on `phase: ready` print "still serving; retry" with the drain holder, and on `recovery-required` point at `upgrade.sh --resume`. Proof: a `tests/test_platform_upgrade.py` case for each phase.
+- [x] 1.3 After a failed managed upgrade, make `scripts/upgrade.sh` read `--status`: on `phase: ready` print "still serving; retry" with the drain holder, and on `recovery-required` point at `upgrade.sh --resume`. Proof: a `tests/test_platform_upgrade.py` case for each phase.
 
 ## 2. Retain the standby after a failure before promotion (D10)
 
 - [x] 2.1 Keep a live standby after a stop-proof, cleanup, migrator or collections-rerun failure, recorded as `standby: retained`. Keep the failed step in the transition record as `failed_step`, instead of losing it when `phase` becomes `failed`. Discard it at supervisor shutdown and after a failed promotion. Proof: fault injection in `tests/test_service_manager.py`: a stop-proof failure after the standby is ready keeps it and `--status` names the failed step; shutdown discards a retained standby; `test_a_failed_promotion_retains_recovery_state_and_stops_every_owned_process` still passes.
 - [x] 2.2 Make the private `--resume` promote a retained standby that still reports cutover readiness, after it repeats the stop proof and any migrator. Re-prove after the migrator ran. Record `promoted_retained`, or `cold:<reason>` for a cold start. Proof: `tests/test_service_manager.py`: `--resume` promotes with no second warm; a migrator failure promotes with `migrated=True` and a re-proof; a dead retained standby cold-starts with its reason.
-- [ ] 2.3 Add `upgrade.sh --resume` for managed units. Move the post-switch steps (managed-install manifest, CLI sync, diarizer sidecar) into one bash function that the handoff path and the resume both call. Proof: a `tests/test_platform_upgrade.py` case in which a resume runs the post-switch steps once.
+- [x] 2.3 Add `upgrade.sh --resume` for managed units. Move the post-switch steps (managed-install manifest, CLI sync, diarizer sidecar) into one bash function that the handoff path and the resume both call. Proof: a `tests/test_platform_upgrade.py` case in which a resume runs the post-switch steps once.
 
 ## 3. Retry a drain and keep the standby (D9)
 
