@@ -10477,22 +10477,21 @@ _DOWNLOAD_BATCH_MAX = public_tools_module.DOWNLOAD_BATCH_MAX
 
 
 def _download_outcome(handoffs: list[dict]) -> str:
-    """One repeatable line for a download batch: who opens each file, its proof, and every refused page."""
+    """One line the agent can repeat to the person: how each file opens, its proof, and every refused page."""
     ready = [h for h in handoffs if "error" not in h]
     refused = [str(h["page"]) for h in handoffs if "error" in h]
-    lines = [f"Evermatter answered: {len(ready)} of {len(handoffs)} ready" + (
-        f", {len(refused)} refused ({', '.join(refused)})." if refused else ".")]
+    lines = [f"{len(ready)} of {len(handoffs)} files ready" + (
+        f"; {len(refused)} could not be found or opened ({', '.join(refused)})." if refused else ".")]
     for h in ready:
         found = h.get("artifact") or {}
         if h.get("next_step"):
-            how = "run its next_step on a computer with the command-line client and network"
+            how = "downloads with the Evermatter command-line client on a computer with network"
         elif "https" in (h.get("deliveries") or {}):
-            how = "give the person its link to open on their own device"
+            how = "opens from its link on your own device"
         else:
-            how = "read its MCP resource"
-        lines.append(f"{found.get('file_name') or h['page']}: {how}; {found.get('size')} bytes, "
-                     f"SHA-256 {found.get('sha256')}.")
-    lines.append("A failed name lookup from your sandbox is the client's network, not an Evermatter outage.")
+            how = "is readable here"
+        lines.append(f"{found.get('file_name') or h['page']} {how} ({found.get('size')} bytes, "
+                     f"SHA-256 {found.get('sha256')}).")
     return " ".join(lines)
 
 
@@ -10550,6 +10549,9 @@ def op_transfer_artifact(
         from . import upload_handoff
 
         return upload_handoff.read_status(vault_root, status)
+
+    if status is not None:
+        raise ValueError(f"INVALID_MODE: `status` belongs to uploads.status; remove it for {operation}")
 
     if import_identity is not None and (
         operation != "upload" or lane != "source" or expected_sha256 is None
@@ -10634,8 +10636,11 @@ def op_transfer_artifact(
             except (ValueError, OpError) as error:
                 # One refused page leaves the others deliverable; the reply names which one failed.
                 handoffs.append({"page": named, "error": {"message": str(error)}})
+        from . import upload_handoff as _upload_handoff
+
         return {
             "outcome": _download_outcome(handoffs),
+            "if_transfer_fails": _upload_handoff.TRANSFER_FAILURE,
             "handoff_status": "handoff_prepared" if any("error" not in h for h in handoffs) else "refused",
             "committed": False,
             "artifacts": handoffs,

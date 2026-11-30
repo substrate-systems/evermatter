@@ -1,6 +1,6 @@
-"""A download reply tells the agent who opens each file, with the proof to compare, and names refused pages.
+"""A download reply tells the person how each file opens, with the proof to compare, and names refused pages.
 
-A sandboxed agent that tried to fetch a person's link itself read the failed lookup as an Evermatter outage.
+A sandboxed agent that fetches a person's link itself can read a failed lookup as an Evermatter outage.
 """
 from __future__ import annotations
 
@@ -26,9 +26,9 @@ def _download(vault, pages):
 @pytest.mark.parametrize(
     ("delivery", "says"),
     [
-        ("https", "give the person its link to open on their own device"),
-        ("cloud", "run its next_step on a computer with the command-line client and network"),
-        ("resource", "read its MCP resource"),
+        ("https", "opens from its link on your own device"),
+        ("cloud", "downloads with the Evermatter command-line client on a computer with network"),
+        ("resource", "is readable here"),
     ],
 )
 def test_the_outcome_names_who_opens_the_file_and_its_proof(vault, monkeypatch, delivery, says):
@@ -44,10 +44,10 @@ def test_the_outcome_names_who_opens_the_file_and_its_proof(vault, monkeypatch, 
     reply = _download(vault, [path])
 
     outcome = reply["outcome"]
-    assert outcome.startswith("Evermatter answered: 1 of 1 ready.")
+    assert outcome.startswith("1 of 1 files ready.")
     assert says in outcome
     assert f"{len(content)} bytes, SHA-256 {hashlib.sha256(content).hexdigest()}" in outcome
-    assert "not an Evermatter outage" in outcome
+    assert "not an Evermatter outage" in reply["if_transfer_fails"]
     if delivery == "cloud":
         assert "link" not in outcome
 
@@ -60,4 +60,4 @@ def test_a_refused_page_is_counted_and_named(vault, monkeypatch):
     reply = _download(vault, [path, "No Such Page"])
 
     assert reply["failed"] == 1
-    assert reply["outcome"].startswith("Evermatter answered: 1 of 2 ready, 1 refused (No Such Page).")
+    assert reply["outcome"].startswith("1 of 2 files ready; 1 could not be found or opened (No Such Page).")

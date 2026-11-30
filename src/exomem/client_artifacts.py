@@ -707,19 +707,16 @@ def _refused_before_commit(error: OpError, *, body_started: bool) -> bool:
 
 
 def store_busy_refusal(error: OpError) -> OpError:
-    """Add a file capture's retry answer to a collection-store busy refusal, by its commit mark.
+    """Add a file capture's resend answer to a collection-store busy refusal, keeping its own remedy.
 
-    A `committed: false` refusal can say the files are safe to resend unchanged; without it the
-    call may have kept some, so the refusal claims nothing about what was saved.
+    It claims nothing about what was saved: the store's `committed: false` covers its one refused
+    call, not the files that the capture committed before it, so the refusal carries `committed: null`.
     """
     if error.code != "COLLECTION_STORE_BUSY":
         return error
-    outcome = (
-        "Nothing was saved; send the same files again."
-        if error.details.get("committed") is False
-        else "Files a resend keeps come back `already_stored`."
-    )
-    return OpError(error.code, f"{error.message} — {outcome}", details=error.details)
+    resend = "Send the same files again; a file already kept comes back `already_stored`."
+    return OpError(error.code, f"{error.message} — {resend}", details={**error.details, "committed": None},
+                   remediation=" ".join(part for part in (error.remediation, resend) if part))
 
 
 #: The three terminal states one preserved file can end in. `outcome` mirrors

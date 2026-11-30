@@ -72,7 +72,7 @@ WRITERS = ["save_source", "save_evidence", "upload_files"]
     "calls, outcome",
     [
         ((WRITE, WRITE), "replayed"),
-        ((WRITE, ("search_memory", {"query": "booking page"})), "read"),
+        ((WRITE, ("search_memory", {"query": "recipe card"})), "read"),
         ((WRITE, ("save_evidence", {"files": FILES})), "other_write"),
         ((WRITE, ("upload_files", {"files": [{"file_id": "file-1"}]})), "other_write"),
         ((WRITE, ("save_source", {"files": [{"file_id": "file-2"}]})), "none"),

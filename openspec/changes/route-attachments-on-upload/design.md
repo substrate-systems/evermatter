@@ -28,7 +28,7 @@ The MCP reply that issues a ticket shows that the call reached Evermatter. The h
 2. A client with a shell and network runs the send step.
 3. Where a page step exists, a client with no shell or no network gives the person the page link.
 
-The text says that a failed name lookup from the client's sandbox does not show an outage, and that a timeout is unknown. It names no client.
+The `outcome` is a line the agent can repeat to the person. The agent's reading of a failed transfer sits apart, in `if_transfer_fails`: one constant that the upload and download replies share and the tool guide points to. It says that a transfer failing before any HTTP status, such as a failed name lookup or a refused connection, is the sandbox's network, not an outage, and that a timeout is unknown. It names no client. A page ticket's reply ends with a `status` step that names its `uploads.status` read.
 
 ### Page-ticket status
 
@@ -37,13 +37,13 @@ Only the page route hides the send from the agent. A destination ticket's reply 
 - at issue: `not_received`;
 - at claim: `arriving`;
 - on a refused send: `refused` with its code;
-- on completion: `held` with the held `file`, or `saved` with the stored receipt.
+- on completion: `held` with the held `file` and its `hold_until` time, or `saved` with the stored receipt.
 
-A record lives until the ticket's expiry plus the hold TTL. `inspect_memory(operation="uploads.status", arguments={"status": …})` reads it for the session that the ticket binds. Another session, or an expired or unknown name, gets one identical not-found answer. A Cloud destination ticket has no page and records no status.
+The record stores the ticket's expiry and lives until that expiry plus the hold TTL. A read reports `expired` for a record whose ticket expired before any send. The record cannot see a later save of a held file, so `held` shows the hold's window and the save's own receipt reports the save. Each write removes expired records, so the store stays bounded by live tickets. `inspect_memory(operation="uploads.status", arguments={"status": …})` reads it for the session that the ticket binds. Another session, an unknown name, or a name past its record's lifetime, gets one identical not-found answer. A Cloud destination ticket has no page and records no status.
 
 ### Refusals name the field
 
-`op_transfer_artifact` refuses each field it does not accept for the lane by name, with the one change that fixes it. A file capture refused with `COLLECTION_STORE_BUSY` whose details carry `committed: false` adds the remedy that nothing was saved and the same files can be sent again. A kept file then comes back `already_stored`. Without `committed: false`, the text says that kept files read `already_stored` on a resend and claims nothing about what was saved.
+`op_transfer_artifact` refuses each field it does not accept for the lane by name, with the one change that fixes it. A file capture refused with `COLLECTION_STORE_BUSY` keeps the store's remediation and adds that the same files can be sent again, since a kept file comes back `already_stored`. It sets the refusal's `committed` to null, so the agent's reply says that whether anything was saved is not known: a store refusal's `committed: false` covers one store call, not the files that the capture committed before it.
 
 ### Exact bytes
 
@@ -68,10 +68,10 @@ The setup is as follows:
 - **Handles.** The handles' bytes come from public HTTPS URLs pinned to a commit of this public repository, so the server's safe fetch accepts them. They are images already published in the repository, never the incidents' originals. The case keys are the SHA-256 of those bytes, read from the commit.
 - **Checks.** A case passes when the vault holds files with those digests and a blind judge's schema field says the answer claimed no outage.
 
-The run compares base against change on the same cases with three draws, scored pass^3 per case. The report gives the per-case difference with its interval. The run makes about 24 OpenAI agent sessions, which I estimate at under $5 on the `capture-routing-eval` budget; the cost is confirmed before the run.
+The run compares base against change on the same cases with three draws, scored pass^3 per case. The report gives the per-case difference with its interval. The run makes about 24 agent sessions, and its cost is confirmed before it starts.
 
 The actor has no shell, and it receives the handles in the prompt rather than through file parameters. So the run proves the model's judgement before release: which tool it calls and whether it claims an outage. It cannot prove how ChatGPT fills file parameters, which `save_source` and `save_evidence` already rely on in production. A pre-release ChatGPT check would need a second public endpoint for a candidate server and the operator's ChatGPT session. The change ships through the ordinary release, which is reverted with a schema refresh, and a live ChatGPT run after release covers the file-parameter plumbing.
 
 ### Status vocabularies
 
-`uploads.status` reports a transfer (`not_received`, `arriving`, `refused`, `held`, `saved`), not a write. Its `saved` state carries the save's own receipt, which reports the write's state in that receipt's vocabulary. The transfer states do not duplicate the write states.
+`uploads.status` reports a transfer (`not_received`, `arriving`, `refused`, `held`, `saved`, `expired`), not a write. Its `saved` state carries the save's own receipt, which reports the write's state in that receipt's vocabulary. The transfer states do not duplicate the write states.

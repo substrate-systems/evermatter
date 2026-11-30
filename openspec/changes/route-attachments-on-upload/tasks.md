@@ -10,7 +10,7 @@
 ## 3. Text and refusals
 
 - [x] 3.1 Rewrite the `upload_files` description, the handoff outcome and steps, the file guide and the scaffold references, within the schema byte budget.
-- [x] 3.2 Name the passed field in every `upload_files` refusal; add the `COLLECTION_STORE_BUSY` text on file captures by whether `committed: false` is present, with coverage that includes a two-file capture whose second file meets the busy store.
+- [x] 3.2 Name the passed field in every `upload_files` refusal; add the `COLLECTION_STORE_BUSY` resend text on file captures and set its `committed` to null, with coverage that includes a two-file capture whose second file meets the busy store.
 
 - [x] 3.3 Lead the `download_files` reply with the outcome for its delivery (HTTPS link, Cloud `next_step`, MCP resource), size, SHA-256, the no-outage line and counted refusals, with coverage.
 
@@ -19,10 +19,12 @@
 - [x] 4.1 Add failing coverage: status moves from `not_received` to `arriving` to `saved`, `held` or `refused`; another session and an unknown name get one identical answer; reading status leaves a claimed ticket spent.
 - [x] 4.2 Add the status store and its writes at issue, claim, refusal, hold and save; return the status name in the destination ticket reply; add `inspect_memory` `uploads.status`.
 
+- [ ] 4.3 Store the ticket expiry in the status record, report `expired`, and sweep expired records on write.
+
 ## 5. Delivery
 
 - [ ] 5.1 Add a user note; regenerate the tool-schema baseline and plugin artifacts; run the scoped suites, lint, the privacy gate and the strict gate.
-- [ ] 5.2 Add the OpenAI actor's HTTP mode and the four incident cases to the incidents suite, with no-model tests of the connection and the digest check.
+- [x] 5.2 Add the OpenAI actor's HTTP mode and the four incident cases to the incidents suite, with no-model tests of the connection and the digest check.
 - [ ] 5.3 Confirm the cost, then run base against change, three draws per case, and record the per-case difference, pass^3 and the cost in the eval-runs collection.
 
 ## 6. Live acceptance

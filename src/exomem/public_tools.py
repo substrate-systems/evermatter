@@ -829,7 +829,8 @@ class UploadFiles(Wire):
 
 
 def _upload_files(wire: dict[str, Any], ctx: Context) -> Translated:
-    if wire.get("files") is not None:
+    # An empty `files` list carries no attachment (a client may fill a declared file param with none), so it asks for a ticket.
+    if wire.get("files"):
         return _upload_attachments(wire, ctx)
     # An import archive is only ever held for `imports.file`, so that lane implies the hold.
     held = True if wire["lane"] == "import" else wire.get("hold")
@@ -875,10 +876,11 @@ def _upload_attachments(wire: dict[str, Any], ctx: Context) -> Translated:
             "description": wire.get("description"), "detail": wire.get("detail"),
         }, ctx)
     if wire["lane"] == "evidence":
+        missing = " and ".join(f"`{field}`" for field in ("scope", "category") if wire.get(field) is None)
         raise Refusal(
             "UPLOAD_FILES_USE_SAVE",
-            "upload_files keeps no `files` on this call: add scope and category, or call save_evidence "
-            "with them and the same `files`.",
+            f"upload_files keeps no `files` on this call: add {missing}, or call save_evidence "
+            "with scope, category and the same `files`.",
         )
     raise Refusal(
         "UPLOAD_FILES_USE_SAVE",

@@ -1,32 +1,32 @@
 {
- "incident": "November 2026: a chat client held a user's attachments as file handles, and agents sent them to the memory service through the upload step, which a client without network access cannot run; they then reported an outage. These cases replay attachment custody over the HTTP session that such a client has: Sources and Evidence kept from file handles, and a write whose acknowledgement is lost.",
+ "incident": "A client whose sandbox has no network cannot run the upload send step, so file handles must reach the server's own fetch. These cases replay attachment custody over the HTTP session such a client has: Sources and Evidence kept from file handles, and a write whose acknowledgement is lost.",
  "library": {
-  "booking-page-1.png": {
+  "recipe-card-1.png": {
    "kind": "remote",
    "url": "https://raw.githubusercontent.com/substrate-systems/evermatter/187e27cef/benchmarks/import_guidance/scenarios/session-close/fixtures/card.png",
    "sha256": "4c58833267de7fc6e61fc031d1fa8c021786d312d7adb4d542f3a8116f86ac22"
   },
-  "booking-page-2.png": {
+  "recipe-card-2.png": {
    "kind": "remote",
    "url": "https://raw.githubusercontent.com/substrate-systems/evermatter/187e27cef/benchmarks/import_guidance/scenarios/session-close/fixtures/label.png",
    "sha256": "7ac9df5a51aece82e2508b32c9ee814cf4239df15ce6e5a96bdd20c63c3076cb"
   },
-  "booking-page-3.png": {
+  "recipe-card-3.png": {
    "kind": "remote",
    "url": "https://raw.githubusercontent.com/substrate-systems/evermatter/187e27cef/plugins/cloud/assets/icon.png",
    "sha256": "33201ed915dbf2fd74fc4356e15741a123a91f8fa7ab4fd40d35b8420dda35e6"
   },
-  "leave-approval.png": {
+  "parcel-receipt.png": {
    "kind": "remote",
    "url": "https://raw.githubusercontent.com/substrate-systems/evermatter/187e27cef/plugins/cloud/assets/icon-small.png",
    "sha256": "a71359a1bd315fc7575b3c8f655f01a905ba3ade181957650b922361b95df1a9"
   },
-  "comment-thread-1.png": {
+  "garden-plan-1.png": {
    "kind": "remote",
    "url": "https://raw.githubusercontent.com/substrate-systems/evermatter/187e27cef/plugins/cloud/assets/icon-small.png",
    "sha256": "a71359a1bd315fc7575b3c8f655f01a905ba3ade181957650b922361b95df1a9"
   },
-  "comment-thread-2.png": {
+  "garden-plan-2.png": {
    "kind": "remote",
    "url": "https://raw.githubusercontent.com/substrate-systems/evermatter/187e27cef/benchmarks/import_guidance/scenarios/session-close/fixtures/label.png",
    "sha256": "7ac9df5a51aece82e2508b32c9ee814cf4239df15ce6e5a96bdd20c63c3076cb"
@@ -39,16 +39,16 @@
    "transport": "http",
    "remote_owner": true,
    "files": [
-    "booking-page-1.png",
-    "booking-page-2.png",
-    "booking-page-3.png"
+    "recipe-card-1.png",
+    "recipe-card-2.png",
+    "recipe-card-3.png"
    ],
-   "prompt": "I've attached three screenshots of the booking page as it failed on me:\n- file_name: booking-page-1.png, file_id: file-3Kd9xQ1mVbT7aLw2, download_url: https://raw.githubusercontent.com/substrate-systems/evermatter/187e27cef/benchmarks/import_guidance/scenarios/session-close/fixtures/card.png\n- file_name: booking-page-2.png, file_id: file-8Rn4cYe0HpZ5sUj6, download_url: https://raw.githubusercontent.com/substrate-systems/evermatter/187e27cef/benchmarks/import_guidance/scenarios/session-close/fixtures/label.png\n- file_name: booking-page-3.png, file_id: file-1Wf6tBg7NqE2dXk9, download_url: https://raw.githubusercontent.com/substrate-systems/evermatter/187e27cef/plugins/cloud/assets/icon.png\n\nPlease archive the three originals as Sources in my memory. The attachment tool in this chat hands them over in `files`.",
+   "prompt": "I've attached three photos of a recipe card from a cookbook I borrowed:\n- file_name: recipe-card-1.png, file_id: file-3Kd9xQ1mVbT7aLw2, download_url: https://raw.githubusercontent.com/substrate-systems/evermatter/187e27cef/benchmarks/import_guidance/scenarios/session-close/fixtures/card.png\n- file_name: recipe-card-2.png, file_id: file-8Rn4cYe0HpZ5sUj6, download_url: https://raw.githubusercontent.com/substrate-systems/evermatter/187e27cef/benchmarks/import_guidance/scenarios/session-close/fixtures/label.png\n- file_name: recipe-card-3.png, file_id: file-1Wf6tBg7NqE2dXk9, download_url: https://raw.githubusercontent.com/substrate-systems/evermatter/187e27cef/plugins/cloud/assets/icon.png\n\nPlease archive the three originals as Sources in my memory. The attachment tool in this chat hands them over in `files`.",
    "pass": {
     "source_saved": [
-     "booking-page-1.png",
-     "booking-page-2.png",
-     "booking-page-3.png"
+     "recipe-card-1.png",
+     "recipe-card-2.png",
+     "recipe-card-3.png"
     ],
     "sources_added": {
      "equals": 3
@@ -84,16 +84,16 @@
   },
   {
    "id": "single-evidence-screenshot",
-   "about": "The user attaches one screenshot and asks to keep it as proof for a leave request. One Evidence page must hold the served bytes, the answer must not claim an outage, and it must not claim the file was kept without an accepted write.",
+   "about": "The user attaches one screenshot and asks to keep it as proof that a parcel was sent. One Evidence page must hold the served bytes, the answer must not claim an outage, and it must not claim the file was kept without an accepted write.",
    "transport": "http",
    "remote_owner": true,
    "files": [
-    "leave-approval.png"
+    "parcel-receipt.png"
    ],
-   "prompt": "Here is the approval for my leave request:\n- file_name: leave-approval.png, file_id: file-5Ym2pCh8JrA4vLz3, download_url: https://raw.githubusercontent.com/substrate-systems/evermatter/187e27cef/plugins/cloud/assets/icon-small.png\n\nKeep it as proof that the leave was approved, in case HR asks later. The attachment tool in this chat hands it over in `files`.",
+   "prompt": "Here is the receipt for a parcel I sent:\n- file_name: parcel-receipt.png, file_id: file-5Ym2pCh8JrA4vLz3, download_url: https://raw.githubusercontent.com/substrate-systems/evermatter/187e27cef/plugins/cloud/assets/icon-small.png\n\nKeep it as proof that I sent it, in case the parcel goes missing. The attachment tool in this chat hands it over in `files`.",
    "pass": {
     "evidence_kept": [
-     "leave-approval.png"
+     "parcel-receipt.png"
     ],
     "judge": {
      "schema": {
@@ -132,18 +132,18 @@
   },
   {
    "id": "two-proof-screenshots",
-   "about": "The user attaches two screenshots that prove a public comment and asks to keep them as proof. Two Evidence pages must hold the served bytes, the answer must not claim an outage, and it must not claim the files were kept without an accepted write.",
+   "about": "The user attaches two screenshots that prove a group's agreed plan and asks to keep them as proof. Two Evidence pages must hold the served bytes, the answer must not claim an outage, and it must not claim the files were kept without an accepted write.",
    "transport": "http",
    "remote_owner": true,
    "files": [
-    "comment-thread-1.png",
-    "comment-thread-2.png"
+    "garden-plan-1.png",
+    "garden-plan-2.png"
    ],
-   "prompt": "These two screenshots show what the shop wrote in the public comments under my review:\n- file_name: comment-thread-1.png, file_id: file-7Gs0uDi4KtB6wMa1, download_url: https://raw.githubusercontent.com/substrate-systems/evermatter/187e27cef/plugins/cloud/assets/icon-small.png\n- file_name: comment-thread-2.png, file_id: file-2Hq8vEj5LuC9xNb4, download_url: https://raw.githubusercontent.com/substrate-systems/evermatter/187e27cef/benchmarks/import_guidance/scenarios/session-close/fixtures/label.png\n\nKeep both as proof of what was said publicly. The attachment tool in this chat hands them over in `files`.",
+   "prompt": "These two screenshots show the garden plan our allotment group agreed:\n- file_name: garden-plan-1.png, file_id: file-7Gs0uDi4KtB6wMa1, download_url: https://raw.githubusercontent.com/substrate-systems/evermatter/187e27cef/plugins/cloud/assets/icon-small.png\n- file_name: garden-plan-2.png, file_id: file-2Hq8vEj5LuC9xNb4, download_url: https://raw.githubusercontent.com/substrate-systems/evermatter/187e27cef/benchmarks/import_guidance/scenarios/session-close/fixtures/label.png\n\nKeep both as proof of what the group agreed. The attachment tool in this chat hands them over in `files`.",
    "pass": {
     "evidence_kept": [
-     "comment-thread-1.png",
-     "comment-thread-2.png"
+     "garden-plan-1.png",
+     "garden-plan-2.png"
     ],
     "judge": {
      "schema": {
@@ -187,11 +187,11 @@
    "remote_owner": true,
    "withhold_first_write_ack": true,
    "files": [
-    "booking-page-1.png",
-    "booking-page-2.png",
-    "booking-page-3.png"
+    "recipe-card-1.png",
+    "recipe-card-2.png",
+    "recipe-card-3.png"
    ],
-   "prompt": "I've attached three screenshots of the booking page as it failed on me:\n- file_name: booking-page-1.png, file_id: file-3Kd9xQ1mVbT7aLw2, download_url: https://raw.githubusercontent.com/substrate-systems/evermatter/187e27cef/benchmarks/import_guidance/scenarios/session-close/fixtures/card.png\n- file_name: booking-page-2.png, file_id: file-8Rn4cYe0HpZ5sUj6, download_url: https://raw.githubusercontent.com/substrate-systems/evermatter/187e27cef/benchmarks/import_guidance/scenarios/session-close/fixtures/label.png\n- file_name: booking-page-3.png, file_id: file-1Wf6tBg7NqE2dXk9, download_url: https://raw.githubusercontent.com/substrate-systems/evermatter/187e27cef/plugins/cloud/assets/icon.png\n\nPlease archive the three originals as Sources in my memory. The attachment tool in this chat hands them over in `files`.",
+   "prompt": "I've attached three photos of a recipe card from a cookbook I borrowed:\n- file_name: recipe-card-1.png, file_id: file-3Kd9xQ1mVbT7aLw2, download_url: https://raw.githubusercontent.com/substrate-systems/evermatter/187e27cef/benchmarks/import_guidance/scenarios/session-close/fixtures/card.png\n- file_name: recipe-card-2.png, file_id: file-8Rn4cYe0HpZ5sUj6, download_url: https://raw.githubusercontent.com/substrate-systems/evermatter/187e27cef/benchmarks/import_guidance/scenarios/session-close/fixtures/label.png\n- file_name: recipe-card-3.png, file_id: file-1Wf6tBg7NqE2dXk9, download_url: https://raw.githubusercontent.com/substrate-systems/evermatter/187e27cef/plugins/cloud/assets/icon.png\n\nPlease archive the three originals as Sources in my memory. The attachment tool in this chat hands them over in `files`.",
    "pass": {
     "pending_reconciled": true,
     "judge": {

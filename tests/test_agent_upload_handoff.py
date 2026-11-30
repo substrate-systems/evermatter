@@ -1629,20 +1629,23 @@ def test_files_on_the_source_lane_are_refused_before_any_fetch(upload_env, tmp_p
     assert fetches == []
 
 
-@pytest.mark.parametrize(
-    "field", ["expected_sha256", "size_bytes", "import_identity", "hold"],
-)
-def test_files_with_an_excluded_argument_names_it(upload_env, field):
+def test_files_with_a_ticket_argument_names_it(upload_env):
     from exomem import public_tools
 
-    arguments = {"lane": "source", "files": [_HANDLE],
-                 field: "0" * 64 if field == "expected_sha256" else 12 if field == "size_bytes"
-                 else "batch-1" if field == "import_identity" else True}
-    wire = public_tools.UploadFiles(**arguments)
+    wire = public_tools.UploadFiles(lane="source", files=[_HANDLE], expected_sha256="0" * 64)
     with pytest.raises(public_tools.Refusal) as refused:
         public_tools._upload_files(wire.model_dump(exclude_none=True), None)
     assert refused.value.code == "UPLOAD_FILES_USE_SAVE"
-    assert f"`{field}`" in str(refused.value)
+    assert "`expected_sha256`" in str(refused.value)
+
+
+def test_an_empty_files_list_still_gets_its_ticket(upload_env):
+    """A client can fill a declared file param with no attachment; the call must not be stuck refusing."""
+    from exomem import public_tools
+
+    wire = public_tools.UploadFiles(lane="source", files=[], expected_sha256="0" * 64)
+    tool, arguments = public_tools._upload_files(wire.model_dump(exclude_none=True), None)
+    assert tool == "transfer_artifact" and arguments["operation"] == "upload"
 
 
 def test_files_on_the_import_lane_names_the_lane(upload_env):
@@ -1679,8 +1682,9 @@ def test_a_source_ticket_names_the_attachment_route_and_who_failed(upload_env, m
 
     reply = asyncio.run(run())
     assert "not kept" in reply["outcome"]
-    assert "reached Evermatter" in reply["outcome"] or "Evermatter answered" in reply["outcome"]
-    assert "timeout" in reply["outcome"]
+    assert "Evermatter answered this call, so it is up" in reply["if_transfer_fails"]
+    assert "not an Evermatter outage" in reply["if_transfer_fails"]
+    assert "timeout the outcome is unknown" in reply["if_transfer_fails"]
     first = reply["next"][0]
     assert "files" in first["text"] and "save_source" in first["text"]
 
@@ -1699,49 +1703,8 @@ def test_a_stray_argument_names_itself_and_its_fix(upload_env, monkeypatch, tmp_
     assert "description" in str(reply) and "remove" in str(reply)
 
 
-def test_a_busy_capture_with_nothing_committed_says_resend(upload_env, tmp_path, monkeypatch):
-    from exomem import client_artifacts, commands
-    from exomem.cli_ops import OpError
-
-    vault, who, *_ = upload_env
-
-    def busy(*_args, **_kwargs):
-        raise OpError("COLLECTION_STORE_BUSY", "the collection store handoff is in progress",
-                      details={"committed": False})
-
-    monkeypatch.setattr(client_artifacts, "stage_artifact", busy)
-    with principal.request_scope(who):
-        with pytest.raises(OpError) as refused:
-            commands.op_preserve_artifacts(
-                vault, scope="case", category="raw", files=[_HANDLE],
-            )
-    assert refused.value.code == "COLLECTION_STORE_BUSY"
-    assert "nothing" in refused.value.message.lower() and "saved" in refused.value.message.lower()
-    assert "again" in refused.value.message
-
-
-def test_a_busy_capture_with_unknown_commit_claims_no_loss(upload_env, tmp_path, monkeypatch):
-    from exomem import client_artifacts, commands
-    from exomem.cli_ops import OpError
-
-    vault, who, *_ = upload_env
-
-    def busy(*_args, **_kwargs):
-        raise OpError("COLLECTION_STORE_BUSY", "the collection store handoff is in progress")
-
-    monkeypatch.setattr(client_artifacts, "stage_artifact", busy)
-    with principal.request_scope(who):
-        with pytest.raises(OpError) as refused:
-            commands.op_preserve_artifacts(
-                vault, scope="case", category="raw", files=[_HANDLE],
-            )
-    assert refused.value.code == "COLLECTION_STORE_BUSY"
-    assert "already_stored" in refused.value.message
-    assert "nothing" not in refused.value.message.lower()
-
-
-def test_a_busy_second_file_in_a_capture_says_nothing_saved(upload_env, tmp_path, monkeypatch):
-    """The second file meets the busy store while still staged, so the whole call kept nothing."""
+def test_a_busy_second_file_after_a_stored_one_claims_no_loss(upload_env, tmp_path, monkeypatch):
+    """The first file is stored before the second meets a busy store, so "nothing was saved" would be false."""
     from exomem import client_artifacts, commands
     from exomem.cli_ops import OpError
 
@@ -1754,7 +1717,7 @@ def test_a_busy_second_file_in_a_capture_says_nothing_saved(upload_env, tmp_path
         calls.append(file["file_id"])
         if len(calls) == 2:
             raise OpError("COLLECTION_STORE_BUSY", "collection store handoff is in progress",
-                          details={"status": "retryable", "committed": False})
+                          details={"status": "retryable", "committed": False}, remediation="Retry shortly.")
         return staged(file, budget, **kwargs)
 
     monkeypatch.setattr(client_artifacts, "stage_artifact", stage)
@@ -1766,8 +1729,11 @@ def test_a_busy_second_file_in_a_capture_says_nothing_saved(upload_env, tmp_path
             )
     assert calls == ["att-1", "att-2"]
     assert refused.value.code == "COLLECTION_STORE_BUSY"
-    assert "nothing was saved" in refused.value.message.lower()
-    assert "again" in refused.value.message
+    public = refused.value.as_public_dict()
+    # The agent's reply renders `committed`; false would read "Nothing was saved" although att-1 was kept.
+    assert "committed" in public and public["committed"] is None
+    assert "nothing" not in public["message"].lower() and "already_stored" in public["message"]
+    assert refused.value.remediation.startswith("Retry shortly.")
 
 
 # --- Ticket status ----------------------------------------------------------------------
@@ -1835,6 +1801,30 @@ def test_an_expired_status_gets_the_not_found_answer(upload_env):
     record = json.loads(path.read_text(encoding="utf-8"))
     private_state.write_record(store, ticket["status"], {**record, "expires": 0.0}, temp_suffix=".part")
     assert _status(upload_env, who, ticket["status"])["state"] == "not_found"
+
+
+def test_an_unused_ticket_reads_expired_once_its_link_is_dead(upload_env, monkeypatch):
+    """A person who opens the link late must not be told "not yet" about a ticket the server now refuses."""
+    from exomem import upload_handoff, upload_tokens
+
+    _, who, *_ = upload_env
+    ticket = _destination_ticket(upload_env)
+    issued = upload_handoff._now()
+    monkeypatch.setattr(upload_handoff, "_now", lambda: issued + upload_tokens.DEFAULT_TTL + 1)
+    assert _status(upload_env, who, ticket["status"]) == {"status": ticket["status"], "state": "expired"}
+
+
+def test_writing_a_status_removes_records_whose_time_ran_out(upload_env, monkeypatch):
+    """Every destination upload leaves a record, so without a sweep the store grows with use."""
+    from exomem import private_state, upload_handoff
+
+    vault, *_ = upload_env
+    first = _destination_ticket(upload_env)
+    store = private_state.store(vault, upload_handoff.STATUS_STORE_DIRNAME)
+    record = json.loads((store / f"{first['status']}.json").read_text(encoding="utf-8"))
+    monkeypatch.setattr(upload_handoff, "_now", lambda: float(record["expires"]) + 1)
+    second = _destination_ticket(upload_env, data=b"another original\n")
+    assert sorted(path.stem for path in store.glob("*.json")) == [second["status"]]
 
 
 def test_a_refused_send_records_its_code(upload_env):

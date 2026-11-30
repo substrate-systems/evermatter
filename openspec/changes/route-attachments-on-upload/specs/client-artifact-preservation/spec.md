@@ -32,14 +32,23 @@ A Cloud cell SHALL refuse every `upload_files` call with `files` before any fetc
 - **WHEN** an agent calls `upload_files(lane="evidence", scope, category, files=[handle])` on a Cloud cell
 - **THEN** the refusal names `save_evidence` with the same arguments, and no fetch is attempted
 
-### Requirement: The handoff says who failed
+### Requirement: The handoff names the attachment route first
 
-The reply to `upload_files` without `files` SHALL, in this order, tell an agent holding the file as an attachment to pass it in `files` of `save_source` or `save_evidence`, give the send step, and, where a page step exists, tell a client with no shell or no network to give the person the page link. It SHALL state that the call reached Evermatter, so a failed name lookup from the client's sandbox does not show an outage, and that a timeout is unknown. The text SHALL name no client.
+The reply to `upload_files` without `files` SHALL, in this order, tell an agent holding the file as an attachment to pass it in `files` of `save_source` or `save_evidence`, give the send step, and, where a page step exists, tell a client with no shell or no network to give the person the page link. Its `outcome` SHALL be a line the agent can repeat to the person. The text SHALL name no client.
 
 #### Scenario: A Source ticket names the attachment route
 
 - **WHEN** an agent calls `upload_files(lane="source", expected_sha256=…)`
 - **THEN** the reply's outcome says the file is not kept yet, and its first step names `files` of `save_source`
+
+### Requirement: The handoff says who failed
+
+The reply's `if_transfer_fails` SHALL state that the call reached Evermatter, that a transfer failing before any HTTP status, such as a failed name lookup or a refused connection, is the sandbox's network and not an outage, and that a timeout is unknown.
+
+#### Scenario: A sandbox send fails its name lookup
+
+- **WHEN** an agent's send of a ticket fails before any HTTP status
+- **THEN** the ticket reply's `if_transfer_fails` tells it that Evermatter is up and the failure is the sandbox's network
 
 ### Requirement: upload_files refusals name the field
 
@@ -50,18 +59,18 @@ The reply to `upload_files` without `files` SHALL, in this order, tell an agent 
 - **WHEN** an agent calls `upload_files(lane="source", description="x")`
 - **THEN** the refusal names `description` and says to remove it for lane source
 
-### Requirement: A busy file capture says what it proves
+### Requirement: A busy file capture says what a resend does
 
-When `save_source` or `save_evidence` with `files` is refused with `COLLECTION_STORE_BUSY` and `committed: false`, the refusal SHALL say that nothing was saved and that the same files can be sent again. Without `committed: false`, it SHALL say only that kept files come back `already_stored` on a resend.
+When `save_source` or `save_evidence` with `files` is refused with `COLLECTION_STORE_BUSY`, the refusal SHALL keep the store's own remediation and SHALL say that the same files can be sent again, and that a file already kept comes back `already_stored`. Its `committed` field SHALL be null, never false, because one store refusal does not cover the files that the capture committed before it.
 
-#### Scenario: A proven-empty busy refusal
+#### Scenario: A busy refusal after a stored file
 
-- **WHEN** `save_source` with `files` is refused with `COLLECTION_STORE_BUSY` and `committed: false`
-- **THEN** the refusal says nothing was saved and the same files can be sent again
+- **WHEN** the second file of a two-file `save_source` meets a busy store after the first file is stored
+- **THEN** the reply the agent receives says the same files can be sent again and a kept file comes back `already_stored`, and says that whether the call saved anything is not known, never that nothing was saved
 
 ### Requirement: A page ticket names its status
 
-A destination ticket's reply on a personal server SHALL carry a `status` name that cannot redeem the ticket, and the server SHALL keep its record apart from the ticket until the ticket's expiry plus the hold TTL.
+A destination ticket's reply on a personal server SHALL carry a `status` name that cannot redeem the ticket. The server SHALL keep its record apart from the ticket, with the ticket's expiry, until that expiry plus the hold TTL, and SHALL remove expired records when it writes a new one.
 
 #### Scenario: Reading status does not revive the ticket
 
@@ -70,12 +79,17 @@ A destination ticket's reply on a personal server SHALL carry a `status` name th
 
 ### Requirement: uploads.status reads a page ticket's record
 
-`inspect_memory` operation `uploads.status` SHALL report, for the session that the ticket binds, one of `not_received`, `arriving`, `refused` with its code, `held` with the held `file`, or `saved` with the stored receipt. Any other session, and an unknown or expired name, SHALL get one identical not-found answer.
+`inspect_memory` operation `uploads.status` SHALL report, for the session that the ticket binds, one of `not_received`, `arriving`, `refused` with its code, `held` with the held `file` and the time its hold lasts until, `saved` with the stored receipt, or `expired` once an unused ticket's expiry passes. Any other session, an unknown name, and a name past its ticket expiry plus the hold TTL SHALL get one identical not-found answer.
 
 #### Scenario: The agent sees the person's send land
 
 - **WHEN** an agent issues a destination ticket, gives the person the page link, and the person sends the file
 - **THEN** `uploads.status` reports `not_received` before the send and `saved` with the stored receipt after it
+
+#### Scenario: An unused ticket expires
+
+- **WHEN** a ticket's expiry passes before any send
+- **THEN** `uploads.status` reports `expired`, not `not_received`
 
 #### Scenario: Another session learns nothing
 
@@ -84,29 +98,29 @@ A destination ticket's reply on a personal server SHALL carry a `status` name th
 
 ### Requirement: The download handoff says who opens it
 
-The reply to `download_files` SHALL lead with an outcome chosen by the delivery it carries:
-- with an HTTPS delivery, give the person the link to open on their own device;
-- on a Cloud cell, run the reply's `next_step` on a computer with the command-line client and network;
-- with only an MCP resource, read the resource.
+The reply to `download_files` SHALL lead with an outcome that the agent can repeat to the person, chosen by the delivery it carries:
+- with an HTTPS delivery, the file opens from its link on the person's own device;
+- on a Cloud cell, the file downloads with the command-line client on a computer with network;
+- with only an MCP resource, the file is readable in the conversation.
 
 #### Scenario: A personal server hands over a photo
 
 - **WHEN** an agent calls `download_files` for a stored photo on a personal server with an HTTPS base URL
-- **THEN** the reply's outcome tells it to give the person the link
+- **THEN** the reply's outcome says the file opens from its link on the person's own device
 
 #### Scenario: A Cloud cell hands over a photo
 
 - **WHEN** an agent calls `download_files` for a stored photo on a Cloud cell
-- **THEN** the reply's outcome names its `next_step` command and offers no link
+- **THEN** the reply's outcome names the command-line client and offers no link
 
 ### Requirement: The download outcome carries the proof and says who failed
 
-The `download_files` outcome SHALL give each original's size and SHA-256 for comparison, and SHALL state that the call reached Evermatter, so a failed name lookup from the client's sandbox does not show an outage. The text SHALL name no client.
+The `download_files` outcome SHALL give each original's size and SHA-256 for comparison. The reply's `if_transfer_fails` SHALL carry the same text as the upload reply's. The text SHALL name no client.
 
 #### Scenario: The agent can check the bytes
 
 - **WHEN** an agent calls `download_files` for a stored photo
-- **THEN** the outcome carries the original's size and SHA-256 and the no-outage line
+- **THEN** the outcome carries the original's size and SHA-256, and `if_transfer_fails` carries the no-outage line
 
 ### Requirement: A partly failed download batch shows its refusals
 

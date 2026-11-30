@@ -887,7 +887,13 @@ class _OriginalDownloadResponse(Response):
 
 async def _receive_ticket_upload(vault_root: Path, request: Request, ticket: dict) -> JSONResponse:
     """Receive one claimed ticket's file into a held upload; the ticket fixes lane and limit."""
-    status, body = await _hold_ticket_upload(vault_root, request, ticket)
+    try:
+        status, body = await _hold_ticket_upload(vault_root, request, ticket)
+    except BaseException:
+        # The claim spent the ticket, so a send that broke must not leave its status at arriving.
+        if "destination" in ticket:
+            _record_send_outcome(vault_root, ticket, 500, {"code": "UPLOAD_SEND_FAILED"})
+        raise
     if "destination" in ticket:
         _record_send_outcome(vault_root, ticket, status, body)
     if status != 201:

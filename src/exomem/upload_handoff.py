@@ -15,6 +15,7 @@ import time
 from collections.abc import Awaitable, Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, replace
+from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -147,9 +148,19 @@ def status_name(ticket_key: str) -> str:
 
 
 def _write_status(vault_root: Path, name: str, record: dict) -> None:
-    """Write one status record whole. A store write never stops an upload or its send."""
+    """Write one status record whole, removing expired ones first. A store write never stops an upload or its send.
+
+    The sweep keeps the store bounded by live tickets, as the ticket store's own sweep does.
+    """
     try:
         store = private_state.store(vault_root, STATUS_STORE_DIRNAME)
+        now = _now()
+        for path in store.glob("*.json"):
+            try:
+                if float(json.loads(path.read_text(encoding="utf-8"))["expires"]) <= now:
+                    private_state.remove(path)
+            except (OSError, ValueError, KeyError, TypeError):
+                private_state.remove(path)
         private_state.write_record(store, name, record, temp_suffix=".part")
     except OSError:
         pass
@@ -170,6 +181,9 @@ def update_status(vault_root: Path, ticket_key: str, **fields: object) -> None:
             return
         if not isinstance(record, dict):
             return
+        if fields.get("state") == "held":
+            # A held file lasts one hold TTL from its arrival, not from the ticket's issue.
+            fields = {**fields, "hold_expires": _now() + held_uploads.HOLD_TTL_SECONDS}
         private_state.write_record(store, name, {**record, **fields}, temp_suffix=".part")
     except OSError:
         pass
@@ -196,8 +210,16 @@ def read_status(vault_root: Path, name: object) -> dict:
         if record.get("binding") and record["binding"] == held_uploads.principal_binding(
             principal.effective_principal()
         ):
-            return {"status": name,
-                    **{key: value for key, value in record.items() if key not in ("binding", "expires")}}
+            # An unused ticket past its expiry can no longer be sent: say so, not "not yet".
+            if record.get("state") == "not_received" and float(record.get("ticket_expires", 0)) <= _now():
+                return {"status": name, "state": "expired"}
+            hidden = ("binding", "expires", "ticket_expires", "hold_expires")
+            answer = {"status": name, **{key: value for key, value in record.items() if key not in hidden}}
+            if record.get("state") == "held" and "hold_expires" in record:
+                # The store cannot see a later save of the hold, so it shows the hold's window, not a guess.
+                answer["hold_until"] = datetime.fromtimestamp(
+                    float(record["hold_expires"]), UTC).isoformat(timespec="seconds")
+            return answer
     except (OSError, ValueError, TypeError, AttributeError):
         pass
     return answer
@@ -229,20 +251,30 @@ def _attachment_step(saved_to: dict | None) -> dict:
     return {"step": "attachments", "text": text}
 
 
-def _outcome(lane: str, saved_to: dict | None, resumable: bool, status: str | None) -> str:
-    """One repeatable line: the file is not kept yet, and a failed send names its own network."""
-    keeps = (
-        "the send files the archive and imports.file unpacks it" if lane == held_uploads.IMPORT_LANE
-        else "the send resumes the Source upload" if resumable
-        else "the send saves it as Evidence on arrival" if saved_to is not None
-        else "the send holds it for the save call"
-    )
-    named = f" inspect_memory's uploads.status operation reads it as `{status}`." if status else ""
-    return (
-        "Evermatter answered; the file is not kept yet, " + keeps + "." + named
-        + " A failed name lookup from your sandbox is the client's network, not an Evermatter outage; a "
-        "timeout or a refused connection leaves the outcome unknown."
-    )
+#: How an agent reads a failed transfer, in every upload and download reply and the tool guide's copy.
+TRANSFER_FAILURE = (
+    "Evermatter answered this call, so it is up. A transfer from your sandbox that fails before any HTTP "
+    "status, such as a failed name lookup or a refused connection, is the sandbox's network, not an "
+    "Evermatter outage. After a timeout the outcome is unknown: report it as unknown."
+)
+
+
+def _outcome(lane: str, saved_to: dict | None, resumable: bool) -> str:
+    """One line the agent can repeat to the person: the file is not kept yet, and what keeps it."""
+    if lane == held_uploads.IMPORT_LANE:
+        return "The archive is not kept yet; it is imported once it is sent."
+    if resumable:
+        return "The file is not kept yet; it is kept once its upload finishes."
+    if saved_to is not None:
+        return "The file is not kept yet; it is saved as proof as soon as it arrives."
+    return "The file is not kept yet; it is kept once it is sent and saved."
+
+
+def _status_step(name: str) -> dict:
+    """The read that reports a page ticket's state; its name cannot redeem the ticket."""
+    return {"step": "status", "tool": "inspect_memory",
+            "arguments": {"operation": "uploads.status", "arguments": {"status": name}},
+            "text": "Read this upload's state at any time, for example after the person opens the link."}
 
 
 def _import_steps(token: str, endpoint: str) -> list[dict]:
@@ -443,16 +475,18 @@ def prepare_upload(
         if name is not None:
             _write_status(vault_root, name, {
                 "binding": binding, "expires": expires + held_uploads.HOLD_TTL_SECONDS,
-                "state": "not_received",
+                "ticket_expires": expires, "state": "not_received",
             })
         return {
             "token": token, "upload_url": endpoint,
             "ttl_seconds": ttl, "hold": not resumable, "lane": lane,
             "expected_sha256": expected, "max_bytes": limit,
             "handoff_status": "handoff_prepared", "committed": False,
-            "outcome": _outcome(lane, saved_to, resumable, name),
+            "outcome": _outcome(lane, saved_to, resumable),
+            "if_transfer_fails": TRANSFER_FAILURE,
             # An import archive is filed by imports.file, never by the file-handle saves, so it has no attachment route.
-            "next": steps if lane == held_uploads.IMPORT_LANE else [_attachment_step(saved_to), *steps],
+            "next": steps if lane == held_uploads.IMPORT_LANE else [
+                _attachment_step(saved_to), *steps, *([_status_step(name)] if name is not None else [])],
             **({"status": name} if name is not None else {}),
             **({"saves_to": saved_to} if saved_to is not None else {}),
             **({"warnings": destination_warnings} if destination_warnings else {}),
