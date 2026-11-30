@@ -1769,7 +1769,24 @@ def query_collection(
     late_link_projection: bool = False,
     **kwargs: Any,
 ) -> record_formats.RecordQueryResult:
-    """Query released Records only; authorization happens before adapter parsing.
+    """Query released Records only; authorization happens before adapter parsing (`query_collection_and_links`)."""
+    return query_collection_and_links(vault_root, collection, semantic_profile=semantic_profile,
+                                      late_link_projection=late_link_projection, **kwargs)[0]
+
+
+def query_collection_and_links(
+    vault_root: Path,
+    collection: str | Path | collections.CollectionManifest,
+    *,
+    semantic_profile: str = "records",
+    late_link_projection: bool = False,
+    **kwargs: Any,
+) -> tuple[record_formats.RecordQueryResult, _LinkProjector]:
+    """Query released Records only, with the link projector that decided the reply's links.
+
+    A caller that adds more of the collection's values to the reply, such as a Planning hierarchy, projects
+    them through that projector inside its own read scope, so they read as the rows do, and lists the texts
+    they show through its `link_text`.
 
     `late_link_projection` is an internal opt-in, not a request parameter --
     no public tool surface declares it, so nothing in a caller's input can
@@ -1791,7 +1808,7 @@ def query_collection(
     writer = selected_writer(root, collection)
     if writer is not None and writer._operation is None:
         with writer.read_collection(collection, facade_profile=semantic_profile) as manifest:
-            return query_collection(
+            return query_collection_and_links(
                 root, manifest, semantic_profile=semantic_profile,
                 late_link_projection=late_link_projection, **kwargs,
             )
@@ -1872,7 +1889,7 @@ def query_collection(
             if links.link_text is not None and (shown := links.link_text.shown_in((result.rows, result.aggregate))):
                 result = replace(result, links_without_page=shown)
         egress.emit_boundary_receipt(collector)
-        return result
+        return result, links
 
 
 #: The bytes of saved text that one `links_without_page` note may list. The read adds the note after it

@@ -668,8 +668,10 @@ def query(
             if view is None and lifecycle != "all":
                 assert effective_filters is not None
                 effective_filters.append({"column": "lifecycle", "op": "eq", "value": lifecycle})
+            # The projector that decided the rows' links also decides the hierarchy's, so a node reads as a row does.
+            links = None
             if authorize_path is None:
-                result = record_governance.query_collection(
+                result, links = record_governance.query_collection_and_links(
                     vault_root,
                     manifest,
                     semantic_profile="planning",
@@ -710,7 +712,11 @@ def query(
                 mode=hierarchy_mode,
                 depth=hierarchy_depth,
                 limit=hierarchy_limit,
+                project=links,
             )
+            as_text = result.links_without_page
+            if hierarchy is not None and links is not None and links.link_text is not None:
+                as_text = links.link_text.shown_in((result.rows, result.aggregate, hierarchy))
             source_versions = list(result.source_versions)
             hierarchy_contributors = ()
             if isinstance(hierarchy, Mapping) and isinstance(hierarchy.get("nodes"), list):
@@ -754,8 +760,7 @@ def query(
                 ],
                 "view": result.view,
                 "unresolved_links": list(result.unresolved_links) or None,
-                "links_without_page": (record_governance.links_without_page(result.links_without_page)
-                                       if result.links_without_page else None),
+                "links_without_page": record_governance.links_without_page(as_text) if as_text else None,
                 "hierarchy": hierarchy,
                 "agent_history": (
                     records.agent_audit_history(vault_root, manifest, authorize_path=adapter_authorize_path)
@@ -1092,8 +1097,13 @@ def _hierarchy(
     mode: str,
     depth: int,
     limit: int,
+    project: Callable[[Mapping[str, Any]], dict[str, Any]] | None = None,
 ) -> dict[str, Any] | None:
-    """The hierarchy around `roots` among the `authorized` rows that the query itself read."""
+    """The hierarchy around `roots` among the `authorized` rows that the query itself read.
+
+    `authorized` holds stored values, so each node passes `project`, the query's link projector, as each row
+    did; without it a node would carry the text of a link to a page the reader may not open.
+    """
     if mode == "none":
         return None
     if mode not in {"ancestors", "descendants"} or not 0 <= depth <= 8 or not 1 <= limit <= 500:
@@ -1153,7 +1163,7 @@ def _hierarchy(
     return {
         "mode": mode,
         "roots": root_ids,
-        "nodes": [rows[key] for key in sorted(seen)],
+        "nodes": [rows[key] if project is None else project(rows[key]) for key in sorted(seen)],
         "edges": edges,
         "max_depth": depth,
         "max_nodes": limit,

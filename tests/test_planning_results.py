@@ -7,12 +7,12 @@ link-values log that holds the records the results name.
 import json
 
 import pytest
-from test_collection_link_values import ALPHA, K1, LOG, _ready, append, log_text, page
+from test_collection_link_values import ALPHA, HIDDEN, K1, LOG, _ready, append, log_text, page
 from test_collection_row_references import path
 from test_collection_store_writer import CID as PLAN
-from test_collection_store_writer import KEY, manifest_path, manifest_text
+from test_collection_store_writer import KEY, OTHER, manifest_path, manifest_text
 from test_collection_store_writer import store as store  # noqa: F401
-from test_governance_egress import _external
+from test_governance_egress import _external, write_rule, write_scope
 from test_page_citations import publish
 
 from exomem import page_citations, planning
@@ -103,6 +103,36 @@ def test_a_planning_query_gives_a_restricted_reader_no_row_ref_it_cannot_check(w
         result = planning.query(world.root, PLAN)
     assert result["rows"][0]["results"] == [ALPHA_REF]
     assert result["links_without_page"] is None
+
+
+def ancestors_of_a_child(store, who, **parent):
+    """A Planning query of one initiative under the outcome `plan_item` adds, with its ancestors, as `who`."""
+    plan_item(store, **parent)
+    store.append_record(PLAN, item={"title": "Build it", "kind": "initiative", "parent": PLAN_REF}, item_key=OTHER,
+                        why="plan")
+    with request_scope(who), preview_store(store.root, store.handle):
+        return planning.query(store.root, PLAN, filters=[{"column": "plan_id", "op": "eq", "value": OTHER}],
+                              hierarchy_mode="ancestors")
+
+
+def test_a_hierarchy_node_gives_a_restricted_reader_no_link_to_a_page_withheld_from_them(world):
+    """A node carried the stored values of each plan above the row, so a guest read the ref of a withheld page."""
+    page(world.root, "Private/Secret.md", "Secret", HIDDEN)
+    publish(world.root)
+    write_scope(world.root, paths="Private/**")
+    write_rule(world.root, ceiling=0)
+    result = ancestors_of_a_child(world, _external(), results=[f"exomem://memory/{HIDDEN}", "Alpha"])
+    nodes = {node["plan_id"]: node for node in result["hierarchy"]["nodes"]}
+    assert nodes[KEY]["results"] == [ALPHA_REF]
+    assert HIDDEN not in json.dumps(result)
+
+
+def test_a_hierarchy_node_lists_to_the_owner_a_result_that_names_no_page(world):
+    """Only the rows' texts were listed, so a node showed saved text that the reply did not name as such."""
+    result = ancestors_of_a_child(world, owner_principal(), results=["Not written yet"])
+    nodes = {node["plan_id"]: node for node in result["hierarchy"]["nodes"]}
+    assert nodes[KEY]["results"] == ["Not written yet"]
+    assert result["links_without_page"]["values"] == ["Not written yet"]
 
 
 def test_results_are_stored_as_refs_and_the_outcome_lists_the_plan_item(world):
