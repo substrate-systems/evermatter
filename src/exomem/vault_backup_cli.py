@@ -67,8 +67,18 @@ def _vault(raw: str | None) -> Path:
     if not raw:
         raise SystemExit("backup: set --vault or EXOMEM_VAULT_PATH")
     vault = Path(raw).expanduser()
-    from . import state_migration
+    from . import managed_runtime, state_migration
 
+    drifted = state_migration.unrecognized_compatibility_ids(vault)
+    if drifted:
+        # A newer worker recorded a format this release predates, so this release cannot read the state it backs up.
+        from .install_info import installed_version
+
+        interpreter = managed_runtime.active_worker_python() or "the interpreter of the release that serves this vault"
+        raise SystemExit(
+            f"backup: this release ({installed_version()}) is older than the vault's state, which records "
+            f"{', '.join(drifted)}; run it with the active worker's interpreter: {interpreter}"
+        )
     state_migration.require_vault_state_ready(vault)
     return vault
 

@@ -2509,6 +2509,10 @@ class EmbeddingIndex:
         self._matrix_load_failures = 0
         return loaded
 
+    def matrix_load_failed(self) -> bool:
+        """Whether the last background corpus-matrix load failed and no later load has succeeded."""
+        return self._matrix_load_failed_at is not None
+
     def start_corpus_matrix_load(self) -> threading.Thread:
         """Start the one background corpus-matrix load, or return the one running."""
         with self._matrix_load_lock:
