@@ -238,6 +238,9 @@ def advance(
     ``lookups`` bounds the index probes, ``pages`` the re-derived pages, and ``checks`` the candidate
     pages whose prose the step reads. A page in ``covered`` derives anyway and costs nothing. Walks
     that use the scan share one: it visits each page once and checks it against every name behind it.
+
+    The pages draw on no derived room: only an original and a move of one are metered paths, and an
+    original has no Entity names, so no walk starts at a metered path.
     """
     from .. import name_mentions
 

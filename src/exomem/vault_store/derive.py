@@ -536,9 +536,8 @@ class _Derivation:
             epistemic_graph.drop_page_graph_rows(self.tx, rel, unit_links=self.unit_links)
         self._write_graph_batch(list(derived), graph, charge=self.metered)
         dependents, linking = self._dependents(before, after_entries, before_resolver, resolver)
-        named, charged = self._name_mention_dependents(graph.entity_names, set(dependents))
-        if named:
-            dependents, linking = sorted({*dependents, *named}), linking | charged
+        if named := self._name_mention_dependents(graph.entity_names, set(dependents)):
+            dependents = sorted({*dependents, *named})
         self._write_graph_batch(dependents, graph, charge=linking, require_live=True)
         if self.stamp_unit_links:
             epistemic_graph.stamp_unit_links_generation(self.tx)
@@ -593,15 +592,13 @@ class _Derivation:
             epistemic_graph.stamp_unit_links_generation(self.tx)
         name_mention_pass.store(self.tx, remaining, ended)
 
-    def _name_mention_dependents(
-        self, names: name_mentions.NameIndex, scheduled: set[str],
-    ) -> tuple[set[str], set[str]]:
-        """The first step of the name walks that this batch's Entities started, and the pages of it
-        that draw on a metered Entity's room. The rest of each walk runs after every due intent."""
+    def _name_mention_dependents(self, names: name_mentions.NameIndex, scheduled: set[str]) -> set[str]:
+        """The first step of the name walks that this batch's Entities started. The rest of each walk
+        runs after every due intent. Its pages draw on no room (``name_mention_pass.advance``)."""
         entities = [rel for rel in (*self.written, *self.removed) if rel in self.dependency_revisions]
         walks = name_mention_pass.for_paths(self.tx, entities) if entities and self.name_walk_step else []
         if not walks:
-            return set(), set()
+            return set()
         self.name_lookup_work = True
         found, remaining, ended = name_mention_pass.advance(
             self.tx, walks, names=names,
@@ -609,8 +606,7 @@ class _Derivation:
             candidates=name_mention_pass.StoreCandidates(self.tx, self.root),
         )
         name_mention_pass.store(self.tx, remaining, ended)
-        named = set(found)
-        return named, named if {walk.path for walk in walks} & self.metered else set()
+        return set(found)
 
     def _resolver_entries(self) -> dict[str, str | None]:
         """The ``(path, title)`` of every page that the catalogue holds in the vault scope.
