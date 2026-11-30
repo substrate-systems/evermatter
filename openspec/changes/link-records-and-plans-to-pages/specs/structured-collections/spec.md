@@ -27,12 +27,18 @@ A link value that names no visible page, or more than one, SHALL be stored uncha
 
 ### Requirement: A read resolves a bare link value as a wikilink
 
-A Records or Planning read SHALL resolve a link value that is neither a ref, a path nor a wikilink, and that holds none of the marks `[`, `]`, `/`, `\` and `|`, as the wikilink `[[value]]`, under the visibility a write uses. A title saved before its page existed, or while two visible pages shared it, SHALL then link once exactly one page the reader may see matches it. A bare value that holds one of those marks SHALL NOT be read as a wikilink, so it stays text after a page with that title exists.
+A Records or Planning read SHALL resolve a link value that is neither a ref, a path nor a wikilink, and that holds none of the marks `[`, `]`, `/`, `\` and `|`, as the wikilink `[[value]]`, under the visibility a write uses. A title saved before its page existed, or while two visible pages shared it, SHALL then link once exactly one page the reader may see matches it.
 
 #### Scenario: A title saved before its page exists links once the page exists
 
 - **WHEN** the owner saves a row whose `page` link is a title that names no page, and a page with that title is written later
 - **THEN** a read returns the saved title as a working link
+
+#### Scenario: A title with wikilink syntax stays text
+
+- **WHEN** a row's `page` link is a bare title that holds `[`, `]`, `\` or `|`, and a page with that title is written later
+- **THEN** a read does not read the title as a wikilink, so it stays text
+- **AND** a value that holds `/` is read as a path instead, which links once its page exists
 
 #### Scenario: An ambiguous title links once one twin is removed
 
@@ -56,7 +62,7 @@ A Records or Planning read SHALL return a top-level link value that names no pag
 
 ### Requirement: The reply lists the saved link values it shows as text
 
-`links_without_page` SHALL name each string that a reply returns anywhere and that equals a saved link value the read showed as text: the first 20, sorted, their `count`, and a note that an agent can repeat. The note SHALL say that these values did not resolve to a page or row in this read, that a title or path links once exactly one page the reader can open matches it, and that a ref to a deleted page stays text.
+`links_without_page` SHALL name each string that a reply returns anywhere and that equals a saved link value the read showed as text: at most the first 20, sorted, their true `count`, and a note that an agent can repeat. The note SHALL say that these values did not resolve to a page or row in this read, that a title or path links once exactly one page the reader can open matches it, and that a ref to a deleted page stays text.
 
 #### Scenario: The owner is told which values are text
 
@@ -67,6 +73,11 @@ A Records or Planning read SHALL return a top-level link value that names no pag
 
 - **WHEN** the owner groups by, takes the distinct values of, or aggregates a link field that holds a value naming no page
 - **THEN** `links_without_page` lists that value
+
+#### Scenario: A long saved text is listed cut
+
+- **WHEN** a reply returns a saved link text longer than 120 characters
+- **THEN** `links_without_page` lists its first 120 characters followed by "…", the listed values together take at most 2 KiB, and `count` counts every value
 
 #### Scenario: An equal string in another field is listed
 

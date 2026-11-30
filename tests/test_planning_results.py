@@ -76,6 +76,18 @@ def test_a_planning_query_shows_the_owner_a_result_that_names_no_page_and_names_
     assert result["links_without_page"]["values"] == ["Not written yet"]
 
 
+def test_a_long_saved_text_keeps_the_planning_reply_within_its_bound_and_is_listed_cut(world):
+    """The note is added after the page is sized, so listing a long value in full pushed the reply past its bound."""
+    long_text = "Outcome notes not written yet " * 800
+    plan_item(world, results=[long_text])
+    with request_scope(owner_principal()), preview_store(world.root, world.handle):
+        result = planning.query(world.root, PLAN)
+    assert result["rows"][0]["results"] == [long_text]
+    listed = result["links_without_page"]
+    assert listed["count"] == 1
+    assert listed["values"] == [long_text[:120] + "…"]
+
+
 def test_a_planning_query_returns_a_row_ref_it_cannot_label_to_the_owner_as_listed_text(world):
     """A completed outcome links its record; a flat query has no row lookup, but the owner must still get the ref."""
     plan_item(world, results=["Alpha", ROW_REF])

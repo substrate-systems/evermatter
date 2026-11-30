@@ -1875,13 +1875,26 @@ def query_collection(
         return result
 
 
-#: Saved link texts one `links_without_page` note lists; `count` gives the total.
-_LISTED_TEXTS = 20
+#: The bytes of saved text that one `links_without_page` note may list. The read adds the note after it
+#: sizes its page, so the note keeps to a small fixed share of the reply's bound.
+_LISTED_TEXT_BYTES = 2048
 
 
 def links_without_page(values: Sequence[str]) -> dict[str, Any]:
-    """The reply note listing saved link values that the reply shows as text because they did not resolve."""
-    return {"values": list(values[:_LISTED_TEXTS]), "count": len(values),
+    """The reply note listing saved link values that the reply shows as text because they did not resolve.
+
+    It lists as many values as the profile's observed values, each cut as they are and marked with "…", within
+    `_LISTED_TEXT_BYTES`; `count` stays the true total."""
+    listed: list[str] = []
+    spent = 0
+    for value in values[:record_formats._MAX_OBSERVED_VALUES]:
+        if len(value) > record_formats._MAX_OBSERVED_VALUE_CHARS:
+            value = value[:record_formats._MAX_OBSERVED_VALUE_CHARS] + "…"
+        spent += len(value.encode())
+        if spent > _LISTED_TEXT_BYTES:
+            break
+        listed.append(value)
+    return {"values": listed, "count": len(values),
             "note": "These saved link values did not resolve to a page or row in this read, so they show the text "
                     "that was saved. A title or path among them links by itself once exactly one page you can "
                     "open matches it; a ref to a deleted page stays text."}
