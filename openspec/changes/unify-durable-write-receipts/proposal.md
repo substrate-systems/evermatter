@@ -9,7 +9,7 @@ Saves accepted as queued can also fail later in the background, and nobody learn
 - Record a save in the existing intake before the store can take it. Return one reference that the caller can check until it has a terminal outcome.
 - Report accepted, committed, and failed states with the same reference. Keep uncertainty visible when recovery cannot establish whether a write committed.
 - Answer a covered save that meets `MUTATION_ACKNOWLEDGEMENT_PENDING` with a receipt that settles through the earlier claim, so the caller has a reference to check.
-- Retry the files of an accepted Source batch that a busy boundary refused, from their kept originals and on the same receipt, which keeps each file's outcome until it settles.
+- Retry the files of an accepted Source batch that a busy boundary refused, from their kept originals and on the same receipt, which keeps each file's outcome until it settles. Until task 5.9, the managed default stays `recover`, which runs a fetched batch inline with the old behaviour, so this fix is opt-in meanwhile.
 - Show a caller its accepted writes alongside recall, direct reads, and search. Keep their proposed contents out of canonical results.
 - Keep the same reference on a resend and recheck the caller's authority before applying the save or releasing its receipt.
 - Before acceptance, check only what the request decides. Leave refusals that read vault state to the replay.

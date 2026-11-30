@@ -481,7 +481,8 @@ def unresolved_effect_sql(row: str = "") -> str:
 def queues_again_sql(row: str = "") -> str:
     """A failed save that gave up with no effect, which a matching resend queues again under its reference.
 
-    Such a give-up keeps its retry binding until it is dismissed by an unbounded `origin_ttl`. The mark is
+    A partly stored Source batch that gave up qualifies too: its receipt names each file that it stored, and
+    the fresh attempt replays only the rest. Such a give-up keeps its retry binding until it is dismissed by an unbounded `origin_ttl`. The mark is
     receipt metadata, so the lookup reads no stored details, and `retry_deadline_sql` and the projection
     triggers that older stores already hold follow it unchanged.
     """
