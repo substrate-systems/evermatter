@@ -1776,12 +1776,17 @@ def _names_unapplied_files(batch: Callable[..., dict]) -> Callable[..., dict]:
         files = result.get("files") if isinstance(result, dict) else None
         if not isinstance(files, list):
             return result
-        # The artifact receipt protocol fixes the file outcome names compared here.
-        unapplied = unapplied_parts(
-            [index for index, file in enumerate(files) if isinstance(file, Mapping) and file.get("outcome") == "failed"])
+        unapplied = unapplied_files(files)
         return result if unapplied is None else {**result, "unapplied": unapplied}
 
     return call
+
+
+def unapplied_files(files: Sequence[Any]) -> dict[str, Any] | None:
+    """The `unapplied` key of a Source reply's per-file outcomes: each failed file, else None."""
+    # The artifact receipt protocol fixes the file outcome names compared here.
+    return unapplied_parts(
+        [index for index, file in enumerate(files) if isinstance(file, Mapping) and file.get("outcome") == "failed"])
 
 
 @_names_unapplied_files

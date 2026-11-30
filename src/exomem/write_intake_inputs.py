@@ -244,6 +244,11 @@ def remaining_attempt(manifest: Mapping[str, Any], progress: Mapping[str, Any] |
             "settled": [{**file, "index": index} for index, file in sorted(stored.items())]}
 
 
+def retried_positions(manifest: Mapping[str, Any], progress: Mapping[str, Any] | None) -> list[int]:
+    """The request positions that a retry of a partly stored batch sends again: every kept file not yet stored."""
+    return [item["index"] for item in remaining_attempt(manifest, progress)["files"]]
+
+
 def release_committed_preparation(conn: sqlite3.Connection, key: str) -> None:
     removed = conn.execute("DELETE FROM intake_input_preparations WHERE key = ? AND done = 1 RETURNING bytes",
                            (key,)).fetchone()
