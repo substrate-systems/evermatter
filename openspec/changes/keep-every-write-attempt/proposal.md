@@ -25,7 +25,7 @@ The operator's requirements (2026-11-30) are:
 - Let a later successful save to the same target supersede a kept row, found by one indexed point lookup.
 - Pin the staged bytes of a failed file. A busy capture that stored some files says "Partly saved" and redeems only the rest.
 - Put a one-line notice on every owner reply from the serving process, reads included. It counts failed saves and saves not confirmed, and names no title.
-- Bound kept rows with a row cap and a byte cap per caller scope (by default 64 rows and 64 MiB) and a total per cell (256 rows and 256 MiB). Crash and outcome-unknown rows with arguments count too, and kept rows charge nothing to the queue's admission caps. Superseded rows leave the row caps; their bytes count until dismissed. At any cap, the reply says that the input was not kept, and the owner's notice says "Kept saves are full; review them to keep new ones." Pending an operator decision, a Cloud cell deletes kept, superseded, failed and outcome-unknown rows 30 days after they were kept, failed or last resent, until the person's review exists there, and says "kept until <date>". That narrows the retention decision on Cloud. Personal installs keep content until dismissed.
+- Bound kept rows with a row cap and a byte cap per caller scope (by default 64 rows and 64 MiB) and a total per cell (256 rows and 256 MiB). Crash and outcome-unknown rows with arguments count too, and kept rows charge nothing to the queue's admission caps. Superseded rows leave the row caps; their bytes count until dismissed. At any cap, the reply says that the input was not kept, and the owner's notice says "Kept saves are full; review them to keep new ones." Personal installs and Cloud cells alike keep content until it is applied, superseded or dismissed; nothing is deleted by age. Until the person's review exists on Cloud, only a redeem or a supersede closes a Cloud row, so stranded scopes can fill a Cloud cell's total and later refusals there keep nothing.
 - Repair a Records or Planning scalar whose conversion is exact. Report the repair as `coerced` in the reply.
 - Name every failing field when a typed tool refuses a call, not only the first.
 - On Cloud cells, keep refused saves, redeem and supersede from the start. Hold the notice, the wait, the new snapshot checks, settlement and dismissal behind one Cloud switch until the gateway can confirm the person's decision.
@@ -34,7 +34,7 @@ The operator's requirements (2026-11-30) are:
 
 ### Modified Capabilities
 
-- `busy-write-intake` owns kept rows, the commit-or-fail wait, open receipts for uncertain outcomes, snapshot checks before queueing, claim custody, the dead-owner sweep, redeem, the owner's settlement and dismissal, supersede by target, pinned holds, the notice, the caps and the Cloud expiry.
+- `busy-write-intake` owns kept rows, the commit-or-fail wait, open receipts for uncertain outcomes, snapshot checks before queueing, claim custody, the dead-owner sweep, redeem, the owner's settlement and dismissal, supersede by target, pinned holds, the notice and the caps.
 - `records` owns exact scalar coercion, edit identity for Records, the guard-free `record_memory` update and the ids in Records replies.
 - `planning` owns edit identity for plan items, the guard rule of Planning mutations and the ids in plan item replies.
 - `command-surface` owns the typed refusal that names every failing field.

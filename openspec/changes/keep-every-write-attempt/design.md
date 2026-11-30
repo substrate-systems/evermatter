@@ -17,7 +17,7 @@ A busy save that the intake queues answers at once with a receipt. The caller th
 
 Goals:
 
-1. **Nothing lost.** Every knowledge save that Evermatter refuses, or whose outcome it cannot confirm, keeps its full arguments until it is applied, superseded or dismissed. On a Cloud cell whose switch is off, the pending 30-day expiry is a fourth exit (decision 14).
+1. **Nothing lost.** Every knowledge save that Evermatter refuses, or whose outcome it cannot confirm, keeps its full arguments until it is applied, superseded or dismissed, on personal installs and Cloud cells alike (decision 14).
 2. **Commit or fail before the tool returns.** In the serving process, a covered save answers with its own outcome within 8 s of entry. A save that cannot settle in time says so plainly, and the outcome reaches the caller on its next call, reads included. Normal use needs no queue positions, replay identities, row versions or polling.
 3. **Trivial mistakes repair themselves.** An exact scalar mismatch is converted. An edit can name a row by its stable id or its natural key.
 
@@ -35,17 +35,14 @@ Non-goals:
 - **Edit identity.** Field-level last-writer-wins. `edit_record` and `edit_plan_item` accept a versioned row id, a record id or a single-field natural key value. For the last two, the server binds the current version. Two edits of one field land in commit order and the later wins. A list or body field sent whole replaces the stored one.
 - **Tool surface.** Add and edit replies carry the stable id (`record_id`, or `plan_id` for a plan item) and `id`. Every owner reply carries a one-line failure notice: "1 save failed: <title>. See review." Redeem is an operation on `manage_memory`, and settling is a decision on `decide_review_item`. No listed tool is added.
 - **Real-model check.** Approved: about US$5-10, run on the built change before release (task 10.1).
+- **Cloud retention.** A Cloud cell keeps refused and failed save content until the owner dismisses it, within the per-scope and per-cell caps, as a personal install does. Nothing is deleted by age (decision 14).
 
 ## Rulings (2026-11-30)
 
 These rulings change or extend an operator decision. Each is open to challenge.
 
 - **The notice carries counts only.** The approved wording was "1 save failed: <title>. See review." The notice now reads "1 save failed; see review." and names no title (decision 17). A title is stored display text. Showing it on a read needs today's login check and stored-detail disclosure check (`write_intake.py:3111-3123`, `write_intake.py:3143-3158`) on every read, and those checks do not fit the `records-query` budget. The titles stay in the full `unsettled_writes` block on save replies and recall, which runs both checks.
-- **Cloud cells keep inputs now; the person-facing parts wait** (decision 19). Kept rows, redeem and supersede run on Cloud from the start, while the parts that need the person wait for the gateway confirmation assertion. Under the pending 30-day expiry this narrows the retention decision on Cloud; only the no-expiry alternative keeps "no save is ever lost" there.
-
-## Pending operator decision
-
-- **Cloud retention.** The recommended option is written as the current text of decision 14: until the Cloud switch is on, a Cloud cell deletes kept content 30 days after it was kept, and the reply says "kept until <date>". This narrows the operator's retention decision on Cloud. The expiry deletes kept, superseded, failed and outcome-unknown rows, including today's failed queued saves, 30 days after the release first starts on the cell. Personal installs keep content until dismissed. Decision 14 also states the consequence of no expiry.
+- **Cloud cells keep inputs now; the person-facing parts wait** (decision 19). Kept rows, redeem and supersede run on Cloud from the start, while the parts that need the person wait for the gateway confirmation assertion. Kept content on Cloud lasts until dismissal, as the retention decisions require; until the switch is on, the owner cannot dismiss there, so the caps alone bound it (decision 14).
 
 ## Decisions
 
@@ -378,9 +375,9 @@ Each pinned hold is bound to the row's scope and counts against the byte caps of
 
 A held upload is spent when it is claimed (`held_uploads.py:467`), so a resend of a stored file's handle answers `HELD_UPLOAD_UNAVAILABLE` (`held_uploads.py:136-138`). A redeem therefore sends only the unstored files. The reply leads with "Partly saved: N of M files are saved. The other files are kept as <ref>." It does not lead with "Not saved:".
 
-### 14. Caps, expiry and failing open
+### 14. Caps, retention and failing open
 
-**Scopes.** A caller scope is a client binding plus a login family (`recorded_scope`, `write_intake_access.py:149-162`). A replaced connector gets a new client binding, so its saves land in a new scope. The old scope's rows are then stranded: no redeem passes their scope check, no later save supersedes them, and the new scope's notice does not count them. Only the owner's dismissal, or the Cloud expiry below, removes them.
+**Scopes.** A caller scope is a client binding plus a login family (`recorded_scope`, `write_intake_access.py:149-162`). A replaced connector gets a new client binding, so its saves land in a new scope. The old scope's rows are then stranded: no redeem passes their scope check, no later save supersedes them, and the new scope's notice does not count them. Only the owner's dismissal removes them; on a Cloud cell, that waits for the switch (Retention below).
 
 **Caps.** Two caps bound kept rows. Both are configuration, separate from the open-save caps, so a cap never blocks queueing:
 
@@ -404,17 +401,14 @@ A crash row or an outcome-unknown row that meets a full cap is still written, be
 
 **The real disk bound.** The admission caps apply only in early receipts mode: `_AdmissionLimits.configured` returns no limits unless `EXOMEM_EARLY_WRITE_RECEIPTS=1` (`write_intake.py:162-174`). Outside that mode the intake's open rows, applied rows and queued saves that failed in the drainer have no row or byte cap; each save is limited to 4 MiB of arguments, and applied rows are pruned after seven days (`write_intake.py:103`). So this change adds a bounded amount to a store that is not otherwise bounded: at most the cell byte cap, 256 MiB by default, over every row that it writes with arguments. Rows with the kept-custody mark charge nothing to the admission totals: the capacity triggers change so (`write_intake_capacity.py:63-65`, `write_intake_capacity.py:83-104`), and a version on the totals row makes an upgrade recount them. The replaced update trigger lists the kept-custody mark, the superseded mark and the pinned file bytes, because SQLite runs an `AFTER UPDATE OF` trigger only when a listed column is set (`write_intake_capacity.py:94`); a mark that changes in place moves the row's charge at once. So in early receipts mode a kept cap and the admission caps never block each other. The kept totals have their own triggers, version and recount, installed at intake open in every mode: the admission enrolment returns at once outside early receipts mode (`write_intake.py:1212-1213`), so the kept caps cannot depend on it. Kept charges apply to every row at once and do not wait on the enrolment cursor. A changed kept formula rewrites the kept totals from one aggregate over the marked rows, which the kept caps bound. Bounding the other rows outside early receipts mode is outside this change (Known gaps).
 
-**A full store is visible.** A cap that fills on a personal install must not stop keeping in silence. While a scope or its cell is at a cap, the owner's count-only notice adds one line, "Kept saves are full; review them to keep new ones." The line also shows when no save is failed or unconfirmed, for example when superseded rows fill the byte cap. The reply that keeps nothing because of a cap names the owner review and `evermatter intake list`. A Cloud cell whose switch is off shows no notice (decision 19); its cap reply names no local command, and the expiry frees its rows.
+**A full store is visible.** A cap that fills on a personal install must not stop keeping in silence. While a scope or its cell is at a cap, the owner's count-only notice adds one line, "Kept saves are full; review them to keep new ones." The line also shows when no save is failed or unconfirmed, for example when superseded rows fill the byte cap. The reply that keeps nothing because of a cap names the owner review and `evermatter intake list`. A Cloud cell whose switch is off shows no notice (decision 19); its cap reply names no local command, and its rows stay until a redeem, a supersede or, once the switch is on, the owner's dismissal closes them.
 
-**Expiry (pending operator decision).** The text below is the recommended option.
+**Retention (operator decision, 2026-11-30).** Kept content stays until it is applied, superseded or dismissed, on personal installs and Cloud cells alike. Nothing is deleted by age.
 
 - A personal install keeps kept content until the owner dismisses it, on the confirmation page or with the CLI.
-- A Cloud cell has no person-facing review until its switch is on (decision 19). Until then, each row with kept content is deleted 30 days after it was kept, and its pinned files are released. The reply that keeps the row says "kept until <date>", and its `unsettled_writes` entry carries the same date. Both caps still apply. The sweep deletes expired rows in bounded batches, as the prune deletes applied rows after seven days (`write_intake.py:103`, `write_intake.py:1744`). When the switch turns on, the expiry stops and every Cloud row stays until dismissed.
-- **What the expiry deletes.** It deletes every row that holds content and has not landed: `kept` rows, superseded rows, `failed` rows with `committed: false`, and outcome-unknown rows, whether or not their save landed. It also deletes today's failed queued saves: a Cloud cell keeps them without limit now, and after this release each one is deleted 30 days after the release first starts on the cell, unless the switch turns on first. No old row is deleted at once.
-- **Its clock.** A row's 30 days count from the time it was kept or failed. An identical resend that collapses into a row (decision 3) resets the row's date, because the resend is fresh intent, and the reply to it shows the new date.
-- **What it narrows.** The expiry narrows the operator's retention decision on Cloud. That decision keeps a refused save's content until the owner dismisses it. With the expiry, a Cloud cell whose switch is off deletes the content after 30 days whether or not anyone saw it. The no-expiry alternative keeps the decision whole and pays the cost in the next paragraph.
+- A Cloud cell keeps it the same way, within both caps. Until its switch is on, the owner cannot dismiss there (decision 19), so only a redeem or a supersede closes a Cloud row. Today's failed queued saves on a Cloud cell keep their arguments as they do now, outside the caps (Known gaps).
 
-Without the expiry, only a redeem or a supersede closes a Cloud row, and a stranded scope's rows never close. They hold their share of the cell total for good. Once such rows fill the cell total, the cell keeps nothing new for any scope, and every later refusal there loses its input.
+The cost on Cloud: until the switch is on, a stranded scope's rows never close. They hold their share of the cell total for good. Once such rows fill the cell total, the cell keeps nothing new for any scope, and every later refusal there loses its input, with a reply that says "input not kept" and names the cap. Turning the switch on lets the owner dismiss them.
 
 **Failing open.** The kept write fails open within a bound. Today the intake's store wait is up to `_STORE_TIMEOUT_SECONDS`, 5 s (`write_intake.py:115`). The kept write uses its own bound of 200 ms, which fits the write budget. On a miss the reply says `kept: unavailable`, and the service counts the miss and alerts.
 
@@ -462,7 +456,6 @@ Each reply leads with a sentence that the agent can repeat to the person as it s
 | Not settled in the wait | "Not saved yet. Evermatter will try again and tell you the outcome on your next call." |
 | Uncertain past the wait | "Not confirmed yet: Evermatter is still finishing <title> and will tell you the outcome on your next call." |
 | Outcome unknown | "Not confirmed: Evermatter cannot tell whether <title> was saved. Check whether it is there, then ask the person to settle it with the link below." |
-| Kept, on a Cloud cell whose switch is off | "Not saved: <reason>. Your input is kept as <ref> until <date>." The date follows the expiry of decision 14 (pending operator decision). An identical resend that joins the row gets the same lead with the reset date |
 | Outcome unknown, on a Cloud cell whose switch is off | "Not confirmed: Evermatter cannot tell whether <title> was saved. Check once whether it is there and tell the person. Nothing more is needed from you; it stays listed as not confirmed." |
 
 None of these replies says saved or queued.
@@ -472,7 +465,7 @@ None of these replies says saved or queued.
 - failed saves: failed rows whose outcome is known, and `kept` rows past their grace;
 - saves not confirmed: outcome-unknown rows.
 
-Applied, superseded, dismissed and expired rows are not counted. The line names a group only when its count is not zero:
+Applied, superseded and dismissed rows are not counted. The line names a group only when its count is not zero:
 
 - "1 save failed; see review."
 - "N saves failed and are kept; see review."
@@ -505,7 +498,7 @@ Redeem adds one value to `manage_memory`'s listed operation enum. `settle` adds 
 
 ### 19. Cloud cells (ruling, open to challenge)
 
-This is a ruling, and it can be contested. Cloud cells keep inputs from the start, while the parts that need the person wait for the gateway confirmation assertion of decision 12. With the recommended 30-day expiry, this narrows the operator's retention decision on Cloud: a row that nobody redeems is deleted after 30 days. Only the no-expiry alternative keeps "no save is ever lost" on Cloud, at the cost in decision 14.
+This is a ruling, and it can be contested. Cloud cells keep inputs from the start, while the parts that need the person wait for the gateway confirmation assertion of decision 12. Kept content on Cloud lasts until dismissal, as on a personal install (the Cloud retention decision), at the cost in decision 14.
 
 A Cloud cell runs the write intake: the serving runtime starts the drainer whether or not Cloud mode is on (`server_runtime.py:239-250`, `server_runtime.py:673-683`). So kept rows can live there. On a Cloud cell, these parts are on from the start:
 
@@ -513,7 +506,6 @@ A Cloud cell runs the write intake: the serving runtime starts the drainer wheth
 - redeem through the reference that the reply gives;
 - supersede, which closes a kept row when a corrected save writes the same target;
 - the scope and cell caps; at a cap the reply says "input not kept", as on any cell;
-- the 30-day expiry of decision 14 (pending operator decision), shown as "kept until <date>";
 - edit identity (decision 10) and exact coercion (decision 16).
 
 One Cloud switch holds the rest. The switch stays off until the gateway sets the confirmation assertion. It covers:
@@ -523,9 +515,9 @@ One Cloud switch holds the rest. The switch stays off until the gateway sets the
 - the snapshot checks before queueing; the replay runs them;
 - preparing, settling and dismissing through the person.
 
-While the switch is off, no Cloud reply promises settlement in Cloud Home and none names a local command. The `unsettled_writes` block on Cloud names the redeem call for kept rows and for failed rows with `committed: false`. For an outcome-unknown row it tells the agent to check once whether the save landed and to tell the person what it found. After that check nothing more is needed from the agent, and the reply says so: "Nothing more is needed from you; it stays listed as not confirmed." The row stays listed as not confirmed until it expires, or until the person settles it once the switch is on. Open receipts stay off on Cloud, as in `unify-durable-write-receipts`: a Cloud save that meets `MUTATION_ACKNOWLEDGEMENT_PENDING` gets the bare refusal, and the claim site keeps a later uncommitted refusal (decision 6).
+While the switch is off, no Cloud reply promises settlement in Cloud Home and none names a local command. The `unsettled_writes` block on Cloud names the redeem call for kept rows and for failed rows with `committed: false`. For an outcome-unknown row it tells the agent to check once whether the save landed and to tell the person what it found. After that check nothing more is needed from the agent, and the reply says so: "Nothing more is needed from you; it stays listed as not confirmed." The row stays listed as not confirmed until the person settles or dismisses it once the switch is on. Open receipts stay off on Cloud, as in `unify-durable-write-receipts`: a Cloud save that meets `MUTATION_ACKNOWLEDGEMENT_PENDING` gets the bare refusal, and the claim site keeps a later uncommitted refusal (decision 6).
 
-The cost: until the switch is on, only a redeem, a supersede or the 30-day expiry closes a Cloud row. Outcome-unknown rows wait for the person or the expiry. A scope that keeps more than its cap within 30 days keeps nothing new until rows close. Without the expiry, stranded scopes fill the cell total for good (decision 14).
+The cost: until the switch is on, only a redeem or a supersede closes a Cloud row. Outcome-unknown rows wait for the person. A scope that reaches its cap keeps nothing new until rows close, and stranded scopes can fill the cell total for good (decision 14).
 
 ### Vocabulary
 
@@ -574,10 +566,10 @@ The gate is a measurement:
 - Crash rows of appends and updates wait for the owner.
 - Outside early receipts mode the intake's open rows, applied rows and queued saves that failed in the drainer have no row or byte cap (`write_intake.py:162-174`). This change bounds every row that it writes with arguments, kept or failed, by the kept caps (decision 14).
 - `replace_memory` takes no version guard: `old_path` resolves by page head (`page_names.py:254-259`), and its predecessor check stays inside one call (`commands.py:5361-5371`). Its redeem compares the predecessor's content hash with the recorded one just before dispatch, so an edit inside that short window is superseded and stays readable in the old page. Closing the window needs a guard argument on the tool, which is a tool-surface change for the operator.
-- A replaced connector strands the old scope's kept rows. Only the owner's dismissal, or the Cloud expiry, removes them (decision 14).
+- A replaced connector strands the old scope's kept rows. Only the owner's dismissal removes them, and on a Cloud cell that waits for the switch (decision 14).
 - A file whose link was never fetched before a kept row's grace ends cannot be redeemed; the row asks for the file again.
 - On a local install, an agent with shell access as the owner's OS user can run the settlement and dismissal commands.
-- On a Cloud cell, the notice, the wait, the snapshot checks and the person's settlement and dismissal wait for the gateway's confirmation assertion (decision 19). Until then only a redeem, a supersede or the 30-day expiry (pending operator decision) closes a Cloud row, so a scope can reach its cap, and an expired row's content is gone: kept, superseded, failed and outcome-unknown rows alike.
+- On a Cloud cell, the notice, the wait, the snapshot checks and the person's settlement and dismissal wait for the gateway's confirmation assertion (decision 19). Until then only a redeem or a supersede closes a Cloud row, so a scope can reach its cap, and stranded scopes can fill the cell total; later refusals there keep nothing and say "input not kept".
 - Under a store hold longer than 8 s, a save answers "Not saved yet".
 
 ## Alternatives rejected
