@@ -94,7 +94,7 @@ def test_a_move_of_a_large_original_is_not_held_to_the_upload_floor_for_its_own_
     free = [UPLOAD_FLOOR + 512 * MiB]
     monkeypatch.setattr(media_capacity.shutil, "disk_usage", lambda _path: SimpleNamespace(free=free[0]))
     body = ("# Long meeting minutes\n\n" + "One recorded item.\n" * 60_000).encode()
-    assert len(body) > media_capacity.DEFAULT_SMALL_SAVE_BYTES
+    assert len(body) > MiB  # media, by the default small-save size
     source = "Knowledge Base/Evidence/Tests/Minutes/minutes.md"
     destination = "Knowledge Base/Evidence/Tests/Minutes/archived.md"
     write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "file minutes",
