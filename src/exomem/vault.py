@@ -8333,6 +8333,16 @@ def admit_write_target(vault_root: Path, lexical: str, resolved: Path | None = N
         raise VaultPathError(code="WRITE_REFUSED", reason="target is unavailable") from None
 
 
+def _path_exists(path: Path) -> bool:
+    """Whether ``path`` exists; a name too long for the filesystem names nothing, as Python 3.14 and later answer."""
+    try:
+        return path.exists()
+    except OSError as error:
+        if error.errno == errno.ENAMETOOLONG:
+            return False
+        raise
+
+
 def resolve_under_vault(
     vault_root: Path,
     path: str,
@@ -8452,18 +8462,18 @@ def resolve_under_vault(
             is_dir = not is_file and view.holds_below(key)
         exists = is_file or is_dir
     if must_exist and (
-        not (exists if stored else candidate.exists())
+        not (exists if stored else _path_exists(candidate))
         or (refuse_withheld and _write_target_withheld(vault_root, resolved, vault_resolved))
     ):
         raise VaultPathError(code="NOT_FOUND", reason=missing_path_reason(rel))
-    if must_be_file and (exists if stored else candidate.exists()) and not (
+    if must_be_file and (exists if stored else _path_exists(candidate)) and not (
         is_file if stored else candidate.is_file()
     ):
         raise VaultPathError(
             code="NOT_A_FILE",
             reason=f"path is not a regular file: {rel}",
         )
-    if must_be_dir and (exists if stored else candidate.exists()) and not (
+    if must_be_dir and (exists if stored else _path_exists(candidate)) and not (
         is_dir if stored else candidate.is_dir()
     ):
         raise VaultPathError(
