@@ -7494,6 +7494,11 @@ def op_activate_context(
     # Finalization and logging share the leaf's budget, including error paths.
     bound_token = None
     activation_scope = ExitStack()
+    # What the final guard kept of the task context compile found, read for the activation log below.
+    from . import context_task as context_task_module
+
+    guard_counts: dict[str, int] = {}
+    activation_scope.callback(context_task_module.GUARD_COUNTS.reset, context_task_module.GUARD_COUNTS.set(guard_counts))
     try:
         from .collection_store import ownership
 
@@ -7564,7 +7569,7 @@ def op_activate_context(
                         # Spend the reserved move before optional carriers share the public ceiling.
                         if isinstance(packet.get("budget"), dict):
                             packet["budget"]["limit_chars"] = requested_chars
-                        read_next_action.attach(packet)
+                        read_next_action.attach(packet, trigger=trigger, turn=turn)
                         read_next_action.attach_later_turns(packet, continuity)
                         # Outside the packet cache, like `continuity`: the live disposition is read per request.
                         capture_carrier_module.for_packet(packet, capture_policy)
@@ -7660,6 +7665,7 @@ def op_activate_context(
                 conversation=bounded.counts if bounded is not None else None,
                 spans=[{"name": name, "ms": stage["ms"]}
                        for name, stage in observation_timings.stages.items() if "ms" in stage],
+                trigger=trigger, task_context_guard=dict(guard_counts) or None,
             )
             leaf_budget = None
 

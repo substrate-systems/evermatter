@@ -393,6 +393,8 @@ def log_activation_call(
     conversation: Mapping[str, Any] | None = None,
     spans: list[dict[str, Any]] | None = None,
     leaf_budget: Mapping[str, object] | None = None,
+    trigger: str | None = None,
+    task_context_guard: Mapping[str, int] | None = None,
 ) -> None:
     """Append one host-local row for an activate_context call. Best-effort.
 
@@ -405,7 +407,8 @@ def log_activation_call(
     along, and the conversation's presence: its `generation.conversation` state
     and the counts of its surviving `recent` entries and refs, the content-free
     `activation_result` and the leaf's `budget` (stage names and milliseconds, null
-    when no budget was bound). Never recorded:
+    when no budget was bound), the call's `trigger`, and the final guard's `kept` of `found` task-context
+    items (null when the guard did not run). Never recorded:
     the turn or any hash of it, any conversation text or hash of it, unit, statement or
     title text, the continuity token, the raw session, or any identity beyond
     a hash. Nothing in `usage` reads this file.
@@ -471,6 +474,11 @@ def log_activation_call(
             "recent": recent,
             "continuity": generation.get("continuity"),
             "episode_due": "episode_due" in body,
+            "trigger": trigger,
+            "task_context_guard": (
+                {"kept": int(task_context_guard["kept"]), "found": int(task_context_guard["found"])}
+                if task_context_guard else None
+            ),
             # What the call ledger records for the same call: null is unknown, never "not limited".
             "activation_result": activation_result.of_packet(packet),
             "budget": leaf_budget if leaf_budget is not None else (

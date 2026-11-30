@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping
 from typing import Any
 
@@ -24,6 +25,10 @@ def templates(activate: str, read: str, search: str) -> dict[str, str]:
         "task_read": f"Use {read} to open a read ref from the task context before relying on it. Read its scope and exclusions before applying it within existing authority.",
         "review_due": "Apply the served stance with its review caveat; its check date has passed, so verify it before relying on it.",
         "slice_empty": f"Map and slice cover compiled material only. Use {search} for captured Sources; an empty slice is not proof of absence.",
+        # The text a REST or hook caller sees and the hook's fallback: it holds the hook's continuity itself, and the
+        # packet already says which blocks the budget cut. The MCP door's `say` names both (`_refresh_text`).
+        "task_refresh": f"Recall ran out of time before it finished its context. Call {activate} again with the same turn and `trigger` set to `task_refresh`.",
+        "refresh_cut": f"Recall ran out of time again. Use {search} for what you need instead of recalling again.",
         "related": f"Related pages (not loaded). Use {read} to read a relevant ref before relying on it.",
         "search_miss": "Empty recall means not found in that query/scope. Try related terms or scope='vault'. Raw Records/Planning remain excluded; inspect/query collections.",
     }
@@ -148,7 +153,49 @@ def attach_later_turns(packet: dict[str, Any], continuity: str | None) -> None:
         packet.setdefault("diagnostics", []).append("later_turns_unavailable")
 
 
-def state(packet: Mapping[str, Any], *, search: bool = False) -> str | None:
+#: How many resolved subjects a follow-up names, how much of a title it quotes, and the longest turn it repeats in `args`.
+_SUBJECTS_MAX = 3
+_SUBJECT_MAX_CHARS = 60
+_ARGS_TURN_MAX_CHARS = 1000
+
+
+def _cut_blocks(packet: Mapping[str, Any]) -> list[str]:
+    """The blocks a refresh can still fill, named as the agent reads them, that the request budget cut.
+
+    A block is cut when its stage, or one inside it, was skipped or stopped. A cut of the task context's links alone
+    leaves its leads served, and a character-allowance cut records no stage, since a refresh at the same size would
+    repeat it.
+    """
+    from .context_task import DISCOVERY_STAGE_PREFIX
+
+    budget = packet.get("request_budget")
+    if not isinstance(budget, Mapping):
+        return []
+    stages = [*(budget.get("skipped") or ()), *(budget.get("truncated") or ())]
+    cut = {
+        "task context": any(
+            stage.startswith(DISCOVERY_STAGE_PREFIX) and stage != f"{DISCOVERY_STAGE_PREFIX}_links" for stage in stages
+        ),
+        "positions": "working_set.positions" in stages,
+        "topic profiles": "working_set.profiles" in stages,
+    }
+    return [block for block, was_cut in cut.items() if was_cut]
+
+
+def _subjects(packet: Mapping[str, Any]) -> list[str]:
+    """Titles of up to three subjects the turn resolved, each cut short and on one line."""
+    titles = []
+    for item in (packet.get("turn_slice") or {}).get("items") or ():
+        # `resolved` is the packet specification's own match value for a subject the turn named unambiguously.
+        if isinstance(item, Mapping) and item.get("match") == "resolved" and str(item.get("title") or "").strip():
+            title = " ".join(str(item["title"]).split())
+            title = title if len(title) <= _SUBJECT_MAX_CHARS else title[:_SUBJECT_MAX_CHARS].rsplit(" ", 1)[0] + "..."
+            if title not in titles:
+                titles.append(title)
+    return titles[:_SUBJECTS_MAX]
+
+
+def state(packet: Mapping[str, Any], *, search: bool = False, trigger: str | None = None) -> str | None:
     if (packet.get("abstention") or {}).get("reason") == activation_result.INDEX_WARMING:
         return activation_result.INDEX_WARMING
     if search:
@@ -169,6 +216,9 @@ def state(packet: Mapping[str, Any], *, search: bool = False) -> str | None:
     task = packet.get("task_context") or {}
     if (task.get("methods") or {}).get("reset"):
         return "method_reset"
+    if _cut_blocks(packet):
+        # A refresh that was cut again is not repeated: the agent searches for what it needs.
+        return "refresh_cut" if trigger == "task_refresh" else "task_refresh"
     if any(item.get("review_due") for item in (packet.get("stance") or {}).get("items", ())):
         return "review_due"
     from .context_task import METHOD_FIT
@@ -188,11 +238,13 @@ def state(packet: Mapping[str, Any], *, search: bool = False) -> str | None:
     return None
 
 
-def move(packet: Mapping[str, Any], *, search: bool = False) -> dict[str, Any] | None:
-    selected = state(packet, search=search)
+def move(
+    packet: Mapping[str, Any], *, search: bool = False, trigger: str | None = None, turn: str = "",
+) -> dict[str, Any] | None:
+    selected = state(packet, search=search, trigger=trigger)
     if selected is None:
         return None
-    command = {activation_result.INDEX_WARMING: "search_memory", "ambiguous": "activate_context", "slice_empty": "search_memory", "related": "read_memory", "task_read": "read_memory", "skill_check": "read_memory"}.get(selected)
+    command = {activation_result.INDEX_WARMING: "search_memory", "ambiguous": "activate_context", "slice_empty": "search_memory", "related": "read_memory", "task_read": "read_memory", "skill_check": "read_memory", "task_refresh": "activate_context", "refresh_cut": "search_memory"}.get(selected)
     if command is not None and not _callable(command):
         return None
     if selected == "media_view":
@@ -207,8 +259,59 @@ def move(packet: Mapping[str, Any], *, search: bool = False) -> dict[str, Any] |
     result = {"state": selected, "say": text}
     if command is not None:
         result["tool"] = capabilities.active_spell_call(command, {})[0]
-    # These moves require an agent choice; none has complete arguments yet.
+    if selected in ("task_refresh", "refresh_cut") and _on_mcp_door():
+        result.update(_follow_up(packet, selected, turn))
+    # The other moves require an agent choice; none has complete arguments yet.
     return result
+
+
+def _on_mcp_door() -> bool:
+    """Whether the caller is an MCP agent, who holds the reply's continuity itself; a hook holds its own."""
+    from .governance import principal
+
+    who = principal.current_principal()
+    return who is not None and who.surface == "mcp"
+
+
+def _follow_up(packet: Mapping[str, Any], selected: str, turn: str) -> dict[str, Any]:
+    """The MCP door's `say` and `args` for a cut recall: what was cut, the subjects it concerned and the call that follows.
+
+    Subjects are page titles, so they are quoted on one line and cut short. They are dropped, last first, until the
+    text fits its bound; the blocks named stay.
+    """
+    subjects = _subjects(packet)
+    blocks = _cut_blocks(packet)
+    activate = capabilities.active_call_text("activate_context", {})
+    search = capabilities.active_call_text("search_memory", {})
+    while True:
+        named = ", ".join(json.dumps(subject, ensure_ascii=False) for subject in subjects)
+        if selected == "task_refresh":
+            text = (
+                f"Recall ran out of time before it finished {' and '.join(blocks)}. Call {activate} again with the same "
+                f"turn, `trigger` set to `task_refresh`{f' and `conversation.focus` naming {named}' if named else ''}; "
+                "pass this reply's continuity unchanged."
+            )
+        else:
+            text = (
+                f"Recall ran out of time again. Use {search}{f' with {named} as the query' if named else ' with the turn as the query'} "
+                "for what you need, and do not recall again."
+            )
+        if len(text) <= MAX_CHARS or not subjects:
+            break
+        subjects.pop()
+    if len(text) > MAX_CHARS:
+        raise ValueError("next-action prose exceeds its protocol bound")
+    follow_up: dict[str, Any] = {"say": text}
+    # A long turn is repeated by the agent from its own copy, never sent twice.
+    if turn.strip() and len(turn) <= _ARGS_TURN_MAX_CHARS:
+        if selected == "task_refresh":
+            arguments: dict[str, Any] = {"turn": turn, "trigger": "task_refresh"}
+            if subjects:
+                arguments["conversation"] = {"focus": ", ".join(subjects)}
+            follow_up["args"] = capabilities.active_spell_call("activate_context", arguments)[1]
+        else:
+            follow_up["args"] = capabilities.active_spell_call("search_memory", {"query": " ".join(subjects) or turn})[1]
+    return follow_up
 
 
 def _media_view_move(packet: Mapping[str, Any]) -> dict[str, Any]:
@@ -224,9 +327,9 @@ def _media_view_move(packet: Mapping[str, Any]) -> dict[str, Any]:
     return {"state": "media_view", "say": text, "tool": tool, "args": args}
 
 
-def attach(packet: dict[str, Any], *, search: bool = False) -> None:
+def attach(packet: dict[str, Any], *, search: bool = False, trigger: str | None = None, turn: str = "") -> None:
     try:
-        action = move(packet, search=search)
+        action = move(packet, search=search, trigger=trigger, turn=turn)
         if action is not None:
             budget = packet.get("budget")
             if budget is not None:

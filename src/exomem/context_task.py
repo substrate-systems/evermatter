@@ -11,6 +11,7 @@ import hashlib
 import json
 import logging
 from collections.abc import Callable, Mapping, Sequence
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -217,6 +218,9 @@ def _current_methods(
         current = working_set._is_current_page(root, page.rel_path, status_basis=basis, page=page)
         methods = _method_refs(root, page, caller, basis=basis, selected=selected, admitted=admitted,
                                check=check) if current else ()
+    except TaskDeadline:
+        # A deadline says nothing of the page: read as "no method list", it would count as a mismatch and reset.
+        raise
     except Exception:  # noqa: BLE001 - method selection failure leaves the admitted prose readable
         methods = None
     return current, methods
@@ -483,35 +487,77 @@ def approved_title(source: SourceProjection) -> str:
     return egress.without_wikilinks(title) if title else str(source.ref or "")
 
 
-def _revalidate(root: Path, held: Sequence[Mapping[str, str]], caller: Any, sources: dict) -> bool:
+def _revalidate(root: Path, held: Sequence[Mapping[str, str]], caller: Any, sources: dict) -> tuple[bool, bool]:
+    """Whether the held methods must reset, and whether the deadline cut the check short.
+
+    A deadline resets nothing: the methods it could not check stay held, and the next call rechecks them.
+    """
     checked: list[tuple[Mapping[str, str], SourceProjection]] = []
     for item in held:
         try:
             source = project_source(root, item["source_ref"], caller, cache=sources)
             if source is None or source.version != item["source_version"] or not _holds_method(source, item["ref"]):
-                return True
+                return True, False
             checked.append((item, source))
+        except TaskDeadline:
+            return False, True
         except Exception:  # noqa: BLE001 - absent, withheld and uncheckable invalidate identically
-            return True
+            return True, False
     if not checked:
-        return False
+        return False, False
     # Approve and revoke change no page bytes, so the version check alone cannot see them. An entry that carries
     # no approval reads as unapproved, and an unchecked source reads the same, so it resets only a held approval.
     try:
         current, _complete = approvals(root, {item["source_ref"]: source for item, source in checked})
     except Exception:  # noqa: BLE001 - uncheckable invalidates like an absent source
-        return True
+        return True, False
     return any(
         item.get("approval", procedure_approval.UNAPPROVED) != current[item["source_ref"]] for item, _source in checked
-    )
+    ), False
 
 
-def _remember_sources(root: Path, caller: Any, sources: Mapping[str, SourceProjection | None]) -> None:
+def _item_key(section: str, item: Mapping[str, Any]) -> tuple[str, str, str]:
+    """An item of the block's `candidates` or `methods` section, named by what the guard checks, never by position."""
+    return section, item["source_ref"], item["ref"]
+
+
+def _allocation_order(
+    block: Mapping[str, Any], selected: Sequence[Mapping[str, Any]], candidates: Sequence[Mapping[str, Any]],
+    methods_by_source: Mapping[str, Sequence[Mapping[str, Any]]], declared_by_lead: Mapping[str, str],
+) -> list[tuple[str, str, str]]:
+    """The served items in the order compile gave them room: selected methods, then each lead and its own methods.
+
+    The block lists methods apart from leads, and a method a collection declares, or a lead the turn slice
+    carries, has no candidate beside it, so the order cannot be read back from the block. The final guard rechecks
+    in this order and a deadline keeps the prefix it reached.
+    """
+    served = {id(item): _item_key("candidates", item) for item in block["candidates"]}
+    served.update({id(method): _item_key("methods", method) for method in block["methods"]["items"]})
+    order: list[tuple[str, str, str]] = []
+    for item in (
+        *selected,
+        *(
+            part for lead in candidates for part in (
+                lead, *methods_by_source.get(lead["source_ref"], ()),
+                *methods_by_source.get(declared_by_lead.get(lead["source_ref"], ""), ()),
+            )
+        ),
+    ):
+        key = served.pop(id(item), None)
+        if key is not None:
+            order.append(key)
+    return [*order, *served.values()]
+
+
+def _remember_sources(
+    root: Path, caller: Any, sources: Mapping[str, SourceProjection | None], order: Sequence[tuple[str, str, str]],
+) -> None:
     store = principal.invocation_served()
     if store is not None:
         store[("task_context_sources", str(root), caller.binding)] = {
             path: source.raw_hash for path, source in sources.items() if source is not None
         }
+        store[("task_context_order", str(root), caller.binding)] = list(order)
 
 
 def contract_of(body: str, max_chars: int) -> dict[str, Any] | None:
@@ -756,8 +802,12 @@ def compile_context(
         return empty("unavailable", reset=bool(held))
     sources: dict[str, SourceProjection | None] = {}
     with find_types.timing_span(timings, "working_set.methods"):
-        reset = _revalidate(root, held, caller, sources)
+        reset, rechecked_short = _revalidate(root, held, caller, sources)
     block = empty(reset=reset)
+    if rechecked_short:
+        # The deadline stopped the recheck of held methods: they stay held, and the next call rechecks them.
+        _add_missing(block, "budget")
+        block["state"] = "partial"
     if prepare_slice is not None:
         # The slice compiles first and must leave discovery its reserve; a slow slice would otherwise spend the
         # whole budget and leave the call with the map alone.
@@ -789,7 +839,7 @@ def compile_context(
             _add_missing(block, "budget")
             block["state"] = "partial"
             return block
-        block["missing"] = missing
+        block["missing"].extend(missing)
         if reach is not None and any(gap.get("reason") == _LANE_FAILED for gap in missing):
             reach.stop(_LANE_FAILED)
         candidates = []
@@ -994,8 +1044,18 @@ def compile_context(
             _record_reach(reach.paths, candidates, block["candidates"], covered, target_paths)
         has_content = bool(block["candidates"] or block["methods"]["items"])
         block["state"] = "partial" if block["missing"] else ("ready" if has_content else "empty")
-        _remember_sources(root, caller, sources)
+        _remember_sources(
+            root, caller, sources, _allocation_order(block, selected, candidates, methods_by_source, declared_by_lead),
+        )
         return block
+    except (TaskDeadline, working_set.BudgetExhausted):
+        # A deadline that escaped discovery says nothing of the held methods, so it resets none. The reach names the
+        # budget, which positions report as such, and not a lane failure.
+        if reach is not None:
+            reach.stop("budget")
+        stopped = empty("partial", reset=reset)
+        _add_missing(stopped, "budget")
+        return stopped
     except Exception:  # noqa: BLE001 - optional discovery cannot discard a usable map
         log.warning("task context unavailable", exc_info=True)
         if reach is not None:
@@ -1019,11 +1079,17 @@ def _record_reach(
                 reach.add(path)
 
 
-def pin(root: Path, caller: Any, block: Mapping[str, Any], *, limit: int) -> dict[str, Any]:
-    """Keep the actual compiled block in this invocation, under this caller."""
+def _with_generation(block: Mapping[str, Any]) -> dict[str, Any]:
+    """A copy of `block` carrying the digest of everything else it holds."""
     frozen = copy.deepcopy(dict(block))
     frozen.pop("generation", None)
     frozen["generation"] = hashlib.sha256(json.dumps(frozen, sort_keys=True).encode()).hexdigest()[:32]
+    return frozen
+
+
+def pin(root: Path, caller: Any, block: Mapping[str, Any], *, limit: int) -> dict[str, Any]:
+    """Keep the actual compiled block in this invocation, under this caller."""
+    frozen = _with_generation(block)
     store = principal.invocation_served()
     if store is not None:
         from . import context_views
@@ -1031,13 +1097,31 @@ def pin(root: Path, caller: Any, block: Mapping[str, Any], *, limit: int) -> dic
         key = (*context_views._served_key(root, "task_context", caller, frozen["generation"], None), limit)
         compiled = store.get(("task_context_sources", str(root), caller.binding), {})
         paths = {item["source_ref"] for item in (*frozen["candidates"], *frozen["methods"]["items"])}
-        # The invocation record carries raw checks separately from the released block.
-        store[key] = {"block": copy.deepcopy(frozen), "sources": {path: compiled.get(path) for path in paths}}
+        # The invocation record carries raw checks and the allocation order apart from the released block.
+        store[key] = {
+            "block": copy.deepcopy(frozen), "sources": {path: compiled.get(path) for path in paths},
+            "order": store.get(("task_context_order", str(root), caller.binding), []),
+        }
     return frozen
 
 
+#: What the guard last kept of what compile found, for the activation log: `{"kept": n, "found": n}`.
+#: The activation command sets a dict for its own call and reads it after the guard ran.
+GUARD_COUNTS: ContextVar[dict[str, int] | None] = ContextVar("task_context_guard_counts", default=None)
+
+
+def _count_guard(kept: int, found: int) -> None:
+    counts = GUARD_COUNTS.get()
+    if counts is not None:
+        counts.update(kept=kept, found=found)
+
+
 def guarded(root: Path, caller: Any, block: Mapping[str, Any], *, limit: int) -> dict[str, Any]:
-    """Restore only compiled fields and recheck each operative source version."""
+    """Restore only compiled fields and recheck each operative source version.
+
+    A failed recheck withholds the whole block and resets the held methods. The call's deadline only stops the
+    recheck: the items already rechecked are served, in the order compile gave them room.
+    """
     store = principal.invocation_served()
     from . import context_views
 
@@ -1047,31 +1131,49 @@ def guarded(root: Path, caller: Any, block: Mapping[str, Any], *, limit: int) ->
         return empty("unavailable", reset=True)
     result = copy.deepcopy(held["block"])
     sources = {}
-    # These two sections are fixed by the task-context wire schema.
-    for section, method in ((result["candidates"], False), (result["methods"]["items"], True)):
-        for item in section:
-            try:
-                path = item["source_ref"]
-                expected = held["sources"].get(path)
-                if expected is None:
-                    return empty("partial", reset=True)
-                if path not in sources:
-                    sources[path] = project_source(
-                        root, path, caller, expected_hash=expected, check=_serve_until_the_call_deadline,
-                    )
-                source = sources[path]
-                if (source is None or source.version != item["source_version"]
-                        or (method and not _holds_method(source, item["ref"]))):
-                    return empty("partial", reset=True)
-            except TaskDeadline:
-                # Named here, where the context is withheld: a stop that a helper swallowed withheld nothing.
-                working_set.note_stopped(GUARD_STAGE)
-                stopped = empty("partial", reset=True)
-                _add_missing(stopped, "budget")
-                return stopped
-            except Exception:  # noqa: BLE001 - source races and admission failures release no projection
+    # These two sections are fixed by the task-context wire schema; methods lead, as they do in compile's order.
+    rank = {name: place for place, name in enumerate(held.get("order", ()))}
+    items = sorted(
+        [("methods", item) for item in result["methods"]["items"]] + [("candidates", item) for item in result["candidates"]],
+        key=lambda entry: rank.get(_item_key(*entry), len(rank)),
+    )
+    passed: set[int] = set()
+    for section, item in items:
+        try:
+            path = item["source_ref"]
+            expected = held["sources"].get(path)
+            if expected is None:
+                _count_guard(0, len(items))
                 return empty("partial", reset=True)
+            if path not in sources:
+                sources[path] = project_source(
+                    root, path, caller, expected_hash=expected, check=_serve_until_the_call_deadline,
+                )
+            source = sources[path]
+            if (source is None or source.version != item["source_version"]
+                    or (section == "methods" and not _holds_method(source, item["ref"]))):
+                _count_guard(0, len(items))
+                return empty("partial", reset=True)
+        except TaskDeadline:
+            # Named here, where the context is cut: a stop that a helper swallowed cut nothing.
+            working_set.note_stopped(GUARD_STAGE)
+            _count_guard(len(passed), len(items))
+            return _checked_prefix(result, passed)
+        except Exception:  # noqa: BLE001 - source races and admission failures release no projection
+            _count_guard(0, len(items))
+            return empty("partial", reset=True)
+        passed.add(id(item))
+    _count_guard(len(passed), len(items))
     return result
+
+
+def _checked_prefix(result: dict[str, Any], passed: set[int]) -> dict[str, Any]:
+    """`result` cut to the items whose recheck passed, partial for the budget, with the reset compile gave it."""
+    result["candidates"] = [item for item in result["candidates"] if id(item) in passed]
+    result["methods"]["items"] = [item for item in result["methods"]["items"] if id(item) in passed]
+    result["state"] = "partial"
+    _add_missing(result, "budget")
+    return _with_generation(result)
 
 
 def continuity_token(packet: dict[str, Any], *, held: Sequence[Mapping[str, str]], **payload: Any) -> str:

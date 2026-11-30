@@ -1,0 +1,344 @@
+"""A recall that runs out of time keeps the context it found and says which call finishes it."""
+
+from __future__ import annotations
+
+import time
+from pathlib import Path
+
+import pytest
+from test_activate_context_maps import _activate
+from test_activate_context_turn_slice import SLED_TURN, _structured
+from test_activation_log import _rows
+from test_activation_log import activation_log as activation_log  # noqa: F401 (the pytest fixture)
+from test_context_catalogue import _built, _page
+from test_context_task_context import PROCEDURE_ID, _activate_within, _approve_procedure, _clock_at
+from test_context_views import OWNER, _cold
+from test_governance_egress import _external
+from test_recorded_positions import TURN as POSITIONS_TURN
+from test_recorded_positions import _lead_linking_to_a_long_page, _ready, _starve
+from test_working_set_carry import CARRY_TURN, _seed_carry_pages, seed_ordinary_notes
+from test_working_set_index import _seed_structure
+
+from exomem import (
+    capabilities,
+    context_task,
+    context_views,
+    lexstore,
+    read_next_action,
+    request_budget,
+    unit_corrections,
+    working_set,
+    working_set_runtime,
+)
+from exomem.governance import principal
+
+ALIGNMENT_TURN = "Inspect the optical alignment before the workshop"
+POSITION = "- [preference] I prefer a slow cool below 600 degrees for celadon (2026-03-02) ^slow-cool\n"
+MCP_OWNER = principal.owner_principal(surface="mcp")
+
+
+def _alignment_pages(vault: Path, count: int = 3) -> None:
+    """`count` pages that each answer the turn, so each is a lead of its own."""
+    for number in range(count):
+        _page(vault, f"alignment-visit-{number}", body="Inspect the optical alignment before the workshop.\n")
+    _built(vault).close()
+    lexstore.ensure_fresh(vault)
+
+
+def _deadline_after_guard_checks(monkeypatch: pytest.MonkeyPatch, checks: int) -> list[str]:
+    """The call's deadline arrives once the final guard has rechecked `checks` sources; returns the sources it rechecked.
+
+    Only the guard passes the raw hash it recorded, so compile's own reads, which come first, are untouched.
+    """
+    clock = _clock_at(monkeypatch)
+    project = context_task.project_source
+    rechecked: list[str] = []
+
+    def project_then_run_out_of_time(root, source_ref, caller, **kwargs):
+        found = project(root, source_ref, caller, **kwargs)
+        if kwargs.get("expected_hash") is not None:
+            rechecked.append(source_ref)
+            if len(rechecked) == checks:
+                clock[0] += 60.0
+        return found
+
+    monkeypatch.setattr(context_task, "project_source", project_then_run_out_of_time)
+    return rechecked
+
+
+@pytest.mark.parametrize("caller", [OWNER, _external()], ids=["owner", "restricted"])
+def test_a_deadline_during_the_guard_serves_the_leads_it_rechecked_and_resets_nothing(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, caller
+) -> None:
+    """The guard withheld every lead when the deadline reached it between two rechecks, and reset the held methods."""
+    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EXOMEM_ACTIVATION_TURN_SLICE", "off")
+    monkeypatch.setenv("EXOMEM_ACTIVATION_RELEASED_CORPUS_TASKS", "on")
+    _alignment_pages(vault)
+    found = _activate_within(vault, 50, caller=caller, turn=ALIGNMENT_TURN, max_chars=8000)[0]["task_context"]["candidates"]
+    assert len(found) > 1
+
+    rechecked = _deadline_after_guard_checks(monkeypatch, checks=1)
+    packet, budget = _activate_within(vault, 50, caller=caller, turn=ALIGNMENT_TURN, max_chars=8000)
+    task = packet["task_context"]
+
+    assert [item["source_ref"] for item in task["candidates"]] == rechecked == [found[0]["source_ref"]]
+    assert task["state"] == "partial" and task["methods"]["reset"] is False
+    assert {"role": "task_context", "reason": "budget"} in task["missing"]
+    assert context_task.GUARD_STAGE in budget.truncated
+
+
+def test_a_changed_source_still_withholds_the_whole_block_and_resets(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keeping a checked prefix on a deadline must not keep one on a mismatch: a lead that changed after compile
+    means the block is stale as a whole, as it was before."""
+    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EXOMEM_ACTIVATION_TURN_SLICE", "off")
+    _alignment_pages(vault)
+    guard = context_task.guarded
+
+    def last_lead_changes_first(root, caller, block, **kwargs):
+        last = block["candidates"][-1]["source_ref"]
+        (root / last).write_text((root / last).read_text() + "\nA late edit.\n")
+        return guard(root, caller, block, **kwargs)
+
+    monkeypatch.setattr(context_task, "guarded", last_lead_changes_first)
+    task = _activate(vault, turn=ALIGNMENT_TURN, max_chars=8000)["task_context"]
+
+    assert task["candidates"] == [] and task["methods"]["items"] == []
+    assert task["methods"]["reset"] is True
+
+
+def _held_method(vault: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[str, dict]:
+    """An approved method page and the first call's reply, whose continuity holds the method."""
+    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    method = _page(
+        vault, "reference-comparison", f"exomem_id: {PROCEDURE_ID}\n",
+        body="- [technique] Inspect optical alignment against the reference target ^alignment\n\nExclude handheld field checks.\n",
+    )
+    _built(vault).close()
+    lexstore.ensure_fresh(vault)
+    _approve_procedure(vault, method)
+    first = _activate(vault, turn=ALIGNMENT_TURN, max_chars=8000)
+    assert [item["source_ref"] for item in first["task_context"]["methods"]["items"]] == [method]
+    return method, first
+
+
+def _held_after(packet: dict) -> list[str]:
+    return [item["source_ref"] for item in working_set_runtime.decode_continuity(packet["continuity"])["method_versions"]]
+
+
+def test_a_deadline_while_held_methods_are_rechecked_keeps_them_for_the_next_call(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A deadline during the recheck read as a mismatch, so the next call forgot a method that nobody had changed."""
+    method, first = _held_method(vault, monkeypatch)
+    with monkeypatch.context() as starved:
+        clock = _clock_at(starved)
+        revalidate = context_task._revalidate
+
+        def starved_before_the_recheck(*args, **kwargs):
+            clock[0] += 60.0
+            return revalidate(*args, **kwargs)
+
+        starved.setattr(context_task, "_revalidate", starved_before_the_recheck)
+        cut, _budget = _activate_within(vault, 50, turn=ALIGNMENT_TURN, continuity=first["continuity"], max_chars=8000)
+
+    assert cut["task_context"]["methods"]["reset"] is False and cut["task_context"]["state"] == "partial"
+    assert _held_after(cut) == [method]
+    # The method is still held, so the next call rechecks it: a change made meanwhile resets it.
+    page = vault / method
+    page.write_text(page.read_text().replace("Exclude handheld field checks.", "Exclude all optical alignment checks."))
+    later = _activate(vault, turn=ALIGNMENT_TURN, continuity=cut["continuity"], max_chars=8000)
+    assert later["task_context"]["methods"]["reset"] is True
+
+
+def test_a_budget_stop_that_escapes_discovery_cuts_the_block_without_a_reset(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The catch-all treated a budget stop as a lane failure: an `unavailable` block, a reset, and positions that
+    reported a failed lane where time had run out."""
+    method, first = _held_method(vault, monkeypatch)
+
+    def stops_at_the_budget(*args, **kwargs):
+        raise working_set.BudgetExhausted("working_set.task_context")
+
+    monkeypatch.setattr(working_set, "task_candidates", stops_at_the_budget)
+    packet = _activate(vault, turn=ALIGNMENT_TURN, continuity=first["continuity"], max_chars=8000)
+
+    task = packet["task_context"]
+    assert task["state"] == "partial" and task["candidates"] == [] and task["methods"]["reset"] is False
+    assert {"role": "task_context", "reason": "budget"} in task["missing"]
+    assert _held_after(packet) == [method]
+    assert packet["positions"]["state"] == "unavailable" and packet["positions"]["reason"] == "budget"
+
+
+def test_positions_are_served_when_a_later_block_spends_the_budget(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Positions compiled after the recurrence pointers and the profiles, so a slow one of those cost the answer."""
+    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    _lead_linking_to_a_long_page(vault, POSITION)
+    _ready(vault)
+    # The replaced-unit lookup has its own 0.1 s deadline, which a loaded host misses and reports as `currency`;
+    # this case is about the request budget, not that lookup.
+    monkeypatch.setattr(unit_corrections, "REPLACEMENT_SECONDS", 30.0)
+    budget = request_budget.RequestBudget(seconds=50)
+    recurrence = context_views._recurrence_block
+
+    def spends_the_budget(*args, **kwargs):
+        budget.deadline = time.monotonic() - 1
+        return recurrence(*args, **kwargs)
+
+    monkeypatch.setattr(context_views, "_recurrence_block", spends_the_budget)
+    token = request_budget.set_current(budget)
+    try:
+        packet = _activate(vault, turn=POSITIONS_TURN, max_chars=8000)
+    finally:
+        request_budget.reset_current(token)
+
+    assert packet["positions"]["state"] == "ready", (packet["positions"], budget.skipped, budget.truncated)
+    assert [unit["ref"] for unit in packet["positions"]["items"]]
+    assert "working_set.profiles" in budget.skipped
+
+
+
+
+
+def _tool(command: str) -> str:
+    return capabilities.active_spell_call(command, {})[0]
+
+
+def _cut_reply(vault: Path, monkeypatch: pytest.MonkeyPatch, stage: str, *, caller=MCP_OWNER, **call) -> dict:
+    """The reply to a call whose request budget cuts `stage` and no other."""
+    _starve(monkeypatch, stage)
+    return _activate_within(vault, 50, caller=caller, max_chars=8000, **call)[0]
+
+
+def test_a_reply_the_budget_cut_names_the_blocks_the_subject_and_the_call_that_finishes_it(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A cut reply used to point the agent at `skill_check`, so it read the leads it had and never asked again for
+    the context that was cut."""
+    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    _structured(vault)
+    reply = _cut_reply(vault, monkeypatch, "working_set.task_context", turn=SLED_TURN)["next_action"]
+
+    assert reply["state"] == "task_refresh" and reply["tool"] == _tool("activate_context")
+    assert reply["args"] == {"turn": SLED_TURN, "trigger": "task_refresh", "conversation": {"focus": "Cargo Sled"}}
+    assert len(reply["say"]) <= read_next_action.MAX_CHARS
+    assert "task context" in reply["say"] and '"Cargo Sled"' in reply["say"] and "continuity" in reply["say"]
+
+
+@pytest.mark.parametrize(
+    ("stage", "block"),
+    [("working_set.task_context", "task context"), ("working_set.positions", "positions"), ("working_set.profiles", "topic profiles")],
+)
+def test_the_follow_up_names_only_the_block_the_budget_cut(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, stage: str, block: str
+) -> None:
+    """With no subject resolved, the follow-up still names what was cut and repeats the turn, with no focus to invent."""
+    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    _lead_linking_to_a_long_page(vault, POSITION)
+    _ready(vault)
+    reply = _cut_reply(vault, monkeypatch, stage, turn=POSITIONS_TURN)["next_action"]
+
+    assert reply["state"] == "task_refresh"
+    assert [name for name in ("task context", "positions", "topic profiles") if name in reply["say"]] == [block]
+    assert reply["args"] == {"turn": POSITIONS_TURN, "trigger": "task_refresh"}
+
+
+def test_a_character_cut_gives_no_refresh(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A refresh at the same size would be cut at the same place, so a size cut must not send the agent round again."""
+    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    _alignment_pages(vault)
+    packet = _activate(vault, caller=MCP_OWNER, turn=ALIGNMENT_TURN, max_chars=1000)
+
+    assert {"role": "task_context", "reason": "budget"} in packet["task_context"]["missing"]
+    assert "request_budget" not in packet
+    assert (packet.get("next_action") or {}).get("state") != "task_refresh"
+
+
+def test_a_refresh_the_budget_cut_again_points_at_search_and_not_at_another_refresh(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An agent that is told to refresh each time a refresh is cut loops until its own turn limit."""
+    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    _structured(vault)
+    first = _cut_reply(vault, monkeypatch, "working_set.task_context", turn=SLED_TURN)["next_action"]
+    # The agent makes exactly the call it was given, and the budget cuts that one too.
+    again = _cut_reply(vault, monkeypatch, "working_set.task_context", **first["args"])["next_action"]
+
+    assert again["state"] == "refresh_cut" and again["tool"] == _tool("search_memory")
+    assert again["args"] == {"query": "Cargo Sled"}
+    assert "recall again" in again["say"]
+
+
+def test_a_method_reset_outranks_the_refresh(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A reset says the held methods are gone, which the agent must act on before it asks again for what was cut."""
+    method, first = _held_method(vault, monkeypatch)
+    page = vault / method
+    page.write_text(page.read_text().replace("Exclude handheld field checks.", "Exclude all optical alignment checks."))
+    packet = _cut_reply(
+        vault, monkeypatch, "working_set.profiles", turn=ALIGNMENT_TURN, continuity=first["continuity"],
+    )
+
+    assert packet["task_context"]["methods"]["reset"] is True
+    assert packet["next_action"]["state"] == "method_reset"
+
+
+def test_a_hook_door_call_gets_the_text_without_subjects_or_a_continuity_instruction(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The hook holds its own continuity and writes its own call, so telling it to pass the reply's continuity or
+    to focus on a title would have it do both twice."""
+    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    _structured(vault)
+    reply = _cut_reply(vault, monkeypatch, "working_set.task_context", caller=OWNER, turn=SLED_TURN)["next_action"]
+
+    assert reply["state"] == "task_refresh" and "args" not in reply
+    shown = read_next_action.templates(*(capabilities.active_call_text(name, {}) for name in ("activate_context", "read_memory", "search_memory")))
+    assert reply["say"] == shown["task_refresh"]
+    assert "Cargo Sled" not in reply["say"] and "continuity" not in reply["say"]
+
+
+def test_a_turn_too_long_to_repeat_is_left_out_of_the_arguments(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The refresh arguments repeat the turn, so a long one would double the reply; the agent holds its own copy."""
+    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    _structured(vault)
+    long_turn = f"{SLED_TURN} " + "Please keep every constraint in view. " * 40
+    reply = _cut_reply(vault, monkeypatch, "working_set.task_context", turn=long_turn)["next_action"]
+
+    assert reply["state"] == "task_refresh" and "args" not in reply and "task context" in reply["say"]
+
+
+def test_the_activation_row_records_the_trigger_and_what_the_guard_kept(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, activation_log: Path
+) -> None:
+    """The live comparison of cut recalls reads these two fields; a guard that did not run must not read as 0 kept."""
+    monkeypatch.setenv("EXOMEM_ACTIVATION_TURN_SLICE", "off")
+    _alignment_pages(vault)
+    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "anchors")
+    _activate(vault, turn=ALIGNMENT_TURN)
+    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    found = _activate_within(vault, 50, turn=ALIGNMENT_TURN, max_chars=8000)[0]["task_context"]["candidates"]
+    _deadline_after_guard_checks(monkeypatch, checks=1)
+    _activate_within(vault, 50, turn=ALIGNMENT_TURN, trigger="task_refresh", max_chars=8000)
+
+    no_guard, _whole, cut = _rows(activation_log)
+    assert no_guard["task_context_guard"] is None
+    assert cut["trigger"] == "task_refresh" and cut["task_context_guard"] == {"kept": 1, "found": len(found)}
+
+
+def test_the_carry_reports_its_admission_readiness_and_query_as_spans(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, activation_log: Path
+) -> None:
+    """A slow carry was one span, so a lock wait could not be told from a query that ran long."""
+    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    _seed_carry_pages(vault)
+    seed_ordinary_notes(vault)
+    _seed_structure(vault)
+    _built(vault).close()
+    lexstore.ensure_fresh(vault)
+    _cold()
+    _activate(vault, turn=CARRY_TURN, max_chars=8000)
+
+    names = {span["name"] for span in _rows(activation_log)[-1]["spans"]}
+    assert {"working_set.carry", "working_set.carry_admission", "working_set.carry_readiness", "working_set.carry_query"} <= names

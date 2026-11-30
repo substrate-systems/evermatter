@@ -3632,6 +3632,7 @@ def _carry_by_retrieval(
             recall_checkpoint=recall_checkpoint,
             status_basis=status_basis,
             visible=visible,
+            timings=timings,
         )
     if state != "available":
         return ()
@@ -3728,6 +3729,7 @@ def _carry_groups_by_retrieval(
             status_basis=status_basis,
             visible=visible,
             query_context=query_context,
+            timings=timings,
         )
     if state != "available":
         return ()
@@ -3908,6 +3910,7 @@ def _title_named_anchors(
             visible=visible,
             status_basis=status_basis or lifecycle_statuses.Basis(vault_root),
             query_context=query_context,
+            timings=timings,
         )
     if listing.state != "available":
         return (), None

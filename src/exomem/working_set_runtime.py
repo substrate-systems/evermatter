@@ -2046,18 +2046,28 @@ def _carry_stopped() -> NoReturn:
     raise working_set.BudgetExhausted(working_set.CARRY_STAGE)
 
 
-def _carry_search(*args, **kwargs):
+def _carry_search(*args, timings=None, **kwargs):
     """`lexstore.search_bm25_result` for the carry, which does not start past the deadline.
 
     A query already running is stopped by `_stopping_at_budget`; this also spares the statistics
-    work that precedes it. A turn that is still inside its budget never meets either stop.
+    work that precedes it. A turn that is still inside its budget never meets either stop. The query's
+    own time is the `working_set.carry_query` child span of the carry stage.
     """
-    from . import lexstore, request_budget
+    from . import find_types, lexstore, request_budget
 
     budget = request_budget.current()
     if budget is not None and budget.remaining() <= 0:
         _carry_stopped()
-    return lexstore.search_bm25_result(*args, **kwargs)
+    with find_types.timing_span(timings, "working_set.carry_query"):
+        return lexstore.search_bm25_result(*args, **kwargs)
+
+
+def _carry_admission(timings, *args):
+    """`request_admission` as the `working_set.carry_admission` child span of the carry stage."""
+    from . import find_types
+
+    with find_types.timing_span(timings, "working_set.carry_admission"):
+        return request_admission(*args)
 
 
 @_stopping_at_budget
@@ -2073,6 +2083,7 @@ def carry_named_groups(
     visible: Callable[[str], bool] | None = None,
     status_basis: lifecycle_statuses.Basis | None = None,
     query_context=None,
+    timings=None,
 ) -> tuple[tuple[tuple[tuple[str, float], ...], ...], str]:
     """The pages this turn NAMED, one group per phrase that named them.
     Returns `(groups, readiness status)`.
@@ -2096,28 +2107,30 @@ def carry_named_groups(
     its own snapshot whether that admission lets it rank on the catalogue.
     """
     status_basis = status_basis or lifecycle_statuses.Basis(vault_root)
-    from . import find
+    from . import find, find_types
 
     # The resolver's own reading of the turn (`analyze_turn`): pair positions
     # are kept in its token coordinates, so both must read the same text.
     turn = working_set_index.subject_text(turn)
     try:
         # Inside the try: a failed admission abstains like every other carry fault.
-        query_context = request_admission(vault_root, visible, status_basis, query_context)
+        query_context = _carry_admission(timings, vault_root, visible, status_basis, query_context)
         stems = pairable_stems(turn)
         skipped = frozenset(pairable_stems(skip_terms)) if skip_terms else frozenset()
         stems = tuple(stem for stem in stems if stem not in skipped) if skipped else stems
         if len(stems) < working_set.RETRIEVAL_CARRY_MIN_RARE_TERMS:
             return (), "available"
-        rare, corpus_pages, state = rare_turn_terms(
-            vault_root,
-            stems,
-            freshness=freshness,
-            recall_checkpoint=recall_checkpoint,
-            status_basis=status_basis,
-            visible=visible,
-            query_context=query_context,
-        )
+        # The first catalogue read of the carry opens it: any lock wait and the readiness check land here.
+        with find_types.timing_span(timings, "working_set.carry_readiness"):
+            rare, corpus_pages, state = rare_turn_terms(
+                vault_root,
+                stems,
+                freshness=freshness,
+                recall_checkpoint=recall_checkpoint,
+                status_basis=status_basis,
+                visible=visible,
+                query_context=query_context,
+            )
         if state != "available":
             return (), state
         if corpus_pages < working_set.RETRIEVAL_CARRY_MIN_PAGES:
@@ -2154,6 +2167,7 @@ def carry_named_groups(
                 exclude_navigation=True,
                 exclude_raw_material=True,
                 query_context=query_context,
+                timings=timings,
             )
             if not result.readiness.complete:
                 return (), result.readiness.status
@@ -2211,6 +2225,7 @@ def carry_named_groups(
                 contacts=contacts,
                 status_basis=status_basis,
                 query_context=query_context,
+                timings=timings,
             )
         return tuple(groups), "available"
     except lifecycle_statuses.ClassificationUnavailable as error:
@@ -2238,6 +2253,7 @@ def _carry_title_groups(
     contacts: dict[str, set[tuple[int, int]]] | None = None,
     status_basis: lifecycle_statuses.Basis | None = None,
     query_context=None,
+    timings=None,
 ) -> list[tuple[tuple[str, float], ...]]:
     """Pages a turn names by TITLE when no two distinctive words name them.
 
@@ -2279,6 +2295,7 @@ def _carry_title_groups(
         exclude_navigation=True,
         exclude_raw_material=True,
         query_context=query_context,
+        timings=timings,
     )
     if not result.readiness.complete or len(result.value or ()) >= fetch:
         # A bounded prefix cannot prove that a namesake was not cut off.
@@ -2425,6 +2442,7 @@ def carry_candidates(
     recall_checkpoint=None,
     visible: Callable[[str], bool] | None = None,
     status_basis: lifecycle_statuses.Basis | None = None,
+    timings=None,
 ) -> tuple[tuple[tuple[str, float], ...], str]:
     """Pages this turn NAMED, for a turn that resolved no anchor at all.
     Returns `(hits, readiness status)`.
@@ -2480,6 +2498,7 @@ def carry_candidates(
         recall_checkpoint=recall_checkpoint,
         status_basis=status_basis,
         visible=visible,
+        timings=timings,
     )
     if len(groups) == 1:
         return groups[0], state
@@ -2534,6 +2553,7 @@ def title_listing(
     visible: Callable[[str], bool] | None = None,
     status_basis: lifecycle_statuses.Basis | None = None,
     query_context=None,
+    timings=None,
 ) -> TitleListing:
     """Current pages whose TITLE the turn names in ordinary words, in rank
     order, with the ranked rows of the query they were read from.
@@ -2569,7 +2589,7 @@ def title_listing(
     turn = working_set_index.subject_text(turn)
     try:
         # Inside the try: a failed admission lists nothing like every other listing fault.
-        query_context = request_admission(vault_root, visible, status_basis, query_context)
+        query_context = _carry_admission(timings, vault_root, visible, status_basis, query_context)
         from . import bm25 as bm25_module
 
         sentences = _positioned_units(turn)
@@ -2593,6 +2613,7 @@ def title_listing(
             exclude_navigation=True,
             exclude_raw_material=True,
             query_context=query_context,
+            timings=timings,
         )
         if not result.readiness.complete:
             return TitleListing((), (), result.readiness.status)
