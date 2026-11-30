@@ -1,0 +1,87 @@
+## Why
+
+Evermatter does not know which person page belongs to the owner of the vault.
+Nothing marks that page, so a sentence such as "my friend" or "my wife" cannot
+reach the graph. Today each person page holds its relation to the owner as free
+text in a `relationship:` field, for example `relationship: friend`. The graph
+holds no edge for it. The referent resolver reads the field only as loose words
+that match a cue noun.
+
+The change `type-relations-between-entities` adds typed person relations
+(`spouse_of`, `friend_of`, `colleague_of`, `knows` and others) and refuses a
+plain link between two entities. It defers the owner's own relations, because
+they need three things first:
+
+- an identity for the owner's own person page;
+- a referent reader that resolves "my friend" through typed relations;
+- a way to keep kin detail and former relationships.
+
+This change gives the owner a person page that Evermatter knows, and records how
+the owner relates to other people as typed relations.
+
+## What Changes
+
+The owner chooses between options on two decisions; `design.md` compares them
+and gives a recommendation for each.
+
+- **Where the identity lives (decision 1).** Option A marks the owner's person
+  page with a closed page field, `self: true`. Option B names the owner's page
+  in a vault identity file under `_Schema/`, which can later name a page for
+  each audience.
+- **What happens to the `relationship:` field (decision 2).** Option 1 moves
+  each value into a typed relation after the owner confirms the exact lines,
+  then retires the field. Option 2 keeps the field as a display label beside
+  the relation. Option 3 makes the field itself typed and derives the edge from
+  it.
+
+Whatever the owner picks, these parts hold (design "Settled decisions"):
+
+- Bootstrap and recall report the owner's page by title and reference, or the
+  visible state `unidentified` with the route to set it.
+- A person's relation to the owner is a typed relation between that person's
+  page and the owner's page. The writer puts it on the other person's page.
+- A former relationship or kin detail uses a rich unit that carries the
+  relation with `as_of`, `until` and a body. An edge from a unit past its
+  `until` date is history, not a current relation.
+- The relation registry gains `cue_nouns`, so registry data, not code, maps a
+  cue noun such as "wife" to `spouse_of`. A vault overlay adds its own words and
+  languages.
+- The core pack adds `parent_of`, `child_of` and `sibling_of`. `kin_of` stays
+  for other relatives.
+- The referent resolver counts an edge between the owner's page and a candidate
+  as graph evidence when the cue noun belongs to that relation.
+- No page changes without the owner's confirmation of its exact lines.
+
+## Capabilities
+
+### New Capabilities
+
+- `owner-identity`: how a vault names the owner's person page, how Evermatter
+  reports it, and what happens when it is missing or ambiguous.
+
+### Modified Capabilities
+
+- `referent-resolution`: relation cue nouns and owner-relation evidence.
+- `epistemic-relation-registry`: the `cue_nouns` attribute and the new kin
+  relations.
+- `markdown-relations`: an edge from a rich unit takes the unit's validity
+  dates.
+- `entity-type-registry`: the fate of the person type's `relationship` field
+  (decision 2).
+
+This change carries the deltas that hold under every option. The deltas for
+decisions 1 and 2 follow the owner's choice.
+
+## Impact
+
+- Code: `entity_registry.py`, `referent_resolution.py`, the relation registry
+  loader, the unit edge writer, bootstrap and the create-entity writer, and the
+  untyped-relation refusal text in `relation_barrier.py`.
+- Vocabulary: `relations.yaml` and `entity-types.yaml` in the core pack, and
+  `page-fields.yaml` under option A.
+- Skill scaffold: the People section of `page-types.md` and the relation
+  teaching in the shipped skill.
+- Existing vaults: an owner-confirmed migration of `relationship:` values under
+  option 1 or 3. Nothing is rewritten without that confirmation.
+- Depends on `type-relations-between-entities` for the person relations and the
+  plain-link refusal.
