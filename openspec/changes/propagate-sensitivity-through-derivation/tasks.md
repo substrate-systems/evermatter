@@ -48,6 +48,6 @@
 
 ## 5. Proof and delivery
 
-- [ ] 5.1 Compare the real hold and restricted first read at the load target. Include unaffected reads, saturated preparation and a stalled intent. Cover a hub walk holding the slot with the retry rate of sourced writes during it, an abandoned slot, a rename across 300 citers, and in-boundary staging time against the hold bar.
+- [x] 5.1 Compare the real hold and restricted first read at the load target. Include unaffected reads, saturated preparation and a stalled intent. Cover a hub walk holding the slot with the retry rate of sourced writes during it, an abandoned slot, a rename across 300 citers, and in-boundary staging time against the hold bar.
 - [ ] 5.2 Extend the twin-world rig with the direct, cited, episode, uncited copy and unresolved-link cases. Run the blind Opus re-attack before merge.
 - [ ] 5.3 Run the full suite, the strict OpenSpec gate and the privacy gate. Obtain two independent reviews, merge, and verify the ordinary release.

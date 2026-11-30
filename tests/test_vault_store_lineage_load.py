@@ -23,7 +23,7 @@ from test_vault_store_migration import vault  # noqa: F401
 from test_vault_store_read_write import stored, writer  # noqa: F401
 from test_vault_store_write_path import planned, served  # noqa: F401
 
-from exomem import commands
+from exomem import commands, semantic_contract
 from exomem import vault as vault_module
 from exomem.governance import page_admission, policy
 from exomem.governance.principal import library_scope
@@ -79,6 +79,9 @@ def _quantiles(values):
 
 
 def test_class_inheritance_at_the_load_target(served, writer, monkeypatch):  # noqa: F811
+    # The service runs with the corpus cache on; the suite turns it off, and each write would then
+    # rebuild its link resolver from a walk of every page.
+    monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
     rng = random.Random(20261130)
     staging: list[float] = []
     real_stage = lineage_carry.stage
@@ -113,6 +116,9 @@ def test_class_inheritance_at_the_load_target(served, writer, monkeypatch):  # n
             _commit_retrying(served, writer, write.StoreChange(write.Origin.GOVERNED, "build", puts=tuple(puts)))
             _settle(served, writer)
     results["build_seconds"] = time.monotonic() - build_started
+    # The service builds the corpus before it admits writers; each store commit then advances it.
+    semantic_contract.warm_corpus_context(served)
+    semantic_contract.warm_writer_enrichment(served)
     staging.clear()
 
     def unaffected_read() -> float:
