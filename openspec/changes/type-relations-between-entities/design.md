@@ -12,21 +12,16 @@ A page is an entity when its note type's role is `entity` (`relation_endpoints.p
 
 ### 1. One predicate decides where the plain link answers an edge
 
-`relation_options.plain_link_allowed(registry, subject, target, types, accepts=...)` is false only when both pages are entities whose types declare `requires_named_relation`, and an admissible relation's own endpoints name both pages, which is the menu's first tier.
-For every other pair the plain link stays the last resort.
+`relation_options.plain_link_allowed(subject, target)` is false when both pages are entities, and true for any other pair and for an end whose kind is unknown.
+Between two entities a relation says how two real things relate, so the plain link is never the answer there: the writer names a relation, proposes one, or leaves the edge out.
 
-`requires_named_relation` is a pack-only entity-type attribute, like the relation registry's `generic`: `SPEC.attributes` omits it, so no delta sets it, and `EntityTypeRegistry.requires_named_relation` reads it through the parent chain, so a vault subtype of person inherits it.
-Only the person type declares it.
-The registry declares endpoints that name organizations too (`member_of`, `operates`, `supplies`), but none says "works at" or "founded", so refusing the plain link there would push agents to a wrong relation.
-A later change that adds such relations sets the attribute on organization.
+The owner chose this scope: "Typed links across things, entities, everything."
+An earlier draft refused only where a relation's own endpoints named both pages, and then only for people.
+Between two concepts or two things few relations are made for the pair: `compatible_with` leads the menu and epistemic relations such as `supports` follow, so the refusal names no default there and leans on its "leave the edge out" route instead of a relation that claims more than the evidence holds.
+The new relations in decision 6 give the common pairs an honest name, and the menu ranks them first (decision 6).
 
-The tier condition keeps the refusal honest.
-Core entity types include concepts, libraries and decisions; between two concepts the only admissible relations are epistemic ones such as `supports` or `refines`.
-Refusing the plain link there would push the writer to a relation that claims more than the evidence holds.
-Where the registry declares a relation for both ends, as the new person relations do for two people, the relation has a name and the plain link is no answer.
-
-The predicate reads declared data only: the note type's role, the entity types' `requires_named_relation`, declared endpoints, and the caller's scope check.
-It compares no relation key, family or entity type.
+The predicate reads the note-type role only.
+It compares no relation key, family or entity type, and loads no entity-type registry.
 
 ### 2. The barrier refuses a plain link that the predicate does not allow
 
@@ -49,7 +44,7 @@ The new code is `UNTYPED_ENTITY_RELATION_REFUSED`.
 The refusal carries the ranked menu, the route to the full list, the `specific` route and the `propose` route; it has a `plain_link` route and a plain-link candidate only when the predicate allows the plain link.
 A generic relation between two people therefore gets `GENERIC_RELATION_REFUSED` without the plain-link route, and its reason and remediation say so.
 When one write adds both a generic relation and a refused plain link, the generic refusal comes first.
-The `specific` route names the top relation and tells the writer to use the listed relation that is true, not any listed key.
+The `specific` route tells the writer to use the listed relation that is true, not any listed key. It names the top relation as the default only where the plain link is allowed, or where that relation's own endpoints name both pages by type; otherwise it names a placeholder, so a lazy retry between two things or concepts has no claim to copy.
 
 ### 4. Privacy is unchanged
 
@@ -64,11 +59,11 @@ So a restricted writer cannot learn from this refusal that a hidden page is an e
 - Queue acceptance with the plain link for such a pair raises `UNTYPED_ENTITY_RELATION_REFUSED` with the options, not the vocabulary-decision route.
 - The upkeep link proposal (`dreamer_families._link_route`) keys its `choose` block on the presence of `plain_link`, so a candidate with no plain link still requires a choice.
 - A generated candidate with no plain link also carries `when_none_is_stated`: choose a relation only when the evidence states it, since two pages citing one source do not, and otherwise dismiss the candidate. The upkeep route copies it into `choose`.
-- The untyped refusal's remediation says to leave the edge out when the evidence does not say how two people relate, and to record a relationship to the user in that person's `relationship` field.
+- The untyped refusal's remediation says to leave the edge out when the evidence does not say how the two relate, and to record a relationship to the user in that person's `relationship` field.
 - A queue item for a body wikilink keeps its bullet, because the batch read holds no page type for the pair. Accepting it without a chosen relation, where the predicate refuses the plain link, raises `RELATION_CHOICE_REQUIRED` with the menu, and a relation from the menu is accepted (`RelationFit.plain_link_refused`). Only an entity source reads its target page.
 - `relation_vocabulary.py` and the `create_note` guidance in `commands.py` say where the plain link is refused.
 
-### 6. Core person relations
+### 6. Core relations for people, organizations and things
 
 The core pack adds these relations after `kin_of`, each with `origins: [semantic_relation]` and endpoints `{subject: [entity:person], object: [entity:person]}`:
 
@@ -82,14 +77,33 @@ The core pack adds these relations after `kin_of`, each with `origins: [semantic
 | `reports_to` | directed, inverse `manages` | Reports to at work. |
 | `knows` | symmetric | Knows personally; use only when the evidence shows that they know each other and states no more specific relation. Carries `fallback`. |
 
-They go in the core pack because every personal memory holds people.
-With `kin_of` they fill the eight menu slots for two people. `knows` carries a new closed behaviour, `fallback`, and `ranked_options` gives a fallback relation no usage boost, so a vault that writes `knows` often still sees the named person relations first and `knows` last among them. `supplies` moves to the full list, which the refusal links.
+The core pack also adds relations for the other common entity pairs, each with declared endpoints and an inverse where the pair reads both ways:
+
+| Key | Inverse | Endpoints |
+|---|---|---|
+| `works_at` | `employs` | person → organization |
+| `founded` | `founded_by` | person or organization → organization |
+| `subsidiary_of` | `has_subsidiary` | organization → organization |
+| `uses` | `used_by` | person or organization → any entity |
+| `lives_in` | `home_of` | person → any entity |
+| `compatible_with` | symmetric | any entity ↔ any entity |
+| `owned_by` | `owns` | any entity → person or organization |
+| `made_by` | `produces` | any entity → person or organization |
+
+They go in the core pack because every personal memory holds people, organizations and things.
+Their families join the `entities` dimension, or the dimension that already holds their family (`use`, `production`).
+
+`ranked_options` ranks in three tiers: a relation whose own endpoints name both pages by type, then one whose endpoints admit them through `entity:*` or that inherits its parent's endpoints, then one with no endpoints, such as the epistemic relations. So between two pieces of equipment `compatible_with` leads the menu, and between equipment and a person `owned_by`, `used_by` and `home_of` lead it, ahead of `supports`.
+
+`knows` carries a new closed behaviour, `fallback`.
+`ranked_options` sorts a fallback relation after every other option, before tier and usage, so it falls outside the eight menu slots for two people and stays on the full list that the refusal links: a lazy writer meets the named relations first.
+
 A vault that saved an alias equal to a new core key, such as `partner_of`, keeps that binding with a `core_shadowed` warning (`relation_registry.load_registry`).
 A menu option for such a core relation carries `write: core.partner_of`, the spelling that resolves to the core relation, and the retry route uses it.
 
 ### 7. Teaching
 
-The scaffold skill says: name a specific relation; propose a durable relation type when none fits; between two entities whose types require a named relation, such as two people, a plain link is refused; an observation may quote what was said about a relationship, but the relation carries the fact.
+The scaffold skill says: name a specific relation; propose a durable relation type when none fits; between two entities a plain link is refused; an observation may quote what was said about a relationship, but the relation carries the fact.
 Until the follow-up change gives the owner's own page an identity, how a person relates to the user stays in that person's `relationship` field, and the scaffold says so; a relation between two other people is a typed relation and never also a `relationship` value.
 Generated copies are regenerated through their generators.
 

@@ -5,15 +5,15 @@
 A governed live write SHALL refuse before commit with `UNTYPED_ENTITY_RELATION_REFUSED` when it adds a plain link that the plain-link predicate does not allow.
 Such a link SHALL be an added relation with the `plain_link` behaviour, written as a `## Relations` bullet or a semantic relation.
 The barrier SHALL keep the generic-relation refusal's scope and exemptions.
-It SHALL read only declared data: behaviours, the fact's origin, roles, entity-type attributes and endpoints.
+It SHALL read only declared data: behaviours, the fact's origin and note-type roles.
 
 #### Scenario: A plain link between two people is refused
 - **WHEN** a create or an edit adds `- links_to [[Other Person]]` under `## Relations` of a person entity, and the target is a person entity
 - **THEN** the write is refused with `UNTYPED_ENTITY_RELATION_REFUSED` and the page is unchanged
 
-#### Scenario: A plain link between two entities with no declared relation commits
-- **WHEN** a write adds a plain link between two concept entities, and no relation's own endpoints name concepts on both sides
-- **THEN** the barrier does not refuse the write
+#### Scenario: A plain link between any two entities is refused
+- **WHEN** a write adds a plain link from a person entity to an organization entity, or between two concept entities
+- **THEN** the write is refused with `UNTYPED_ENTITY_RELATION_REFUSED`, its routes are the specific and propose routes, and its remediation says to leave the edge out when the evidence does not say how the two relate
 
 #### Scenario: A body wikilink between two entities commits
 - **WHEN** an edit adds `[[Other Person]]` in the prose of a person entity
@@ -31,23 +31,10 @@ It SHALL read only declared data: behaviours, the fact's origin, roles, entity-t
 - **WHEN** a draft page, or an `adoption_compile` write, adds a plain link between two people
 - **THEN** the barrier does not refuse the write
 
-### Requirement: Only the person type requires a named relation
-
-The pack-only entity-type attribute `requires_named_relation` SHALL be declared by the core person type only.
-A vault type SHALL take it from its parent type, and no registry delta SHALL set it.
-
-#### Scenario: A plain link between a person and an organization commits
-- **WHEN** a write adds a plain link from a person entity to an organization entity
-- **THEN** the barrier does not refuse the write, because the organization type does not declare `requires_named_relation`
-
-#### Scenario: A vault subtype of person inherits the attribute
-- **WHEN** a vault declares an entity type whose parent is person, and a write adds a plain link between two of its pages
-- **THEN** the write is refused with `UNTYPED_ENTITY_RELATION_REFUSED`
-
 ### Requirement: The plain link is offered only where it stays writable
 
 One predicate SHALL decide whether the plain link answers an edge.
-It SHALL refuse it only for two entities whose types declare `requires_named_relation` and that an admissible relation's own endpoints name.
+It SHALL refuse it for any two entity pages, and allow it for every other pair.
 A target that the writer cannot see or that does not resolve SHALL keep the plain link, so both states SHALL give the same result.
 Every surface that offers the plain link SHALL offer it only where the predicate allows it.
 
@@ -82,6 +69,15 @@ Its code, reason and remediation SHALL agree on the routes it offers.
 - **WHEN** a write adds a generic relation between two person entities
 - **THEN** the refusal is `GENERIC_RELATION_REFUSED` with the specific and propose routes and no plain-link route
 
+### Requirement: A retry between two entities names a default only for a relation made for the pair
+
+Between two entities, the specific route SHALL name a default relation only when that relation's own endpoints name both pages by type.
+Otherwise it SHALL name a placeholder key and tell the writer to use the listed relation that the evidence states.
+
+#### Scenario: A retry between two things names no default claim
+- **WHEN** a plain link between two entities of a vault-defined equipment type is refused
+- **THEN** the first candidate is `compatible_with`, and the retry names a placeholder key, not `compatible_with` or `supports`
+
 ## MODIFIED Requirements
 
 ### Requirement: The refusal menu ranks admissible relations from registry data and usage
@@ -90,12 +86,12 @@ One producer SHALL build the menu of specific relations for every surface that o
 A relation SHALL be admissible when it is active, is not generic, is allowed in the page's scope, and fits the pages' declared endpoints where it declares any.
 A relation that declares no endpoints and inherits none SHALL be admissible for every pair.
 Admissible relations SHALL rank by these keys in order:
-1. a relation whose own endpoints name both pages;
-2. a relation the vault already authors between pages of the same note types, most used first, counting authored relations that are neither generic nor the plain link, but never lifting a `fallback` one;
+1. own endpoints naming both pages, then endpoints admitting them via `entity:*` or a parent;
+2. a relation the vault already authors between pages of the same note types, most used first, not counting generic relations or the plain link;
 3. an extension before a core relation;
 4. the registry's order.
-The menu SHALL hold at most eight relations, stable for one edge.
-The usage count SHALL be computed in memory on the refusal path from the corpus the write already holds, and SHALL count only facts whose pages the writer may see.
+The menu SHALL hold at most eight relations, stable per edge, a `fallback` one last.
+The usage count SHALL be computed in memory from the corpus the write already holds, counting only facts whose pages the writer may see.
 
 #### Scenario: A relation the vault already uses for the pair ranks first
 - **WHEN** the vault authors one admissible relation between notes of the two note types more often than another

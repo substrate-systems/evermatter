@@ -8,8 +8,8 @@ from its parent joins any two pages, so it is admissible for every pair.
 
 Admissible relations rank by four keys, so the same edge always gets the same menu:
 
-1. a relation whose own endpoints name both pages comes before one that needs a wildcard
-   or declares none;
+1. a relation whose own endpoints name both pages by type comes first, then one whose
+   endpoints admit them through `entity:*` or that inherits its parent's, then one with none;
 2. a relation the vault already authors between pages of the same note types comes first,
    most used first (`pair_usage`; a surface without a corpus passes no usage);
 3. an extension (the vault's own vocabulary) comes before a core relation;
@@ -27,8 +27,11 @@ from . import relation_endpoints, relation_registry
 #: The most options one refusal or generator carries.
 MAX_OPTIONS = 8
 
+#: Ranking tiers: a relation whose own endpoints name both pages by type, then one whose own
+#: endpoints admit them through `entity:*`, then one that declares no endpoints of its own.
 _NAMES_BOTH_PAGES = 0
-_OTHERWISE = 1
+_THROUGH_WILDCARD = 1
+_OTHERWISE = 2
 
 
 def ranked_options(
@@ -53,10 +56,11 @@ def ranked_options(
     usage = usage or {}
     fits = sorted(
         (
+            # A fallback relation is the last option whatever its tier or usage, so a lazy writer
+            # meets the named relations first and finds it only on the full list.
+            registry.has(definition.key, "fallback"),
             tier,
-            # Usage never lifts a fallback relation: it would otherwise rise above the named
-            # ones once agents start writing it.
-            0 if registry.has(definition.key, "fallback") else -usage.get(definition.key, 0),
+            -usage.get(definition.key, 0),
             rank,
             order,
             definition,
@@ -64,7 +68,7 @@ def ranked_options(
         for tier, rank, order, definition in _admissible(registry, subject, target, types, accepts)
     )
     options: list[dict[str, Any]] = []
-    for *_, definition in fits[:limit]:
+    for _fallback, tier, *_, definition in fits[:limit]:
         option = {
             "key": definition.key,
             "label": relation_registry.display_label(registry, definition.key),
@@ -73,38 +77,28 @@ def ranked_options(
         }
         if definition.core and registry.resolve(definition.key).canonical != definition.key:
             option["write"] = f"{relation_registry.CORE_PREFIX}{definition.key}"
+        if tier == _NAMES_BOTH_PAGES:
+            # Only such an option is safe to name as the default retry: the others fit any pair.
+            option["names_both_pages"] = True
         options.append(option)
     return options
 
 
 def plain_link_allowed(
-    registry: relation_registry.RelationRegistry,
     subject: relation_endpoints.PageKind | None,
     target: relation_endpoints.PageKind | None,
-    types: Any,
-    *,
-    accepts: Callable[[str], bool] | None = None,
 ) -> bool:
-    """Whether the plain link is an honest answer for an edge between these two pages.
+    """Whether the plain link is an answer for an edge between these two pages.
 
-    Between two entities whose types both declare `requires_named_relation`, and for which the
-    registry declares a relation whose own endpoints name both pages, the relation has a name, so
-    the plain link is no answer there. Every other pair, an end whose kind is unknown, and a pair
-    the registry has no such relation for keep it as the last resort: refusing it there would push
-    the writer to a relation that only claims more than the evidence holds.
+    Between two entities a relation says how they relate, so the plain link is never the answer
+    there: the writer names a relation, proposes one, or leaves the edge out. Any other pair, and
+    an end whose kind is unknown, keeps it as the last resort.
     """
-    if not (
+    return not (
         subject is not None
         and target is not None
         and subject.role == relation_endpoints.ENTITY_ROLE
         and target.role == relation_endpoints.ENTITY_ROLE
-        and types.requires_named_relation(subject.entity_type)
-        and types.requires_named_relation(target.entity_type)
-    ):
-        return True
-    return not any(
-        tier == _NAMES_BOTH_PAGES
-        for tier, *_ in _admissible(registry, subject, target, types, accepts)
     )
 
 
@@ -132,8 +126,9 @@ def _admissible(
                 specificity = _specificity(endpoints, definition.direction, subject, target, types)
                 if specificity is None:
                     continue
-                # Only endpoints the relation declares itself name the pages; a parent's do not.
-                tier = specificity if definition.endpoints is not None else _OTHERWISE
+                # Only endpoints the relation declares itself name the pages; a parent's admit
+                # them at most as firmly as a wildcard does.
+                tier = specificity if definition.endpoints is not None else _THROUGH_WILDCARD
             yield tier, rank, order, definition
 
 
@@ -208,5 +203,5 @@ def _specificity(
         ):
             return _NAMES_BOTH_PAGES
         if named(endpoints.subject, first) and named(endpoints.object, second):
-            specificity = _OTHERWISE
+            specificity = _THROUGH_WILDCARD
     return specificity

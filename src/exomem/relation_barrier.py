@@ -2,11 +2,11 @@
 
 Two kinds of edge say too little to be authored. A generic relation says two pages are
 related and nothing more, between two notes as much as to an entity. A plain link between
-two entities whose types require a named relation (`requires_named_relation`, such as two
-people) says they are connected without saying how, though such a relation has a name. Any
-write that adds either stops before it commits. The refusal hands the writer a ranked menu of specific relations (`relation_options`) and the routes that end it: retry
-with a specific relation, propose a new relation type, or, as a last resort, write a plain
-link for any other pair. No answer keeps the refused edge.
+two entities says they are connected without saying how. Any write that adds either stops
+before it commits. The refusal hands the writer a ranked menu of specific relations
+(`relation_options`) and the routes that end it: retry with a specific relation, propose a new
+relation type, leave the edge out, or, for any pair other than two entities, write a plain link.
+No answer keeps the refused edge.
 
 The barrier judges only an edge this call adds (`relation_census.added_edges`), so a
 page that already holds such an edge from before can still be edited, and an edge a
@@ -40,7 +40,7 @@ REMEDIATION = (
 )
 ENTITY_CODE = "UNTYPED_ENTITY_RELATION_REFUSED"
 ENTITY_REMEDIATION = (
-    "A plain link between two entities whose types require a named relation says they are connected without "
+    "A plain link between two entities says they are connected without "
     "saying how, so a write cannot add one. Retry with the listed relation that the evidence "
     "states; when it states one the list lacks, propose a new relation type; when it does not "
     "say how they relate, leave the edge out. When the other person is the user, record how they "
@@ -102,14 +102,14 @@ class Refusal:
         if self.code == ENTITY_CODE:
             edges = "a plain link" if self.count == 1 else f"{self.count} plain links"
             return (
-                f"the write adds {edges} between two entities whose types require a named "
-                "relation; name a specific relation, propose one, or leave the edge out"
+                f"the write adds {edges} between two entities; name a "
+                "specific relation, propose one, or leave the edge out"
             )
         edges = "a generic relation" if self.count == 1 else f"{self.count} generic relations"
         if not self.plain_link:
             return (
-                f"the write adds {edges} between two entities whose types require a named "
-                "relation; name a specific relation, propose one, or leave the edge out"
+                f"the write adds {edges} between two entities; name a "
+                "specific relation, propose one, or leave the edge out"
             )
         return f"the write adds {edges}; name a specific relation, propose one, or write a plain link"
 
@@ -120,15 +120,24 @@ class Refusal:
         return f"`## Relations` bullet `- {key} [[{self.target}]]`"
 
     def _routes(self) -> dict[str, Any]:
-        best = (
-            self.options[0].get("write") or self.options[0]["key"] if self.options else "<relation key>"
-        )
+        top = self.options[0] if self.options else None
+        # Between two entities a default is named only when a relation is made for that pair.
+        if top is not None and (self.plain_link or top.get("names_both_pages")):
+            specific = (
+                f"Repeat this call with the edge written as {self._edge(top.get('write') or top['key'])} "
+                "when that relation is true; otherwise use the key of the listed relation that is "
+                "true, spelled as its `write` value when it has one."
+            )
+        else:
+            # No listed relation is made for this pair, so naming one would hand a lazy writer a
+            # claim the evidence may not hold.
+            specific = (
+                f"Repeat this call with the edge written as {self._edge('<key>')}, where <key> is "
+                "the listed relation that the evidence states, spelled as its `write` value when it "
+                "has one."
+            )
         routes: dict[str, Any] = {
-            "specific": {
-                "do": f"Repeat this call with the edge written as {self._edge(best)} when that "
-                "relation is true; otherwise use the key of the listed relation that is true, "
-                "spelled as its `write` value when it has one.",
-            },
+            "specific": {"do": specific},
             "propose": {
                 "do": "When no listed relation fits, propose the relation, save it with the reviewed "
                 "proposal and its hash, then repeat this call with the new key.",
@@ -214,9 +223,7 @@ def evaluate(
     for fact in new_facts:
         if _generic(registry, fact):
             generic.setdefault((fact.raw_relation, fact.raw_target), fact)
-        elif _plain_relation(registry, fact) and not _plain_link_allowed(
-            page, corpus, registry, fact, types
-        ):
+        elif _plain_relation(registry, fact) and not _plain_link_allowed(page, corpus, fact):
             untyped.setdefault((fact.raw_relation, fact.raw_target), fact)
     refused, code = (generic, CODE) if generic else (untyped, ENTITY_CODE)
     if not refused:
@@ -230,7 +237,7 @@ def evaluate(
         registry.link_key,
         writer,
         code=code,
-        plain_link=_plain_link_allowed(page, corpus, registry, fact, types),
+        plain_link=_plain_link_allowed(page, corpus, fact),
     )
 
 
@@ -249,23 +256,22 @@ def _plain_relation(
     )
 
 
+def _kind(state: semantic_contract.SemanticPageState | None) -> relation_endpoints.PageKind | None:
+    return relation_endpoints.PageKind(semantic_contract.page_role(state)) if state else None
+
+
 def _plain_link_allowed(
     page: semantic_contract.SemanticPageState,
     corpus: semantic_contract.SemanticCorpusContext,
-    registry: relation_registry.RelationRegistry,
     fact: semantic_contract.RelationFact,
-    types: Any,
 ) -> bool:
     """Whether the plain link answers the edge; a target the writer cannot resolve keeps it."""
     if fact.target_status != "resolved":
         return True
     subject_state, target_state = semantic_contract.fact_endpoints(page, corpus, fact)
     return relation_options.plain_link_allowed(
-        registry,
-        semantic_contract.endpoint_page_kind(subject_state, types),
-        semantic_contract.endpoint_page_kind(target_state, types),
-        types,
-        accepts=lambda key: semantic_contract.fits_scope(registry, key, page, fact),
+        _kind(subject_state),
+        _kind(target_state),
     )
 
 

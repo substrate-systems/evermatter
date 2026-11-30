@@ -1,10 +1,9 @@
-"""A plain link between two entities that the registry can relate is refused (`type-relations-between-entities`).
+"""A plain link between two entity pages is refused (`type-relations-between-entities`).
 
-A write that adds `links_to` as a relation between two people stops before it commits and gets
-the person relations and no plain link. A plain link stays writable wherever no relation's own
-endpoints name both pages, from a note, in prose, and on a page that already held one. Cases go
-through the public tools over an initialized vault; the restricted-writer and registry cases
-call the same code in process.
+A write that adds `links_to` as a relation between two entities stops before it commits and gets
+a ranked menu and no plain link. A plain link stays writable from a note, in prose, and on a page
+that already held one. Cases go through the public tools over an initialized vault; the
+restricted-writer and registry cases call the same code in process.
 """
 
 from __future__ import annotations
@@ -13,7 +12,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from test_relation_endpoints import _entity, _page_path, _served
+from test_relation_endpoints import _entity, _page_path, _save_extension, _served
 from test_relation_generator_options import _accept_requesting, _rebuild
 
 from exomem import (
@@ -28,6 +27,8 @@ from exomem import (
 )
 
 CODE = "UNTYPED_ENTITY_RELATION_REFUSED"
+# The menu for two people: the named person relations, then `supplies`, which also names two
+# people. `knows` is a fallback and only on the full list.
 PERSON_RELATIONS = [
     "kin_of",
     "spouse_of",
@@ -36,7 +37,7 @@ PERSON_RELATIONS = [
     "colleague_of",
     "manages",
     "reports_to",
-    "knows",
+    "supplies",
 ]
 
 
@@ -89,30 +90,36 @@ def test_an_edit_that_adds_a_plain_link_between_two_people_is_refused_and_leaves
 ) -> None:
     vault, call = _served(tmp_path, monkeypatch)
     ben = _target(_entity(call, "person", "Ben Quay"))
-    ledger = _target(_entity(call, "concept", "Tidal Ledger"))
-    cy = _page_path(_entity(call, "person", "Cy Dock", connections=[f"[[{ledger}]]"]))
+    dee = _target(_entity(call, "person", "Dee Rook"))
+    cy = _page_path(
+        _entity(call, "person", "Cy Dock", relations=[{"kind": "friend_of", "target": ben}])
+    )
     before = _page(vault, cy)
 
     refused = _edit(
-        call, cy, f"- links_to [[{ledger}]]", f"- links_to [[{ledger}]]\n- links_to [[{ben}]]"
+        call, cy, f"- friend_of [[{ben}]]", f"- friend_of [[{ben}]]\n- links_to [[{dee}]]"
     )
 
     assert refused["error"]["code"] == CODE, refused
     assert _page(vault, cy) == before
 
 
-def test_a_plain_link_commits_where_no_relation_names_both_pages(
+def test_a_plain_link_between_two_entities_of_any_type_is_refused(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     vault, call = _served(tmp_path, monkeypatch)
-    # No relation's own endpoints name two concepts, so only epistemic relations would fit and
-    # the plain link stays the honest last resort.
+    # Few relations are made for two concepts, and the plain link is still refused there: the
+    # writer names a relation, proposes one, or leaves the edge out.
     ledger = _target(_entity(call, "concept", "Tidal Ledger"))
+    works = _target(_entity(call, "organization", "Quay Works"))
 
-    committed = _entity(call, "concept", "Ebb Register", connections=[f"[[{ledger}]]"])
+    concepts = _entity(call, "concept", "Ebb Register", connections=[f"[[{ledger}]]"])
+    employment = _entity(call, "person", "Cy Dock", connections=[f"[[{works}]]"])
 
-    assert "error" not in committed, committed
-    assert f"- links_to [[{ledger}]]" in _page(vault, _page_path(committed))
+    assert concepts["error"]["code"] == CODE, concepts
+    assert employment["error"]["code"] == CODE, employment
+    assert "works_at" in employment["error"]["candidates"]
+    assert "links_to" not in employment["error"]["candidates"]
 
 
 def test_a_plain_link_from_a_note_to_a_person_and_a_prose_link_between_people_commit(
@@ -229,26 +236,15 @@ def test_a_withheld_person_target_gives_the_result_of_an_absent_one(tmp_path: Pa
     assert result(others=(ben,), may_see_target=False) == result(others=(), may_see_target=False)
 
 
-def test_the_plain_link_predicate_reads_declared_endpoints() -> None:
-    registry = relation_registry.core_registry()
-    types = entity_types.core_registry()
+def test_the_plain_link_predicate_refuses_only_two_entities() -> None:
+    entity = relation_endpoints.PageKind(relation_endpoints.ENTITY_ROLE, "concept")
+    note = relation_endpoints.PageKind("compiled")
 
-    def kind(entity_type: str | None) -> relation_endpoints.PageKind:
-        if entity_type is None:
-            return relation_endpoints.PageKind("compiled")
-        return relation_endpoints.page_kind(relation_endpoints.ENTITY_ROLE, entity_type, types)
-
-    allowed = lambda subject, target: relation_options.plain_link_allowed(  # noqa: E731
-        registry, kind(subject), kind(target), types
-    )
-
-    assert allowed("person", "person") is False
-    # Only types that declare `requires_named_relation` lose the plain link: a person and an
-    # organization keep it until organizations declare it.
-    assert allowed("person", "organization") is True
-    assert allowed("concept", "concept") is True
-    assert allowed(None, "person") is True
-    assert relation_options.plain_link_allowed(registry, kind("person"), None, types) is True
+    assert relation_options.plain_link_allowed(entity, entity) is False
+    assert relation_options.plain_link_allowed(note, entity) is True
+    assert relation_options.plain_link_allowed(entity, note) is True
+    # A target the writer cannot resolve has no kind and keeps the plain link.
+    assert relation_options.plain_link_allowed(entity, None) is True
 
 
 def test_a_saved_alias_that_shadows_a_person_relation_keeps_its_binding_and_the_menu_spells_the_core_one(
@@ -313,42 +309,39 @@ def test_a_prose_link_between_two_people_is_accepted_only_as_a_named_relation(
     assert f"- friend_of [[{ben}]]" in _page(vault, cy)
 
 
-def test_usage_never_lifts_knows_above_the_named_person_relations() -> None:
+def test_knows_is_the_last_option_however_often_the_vault_writes_it() -> None:
     registry = relation_registry.core_registry()
     types = entity_types.core_registry()
     person = relation_endpoints.page_kind(relation_endpoints.ENTITY_ROLE, "person", types)
 
-    options = relation_options.ranked_options(
-        registry, person, person, types, usage={"knows": 9, "friend_of": 1}
+    menu = relation_options.ranked_options(registry, person, person, types, usage={"knows": 9})
+    full = relation_options.ranked_options(
+        registry, person, person, types, usage={"knows": 9}, limit=100
     )
 
-    keys = [option["key"] for option in options]
-    assert keys[0] == "friend_of"
-    assert keys[: len(PERSON_RELATIONS)][-1] == "knows"
+    assert "knows" not in [option["key"] for option in menu]
+    assert full[-1]["key"] == "knows"
 
 
-def test_a_vault_subtype_of_person_inherits_the_named_relation_rule() -> None:
-    types = entity_types.load_entity_types(
-        proposal={
-            "schema_version": 1,
-            "entity_types": {
-                "crew-member": {
-                    "folder": "Crew",
-                    "label": "Crew member",
-                    "aliases": [],
-                    "cue_nouns": ["crew member"],
-                    "capture_guidance": "A stable synthetic crew member identity.",
-                    "status": "active",
-                    "parent": "person",
-                }
-            },
-        }
-    )
-    crew = relation_endpoints.page_kind(relation_endpoints.ENTITY_ROLE, "crew-member", types)
+def test_two_things_get_a_relation_for_things_first_and_no_default_claim(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Catches a menu for two things that leads with claim relations, or a retry route that hands
+    a lazy writer `supports` as the default edge."""
+    vault, call = _served(tmp_path, monkeypatch)
+    gear = {
+        "label": "Gear",
+        "guidance": "A piece of kit the user owns.",
+        "attributes": {"folder": "Gear"},
+    }
+    saved = _save_extension(call, "gear", gear, subject="entity-types")
+    assert saved["diagnostics"]["operational"]["state"] == "committed", saved
+    lens = _target(_entity(call, "gear", "Wide Lens"))
 
-    assert types.requires_named_relation("crew-member") is True
-    assert types.requires_named_relation("organization") is False
-    assert (
-        relation_options.plain_link_allowed(relation_registry.core_registry(), crew, crew, types)
-        is False
-    )
+    refused = _entity(call, "gear", "Field Recorder", connections=[f"[[{lens}]]"])
+
+    assert refused["error"]["code"] == CODE, refused
+    assert refused["error"]["candidates"][0] == "compatible_with"
+    specific = refused["diagnostics"]["error"]["routes"]["specific"]["do"]
+    assert "<key>" in specific
+    assert "supports" not in specific

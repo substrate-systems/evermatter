@@ -131,11 +131,10 @@ def test_accepting_without_naming_a_relation_is_refused_and_writes_nothing(
     refused = _accept(call, group, item)
 
     assert refused["error"]["code"] == "RELATION_CHOICE_REQUIRED", refused
-    # The agent reads five names: the top four options, with the plain link in the last slot.
-    assert refused["error"]["candidates"] == [
-        *(o["key"] for o in item["options"][:4]),
-        item["plain_link"],
-    ]
+    # A person and an organization are two entities, so the plain link is no answer: the agent
+    # reads the top five options and no plain link.
+    assert item["plain_link"] is None
+    assert refused["error"]["candidates"] == [o["key"] for o in item["options"][:5]]
     assert refused["error"]["message"].endswith("Nothing was saved.")
     assert (vault / person).read_bytes() == before
 
@@ -323,11 +322,11 @@ def test_a_relation_the_candidate_does_not_offer_still_needs_a_recorded_choice(
 ) -> None:
     vault, call, person, organization = _person_and_organization(tmp_path, monkeypatch)
     candidate = _suggested_candidate(call, person, organization)
-    # `owns` is active and joins a person to an organization, but only eight relations are offered.
-    assert "owns" not in [option["key"] for option in candidate["options"]]
+    # `compatible_with` is active and joins any two entities, but only eight relations are offered.
+    assert "compatible_with" not in [option["key"] for option in candidate["options"]]
     before = (vault / person).read_bytes()
 
-    refused = _accept_suggested(call, person, candidate, "owns")
+    refused = _accept_suggested(call, person, candidate, "compatible_with")
 
     assert refused["error"]["code"] == "VOCABULARY_APPLICATION_INVALID", refused
     assert "vocabulary question" in refused["diagnostics"]["error"]["remediation"]

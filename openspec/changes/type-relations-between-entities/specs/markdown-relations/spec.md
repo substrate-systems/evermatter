@@ -1,6 +1,6 @@
 ## ADDED Requirements
 
-### Requirement: Bare connections between two people meet the plain-link barrier
+### Requirement: Bare connections between two entities meet the plain-link barrier
 
 Entity creation SHALL send the plain links that bare `connections` render through the same barrier as any other added relation.
 A refused creation SHALL write no entity page, and its retry route SHALL be a `relations` item.

@@ -10,8 +10,6 @@ entries:
     attributes:
       folder: People
       optional_frontmatter: [affiliation, relationship]
-      # Two people get a named relation, never a plain link (`type-relations-between-entities`).
-      requires_named_relation: true
       cue_nouns: [person, people, individual, individuals, human, humans]
   organization:
     label: Organization

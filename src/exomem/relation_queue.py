@@ -294,20 +294,12 @@ class RelationFit:
         target = target_page or self._page(str(candidate.get("to") or ""))
         if page is None or target is None:
             return True
-        registry = self.registry(page)
-        return relation_options.plain_link_allowed(
-            registry,
-            self._kind(page),
-            self._kind(target),
-            self._types(),
-            accepts=lambda key: _usable_relation(registry, key, page, target) is not None,
-        )
+        return relation_options.plain_link_allowed(self._kind(page), self._kind(target))
 
     def plain_link_refused(self, candidate: dict[str, Any], *, source_page: Any | None = None) -> bool:
         """Whether the candidate's own relation is a plain link that the pair does not take.
 
-        A prose link observed between two entities whose types require a named relation shows
-        its bullet, but accepting it takes a named relation. Only an entity source reads its
+        A prose link observed between two entities shows its bullet, but accepting it takes a named relation. Only an entity source reads its
         target.
         """
         page = source_page or self._page(str(candidate.get("from") or ""))
@@ -429,8 +421,7 @@ def require_relation_choice(
     if requested_relation is not None:
         chosen = selected_relation(vault_root, candidate, requested_relation, source_page=page)
         relation = str(chosen.get("relation_type") or "")
-    # A prose link between two entities whose types require a named relation is not written as
-    # a plain link either: accepting it takes a relation from the same menu.
+    # A prose link between two entities is not written as a plain link either: accepting it takes a relation from the same menu.
     plain_refused = requested_relation is None and fit.plain_link_refused(candidate, source_page=page)
     if registry.is_generic(relation) or plain_refused:
         options = fit.options(
@@ -454,8 +445,7 @@ def require_relation_choice(
         raise OpError(
             "RELATION_CHOICE_REQUIRED",
             (
-                "a plain link between two entities whose types require a named relation is not "
-                "written; name a specific relation"
+                "a plain link between two entities is not written; name a specific relation"
                 if plain_refused
                 else "the generic relation is not written; name a specific relation"
             ),
@@ -1516,8 +1506,7 @@ def _require_offered(
         )
         raise OpError(
             relation_barrier.ENTITY_CODE,
-            "a plain link between two entities whose types require a named relation is not "
-            "written; name a specific relation",
+            "a plain link between two entities is not written; name a specific relation",
             ENTITY_RELATION_CHOICE_REMEDIATION,
             details={
                 "options": options,

@@ -107,9 +107,6 @@ class EntityTypeDefinition:
     capture_guidance: str
     optional_frontmatter: tuple[str, ...] = ()
     cue_nouns: tuple[str, ...] = ()
-    #: Between two entities whose types declare it, a relation the registry can name is never
-    #: written as a plain link (`relation_options.plain_link_allowed`). Pack-only.
-    requires_named_relation: bool = False
     parent: str | None = None
     status: str = "active"
     replaced_by: str | None = None
@@ -142,7 +139,6 @@ def _pack_definitions() -> tuple[EntityTypeDefinition, ...]:
                 capture_guidance=entry.guidance,
                 optional_frontmatter=tuple(attributes.get("optional_frontmatter") or ()),
                 cue_nouns=tuple(attributes.get("cue_nouns") or ()),
-                requires_named_relation=attributes.get("requires_named_relation") is True,
             )
         )
     return tuple(out)
@@ -276,20 +272,6 @@ class EntityTypeRegistry:
         seen: set[str] = set()
         while wanted is not None and current is not None and current.id not in seen:
             if current.id == wanted.id:
-                return True
-            seen.add(current.id)
-            current = self.resolve(current.parent) if current.parent else None
-        return False
-
-    def requires_named_relation(self, value: str | None) -> bool:
-        """Whether the type `value`, or a type it descends from, declares `requires_named_relation`.
-
-        Only the shipped pack declares it, so a vault type takes it from its parent.
-        """
-        current = self.resolve(value) if value else None
-        seen: set[str] = set()
-        while current is not None and current.id not in seen:
-            if current.requires_named_relation:
                 return True
             seen.add(current.id)
             current = self.resolve(current.parent) if current.parent else None
@@ -998,9 +980,6 @@ class _Adapter:
             # Cue nouns default to the aliases; only a declared list is an attribute.
             if definition.cue_nouns and definition.cue_nouns != definition.aliases:
                 attributes["cue_nouns"] = list(definition.cue_nouns)
-            # Read-only: `SPEC.attributes` omits it, so no delta can set it on a vault entry.
-            if definition.requires_named_relation:
-                attributes["requires_named_relation"] = True
             out[definition.id] = vocabulary_registry.Entry(
                 key=definition.id,
                 label=definition.label,

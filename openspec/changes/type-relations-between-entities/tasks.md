@@ -2,7 +2,7 @@
 
 ## 1. Barrier
 
-- [ ] 1.1 Add the pack-only entity-type attribute `requires_named_relation`, set on person, and `relation_options.plain_link_allowed`, false only for two entity pages whose types declare it and that an admissible relation's own endpoints name. Check: false for two persons; true for a person and an organization, two concepts, a note and a person, and an unresolved target.
+- [ ] 1.1 Add `relation_options.plain_link_allowed`, false for two entity pages and true for any other pair. Check: false for two persons, a person and an organization, and two concepts; true for a note and a person, and an unresolved target.
 - [ ] 1.2 Refuse an added plain link that the predicate does not allow with `UNTYPED_ENTITY_RELATION_REFUSED`; give `Refusal` its code, reason, remediation and conditional plain-link route, and read the code in `semantic_writes.py`. Check: a create and an edit that add a plain link between two persons are refused with no plain link offered; the retry with the top option commits; a plain link between two concepts, a body wikilink, a note-to-person plain link, a legacy plain link and an `adoption_compile` write commit; a withheld person target gives the result of an absent one.
 - [ ] 1.3 Leave out the plain-link route and candidate of `GENERIC_RELATION_REFUSED` where the predicate refuses the plain link. Check: a generic edge between two persons is refused with two routes and a remediation without the plain link.
 
@@ -13,7 +13,7 @@
 
 ## 3. Vocabulary
 
-- [ ] 3.1 Add `spouse_of`, `partner_of`, `friend_of`, `colleague_of`, `manages`, `reports_to` and `knows` to the core relations pack with person endpoints and `knows` carrying a new `fallback` behaviour that usage never ranks higher, and update the relation compatibility golden. Check: the menu for two persons lists them first and `knows` last even when the vault uses it most; a vault alias `partner_of` saved earlier keeps its binding, and the menu spells the core relation `core.partner_of`.
+- [ ] 3.1 Add the person relations (`spouse_of`, `partner_of`, `friend_of`, `colleague_of`, `manages`, `reports_to`, `knows`) and the entity relations (`works_at`/`employs`, `founded`/`founded_by`, `subsidiary_of`/`has_subsidiary`, `uses`/`used_by`, `lives_in`/`home_of`, `compatible_with`, `owned_by`, `made_by`) to the core pack with endpoints, add their families to a dimension, give `knows` a new `fallback` behaviour that ranks it last, and update the relation compatibility golden. Check: the menu for two persons lists the person relations and not `knows`; a person and an organization get `works_at` and `founded`; a saved vault alias `partner_of` keeps its binding and the menu spells `core.partner_of`.
 
 ## 4. Teaching
 
@@ -21,5 +21,5 @@
 
 ## 5. Proof and delivery
 
-- [ ] 5.1 Prove on a real model that an agent given the refusal for a plain link between two people retries with a person relation, and does not retry with the plain link or a body wikilink.
+- [x] 5.1 Prove on a real model, with lazy prompts such as "just link them", that an agent given the refusal for a plain link between two people, a person and an organization, two concepts, two pieces of vault-defined equipment, or equipment and a person retries with a stated relation or leaves the edge out, and does not retry with the plain link, a body wikilink, a `related:` link, `knows` or an epistemic relation without evidence.
 - [ ] 5.2 Run the strict OpenSpec gate before and after the work, review, merge, release, and archive this change.
