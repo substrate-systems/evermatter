@@ -956,7 +956,10 @@ def test_relation_review_batch_has_honest_caps_and_no_inverse_candidate(
     assert len(result["groups"][0]["items"]) == 2
     assert result["items_truncated"] is True
     assert result["pages_truncated"] is True
-    assert all(item["relation_type"] == "links_to" for item in result["groups"][0]["items"])
+    # A prose link names no relation to write: each item carries the relations that fit instead.
+    assert all(
+        item["relation_type"] is None and item["options"] for item in result["groups"][0]["items"]
+    )
     assert not any(
         item["from"].startswith(f"{KB}/target-") and item["to"] == source_rel
         for group in result["groups"]

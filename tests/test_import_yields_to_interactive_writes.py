@@ -65,7 +65,7 @@ GATED_CLI = (
 
 NOTE = (
     "## Observations\n\n- [constraint] Keep {name} writes off the import's clock.\n\n"
-    "## Relations\n\n- links_to [[Knowledge Base/Notes/Patterns/retry-with-full-jitter-backoff]]\n"
+    "See also [[Knowledge Base/Notes/Patterns/retry-with-full-jitter-backoff]].\n"
 )
 
 

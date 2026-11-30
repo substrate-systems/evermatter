@@ -15,6 +15,7 @@ from exomem import (
     freshness,
     graph_sync,
     memory_refs,
+    relation_options,
     relation_queue,
     review_state,
     semantic_contract,
@@ -52,6 +53,11 @@ def _warm_reference_authority(root: Path) -> None:
         monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
         semantic_contract.build_corpus_context(root)
     assert semantic_contract.current_reference_identity_snapshot(root) is not None
+
+
+def _offered(item: dict[str, Any]) -> str:
+    """The relation a candidate offers first. A candidate that names none is accepted only with one of its offers."""
+    return item["options"][0]["key"]
 
 
 def _items(queue: dict[str, Any]) -> list[dict[str, Any]]:
@@ -135,6 +141,42 @@ def test_queue_uses_one_fixed_cost_graph_batch_for_3600_pages(
     assert len(counted) == 1
     assert counted[0].queries <= 8
     assert result["coverage"]["eligible_pages"] == 3_601
+
+
+def test_a_page_that_links_many_pages_costs_one_menu_not_one_per_link(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Catches a queue read whose cost grows with the links a page holds, now that every prose link
+    carries a menu: a ranked menu per candidate, or a page read from disk per candidate."""
+    root = tmp_path / "vault"
+    sources, links, cap = 6, 12, 3
+    for number in range(sources):
+        body = " ".join(f"[[{KB}/page-{(number + 1 + step) % 20:02d}]]" for step in range(links))
+        _write(root, f"{KB}/page-{number:02d}.md", f"See {body}.")
+    for number in range(sources, 20):
+        _write(root, f"{KB}/page-{number:02d}.md", "A page.")
+    _build_current(root)
+    menus = 0
+    original = relation_options.ranked_options
+
+    def counted(*args: Any, **kwargs: Any):
+        nonlocal menus
+        menus += 1
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(relation_options, "ranked_options", counted)
+    monkeypatch.setattr(
+        relation_queue,
+        "_page_for",
+        lambda *_args, **_kwargs: pytest.fail("a queue menu must use the graph snapshot"),
+    )
+
+    result = relation_queue.build_queue(root, limit_pages=sources, limit_per_page=cap)
+
+    shown = _items(result)
+    assert len(shown) == sources * cap
+    assert all(item["options"] for item in shown)
+    assert menus <= sources
 
 
 def test_queue_returns_typed_warming_without_any_legacy_fallback(
@@ -255,12 +297,14 @@ def test_hinted_accept_revalidates_one_source_and_queue_items_carry_hints(
         source_path=item["source_path"],
         expected_hash=item["source_content_hash"],
         expected_fingerprint=item["fingerprint"],
+        requested_relation=_offered(item),
         why="Accepted synthetic reviewed relation.",
         edit_memory=record_edit,
     )
 
     assert accepted["accepted"] is True
-    assert page_reads == [source]
+    # Naming a relation checks it against the target's kind, so the target is read too; no other page is.
+    assert set(page_reads) == {source, target}
     assert edits[0]["path"] == source
 
 
@@ -294,7 +338,9 @@ def test_hinted_triage_revalidates_only_one_source(
 
     assert result["state"] == "dismissed"
     assert result["path"] == source
-    assert page_reads == [source]
+    # A prose link between two pages shows the menu of relations that fit them, which reads the
+    # target; no other page is read.
+    assert set(page_reads) == {source, target}
 
 
 def test_hinted_decisions_do_not_rebuild_cold_reference_index(
@@ -353,6 +399,7 @@ def test_hinted_decisions_do_not_rebuild_cold_reference_index(
         source_path=item["source_path"],
         expected_hash=item["source_content_hash"],
         expected_fingerprint=item["fingerprint"],
+        requested_relation=_offered(item),
         why="Accept with cached identity authority.",
         edit_memory=lambda *_args, **_kwargs: {"mutated": True},
     )
@@ -758,6 +805,7 @@ def test_live_authored_guard_preserves_ambiguous_same_stem_relation(
         source_path=item["source_path"],
         expected_hash=vault.content_hash(source_file.read_text(encoding="utf-8")),
         expected_fingerprint=current.fingerprint,
+        requested_relation=_offered(item),
         why="Do not retarget an ambiguous bare relation.",
         edit_memory=lambda *_args, **kwargs: edits.append(kwargs) or {"mutated": True},
     )
@@ -803,6 +851,7 @@ def test_live_authored_guard_preserves_stem_title_collision(
         source_path=item["source_path"],
         expected_hash=vault.content_hash(source_file.read_text(encoding="utf-8")),
         expected_fingerprint=current.fingerprint,
+        requested_relation=_offered(item),
         why="Do not choose between a stem and title collision.",
         edit_memory=lambda *_args, **kwargs: edits.append(kwargs) or {"mutated": True},
     )
@@ -865,6 +914,7 @@ def test_live_authored_guard_preserves_title_ambiguity(
         source_path=item["source_path"],
         expected_hash=vault.content_hash(source_file.read_text(encoding="utf-8")),
         expected_fingerprint=current.fingerprint,
+        requested_relation=_offered(item),
         why="Do not retarget an ambiguous title relation.",
         edit_memory=lambda *_args, **kwargs: edits.append(kwargs) or {"mutated": True},
     )
@@ -1042,7 +1092,7 @@ def test_every_item_returned_at_supported_64_cap_is_hinted_actionable(
         expected_hash=items[-1]["source_content_hash"],
         expected_fingerprint=items[-1]["fingerprint"],
         why="Accept the final supported-cap item.",
-        requested_relation=items[-1]["plain_link"],
+        requested_relation=_offered(items[-1]),
         edit_memory=lambda *_args, **_kwargs: {"mutated": True},
     )
     triaged = relation_queue.triage(
@@ -1069,8 +1119,6 @@ def test_hinted_wikilink_regeneration_preserves_graph_indexed_body_evidence(
     source_file.parent.mkdir(parents=True, exist_ok=True)
     source_file.write_text(
         "---\ntype: insight\nstatus: active\n---\n# source\n\n"
-        "## Relations\n\n"
-        f"- supports [[{target.removesuffix('.md')}]]\n\n"
         "## Context\n\n"
         f"The exact body spelling is [[{target}|display spelling]].\n",
         encoding="utf-8",
@@ -1100,6 +1148,7 @@ def test_hinted_wikilink_regeneration_preserves_graph_indexed_body_evidence(
         source_path=item["source_path"],
         expected_hash=item["source_content_hash"],
         expected_fingerprint=item["fingerprint"],
+        requested_relation=_offered(item),
         why="Accept the exact graph-indexed body signal.",
         edit_memory=lambda *_args, **_kwargs: {"mutated": True},
     )
@@ -1170,6 +1219,7 @@ def test_hinted_accept_forwards_source_hash_guard_to_edit(
             source_path=item["source_path"],
             expected_hash="0" * 64,
             expected_fingerprint=item["fingerprint"],
+            requested_relation=_offered(item),
             why="Synthetic hash guard proof.",
             edit_memory=stale_edit,
         )

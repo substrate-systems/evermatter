@@ -2388,7 +2388,11 @@ def _prepare_step(
             # A step cannot name a relation, so a candidate that needs a chosen one is accepted on
             # the relation queue instead.
             relation_queue.require_relation_choice(
-                vault_root, resolved.candidate, None, page=resolved.source_page
+                vault_root,
+                resolved.candidate,
+                None,
+                page=resolved.source_page,
+                remediation=relation_queue.PLAN_RELATION_CHOICE_REMEDIATION,
             )
             prepared = {"candidate": dict(resolved.candidate)}
             after_hash = None

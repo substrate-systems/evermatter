@@ -1108,19 +1108,20 @@ def _relation_candidate(root: Path, *, source: str, target: str):  # noqa: ANN20
 
 
 def _hydration_with_relation(root: Path, identity: str = "cobalt workshop") -> str:
-    """A hydration corpus whose first context both mentions and wikilinks the target.
+    """A hydration corpus whose first context both mentions the target and cites it in `sources`.
 
-    The plain mention keeps the line a disconnected context; the separate
-    wikilink line raises an unresolved-relation candidate on the same page. That
-    is the only shape in which the accept-relation hydration route is reachable.
+    The plain mention keeps the line a disconnected context; the `sources` entry raises a candidate
+    that names its own relation (`derived_from`) on the same page. A prose link would not do: it
+    names no relation, so a plan step cannot accept it and the candidate is taken on the relation
+    queue. This is the shape in which the accept-relation hydration route is reachable.
     """
     target = _entity(root, title=identity, slug=identity.replace(" ", "-"))
     stem = target.removesuffix(".md")
     _write(
         root,
         "Knowledge Base/Notes/context-00.md",
-        "---\ntype: insight\ntitle: Context 0\nstatus: active\n---\n"
-        f"# Context 0\n\nI work with {identity}.\n\nSee also [[{stem}]] for the roster.\n",
+        f'---\ntype: insight\ntitle: Context 0\nstatus: active\nsources:\n  - "[[{stem}]]"\n---\n'
+        f"# Context 0\n\nI work with {identity}.\n",
     )
     for index, body in enumerate((f"I use {identity}.", f"I attend {identity}."), start=1):
         _note(root, index, body)
@@ -1180,8 +1181,8 @@ def test_hydration_refuses_a_relation_to_a_different_entity(tmp_path: Path) -> N
     _write(
         tmp_path,
         "Knowledge Base/Notes/context-03.md",
-        "---\ntype: insight\ntitle: Context 3\nstatus: active\n---\n"
-        f"# Context 3\n\nI work with cobalt workshop.\n\nSee also [[{stem}]] elsewhere.\n",
+        f'---\ntype: insight\ntitle: Context 3\nstatus: active\nsources:\n  - "[[{stem}]]"\n---\n'
+        "# Context 3\n\nI work with cobalt workshop.\n",
     )
     item = curation.work_item(tmp_path, review_ref=_candidate(tmp_path).ref)
     binding = item["entity_candidate"]

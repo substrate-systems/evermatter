@@ -12104,10 +12104,10 @@ class EpistemicGraphIndex:
             for candidate in ordered:
                 target = str(candidate["to"])
                 relation_type = str(candidate["relation_type"])
-                # A generic candidate is settled once a specific authored relation joins the
+                # A generic or plain-link candidate is settled once a specific authored relation joins the
                 # two pages.
                 if bool(candidate.get("_authored")) or (
-                    selected_registries[source].is_generic(relation_type)
+                    selected_registries[source].is_bare(relation_type)
                     and frozenset((source, target)) in specific_pairs
                 ):
                     filtered["authored_edge"] += 1
@@ -12168,13 +12168,15 @@ class EpistemicGraphIndex:
                     "signal_version": signal_version,
                     "source_path": source,
                 }
-                # A generic candidate names no relation: it carries the ranked options and the
-                # plain link, and accept refuses without a choice.
+                if len(visible) >= item_cap:
+                    # The page shows `item_cap` items; this one is dropped below and only marks the page
+                    # truncated, so it takes no menu.
+                    visible.append(item)
+                    continue
+                # A generic candidate names no relation: it carries the ranked options, and accept
+                # refuses without a choice.
                 generic = relation_queue.generic_choice(
-                    selected_registries[source],
-                    candidate,
-                    fit.options(candidate, registry=selected_registries[source]),
-                    plain_link=lambda candidate=candidate: fit.plain_link_allowed(candidate),
+                    fit, selected_registries[source], candidate
                 )
                 if generic is not None:
                     item.update({**generic, "relation_label": None})
@@ -13450,7 +13452,7 @@ def _without_settled_generics(
     The same rule as the batch read in `relation_review_batch`. An unavailable snapshot keeps
     every candidate, as the graph-backed generators return none then.
     """
-    if not any(registry.is_generic(str(item.get("relation_type") or "")) for item in candidates):
+    if not any(registry.is_bare(str(item.get("relation_type") or "")) for item in candidates):
         return candidates
     conn = EpistemicGraphIndex(vault_root)._open_read_snapshot()
     if conn is None:
@@ -13465,7 +13467,7 @@ def _without_settled_generics(
         item
         for item in candidates
         if not (
-            registry.is_generic(str(item.get("relation_type") or ""))
+            registry.is_bare(str(item.get("relation_type") or ""))
             and frozenset((rel, _page_rel(str(item.get("to") or "")))) in pairs
         )
     ]
@@ -13528,8 +13530,8 @@ def suggest_relations(
         warnings.append("model-backed graph relation suggestions unavailable")
     from . import relation_queue
 
-    # A generic proposal names no relation: it carries the ranked specific relations and the
-    # plain link, so the agent chooses one instead of taking the generic as the answer.
+    # A generic proposal names no relation: it carries the ranked specific relations, so the agent
+    # chooses one instead of taking the generic as the answer.
     fit = relation_queue.RelationFit(vault_root)
     proposed = _dedupe_candidates(candidates)[: max(0, limit)]
     from .vault_store import read as store_read
@@ -13570,12 +13572,7 @@ def suggest_relations(
                 registry, str(candidate.get("relation_type") or "")
             ),
         }
-        generic = relation_queue.generic_choice(
-            registry,
-            candidate,
-            fit.options(candidate),
-            plain_link=lambda candidate=candidate: fit.plain_link_allowed(candidate),
-        )
+        generic = relation_queue.generic_choice(fit, registry, candidate)
         if generic is not None:
             entry.update({**generic, "relation_label": None})
         review = reviews.get(relation_queue.candidate_identity(candidate))

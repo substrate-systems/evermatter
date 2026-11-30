@@ -74,6 +74,12 @@ RELATION_BEHAVIOURS = frozenset(
 )
 
 
+#: The one behaviour an extension does not inherit. `fallback` says a core relation is the weakest
+#: for its pages, and an extension names a more specific meaning than its parent, so it ranks and
+#: commits like any specific relation.
+NOT_INHERITED_BEHAVIOUR = "fallback"
+
+
 def has_behaviour(behaviours: Container[str], behaviour: str) -> bool:
     """Whether `behaviours`, what one relation does, holds `behaviour`.
 
@@ -163,7 +169,7 @@ class RelationDefinition:
     # parent's (see `RelationRegistry.endpoints_of`); a relation with neither is undeclared.
     endpoints: relation_endpoints.Endpoints | None = None
     # What code does with this edge, from `RELATION_BEHAVIOURS`. Only a core entry sets it; an
-    # extension reads its parent's through `RelationRegistry.behaviours_of`.
+    # extension reads its parent's, less `fallback`, through `RelationRegistry.behaviours_of`.
     behaviours: frozenset[str] = frozenset()
     # Page frontmatter fields that state this relation, as (field, direction) pairs. Core only.
     frontmatter_fields: tuple[tuple[str, str], ...] = ()
@@ -282,22 +288,29 @@ class RelationRegistry:
         definition = self.definition(key)
         return definition is not None and definition.generic
 
+    def is_bare(self, key: str) -> bool:
+        """True for a relation that says only that two pages are connected: the generic relation
+        or the plain link. A candidate that carries one names no relation to write."""
+        return self.is_generic(key) or self.has(key, "plain_link")
+
     def is_specific(self, key: str) -> bool:
-        """True for a registered relation that is not the generic one."""
-        definition = self.definition(key)
-        return definition is not None and not definition.generic
+        """True for a registered relation that says how two pages relate: not bare."""
+        return self.definition(key) is not None and not self.is_bare(key)
 
     def behaviours_of(self, key: str) -> frozenset[str]:
         """What code does with edges of `key`: a core key's own behaviours, an extension's
-        parent's. Never read through a saved family, so a grandfathered extension whose family
-        differs from its parent's still follows the parent. An unregistered key has none."""
+        parent's less `NOT_INHERITED_BEHAVIOUR`. Never read through a saved family, so a
+        grandfathered extension whose family differs from its parent's still follows the parent.
+        An unregistered key has none."""
         definition = self.definition(key)
         if definition is None:
             return frozenset()
         if definition.core:
             return definition.behaviours
         parent = self.core.get(definition.parent or "")
-        return parent.behaviours if parent is not None else frozenset()
+        if parent is None:
+            return frozenset()
+        return parent.behaviours - {NOT_INHERITED_BEHAVIOUR}
 
     def has(self, key: str, behaviour: str) -> bool:
         """Whether edges of `key` have `behaviour`. A name outside `RELATION_BEHAVIOURS` is a

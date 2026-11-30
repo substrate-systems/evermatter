@@ -131,6 +131,7 @@ def added_edges(
     current_path: str,
     prior_facts: Any = None,
     current_facts: Any = None,
+    origins: frozenset[str] = _AUTHORED_ORIGINS,
 ) -> AddedEdges:
     """The authored edges a write added, from the corpora before and after it.
 
@@ -138,7 +139,8 @@ def added_edges(
     or the same stable endpoints, so resolver or registry drift never adds one. `prior_path`
     names the page the new one replaces: the page itself, or a predecessor. A caller that
     reads the facts as a restricted writer sees them passes them as `prior_facts` and
-    `current_facts`; otherwise the corpora's own facts are read.
+    `current_facts`; otherwise the corpora's own facts are read. `origins` names the fact
+    origins that count as authored: a caller that also judges a `related:` entry adds `frontmatter`.
     """
 
     def authored(context: Any, path: str | None, facts: Any) -> list[Any]:
@@ -148,7 +150,7 @@ def added_edges(
         return [
             fact
             for fact in facts
-            if fact.authored_path == path and fact.authored and fact.origin in _AUTHORED_ORIGINS
+            if fact.authored_path == path and fact.authored and fact.origin in origins
         ]
 
     operand = fact_operand
@@ -658,7 +660,7 @@ def generic_share_review(vault_root: Path) -> tuple[list[audit.AuditFinding], di
             "Review the recorded choices through "
             f"{capabilities.active_call_text('schema_memory', {'subject': 'relations', 'operation': 'census'})}. "
             "Use a specific relation when the evidence supports it; "
-            "otherwise propose a relation, or write a plain link where one is allowed (never between two entities). This signal never blocks a write."
+            "otherwise propose a relation, or keep the link in the body as a prose link. This signal never blocks a write."
         ),
         meta={
             "signal_version": hashlib.sha256(

@@ -15,9 +15,9 @@ Resolve entity candidates against the active entity registry and the selected kn
 3. If none matches, call `manage_memory(operation="connections.create_entity", arguments={"name": ...})`
    only when the identity is stable, and central or recurring, and useful beyond the current
    source. [Engagement](engagement.md) holds the eligibility rule.
-4. Pass known meaning as `relations=[{"kind": ..., "target": ...}]`. `connections` writes plain links
-   and states no meaning, so use a `relations` item to name a specific relation. Between two entities
-   a plain link is refused: how two entities relate is a `relations` item, and an
+4. Pass known meaning as `relations=[{"kind": ..., "target": ...}]`. `connections` writes prose links
+   and states no meaning, so use a `relations` item to name a specific relation. A `connections` entry that
+   resolves to another entity is refused: how two entities relate is a `relations` item, and an
    observation may quote what was said but does not replace the relation. How a person relates to
    the user stays in that person's `relationship` field.
 5. If the reply says the entity type is unregistered, save the type through [vocabulary](vocabulary.md).
@@ -252,7 +252,7 @@ review. Raw capture stays valid without compilation.
    hypotheses and measurements distinct, keep coherent detail together, and cite the preserved originals in
    the first write. Handle durable entities through resolve-before-create and the vocabulary route.
 5. Review candidate relations against their meaning and evidence. Author a grounded specific relation, a
-   proposed new relation type, a plain link as the last resort (not between two entities), or no edge. Resolve registered meaning
+   proposed new relation type, a prose link in the body, or no edge. Resolve registered meaning
    before you author, and read the relation feedback after each write. Generic connectivity does not
    establish typed specificity, and a suggestion never establishes meaning by itself.
 6. Check the whole inventory once against the committed outputs, and report any unread, unavailable or
@@ -328,7 +328,7 @@ The vocabulary is extensible, not fixed.
 1. Resolve before you author: `inspect_memory(operation="connections.resolve_relation")`. Reuse a specific
    truthful registered relation when one fits.
 2. A write that adds the generic relation is refused. When no relation fits, propose a new relation type,
-   write a plain link as the last resort (not between two entities), or write no edge. No edge beats
+   keep the link in prose in the body, or write no edge. No edge beats
    invented meaning.
 3. For a durable recurring distinction, propose it through [vocabulary](vocabulary.md). Meaning is immutable:
    a correction creates a new canonical key and deprecates the old one.
@@ -384,10 +384,10 @@ committed paths. Read-only recall and review follow the live retrieval policy.
   commits when you send the same call again without `preview`. The decision then binds the page, not its
   bytes: later edits ask nothing while the page stays unconnected, and an edit that removes the last
   connection is still refused. The alternative is a typed `## Relations` entry (`- supports [[...]]`), or a
-  plain link (`- links_to [[...]]`) when the page only shares its subject with another page. Use
+  prose link in the body when the page only shares its subject with another page. Use
   `unlinked_reason` only when no page relates. Dataview `supports:: [[...]]` is not relation syntax. A refused
   generic relation takes no disposition: repeat the call with a listed specific relation, a proposed relation
-  type or a plain link ([mutation-results](mutation-results.md)).
+  type or a prose link ([mutation-results](mutation-results.md)).
 
 ## Correcting existing knowledge
 

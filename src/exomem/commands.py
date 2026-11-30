@@ -1235,12 +1235,13 @@ def op_bootstrap(
         "inventory_route": vocabulary_operation("connect_memory", {"operation": "resolve-relation"}),
         "workflow": (
             "Resolve truthfully: a specific relation first; else propose a new relation type; "
-            "a plain link only as a last resort, never between two entities; else no edge. The generic relation is refused. "
+            "else keep the link in the body as a prose link, because a plain link is refused between two pages that exist; "
+            "else no edge. The generic relation is refused, and a weak relation commits only from a reviewed preview. "
             "Propose durable recurring meaning, never automatically from questions. Hash-guard "
             "saves. New meaning uses a new canonical key; deprecate replaced key."
             if profile == "compact" else
             (
-                "resolve: specific truthful first; else propose-relation; plain link last resort, never between two entities; else no edge; generic refused. "
+                "resolve: specific truthful first; else propose-relation; else prose link in the body (a plain link is refused between two pages that exist); else no edge; generic refused; a weak relation needs a reviewed preview. "
                 "propose-relation only for durable recurring meaning; explicit question is "
                 "consideration, never automatic type. Hash guard save-relations; new canonical "
                 "key deprecates old"
@@ -1441,9 +1442,12 @@ def op_bootstrap(
         "generic": (
             "a write that adds a generic relation is refused with GENERIC_RELATION_REFUSED, "
             "a ranked list of up to eight specific relations and the exact routes: retry "
-            "with one, propose a new relation type, or as a last resort write a plain link; "
-            "between two entities a plain link is refused too, with "
-            "UNTYPED_ENTITY_RELATION_REFUSED, and only the first two routes apply"
+            "with one, propose a new relation type, or keep the link in the body as a prose link; "
+            "a plain link bullet or `related:` entry between two pages that exist is refused too, with "
+            "PLAIN_LINK_REFUSED, and between two entities with UNTYPED_ENTITY_RELATION_REFUSED, "
+            "where only the first two routes apply; a weak relation is refused with "
+            "FALLBACK_RELATION_NEEDS_REVIEW until the write is previewed and sent again "
+            "with the preview's review_token"
         ),
         "adoption_handoff": (
             f"{call_text('adopt_vault', {'mode': 'compile-selected'})} returns a proposal only; review "
@@ -2198,9 +2202,12 @@ def op_bootstrap(
                 "generic": (
                     "a write that adds a generic relation is refused with GENERIC_RELATION_REFUSED, "
                     "a ranked list of up to eight specific relations and the exact routes: retry "
-                    "with one, propose a new relation type, or as a last resort write a plain link; "
-                    "between two entities a plain link is refused too, with "
-                    "UNTYPED_ENTITY_RELATION_REFUSED, and only the first two routes apply"
+                    "with one, propose a new relation type, or keep the link in the body as a prose link; "
+                    "a plain link bullet or `related:` entry between two pages that exist is refused too, with "
+                    "PLAIN_LINK_REFUSED, and between two entities with UNTYPED_ENTITY_RELATION_REFUSED, "
+                    "where only the first two routes apply; a weak relation is refused with "
+                    "FALLBACK_RELATION_NEEDS_REVIEW until the write is previewed and sent again "
+                    "with the preview's review_token"
                 ),
                 "adoption_handoff": (
                     f"{call_text('adopt_vault', {'mode': 'compile-selected'})} returns a proposal only; review "
@@ -5597,9 +5604,10 @@ def op_link(
         why_in_kb: Optional `## Why in the KB` paragraph — explains what
             this entity is relevant to in your work.
         tags: Lowercase dash-separated; normalized by the server.
-        connections: List of vault-relative wikilink targets to put under
-            `## Relations` as plain links. Same path conventions as `note.sources`.
-            A relation that says more goes in `relations`.
+        connections: List of vault-relative wikilink targets, written as prose links
+            under `## See also`. Same path conventions as `note.sources`. A target that
+            is an entity page is refused with UNTYPED_ENTITY_RELATION_REFUSED: name how
+            the two relate in `relations`.
         relations: `{kind, target}` objects written under `## Relations`
             as `- kind [[target]]`; kind is a registered specific relation key, target
             follows `connections` conventions. A generic kind is refused.

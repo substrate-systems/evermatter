@@ -506,8 +506,8 @@ def _link_route(rel_path: str, enriched: dict[str, Any]) -> dict[str, Any]:
     """The accept call for one link proposal.
 
     A candidate that observes only structure names no relation, so the call needs the agent's
-    choice: `choose` holds the ranked specific relations and the plain link, and the agent
-    puts one of them in `requested_relation`.
+    choice: `choose` holds the ranked specific relations, and the agent puts one of them in
+    `requested_relation`, or dismisses the candidate when the evidence states none.
     """
     args = {
         "operation": "accept-relation",
@@ -516,20 +516,13 @@ def _link_route(rel_path: str, enriched: dict[str, Any]) -> dict[str, Any]:
         "expected_fingerprint": enriched["fingerprint"],
     }
     route: dict[str, Any] = {"tool": "connect_memory", "args": args}
-    # `relation_queue.generic_choice` sets `plain_link` on every candidate that needs a choice; it is
-    # None for a pair that the plain-link predicate refuses, which takes a specific relation only.
-    if "plain_link" in enriched:
-        args["requested_relation"] = (
-            "<a key from `choose.options`, or `choose.plain_link`>"
-            if enriched["plain_link"]
-            else "<a key from `choose.options`>"
-        )
+    # `relation_queue.generic_choice` sets `options` on every candidate that needs a choice.
+    if "options" in enriched:
+        args["requested_relation"] = "<a key from `choose.options`>"
         route["choose"] = {
             "options": enriched.get("options") or [],
-            "plain_link": enriched["plain_link"],
+            "when_none_is_stated": enriched.get("when_none_is_stated"),
         }
-        if enriched.get("when_none_is_stated"):
-            route["choose"]["when_none_is_stated"] = enriched["when_none_is_stated"]
     return route
 
 

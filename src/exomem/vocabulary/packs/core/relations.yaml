@@ -22,7 +22,8 @@ relations:
   raises_question: {description: Raises a question about, family: question, direction: directed, origins: [semantic_relation], behaviours: [lifts]}
   used_for: {description: Is used for, family: use, direction: directed, origins: [semantic_relation]}
   observed_in: {description: Was observed in, family: observation, direction: directed, origins: [semantic_relation], behaviours: [associative]}
-  mentions: {description: Mentions, family: mention, direction: directed, origins: [semantic_relation], behaviours: [associative]}
+  # `mentions` and `knows` carry `fallback`: they rank last on every menu, and a write adds one only from a reviewed preview.
+  mentions: {description: Mentions, family: mention, direction: directed, origins: [semantic_relation], behaviours: [associative, fallback]}
   about_entity: {description: Is about an entity, family: entity, direction: directed, origins: [semantic_relation], behaviours: [names_subject], endpoints: {subject: [role:compiled], object: [entity:*]}}
   relates_to: {description: Has a general meaningful relationship to, family: relation, direction: symmetric, origins: [semantic_relation], presentation_role: association, generic: true}
   links_to: {description: Links to, family: link, direction: directed, origins: [semantic_relation, wikilink, collection_link], presentation_role: association, behaviours: [associative, plain_link], frontmatter_fields: {related: forward}}

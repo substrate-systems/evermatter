@@ -271,8 +271,10 @@ def test_read_operation_refuses_relations_unless_empty(vault: Path) -> None:
     commands.op_connect_memory(vault, operation="context", query="tidal ledger", relations=[])
 
 
-def test_malformed_connection_keeps_the_relation_finding(vault: Path) -> None:
-    with pytest.raises(ValueError, match="malformed_relation"):
+def test_a_connection_that_packs_two_links_is_refused(vault: Path) -> None:
+    """Catches a packed value that hides an entity link from the entity check as one prose link."""
+    _create_target(vault)
+    with pytest.raises(ValueError, match="INVALID_LINK.*single-line wikilink target"):
         commands.op_connect_memory(
             vault,
             operation="create-entity",

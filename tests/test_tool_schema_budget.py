@@ -110,7 +110,9 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # `effective_at` on `add_record` and `edit_record`, `corrects` in `edit_record.options` and
 # `query_records.timeline` added 456 B (record-value-timeline). Merged with this file's own growth the
 # wire measures 36,006 B and query_records 1,322 B; the total and that ceiling round up to 10.
-TOTAL_BUDGET = 36_010
+# The `review` string of `create_note`, `edit_note` and `add_observation` now names a weak relation as well as a
+# profile page, 11 B each (name-every-relation): the wire measures 36,039 B and the total rounds up to 10.
+TOTAL_BUDGET = 36_040
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {

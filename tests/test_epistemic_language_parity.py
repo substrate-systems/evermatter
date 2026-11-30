@@ -1864,10 +1864,9 @@ def _pins_its_target(root: Path, relation: str) -> bool:
         ("contradicts", True),  # CORE
         ("answers", True),  # CORE
         ("x.backs", True),  # CORE
-        # `relates_to` is not listed: a write that adds it is refused before the guard runs.
-        ("links_to", False),  # CORE
+        # `relates_to`, `links_to` and `x.see_also` are not listed: a write that adds a generic
+        # relation or a plain link is refused before the guard runs.
         ("evidenced_by", False),  # CORE
-        ("x.see_also", False),  # CORE
     ],
 )
 def test_an_episode_correction_pins_the_exact_target_of_a_corrective_relation_only(

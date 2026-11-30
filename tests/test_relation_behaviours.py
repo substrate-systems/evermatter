@@ -83,6 +83,24 @@ def test_an_extension_has_its_parents_behaviours_and_never_those_of_its_saved_fa
     assert registry.behaviours_of("not.registered") == frozenset()
 
 
+def test_an_extension_of_a_fallback_relation_does_not_inherit_the_fallback_behaviour(
+    tmp_path: Path,
+) -> None:
+    """Catches an extension of `knows` that ranks last and needs a preview like its weak parent."""
+    registry = _registry(
+        tmp_path,
+        "schema_version: 1\nextensions:\n"
+        "  x.acquainted_with: {parent: knows, description: Has worked beside}\n"
+        "  x.see_also: {parent: links_to, description: Points to related reading}\n",
+    )
+
+    assert registry.has("knows", "fallback") and registry.has("mentions", "fallback")
+    assert not registry.has("x.acquainted_with", "fallback")
+    assert "x.acquainted_with" not in registry.keys_with("fallback")
+    # Only `fallback` is withheld: another behaviour still follows the parent.
+    assert registry.has("x.see_also", "plain_link")
+
+
 def test_keys_with_lists_core_keys_and_every_extension_that_inherits_the_behaviour(
     tmp_path: Path,
 ) -> None:

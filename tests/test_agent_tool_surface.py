@@ -369,8 +369,10 @@ def test_an_agent_accepts_a_suggested_relation_by_review_item_id(build, vault) -
     async def scenario(client):
         assert epistemic_graph.EpistemicGraphIndex(vault).validate_startup_snapshot() is True
         item = await _acorn_candidate(client)
+        # A prose link names no relation: accepting it takes one of the relations the item offers.
         decided = await _call(client, "decide_review_item", {
-            "review_item": item["id"], "decision": "accept", "why": "The body already depends on it"})
+            "review_item": item["id"], "decision": "accept", "why": "The body already depends on it",
+            "relation": item["options"][0]["key"]})
         return item, decided
 
     item, decided = _session(build(), scenario)
@@ -438,7 +440,10 @@ def test_accept_by_id_retries_when_the_relation_graph_has_a_startup_fence(
         assert graph.validate_startup_snapshot() is True
         item = await _acorn_candidate(client)
         assert item is not None
-        arguments = {"review_item": item["id"], "decision": "accept", "why": "The pages are linked."}
+        arguments = {
+            "review_item": item["id"], "decision": "accept", "why": "The pages are linked.",
+            "relation": item["options"][0]["key"],
+        }
         before = acorn.read_bytes()
         state = review_state.ReviewStateStore(vault)
         prior_reviews = state.load()

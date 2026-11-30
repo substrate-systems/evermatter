@@ -19,7 +19,7 @@ The sample vault demonstrates the product layers in miniature:
 
 Typed relations follow the public governance loop: resolve with
 `connect_memory(operation="resolve-relation")`, and reuse a specific truthful match.
-When none fits, propose a new relation type, or write a plain link as the last resort.
+When none fits, propose a new relation type, or keep the link in prose in the body.
 A durable recurring distinction is proposal-first through `propose-relation` and
 hash-guarded `save-relations`; meaning corrections create a new canonical key and
 deprecate the old one.

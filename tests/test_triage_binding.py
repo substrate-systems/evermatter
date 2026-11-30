@@ -158,7 +158,9 @@ def test_changed_relation_after_binding_refuses_before_saving_a_decision(
     monkeypatch.setattr(manager, "mutation_guard", change_then_guard)
     command = next(c for c in commands.PRODUCT_COMMANDS
                    if c.name == ("connect_memory" if decision == "accept" else "triage_memory"))
-    arguments = {"operation": "accept-relation"} if decision == "accept" else {"action": "dismiss"}
+    # A prose link names no relation, so accepting it takes one of the relations the item offers.
+    arguments = ({"operation": "accept-relation", "requested_relation": row["options"][0]["key"]}
+                 if decision == "accept" else {"action": "dismiss"})
     before = review_state.ReviewStateStore(vault).load()
     with pytest.raises(ValueError, match="STALE_EDIT" if decision == "accept" else "REVIEW_ITEM_CHANGED"):
         writer_lease.invoke_command(command, vault, item_id=row["id"], why="handled: resolved", **arguments)

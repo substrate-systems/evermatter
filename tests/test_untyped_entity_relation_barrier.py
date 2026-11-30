@@ -124,7 +124,7 @@ def test_a_plain_link_between_two_entities_of_any_type_is_refused(
     assert "links_to" not in employment["error"]["candidates"]
 
 
-def test_a_plain_link_from_a_note_to_a_person_and_a_prose_link_between_people_commit(
+def test_a_prose_link_from_a_note_to_a_person_and_between_people_commits(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     vault, call = _served(tmp_path, monkeypatch)
@@ -143,7 +143,7 @@ def test_a_plain_link_from_a_note_to_a_person_and_a_prose_link_between_people_co
         {
             "title": "Dock talk",
             "note_type": "insight",
-            "content": f"## Observations\n\n- [fact] Ben spoke.\n\n## Relations\n\n- links_to [[{ben}]]\n",
+            "content": f"## Observations\n\n- [fact] Ben spoke.\n\nSee [[{ben}]] for who he is.\n",
             "sources": [f"{_page_path(captured)}#Capture"],
             "response_detail": "full",
         },
@@ -192,7 +192,7 @@ def test_a_generic_relation_between_two_people_offers_no_plain_link(
 
 
 def test_a_withheld_person_target_gives_the_result_of_an_absent_one(tmp_path: Path) -> None:
-    """Whether a target is an entity never leaks: a page the writer cannot see keeps the plain link."""
+    """Whether a target exists never leaks: a page the writer cannot see reads as an absent one."""
 
     def person(path: str, title: str, body: str = "") -> semantic_contract.SemanticPageState:
         source = (
@@ -229,24 +229,26 @@ def test_a_withheld_person_target_gives_the_result_of_an_absent_one(tmp_path: Pa
         after = replace(
             corpus(cy, *others), writer_visibility=lambda path: may_see_target or path != ben.path
         )
-        refusal = relation_barrier.evaluate(
+        verdict = relation_barrier.evaluate(
             cy, after, prior=None, prior_corpus=corpus(*others), operation="create"
         )
-        return None if refusal is None else refusal.code
+        return None if verdict.refusal is None else verdict.refusal.code
 
     assert result(others=(ben,), may_see_target=True) == CODE
     assert result(others=(ben,), may_see_target=False) == result(others=(), may_see_target=False)
 
 
-def test_the_plain_link_predicate_refuses_only_two_entities() -> None:
+def test_the_plain_link_predicate_refuses_every_pair_of_resolved_pages() -> None:
     entity = relation_endpoints.PageKind(relation_endpoints.ENTITY_ROLE, "concept")
     note = relation_endpoints.PageKind("compiled")
 
+    assert relation_options.plain_link_allowed(note, note) is False
+    assert relation_options.plain_link_allowed(note, entity) is False
+    assert relation_options.plain_link_allowed(entity, note) is False
     assert relation_options.plain_link_allowed(entity, entity) is False
-    assert relation_options.plain_link_allowed(note, entity) is True
-    assert relation_options.plain_link_allowed(entity, note) is True
-    # A target the writer cannot resolve has no kind and keeps the plain link.
+    # A target the writer cannot resolve, absent or withheld, keeps the plain link.
     assert relation_options.plain_link_allowed(entity, None) is True
+    assert relation_options.plain_link_allowed(None, None) is True
 
 
 def test_a_saved_alias_that_shadows_a_person_relation_keeps_its_binding_and_the_menu_spells_the_core_one(
@@ -311,18 +313,51 @@ def test_a_prose_link_between_two_people_is_accepted_only_as_a_named_relation(
     assert f"- friend_of [[{ben}]]" in _page(vault, cy)
 
 
-def test_knows_is_the_last_option_however_often_the_vault_writes_it() -> None:
+def test_weak_relations_are_the_last_options_however_often_the_vault_writes_them() -> None:
     registry = relation_registry.core_registry()
     types = entity_types.core_registry()
     person = relation_endpoints.page_kind(relation_endpoints.ENTITY_ROLE, "person", types)
+    note = relation_endpoints.PageKind("compiled")
+    usage = {"knows": 9, "mentions": 9}
 
-    menu = relation_options.ranked_options(registry, person, person, types, usage={"knows": 9})
-    full = relation_options.ranked_options(
-        registry, person, person, types, usage={"knows": 9}, limit=100
+    menu = relation_options.ranked_options(registry, person, person, types, usage=usage)
+    for subject, target in ((person, person), (note, note), (note, person)):
+        full = [
+            option["key"]
+            for option in relation_options.ranked_options(
+                registry, subject, target, types, usage=usage, limit=100
+            )
+        ]
+        # `mentions` admits every pair, so it ranks last on every menu; `knows` precedes it for two people.
+        assert full[-1] == "mentions", (subject, target, full[-3:])
+    assert not {"knows", "mentions"} & {option["key"] for option in menu}
+    two_people = [
+        option["key"]
+        for option in relation_options.ranked_options(registry, person, person, types, limit=100)
+    ]
+    assert two_people[-2:] == ["knows", "mentions"]
+
+
+def test_a_vault_extension_of_a_weak_relation_ranks_with_the_specific_relations(tmp_path: Path) -> None:
+    """Catches an extension of `knows` that inherits its parent's last place on every menu."""
+    path = relation_registry.extension_registry_path(tmp_path)
+    path.parent.mkdir(parents=True)
+    path.write_text(
+        "schema_version: 1\nextensions:\n"
+        "  vault.acquainted_with: {parent: knows, description: Has worked beside}\n",
+        encoding="utf-8",
     )
+    registry = relation_registry.load_registry(tmp_path)
+    types = entity_types.core_registry()
+    person = relation_endpoints.page_kind(relation_endpoints.ENTITY_ROLE, "person", types)
 
-    assert "knows" not in [option["key"] for option in menu]
-    assert full[-1]["key"] == "knows"
+    keys = [
+        option["key"]
+        for option in relation_options.ranked_options(registry, person, person, types, limit=100)
+    ]
+
+    assert keys[-2:] == ["knows", "mentions"]
+    assert keys.index("vault.acquainted_with") < keys.index("knows")
 
 
 def test_two_things_get_a_relation_for_things_first_and_no_default_claim(

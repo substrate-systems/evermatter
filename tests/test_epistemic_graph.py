@@ -477,7 +477,7 @@ def test_similarity_suggestions_are_neutral_evidenced_and_read_only(
     assert shared["evidence"]["shared_source"].endswith("2026-07-08-source.md")
     assert proximity["relation_type"] is None
     assert proximity["relation_label"] is None
-    assert proximity["plain_link"] == "links_to"
+    assert "plain_link" not in proximity
     assert proximity["options"]
     assert (proximity["from"], proximity["to"], proximity["method"], proximity["evidence"]) == (
         CURRENT,
@@ -485,7 +485,9 @@ def test_similarity_suggestions_are_neutral_evidenced_and_read_only(
         "embedding_proximity",
         {"cosine": 0.9123},
     )
-    assert wikilink["relation_type"] == "links_to"
+    # A prose link between two pages names no relation to write either: it offers the choice.
+    assert wikilink["relation_type"] is None
+    assert wikilink["options"]
     assert frontmatter["relation_type"] == "derived_from"
     assert suggestions["mutated"] is False
     assert index.edges() == before_edges

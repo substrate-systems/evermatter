@@ -241,7 +241,10 @@ _UNLINKED = Field(
 )
 _PREVIEW = Field(default=None)
 _DETAIL = Field(default=None)
-_REVIEW = Field(default=None, description="Writing a profile page needs a preview first: pass its review value.")
+_REVIEW = Field(
+    default=None,
+    description="A profile page or a weak relation needs a preview first: pass its review value.",
+)
 _SENSITIVITY = Field(
     default=None,
     description="Sensitivity classes you judge this holds, such as identity or health.",

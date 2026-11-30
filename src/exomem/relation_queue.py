@@ -97,36 +97,46 @@ def candidate_identity(candidate: dict[str, Any]) -> str:
     return review_state_module.item_id(f"relation:{payload}")
 
 
+def plain_link_refused(registry: relation_registry.RelationRegistry, candidate: dict[str, Any]) -> bool:
+    """Whether the candidate's own relation is the plain link, which no pair of pages takes.
+
+    A prose link observed between two pages names no relation to write, because a write refuses
+    the plain link between two pages it can resolve. Both pages of a candidate resolve (the
+    graph holds them, and a placeholder target is filtered out), so the answer is the registry's
+    alone: it reads no page, and the queue's decisions stay on the source page.
+    """
+    return registry.has(str(candidate.get("relation_type") or ""), "plain_link")
+
+
 def generic_choice(
+    fit: RelationFit,
     registry: relation_registry.RelationRegistry,
     candidate: dict[str, Any],
-    options: list[dict[str, Any]],
     *,
-    plain_link: Callable[[], bool] | None = None,
+    source_page: Any | None = None,
 ) -> dict[str, Any] | None:
-    """The fields a generated candidate shows in place of the generic relation; None for any other.
+    """The fields a candidate shows in place of the generic relation or a refused plain link; None for any other.
 
-    `plain_link` answers whether the candidate offers the plain link; it is asked only for a
-    generic candidate, because the answer reads both pages (`RelationFit.plain_link_allowed`).
-
-    Such a candidate names no relation and no bullet: it shows the ranked specific options and
-    the plain link, and accepting it takes one of them. The generic relation stays on the
-    internal candidate so its review id does not move.
+    Such a candidate names no relation and no bullet: it shows the ranked specific options, and
+    accepting it takes one of them. No plain link is offered, because a write refuses one; the route
+    for a candidate whose evidence states no relation is to dismiss it. The generic relation, or the
+    plain link, stays on the internal candidate so its review id does not move.
     """
-    if not registry.is_generic(str(candidate.get("relation_type") or "")):
+    plain_refused = plain_link_refused(registry, candidate)
+    if not (plain_refused or registry.is_generic(str(candidate.get("relation_type") or ""))):
         return None
-    link = registry.link_key if plain_link is None or plain_link() else None
-    fields: dict[str, Any] = {
+    options = fit.options(
+        candidate,
+        registry=registry,
+        source_page=source_page,
+        relation=relation_registry.generic_relation_key() if plain_refused else None,
+    )
+    return {
         "relation_type": None,
         "bullet": None,
         "options": options,
-        "plain_link": link,
+        "when_none_is_stated": UNSTATED_RELATION_ROUTE,
     }
-    if link is None:
-        # No plain link answers this pair, so a structural signal alone must not become a named
-        # relation.
-        fields["when_none_is_stated"] = UNSTATED_RELATION_ROUTE
-    return fields
 
 
 def _bullet(candidate: dict[str, Any]) -> str:
@@ -231,6 +241,7 @@ class RelationFit:
         self._pages: dict[str, Any | None] = {}
         self._registries: dict[str, relation_registry.RelationRegistry] = {}
         self._bullets: dict[str, tuple[Any, ...]] = {}
+        self._menus: dict[tuple[Any, ...], tuple[relation_registry.RelationRegistry, tuple[dict[str, Any], ...]]] = {}
         self._basis = basis or note_types.Basis(self._root)
         self._entity_types: Any = None
 
@@ -278,39 +289,13 @@ class RelationFit:
             resolved.note_type.role, page.frontmatter.get("entity_type"), self._types()
         )
 
-    def plain_link_allowed(
-        self,
-        candidate: dict[str, Any],
-        *,
-        source_page: Any | None = None,
-        target_page: Any | None = None,
-    ) -> bool:
-        """Whether the plain link answers the candidate (`relation_options.plain_link_allowed`).
-
-        A page this read cannot see keeps the plain link, as the write barrier does for a target
-        it cannot resolve.
-        """
+    def between_entities(self, candidate: dict[str, Any], *, source_page: Any | None = None) -> bool:
+        """Whether both pages of the candidate are entities, where no prose link answers it."""
         page = source_page or self._page(str(candidate.get("from") or ""))
-        target = target_page or self._page(str(candidate.get("to") or ""))
+        target = self._page(str(candidate.get("to") or ""))
         if page is None or target is None:
-            return True
-        return relation_options.plain_link_allowed(self._kind(page), self._kind(target))
-
-    def plain_link_refused(self, candidate: dict[str, Any], *, source_page: Any | None = None) -> bool:
-        """Whether the candidate's own relation is a plain link that the pair does not take.
-
-        A prose link observed between two entities shows its bullet, but accepting it takes a named relation. Only an entity source reads its
-        target.
-        """
-        page = source_page or self._page(str(candidate.get("from") or ""))
-        if page is None or not self.registry(page).has(
-            str(candidate.get("relation_type") or ""), "plain_link"
-        ):
             return False
-        kind = self._basis.resolve(semantic_contract_module.normalized_compiled_type(page.page_type))
-        if kind.note_type is None or kind.note_type.role != relation_endpoints.ENTITY_ROLE:
-            return False
-        return not self.plain_link_allowed(candidate, source_page=page)
+        return relation_options.between_entities(self._kind(page), self._kind(target))
 
     def options(
         self,
@@ -338,31 +323,47 @@ class RelationFit:
         target = target_page or self._page(str(candidate.get("to") or ""))
         if page is None or target is None:
             return []
-        return relation_options.ranked_options(
-            registry,
-            self._kind(page),
-            self._kind(target),
-            self._types(),
-            accepts=lambda key: _usable_relation(registry, key, page, target) is not None,
+        # A menu depends only on the source page, the target's kind, type and project: a source that
+        # links many pages of one kind computes it once. The registry rides in the value so its id
+        # cannot be reused while the entry lives.
+        target_project = target.frontmatter.get("project")
+        memo = (
+            page.rel_path, id(registry), self._kind(target), target.page_type,
+            target_project if isinstance(target_project, str) else None,
         )
+        if memo not in self._menus:
+            ranked = relation_options.ranked_options(
+                registry,
+                self._kind(page),
+                self._kind(target),
+                self._types(),
+                accepts=lambda relation: _usable_relation(registry, relation, page, target) is not None,
+            )
+            self._menus[memo] = (registry, tuple(ranked))
+        return [dict(option) for option in self._menus[memo][1]]
 
 
-#: What the agent does when the queue will not write the generic relation for a pair.
-RELATION_CHOICE_REMEDIATION = (
-    "Accept again with requested_relation set to one of the offered relations. When none "
-    "fits, set it to the plain link relation, the last candidate, or dismiss the candidate."
-)
-#: What the agent does with a candidate between two pages that take no plain link when the
-#: evidence does not state how they relate.
+#: What the agent does with a candidate when the evidence does not state how its pages relate.
 UNSTATED_RELATION_ROUTE = (
     "Choose a relation only when the evidence states it; a shared source or a bare link does "
     "not. Otherwise dismiss the candidate."
 )
-#: The choice remediation for a pair that takes no plain link.
-ENTITY_RELATION_CHOICE_REMEDIATION = (
-    "Accept again with requested_relation set to one of the offered relations. "
-    + UNSTATED_RELATION_ROUTE
+#: What the agent weighs when the queue will not write the generic relation or a plain link for a pair.
+_RELATION_CHOICE_RULES = (
+    UNSTATED_RELATION_ROUTE
     + " Propose a new relation type when the evidence states one the list lacks."
+)
+#: What the agent does when the queue will not write the generic relation or a plain link for a pair.
+RELATION_CHOICE_REMEDIATION = (
+    "Accept again with requested_relation set to one of the offered relations. "
+    + _RELATION_CHOICE_RULES
+)
+#: The same refusal inside a plan, whose accept-relation step takes no relation.
+PLAN_RELATION_CHOICE_REMEDIATION = (
+    "A plan step cannot name a relation. Accept the candidate on the relation queue with "
+    "requested_relation set to one of the offered relations, or add an edit step that writes the "
+    "relation. "
+    + _RELATION_CHOICE_RULES
 )
 
 #: What the agent does when a candidate offers no relation to choose and one is requested anyway.
@@ -393,7 +394,7 @@ def _candidate_options(
     if (
         candidate.get("method") == "retype"
         or (sensed and relation == fit.registry(page).link_key)
-        or fit.plain_link_refused(candidate, source_page=page)
+        or plain_link_refused(fit.registry(page), candidate)
     ):
         relation = relation_registry.generic_relation_key()
     return fit.options(candidate, source_page=page, relation=relation)
@@ -406,11 +407,13 @@ def require_relation_choice(
     *,
     page: Any | None = None,
     fit: RelationFit | None = None,
+    remediation: str = RELATION_CHOICE_REMEDIATION,
 ) -> None:
     """Refuse to accept the generic relation: the agent names a specific relation or the plain link.
 
     Naming no relation takes the candidate's own, so a generic candidate is refused. Naming
-    the generic relation is refused too. Any other registered relation passes.
+    the generic relation is refused too. Any other registered relation passes. `remediation` is
+    what the refusal tells the caller to do, for a caller whose accept cannot name a relation.
     """
     page = page or _page_for(vault_root, str(candidate.get("from") or ""))
     if page is None:
@@ -421,8 +424,8 @@ def require_relation_choice(
     if requested_relation is not None:
         chosen = selected_relation(vault_root, candidate, requested_relation, source_page=page)
         relation = str(chosen.get("relation_type") or "")
-    # A prose link between two entities is not written as a plain link either: accepting it takes a relation from the same menu.
-    plain_refused = requested_relation is None and fit.plain_link_refused(candidate, source_page=page)
+    # A prose link between two pages is not written as a plain link either: accepting it takes a relation from the same menu.
+    plain_refused = requested_relation is None and plain_link_refused(registry, candidate)
     if registry.is_generic(relation) or plain_refused:
         options = fit.options(
             candidate,
@@ -430,29 +433,16 @@ def require_relation_choice(
             source_page=page,
             relation=relation_registry.generic_relation_key() if plain_refused else None,
         )
-        if not plain_refused and fit.plain_link_allowed(candidate, source_page=page):
-            raise OpError(
-                "RELATION_CHOICE_REQUIRED",
-                "the generic relation is not written; name a specific relation or the plain link",
-                RELATION_CHOICE_REMEDIATION,
-                details={
-                    "options": options,
-                    "plain_link": registry.link_key,
-                    "candidates": agent_refusal.ranked_with_link(options, registry.link_key),
-                    "mutated": False,
-                },
-            )
         raise OpError(
             "RELATION_CHOICE_REQUIRED",
             (
-                "a plain link between two entities is not written; name a specific relation"
+                "a plain link is not written; name a specific relation"
                 if plain_refused
                 else "the generic relation is not written; name a specific relation"
             ),
-            ENTITY_RELATION_CHOICE_REMEDIATION,
+            remediation,
             details={
                 "options": options,
-                "plain_link": None,
                 "candidates": agent_refusal.ranked_without_link(options, registry.link_key),
                 "mutated": False,
             },
@@ -626,7 +616,7 @@ def _current_pair_is_settled(
     *,
     fit: RelationFit | None = None,
 ) -> bool | None:
-    """Whether a generic candidate's two pages already have a specific authored relation.
+    """Whether a generic or plain-link candidate's two pages already have a specific authored relation.
 
     Either page may author it, toward the other. This is the Markdown twin of the
     graph read's `_specific_pairs`, so accept and the queue agree on what is settled.
@@ -636,7 +626,7 @@ def _current_pair_is_settled(
         if fit is not None
         else relation_registry.load_for_page(vault_root, page.rel_path, page.frontmatter)
     )
-    if not registry.is_generic(str(candidate.get("relation_type") or "")):
+    if not registry.is_bare(str(candidate.get("relation_type") or "")):
         return False
     target = epistemic_graph_module._page_rel(str(candidate.get("to") or ""))
     forward = _authors_toward(vault_root, page, target, accepts=registry.is_specific, fit=fit)
@@ -1086,13 +1076,9 @@ def _enrich(
         "target_ref": from_ref,
         "state": "open",
     }
-    # A candidate the generator could only call generic names no relation and no bullet.
-    generic = generic_choice(
-        fit.registry(page),
-        candidate,
-        fit.options(candidate, source_page=page),
-        plain_link=lambda: fit.plain_link_allowed(candidate, source_page=page),
-    )
+    # A candidate the generator could only call generic, and a prose link between pages that take no
+    # plain link, name no relation and no bullet: accepting either takes a relation from the menu.
+    generic = generic_choice(fit, fit.registry(page), candidate, source_page=page)
     item.update(generic if generic is not None else {"bullet": _bullet(candidate)})
     return item
 
@@ -1388,7 +1374,7 @@ def resolve_candidate(
             for item in group.get("items") or []:
                 if str(item.get("review_id") or "") != wanted:
                     continue
-                if "plain_link" in item:
+                if "options" in item:
                     # A generic candidate shows no relation, so its own candidate is generated again
                     # from its page; the queue item cannot rebuild the generic relation it hides.
                     return resolve_candidate(vault_root, ref, source_path=str(item.get("from") or ""))
@@ -1496,21 +1482,22 @@ def _require_offered(
     chosen = str(selected.get("relation_type") or "")
     if chosen in {option["key"] for option in offered}:
         return
-    # The plain link is the last resort the candidate allows, unless the registry names how its
-    # two entities relate; then it is refused like the write barrier refuses it.
+    # A plain link between two pages the queue can read is refused as the write barrier refuses it.
     if chosen == fit.registry(page).link_key:
-        if fit.plain_link_allowed(candidate, source_page=page):
-            return
         options = fit.options(
             candidate, source_page=page, relation=relation_registry.generic_relation_key()
         )
+        entities = fit.between_entities(candidate, source_page=page)
         raise OpError(
-            relation_barrier.ENTITY_CODE,
-            "a plain link between two entities is not written; name a specific relation",
-            ENTITY_RELATION_CHOICE_REMEDIATION,
+            relation_barrier.ENTITY_CODE if entities else relation_barrier.PLAIN_LINK_CODE,
+            (
+                "a plain link between two entities is not written; name a specific relation"
+                if entities
+                else "a plain link is not written; name a specific relation"
+            ),
+            RELATION_CHOICE_REMEDIATION,
             details={
                 "options": options,
-                "plain_link": None,
                 "candidates": agent_refusal.ranked_without_link(options, fit.registry(page).link_key),
                 "mutated": False,
             },
@@ -1570,8 +1557,9 @@ def accept(
     The candidate's fingerprint already carries the page signal that the caller saw, so a caller
     that names the suggestion by its id has no page hash to send.
 
-    ``edit_memory`` is injected (the registry's ``op_edit_memory``) so the write
-    is byte-identical in effect to the Studio single-proposal path.
+    ``edit_memory`` is injected (the registry's ``_accept_relations_edit``, which wraps ``edit.edit``)
+    so the write is byte-identical in effect to the Studio single-proposal path. It takes the internal
+    ``accepted_relation`` argument that marks the accepted edge as reviewed.
 
     ``expected_fingerprint`` is REQUIRED, not merely checked when present: the
     spec requires accept to validate the candidate's fingerprint against the
@@ -1652,6 +1640,9 @@ def accept(
             sensed=bool(proposed and proposed not in ("none", "abstain")),
         )
     bullet = _bullet(selected)
+    # Accepting names the relation after the menu, so the write needs no second preview for that one
+    # edge: the barrier reads this as the review of the accepted edge and of no other.
+    accepted_relation = (str(selected.get("relation_type") or ""), str(selected.get("to") or ""))
     if str(candidate.get("method") or "") == "retype":
         # An authored plain-link/generic bullet is replaced by the typed one,
         # exact line for exact line, bound by the page hash the queue read.
@@ -1667,6 +1658,7 @@ def accept(
             old_string=old_line,
             new_string=bullet,
             expected_hash=expected_hash,
+            accepted_relation=accepted_relation,
         )
     else:
         edit_result = edit_memory(
@@ -1677,6 +1669,7 @@ def accept(
             section_position="append",
             new_string=bullet,
             expected_hash=expected_hash,
+            accepted_relation=accepted_relation,
         )
     return {
         "accepted": True,

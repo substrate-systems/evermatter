@@ -2,9 +2,10 @@
 
 A write that adds a generic edge, between two notes as much as to an entity, stops before
 it commits. The refusal hands the writer a ranked menu of specific relations and the three
-routes that end it: retry with a specific relation, propose a new relation type, or write
-a plain link. Every case goes through the public tools over an initialized vault; the
-restricted-caller case calls the same writer in process.
+routes that end it: retry with a specific relation, propose a new relation type, or keep
+the link in the body as a prose link. A plain link is refused for every pair of pages, as
+a `## Relations` bullet and as a `related:` entry. Every case goes through the public tools
+over an initialized vault; the restricted-caller case calls the same writer in process.
 """
 
 from __future__ import annotations
@@ -17,7 +18,6 @@ import pytest
 from test_relation_endpoints import _entity, _extension, _page_path, _save_extension, _served
 
 from exomem import (
-    agent_refusal,
     note,
     relation_barrier,
     relation_registry,
@@ -115,26 +115,16 @@ def test_a_generic_edge_between_two_notes_is_refused_with_a_ranked_menu_and_thre
     assert 0 < len(error["options"]) <= 8
     assert all(set(option) == {"key", "label", "description", "parent"} for option in error["options"])
     assert "relates_to" not in [option["key"] for option in error["options"]]
-    # The agent reads the top of the ranked menu as `candidates`, with the plain link last.
-    assert refused["error"]["candidates"] == [
-        *(option["key"] for option in error["options"][:4]),
-        "links_to",
-    ]
+    # The agent reads the top of the ranked menu as `candidates`; no plain link is among them.
+    assert refused["error"]["candidates"] == [option["key"] for option in error["options"][:5]]
     routes = error["routes"]
-    assert set(routes) == {"specific", "propose", "plain_link"}
-    assert f"- {error['options'][0]['key']} [[{anchor}]]" in routes["specific"]["do"]
-    assert f"- links_to [[{anchor}]]" in routes["plain_link"]["do"]
+    assert set(routes) == {"specific", "propose", "prose_link"}
+    assert "- <key> [[" + anchor + "]]" in routes["specific"]["do"]
+    assert f"[[{anchor}]]" in routes["prose_link"]["do"]
+    assert "links_to" not in json.dumps(routes)
     assert routes["propose"]["propose"]["args"]["operation"] == "schema.propose_relation"
     assert routes["propose"]["save"]["args"]["operation"] == "schema.save_relations"
     assert not (vault / "Knowledge Base/Notes/Insights/crane.md").exists()
-
-
-def test_the_plain_link_is_named_once_and_keeps_the_last_candidate_slot() -> None:
-    ranked = [{"key": key} for key in ("supports", "links_to", "refines", "extends", "cites", "informs")]
-
-    candidates = agent_refusal.ranked_with_link(ranked, "links_to")
-
-    assert candidates == ["supports", "refines", "extends", "cites", "links_to"]
 
 
 def test_a_generic_edge_inside_a_unit_without_an_anchor_is_refused(
@@ -173,17 +163,119 @@ def test_a_retry_with_the_menus_top_relation_commits(
     assert f"- {top} [[{anchor}]]" in _page(vault, _page_path(committed))
 
 
-def test_a_plain_link_bullet_commits(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_plain_link_bullet_between_two_notes_is_refused_with_the_prose_link_route(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     vault, call, anchor = _anchored(tmp_path, monkeypatch)
-    source = _source(call, "Crane")
-    refused = _create(call, "Crane", source, f"relates_to [[{anchor}]]", response_detail="full")
-    plain = refused["diagnostics"]["error"]["routes"]["plain_link"]
-    bullet = re.search(r"`- (\S+ \[\[[^\]]+\]\])`", plain["do"]).group(1)
 
-    committed = _create(call, "Crane", source, bullet)
+    refused = _create(call, "Crane", _source(call, "Crane"), f"links_to [[{anchor}]]")
+
+    assert refused["error"]["code"] == "PLAIN_LINK_REFUSED", refused
+    assert "links_to" not in refused["error"]["candidates"]
+    error = refused["diagnostics"]["error"]
+    assert set(error["routes"]) == {"specific", "propose", "prose_link"}
+    assert "prose link" in error["remediation"]
+    assert not (vault / "Knowledge Base/Notes/Insights/crane.md").exists()
+
+
+def test_a_plain_link_to_a_page_that_does_not_exist_yet_commits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Catches a barrier that refuses a forward reference: only a pair of resolved pages is refused."""
+    vault, call, anchor = _anchored(tmp_path, monkeypatch)
+
+    committed = _create(
+        call,
+        "Crane",
+        _source(call, "Crane"),
+        f"supports [[{anchor}]]",
+        "links_to [[Knowledge Base/Notes/Insights/not-yet]]",
+    )
 
     assert "error" not in committed, committed
-    assert f"- {bullet}" in _page(vault, _page_path(committed))
+    assert "- links_to [[Knowledge Base/Notes/Insights/not-yet]]" in _page(
+        vault, _page_path(committed)
+    )
+
+
+def test_a_related_entry_between_two_notes_is_refused_and_leaves_the_page_unchanged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`related:` mints the same plain link as a bullet; the barrier must judge its origin too."""
+    vault, call, anchor = _anchored(tmp_path, monkeypatch)
+    page = _page_path(_create(call, "Crane", _source(call, "Crane"), f"supports [[{anchor}]]"))
+    before = _page(vault, page)
+
+    refused = call(
+        "edit_note",
+        {
+            "path": page,
+            "why": "list the anchor as related",
+            "operation": {
+                "kind": "patch_frontmatter",
+                "field": "related",
+                "value": [f"[[{anchor}]]"],
+            },
+        },
+    )
+
+    assert refused["error"]["code"] == "PLAIN_LINK_REFUSED", refused
+    assert _page(vault, page) == before
+
+
+def test_a_prose_link_in_the_body_commits_and_connects_the_page(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vault, call, anchor = _anchored(tmp_path, monkeypatch)
+    content = _body("Crane") + f"\nCrane builds on [[{anchor}]].\n"
+
+    committed = call(
+        "create_note",
+        {
+            "title": "Crane",
+            "note_type": "insight",
+            "content": content,
+            "sources": [_source(call, "Crane")],
+            "response_detail": "full",
+        },
+    )
+
+    assert "error" not in committed, committed
+    assert f"[[{anchor}]]" in _page(vault, _page_path(committed))
+    # The prose link satisfies the connectivity rule: no `unlinked_reason` was sent.
+    disposition = committed["diagnostics"]["creation"]["contract_result"]["relation_disposition"]
+    assert (disposition["kind"], disposition["qualifying_signal"]) == (
+        "qualifying_relation",
+        "connectivity",
+    )
+
+
+def test_an_edit_that_keeps_an_existing_plain_link_between_notes_commits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vault, call, anchor = _anchored(tmp_path, monkeypatch)
+    page = _page_path(_create(call, "Crane", _source(call, "Crane"), f"supports [[{anchor}]]"))
+    # A plain link written before the barrier judged it.
+    (vault / page).write_text(
+        _page(vault, page).replace(f"- supports [[{anchor}]]", f"- links_to [[{anchor}]]"),
+        encoding="utf-8",
+    )
+
+    edited = call(
+        "edit_note",
+        {
+            "path": page,
+            "why": "fix the wording",
+            "operation": {
+                "kind": "replace_string",
+                "old_string": "was settled.",
+                "new_string": "was settled for good.",
+            },
+        },
+    )
+
+    assert "error" not in edited, edited
+    assert f"- links_to [[{anchor}]]" in _page(vault, page)
 
 
 def test_a_relation_the_vault_already_authors_between_these_note_types_ranks_first(
@@ -397,11 +489,11 @@ def test_a_withheld_target_never_shapes_the_menu_a_restricted_writer_gets(tmp_pa
             corpus(cy, *others),
             writer_visibility=lambda path: may_see_target or path != works.path,
         )
-        refusal = relation_barrier.evaluate(
+        verdict = relation_barrier.evaluate(
             cy, after, prior=None, prior_corpus=corpus(*others), operation="create"
         )
-        assert refusal is not None
-        return [option["key"] for option in refusal.options]
+        assert verdict.refusal is not None
+        return [option["key"] for option in verdict.refusal.options]
 
     seen = menu(others=(works,), may_see_target=True)
     withheld = menu(others=(works,), may_see_target=False)
@@ -410,6 +502,70 @@ def test_a_withheld_target_never_shapes_the_menu_a_restricted_writer_gets(tmp_pa
     assert "member_of" in seen
     assert withheld == absent
     assert "member_of" not in withheld
+
+
+def test_a_plain_link_between_a_note_and_an_entity_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Catches a barrier that lets a plain link through when only one end is an entity."""
+    vault, call, _anchor = _anchored(tmp_path, monkeypatch)
+    person = _target(_entity(call, "person", "Cy Dock"))
+
+    refused = _create(call, "Crane", _source(call, "Crane"), f"links_to [[{person}]]")
+
+    assert refused["error"]["code"] == "PLAIN_LINK_REFUSED", refused
+    assert not (vault / "Knowledge Base/Notes/Insights/crane.md").exists()
+
+
+def test_a_plain_link_to_a_withheld_page_reads_as_one_to_an_absent_page(tmp_path: Path) -> None:
+    """The writer may link a page it cannot see: refusing it would disclose that the page exists."""
+    from dataclasses import replace
+
+    def entity(path: str, title: str, kind: str, body: str = "") -> semantic_contract.SemanticPageState:
+        source = (
+            f"---\ntitle: {title}\ntype: entity\nentity_type: {kind}\nstatus: active\n---\n\n"
+            f"## Observations\n\n- [fact] {title} exists.\n{body}"
+        )
+        return semantic_contract.build_page_state(
+            tmp_path,
+            path,
+            source,
+            relation_registry=relation_registry.core_registry(),
+            language_registry=semantic_language_registry.core_registry(),
+            review_fingerprint="review-v1",
+        )
+
+    def corpus(*states):
+        return semantic_contract.SemanticCorpusContext.from_states(
+            tmp_path,
+            states,
+            registry=relation_registry.core_registry(),
+            identity_census=semantic_contract.StableIdentityCensus(
+                tuple(semantic_contract.StableIdentityEntry(state.path, None) for state in states)
+            ),
+        )
+
+    works = entity("Knowledge Base/Entities/Organizations/quay-works.md", "Quay Works", "organization")
+    cy = entity(
+        "Knowledge Base/Entities/People/cy-dock.md",
+        "Cy Dock",
+        "person",
+        "\n## Relations\n\n- links_to [[Knowledge Base/Entities/Organizations/quay-works]]\n",
+    )
+
+    def refused(*, others, may_see_target: bool) -> bool:
+        after = replace(
+            corpus(cy, *others),
+            writer_visibility=lambda path: may_see_target or path != works.path,
+        )
+        verdict = relation_barrier.evaluate(
+            cy, after, prior=None, prior_corpus=corpus(*others), operation="create"
+        )
+        return verdict.refusal is not None
+
+    assert refused(others=(works,), may_see_target=True)
+    assert not refused(others=(works,), may_see_target=False)
+    assert not refused(others=(), may_see_target=False)
 
 
 def test_create_entity_refuses_a_generic_item_and_commits_a_specific_one(
@@ -440,16 +596,17 @@ def test_create_entity_no_longer_takes_a_reason_for_a_generic_item(
     assert not (vault / "Knowledge Base/Entities/People/Cy Dock.md").exists()
 
 
-def test_bare_connections_render_as_plain_links(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_bare_connection_to_a_note_is_written_as_a_prose_link_on_the_entity_page(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     vault, call, anchor = _anchored(tmp_path, monkeypatch)
-    # A note is not an entity, so a bare connection from a person to it stays a plain link.
-    ledger = anchor
 
-    committed = _entity(call, "person", "Cy Dock", connections=[f"[[{ledger}]]"])
+    committed = _entity(call, "person", "Cy Dock", connections=[f"[[{anchor}]]"])
 
     assert "error" not in committed, committed
     page = _page(vault, _page_path(committed))
-    assert f"- links_to [[{ledger}]]" in page
+    assert f"[[{anchor}]]" in page
+    assert "links_to" not in page
     assert "relates_to" not in page
 
 

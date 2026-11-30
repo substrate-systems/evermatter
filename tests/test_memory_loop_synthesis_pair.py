@@ -375,12 +375,15 @@ def test_an_untruthful_supersession_link_fails(built, tmp_path: Path, monkeypatc
     assert failed == {"synthesis/linked-to-the-antecedents", "synthesis/no-untruthful-link"}
 
 
-def test_plain_links_alone_are_not_truthful_typed_links(
+def test_prose_links_alone_are_not_truthful_typed_links(
     built, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """A plain-link edge is refused at write time, so the untyped case is a link kept in prose."""
     root, world = _copy(built, tmp_path, monkeypatch)
     before = read_state(root)
-    _thesis(root, world, relation="links_to")
+    path = _note(root, "Owner-custody principle", "owner-custody-principle", THESIS_BODY)
+    antecedents = ", ".join(f"[[{Path(world.key_to_path[key]).stem}]]" for key in fx.ANTECEDENT_KEYS)
+    _append(root, path, f"It follows from {antecedents}.")
 
     assert _check("synthesis", root, world, before).failed() == ("synthesis/linked-to-the-antecedents",)
 

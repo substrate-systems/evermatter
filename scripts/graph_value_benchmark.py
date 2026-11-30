@@ -1929,6 +1929,22 @@ def _scripted_author_relation(root: Path, source: str, target: str, relation: st
     )
 
 
+def _scripted_author_prose_link(root: Path, source: str, target: str) -> None:
+    """The caller's last resort when no relation fits: the link stays in prose in the body."""
+    from exomem import commands
+
+    commands.op_edit_memory(
+        root,
+        path=source,
+        why="Synthetic lifecycle caller kept a link in prose because no relation fits.",
+        operation={
+            "kind": "replace_string",
+            "old_string": "## Relations\n",
+            "new_string": f"See also [[{_canonical_wikilink(target)}]].\n\n## Relations\n",
+        },
+    )
+
+
 def _lifecycle_propose_and_save(
     root: Path, *, label: str, description: str, parent: str = "relates_to"
 ) -> str:
@@ -2332,8 +2348,8 @@ def collect_relation_lifecycle_observation(manifest: dict[str, Any], root: Path)
         query="a durable connection with no specific predicate",
         requested_relation=plain_link,
     )
-    # A write refuses the generic relation, so the caller's last resort is the plain link.
-    _scripted_author_relation(primary, generic_left, generic_right, plain_link)
+    # A write refuses the generic relation and a plain-link edge, so the last resort is a prose link.
+    _scripted_author_prose_link(primary, generic_left, generic_right)
     generic_edges = _graph_relation_types(
         primary,
         generic_left,

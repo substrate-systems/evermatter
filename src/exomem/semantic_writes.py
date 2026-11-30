@@ -1005,6 +1005,10 @@ class CreationPreflight:
     after_corpus: semantic_contract.SemanticCorpusContext | None = field(
         default=None, compare=False, repr=False
     )
+    #: The weak relations a preview found in the draft (`relation_barrier.WEAK_PREVIEW_NEXT_ACTION`), and
+    #: how many it adds.
+    weak_relations: tuple[relation_barrier.WeakEdge, ...] = ()
+    weak_relation_count: int = 0
 
     @property
     def draft_hash(self) -> str | None:
@@ -1042,9 +1046,10 @@ class CreationPreflight:
             value["placement"] = self.placement
         if fields := self.review_fields.as_dict():
             value["relation_review_fields"] = fields
-        if self.profile:
-            value["next_action"] = PROFILE_PREVIEW_NEXT_ACTION
+        if next_action := _review_next_action(self.profile, self.weak_relations):
+            value["next_action"] = next_action
             value["review_token"] = creation_review(self.draft_id, self.draft_hash, self.draft_token)
+        value.update(_weak_relations_fields(self.weak_relations, self.weak_relation_count))
         return value
 
 
@@ -1176,6 +1181,10 @@ class ExistingPreflight:
     store_expectations: Mapping[str, StoreExpectation] | None = None
     anchor_landings: tuple[AnchorLanding, ...] = ()
     retire_units: tuple[str, ...] = ()
+    #: The weak relations a preview found in the write (`relation_barrier.WEAK_PREVIEW_NEXT_ACTION`), and
+    #: how many it adds; a commit never carries them, because it refuses or has been reviewed.
+    weak_relations: tuple[relation_barrier.WeakEdge, ...] = ()
+    weak_relation_count: int = 0
 
     @property
     def before_hash(self) -> str:
@@ -1199,10 +1208,11 @@ class ExistingPreflight:
             value["draft_token"] = self.transition_token
         if fields := relation_review.ReviewFieldCheck(ignored=self.ignored_review_fields).as_dict():
             value["relation_review_fields"] = fields
-        if self.profile:
-            value["next_action"] = PROFILE_PREVIEW_NEXT_ACTION
+        if next_action := _review_next_action(self.profile, self.weak_relations):
+            value["next_action"] = next_action
             # An in-place change's proof is its transition token alone, so the token is its `review_token`.
             value["review_token"] = self.transition_token
+        value.update(_weak_relations_fields(self.weak_relations, self.weak_relation_count))
         return value
 
 
@@ -1932,6 +1942,37 @@ def creation_review_fields(review: str) -> tuple[str, str, str] | None:
     return fields[0], fields[1], fields[2]
 
 
+def _review_next_action(profile: bool, weak: Sequence[relation_barrier.WeakEdge]) -> str | None:
+    """What a preview tells the agent to do before a commit: the profile step, the weak-relation step, or both."""
+    steps = [PROFILE_PREVIEW_NEXT_ACTION] if profile else []
+    if weak:
+        steps.append(relation_barrier.weak_preview_next_action(weak))
+    return " ".join(steps) or None
+
+
+def _weak_relations_fields(weak: Sequence[relation_barrier.WeakEdge], count: int) -> dict[str, Any]:
+    """The preview fields that name the weak relations a write adds; none when it adds none."""
+    if not weak:
+        return {}
+    return {"weak_relations": [edge.as_dict() for edge in weak], "weak_relation_count": count}
+
+
+#: The existing-page operations whose public writers (`edit_note`, `add_observation`) take `review`.
+_REVIEWED_OPERATIONS = frozenset({"edit", "observe"})
+
+
+def _weak_review(reviewable: bool, *, validate_only: bool, reviewed: bool) -> relation_barrier.Weak:
+    """How the barrier treats a weak relation: a preview lists it, a reviewed write passes it, any other refuses it.
+
+    A writer that takes no `review` refuses it even in a preview, because no review could follow.
+    """
+    if not reviewable:
+        return "refuse"
+    if validate_only:
+        return "list"
+    return "skip" if reviewed else "refuse"
+
+
 def _is_profile(vault_root: Path, *page_types: object) -> bool:
     types = note_types.Basis(vault_root).reading()
     return any(types.selects(semantic_contract.normalized_compiled_type(value), note_types.profile) for value in page_types)
@@ -2107,12 +2148,14 @@ def preflight_existing(
     status_basis: lifecycle_statuses.Basis | None = None,
     relationship_plan: unit_edges.StoredPlan | None = None,
     retire_units: tuple[str, ...] = (),
+    accepted_relation: tuple[str, str] | None = None,
 ) -> ExistingPreflight:
     """Evaluate an existing-page transition without mutating any shared state.
 
     `timings` is a pure instrument: pass a `MutationTimings` to collect
     per-stage spans, or omit it and nothing about the behaviour or the
-    returned payload changes.
+    returned payload changes. `accepted_relation` is internal: only the relation
+    queue's accept step sets it, never a wire parameter.
     """
     status_basis = status_basis or lifecycle_statuses.Basis(vault_root)
     with (
@@ -2135,6 +2178,7 @@ def preflight_existing(
             status_basis=status_basis,
             relationship_plan=relationship_plan,
             retire_units=retire_units,
+            accepted_relation=accepted_relation,
         )
 
 
@@ -2167,6 +2211,7 @@ def _preflight_existing(
     status_basis: lifecycle_statuses.Basis | None = None,
     relationship_plan: unit_edges.StoredPlan | None = None,
     retire_units: tuple[str, ...] = (),
+    accepted_relation: tuple[str, str] | None = None,
 ) -> ExistingPreflight:
     status_basis = status_basis or lifecycle_statuses.Basis(vault_root)
     relation_disposition = relation_review.normalize_relation_disposition(relation_disposition)
@@ -2477,15 +2522,24 @@ def _preflight_existing(
             reason=requested_decision.reason,
             reference=requested_decision.reference,
         )
-    refusal = relation_barrier.evaluate(
+    # An edit that carries the transition token of its own preview has been reviewed: the token binds
+    # the exact before and after bytes, and the check above refused any other. The preview lists the
+    # weak relations instead of refusing them.
+    reviewable = operation in _REVIEWED_OPERATIONS
+    verdict = relation_barrier.evaluate(
         after,
         after_corpus,
         prior=before,
         prior_corpus=before_corpus,
         operation=operation,
+        weak=_weak_review(reviewable, validate_only=validate_only, reviewed=transition_token is not None),
+        reviewable=reviewable,
+        accepted=accepted_relation,
     )
-    if refusal is not None:
-        raise SemanticWriteError(refusal.code, refusal.reason, details=refusal.details())
+    if verdict.refusal is not None:
+        raise SemanticWriteError(
+            verdict.refusal.code, verdict.refusal.reason, details=verdict.refusal.details()
+        )
 
     manifest = activation_manifest.load_manifest(root)
     boundary = activation_manifest.plan_activation_boundary(
@@ -2572,6 +2626,8 @@ def _preflight_existing(
         ignored_review_fields=ignored_review_fields,
         relationship_plan=relationship_plan,
         retire_units=retire_units,
+        weak_relations=verdict.weak,
+        weak_relation_count=verdict.weak_count,
     )
 
 
@@ -5488,6 +5544,8 @@ def preflight_creation(
     status_basis: lifecycle_statuses.Basis | None = None,
     resolver: vault.WikilinkResolver | None = None,
     draft_bound: bool = True,
+    validate_only: bool = False,
+    reviewed_draft_hash: str | None = None,
 ) -> CreationPreflight:
     # A fixed phase label. Its fields split out the two corpus-sized parts as
     # whole milliseconds: `structural_ms` and `relation_review_ms`.
@@ -5511,6 +5569,8 @@ def preflight_creation(
             status_basis=status_basis,
             resolver=resolver,
             draft_bound=draft_bound,
+            validate_only=validate_only,
+            reviewed_draft_hash=reviewed_draft_hash,
         )
 
 
@@ -5534,6 +5594,8 @@ def _preflight_creation(
     status_basis: lifecycle_statuses.Basis | None,
     resolver: vault.WikilinkResolver | None,
     draft_bound: bool,
+    validate_only: bool,
+    reviewed_draft_hash: str | None,
 ) -> CreationPreflight:
     status_basis = status_basis or lifecycle_statuses.Basis(vault_root)
     root = Path(vault_root)
@@ -5616,13 +5678,15 @@ def _preflight_creation(
             measured["relation_review_ms"] = round((time.perf_counter() - started) * 1000.0)
         validation = attempt.validation
         artifact = attempt.artifact
-        _refuse_generic_relations(
+        verdict = _judge_relations(
             state,
             after_corpus,
             before_corpus,
             operation=operation,
             writer=writer,
             predecessor_path=predecessor_path,
+            validate_only=validate_only,
+            reviewed=reviewed_draft_hash is not None and reviewed_draft_hash == validation.draft_hash,
         )
         provenance_server_at = _new_provenance_time(root)
         if (
@@ -5687,19 +5751,25 @@ def _preflight_creation(
             draft_bound=draft_bound,
             profile=_is_profile(root, state.page_type),
             after_corpus=after_corpus,
+            weak_relations=verdict.weak,
+            weak_relation_count=verdict.weak_count,
         )
     applicability: Literal["structural", "not_semantic"] = (
         "structural"
         if state.page_type is not None or semantic_contract.compiled_intent(state)
         else "not_semantic"
     )
-    _refuse_generic_relations(
+    # Without a review draft, the draft hash that a structural preview returns is the hash of its exact source.
+    source_hash = vault.content_hash(source)
+    verdict = _judge_relations(
         state,
         after_corpus,
         before_corpus,
         operation=operation,
         writer=writer,
         predecessor_path=predecessor_path,
+        validate_only=validate_only,
+        reviewed=reviewed_draft_hash is not None and reviewed_draft_hash == source_hash,
     )
     census_token = _capture_validity_stamp(
         root,
@@ -5732,13 +5802,21 @@ def _preflight_creation(
         ) if vocabulary_binding is not None else (),
         origin_inputs,
         review_fields=relation_review.check_review_fields(supplied_review_fields, False),
-        profile_source_hash=vault.content_hash(source) if profile else None,
+        profile_source_hash=source_hash if profile or verdict.weak else None,
         profile=profile,
         after_corpus=after_corpus,
+        weak_relations=verdict.weak,
+        weak_relation_count=verdict.weak_count,
     )
 
 
-def _refuse_generic_relations(
+#: The writers whose public tool takes no `review`: a weak relation is added later, with `edit_note`.
+#: `link` is `create_entity`, and `create_file` is `manage_memory` `files.create`; a creation with a
+#: predecessor is `supersede_note`.
+_UNREVIEWED_WRITERS = frozenset({"link", "create_file"})
+
+
+def _judge_relations(
     state: semantic_contract.SemanticPageState,
     after_corpus: semantic_contract.SemanticCorpusContext,
     before_corpus: semantic_contract.SemanticCorpusContext,
@@ -5746,18 +5824,30 @@ def _refuse_generic_relations(
     operation: str,
     writer: str,
     predecessor_path: str | None,
-) -> None:
-    """Refuse a creation that adds a generic relation, or a plain link between two entities."""
-    refusal = relation_barrier.evaluate(
+    validate_only: bool,
+    reviewed: bool,
+) -> relation_barrier.Verdict:
+    """Refuse a creation that adds an untyped relation or an unreviewed weak one; the verdict lists a preview's weak ones.
+
+    `reviewed` is whether the draft hash the caller sent equals the hash of this draft, which proves
+    that the agent previewed this exact write.
+    """
+    reviewable = writer not in _UNREVIEWED_WRITERS and predecessor_path is None
+    verdict = relation_barrier.evaluate(
         state,
         after_corpus,
         prior=before_corpus.pages.get(predecessor_path) if predecessor_path is not None else None,
         prior_corpus=before_corpus,
         operation=operation,
         writer=writer,
+        weak=_weak_review(reviewable, validate_only=validate_only, reviewed=reviewed),
+        reviewable=reviewable,
     )
-    if refusal is not None:
-        raise SemanticWriteError(refusal.code, refusal.reason, details=refusal.details())
+    if verdict.refusal is not None:
+        raise SemanticWriteError(
+            verdict.refusal.code, verdict.refusal.reason, details=verdict.refusal.details()
+        )
+    return verdict
 
 
 def _entry_commit_generation(root: Path):  # noqa: ANN201 - int | None

@@ -62,6 +62,11 @@ def _first_item(vault: Path) -> dict:
     )
 
 
+def _offered(item: dict) -> str:
+    """The relation the queue offers first: a prose link is accepted only as a named relation."""
+    return item["options"][0]["key"]
+
+
 def _group_hash(vault: Path, path_suffix: str) -> str:
     result = commands.op_review_memory(vault, mode="relation-queue")
     group = next(g for g in result["groups"] if g["path"].endswith(path_suffix))
@@ -137,6 +142,7 @@ def test_accept_relation_creates_relations_section_when_absent(tmp_path: Path) -
         expected_hash=group_hash,
         why="Accepted reviewed relation",
         expected_fingerprint=item["fingerprint"],
+        requested_relation=_offered(item),
     )
     assert out["accepted"] is True
     text = (tmp_path / "Knowledge Base/Notes/Insights/cedar.md").read_text(encoding="utf-8")
@@ -170,13 +176,14 @@ def test_accept_writes_bullet_byte_identical_to_studio_path(
         expected_hash=accept_hash,
         why="Accepted reviewed relation",
         expected_fingerprint=item["fingerprint"],
+        requested_relation=_offered(item),
     )
 
     # Studio path: the existing two-step client flow's governed edit.
     find.clear_cache()
     studio_hash = commands.op_get(studio_vault, path=acorn_rel)["content_hash"]
     assert studio_hash == accept_hash
-    relation = item["relation_type"] or "relates_to"
+    relation = _offered(item)
     destination = str(item["to"]).removesuffix(".md")
     commands.op_edit_memory(
         studio_vault,
@@ -216,7 +223,8 @@ def test_accepting_an_alias_writes_the_bare_label_and_the_edge_resolves_to_its_k
         # The candidate does not offer `has_pet`, so a command call would carry a binding.
         # This test calls the queue directly and covers the alias spelling, not the binding.
         bound=True,
-        edit_memory=commands.op_edit_memory,
+        # The command's own edit step takes the queue's internal review flag; this edit leaf does not.
+        edit_memory=lambda root, accepted_relation=None, **kwargs: commands.op_edit_memory(root, **kwargs),
     )
 
     text = (tmp_path / "Knowledge Base/Notes/Insights/acorn.md").read_text(encoding="utf-8")
@@ -265,6 +273,7 @@ def test_accept_hash_mismatch_refuses_and_writes_nothing(tmp_path: Path) -> None
             expected_hash="0" * 64,
             why="Accepted reviewed relation",
             expected_fingerprint=item["fingerprint"],
+            requested_relation=_offered(item),
         )
     assert acorn.read_bytes() == before
 
@@ -302,6 +311,7 @@ def test_accepted_item_absent_on_reread(tmp_path: Path) -> None:
         expected_hash=accept_hash,
         why="Accepted reviewed relation",
         expected_fingerprint=item["fingerprint"],
+        requested_relation=_offered(item),
     )
     find.clear_cache()
     after = commands.op_review_memory(tmp_path, mode="relation-queue")
@@ -422,6 +432,7 @@ def test_new_operations_exposed_on_all_registry_surfaces(
             "ref": item["ref"],
             "expected_hash": group_hash,
             "expected_fingerprint": item["fingerprint"],
+            "requested_relation": _offered(item),
             "why": "Accepted reviewed relation via REST",
         },
     )

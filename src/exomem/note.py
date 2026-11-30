@@ -2355,6 +2355,8 @@ def note(
             vocabulary_binding=domain_binding,
             resolver=resolver,
             draft_bound=any(item is not None for item in (draft_id, draft_hash, draft_token)),
+            validate_only=validate_only,
+            reviewed_draft_hash=draft_hash,
         )
     except (semantic_writes.SemanticWriteError, relation_review.RelationReviewError) as error:
         raise _note_error(error) from error

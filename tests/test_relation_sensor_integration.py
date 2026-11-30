@@ -12,7 +12,6 @@ import pytest
 import sensing_fixture as sf
 
 from exomem import (
-    cli_ops,
     commands,
     epistemic_graph,
     freshness,
@@ -869,9 +868,13 @@ def test_inactive_instrument_hides_persisted_proposal_before_next_tick(tmp_path:
     monkeypatch.setattr(sensing_llm, "active_instruments", lambda: {})
     assert _sensed_items(vault) == []
     assert relation_sensor.sensed_rows_for(vault, [item["from"]]) == {}
-    with pytest.raises(cli_ops.OpError, match="VOCABULARY_APPLICATION_INVALID"):
-        _accept(vault, group, item, requested_relation=item["sensed"]["relation"])
-    assert (vault / item["from"]).read_text(encoding="utf-8") == before
+    relation = item["sensed"]["relation"]
+    accepted = _accept(vault, group, item, requested_relation=relation)
+    # The menu still offers the relation, but a reading that is no longer shown is not cited.
+    assert accepted["accepted"] is True
+    assert "sensed" not in accepted
+    assert f"- {relation} [[" in (vault / item["from"]).read_text(encoding="utf-8")
+    assert (vault / item["from"]).read_text(encoding="utf-8") != before
 
 
 def test_target_edit_hides_old_reading_without_resensing_source(tmp_path: Path, monkeypatch) -> None:
@@ -892,12 +895,14 @@ def test_target_edit_hides_old_reading_without_resensing_source(tmp_path: Path, 
     assert _rows(vault) == old_rows, "the reading stays persisted until a later sensor tick"
     assert relation_sensor.sensed_for_candidate(vault, item["from"], sf.SEAL) is None
     assert not any(i["to"] == sf.SEAL for _, i in _sensed_items(vault))
-    with pytest.raises(cli_ops.OpError, match="VOCABULARY_APPLICATION_INVALID"):
-        _accept(vault, group, item, requested_relation=item["sensed"]["relation"])
-    assert (vault / item["from"]).read_text(encoding="utf-8") == before
+    accepted = _accept(vault, group, item, requested_relation=item["sensed"]["relation"])
+    # The menu still offers the relation, but a reading that the target's edit hid is not cited.
+    assert accepted["accepted"] is True
+    assert "sensed" not in accepted
+    assert (vault / item["from"]).read_text(encoding="utf-8") != before
 
 
-def test_changed_registry_menu_cannot_widen_a_stale_accept(tmp_path: Path, monkeypatch) -> None:
+def test_changed_registry_hides_the_reading_and_the_accept_cites_none(tmp_path: Path, monkeypatch) -> None:
     sf.enable(monkeypatch)
     _active(monkeypatch)
     vault = sf.build(tmp_path)
@@ -914,9 +919,11 @@ def test_changed_registry_menu_cannot_widen_a_stale_accept(tmp_path: Path, monke
     fx.publish_graph(vault)
     _warm(vault, monkeypatch)
     assert _sensed_items(vault) == []
-    with pytest.raises(cli_ops.OpError, match="VOCABULARY_APPLICATION_INVALID"):
-        _accept(vault, group, item, requested_relation=item["sensed"]["relation"])
-    assert (vault / item["from"]).read_text(encoding="utf-8") == before
+    accepted = _accept(vault, group, item, requested_relation=item["sensed"]["relation"])
+    # The relation is read against the registry as it is now, and a reading that no longer shows is not cited.
+    assert accepted["accepted"] is True
+    assert "sensed" not in accepted
+    assert (vault / item["from"]).read_text(encoding="utf-8") != before
 
 
 RTYPE = f"{sf.KB}/Notes/Insights/retype-me.md"
@@ -987,6 +994,6 @@ def test_retype_accept_refuses_on_drift(tmp_path: Path, monkeypatch) -> None:
     )
     drifted = (vault / RTYPE).read_text(encoding="utf-8") + "\ndrifted line\n"
     (vault / RTYPE).write_text(drifted, encoding="utf-8")
-    with pytest.raises(ValueError, match="STALE_EDIT"):
+    with pytest.raises(ValueError, match="STALE_EDIT|REVIEW_ITEM_CHANGED"):
         _accept(vault, group, item, requested_relation=item["sensed"]["relation"])
     assert (vault / RTYPE).read_text(encoding="utf-8") == drifted

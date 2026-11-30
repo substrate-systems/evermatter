@@ -520,7 +520,7 @@ def _prepare_slice(vault: Path, recap_ref: str) -> None:
 
 
 def _link_supplier(vault: Path) -> dict:
-    """Hydrate the existing supplier by an accepted relation, not a second page."""
+    """Hydrate the note by an accepted relation to the recap it cites, not a second page."""
     from exomem import deferred_index, epistemic_graph, find, index_sync, semantic_contract
 
     note = "Knowledge Base/Notes/Insights/indigo-vat-thesis.md"
@@ -541,7 +541,9 @@ def _link_supplier(vault: Path) -> dict:
         item
         for group in review["groups"]
         for item in group["items"]
-        if item["from"] == note and item["to"] == ENTITY
+        # The note's `sources` entry carries its own relation; the prose link to the supplier names
+        # none, and a plan leaf cannot choose one.
+        if item["from"] == note and item["method"] == "frontmatter_sources"
     )
     expected_hash = next(g["content_hash"] for g in review["groups"] if g["path"] == note)
     _workflow(
@@ -558,12 +560,12 @@ def _link_supplier(vault: Path) -> dict:
                     "args": {
                         "ref": item["ref"],
                         "expected_hash": expected_hash,
-                        "why": "The thesis names the supplier it depends on.",
+                        "why": "The thesis is derived from the recap it cites.",
                         "expected_fingerprint": item["fingerprint"],
                     },
                 }
             ],
-            target=ENTITY,
+            target=item["to"],
         ),
     )
     disposed = _workflow(
@@ -571,7 +573,7 @@ def _link_supplier(vault: Path) -> dict:
         action="disposition",
         candidate="supplier-link",
         disposition="routed",
-        reason="A truthful typed relation to the existing supplier.",
+        reason="A truthful typed relation to the recap the note cites.",
     )
     return _workflow(
         vault, action="resume", input_revision=1, journal_digest=disposed["journal_digest"]
@@ -660,8 +662,8 @@ def test_synthetic_slice_runs_through_existing_writers_with_nothing_unexpressed(
     assert attested["reviewed_through_input_revision"] == 1
     assert attested["complete"] is False
 
-    # The second pass hydrates the existing supplier through the relation
-    # writer: the note gains a typed edge, and no second supplier page exists.
+    # The second pass hydrates the note through the relation writer: the note gains a
+    # typed edge, and no second supplier page exists.
     note_before = (vault / note).read_bytes()
     linked = _link_supplier(vault)
     assert [item["path"] for item in linked["executed"]] == [note]

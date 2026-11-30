@@ -87,15 +87,6 @@ def _sentence(text: object) -> str:
     return value if value[-1] in ".!?" else f"{value}."
 
 
-def ranked_with_link(options: Collection[Mapping[str, Any]], link: str) -> list[str]:
-    """The ranked option keys, then the plain link; the agent sees at most `MAX_CANDIDATES` names.
-
-    The link keeps the last slot, and the ranking may list it too, so it is named once.
-    """
-    keys = [str(option["key"]) for option in options if option["key"] != link]
-    return [*keys[: MAX_CANDIDATES - 1], link]
-
-
 def ranked_without_link(options: Collection[Mapping[str, Any]], link: str) -> list[str]:
     """The ranked option keys for an edge the plain link does not answer, never naming the link."""
     return [str(option["key"]) for option in options if option["key"] != link][:MAX_CANDIDATES]

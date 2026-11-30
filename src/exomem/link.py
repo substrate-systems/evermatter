@@ -26,10 +26,13 @@ from . import (
     indexes,
     markdown_relations,
     memory_refs,
+    note_types,
     origin_bindings,
     promotions,
     provenance,
+    relation_endpoints,
     relation_registry,
+    semantic_contract,
     semantic_writes,
     tag_variants,
     temporal,
@@ -54,6 +57,7 @@ from .vault import (
     kb_root,
     normalize_body_wikilinks,
     normalize_wikilink,
+    parse_frontmatter,
     plan_log_writes,
     read_guarded_text,
     relative_posix,
@@ -335,6 +339,7 @@ def _render_entity(
     date_iso: str,
     tags: list[str],
     connections: list[str],
+    prose_links: tuple[str, ...] = (),
     relations: tuple[tuple[str, str], ...] = (),
     affiliation: str | None,
     relationship: str | None,
@@ -408,6 +413,13 @@ def _render_entity(
         lines.append("## Why in the KB")
         lines.append("")
         lines.append(why_in_kb.strip())
+    if prose_links:
+        # A prose link is a mention: it connects the page without a `## Relations` bullet.
+        lines.append("")
+        lines.append("## See also")
+        lines.append("")
+        for target in prose_links:
+            lines.append(f"- [[{target}]]")
     if relations or connections:
         lines.append("")
         lines.append("## Relations")
@@ -418,6 +430,32 @@ def _render_entity(
             lines.append(_relation_line(relation_registry.link_relation_key(), c))
     lines.append("")
     return "\n".join(lines)
+
+
+def _entity_pages(vault_root: Path, targets: list[str]) -> set[str]:
+    """The targets that name an entity page the writer can see, by the page's note-type role.
+
+    A target the writer cannot see, one that names no page yet, and one whose note type cannot say
+    read alike: none is an entity page, so nothing about a withheld page leaks.
+    """
+    if not targets:
+        return set()
+    visible = writer_link_visibility(vault_root)
+    basis = note_types.Basis(vault_root)
+    found: set[str] = set()
+    for target in targets:
+        rel = split_wikilink_target(target)[0] + ".md"
+        if visible is not None and not visible(rel):
+            continue
+        try:
+            text, _guard = read_guarded_text(vault_root, vault_root / rel)
+            frontmatter, _body, _marker = parse_frontmatter(text)
+        except (OSError, ValueError):
+            continue
+        resolved = basis.resolve(semantic_contract.normalized_compiled_type(frontmatter.get("type")))
+        if resolved.note_type is not None and resolved.note_type.role == relation_endpoints.ENTITY_ROLE:
+            found.add(target)
+    return found
 
 
 def _entity_writer_optional_values(
@@ -494,9 +532,9 @@ def _normalize_connections(
         canonical, warning = normalize_wikilink(
             c, vault_root, resolver=resolver, strict=False, visible=visible
         )
-        if bullet_kind is not None and len(
-            _scan_relation_line(bullet_kind, render_wikilink_target(canonical, vault_root))
-        ) != 1:
+        if bullet_kind is not None and not _is_one_relation_line(
+            bullet_kind, render_wikilink_target(canonical, vault_root)
+        ):
             raise LinkError(
                 "INVALID_LINK",
                 ["connections"],
@@ -521,6 +559,18 @@ def _scan_relation_line(
     return markdown_relations.scan_markdown_relations(
         f"## Relations\n{_relation_line(kind, target)}\n"
     ).candidates
+
+
+def _is_one_relation_line(kind: str, target: str) -> bool:
+    """Whether one rendered bullet reads back as exactly one valid relation to a single target.
+
+    A value that packs two links, or breaks the line, reads back as a malformed relation, so it
+    is refused whether the entry ends as a typed bullet or as a prose link.
+    """
+    document = markdown_relations.parse_markdown_relations(
+        f"## Relations\n{_relation_line(kind, target)}\n", relation_types={kind}
+    )
+    return document.is_valid and len(document.canonical_relations) == 1
 
 
 def _normalize_relations(
@@ -979,7 +1029,13 @@ def link(
                 f"{field} must not carry a Relations heading; "
                 "pass edges as `relations` or `connections`",
             )
+    # An entry that names an entity page is written as the plain link that the barrier refuses between
+    # two entities, so the agent gets its menu and names the relation in `relations`. Any other entry is
+    # a prose link.
     connection_targets = [render_wikilink_target(item, vault_root) for item in connections_norm]
+    entity_pages = _entity_pages(vault_root, connection_targets)
+    entity_connections = [target for target in connection_targets if target in entity_pages]
+    prose_connections = tuple(target for target in connection_targets if target not in entity_pages)
     source = _render_entity(
         entity_type=entity_type,
         name=display_name,
@@ -987,7 +1043,8 @@ def link(
         why_in_kb=why_clean,
         date_iso=stamp_iso,
         tags=_clean_tags(tags),
-        connections=connection_targets,
+        connections=entity_connections,
+        prose_links=prose_connections,
         relations=tuple(relation_pairs),
         affiliation=affiliation,
         relationship=relationship,
@@ -1017,7 +1074,7 @@ def link(
         }
 
     authored_block = (
-        source.rsplit("\n## Relations\n", 1)[1] if relation_pairs or connection_targets else ""
+        source.rsplit("\n## Relations\n", 1)[1] if relation_pairs or entity_connections else ""
     )
     if not _edges("## Relations\n" + authored_block) <= _edges(source):
         raise LinkError(
@@ -1025,8 +1082,6 @@ def link(
             ["summary", "why_in_kb"],
             "summary or why_in_kb hides the Relations section; close every code fence",
         )
-    from .vault import parse_frontmatter
-
     written_metadata, _body, _marker = parse_frontmatter(source)
     if instances.page_scope(vault_root, rel_entity, written_metadata) != selected_scope:
         raise LinkError("REGISTRY_UNAVAILABLE", [], "authored page uses a different registry instance")
