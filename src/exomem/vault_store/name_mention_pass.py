@@ -145,10 +145,12 @@ def due_keys(conn: Connection, now: str) -> list[str]:
     """The keys of the walks that the next step runs, among those whose retry time has come.
 
     A walk that waits to retry a failed step steps alone when its retry comes, as a failed intent
-    derives alone, so that a page that keeps failing holds back no other walk. Otherwise the step
-    takes up to ``NAME_MENTION_BATCH`` walks that wait for no retry. A step that succeeds ends the
-    wait, and the walk's failed attempts and failure mark then speak only to status: a restarted
-    walk keeps them until it gets past its failing page, and it steps beside the other walks.
+    derives alone, so that a page that keeps failing holds back no other walk. A step of several
+    walks that fails cannot say which of them failed, so each of them retries alone at once
+    (``isolate``). Otherwise the step takes up to ``NAME_MENTION_BATCH`` walks that wait for no
+    retry. A step that succeeds, or a restart, ends the wait, and the walk's failed attempts and
+    failure mark then speak only to status: a restarted walk keeps them until it gets past its
+    failing page, and it steps beside the other walks.
     """
     due = "retry_at IS NULL OR retry_at <= ?"
     first = _walks(conn, due, (now,), limit=1)
@@ -238,26 +240,37 @@ def store(conn: Connection, remaining: Sequence[Walk], ended: Sequence[Walk]) ->
         conn.executemany(f"DELETE FROM {table} WHERE name_key = ?", [(walk.name_key,) for walk in ended])
 
 
-def record_failure(
-    conn: Connection, keys: Sequence[str], retry_at: Callable[[int], str], reached: Mapping[str, tuple[int, str]],
-) -> None:
-    """Count a failed step against each walk of ``keys``; ``retry_at`` gives the retry time of an attempt count.
+def isolate(conn: Connection, keys: Sequence[str], now: str) -> None:
+    """Make each walk of a failed step of several walks retry alone at ``now``, counting no attempt.
 
-    ``reached`` holds where the step would have taken each walk that continues
+    The step cannot say which walk reached the failing page, so none is charged: each walk's own
+    step then fails or succeeds on its own pages (``record_failure``).
+    """
+    conn.execute(
+        f"UPDATE {TABLE} SET retry_at = ? WHERE retry_at IS NULL AND name_key IN (SELECT value FROM json_each(?))",
+        (now, json.dumps(list(keys))),
+    )
+
+
+def record_failure(
+    conn: Connection, key: str, retry_at: Callable[[int], str], reached: Mapping[str, tuple[int, str]],
+) -> None:
+    """Count a failed step against the walk of ``key``, which stepped alone; ``retry_at`` gives the
+    retry time of an attempt count.
+
+    ``reached`` holds where the step would have taken the walk if it continues
     (``derive.resume_name_mentions``). The failing page lies at or before that position. A walk the
     step would have ended, or one the step failed before it knew where, is marked with ``END``. An
     earlier failure that the walk has not got past yet keeps the further mark.
     """
-    rows = []
-    for walk in for_keys(conn, keys):
+    for walk in for_keys(conn, [key]):
         mark = reached.get(walk.name_key, END)
         if walk.failed_at is not None:
             mark = _further(walk.failed_at, mark)
-        rows.append((walk.attempts + 1, retry_at(walk.attempts + 1), *mark, walk.name_key))
-    conn.executemany(
-        f"UPDATE {TABLE} SET attempts = ?, retry_at = ?, failed_phase = ?, failed_after = ? WHERE name_key = ?",
-        rows,
-    )
+        conn.execute(
+            f"UPDATE {TABLE} SET attempts = ?, retry_at = ?, failed_phase = ?, failed_after = ? WHERE name_key = ?",
+            (walk.attempts + 1, retry_at(walk.attempts + 1), *mark, walk.name_key),
+        )
 
 
 def _passed(position: tuple[int, str], mark: tuple[int, str]) -> bool:

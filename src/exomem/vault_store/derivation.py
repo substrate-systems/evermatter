@@ -878,8 +878,10 @@ def _walk_name_mentions(root: Path, writer: CollectionWriter, result: Drained) -
     """Run one bounded step of the due Entity name walks in one transaction; whether a step ran.
 
     No reader waits on a walk: its Entity's receipt completed with the walk's first step, and status
-    counts the walks that remain. A step that raises counts an attempt against each of its walks,
-    which then wait out a backoff, as a failed intent does.
+    counts the walks that remain. A step of one walk that raises counts an attempt against it, and the
+    walk waits out a backoff, as a failed intent does. A step of several walks that raises counts
+    none: each of its walks then steps alone, on this drain or the next, as the intents of a failed
+    batch derive one by one (``name_mention_pass.isolate``).
     """
     keys = name_mention_pass.due_keys(writer.connection, _stamp(_now()))
     if not keys:
@@ -904,7 +906,10 @@ def _walk_name_mentions(root: Path, writer: CollectionWriter, result: Drained) -
         log.warning("an Entity name walk failed (%s)", type(error).__name__, exc_info=not isinstance(error, OpError))
         try:
             with writer.handle.transaction() as tx:
-                name_mention_pass.record_failure(tx, keys, _retry_at, reached)
+                if len(keys) > 1:
+                    name_mention_pass.isolate(tx, keys, _stamp(_now()))
+                else:
+                    name_mention_pass.record_failure(tx, keys[0], _retry_at, reached)
         except Exception:  # noqa: BLE001 - the walks stay due, and the next drain counts this attempt
             log.warning("a failed name walk could not be recorded", exc_info=True)
             result.stopped = True

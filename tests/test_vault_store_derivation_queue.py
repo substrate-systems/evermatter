@@ -13,6 +13,7 @@ import sqlite3
 import threading
 import time
 from contextlib import closing
+from dataclasses import replace
 from datetime import timedelta
 from itertools import zip_longest
 
@@ -379,6 +380,51 @@ def test_a_failed_walk_steps_alone_only_while_it_waits_to_retry(stored, writer, 
     one_step()
     assert [attempts for _phase, _after, attempts in walk("amber registry")] == [3]
     assert walk("zinc works") == waiting
+
+
+@pytest.mark.parametrize("restarted", [False, True])
+def test_a_walk_is_never_charged_for_a_page_that_another_walk_failed_on(stored, writer, monkeypatch, restarted):  # noqa: F811
+    """A failed step counted an attempt against every walk in it, also a walk that never reached the failing
+    page: another Entity's list read `incomplete` and waited out a backoff. It happened on a walk's first
+    failure, and when a withheld Entity's restart sent a walk that had failed back into the shared steps."""
+    zinc = "Knowledge Base/Entities/Organizations/Zinc Works.md"
+    name_amber_in_notes(writer, 45)
+    write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "test", puts=tuple(
+        write.PagePut(f"Knowledge Base/Notes/Zinc report {number:02}.md", b"---\ntype: insight\n---\n\nZinc Works shipped.\n")
+        for number in range(60)
+    )))
+    # Both Entities' own batch runs the first step of their walks.
+    with monkeypatch.context() as patch:
+        patch.setattr(derivation, "_walk_name_mentions", lambda *_args: False)
+        write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "test", puts=(
+            write.PagePut(AMBER, AMBER_TEXT),
+            write.PagePut(zinc, b"---\ntitle: Zinc Works\ntype: entity\nentity_type: organization\nstatus: active\n---\n"),
+        )))
+    if restarted:
+        with writer.handle.transaction() as tx:
+            # Amber Registry's walk had failed, and a withheld Entity that takes its name restarts it.
+            [amber] = name_mention_pass.for_keys(tx, ["amber registry"])
+            name_mention_pass.store(tx, [replace(amber, attempts=1, failed_at=name_mention_pass.END)], ())
+            name_mention_pass.restart(tx, {"Knowledge Base/Entities/Organizations/Quarry Office.md": {
+                "amber registry": {"Amber Registry"},
+            }})
+    real = derive._Derivation._graph_page
+
+    def graph_page(self, rel):
+        if rel == "Knowledge Base/Notes/Name repair 30.md":
+            raise RuntimeError("the page broke")
+        return real(self, rel)
+
+    monkeypatch.setattr(derive._Derivation, "_graph_page", graph_page)
+    # No retry falls due: each walk is charged only for what it met in this drain.
+    frozen = derivation._now()
+    monkeypatch.setattr(derivation, "_now", lambda: frozen)
+    derivation.drain(stored, writer)
+
+    assert store_rows(stored, "SELECT name_key, attempts FROM graph_name_mention_pass") == [
+        ("amber registry", 2 if restarted else 1),
+    ]
+    assert commands.op_list_inbound_links(stored, target=zinc, limit=64)["derived_mentions"]["status"] == "available"
 
 
 def test_name_walk_survives_an_interrupted_step(stored, writer, monkeypatch):  # noqa: F811
