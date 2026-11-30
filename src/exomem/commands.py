@@ -1439,7 +1439,8 @@ def op_bootstrap(
             "a write that adds a generic relation is refused with GENERIC_RELATION_REFUSED, "
             "a ranked list of up to eight specific relations and the exact routes: retry "
             "with one, propose a new relation type, or as a last resort write a plain link; "
-            "between two people a plain link is refused too, with "
+            "between two entities whose types require a named relation, such as two people, a "
+            "plain link is refused too, with "
             "UNTYPED_ENTITY_RELATION_REFUSED, and only the first two routes apply"
         ),
         "adoption_handoff": (
@@ -2176,7 +2177,8 @@ def op_bootstrap(
                     "a write that adds a generic relation is refused with GENERIC_RELATION_REFUSED, "
                     "a ranked list of up to eight specific relations and the exact routes: retry "
                     "with one, propose a new relation type, or as a last resort write a plain link; "
-                    "between two people a plain link is refused too, with "
+                    "between two entities whose types require a named relation, such as two "
+                    "people, a plain link is refused too, with "
                     "UNTYPED_ENTITY_RELATION_REFUSED, and only the first two routes apply"
                 ),
                 "adoption_handoff": (

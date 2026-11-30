@@ -150,6 +150,7 @@ def test_a_candidate_between_two_people_offers_no_plain_link_and_refuses_one(
     before = (vault / person).read_bytes()
 
     assert item["plain_link"] is None
+    assert "dismiss" in item["when_none_is_stated"]
     refused = _accept_requesting(call, group, item, "links_to")
 
     assert refused["error"]["code"] == "UNTYPED_ENTITY_RELATION_REFUSED", refused

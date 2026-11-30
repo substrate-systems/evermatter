@@ -39,7 +39,7 @@ relations:
   colleague_of: {description: Works or has worked with, family: collegiality, direction: symmetric, origins: [semantic_relation], endpoints: {subject: [entity:person], object: [entity:person]}}
   manages: {description: Manages at work, family: management, direction: directed, inverse: reports_to, origins: [semantic_relation], endpoints: {subject: [entity:person], object: [entity:person]}}
   reports_to: {description: Reports to at work, family: management, direction: directed, inverse: manages, origins: [semantic_relation], endpoints: {subject: [entity:person], object: [entity:person]}}
-  knows: {description: Knows; use only when no more specific relation is known, family: acquaintance, direction: symmetric, origins: [semantic_relation], behaviours: [fallback], endpoints: {subject: [entity:person], object: [entity:person]}}
+  knows: {description: "Knows personally; use only when the evidence shows that they know each other and states no more specific relation", family: acquaintance, direction: symmetric, origins: [semantic_relation], behaviours: [fallback], endpoints: {subject: [entity:person], object: [entity:person]}}
   affiliated_with: {description: Is affiliated with without being a member or owner, family: affiliation, direction: directed, origins: [semantic_relation], endpoints: {subject: [entity:person], object: [entity:organization]}}
   owns: {description: Owns, family: ownership, direction: directed, origins: [semantic_relation], endpoints: {subject: [entity:person, entity:organization], object: [entity:*]}}
   part_of: {description: Is a part of, family: composition, direction: directed, inverse: contains, origins: [semantic_relation]}

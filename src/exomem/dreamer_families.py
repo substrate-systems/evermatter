@@ -528,6 +528,8 @@ def _link_route(rel_path: str, enriched: dict[str, Any]) -> dict[str, Any]:
             "options": enriched.get("options") or [],
             "plain_link": enriched["plain_link"],
         }
+        if enriched.get("when_none_is_stated"):
+            route["choose"]["when_none_is_stated"] = enriched["when_none_is_stated"]
     return route
 
 

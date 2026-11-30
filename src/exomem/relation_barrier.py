@@ -2,11 +2,11 @@
 
 Two kinds of edge say too little to be authored. A generic relation says two pages are
 related and nothing more, between two notes as much as to an entity. A plain link between
-two entities says two real things are connected without saying how, though such a relation
-has a name. Any write that adds either stops before it commits. The refusal hands the writer
-a ranked menu of specific relations (`relation_options`) and the routes that end it: retry
-with a specific relation, propose a new relation type, or, as a last resort and only where
-one end is not an entity, write a plain link. No answer keeps the refused edge.
+two entities whose types require a named relation (`requires_named_relation`, such as two
+people) says they are connected without saying how, though such a relation has a name. Any
+write that adds either stops before it commits. The refusal hands the writer a ranked menu of specific relations (`relation_options`) and the routes that end it: retry
+with a specific relation, propose a new relation type, or, as a last resort, write a plain
+link for any other pair. No answer keeps the refused edge.
 
 The barrier judges only an edge this call adds (`relation_census.added_edges`), so a
 page that already holds such an edge from before can still be edited, and an edge a
@@ -40,15 +40,17 @@ REMEDIATION = (
 )
 ENTITY_CODE = "UNTYPED_ENTITY_RELATION_REFUSED"
 ENTITY_REMEDIATION = (
-    "A plain link between two entities says they are connected without saying how, so a write "
-    "cannot add one. Retry with one of the listed specific relations; when none fits, propose a "
-    "new relation type, or leave the edge out."
+    "A plain link between two entities whose types require a named relation says they are connected without "
+    "saying how, so a write cannot add one. Retry with the listed relation that the evidence "
+    "states; when it states one the list lacks, propose a new relation type; when it does not "
+    "say how they relate, leave the edge out. When the other person is the user, record how they "
+    "relate in this page's `relationship` field instead."
 )
 #: The generic-relation remediation for an edge that the plain link does not answer.
 GENERIC_ENTITY_REMEDIATION = (
     "A generic relation says two pages are related and nothing more, so a write cannot add "
-    "one. Retry with one of the listed specific relations; when none fits, propose a new "
-    "relation type, or leave the edge out."
+    "one. Retry with the listed relation that the evidence states; when it states one the list "
+    "lacks, propose a new relation type; when it does not say how they relate, leave the edge out."
 )
 #: The remediation each refusal code carries when its refusal does not state its own.
 REMEDIATIONS = {CODE: REMEDIATION, ENTITY_CODE: ENTITY_REMEDIATION}
@@ -67,7 +69,7 @@ class Refusal:
     #: The writer that was called; the `link` writer takes an item, every other writer a bullet.
     writer: str | None = None
     code: str = CODE
-    #: Whether the plain link answers this edge: false when both of its pages are entities.
+    #: Whether the plain link answers this edge (`relation_options.plain_link_allowed`).
     plain_link: bool = True
 
     def details(self) -> dict[str, Any]:
@@ -97,10 +99,10 @@ class Refusal:
     def reason(self) -> str:
         if self.code == ENTITY_CODE:
             edges = "a plain link" if self.count == 1 else f"{self.count} plain links"
-            return f"the write adds {edges} between two entities; name a specific relation or propose one"
+            return f"the write adds {edges} between two entities whose types require a named relation; name a specific relation or propose one"
         edges = "a generic relation" if self.count == 1 else f"{self.count} generic relations"
         if not self.plain_link:
-            return f"the write adds {edges} between two entities; name a specific relation or propose one"
+            return f"the write adds {edges} between two entities whose types require a named relation; name a specific relation or propose one"
         return f"the write adds {edges}; name a specific relation, propose one, or write a plain link"
 
     def _edge(self, key: str) -> str:

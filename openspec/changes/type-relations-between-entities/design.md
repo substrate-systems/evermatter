@@ -63,6 +63,8 @@ So a restricted writer cannot learn from this refusal that a hidden page is an e
 - The queue's choice refusal (`RELATION_CHOICE_REQUIRED`) leaves out the plain link for such a pair.
 - Queue acceptance with the plain link for such a pair raises `UNTYPED_ENTITY_RELATION_REFUSED` with the options, not the vocabulary-decision route.
 - The upkeep link proposal (`dreamer_families._link_route`) keys its `choose` block on the presence of `plain_link`, so a candidate with no plain link still requires a choice.
+- A generated candidate with no plain link also carries `when_none_is_stated`: choose a relation only when the evidence states it, since two pages citing one source do not, and otherwise dismiss the candidate. The upkeep route copies it into `choose`.
+- The untyped refusal's remediation says to leave the edge out when the evidence does not say how two people relate, and to record a relationship to the user in that person's `relationship` field.
 - A queue item for a body wikilink keeps its bullet, because the batch read holds no page type for the pair. Accepting it without a chosen relation, where the predicate refuses the plain link, raises `RELATION_CHOICE_REQUIRED` with the menu, and a relation from the menu is accepted (`RelationFit.plain_link_refused`). Only an entity source reads its target page.
 - `relation_vocabulary.py` and the `create_note` guidance in `commands.py` say where the plain link is refused.
 
@@ -78,7 +80,7 @@ The core pack adds these relations after `kin_of`, each with `origins: [semantic
 | `colleague_of` | symmetric | Works or has worked with. |
 | `manages` | directed, inverse `reports_to` | Manages at work. |
 | `reports_to` | directed, inverse `manages` | Reports to at work. |
-| `knows` | symmetric | Knows; use only when no more specific relation is known. Carries `fallback`. |
+| `knows` | symmetric | Knows personally; use only when the evidence shows that they know each other and states no more specific relation. Carries `fallback`. |
 
 They go in the core pack because every personal memory holds people.
 With `kin_of` they fill the eight menu slots for two people. `knows` carries a new closed behaviour, `fallback`, and `ranked_options` gives a fallback relation no usage boost, so a vault that writes `knows` often still sees the named person relations first and `knows` last among them. `supplies` moves to the full list, which the refusal links.
@@ -96,4 +98,4 @@ Generated copies are regenerated through their generators.
 - Rewriting existing pages. A separate, owner-confirmed migration handles existing plain links between entities.
 - Retiring the free-text `relationship` field and mapping `[relationship]` observations. Both need an identity for the owner's own person page, a referent reader that resolves "my friend" through typed relations, and a way to keep kin detail and former relationships, which a canonical relation bullet cannot qualify. A follow-up change takes them.
 - A page of a non-entity note type that describes a person. The barrier reads the note type's role and does not judge what a page is about.
-- A body wikilink, which a writer could use in place of a refused relation. The real-model check confirms that agents retry with a relation, not a prose link.
+- A body wikilink, which a writer could use in place of a refused relation. Task 5.1's real-model check, run on the final commit, measures whether agents retry with a relation instead of a prose link.

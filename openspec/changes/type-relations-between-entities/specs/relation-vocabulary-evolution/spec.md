@@ -66,8 +66,8 @@ Every surface that offers the plain link SHALL offer it only where the predicate
 ### Requirement: Relation refusals carry ranked options and exact routes
 
 A `GENERIC_RELATION_REFUSED` or `UNTYPED_ENTITY_RELATION_REFUSED` refusal SHALL carry up to eight ranked specific relations, each with its key, label, description and parent, and a route to the full list.
-It SHALL carry the exact retry call for the writer that was called, and the exact `propose-relation` and `save-relations` calls.
-It SHALL carry the exact plain-link edge only where the predicate allows the plain link.
+An option whose key a vault alias shadows SHALL carry the spelling to `write`.
+It SHALL carry the exact retry, `propose-relation` and `save-relations` calls, and the plain-link edge only where the predicate allows it.
 Its code, reason and remediation SHALL agree on the routes it offers.
 
 #### Scenario: The untyped-entity refusal offers no plain link
@@ -138,7 +138,7 @@ Compile proposals, question-pair suggestions and upkeep link proposals SHALL car
 
 #### Scenario: A candidate between two people offers no plain link
 - **WHEN** a generator finds two person entities that share a source
-- **THEN** its output and its upkeep accept route carry the ranked options and no plain link
+- **THEN** its output and its upkeep accept route carry the ranked options, no plain link, and a `when_none_is_stated` route that says to dismiss the candidate when the evidence does not state a relation
 
 #### Scenario: Accepting without a choice is refused
 - **WHEN** an agent accepts such a candidate without naming a relation

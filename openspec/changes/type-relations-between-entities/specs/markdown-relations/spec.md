@@ -4,7 +4,7 @@
 
 Entity creation SHALL send the plain links that bare `connections` render through the same barrier as any other added relation.
 A refused creation SHALL write no entity page, and its retry route SHALL be a `relations` item.
-This narrows the scenario "Bare connections stay generic" to targets for which the plain-link predicate allows the plain link.
+It takes precedence over "Entity creation can author typed relations": bare `connections` render as plain links only to targets for which the plain-link predicate allows one.
 
 #### Scenario: A bare connection between two people is refused
 - **WHEN** a person entity is created with `connections` naming another person entity

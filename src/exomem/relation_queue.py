@@ -115,12 +115,18 @@ def generic_choice(
     """
     if not registry.is_generic(str(candidate.get("relation_type") or "")):
         return None
-    return {
+    link = registry.link_key if plain_link is None or plain_link() else None
+    fields: dict[str, Any] = {
         "relation_type": None,
         "bullet": None,
         "options": options,
-        "plain_link": registry.link_key if plain_link is None or plain_link() else None,
+        "plain_link": link,
     }
+    if link is None:
+        # No plain link answers this pair, so a structural signal alone must not become a named
+        # relation.
+        fields["when_none_is_stated"] = UNSTATED_RELATION_ROUTE
+    return fields
 
 
 def _bullet(candidate: dict[str, Any]) -> str:
@@ -279,7 +285,7 @@ class RelationFit:
         source_page: Any | None = None,
         target_page: Any | None = None,
     ) -> bool:
-        """Whether the plain link answers the candidate: not between two entities.
+        """Whether the plain link answers the candidate (`relation_options.plain_link_allowed`).
 
         A page this read cannot see keeps the plain link, as the write barrier does for a target
         it cannot resolve.
@@ -300,8 +306,9 @@ class RelationFit:
     def plain_link_refused(self, candidate: dict[str, Any], *, source_page: Any | None = None) -> bool:
         """Whether the candidate's own relation is a plain link that the pair does not take.
 
-        A prose link observed between two entities that the registry can relate shows its
-        bullet, but accepting it takes a named relation. Only an entity source reads its target.
+        A prose link observed between two entities whose types require a named relation shows
+        its bullet, but accepting it takes a named relation. Only an entity source reads its
+        target.
         """
         page = source_page or self._page(str(candidate.get("from") or ""))
         if page is None or not self.registry(page).has(
@@ -354,6 +361,12 @@ RELATION_CHOICE_REMEDIATION = (
     "fits, set it to the plain link relation, the last candidate, or dismiss the candidate."
 )
 #: The same, for a pair of entities, which takes no plain link.
+#: What the agent does with a candidate between two pages that take no plain link when the
+#: evidence does not state how they relate.
+UNSTATED_RELATION_ROUTE = (
+    "Choose a relation only when the evidence states it; two pages citing one source do not. "
+    "Otherwise dismiss the candidate."
+)
 ENTITY_RELATION_CHOICE_REMEDIATION = (
     "Accept again with requested_relation set to one of the offered relations only when the "
     "evidence states that relation; two pages citing one source do not. Otherwise dismiss the "
@@ -416,8 +429,8 @@ def require_relation_choice(
     if requested_relation is not None:
         chosen = selected_relation(vault_root, candidate, requested_relation, source_page=page)
         relation = str(chosen.get("relation_type") or "")
-    # A prose link between two entities that the registry can relate is not written as a plain
-    # link either: accepting it takes a relation from the same menu.
+    # A prose link between two entities whose types require a named relation is not written as
+    # a plain link either: accepting it takes a relation from the same menu.
     plain_refused = requested_relation is None and fit.plain_link_refused(candidate, source_page=page)
     if registry.is_generic(relation) or plain_refused:
         options = fit.options(
@@ -441,7 +454,8 @@ def require_relation_choice(
         raise OpError(
             "RELATION_CHOICE_REQUIRED",
             (
-                "a plain link between two entities is not written; name a specific relation"
+                "a plain link between two entities whose types require a named relation is not "
+                "written; name a specific relation"
                 if plain_refused
                 else "the generic relation is not written; name a specific relation"
             ),
@@ -1502,7 +1516,8 @@ def _require_offered(
         )
         raise OpError(
             relation_barrier.ENTITY_CODE,
-            "a plain link between two entities is not written; name a specific relation",
+            "a plain link between two entities whose types require a named relation is not "
+            "written; name a specific relation",
             ENTITY_RELATION_CHOICE_REMEDIATION,
             details={
                 "options": options,
