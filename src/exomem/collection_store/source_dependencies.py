@@ -469,12 +469,29 @@ def _dependency_rows(writer, candidate):
         source_refs = [value.canonical_ref for value in resolved if value.canonical_ref is not None]
         references.extend(source_refs)
         current_references.extend(source_refs)
-    targets = [before["view_path"]] if before is not None else []
-    if held is not None:
-        targets.append(held["view_path"])
-    projections = dependency_window(writer.connection, manifest, targets)
+    projections = dependency_window(writer.connection, manifest, _own_views(candidate))
     return DependencyRows(candidate.store_identity, manifest.collection_id, references, current_references,
                           explicit, tuple(arguments["sources"]), sources_prepared, projections)
+
+
+def _own_views(candidate):
+    """The view pages of the row this write changes: its current row and the held candidate it resumes."""
+    views = [candidate.before["view_path"]] if candidate.before is not None else []
+    if candidate.held_basis is not None:
+        views.append(candidate.held_basis["view_path"])
+    return views
+
+
+def _own_basis(plan, candidate):
+    """What this row's write depends on: the Sources it cites and the native bytes of its own views.
+
+    The row and its held candidate are already rechecked under the final snapshot. The aggregate views and history
+    pages in the window belong to the whole collection, so another row's commit publishes them again whatever this
+    row holds.
+    """
+    own = set(_own_views(candidate))
+    return (plan.current_references, plan.sources_prepared,
+            tuple(value for value in plan.native.values if value.projection_path in own))
 
 
 def _observe_dependencies(root, selected, candidate):
@@ -557,10 +574,10 @@ def _commit_record(root, method, collection, arguments, prepared, plan):
         selected = _dependency_rows(writer, prepared)
     record_inputs.recheck_native(writer, prepared)
     fresh = _observe_dependencies(root, selected, prepared)
-    if (fresh.references != plan.references or fresh.native != plan.native
-            or fresh.sources_prepared != plan.sources_prepared):
+    if _own_basis(fresh, prepared) != _own_basis(plan, prepared):
         raise connection.CollectionStoreError("COLLECTION_STORE_INPUT_CHANGED", "record dependency basis changed")
-    return _publish(root, method, collection, arguments, plan, prepared)
+    # The final observation replaces preparation's: the leaf keeps in place any view bytes that differ from it.
+    return _publish(root, method, collection, arguments, fresh, prepared)
 
 
 def _settle(phase, plan):
