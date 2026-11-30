@@ -2,7 +2,8 @@ name: User note
 
 # A feat, fix or perf pull request decides about a user note: it adds a file under user-notes/
 # or its body has the line `User note: none` (user-notes/README.md). A note that the pull request
-# adds or changes must have the right shape. The check never judges the wording.
+# adds or changes must have the right shape, and an added note must not reuse the file name of a
+# note that has already shipped. The check never judges the wording.
 #
 # pull_request, not pull_request_target: GitHub blocks pull_request_target in public
 # repositories by default from 2026-12-02, and this check needs no secrets.
@@ -27,11 +28,12 @@ jobs:
           persist-credentials: false
 
       # The pull request's merge result is data: the checker reads its user-notes files and never runs it.
+      # The full history, without file contents, shows which note names have already shipped.
       - name: Check out the pull request's merge result
         uses: actions/checkout@v4
         with:
           path: pull-request
-          fetch-depth: 2
+          fetch-depth: 0
           filter: blob:none
           sparse-checkout: user-notes
           persist-credentials: false
