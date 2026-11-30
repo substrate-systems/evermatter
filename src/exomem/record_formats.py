@@ -2511,14 +2511,6 @@ def _source_versions_for_returned_rows(
     )
 
 
-def _field_is_link(spec: collections.FieldSpec) -> bool:
-    """True for a link field or an array of links -- the only types link
-    governance ever transforms; every other type passes through unchanged."""
-    if spec.type == "link":
-        return True
-    return spec.type == "array" and spec.items is not None and spec.items.type == "link"
-
-
 def is_profile_aggregate(aggregate: object) -> bool:
     """Whether `aggregate` asks for a profile, which reads every column."""
     return isinstance(aggregate, str) and aggregate.strip() == "profile"
@@ -2671,8 +2663,7 @@ def _selected_query(
             cols = None
             if date_column is None and (date_from or date_to or aggregate) and DEFAULT_DATE_COLUMN in store.fields:
                 # The default date column applies only when the default columns hold it.
-                cols = inferred(store.select(legacy.normalize(columns_available=(), limit=1),
-                                             lead=query_data.INFERENCE_ROWS).leading_row_ids)
+                cols = inferred(store.leading_for_inference(query_data.INFERENCE_ROWS))
             infer = cols is None and (bool(aggregate) or not columns)
             selection = store.select(legacy.normalize(columns_available=cols or (), **arguments),
                                      lead=query_data.INFERENCE_ROWS if infer else 0)
@@ -2695,6 +2686,8 @@ def _selected_query(
     except runtime.QueryError as error:
         if error.code in {"QUERY_TIMEOUT", "QUERY_CANCELLED"}:
             raise runtime.records_refusal(error, adapter.deadline) from error
+        if isinstance(error, runtime.RecordVisitLimit) and runtime.current_queued_checkpoint() is not None:
+            raise runtime.records_refusal(error, adapter.deadline, rows_fit=adapter.rows_fit_records_query()) from error
         # Busy readers, a value past the decode cap, or a refusal the whole read reports in its own words.
         return None
 
@@ -2753,10 +2746,7 @@ def _late_link_projection_safe(
     effective_date_column = date_column or (DEFAULT_DATE_COLUMN if (date_from or date_to) else None)
     if effective_date_column:
         roots.add(effective_date_column.split(".", 1)[0])
-    return not any(
-        name in fields and (_field_is_link(fields[name]) or fields[name].type == "array")
-        for name in roots
-    )
+    return not any(name in fields and fields[name].type in ("link", "array") for name in roots)
 
 
 def _late_projected_result(
@@ -2958,6 +2948,18 @@ def query_collection(
         authorize_path=authorize_path,
         project_values=None if use_late_projection or use_staged_projection else project_values,
     )
+    if getattr(adapter, "detached_records_snapshot", False):
+        from .collection_store.connection import RecordsSnapshotIneligible
+
+        if roots is None or roots & _profile_system_fields(manifest):
+            raise RecordsSnapshotIneligible
+        # A link can need live corpus, retired-path or prior-claim evidence. Decide
+        # before selection so a fallback cannot repeat an already charged scan.
+        link_fields = {link.path[0] for link in collections.declared_links(checked.schema)}
+        reads_all = (not columns or aggregate is not None
+                     or date_column is None and (date_from is not None or date_to is not None))
+        if link_fields and (reads_all or any(name.split(".", 1)[0] in link_fields for name in columns)):
+            raise RecordsSnapshotIneligible
     query: dict[str, Any] = {
         "filters": filters or [],
         "columns": columns,

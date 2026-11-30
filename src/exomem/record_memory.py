@@ -56,6 +56,7 @@ def record_memory(
         "inspect",
         "create",
         "query",
+        "find_title",
         "append",
         "bulk_upsert",
         "update",
@@ -67,6 +68,7 @@ def record_memory(
         "history",
     ],
     collection: str | None = None,
+    title: str | None = None,
     manifest_path: str | None = None,
     manifest_text: str | None = None,
     why: str | None = None,
@@ -196,7 +198,8 @@ def record_memory(
     appending the same natural key later brings the row back. A store-routed collection
     without one view file per row takes it; any other refuses RETRACT_UNAVAILABLE.
     """
-    collection = collection_refs.resolve_collection(vault_root, collection, profile="records")
+    if action != "find_title":
+        collection = collection_refs.resolve_collection(vault_root, collection, profile="records")
     if item_id is not None:
         reads_history = action == "history"
         if reads_history:
@@ -218,6 +221,7 @@ def record_memory(
             )
     values = {
         "collection": collection,
+        "title": title,
         "manifest_path": manifest_path,
         "manifest_text": manifest_text,
         "why": why,
@@ -286,6 +290,10 @@ def record_memory(
         selected, result = preview.dispatch(vault_root, "records", action, values)
         if selected:
             return structured_collections.note_assigned_id(result, action, assigned_id)
+        if action == "find_title":
+            from .collection_store import title_lookup
+
+            return title_lookup.unavailable("TITLE_LOOKUP_UNSUPPORTED")
         if action in {"import", "retract"} or query is not None or (action == "query" and item_key is not None):
             # Resolve under the caller's authority first: an absent or withheld selector
             # answers exactly as a sealed store-routed collection does, so the refusal
@@ -384,7 +392,7 @@ def record_memory(
             return collection_refs.mark_rows(record_governance.project_query_result(
                 result,
                 manifest,
-                output_format="json" if output_format is None else output_format,
+                output_format=_query_output_format(output_format),
                 agent_history=history,
             ), profile="records")
         if action == "history":
@@ -504,6 +512,20 @@ def record_memory(
 
         refusal = route.details(error)
         raise OpError(error.code, error.message, refusal["repair"], details=refusal) from error
+
+
+def _query_output_format(output_format: str | None) -> str | None:
+    """None means no rendering on the surface that never serves `rendered`.
+
+    The MCP seam drops `rendered` on a default query_records reply, so rendering — and the
+    response bound it carries — applies only where the reply serves it. Direct and grouped
+    calls keep their rendered default.
+    """
+    if output_format is not None:
+        return output_format
+    from . import command_surface
+
+    return None if command_surface.serves_no_rendered() else "json"
 
 
 def _append_creating(vault_root: Path, values: dict[str, Any], declared: dict[str, Any]) -> dict[str, Any]:

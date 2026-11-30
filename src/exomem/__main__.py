@@ -2892,6 +2892,10 @@ def _intake_main(argv: list[str]) -> int:
     show_parser.add_argument("ref", help="the save's exomem://queued-write/<id> ref or its id")
     dismiss_parser = subcommands.add_parser("dismiss", help="remove one failed save")
     dismiss_parser.add_argument("ref", help="the save's exomem://queued-write/<id> ref or its id")
+    dismiss_parser.add_argument(
+        "--effect-checked", action="store_true",
+        help="also remove a save that may have committed, after checking whether its effect landed",
+    )
     args = parser.parse_args(argv)
 
     from . import write_intake
@@ -2906,7 +2910,7 @@ def _intake_main(argv: list[str]) -> int:
             ref = args.ref if args.ref.startswith(write_intake.REF_PREFIX) else write_intake.ref_for(args.ref)
             result = write_intake.read(root, ref=ref)
         else:
-            result = write_intake.dismiss(root, args.ref)
+            result = write_intake.dismiss(root, args.ref, effect_checked=args.effect_checked)
     except OpError as error:
         print(json.dumps(error.as_public_dict(), indent=2, ensure_ascii=False), file=sys.stderr)
         return 1

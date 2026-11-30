@@ -41,7 +41,7 @@ import time
 import uuid
 from collections import OrderedDict
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from contextlib import ExitStack, contextmanager, nullcontext
+from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
@@ -196,6 +196,12 @@ class DisclosureCollector:
     #: A collector that nothing emits (`disclosure_boundary(sink=True)`): a decision made inside it records no outcome.
     sink: bool = False
 
+    def discard_release_outcomes(self) -> None:
+        """Keep withheld outcomes and credential redactions for a rejected whole reply."""
+        released = ("released", "release_authorized")  # Closed decisions from the disclosure receipt protocol.
+        self.outcomes[:] = [outcome for outcome in self.outcomes if outcome.value.get("decision") not in released]
+        self.path_outcomes = {outcome for outcome in self.path_outcomes if outcome[1] not in released}
+
 
 def _published_paths(entries: Any, field_name: str) -> set[str] | None:
     if not isinstance(entries, list):
@@ -312,6 +318,30 @@ _DISCLOSURE_BOUNDARY_OWNERS: ContextVar[tuple[bool, ...]] = ContextVar(
 )
 
 
+@dataclass
+class _DisclosureRetry:
+    vault_root: Path
+    parent: DisclosureCollector | None
+    boundary_id: str
+    credential_committed: bool = False
+
+    def mark_credential_committed(self) -> None:
+        self.credential_committed = True
+
+
+_DISCLOSURE_RETRY: ContextVar[_DisclosureRetry | None] = ContextVar("disclosure_retry", default=None)
+
+
+@contextmanager
+def disclosure_retry_scope(vault_root: Path) -> Iterator[None]:
+    """Retain one boundary identity and committed audit across internal rereads."""
+    token = _DISCLOSURE_RETRY.set(_DisclosureRetry(vault_root, _collector(), uuid.uuid4().hex))
+    try:
+        yield
+    finally:
+        _DISCLOSURE_RETRY.reset(token)
+
+
 @contextmanager
 def disclosure_boundary(
     vault_root: Path, command_name: str, *, join_existing: bool = False, sink: bool = False,
@@ -328,11 +358,14 @@ def disclosure_boundary(
     if join_existing and existing is not None and existing.vault_root != root:
         raise RuntimeError("nested disclosure boundary cannot use a different vault")
     owns_collector = not (join_existing and existing is not None)
-    collector = (
-        existing
-        if not owns_collector
-        else DisclosureCollector(root, uuid.uuid4().hex, command_name, sink=sink)
-    )
+    collector = existing
+    if owns_collector:
+        retry = _DISCLOSURE_RETRY.get()
+        boundary_id = (
+            retry.boundary_id if retry is not None and retry.vault_root == root and retry.parent is existing and not sink
+            else uuid.uuid4().hex
+        )
+        collector = DisclosureCollector(root, boundary_id, command_name, sink=sink)
     token = _DISCLOSURE_COLLECTOR.set(collector) if owns_collector else None
     owners = _DISCLOSURE_BOUNDARY_OWNERS.set((*_DISCLOSURE_BOUNDARY_OWNERS.get(), owns_collector))
     try:
@@ -580,16 +613,42 @@ def _receipt_bytes(vault_root: Path, rel_path: str) -> bytes | None:
         return None
 
 
-def emit_boundary_receipt(collector: DisclosureCollector) -> None:
-    """Synchronously append evidence after the final representation is fixed."""
+def emit_boundary_receipt(
+    collector: DisclosureCollector, *, admit: Callable[[], AbstractContextManager[None]] | None = None,
+    on_disclosure_commit: Callable[[], None] | None = None,
+    bounded_evidence: bool = False,
+) -> bool:
+    """Synchronously append evidence. Report whether the disclosure receipt committed."""
     owners = _DISCLOSURE_BOUNDARY_OWNERS.get()
     if collector.sink or not owners or not owners[-1]:
-        return
+        return False
+
+    committed = False
+
+    def committed_disclosure() -> None:
+        nonlocal committed
+        committed = True
+        if on_disclosure_commit is not None:
+            on_disclosure_commit()
+
+    def append(**event):
+        with ExitStack() as commit:
+            # Credential audits keep the receipt deadline. Only page disclosure
+            # runs the page's source proof and chooses its cutoff.
+            if admit is not None and event["event_type"] == "disclosure":
+                event["admit"] = lambda: commit.enter_context(admit())
+            if bounded_evidence:
+                event["bounded_evidence"] = True
+            receipts.append_event(collector.vault_root, **event)
+
+    retry = _DISCLOSURE_RETRY.get()
+    if retry is not None and retry.boundary_id != collector.boundary_id:
+        retry = None
     try:
-        if collector.credential_redactions:
-            receipts.append_event(
-                collector.vault_root,
+        if collector.credential_redactions and not (retry is not None and retry.credential_committed):
+            append(
                 event_type="credential_block",
+                **({"on_commit": retry.mark_credential_committed} if retry is not None else {}),
                 event_id=uuid.uuid5(uuid.NAMESPACE_URL, f"credential:{collector.boundary_id}").hex,
                 payload={
                     "count": collector.credential_redactions,
@@ -615,14 +674,20 @@ def emit_boundary_receipt(collector: DisclosureCollector) -> None:
         # refuses a probe of a withheld one. Nothing can be withheld from any
         # other caller, so it keeps the receipt-free path.
         if collector.outcomes or caller_restricted(collector.vault_root):
-            receipts.append_event(
-                collector.vault_root,
+            append(
                 event_type="disclosure",
                 event_id=collector.boundary_id,
                 payload={"outcomes": _bounded_outcomes(collector.outcomes)},
+                **({"on_commit": committed_disclosure} if on_disclosure_commit is not None else {}),
             )
+            return True
     except (receipts.ReceiptError, OSError, sqlite3.Error) as exc:
+        if committed:
+            # The sidecar already recorded this disclosure. Cleanup cannot refuse its page.
+            log.warning("Records disclosure cleanup failed after commit", exc_info=True)
+            return True
         raise ReceiptUnavailableError() from exc
+    return False
 
 
 def _bounded_outcomes(
@@ -7016,6 +7081,7 @@ def _postfilter(
     from ..collection_store import governance as canonical_governance
 
     metadata_evidence = canonical_governance._metadata_evidence(result)
+    title_projection = result if getattr(metadata_evidence, "title_lookup", None) is not None else None
     # Free text and nested resource/prompt strings have no structural entry
     # for the cross-check to drop. Resolve those only after structural paths
     # have been removed; scanning an ordinary released page body would change
@@ -7072,6 +7138,11 @@ def _postfilter(
     from .. import origin_bindings
 
     cleaned = origin_bindings.release_origin_response(vault_root, cleaned)
+    if title_projection is not None:
+        from ..collection_store import title_lookup
+
+        if cleaned != title_projection or title_lookup.release_expired():
+            return title_lookup.unavailable("QUERY_RELEASE_CHANGED")
     return (canonical_governance._seal_metadata_projection(cleaned, metadata_evidence)
             if metadata_evidence is not None else cleaned)
 
@@ -7466,6 +7537,15 @@ _SELECTOR_ADAPTERS: dict[tuple[str, str], dict[str, str]] = {
         "apply-proposal": "mutation",
         "acknowledge": "mutation",
     },
+    ("transfer_artifact", "operation"): {
+        # An upload prepares a held or saving send of new bytes: a write.
+        "upload": "mutation",
+        # A download changes no page: it holds the stored original open and returns a handoff whose bytes
+        # `release_allows_download` gates, the same gate as the explicit `download` tombstone route.
+        "download": "binary",
+        # A cancellation releases this session's held uploads; `invocation_writes_outside_writer` keeps it off the lease.
+        "cancel": "mutation",
+    },
     ("process_media", "operation"): {
         "process": "mutation",
         "status": "structure",
@@ -7550,6 +7630,7 @@ _SELECTOR_ADAPTERS: dict[tuple[str, str], dict[str, str]] = {
         "inspect": "structure",
         "create": "mutation",
         "query": "structure",
+        "find_title": "structure",
         "append": "mutation",
         "bulk_upsert": "mutation",
         "update": "mutation",
@@ -10000,7 +10081,22 @@ def filter_withheld_entries(
                 explicit_reference_markup=explicit_reference_markup,
                 _current_parent_binding=_current_parent_binding), read_only=True, wake_maintenance=False)
         metadata_evidence = operation.validate_coverage_projection(payload, writer)
-    if inspection_evidence is not None:
+    title_read = getattr(inspection_evidence, "title_lookup", None)
+    if title_read is not None:
+        from ..collection_store import title_lookup
+
+        if (inspection_evidence.root != vault_root.resolve()
+                or inspection_evidence.principal != (principal if principal is not None else effective_principal())
+                or not title_lookup.same_projection(payload, inspection_evidence)):
+            return title_lookup.unavailable("QUERY_RELEASE_CHANGED")
+        if title_read.verified:
+            return payload  # The dispatcher already repeated canonical scope and field admission.
+        if writer is None:
+            return title_lookup.unavailable("QUERY_RELEASE_CHANGED")
+        metadata_evidence = title_lookup.revalidate(writer, payload, inspection_evidence)
+        if metadata_evidence is None:
+            return title_lookup.unavailable("QUERY_RELEASE_CHANGED")
+    elif inspection_evidence is not None:
         if operation is None:
             from ..collection_store import runtime as store_runtime
 
@@ -10520,6 +10616,8 @@ def filter_withheld_entries(
             for resolved in _resolve_vault_item(candidate)
         )
     filtered = _walk(payload)
+    if title_read is not None and filtered != payload:
+        return title_lookup.unavailable("QUERY_RELEASE_CHANGED")
     if _item_receipt and writer is not None and isinstance(filtered, dict) and isinstance(payload, Mapping):
         filtered = _name_committed_store_row(writer, payload, filtered)
     if _item_receipt and policy.empty and who.resolved and writer is None and isinstance(filtered, dict):

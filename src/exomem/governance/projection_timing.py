@@ -846,7 +846,7 @@ def floor_restricted_outcome() -> None:
 
 
 @asynccontextmanager
-async def surface_refusal_floor() -> AsyncIterator[None]:
+async def surface_refusal_floor(*, wait: bool = True) -> AsyncIterator[None]:
     """Hold the response of a request whose restricted direct read refused.
 
     A request surface wraps everything it does for one request in this scope.
@@ -863,7 +863,7 @@ async def surface_refusal_floor() -> AsyncIterator[None]:
         yield
     finally:
         _SURFACE_REFUSAL_FLOOR.reset(token)
-        if floor.started_at is not None:
+        if wait and floor.started_at is not None:
             await _wait_until(floor.started_at + RESTRICTED_REFUSAL_FLOOR_MS / 1000.0)
 
 

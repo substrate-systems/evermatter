@@ -45,6 +45,7 @@ def test_record_memory_exposes_exactly_the_declared_actions() -> None:
             "inspect",
             "create",
             "query",
+            "find_title",
             "append",
             "bulk_upsert",
             "update",

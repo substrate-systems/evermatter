@@ -38,8 +38,11 @@ def answer_of(result: object) -> dict:
     """The ``recall_context`` answer in a tool result, from either MCP client's result type.
 
     A result that is an error, or whose text is not the server's JSON object, is a fault of the unit and not
-    a warm server.
+    a warm server. The ask requests ``response_detail="full"``; the reply is expanded back to the packet's
+    own shape, so ``abstention`` and the other machinery keys read as they always did.
     """
+    from exomem import recall_summary
+
     failed = getattr(result, "is_error", getattr(result, "isError", None))
     try:
         answer = json.loads(result.content[0].text)  # type: ignore[attr-defined]
@@ -47,7 +50,7 @@ def answer_of(result: object) -> dict:
         answer = None
     if failed or not isinstance(answer, dict):
         raise RuntimeError(f"recall_context did not answer the warm-up turn: {str(result)[:200]}")
-    return answer
+    return recall_summary.expand(answer)
 
 
 async def wait_until_warm(
@@ -89,7 +92,7 @@ def ask_over(config: dict, turn: str = WARM_TURN) -> Callable[[], Awaitable[dict
     async def ask() -> dict:
         async with Client({"mcpServers": {"exomem": config}}) as client:
             return answer_of(
-                await client.call_tool("recall_context", {"turn": turn}, raise_on_error=False)
+                await client.call_tool("recall_context", {"turn": turn, "response_detail": "full"}, raise_on_error=False)
             )
 
     return ask

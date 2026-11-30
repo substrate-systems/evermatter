@@ -56,7 +56,7 @@ def _all_files(*roots: Path) -> list[Path]:
 def _call_through_the_server(vault: Path, monkeypatch: pytest.MonkeyPatch, arguments: dict) -> dict:
     """One `activate_context` call through the built MCP server WITH its
     middleware, so the call ledger records it exactly as in production."""
-    from exomem import server as server_module
+    from exomem import recall_summary, server as server_module
 
     monkeypatch.setattr(server_module, "load_dotenv", lambda *a, **k: None)
     for name in ("EXOMEM_DISABLE_EMBEDDINGS", "EXOMEM_DISABLE_RELEVANCE_CHECK", "EXOMEM_DISABLE_FILE_WATCHER"):
@@ -64,10 +64,13 @@ def _call_through_the_server(vault: Path, monkeypatch: pytest.MonkeyPatch, argum
     monkeypatch.delenv("EXOMEM_DISABLE_CALL_LEDGER", raising=False)
     monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
     mcp = server_module.build_server(require_auth=False)
-    result = asyncio.run(mcp.call_tool(*public_call("activate_context", arguments)))
+    result = asyncio.run(mcp.call_tool(
+        *public_call("activate_context", {**arguments, "response_detail": "full"})
+    ))
     if isinstance(result.structured_content, dict):
         payload = result.structured_content
-        return payload.get("result", payload) if "abstained" not in payload else payload
+        packet = payload.get("result", payload) if "abstained" not in payload else payload
+        return recall_summary.expand(packet)
     return json.loads(result.content[0].text)
 
 

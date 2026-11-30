@@ -184,7 +184,7 @@ def test_skill_contract_stamps_cover_the_canonical_skill_sources(tmp_path: Path)
             ] == expected
 
     for index, (source, old, new) in enumerate((
-        (schema / "SKILL.md", "Never recommend", "Always recommend"),
+        (schema / "SKILL.md", "Load only the tools", "Load every tool"),
         (schema / "references" / "engagement.md", "reports the effective level", "reports a changed effective level"),
         (
             schema / "workflow-skills" / "evermatter-capture" / "SKILL.md",
@@ -306,7 +306,7 @@ def test_core_skill_routes_tool_loading_by_current_intent() -> None:
     # Discovery must not turn a lookup into a load of every mutation/media schema.
     assert 'ToolSearch("select:search_memory")' in loading_section
     assert "Load only" in loading_section
-    assert "available_product_tools" in loading_section
+    assert "Use only the tools this connection lists" in loading_section
     assert "Load the product surface up front" not in loading_section
     assert "select:bootstrap,ask_memory,read_memory,browse_memory,remember" not in text
 

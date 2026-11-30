@@ -18,7 +18,14 @@ import weakref
 from collections import deque
 from collections.abc import Callable, Iterator
 from concurrent.futures import Future
-from contextlib import AbstractContextManager, ExitStack, closing, contextmanager, suppress
+from contextlib import (
+    AbstractContextManager,
+    ExitStack,
+    closing,
+    contextmanager,
+    nullcontext,
+    suppress,
+)
 from functools import wraps
 from pathlib import Path
 from typing import NamedTuple
@@ -329,7 +336,10 @@ def borrowed_writer(root, handle, manager):
     from ..writer_lease import _ACTIVE_LEASE_MANAGER
     from .writer import CollectionWriter
 
-    with manager._collection_store_checkout():
+    # A dedicated query reader owns its connection, so it does not borrow the write handle.
+    detached = isinstance(handle, connection.SnapshotHandle) and handle.query_snapshot is not None
+    checkout = nullcontext() if detached else manager._collection_store_checkout()
+    with checkout:
         handle.require_owner_thread()
         scope = _Scope()
         manager_context = _ACTIVE_LEASE_MANAGER.set(manager)
@@ -480,7 +490,7 @@ class CollectionStoreRuntime:
         """Close the cached writer unless a transaction is open; callers exclude borrowers."""
         handle = self._handle
         if handle is not None:
-            if handle.connection.in_transaction:
+            if self.manager._store_release_pins or handle.connection.in_transaction:
                 return False
             # Quiescent close and the reader pool are the only cross-thread handle operations. The pool
             # has its own lock and lends one reader to one borrower at a time; close leaves a lent
@@ -685,7 +695,10 @@ class CollectionStoreRuntime:
                             opening[0] = False
                             # The store thread checkpoints after its drains (``StoreServer._checkpoint``),
                             # so a commit under the vault boundary never copies the WAL in its COMMIT.
-                            self._handle.connection.execute("PRAGMA wal_autocheckpoint=0")
+                            # The first write after a reset cuts the file back to the frame limit, so a
+                            # peak that a reader caused does not stay on disk for good.
+                            for pragma in ("wal_autocheckpoint=0", f"journal_size_limit={wal_limit_bytes()}"):
+                                self._handle.connection.execute(f"PRAGMA {pragma}")
                             self._writer_token = token
             handle, changed = self._handle, False
             before = handle.connection.total_changes
@@ -925,7 +938,21 @@ OPEN_RETRY_SECONDS = 30.0
 STOP_DERIVATION_SECONDS = 10.0
 #: The 4 KiB WAL pages after which the store thread copies the WAL into the store, as SQLite's own
 #: default autocheckpoint would; the runtime writer turns that off so no COMMIT under the boundary does it.
+#: It is also the limit on the frames that a reader on an older snapshot may keep in the WAL before the
+#: store thread tries to empty it (``StoreServer._checkpoint``), and the size that a reset cuts the file to.
 CHECKPOINT_WAL_PAGES = 1000
+WAL_PAGE_BYTES = 4096
+
+
+def wal_limit_bytes() -> int:
+    """The WAL size at which the store thread looks at it, and the size that a reset cuts the file to."""
+    return CHECKPOINT_WAL_PAGES * WAL_PAGE_BYTES
+
+
+#: While frames wait in the WAL past that limit: how soon the store thread tries to copy them again, and
+#: how often it renews its status record (``vault_store.wal_record``).
+WAL_RETRY_SECONDS = 1.0
+WAL_RECORD_SECONDS = 30.0
 _SERVERS: dict[Path, StoreServer] = {}
 _SERVED: dict[Path, object] = {}  # vault root -> the lease manager of the service serving it
 _SERVERS_LOCK = threading.Lock()
@@ -990,6 +1017,11 @@ def route_with_proof(command, vault_root, arguments, *, write=False):
     progress_review = command == "review_memory" and arguments.get("mode") == "plan-progress"
     if command not in _STORE_COMMANDS and not progress_review:
         return Routed(None)
+    if command == "record_memory" and arguments.get("action") == "find_title":
+        # This read certifies its own bounded canonical catalogue on the store thread.
+        from . import connection
+
+        return Routed(_server(root) if connection.store_path(root).is_file() else None)
     from . import ownership
 
     selector = arguments.get("collection", arguments.get("manifest_path"))
@@ -1050,6 +1082,8 @@ def titled_arguments(command, vault_root, arguments, *, write=False):
     from ..collection_profiles import PROFILES
     from . import capability
 
+    if command == "record_memory" and arguments.get("action") == "find_title":
+        return arguments  # The native catalogue resolves this read's optional collection selector.
     selector = arguments.get("collection")
     profile = next((profile.name for profile in PROFILES.values() if profile.tool == command), None)
     if profile is None or not isinstance(selector, str) or collection_refs.names_a_manifest(selector.strip()):
@@ -1499,7 +1533,9 @@ class StoreServer:
         self._anchor_check = None
         self.session = self.runtime = None
         self.refusal = ("COLLECTION_STORE_UNAVAILABLE", "the collection store is opening")
-        self._stack = self._scope = None
+        self._stack = None
+        self._request_active = False
+        self._maintenance_running = False
         self._retry_at = 0.0
         self._boundary = None  # this vault's mutation boundary, read only to see whether another thread holds it
         self._held_elsewhere_since = None  # when a starved tick began waiting out another thread's hold
@@ -1515,6 +1551,10 @@ class StoreServer:
         self._derivation_handle = None  # the writer handle whose start made every derivation intent due
         self._derive_failing = False  # whether the last owed drain raised, so a repeat logs at debug
         self._checkpointed_changes = None  # the writer's change count at the last WAL copy
+        self._wal_pending = 0  # the frames that the last WAL copy left, which a reader's snapshot holds
+        self._wal_retry_at = 0.0  # when frames pending past the limit are tried again
+        self._wal_recorded = None  # when the status record last said frames wait past the limit, else None
+        self._wal_seen: object = None  # the writer handle whose stored record seeded ``_wal_recorded``
         self._derived_pass = None  # the running rebuild's bulk pass budget, across its steps
         self._derived_retry = DERIVED_RETRY_SECONDS
         self._views_after = None  # where the current pass over pending views continues
@@ -1603,7 +1643,7 @@ class StoreServer:
         timeout = self.manager._mutation_timeout_seconds
         accepted_unit = not record_request and request_server() is self
         completion_deadline = entry + timeout if accepted_unit else (
-            entry + checkpoint.remaining() if checkpoint is not None else acknowledgement_budget_deadline(entry)
+            checkpoint.budget.deadline if checkpoint is not None else acknowledgement_budget_deadline(entry)
         )
         return accepted_unit, completion_deadline, min(completion_deadline, entry + timeout)
 
@@ -1634,16 +1674,20 @@ class StoreServer:
         record_request = execution == "record"
 
         checkpoint = request_budget.current_checkpoint() if read_only else None
-        if checkpoint is not None:
-            checkpoint()
+        # An allowance that starts on take leaves the handoff and queue waits to the unchecked read's bounds.
+        starting = checkpoint is not None and checkpoint.starts_on_take
+        waiting_check = None if starting else checkpoint
+        if waiting_check is not None:
+            waiting_check()
         entry = time.monotonic()
-        accepted_unit, completion_deadline, deadline = self._deadlines(entry, checkpoint, record_request=record_request)
+        accepted_unit, completion_deadline, deadline = self._deadlines(entry, waiting_check,
+                                                                       record_request=record_request)
         # Once taken, the save owns its outcome. Only the wait to take it spends the intake budget.
         take_before = None if read_only or accepted_unit else write_intake.busy_wait_cap(initial_attempt=True)
         if take_before is not None:
             deadline = min(deadline, take_before)
         # The wait ends at the acceptance deadline, which the queue wait below shares.
-        self._await_admission(deadline, checkpoint)
+        self._await_admission(deadline, waiting_check)
         def refuse(error):
             if on_refusal is not None:
                 on_refusal(error, time.monotonic() - entry)
@@ -1706,9 +1750,11 @@ class StoreServer:
                     break
                 self._condition.wait(remaining)
         if refusal is not None:
-            if checkpoint is not None:
-                checkpoint()
+            if waiting_check is not None:
+                waiting_check()
             raise refuse(refusal)
+        if starting:
+            completion_deadline = checkpoint.budget.deadline
         # The worker owns accepted work's priority; a waiting caller must not park its bulk dependencies.
         waiting = (foreground_priority.awaiting_bulk if foreground_priority._holds_a_boundary()
                    else foreground_priority.outside_foreground)
@@ -1717,15 +1763,18 @@ class StoreServer:
             if not completed and accepted_unit:
                 request.done.wait()
                 completed = True
-        if not completed and checkpoint is not None:
-            # Accepted audited reads stop at their next unit; retain ownership until they unwind.
+        if not completed and checkpoint is not None and checkpoint.completion_requires_wait():
+            # Audited reads unwind in place. A queued Records read waits only for its disclosure commit.
             with waiting():
                 request.done.wait()
             if request.error is not None:
                 raise request.error
-            checkpoint()
+            checkpoint.result_ready()
+            completed = True
         if not completed and read_only:
             # A read changes nothing, so a missed deadline is a retryable refusal, not an uncertain commit.
+            if checkpoint is not None:
+                checkpoint.result_ready()
             raise self.missed_read()
         if not completed:
             # Accepted work survives the wait deadline so its outcome and replay remain owned.
@@ -1738,7 +1787,7 @@ class StoreServer:
             raise request.error
         return request.result
 
-    def read_beside(self, work, *, initial, collection=None, progress=True, queue=True):
+    def read_beside(self, work, *, initial, collection=None, progress=True, queue=True, records_query=False):
         """Run a read-only ``work`` on the caller's thread, over a pooled reader of the store's last commit.
 
         For import status, which must answer while a batch keeps the store thread busy. The
@@ -1753,37 +1802,94 @@ class StoreServer:
         skips that file. A background reader passes ``queue`` False: where no admitted writer is
         open it is refused as busy instead, so it never runs on the store thread or takes back a
         lease the store released.
+
+        An ordinary Records query uses its query session for the store snapshot too.
         """
         # The span carries the asking site and the counts `call` records, so a read moved beside the queue
         # stays attributable; a fallback onto the store thread also records its own `store.call` span.
         fields = {"pages": getattr(work, "pages", 1), "refused": 0, "wake": 0}  # a read beside never wakes maintenance
+        from ..cli_ops import OpError, _AuditBudgetExhausted
+
         on_path = call_spans.MCP_CALL_TOKEN.get() is not None
         name = (f"store.read_beside@{_call_site(sys._getframe(1))}"[:call_spans.NAME_MAX_CHARS] if on_path
                 else "store.read_beside")
-        with call_spans.span(name, fields):
+        with call_spans.span(name, fields), ExitStack() as bounds:
+            deadline = None
             try:
-                return self._read_beside(work, initial=initial, collection=collection, progress=progress, queue=queue)
+                if queue:
+                    # A read that may queue waits out a store handoff as the queue does, to the same deadline,
+                    # before a Records budget starts.
+                    checkpoint = request_budget.current_checkpoint()
+                    self._await_admission(self._deadlines(time.monotonic(), checkpoint)[2], checkpoint)
+                if records_query:
+                    from ..query_engine import runtime as query_runtime
+
+                    deadline = query_runtime.Deadline(query_runtime.PROFILES["records"]["timeout_ms"])
+                    bounds.enter_context(query_runtime.deadline_scope(deadline))
+                    bounds.enter_context(request_budget.checking(deadline.admission_checkpoint()))
+                return self._read_beside(work, initial=initial, collection=collection, progress=progress, queue=queue,
+                                         records_query=records_query)
+            except (request_budget.ReadBudgetExhausted, _AuditBudgetExhausted):
+                fields["refused"] = 1
+                if deadline is not None:
+                    error = deadline.expired() or query_runtime.QueryError("QUERY_TIMEOUT")
+                    refusal = query_runtime.records_refusal(error, deadline)
+                    raise OpError(refusal.code, refusal.reason, details=refusal.details) from None
+                raise
             except BaseException:
                 fields["refused"] = 1
                 raise
 
-    def _read_beside(self, work, *, initial, collection, progress, queue):
+    def _read_beside(self, work, *, initial, collection, progress, queue, records_query, refreshing=False):
         from ..cli_ops import OpError
         from ..governance import policy
         from . import capability, derived_rows, ownership
         from .preview import preview_store
 
         manager, runtime = self.manager, self.runtime
-        if queue:
-            # A read that may queue waits out a store handoff as the queue does, to the same deadline.
-            checkpoint = request_budget.current_checkpoint()
-            self._await_admission(self._deadlines(time.monotonic(), checkpoint)[2], checkpoint)
+
+        def ordinary(scope, *, bounded_records=False):
+            scope.close()
+            if refreshing:
+                raise connection.busy("the collection changed before a fresh snapshot could be admitted")
+            if not queue:
+                raise connection.busy("the store has no open writer to read beside, and this read never queues")
+            if not records_query:
+                return self.call(work, wake_maintenance=False, read_only=True, initial=initial)
+            if not bounded_records:
+                with request_budget.checking(None):
+                    return self.call(work, wake_maintenance=False, read_only=True, initial=initial)
+            from ..query_engine import runtime as query_runtime
+
+            # Every caller falls back before charging a row visit. The store thread's take starts the
+            # fallback's allowance, as it did for every ordinary query, so queue wait never spends query time.
+            with request_budget.checking(query_runtime.current_deadline().queued_checkpoint()):
+                return self.call(work, wake_maintenance=False, read_only=True, initial=initial)
+
         with ExitStack() as scope:
+            scope.enter_context(state_paths.resolution_scope())
+            if records_query:
+                from .. import access
+
+                access_state = access.bounded_policy_state(self.root)
+                if access_state is not None and access_state[1]["excluded"]:
+                    return ordinary(scope)
+                empty_policy = scope.enter_context(policy.bounded_empty_release_policy(self.root))
+                if empty_policy is False:
+                    return ordinary(scope)
+                if empty_policy is None:
+                    raise connection.busy("the Records release policy could not be verified within its read allowance")
+                if access_state is None:
+                    raise connection.busy("the Records Access policy could not be verified within its read allowance")
+                scope.enter_context(access.bind_bounded_policy(self.root, access_state))
+                if not self.permits_records_snapshot():
+                    return ordinary(scope)
+            checkout = scope.enter_context(ExitStack())
             handle = None
             # A service's runtime that is not yet reporting resolves its takeover in a checkout on the store thread.
             if runtime is not None and not (runtime._bootstrap and not runtime.reporting_ready(manager._fencing_token)):
                 capability.require_not_disabled(self.root)
-                scope.enter_context(manager._collection_store_checkout(
+                checkout.enter_context(manager._collection_store_checkout(
                     wait_for_publication=request_budget.store_read_checkpoint() is None))
                 # A rollback between the first check and borrowing must also refuse this read, as in ``checkout``.
                 capability.require_not_disabled(self.root)
@@ -1800,21 +1906,127 @@ class StoreServer:
                             raise
                         handle = None  # the store thread's checkout reacquires, as it does for any read
             if handle is None:
-                scope.close()
-                if not queue:
-                    raise connection.busy("the store has no open writer to read beside, and this read never queues")
-                return self.call(work, wake_maintenance=False, read_only=True, initial=initial)
-            reader = scope.enter_context(connection.store_reader(runtime.path, handle.readers))
+                return ordinary(scope, bounded_records=records_query)
             entry = None if initial is None or collection is None else initial.selected(self.root, collection)
+            if records_query and entry is None:
+                return ordinary(scope, bounded_records=True)
+            if not records_query:
+                scope.enter_context(policy.request_policy_snapshot())
+            query = None
+            query_scope = None
+            if records_query:
+                from ..query_engine import runtime as query_runtime
+
+                deadline = query_runtime.current_deadline()
+                try:
+                    request_budget.checkpoint()
+                    query_scope = scope.enter_context(ExitStack())
+                    query = query_scope.enter_context(query_runtime.query_snapshot(
+                        runtime.path, limits=query_runtime.QueryLimits(profile="records"), deadline=deadline,
+                        wait_for_lock=False))
+                    reader = query.connection
+                    # A cold items catalogue or held-row census enumerates subjects
+                    # before query admission. Keep both on the ordinary path.
+                    qualified = connection.records_snapshot_eligible(reader, entry["collection_id"])
+                    request_budget.checkpoint()
+                except sqlite3.OperationalError as error:
+                    if query_runtime._sqlite_refusal(error).code != "QUERY_BUSY":
+                        raise
+                    return ordinary(scope, bounded_records=True)
+                except query_runtime.QueryError:
+                    # The ordinary route resolves visibility before it asks for a capped query reader.
+                    return ordinary(scope, bounded_records=True)
+                if not qualified:
+                    return ordinary(scope, bounded_records=True)
+            else:
+                reader = scope.enter_context(connection.store_reader(runtime.path, handle.readers))
             # Read before the snapshot begins; a selection this proof cannot name reads the derived file.
-            derived = progress and (entry is None or derived_rows.is_derived(reader, entry["collection_id"]))
+            derived = (not records_query and progress
+                       and (entry is None or derived_rows.is_derived(reader, entry["collection_id"])))
             production = runtime._session is not None and runtime._session.production
-            scope.enter_context(state_paths.resolution_scope())
-            scope.enter_context(policy.request_policy_snapshot())
-            snapshot = connection.SnapshotHandle(runtime.path, reader, handle, derived=derived)
+            snapshot = connection.SnapshotHandle(
+                runtime.path, reader, handle, derived=derived, query_snapshot=query,
+                release_query_reader=query_scope.close if query_scope is not None else None,
+            )
             scope.enter_context(preview_store(self.root, snapshot, production=production))
+
+            def current_query_writer(*, pinned=False):
+                with request_budget.store_read_lock(manager._lock):
+                    # Publication leaves the detached snapshot valid. A true handoff does not.
+                    return (manager._fencing_token == token and runtime._handle is handle
+                            and not manager._stop.is_set() and not manager._store_closed
+                            and (pinned or not manager._store_handoff or manager._store_publishing))
+
+            def verify_query_authority():
+                capability.require_not_disabled(self.root)
+                if not current_query_writer():
+                    return False
+                runtime._admit(token, reads=True)
+                return current_query_writer()
+
+            def verify_release_writer():
+                if manager.config.enabled:
+                    # Take a current coordinator sample after receipt preparation, before the local pin.
+                    with request_budget.checking(deadline.admission_checkpoint()):
+                        manager.validate_fencing_token(token)
+
+            @contextmanager
+            def pin_query_release():
+                with request_budget.store_read_lock(manager._lock):
+                    if not current_query_writer():
+                        raise connection.busy("writer authority changed before the Records release")
+                    manager._store_release_pins += 1
+                try:
+                    yield
+                finally:
+                    with manager._store_condition:
+                        manager._store_release_pins -= 1
+                        manager._store_condition.notify_all()
+
+            def admit_query_release():
+                # Local continuity uses the same deadline as the coordinator and contributor proofs.
+                with request_budget.store_read_lock(manager._lock):
+                    if (not current_query_writer(pinned=True)
+                            or manager.config.enabled and not manager._grant_fresh()):
+                        raise connection.busy("writer authority changed before the Records release")
+
+            if records_query:
+                snapshot.verify_release_writer = verify_release_writer
+                snapshot.pin_release = pin_query_release
+                snapshot.admit_release = admit_query_release
+
             if initial is not None:
-                scope.enter_context(ownership.read_scope(self.root, initial=initial))
+                scope.enter_context(ownership.read_scope(
+                    self.root, initial=initial, verify=verify_query_authority if records_query else None,
+                    records_snapshot=snapshot if records_query else None,
+                ))
+            if records_query:
+                from .governance import _StaleQueryHistoryProjection
+
+                checkout.close()
+                try:
+                    return work()
+                except connection.RecordsSnapshotIneligible:
+                    if snapshot.query_deadline is not None and snapshot.query_deadline.records_visits:
+                        raise connection.busy("Records needs another reader to finish this query") from None
+                    return ordinary(scope, bounded_records=True)
+                except _StaleQueryHistoryProjection:
+                    deadline = snapshot.query_deadline
+                    if refreshing:
+                        raise connection.busy("the collection changed again before the query could be released") from None
+                    if deadline is None:
+                        raise
+                    # Retry on this thread so the fresh snapshot shares the original CPU and wall budget.
+                    scope.close()
+                    with query_runtime.deadline_scope(deadline), request_budget.checking(deadline.admission_checkpoint()):
+                        try:
+                            request_budget.checkpoint()
+                            return self._read_beside(work, initial=initial, collection=collection, progress=progress,
+                                                     queue=False, records_query=True, refreshing=True)
+                        except request_budget.ReadBudgetExhausted:
+                            error = deadline.expired() or query_runtime.QueryError("QUERY_TIMEOUT")
+                            refusal = query_runtime.records_refusal(error, deadline)
+                            raise OpError(refusal.code, refusal.reason, details=refusal.details) from None
             # One read transaction, so the job row and every check of it read the same commit.
             reader.execute("BEGIN")
             try:
@@ -1826,6 +2038,25 @@ class StoreServer:
     def missed_read(self):
         """The retryable refusal of a read that did not finish within its completion deadline."""
         return self._busy_refusal("the collection store did not finish this read within its completion deadline")
+
+    def has_competing_work(self):
+        """Whether an active store operation or queued request would delay a new read."""
+        with self._condition:
+            return self._request_active or self._maintenance_running or bool(self._requests)
+
+    def permits_records_snapshot(self):
+        from ..governance.authorization_request import records_snapshot_principal
+        from ..governance.egress import unrestricted_source_access
+        from ..governance.lifecycle import receipt_markers_absent
+        from ..governance.principal import effective_principal
+
+        principal = effective_principal()
+        if not records_snapshot_principal(principal):
+            # Expired delegated authority can require import history during field resolution.
+            return False
+        if not receipt_markers_absent(self.root, request_budget.checkpoint):
+            return False  # Lifecycle evidence can require receipt history; ordinary dispatch owns that check.
+        return unrestricted_source_access(self.root, purpose=principal.purpose, principal=principal)
 
     def _busy_refusal(self, message):
         """The retryable refusal for a request this store thread did not serve in time."""
@@ -1929,7 +2160,7 @@ class StoreServer:
             if not store_mode.store_mode_for_reads(self.root):
                 derivation.settled(self.root)
                 return
-            with (principal.library_scope(), preview_store(self.root, self.runtime) as writer,
+            with (self._competing_maintenance(), principal.library_scope(), preview_store(self.root, self.runtime) as writer,
                   state_paths.outside_resolution_scope(), policy.outside_request_policy_snapshot()):
                 if self._derivation_handle is not writer.handle:
                     with derivation.scope(self.root):
@@ -1956,28 +2187,86 @@ class StoreServer:
         """Copy the WAL into the store once it passes ``CHECKPOINT_WAL_PAGES``, holding no boundary.
 
         One stat when the WAL is small. The copy never waits on a reader: a blocked one leaves the
-        rest for the next turn.
+        rest for the next turn. A reader on an older snapshot keeps every later commit in the WAL, and
+        no copy resets it past that reader. Frames left past the limit are tried again every
+        ``WAL_RETRY_SECONDS`` by a copy that also truncates the file, so the first try after the reader
+        closes empties the WAL, and ``wal_record`` says how many wait and whose snapshot is the oldest.
         """
         from ..vault_store import derivation
         from .preview import preview_store
 
-        handle = None if self.runtime is None else self.runtime._handle
-        if handle is None or handle._closed:
+        now = time.monotonic()
+        # A turn that is due to try the frames past the limit again moves the next try on first, so a
+        # turn that cannot reach the WAL never makes ``_idle_wait`` spin.
+        retry_due = self._wal_pending > CHECKPOINT_WAL_PAGES and now >= self._wal_retry_at
+        if retry_due:
+            self._wal_retry_at = now + WAL_RETRY_SECONDS
+        runtime = self.runtime
+        handle = None if runtime is None else runtime._handle
+        if runtime is None or handle is None or handle._closed:
             return
         try:
-            # SQLite reuses a checkpointed WAL without shrinking it, so its size alone would repeat a
-            # copy that has nothing left to do: only a turn with new changes looks at it.
+            self._seed_wal_record(handle, now)
+            wal = runtime.path.with_name(runtime.path.name + "-wal")
+            small = not wal.exists() or wal.stat().st_size <= wal_limit_bytes()
+            if small and self._wal_recorded is None:
+                return
             changes = handle.connection.total_changes
-            if changes == self._checkpointed_changes:
+            over = self._wal_pending > CHECKPOINT_WAL_PAGES
+            # SQLite reuses a checkpointed WAL without shrinking it, so its size alone would repeat a
+            # copy that has nothing left to do: only a turn with new changes looks at it, and a turn
+            # that is due to try the frames past the limit again.
+            if not small and changes == self._checkpointed_changes and not retry_due:
                 return
-            wal = self.runtime.path.with_name(self.runtime.path.name + "-wal")
-            if not wal.exists() or wal.stat().st_size <= CHECKPOINT_WAL_PAGES * 4096:
-                return
-            with preview_store(self.root, self.runtime) as writer, derivation.scope(self.root):
-                writer.handle.checkpoint(passive=True)
-            self._checkpointed_changes = changes
+            with (self._competing_maintenance(), preview_store(self.root, runtime) as writer,
+                  derivation.scope(self.root)):
+                if small:
+                    self._wal_pending = 0  # a file this small holds no frames past the limit
+                else:
+                    _, self._wal_pending = writer.handle.checkpoint_frames(passive=not over)
+                self._record_wal(writer.handle, runtime.path, now)
+            # Read after the record's own commit, which is no change that the next copy is owed for.
+            self._checkpointed_changes = handle.connection.total_changes
         except Exception:  # noqa: BLE001 - the WAL keeps every commit; the next turn copies it
             logger.debug("the store WAL could not be copied this turn", exc_info=True)
+
+    def _seed_wal_record(self, handle, now):
+        """On the first turn with a writer, treat a stored record that says frames wait as ours to clear.
+
+        An earlier run of the store thread wrote it for a reader that has since gone, so the turn that
+        sees a small WAL replaces it with the real state (``_record_wal``).
+        """
+        from ..vault_store import wal_record
+
+        if self._wal_seen is handle:
+            return
+        if wal_record.holds_frames(wal_record.read(handle.connection)):
+            self._wal_recorded = now
+        self._wal_seen = handle
+
+    def _record_wal(self, handle, store_path, now):
+        """Record the frames that wait past the limit, whose snapshot is the oldest, and when none does."""
+        from ..vault_store import wal_record
+
+        over = self._wal_pending > CHECKPOINT_WAL_PAGES
+        if over:
+            if self._wal_recorded is not None and now - self._wal_recorded < WAL_RECORD_SECONDS:
+                return
+        elif self._wal_recorded is None:
+            return
+        pin = connection.oldest_pin(store_path)
+        wal_record.record(
+            handle, pending_frames=self._wal_pending, limit_frames=CHECKPOINT_WAL_PAGES, pin=pin
+        )
+        if over and self._wal_recorded is None:
+            logger.warning(
+                "a read snapshot keeps %d frames of the vault store's WAL from being copied; "
+                "the oldest read snapshot of this service is %s",
+                self._wal_pending, "none" if pin is None else f"{pin[1]} open for {pin[0]:.0f} s",
+            )
+        elif not over:
+            logger.info("the vault store's WAL is back under its frame limit")
+        self._wal_recorded = now if over else None
 
     def _start_record_request(self, request):
         """Accepted execution owns its slot and inputs after a caller's acknowledgement deadline."""
@@ -2025,6 +2314,14 @@ class StoreServer:
                 self._condition.notify_all()
 
     @contextmanager
+    def _competing_maintenance(self):
+        self._maintenance_running = True
+        try:
+            yield
+        finally:
+            self._maintenance_running = False
+
+    @contextmanager
     def _maintaining(self, name):
         """Run one tick whose boundary waits end once a queued store request needs this thread.
 
@@ -2042,7 +2339,7 @@ class StoreServer:
                 return any(not starved or request.thread == holder for request in self._requests)
 
         try:
-            with mutation_lock.ending_waits(waited_on):
+            with self._competing_maintenance(), mutation_lock.ending_waits(waited_on):
                 yield
         except mutation_lock.WaitEnded:
             pass  # the caller's `_ticks` assignment did not run, so the tick keeps its age
@@ -2109,6 +2406,8 @@ class StoreServer:
 
         owed = None if self._idle_released() else derivation.owed_in(self.root)
         wait = self._tick_wait(name, now)
+        if self._wal_pending > CHECKPOINT_WAL_PAGES:
+            wait = min(wait, max(0.0, self._wal_retry_at - now))
         return wait if owed is None else min(wait, owed)
 
     def _tick_wait(self, name, now):
@@ -2142,6 +2441,9 @@ class StoreServer:
                     self._condition.notify_all()
                     continue
                 request.taken = True
+                if request.checkpoint is not None:
+                    request.checkpoint.take()
+                self._request_active = request.execution != "record"
                 self._condition.notify_all()
                 return request
             return None
@@ -2217,6 +2519,7 @@ class StoreServer:
 
     def _serve(self, request):
         from ..governance import policy
+        from ..query_engine.runtime import queued_worker_scope
         from . import ownership
         from .preview import preview_store
 
@@ -2240,18 +2543,14 @@ class StoreServer:
                     # After the checkout, so its own ownership reads still prove afresh. The release in
                     # `invoke_command` proves again and compares, so a change since routing withholds the read.
                     scope.enter_context(ownership.read_scope(self.root, initial=request.initial))
-                self._scope = scope
-                try:
-                    # Checkout and cleanup may maintain canonical state; only the accepted read is cancellable.
-                    with request_budget.checking(request.checkpoint):
-                        if request.checkpoint is not None:
-                            request.checkpoint()
-                        result = request.work()
-                        if request.checkpoint is not None:
-                            request.checkpoint()
-                        return result
-                finally:
-                    self._scope = None
+                # Checkout and cleanup may maintain canonical state; only the accepted read is cancellable.
+                with request_budget.checking(request.checkpoint), queued_worker_scope():
+                    if request.checkpoint is not None:
+                        request.checkpoint()
+                    result = request.work()
+                    if request.checkpoint is not None:
+                        request.checkpoint.result_ready()
+                    return result
 
         try:
             if self.runtime is None:
@@ -2269,7 +2568,9 @@ class StoreServer:
                 committed = request.context.run(active_mutation_committed)
                 request.result = StoreUnitOutcome(request.result, request.error, committed)
                 request.error = None
-            request.done.set()
+            with self._condition:
+                self._request_active = False
+                request.done.set()
 
     @contextmanager
     def lent(self):

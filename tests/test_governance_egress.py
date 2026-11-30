@@ -2721,6 +2721,28 @@ def test_credential_block_does_not_suppress_the_disclosure_receipt(vault: Path) 
     assert secret not in json.dumps(records)
 
 
+@pytest.mark.parametrize("discloses_page", [False, True])
+def test_credential_audit_does_not_admit_page_disclosure(vault: Path, discloses_page: bool) -> None:
+    from contextlib import contextmanager
+
+    admitted = []
+
+    @contextmanager
+    def admit_page():
+        admitted.append(True)
+        yield
+
+    with request_scope(owner_principal()), egress.disclosure_boundary(vault, "test") as collector:
+        egress._record_credential_block()
+        if discloses_page:
+            egress._record_outcome({"decision": "release_authorized"})
+        assert egress.emit_boundary_receipt(collector, admit=admit_page) is discloses_page
+
+    records = [record["event_type"] for record in _receipt_records(vault)]
+    assert records == (["credential_block", "disclosure"] if discloses_page else ["credential_block"])
+    assert admitted == ([True] if discloses_page else [])
+
+
 def test_direct_download_boundary_emits_a_single_authorization_receipt(vault: Path) -> None:
     write_scope(vault)
     write_rule(vault, ceiling=egress.LEVEL_FULL)

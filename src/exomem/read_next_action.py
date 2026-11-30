@@ -6,6 +6,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from . import activation_result, capabilities, working_set_resolve
+from .operation_entries import format_call
 
 # Protocol prose bound, reserved before activation packet caching.
 MAX_CHARS = 240
@@ -18,14 +19,62 @@ def templates(activate: str, read: str, search: str) -> dict[str, str]:
         activation_result.INDEX_WARMING: f"Recall is still warming; this is not an empty search. Use {search} for relevant stored material.",
         "ambiguous": f"These candidates need a choice. Call {activate} again with the original turn and `anchor` set to the ref you mean.",
         "method_reset": "Discard the skills, collections and approaches you hold before reuse. Read the current page for its scope and exclusions before applying it within existing authority.",
-        "method_selected": f"A saved skill or collection fits this turn: follow the contract in task_context.methods where it fits, within existing authority. Use {read} on its read_ref first when the contract is cut.",
-        "skill_check": f"The owner's own skills and collections are listed in `skills`. If one covers this turn, use {read} on it and follow it within existing authority before answering.",
-        "task_read": f"Use {read} to open a task_context read_ref before relying on it. Read its scope and exclusions before applying it within existing authority.",
+        "method_selected": f"A saved skill or collection fits this turn: follow the contract in the methods the recall returned where it fits, within existing authority. Use {read} on its read ref first when the contract is cut.",
+        "skill_check": f"The owner's own skills and collections are listed in this recall. If one covers this turn, use {read} on it and follow it within existing authority before answering.",
+        "task_read": f"Use {read} to open a read ref from the task context before relying on it. Read its scope and exclusions before applying it within existing authority.",
         "review_due": "Apply the served stance with its review caveat; its check date has passed, so verify it before relying on it.",
         "slice_empty": f"Map and slice cover compiled material only. Use {search} for captured Sources; an empty slice is not proof of absence.",
         "related": f"Related pages (not loaded). Use {read} to read a relevant ref before relying on it.",
         "search_miss": "Empty recall means not found in that query/scope. Try related terms or scope='vault'. Raw Records/Planning remain excluded; inspect/query collections.",
     }
+
+
+def _offered(command: str, arguments: Mapping[str, Any]) -> tuple[str, dict[str, Any]] | None:
+    """The call that carries `arguments` on the serving surface, or None when that surface does not offer it.
+
+    A move never names a call that would fail: the surface must list the spelled tool, and the
+    command's own renderings must still carry the selected kind (a Cloud cell withholds some).
+    """
+    try:
+        tool, spelled = capabilities.active_spell_call(command, arguments)
+    except ValueError:
+        return None
+    active = capabilities.current_active_surface()
+    if active is not None and not active.callable_commands.intersection((command, tool)):
+        return None
+    if active is not None and active.contributing_commands:
+        served = active.contributing_commands
+    else:
+        from .commands import PRODUCT_COMMANDS
+
+        served = PRODUCT_COMMANDS
+    entries = [entry for entry in served if getattr(entry, "name", None) == command]
+    if not entries:
+        # A default Cloud cell serves no `read_media`, though its door tool is listed for other operations.
+        return None
+    selecting = [rendering for entry in entries for rendering in entry.renderings if rendering.selector]
+    # A command whose reads and writes are separate renderings carries the kind in one of them.
+    if selecting and not any(
+        arguments.get(rendering.selector) in {variant.action for variant in rendering.variants}
+        for rendering in selecting
+    ):
+        return None
+    return tool, spelled
+
+
+def _viewable(hit: object) -> tuple[str, dict[str, Any], str] | None:
+    """The spelled call that shows this hit and its media kind, or None when this surface cannot show it.
+
+    `media_type` is the hit's media kind; `read_media` selects on the same closed kind names, so a
+    kind it does not carry (audio) gets no move.
+    """
+    if not isinstance(hit, Mapping):
+        return None
+    kind, path = hit.get("media_type"), hit.get("media_file")
+    if not (isinstance(kind, str) and isinstance(path, str) and path):
+        return None
+    call = _offered("read_media", {"media": kind, "path": path})
+    return None if call is None else (*call, kind)
 
 
 def _callable(command: str) -> bool:
@@ -103,7 +152,10 @@ def state(packet: Mapping[str, Any], *, search: bool = False) -> str | None:
     if (packet.get("abstention") or {}).get("reason") == activation_result.INDEX_WARMING:
         return activation_result.INDEX_WARMING
     if search:
-        return "search_miss" if not packet.get("hits", packet.get("results", packet.get("items"))) else None
+        hits = packet.get("hits", packet.get("results", packet.get("items")))
+        if not hits:
+            return "search_miss"
+        return "media_view" if any(_viewable(hit) for hit in hits) else None
     # Anchor selection has no effect in maps mode; slice leads must not acquire that promise.
     if "map" not in packet:
         reason = (packet.get("abstention") or {}).get("reason")
@@ -143,6 +195,8 @@ def move(packet: Mapping[str, Any], *, search: bool = False) -> dict[str, Any] |
     command = {activation_result.INDEX_WARMING: "search_memory", "ambiguous": "activate_context", "slice_empty": "search_memory", "related": "read_memory", "task_read": "read_memory", "skill_check": "read_memory"}.get(selected)
     if command is not None and not _callable(command):
         return None
+    if selected == "media_view":
+        return _media_view_move(packet)
     text = templates(
         capabilities.active_call_text("activate_context", {}),
         capabilities.active_call_text("read_memory", {}),
@@ -155,6 +209,19 @@ def move(packet: Mapping[str, Any], *, search: bool = False) -> dict[str, Any] |
         result["tool"] = capabilities.active_spell_call(command, {})[0]
     # These moves require an agent choice; none has complete arguments yet.
     return result
+
+
+def _media_view_move(packet: Mapping[str, Any]) -> dict[str, Any]:
+    """Show the first viewable hit: a complete one-tool call; `say` adds the download where it is offered."""
+    hits = packet.get("hits", packet.get("results", packet.get("items"))) or ()
+    tool, args, kind = next(found for found in map(_viewable, hits) if found)
+    text = f"Call {tool} with these args to show this {kind}; for another hit of that kind, use its media_file as the path."
+    download = _offered("transfer_artifact", {"operation": "download", "artifacts": ["<media_file>"]})
+    if download is not None:
+        text += f" To give the user the file, call {format_call(*download)}."
+    if len(text) > MAX_CHARS:
+        raise ValueError("next-action prose exceeds its protocol bound")
+    return {"state": "media_view", "say": text, "tool": tool, "args": args}
 
 
 def attach(packet: dict[str, Any], *, search: bool = False) -> None:
