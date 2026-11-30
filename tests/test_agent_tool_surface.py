@@ -23,6 +23,7 @@ LISTED = {
     "edit_note", "supersede_note", "save_source", "save_evidence", "save_episode", "upload_files",
     "download_files", "cancel_uploads", "query_records", "add_record", "edit_record", "query_plan_items", "add_plan_item",
     "edit_plan_item", "list_review_items", "decide_review_item", "inspect_memory", "manage_memory",
+    "memory_settings",
 }
 
 

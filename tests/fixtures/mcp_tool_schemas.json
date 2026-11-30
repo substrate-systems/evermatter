@@ -705,7 +705,6 @@
             "plans.history",
             "writer.status",
             "maintenance.name_drift",
-            "settings.inspect",
             "graph.map",
             "files.overview",
             "files.folders",
@@ -846,8 +845,6 @@
             "plans.create",
             "plans.revise",
             "plans.rebaseline",
-            "settings.set",
-            "settings.clear",
             "imports.save_manifest",
             "imports.copy_as_sources",
             "imports.compile_selected",
@@ -867,8 +864,6 @@
             "media.replicate",
             "media.attach_speech",
             "media.rename_speakers",
-            "review.set_family",
-            "review.set_envelope",
             "review.decide_vocabulary",
             "review.question",
             "connections.create_entity",
@@ -954,6 +949,44 @@
       "required": [
         "operation"
       ]
+    }
+  },
+  "memory_settings": {
+    "description": "See and change how Evermatter works for the person, and what it is doing for them now. Call it with nothing to show the settings and the current state; change or reset a setting only when the person asks.",
+    "inputSchema": {
+      "properties": {
+        "change": {
+          "type": "object",
+          "description": "Settings to change, by name, such as {\"involvement\": \"light\"}. Only when the person asks."
+        },
+        "reset": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "description": "Settings to return to their defaults, by name."
+        },
+        "context": {
+          "enum": [
+            "conversation",
+            "coding"
+          ],
+          "type": "string",
+          "description": "conversation or coding: which context's involvement to change; the current one when left out."
+        },
+        "why": {
+          "type": "string",
+          "description": "Why the person wants it, in their words; kept with a notice change."
+        },
+        "detail": {
+          "enum": [
+            "compact",
+            "full"
+          ],
+          "type": "string"
+        }
+      },
+      "type": "object"
     }
   },
   "query_plan_items": {

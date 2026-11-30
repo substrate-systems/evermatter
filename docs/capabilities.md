@@ -8,10 +8,10 @@ Run `uv run python scripts/generate-capabilities.py --check` to verify it is cur
 
 ## Summary
 
-- Product commands: 44
-- Tier 1 commands: 39
+- Product commands: 45
+- Tier 1 commands: 40
 - Tier 2 commands: 5
-- Public MCP tools: 36
+- Public MCP tools: 37
 - REST commands: 41
 - CLI commands: 41
 - Hand-registered MCP tools: none
@@ -57,6 +57,7 @@ REST and CLI calls keep the grouped commands in the following registry.
 | maintain_memory | Direct inputs | maintain_memory |
 | manage_faces | Direct inputs | manage_faces |
 | manage_memory_file | Direct inputs | manage_memory_file |
+| memory_settings | Direct inputs | memory_settings |
 | observe_memory | Direct inputs | observe_memory |
 | plan_memory | Direct inputs | plan_memory |
 | prepare_note | compile | compile_source |
@@ -83,6 +84,7 @@ REST and CLI calls keep the grouped commands in the following registry.
 | --- | ---: | --- | --- | --- | --- | --- | --- | --- |
 | served_context | 2 | REST, CLI | read | no | - | served_context | served_context_id | Inspect retained composed response metadata with verified owner authority. |
 | configure_memory | 1 | MCP, REST, CLI | write | yes | - | configure_memory | action, prominence, expected_revision, context, response_detail | Inspect or change saved Evermatter engagement for this vault. |
+| memory_settings | 1 | MCP | write | no | - | memory_settings | change, reset, context, why, response_detail | See and change how Evermatter works for the person, and what it is doing now. |
 | inspect_captured_sources | 1 | MCP, REST, CLI | read | no | - | inspect_captured_sources | system*, record_id, cursor, limit | List canonical captured revisions with complete-publication and exact-index observations. |
 | inspect_capture_erasure_policy | 1 | MCP, REST, CLI | read | no | - | - | system* | Read whether current host policy enables erasure for one opaque identity system. |
 | erase_captured_source | 1 | MCP, REST, CLI | write | no | - | - | operation_id*, source_identity*, expected_source_ref*, expected_source_hash*, response_detail | Advance retirement of one captured Source incarnation and report each component's progress. |

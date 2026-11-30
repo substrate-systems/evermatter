@@ -2,7 +2,7 @@
 name: evermatter-ingest
 description: 'Add an external article, PDF, pasted text, dataset, image, audio, video or a whole folder to Evermatter: keep the original, then compile what matters. Use when the user says ingest, import, add this, process this source, or shares a file to keep.'
 metadata:
-  skill_contract: eb39c601c0ce2e36617835ce6451e1dfe7c8ab592c42c023db9e65d87f2878da
+  skill_contract: 65ce6edd8b9616421e55c4170f3c1b95571f1ccbaf9daff1972eac314d62749d
   version: "0.2.0"
 ---
 

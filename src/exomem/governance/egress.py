@@ -7315,6 +7315,7 @@ _METADATA_ONLY_COMMANDS: frozenset[str] = frozenset(
         # Server/lease/health state — no vault items named.
         "coordination_status",
         "configure_memory",
+        "memory_settings",
         "bootstrap",
         "connect_memory",
         # Governance inspection returns policy ids/counts only; authoring

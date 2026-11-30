@@ -1136,6 +1136,32 @@ def _decide_review_item(wire: dict[str, Any], ctx: Context) -> Translated:
                              **_given({"until": wire.get("until"), "why": wire.get("why")}), **detail}
 
 
+class MemorySettings(Wire):
+    change: dict[str, Any] | None = Field(
+        default=None,
+        description='Settings to change, by name, such as {"involvement": "light"}. Only when the person asks.')
+    reset: list[str] | None = Field(default=None, description="Settings to return to their defaults, by name.")
+    context: Literal["conversation", "coding"] | None = Field(
+        default=None,
+        description="conversation or coding: which context's involvement to change; the current one when left out.")
+    why: str | None = Field(default=None, description="Why the person wants it, in their words; kept with a notice change.")
+    detail: Detail | None = _DETAIL
+
+
+def _memory_settings(wire: dict[str, Any], ctx: Context) -> Translated:
+    return "memory_settings", {
+        key: value
+        for key, value in {
+            "change": wire.get("change"),
+            "reset": wire.get("reset"),
+            "context": wire.get("context"),
+            "why": wire.get("why"),
+            "response_detail": wire.get("detail"),
+        }.items()
+        if value is not None
+    }
+
+
 # --- The table ------------------------------------------------------------------------------
 
 _FILES_META = {"openai/fileParams": ["files"]}
@@ -1306,4 +1332,10 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
           claims=(("triage_memory", "decision"), ("connect_memory", "accept-relation")),
           # An accepted relation is a saved write; the capture hook counts this call only for `decision` accept.
           captures=True),
+    _tool("memory_settings", "Memory settings",
+          "See and change how Evermatter works for the person, and what it is doing for them now. "
+          "Call it with nothing to show the settings and the current state; change or reset a "
+          "setting only when the person asks.",
+          MemorySettings, "write", _memory_settings,
+          [Route("memory_settings", inverse={"response_detail": "detail"})]),
 )}

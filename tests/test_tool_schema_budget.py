@@ -99,7 +99,10 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # Publishing the leaf's own save_episode contract (subject required, worked_on, decided, per-item
 # length and count bounds) grew the wire to 33,867 B on 2026-11-30 (speak-plainly follow-ups);
 # the total rounds the measurement up to 10.
-TOTAL_BUDGET = 33_870
+# `memory_settings` (add-plain-settings-tool) added 1,009 wire B and the five moved door
+# operation names left the door enums; the wire measures 34,783 B, the tool's ceiling is its
+# measured size rounded up to 10, and the total rounds the measurement up to 10.
+TOTAL_BUDGET = 34_790
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
@@ -124,6 +127,7 @@ TOOL_CEILINGS: dict[str, int] = {
     # faces.set, faces.name and faces.delete joined the write door on 2026-11-27 (add-face-search): 2,679 B.
     # `files.classify` joined the write door on 2026-11-25 (classify-sensitive-material-at-capture).
     "manage_memory": 2760,
+    "memory_settings": 1010,
     "query_plan_items": 1050,
     # `options` names `query`, the typed version-1 query that a derived collection also answers, added 32 B on
     # 2026-11-25 (legacy arguments on a derived collection).

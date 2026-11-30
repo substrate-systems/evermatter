@@ -113,6 +113,7 @@ from . import list_directory as list_directory_module
 from . import list_inbound_links as list_inbound_links_module
 from . import list_trash as list_trash_module
 from . import memory_context as memory_context_module
+from . import memory_settings as memory_settings_module
 from . import memory_refs as memory_refs_module
 from . import memory_schema as memory_schema_module
 from . import move_file as move_file_module
@@ -2098,7 +2099,16 @@ def op_bootstrap(
                     else "a write reply's `next_action` that asks for a pass over the recent exchange means this is the first durable write after a quiet interval, and it arrives once per episode: make one bounded pass for anything else worth keeping. What qualifies is for example a decision, a lookup or a repeated task, not a closed set; `unpaged_mentions` names what the page reached for without a page. You decide: write what qualifies in the user's own language, and say nothing when nothing does"
                 ),
                 "review_reason": "every review decision records WHY as a closed code: lead the `why` with intentional:, false_positive:, handled:, deferred:, or too_frequent: followed by the free text. Anything else records unspecified",
-                "family_disposition": f"when the user asks to stop hearing about a KIND of signal, quiet that family rather than lowering prominence, which silences everything: {call_text('triage_memory', {'ref': 'exomem://review/family/<family>', 'action': 'quiet', 'why': '<code>: ...'})}, or action 'off' or 'normal'. quiet drops it from the default review union and every carrier; off also drops it from explicit category review; normal restores it",
+                "family_disposition": (
+                    "when the user asks to stop hearing about a KIND of signal, quiet that family "
+                    "rather than lowering prominence, which silences everything: "
+                    + (
+                        f"{call_text('memory_settings', {'change': {'notices': {'<family>': 'quiet'}, }, })}, or 'off' or 'normal'"
+                        if public
+                        else f"{call_text('triage_memory', {'ref': 'exomem://review/family/<family>', 'action': 'quiet', 'why': '<code>: ...'})}, or action 'off' or 'normal'"
+                    )
+                    + ". quiet drops it from the default review union and every carrier; off also drops it from explicit category review; normal restores it"
+                ),
                 "family_disposition_reading": (
                     f"A quiet family stays reviewable and audited; omission never proves nothing is due. {call_text('review_memory', {'mode': 'dispositions'})} lists registered families, quiet state, reasons and the delegation envelope."
                     if profile == "compact"
@@ -16187,6 +16197,7 @@ _SIMPLE_ACTION_DEFS: dict[str, dict] = {
         "advanced": [
             "doctor",
             "configure_memory",
+            "memory_settings",
             "govern_memory",
             "approve_procedure",
             "manage_faces",
@@ -16445,6 +16456,8 @@ _SPEC: tuple[tuple, ...] = (
     ("get_video_frames", op_get_video_frames, 2, False, False, None, _M),
     ("activate_context", op_activate_context, 1, False, False, "turn", _MCRC),
     ("episode_memory", op_episode_memory, 1, True, True, None, _MCRC),
+    # MCP only: REST and the CLI keep `configure_memory` and triage with their revision arguments.
+    ("memory_settings", memory_settings_module.op_memory_settings, 1, True, False, None, _M),
 )
 
 
@@ -16497,6 +16510,11 @@ _PRODUCT_SPEC: tuple[tuple, ...] = (
         "configure_memory", op_configure_memory, 1, True, False, None, _MCRC,
         ("configure_memory",),
         {"public_title": "Read or change memory settings", "surface": "primary", "actions": (), "first_run_safe": False},
+    ),
+    (
+        "memory_settings", memory_settings_module.op_memory_settings, 1, True, False, None, _M,
+        ("memory_settings",),
+        {"public_title": "See and change the person's memory settings", "surface": "primary", "actions": (), "first_run_safe": True},
     ),
     (
         "inspect_captured_sources", op_inspect_captured_sources, 1, False, False, None,
