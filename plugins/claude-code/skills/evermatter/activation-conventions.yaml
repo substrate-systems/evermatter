@@ -37,6 +37,10 @@
 #     # own templates use — so a template heading never supplies the second
 #     # shared term a real name word needs for lexical contact.
 #     add: [der, die, das, zusammenfassung, verbindungen]
+#   owner_markers:
+#     # Add-only: the words that make a relationship phrase the owner's own ("my mother", "minu ema").
+#     # Each is one word. The role words themselves live in `relationship-roles`, not here.
+#     add: [mein, mon]
 #   resolution:
 #     rare_term_max_anchors: 2                     # may only be tightened, 1..3
 #   budgets:
@@ -119,6 +123,11 @@ stopwords:
     her, us, shall, may, might, must, "off", down,
     across, toward, towards, among, around,
   ]
+
+# The words that mark a relationship phrase as the owner's own: "my mother" names the owner's mother only
+# when the turn comes from the owner. Each is one word. Recall pairs each marker with each form of a
+# `relationship-roles` entry, so a vault in another language adds its own words under `owner_markers.add`.
+owner_markers: [my, minu, mu]
 
 resolution:
   rare_term_max_anchors: 3

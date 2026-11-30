@@ -74,6 +74,9 @@ MAX_ENTRY_CHARS = 64
 #: shipped entry and narrowing is always safer.
 MAX_ADDED_CUES = 64
 MAX_ADDED_FILLER = 128
+#: The words a turn uses to say that a person is the owner's own ("my", "minu"). The phrase lexicon holds one
+#: phrase per marker and role form, so the cap bounds it; a vault's language rarely has more than a few.
+MAX_OWNER_MARKERS = 16
 
 #: `rare_term_max_anchors` may only be tightened, never loosened past the
 #: shipped ceiling (design.md decision 2a).
@@ -91,6 +94,7 @@ _ANCHOR_KIND_FIELDS = frozenset(
 )
 _STATE_FIELDS_ALLOWED = frozenset({"prefer_state_fields", "drop_state_fields"})
 _STOPWORDS_FIELDS_ALLOWED = frozenset({"add"})
+_OWNER_MARKERS_FIELDS_ALLOWED = frozenset({"add"})
 _RESOLUTION_FIELDS_ALLOWED = frozenset({"rare_term_max_anchors"})
 _REFERENTIAL_FIELDS_ALLOWED = frozenset({"add_cues", "drop_cues", "add_filler", "drop_filler"})
 #: What a provenance mapping on an added cue or filler word may carry: the
@@ -98,7 +102,10 @@ _REFERENTIAL_FIELDS_ALLOWED = frozenset({"add_cues", "drop_cues", "add_filler", 
 #: proposed it. Nothing else, so the file never grows a free-form record.
 _PROVENANCE_KEYS = frozenset({"value", "why", "at", "evidence"})
 _TOP_LEVEL_FIELDS = frozenset(
-    {"schema_version", "anchors", "state", "stopwords", "resolution", "referential", "budgets"}
+    {
+        "schema_version", "anchors", "state", "stopwords", "owner_markers", "resolution", "referential",
+        "budgets",
+    }
 )
 #: The response budgets and selection limits a vault may set, each with the range the server accepts. Each key
 #: names a limit the server implements; a vault chooses only the number, so this closed set is not vocabulary. A
@@ -159,6 +166,10 @@ class Conventions:
     #: One mapping per ADDED entry, in file order: `field`, `value`, and any
     #: of `why`, `at` and `evidence` the owner's agent recorded.
     referential_provenance: tuple[Mapping[str, str], ...] = ()
+    #: The words that mark a relationship phrase as the owner's own ("my mother"): the shipped seed, extended by
+    #: `owner_markers.add`. Each is one normalised word. They change how a turn is read, so they are part of the
+    #: turn digest and rebuild nothing.
+    owner_markers: tuple[str, ...] = ()
     #: Effective response budgets and selection limits as sorted `(name, value)` pairs (`BUDGET_BOUNDS` keys).
     budgets: tuple[tuple[str, int | float], ...] = ()
 
@@ -266,6 +277,7 @@ def turn_payload(conventions: Conventions) -> dict[str, Any]:
         "cues": sorted(conventions.referential_cues),
         "filler": sorted(conventions.referential_filler),
         "budgets": dict(conventions.budgets),
+        "owner_markers": sorted(conventions.owner_markers),
     }
 
 
@@ -510,6 +522,9 @@ def _parse_shipped(data: Any) -> tuple[Conventions, tuple[dict[str, str], ...]]:
     )
     if not referential_cues:
         findings.append(_finding("invalid_referential", "referential.cues", "must list the seed cues"))
+    owner_markers = _owner_marker_words(data.get("owner_markers"), field_name="owner_markers", findings=findings)
+    if not owner_markers:
+        findings.append(_finding("invalid_owner_markers", "owner_markers", "must list the seed markers"))
     budgets = _merge_budgets({}, data.get("budgets"), findings)
     for name in sorted(set(BUDGET_BOUNDS) - set(budgets)):
         findings.append(_finding("missing_budget", f"budgets.{name}", "the shipped file must set it"))
@@ -522,6 +537,7 @@ def _parse_shipped(data: Any) -> tuple[Conventions, tuple[dict[str, str], ...]]:
         rare_term_max_anchors=int(rare_term_max_anchors),
         referential_cues=referential_cues,
         referential_filler=referential_filler,
+        owner_markers=owner_markers,
         budgets=tuple(sorted(budgets.items())),
     )
     return conventions, tuple(findings)
@@ -770,6 +786,40 @@ def _merge_stopwords(
     )
 
 
+def _owner_marker_words(value: object, *, field_name: str, findings: list[dict[str, str]]) -> tuple[str, ...]:
+    """The normalised markers of one list, each exactly one word: a phrase is a marker followed by a role form, and
+    the turn's n-grams are sized by words, so a marker of several words could never be matched."""
+    from .working_set_index import normalize, tokens_of
+
+    words: list[str] = []
+    for text in _validated_strings(value, field_name=field_name, findings=findings):
+        tokens = tokens_of(normalize(text))
+        if len(tokens) != 1 or tokens[0] != normalize(text):
+            findings.append(
+                _finding("marker_not_one_word", field_name, f"an owner marker is exactly one word: {text!r}")
+            )
+            continue
+        words.append(tokens[0])
+    return tuple(dict.fromkeys(words))
+
+
+def _merge_owner_markers(
+    shipped: Conventions, raw: Any, findings: list[dict[str, str]]
+) -> tuple[str, ...]:
+    """Add-only, like stopwords: a marker can be added, never un-listed."""
+    if raw is None:
+        return shipped.owner_markers
+    if not isinstance(raw, Mapping):
+        findings.append(_finding("invalid_owner_markers", "owner_markers", "must be a mapping"))
+        return shipped.owner_markers
+    for key in sorted(set(raw) - _OWNER_MARKERS_FIELDS_ALLOWED):
+        findings.append(_finding("unknown_field", f"owner_markers.{key}", "unknown override field"))
+    added = _owner_marker_words(raw.get("add"), field_name="owner_markers.add", findings=findings)
+    return _cap_tuple(
+        (*shipped.owner_markers, *added), field_name="owner_markers", cap=MAX_OWNER_MARKERS, findings=findings
+    )
+
+
 def _merge_resolution(
     shipped: Conventions, raw: Any, findings: list[dict[str, str]]
 ) -> int:
@@ -1013,6 +1063,7 @@ def _merge(shipped: Conventions, data: Any) -> ConventionsRegistry:
     anchors, skip_folders = _merge_anchors(shipped, data.get("anchors"), findings)
     state_fields = _merge_state(shipped, data.get("state"), findings)
     stopwords = _merge_stopwords(shipped, data.get("stopwords"), findings)
+    owner_markers = _merge_owner_markers(shipped, data.get("owner_markers"), findings)
     rare_term_max_anchors = _merge_resolution(shipped, data.get("resolution"), findings)
     cues, filler, provenance = _merge_referential(
         shipped, data.get("referential"), stopwords=stopwords, findings=findings
@@ -1029,6 +1080,7 @@ def _merge(shipped: Conventions, data: Any) -> ConventionsRegistry:
         referential_cues=cues,
         referential_filler=filler,
         referential_provenance=provenance,
+        owner_markers=owner_markers,
         budgets=tuple(sorted(budgets.items())),
     )
     return _registry(conventions, source="vault", findings=findings)
