@@ -2959,6 +2959,69 @@ class OperationAuthorization:
             return projection.level >= 6
         return self._allows_path_metadata(path, content_sha256)
 
+    def allows_files(self, paths: Iterable[str]) -> dict[str, bool]:
+        """`allows_file` for each of `paths`, deciding together the simple pages that stored facts prove (store D13).
+
+        Such a page takes its scopes from one keyed read for every `KEYS_PER_QUERY` pages, and the policy decides each
+        scope set once. Every other path takes `allows_file`, and so does every path under an authorization session or
+        outside a store request. Each answer is the one `allows_file` gives in this operation.
+        """
+        wanted = list(dict.fromkeys(paths))
+        found = self._allows_simple_pages(wanted)
+        return {path: found[path] if path in found else self.allows_file(path) for path in wanted}
+
+    def _allows_simple_pages(self, paths: list[str]) -> dict[str, bool]:
+        """`allows_file`'s answer for each of `paths` that the request's stored facts prove a simple page."""
+        from ..cli_ops import OpError
+        from ..governance import page_admission
+        from ..query_engine import runtime
+        from ..vault_store import read as store_read
+        from . import ownership
+
+        # A session grant binds to each page's bytes, and the facts describe only a store request's pinned snapshot.
+        if self.authority is not None or store_read.request_memo(self.root) is None:
+            return {}
+        try:
+            # `allows_file` reads the ownership proof for every path, so its failure is every path's.
+            self.projection_ownership()
+        except (*_PROJECTION_RELEASE_ERRORS, OpError):
+            return {}
+        admit = connector_boundary.scopes_filter(self.root, self.who)
+        # A RAW marking or a collection's placement decides more than a page's scopes, so `allows_file` decides those.
+        plain = [path for path in paths if not raw_protection.marked(path) and not ownership.relevant(path)]
+        deadline = runtime.current_deadline()
+        answers: dict[str, bool] = {}
+        for start in range(0, len(plain), store_read.KEYS_PER_QUERY):
+            if deadline is not None and (expired := deadline.expired()) is not None:
+                raise runtime.records_refusal(expired, deadline)
+            chunk = plain[start:start + store_read.KEYS_PER_QUERY]
+            for path, scopes in page_admission.scopes_many(self.root, chunk, self.policy).items():
+                if not admit(path, scopes):
+                    answers[path] = False
+                    continue
+                decision = self.file_decisions.get(path)
+                if decision is None:
+                    decision = self.file_decisions[path] = (
+                        self._scope_decision(scopes) if self._floors_admit(path) else Decision(0))
+                answers[path] = decision.level >= 6
+        return answers
+
+    def _floors_admit(self, path: str) -> bool:
+        """The read floors of a file that no collection places: a readable snapshot, policy, access file and caller,
+        and no access exclusion or tombstone over `path`."""
+        return not (self.failed or self.policy.blocked or self.access_blocked
+                    or (not self.who.resolved and not self.policy.empty)
+                    or not content_available(path, None, self.access, self.access_blocked, self.tombstones))
+
+    def _scope_decision(self, scopes: frozenset[str]) -> Decision:
+        """The lattice's answer for a file in `scopes` that no session grant names, decided once per scope set."""
+        decision = self.scope_decisions.get(scopes)
+        if decision is None:
+            decision = self.scope_decisions[scopes] = decide(
+                scopes, audience=self.who.audience_id, purpose=self.purpose, policy=self.policy,
+                active_grants=list(self.policy.grants))
+        return decision
+
     def allows_history_path(self, path: str) -> bool:
         """Gate audit topology, not file bytes, including deleted legacy paths."""
         from ..governance import raw_protection
@@ -2987,9 +3050,7 @@ class OperationAuthorization:
             return self.file_decisions[key].level >= 6
         decision = Decision(0)
         try:
-            if (self.failed or self.policy.blocked or self.access_blocked
-                    or (not self.who.resolved and not self.policy.empty)
-                    or not content_available(path, None, self.access, self.access_blocked, self.tombstones)):
+            if not self._floors_admit(path):
                 return False
             # A renderer supplies canonical metadata; otherwise the path places the file when it can.
             if metadata is not None:
@@ -3042,12 +3103,7 @@ class OperationAuthorization:
                                                   grant.audience, grant.ceiling)
                               for identity, grant in matched if identity == path and current[0] in grant.membership)
             if len(grants) == len(self.policy.grants):
-                scopes = frozenset(scope_ids)
-                decision = self.scope_decisions.get(scopes)
-                if decision is None:
-                    decision = self.scope_decisions[scopes] = decide(
-                        scopes, audience=self.who.audience_id, purpose=self.purpose, policy=self.policy,
-                        active_grants=grants)
+                decision = self._scope_decision(frozenset(scope_ids))
             else:
                 decision = decide(scope_ids, audience=self.who.audience_id, purpose=self.purpose,
                                   policy=self.policy, active_grants=grants)
