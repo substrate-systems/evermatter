@@ -115,6 +115,7 @@ from . import list_trash as list_trash_module
 from . import memory_context as memory_context_module
 from . import memory_refs as memory_refs_module
 from . import memory_schema as memory_schema_module
+from . import memory_settings as memory_settings_module
 from . import move_file as move_file_module
 from . import multi_edit as multi_edit_module
 from . import mutation_terminal as mutation_terminal_module
@@ -1018,8 +1019,8 @@ def op_bootstrap(
     # otherwise the custom-instructions block — never the command line, which a
     # connector-only user has no machine to type on.
     engagement_policy["change_with"] = (
-        prominence_module.configuration_route()
-        if listed("configure_memory", "write")
+        prominence_module.configuration_route(plain_settings=listed("memory_settings", "write"))
+        if listed("configure_memory", "write") or listed("memory_settings", "write")
         else prominence_module.custom_instructions_route()
     )
     requested_workflow = workflow.strip() if workflow and workflow.strip() else "general"
@@ -2100,7 +2101,16 @@ def op_bootstrap(
                     else "a write reply's `next_action` that asks for a pass over the recent exchange means this is the first durable write after a quiet interval, and it arrives once per episode: make one bounded pass for anything else worth keeping. What qualifies is for example a decision, a lookup or a repeated task, not a closed set; `unpaged_mentions` names what the page reached for without a page. You decide: write what qualifies in the user's own language, and say nothing when nothing does"
                 ),
                 "review_reason": "every review decision records WHY as a closed code: lead the `why` with intentional:, false_positive:, handled:, deferred:, or too_frequent: followed by the free text. Anything else records unspecified",
-                "family_disposition": f"when the user asks to stop hearing about a KIND of signal, quiet that family rather than lowering prominence, which silences everything: {call_text('triage_memory', {'ref': 'exomem://review/family/<family>', 'action': 'quiet', 'why': '<code>: ...'})}, or action 'off' or 'normal'. quiet drops it from the default review union and every carrier; off also drops it from explicit category review; normal restores it",
+                "family_disposition": (
+                    "when the user asks to stop hearing about a KIND of signal, quiet that family "
+                    "rather than lowering prominence, which silences everything: "
+                    + (
+                        f"{call_text('memory_settings', {'change': {'notices': {'<family>': 'quiet'}, }, })}, or 'off' or 'normal'"
+                        if public
+                        else f"{call_text('triage_memory', {'ref': 'exomem://review/family/<family>', 'action': 'quiet', 'why': '<code>: ...'})}, or action 'off' or 'normal'"
+                    )
+                    + ". quiet drops it from the default review union and every carrier; off also drops it from explicit category review; normal restores it"
+                ),
                 "family_disposition_reading": (
                     f"A quiet family stays reviewable and audited; omission never proves nothing is due. {call_text('review_memory', {'mode': 'dispositions'})} lists registered families, quiet state, reasons and the delegation envelope."
                     if profile == "compact"
@@ -16174,6 +16184,11 @@ def invocation_is_read_only(command: Command, kwargs: dict[str, Any]) -> bool:
         # inconsistency from reading beside a concurrent write is caught by
         # the fresh under-lock re-validation at commit time.
         return kwargs.get("validate_only") is True
+    if command.name == "memory_settings":
+        # A show carries neither field. Classifying it a write would hand it the
+        # implicit retry scope, and a second identical show would then replay the
+        # first terminal and serve stale settings; a change or reset stays a write.
+        return not kwargs.get("change") and not kwargs.get("reset")
     return False
 
 
@@ -16294,6 +16309,7 @@ _SIMPLE_ACTION_DEFS: dict[str, dict] = {
         "advanced": [
             "doctor",
             "configure_memory",
+            "memory_settings",
             "govern_memory",
             "approve_procedure",
             "manage_faces",
@@ -16378,6 +16394,7 @@ _COMMAND_OUTCOME_VERBS: Mapping[str, operation_entries.OutcomeVerb] = MappingPro
     "note": "saved", "create_file": "saved", "move_file": "moved", "delete": "deleted",
     "append_to_file": "updated", "recover_from_trash": "restored",
     "remember": "saved", "edit_memory": "updated", "replace_memory": "replaced",
+    "memory_settings": "updated",
     "capture_source": "saved", "preserve_evidence": "saved", "preserve_artifacts": "saved",
     "transfer_artifact": "saved", "transfer_memory": "saved",
 })
@@ -16541,7 +16558,7 @@ _RC = frozenset({"rest", "cli"})
 _M = frozenset({"mcp"})
 _SPEC: tuple[tuple, ...] = (
     ("served_context", op_served_context, 2, False, False, None, _RC),
-    ("configure_memory", op_configure_memory, 1, True, False, None, _MCRC),
+    ("configure_memory", op_configure_memory, 1, True, False, None, _RC),
     ("coordination_status", op_coordination_status, 1, False, False, None, _MCRC),
     ("inspect_captured_sources", op_inspect_captured_sources, 1, False, False, None, _MCRC),
     ("inspect_name_drift", op_inspect_name_drift, 1, False, False, None, _MCRC),
@@ -16588,6 +16605,8 @@ _SPEC: tuple[tuple, ...] = (
     ("get_video_frames", op_get_video_frames, 2, False, False, None, _M),
     ("activate_context", op_activate_context, 1, False, False, "turn", _MCRC),
     ("episode_memory", op_episode_memory, 1, True, True, None, _MCRC),
+    # MCP only: REST and the CLI keep `configure_memory` and triage with their revision arguments.
+    ("memory_settings", memory_settings_module.op_memory_settings, 1, True, False, None, _M),
 )
 
 
@@ -16637,9 +16656,14 @@ _PRODUCT_SPEC: tuple[tuple, ...] = (
     ("served_context", op_served_context, 2, False, False, None, _RC, ("served_context",),
      {"public_title": "Inspect composed response metadata", "surface": "advanced", "actions": (), "first_run_safe": False}),
     (
-        "configure_memory", op_configure_memory, 1, True, False, None, _MCRC,
+        "configure_memory", op_configure_memory, 1, True, False, None, _RC,
         ("configure_memory",),
         {"public_title": "Read or change memory settings", "surface": "primary", "actions": (), "first_run_safe": False},
+    ),
+    (
+        "memory_settings", memory_settings_module.op_memory_settings, 1, True, False, None, _M,
+        ("memory_settings",),
+        {"public_title": "See and change the person's memory settings", "surface": "primary", "actions": (), "first_run_safe": True},
     ),
     (
         "inspect_captured_sources", op_inspect_captured_sources, 1, False, False, None,

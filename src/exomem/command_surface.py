@@ -1186,7 +1186,7 @@ def bind_vault(
                         pass
                 if isinstance(result, dict):
                     if (
-                        current_rendering() == "query_records"
+                        serves_no_rendered()
                         and kwargs.get("output_format") is None
                         and "rendered" in result
                     ):
@@ -1348,7 +1348,9 @@ def mcp_session_id() -> str | None:
             and _mcp_transport(dependencies.get_http_headers(include_all=True)) == "stdio"
         ):
             return _STDIO_SESSION_ID
-        return str(context.session_id)
+        # A null session id must not collapse every caller into a "None" entry.
+        session_id = context.session_id
+        return str(session_id) if session_id else None
     except (AttributeError, LookupError, RuntimeError, ValueError):
         return None
 

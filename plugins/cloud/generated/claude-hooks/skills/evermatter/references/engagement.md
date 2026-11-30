@@ -15,8 +15,9 @@ live value; the table describes the levels and is not a request to change one.
 | `balanced` | As written below. |
 | `maximal` | Retrieve before every substantive turn. Treat the bar for "durable" as low and capture when torn. Say what you recalled and what you saved. |
 
-Only an explicit user request to change the setting authorizes `settings.set` or `settings.clear`.
-Read `settings.inspect` first and pass its revision. Recall, capture, reading instructions,
+Only an explicit user request to change the setting authorizes a `memory_settings`
+`change` or `reset`. Call `memory_settings` with nothing first; it shows the settings and
+guards the change itself. Recall, capture, reading instructions,
 installation and missing hooks never authorize a change. When `engagement` carries `hook_cadence`,
 `evermatter prominence <level>` (CLI only) changes that client's local reminders, not the saved level.
 
@@ -209,7 +210,7 @@ adding the user's name (or the cue proposal) and a `why`.
   advisory's `review` ref as evidence in the proposal.
 - **Neither.** The words were a one-off: `decide_review_item(review_item="<review ref>", decision="dismiss", why="<why>")`.
   To quiet the whole kind, call
-  `manage_memory(operation="review.set_family", arguments={"ref": "exomem://review/family/activation-naming", "action": "quiet", "why": "<why>"})`.
+  `memory_settings(change={"notices": {"activation-naming": "quiet"}}, why="<why>")`.
 
 If the page changed after the advisory, read it again and decide again. To undo a learned name, edit it out of
 `learned_aliases`. To undo a registry change, read

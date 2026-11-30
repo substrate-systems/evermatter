@@ -66,8 +66,8 @@ def test_response_recorder_catches_a_write_then_rollback_despite_an_error_code(t
     with request_scope(owner_principal(surface="mcp")):
         commands.op_configure_memory(vault, action="clear", context="conversation",
                                      expected_revision=before["preferences"]["revision"])
-    recorder.write("call", name="configure_memory", ordinal=1,
-                   arguments={"action": "clear", "context": "conversation"}, outcome="served",
+    recorder.write("call", name="memory_settings", ordinal=1,
+                   arguments={"reset": ["involvement"], "context": "conversation"}, outcome="served",
                    result={"structuredContent": {"code": "AFTER_COMMIT_FAILURE", "_terminal": "exomem.mutation-terminal",
                                                  "version": 1, "state": "committed", "mutated": True}})
     # Restore the exact canonical seed bytes to expose the final-snapshot blind spot.
@@ -129,7 +129,7 @@ def test_an_unresolved_error_effect_is_reported_unknown_instead_of_zero():
 def test_known_read_task_write_survives_an_unreadable_snapshot():
     case = source_case("r2-d05")
     unavailable = {"collections": {}, "files": {}, "unknown": [{"domain": "media", "error": "unavailable"}]}
-    call = {"name": "configure_memory", "arguments": {"action": "clear", "context": "conversation"},
+    call = {"name": "memory_settings", "arguments": {"reset": ["involvement"], "context": "conversation"},
             "ordinal": 1, "outcome": "served", "errored": False, "codes": [],
             "terminals": [{"_terminal": "exomem.mutation-terminal", "version": 1,
                            "state": "committed", "mutated": True}]}

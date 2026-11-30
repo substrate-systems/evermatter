@@ -938,6 +938,8 @@ def _write_kwargs(name: str) -> dict:
             "operation": {"kind": "replace_string", "old_string": "a", "new_string": "b"},
         },
         "govern_memory": {"operation": "commit"},
+        # A bare show is a read now; only a change or reset takes the writer path.
+        "memory_settings": {"change": {"involvement": "light"}},
     }.get(name, {})
 
 

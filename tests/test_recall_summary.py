@@ -439,7 +439,10 @@ class TestProjection:
 
     def test_every_kept_block_item_key_is_classified(self):
         packet = _packet(
-            relevant_due_refs=[{"id": "d1", "category": "purchase", "ref": "exomem://review/d1", "fingerprint": "f", "due_since": "2026-09-01", "anchor": "a"}]
+            relevant_due_refs=[{"id": "d1", "category": "purchase", "ref": "exomem://review/d1", "fingerprint": "f", "due_since": "2026-09-01", "anchor": "a"}],
+            ambiguity=[{"title": "Work", "ref": "project:work", "anchor_kind": "project", "match": "fuzzy"}],
+            anchors=[{"title": "Personal", "ref": "project:personal", "lifecycle_class": "live", "path": "p"}],
+            related=[{"title": "Old", "ref": "exomem://memory/x", "description": "d", "provenance": "p"}],
         )
         recall_summary.attach(packet)
         recall_summary.project(packet)
@@ -460,6 +463,13 @@ class TestProjection:
         for item in packet.get("relevant_due_refs") or []:
             for item_key in item:
                 assert item_key in recall_summary.DUE_ITEM_KEEP or item_key in ITEM_DIAGNOSTICS
+        for block_name in recall_summary._TOP_LEVEL_ITEM_LISTS:
+            for item in packet.get(block_name) or []:
+                for item_key in item:
+                    assert (
+                        item_key in recall_summary.ITEM_KEEP
+                        or item_key in ITEM_DIAGNOSTICS
+                    ), f"{block_name}: {item_key}"
 
 
 def test_skills_names_shape_built_through_skills_context():
@@ -557,6 +567,15 @@ def test_compact_keeps_the_real_packet_keys_notice_learning_and_abstention_reaso
     full = recall_summary.project(packet, "full")
     assert full["abstention"] == packet["abstention"]
     assert full["diagnostics"]["lag"] is None
+
+
+def test_compact_drops_an_abstention_with_no_reason():
+    packet = _packet(abstained=True, abstention={"state": "building"})
+    recall_summary.attach(packet)
+    compact = recall_summary.project(packet)
+    assert "abstention" not in compact
+    full = recall_summary.project(packet, "full")
+    assert full["abstention"] == packet["abstention"]
 
 
 def test_a_store_lag_fires_the_stale_limit():

@@ -188,8 +188,9 @@ evermatter review off near-duplicate --reason false_positive
 evermatter review normal prediction_window
 ```
 
-Agents use the `review.set_family` operation of `manage_memory` with a family reference,
-`exomem://review/family/<family>`, and the `quiet`, `off`, or `normal` action.
+Agents change a family through `memory_settings`, such as
+`memory_settings(change={"notices": {"<family>": "quiet"}}, why="<reason code>: <why>")`;
+REST and the CLI use the grouped review command shown above.
 `quiet` and `off` require a reason code.
 
 - `quiet` drops the family from the default review union, from every due-state

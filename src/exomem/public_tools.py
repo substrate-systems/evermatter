@@ -803,14 +803,14 @@ def _save_evidence(wire: dict[str, Any], ctx: Context) -> Translated:
 
 
 class SaveEpisode(Wire):
-    summary: str = Field(description="One line, at most 180 characters.")
+    summary: str = Field(max_length=180, description="One line, at most 180 characters.")
     episode: str | None = Field(default=None, description="The episode value from an earlier save in this conversation; omit the first time.")
-    subject: str | None = None
-    worked_on: list[str] | None = None
-    decided: list[str] | None = None
-    open: list[str] | None = Field(default=None, description="What was left open.")
-    said: list[str] | None = Field(default=None, description="Up to three verbatim user statements.")
-    about: list[str] | None = Field(default=None, description="Pages this concerns, by title.")
+    subject: str = Field(max_length=120, description="What this session was about, in a few words.")
+    worked_on: list[Annotated[str, Field(max_length=200)]] | None = Field(default=None, max_length=5, description="What was worked on, one item per line.")
+    decided: list[Annotated[str, Field(max_length=200)]] | None = Field(default=None, max_length=5, description="What was decided, one item per line.")
+    open: list[Annotated[str, Field(max_length=200)]] | None = Field(default=None, max_length=5, description="What was left open.")
+    said: list[Annotated[str, Field(max_length=300)]] | None = Field(default=None, max_length=3, description="Up to three verbatim user statements.")
+    about: list[str] | None = Field(default=None, max_length=3, description="Pages this concerns, by their exomem:// ref.")
     client: str | None = None
     sensitivity: list[str] | None = _SENSITIVITY
     detail: Detail | None = _DETAIL
@@ -947,7 +947,7 @@ class QueryRecords(Wire):
     collection: str | None = None
     title: str | None = Field(default=None, description="Exact work title. Use with collection, limit or more only.")
     filters: Filters = None
-    columns: list[str] | None = Field(default=None, description="Columns to return.")
+    columns: list[str] | None = Field(default=None, description="Columns to return; rows keep their id.")
     sort_by: str | None = None
     descending: bool | None = None
     limit: int | None = None
@@ -1200,6 +1200,34 @@ def _decide_review_item(wire: dict[str, Any], ctx: Context) -> Translated:
                              **_given({"until": wire.get("until"), "why": wire.get("why")}), **detail}
 
 
+class MemorySettings(Wire):
+    change: dict[str, Any] | None = Field(
+        default=None,
+        description='Settings to change, by name, such as {"involvement": "light"}. Only when the person asks.')
+    reset: list[str] | None = Field(default=None, description="Settings to return to their defaults, by name.")
+    # Same order as prominence.CONTEXTS: typing caches a Literal union by its members, so a
+    # different order here would reorder the command parameter's choices on Python 3.11-3.13.
+    context: Literal["coding", "conversation"] | None = Field(
+        default=None,
+        description="conversation or coding: change only that context's involvement; without it the change applies everywhere.")
+    why: str | None = Field(default=None, description="Why the person wants it, in their words; kept with a notice change.")
+    detail: Detail | None = _DETAIL
+
+
+def _memory_settings(wire: dict[str, Any], ctx: Context) -> Translated:
+    return "memory_settings", {
+        key: value
+        for key, value in {
+            "change": wire.get("change"),
+            "reset": wire.get("reset"),
+            "context": wire.get("context"),
+            "why": wire.get("why"),
+            "response_detail": wire.get("detail"),
+        }.items()
+        if value is not None
+    }
+
+
 # --- The table ------------------------------------------------------------------------------
 
 _FILES_META = {"openai/fileParams": ["files"]}
@@ -1291,7 +1319,7 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
           meta=_FILES_META,
           captures=True),
     _tool("save_episode", "Save episode",
-          "Save a recap of this session: what was worked on, decided and left open. Call once at a stopping point when policy allows.",
+          "Save a recap of this session: what was worked on, decided and left open. Give at least one of the three. Call once at a stopping point when policy allows.",
           SaveEpisode, "write", _save_episode,
           [Route("episode_memory", when={"action": "record"}, inverse={"response_detail": "detail"})],
           claims=(("episode_memory", "record"),),
@@ -1377,4 +1405,10 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
           claims=(("triage_memory", "decision"), ("connect_memory", "accept-relation")),
           # An accepted relation is a saved write; the capture hook counts this call only for `decision` accept.
           captures=True),
+    _tool("memory_settings", "Memory settings",
+          "See and change how Evermatter works for the person, and what it is doing for them now. "
+          "Call it with nothing to show the settings and the current state; change or reset a "
+          "setting only when the person asks.",
+          MemorySettings, "write", _memory_settings,
+          [Route("memory_settings", inverse={"response_detail": "detail"})]),
 )}
