@@ -3000,12 +3000,22 @@ def test_a_partly_stored_batch_whose_retry_crashes_past_its_commit_gate_still_na
     each file's outcome, so the receipt no longer said which three files an earlier pass had stored.
 
     The retry sends every kept file that is not stored, so a fourth file that failed for its own reason is
-    unconfirmed too; the crash used to leave it with its first refusal, as if the retry had not sent it."""
+    unconfirmed too; the crash used to leave it with its first refusal, as if the retry had not sent it. Those
+    files go under `unconfirmed`, not `unapplied`, which keeps only a file that no attempt sent: here the last
+    one, whose link failed at acceptance."""
     writer, _holder = managers
     caller, retry = _remote_owner(tmp_path, monkeypatch)
     monkeypatch.setenv("EXOMEM_EARLY_WRITE_RECEIPTS", "1")
     monkeypatch.setattr(write_intake, "FIRST_BACKOFF_SECONDS", 0.2)
     files = _stage_eight_files(monkeypatch, tmp_path)
+    stage = client_artifacts.stage_artifact
+
+    def the_last_link_fails(file, *args, **kwargs):  # noqa: ANN001, ANN002, ANN003, ANN202
+        if file["file_id"] == "file-7":
+            raise client_artifacts.SafeFetchError("SOURCE_FETCH_FAILED", "the link could not be fetched")
+        return stage(file, *args, **kwargs)
+
+    monkeypatch.setattr(client_artifacts, "stage_artifact", the_last_link_fails)
     attempts, commits_this_attempt = [0], [0]
     real_invoke, real_guard = write_intake.invoke_in_background, writer.absorbing_mutation_guard
 
@@ -3040,6 +3050,9 @@ def test_a_partly_stored_batch_whose_retry_crashes_past_its_commit_gate_still_na
         ref = receipt["queued_write"]["ref"]
         failed = _wait_for_state(vault, ref, "failed")
         summary = write_intake.read(vault, ref=ref)["user_summary"]
+        # A login whose access policy withholds stored details still reads why the batch ended: a code, no content.
+        monkeypatch.setattr(write_intake, "stored_receipt_details_admitted", lambda *_args: False)
+        restricted = write_intake.read(vault, ref=ref, principal=caller)["queued_write"]
         with pytest.raises(OpError) as unchecked:
             write_intake.dismiss(vault, ref)
     finally:
@@ -3048,12 +3061,71 @@ def test_a_partly_stored_batch_whose_retry_crashes_past_its_commit_gate_still_na
         "SAVE_INCOMPLETE", "MUTATION_OUTCOME_UNKNOWN", True)
     assert [(file["file_id"], file["outcome"], file.get("code")) for file in failed["error"].get("files", [])] == [
         (f"file-{n}", "stored", None) for n in range(3)] + [
-        (f"file-{n}", "failed", "MUTATION_OUTCOME_UNKNOWN") for n in range(3, 8)]
-    assert all("could not confirm" in file["reason"] for file in failed["error"]["files"][3:])
-    assert failed["error"]["unapplied"] == {"count": 5, "positions": [3, 4, 5, 6, 7]}
+        (f"file-{n}", "failed", "MUTATION_OUTCOME_UNKNOWN") for n in range(3, 7)] + [
+        ("file-7", "failed", "SOURCE_FETCH_FAILED")]
+    assert all("could not confirm" in file["reason"] for file in failed["error"]["files"][3:7])
+    assert failed["error"]["unconfirmed"] == {"count": 4, "positions": [3, 4, 5, 6]}
+    assert failed["error"]["unapplied"] == {"count": 1, "positions": [7]}
     assert summary.startswith("Partly saved: 3 of 8 files are stored. The service could not confirm the rest.")
+    assert (restricted["committed"], restricted["error"]) == (
+        True, {"code": "SAVE_INCOMPLETE", "cause": "MUTATION_OUTCOME_UNKNOWN"})
     # The unconfirmed files may have landed, so dismissing the receipt still asks for a check first.
     assert unchecked.value.code == "QUEUED_WRITE_EFFECT_RETAINED", unchecked.value
+    assert sorted(path.read_bytes() for path in vault.rglob("*.bin")) == sorted(
+        f"figures of file-{n}".encode() for n in range(3))
+
+
+def test_a_partly_stored_batch_whose_retry_fails_before_its_commit_gate_names_the_rest_as_not_stored(
+    vault: Path, tmp_path: Path, managers, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A retry that died before its commit gate wrote nothing, but its refusal left `committed` out, so the
+    receipt called each file it sent unconfirmed and told the owner to check files that were never stored."""
+    writer, _holder = managers
+    caller, retry = _remote_owner(tmp_path, monkeypatch)
+    monkeypatch.setenv("EXOMEM_EARLY_WRITE_RECEIPTS", "1")
+    monkeypatch.setattr(write_intake, "FIRST_BACKOFF_SECONDS", 0.2)
+    files = _stage_eight_files(monkeypatch, tmp_path)
+    attempts, commits_this_attempt = [0], [0]
+    real_invoke, real_guard = write_intake.invoke_in_background, writer.absorbing_mutation_guard
+
+    def count_attempts(*args, **kwargs):  # noqa: ANN002, ANN003, ANN202
+        attempts[0] += 1
+        commits_this_attempt[0] = 0
+        return real_invoke(*args, **kwargs)
+
+    @contextmanager
+    def three_files_then_a_fault(vault_root, *, operation, request_id=None):  # noqa: ANN001, ANN202
+        if operation == "capture_source_artifacts_commit":
+            commits_this_attempt[0] += 1
+            if attempts[0] > 1:
+                # The retry dies before its commit gate, with a fault that says nothing about a commit.
+                raise RuntimeError("the worker died before its commit")
+            if commits_this_attempt[0] > 3:
+                raise OpError("MUTATION_BUSY", "the vault boundary is busy", "Retry shortly.",
+                              details={"committed": False, "status": "retryable"})
+        with real_guard(vault_root, operation=operation, request_id=request_id) as mutation:
+            yield mutation
+
+    monkeypatch.setattr(write_intake, "invoke_in_background", count_attempts)
+    monkeypatch.setattr(writer, "absorbing_mutation_guard", three_files_then_a_fault)
+    write_intake.start(vault)
+    try:
+        receipt = _accept_capture(vault, caller, retry, {
+            "title": "Quarterly figures", "source_type": "research-report", "files": files,
+        })
+        ref = receipt["queued_write"]["ref"]
+        failed = _wait_for_state(vault, ref, "failed")
+        write_intake.dismiss(vault, ref)
+    finally:
+        write_intake.stop(vault)
+    assert (failed["error"]["code"], failed["error"]["committed"]) == ("SAVE_INCOMPLETE", True)
+    assert failed["error"]["cause"] != "MUTATION_OUTCOME_UNKNOWN"
+    assert [(file["file_id"], file["outcome"]) for file in failed["error"]["files"]] == [
+        (f"file-{n}", "stored") for n in range(3)] + [(f"file-{n}", "failed") for n in range(3, 8)]
+    assert all("was not stored" in file["reason"] and file["code"] != "MUTATION_OUTCOME_UNKNOWN"
+               for file in failed["error"]["files"][3:])
+    assert failed["error"]["unapplied"] == {"count": 5, "positions": [3, 4, 5, 6, 7]}
+    assert "unconfirmed" not in failed["error"]
     assert sorted(path.read_bytes() for path in vault.rglob("*.bin")) == sorted(
         f"figures of file-{n}".encode() for n in range(3))
 
