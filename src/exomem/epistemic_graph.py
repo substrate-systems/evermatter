@@ -10900,10 +10900,11 @@ class EpistemicGraphIndex:
         fan-in that grows with the vault, so the read seeks past withheld rows
         until it has one edge more than the bound, within the request's read
         budget. `truncated`, when given, receives each seed whose derived edges
-        went past the bound, or whose seek the budget stopped. Find ranking,
-        find's graph hits and referent corroboration read only what pages wrote,
-        so they keep the default; a reader that serves each edge with its origin
-        asks for as many as it can serve.
+        went past the bound, or, for a read without `keep`, whose seek the
+        budget stopped. Find ranking, find's graph hits and referent
+        corroboration read only what pages wrote, so they keep the default; a
+        reader that serves each edge with its origin asks for as many as it can
+        serve.
         """
         from .vault_store import read as store_read
 
@@ -11008,7 +11009,11 @@ class EpistemicGraphIndex:
                     )
                     for seek_key, found_rows in found.items():
                         batches[direction].extend(found_rows)
-                        if truncated is not None and (len(found_rows) > derived_per_seed or seek_key in stopped):
+                        # A budget stop marks only an unrestricted read: for a restricted one, it would tell
+                        # that withheld mentions came first.
+                        if truncated is not None and (
+                            len(found_rows) > derived_per_seed or (seek_key in stopped and keep is None)
+                        ):
                             truncated.add(seed_of[seek_key])
             positioned = _neighbor_rows(
                 None if keep is None else view, seed_rel_by_key, batches
