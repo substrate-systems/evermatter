@@ -64,7 +64,7 @@ The write-intake seam SHALL record every synchronous outcome of a covered save, 
 
 ### Requirement: Covered operations declare custody, effect and targets as data
 
-Each covered operation SHALL declare on its operation entry that it keeps its input, its effect kind (`create`, `append` or `update`) and its target fields. An `update` entry SHALL also declare its guard argument and how its value is read. The service SHALL derive the covered saves, their target keys, their target check and the redeem guard from those entries, with no second list of commands, kinds, fields or guards in code.
+Each covered operation SHALL declare on its operation entry that it keeps its input, its effect kind (`create`, `append` or `update`) and its target fields. An `update` entry SHALL also declare each guard argument as a path, with how its value is read. The service SHALL derive the covered saves, their target keys, their target check and the redeem guard from those entries, with no second list of commands, kinds, fields or guards in code.
 
 #### Scenario: An operation entry decides custody
 
@@ -74,8 +74,8 @@ Each covered operation SHALL declare on its operation entry that it keeps its in
 
 #### Scenario: An operation entry decides which argument guards a redeem
 
-- **WHEN** a covered `update` entry declares `expected_hash` as its guard, read as a page's content hash
-- **THEN** a redeem of that operation's kept row writes the recorded content hash into `expected_hash`
+- **WHEN** a covered `update` entry declares the path `operation.expected_hash` as its guard, read as a page's content hash
+- **THEN** a redeem of that operation's kept row writes the recorded content hash into `operation.expected_hash`
 - **AND** no code outside the entry names that operation for the redeem guard
 
 #### Scenario: An operation entry decides how its target is checked
@@ -461,7 +461,7 @@ Only one redeem of a row SHALL run at a time, under an identity derived from the
 
 ### Requirement: A redeemed edit applies only to the version it was kept on
 
-An `update` row SHALL record its resolved target and guard value when kept or failed. A redeem resolving to that row SHALL send the value in the entry's guard argument unless the overrides send one; one resolving to another row SHALL bind its current version. When the target changed, or no value was recorded and it exists, the redeem SHALL write nothing, keep the row, say a new edit closes it, and show the current values of its fields that the target's read decision and egress filter pass.
+An `update` row SHALL record its resolved target and guard values. A redeem resolving to that row SHALL send them in the entry's guard paths, or check them before dispatch if the leaf has none; one resolving elsewhere SHALL bind that row's current version. When the target changed, overrides change a guard, or none was recorded while it exists, it SHALL write nothing, keep the row, say a new edit closes it, name no leaf retry, and show current values its read decision and egress filter pass.
 
 #### Scenario: A redeem of an edit whose target changed refuses
 
@@ -488,6 +488,20 @@ An `update` row SHALL record its resolved target and guard value when kept or fa
 - **WHEN** the redeem's overrides name a different row than the kept edit's
 - **THEN** the redeem binds that row's current version and commits as a new edit would
 - **AND** the kept row stays
+
+#### Scenario: Overrides that send another guard value are refused
+
+- **WHEN** a kept `edit_record` named its row by a versioned id, and another save changed the row since
+- **AND** the redeem's overrides send the row's current versioned id
+- **THEN** the redeem writes nothing and says that the row changed after the save was kept and that a new edit closes the kept row
+- **AND** the reply does not tell the agent to retry with the current id
+
+#### Scenario: A coarse guard refuses after any change in its collection
+
+- **WHEN** a kept `bulk_upsert` holds its `expected_container_hash`
+- **AND** another save changed a different row of that collection since
+- **THEN** the redeem writes nothing and shows the refusal for a changed target
+- **AND** a new `bulk_upsert` to that collection that commits supersedes the kept row
 
 #### Scenario: A withheld field is named without its value
 
@@ -702,6 +716,22 @@ Each caller scope (client binding plus login family) SHALL have kept caps of 64 
 
 - **WHEN** a covered save with more than 4 MiB of arguments is refused
 - **THEN** the reply says that the input was not kept because it is too large to keep
+
+### Requirement: Kept, crash and outcome-unknown rows count in the kept caps
+
+Every `kept` row, sweep crash row, outcome-unknown row and `failed` row that a `not_landed` settlement leaves SHALL count in the kept caps while it holds arguments. A queued save that fails in the drainer SHALL keep its arguments outside them. A crash or outcome-unknown row that meets a full cap SHALL still be written, without its arguments, and SHALL say that the input was not kept. Rows that count in the kept caps SHALL charge nothing to the admission totals.
+
+#### Scenario: An outcome-unknown row at a full cap keeps its outcome but not its input
+
+- **WHEN** a scope has reached its kept byte cap
+- **AND** a covered save of that scope ends with an unknown outcome
+- **THEN** the intake holds an outcome-unknown row for it with no arguments
+- **AND** the row says that the input was not kept
+
+#### Scenario: Kept rows leave room for queueing in early receipts mode
+
+- **WHEN** early receipts mode is on and the kept rows fill the cell's byte cap
+- **THEN** the admission totals do not include them, and an eligible busy save still queues
 
 ### Requirement: The owner hears when kept saves are full
 
