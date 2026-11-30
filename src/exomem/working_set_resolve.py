@@ -42,6 +42,7 @@ from .working_set_index import (
     subject_text,
     tokens_of,
 )
+from .working_set_kinship import NO_REACH, Kinship
 
 #: The closed evidence vocabulary. Order is the reporting order.
 EVIDENCE_KINDS: tuple[str, ...] = (
@@ -457,6 +458,9 @@ class AnchorFacts:
     #: casefolded; empty for every other kind and for an entity that declares
     #: none.
     entity_type: str = ""
+    #: An entity page's own `relationship` value, folded; empty when it declares none.
+    #: Relative to the vault's owner, and read only through `working_set_kinship`.
+    relationship: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -481,6 +485,12 @@ class CandidateFacts:
     #: second competing sense, and telling the two apart needs the actual
     #: matched phrase text, not just the fact that `exact_alias` fired.
     exact_alias_phrases: frozenset[str] = frozenset()
+    #: The tokens of the names the turn spelled, when they are not simply the
+    #: tokens of `exact_alias_phrases`: an owner-marked role phrase ("my
+    #: mother") spells the role form's tokens only, never the marker, so two
+    #: marked relatives that share "my" stay apart. `None` means the phrases'
+    #: own tokens (`spelled_tokens_of`). Never serialised.
+    spelled_tokens: frozenset[str] | None = None
     #: The anchor's own authored name terms the turn shared, when that shared
     #: set is what earned its `lexical_overlap` or `rare_term`. Never
     #: serialised into a packet; `resolve` reads it to tell a qualifier that
@@ -538,6 +548,7 @@ class ResolvedAnchor:
     exact_alias_phrases: frozenset[str] = frozenset()
     #: Carried over from `CandidateFacts` for `resolve`'s own use, and, like
     #: `exact_alias_phrases`, never serialised.
+    spelled_tokens: frozenset[str] | None = None
     name_contact: frozenset[str] = frozenset()
     name_span: tuple[int, int] | None = None
     name_spans: tuple[tuple[int, int], ...] | None = None
@@ -1502,6 +1513,7 @@ def candidates_for(
     row_lexicons: Mapping[str, RowLexicon] | None = None,
     retrieval_without: Callable[[frozenset[str], frozenset[str]], frozenset[str]] | None = None,
     checkpoint: Callable[[], None] | None = None,
+    kinship: Kinship | None = None,
 ) -> tuple[CandidateFacts, ...]:
     """Assemble categorical evidence for every anchor this turn can reach.
 
@@ -1519,6 +1531,12 @@ def candidates_for(
     `row_lexicons` (anchor id -> `row_lexicon(row)`) lets a caller matching
     several turns against the same rows derive each row's names once
     (`candidates_for_each`); without it each row is derived here.
+
+    `kinship` is the owner's role lexicon (`working_set_kinship`), given only
+    to the owner's request. A role phrase the turn spelled names the
+    anchors that hold its role: one holder gets `exact_alias`, several each
+    get `rare_term` and no name contact, so the role alone resolves none of
+    them. The phrase joins the anchor's names only, never its name terms.
 
     `term_anchor_counts` is the index's title/alias term -> anchor-count table
     (`WorkingSetIndex.term_anchor_counts()`), the structure `rare_term`'s
@@ -1604,13 +1622,18 @@ def candidates_for(
         analysis, rows, (lexicon_of(row) for row in rows), stopwords
     )
     turn_terms_folded -= half_terms
+    # The role phrases the turn spelled, by holder. A phrase one entity alone holds is
+    # its spelled name like any alias; a role several hold is a lead on each of them.
+    role_reach = kinship.reach(phrases) if kinship else NO_REACH
     # A word that is a whole name of ANY anchor is a name for every anchor it
     # reaches: two people share a first name, and only one is stored under it.
     whole_names: set[str] = set()
     for row_number, row in enumerate(rows):
         check_at(row_number)
         whole_names.update(lexicon_of(row).whole_name_terms)
-        matched = _exact_alias_phrases(lexicon_of(row), phrases, consumed_words)
+        matched = _exact_alias_phrases(lexicon_of(row), phrases, consumed_words) | role_reach.sole.get(
+            row.anchor_id, frozenset()
+        )
         row_exact_phrases[row.anchor_id] = matched
         positions: set[int] = set()
         for phrase in matched:
@@ -1649,6 +1672,7 @@ def candidates_for(
         check_at(row_number)
         evidence: set[str] = set()
         matched_phrases = row_exact_phrases[row.anchor_id]
+        sole_roles = role_reach.sole.get(row.anchor_id, frozenset())
         if matched_phrases:
             evidence.add("exact_alias")
         # `lexical_overlap` and `rare_term` are mutually exclusive on one
@@ -1736,6 +1760,21 @@ def candidates_for(
                         not matched_phrases
                         and not shared_name & whole_names
                     )
+        # Several entities hold the role the turn spelled: each is a weak lead and none is
+        # the one meant. No name contact, so none joins a bare-name group, and its recall hit
+        # is a second fact only without the role's own words (the dependence check below).
+        shared_roles = role_reach.shared.get(row.anchor_id, frozenset())
+        role_words = (
+            frozenset(
+                folded
+                for word in kinship.words(shared_roles)
+                if (folded := _fold_lexical_term(word)) is not None
+            )
+            if shared_roles and kinship
+            else frozenset()
+        )
+        if shared_roles:
+            evidence.add("rare_term")
         # An unspaced script writes a name inside a run of words, never as a
         # token of its own: containment is its `rare_term` (design §6.3),
         # never `exact_alias`, and like any `rare_term` it needs a second,
@@ -1762,8 +1801,11 @@ def candidates_for(
         # Require two remaining content units without that term's stems;
         # casing cannot establish independence or decide the caller's intent.
         if row.path and row.path in retrieval_paths:
-            if partial_name_contact:
-                dependent[row.anchor_id] = (row.path, shared_name)
+            if partial_name_contact or role_words:
+                dependent[row.anchor_id] = (
+                    row.path,
+                    (shared_name if partial_name_contact else frozenset()) | role_words,
+                )
             else:
                 evidence.add("retrieval")
         # Qualifiers, applied only to an anchor the turn already reached. An
@@ -1805,6 +1847,12 @@ def candidates_for(
                 anchor_neighbourhood=row.anchor_neighbourhood,
                 evidence=frozenset(evidence),
                 exact_alias_phrases=matched_phrases,
+                spelled_tokens=(
+                    frozenset(token for phrase in matched_phrases - sole_roles for token in phrase.split())
+                    | kinship.words(sole_roles)
+                    if sole_roles and kinship
+                    else None
+                ),
                 name_contact=name_contact,
                 name_span=name_span,
                 name_spans=name_spans,
@@ -1861,12 +1909,18 @@ _WORDLESS_CONTACT_ARGUMENTS = (
 
 
 def _row_may_be_named(
-    lexicon: RowLexicon, terms: frozenset[str], phrases: frozenset[str], runs: bool
+    lexicon: RowLexicon,
+    terms: frozenset[str],
+    phrases: frozenset[str],
+    runs: bool,
+    *,
+    role: bool = False,
 ) -> bool:
     """Could any analysis whose folded terms and phrases are these reach the
     row by its words? A superset test: every row `candidates_for` could
-    return, or read another row's consumption from, passes it."""
-    if lexicon.names & phrases or lexicon.name_terms & terms:
+    return, or read another row's consumption from, passes it. `role` says
+    the turn spelled a role phrase (`working_set_kinship`) that names the row."""
+    if lexicon.names & phrases or role or lexicon.name_terms & terms:
         return True
     return runs and any(len(name) >= 2 and _continua_class(name) for name in lexicon.names)
 
@@ -1877,13 +1931,16 @@ def _rows_maybe_named(
     terms: frozenset[str],
     phrases: frozenset[str],
     runs: bool,
+    kinship: Kinship | None = None,
 ) -> list[tuple[AnchorFacts, RowLexicon]]:
     """Each row that passes `_row_may_be_named` for these words, with its
     lexicon (from `known` when supplied), derived once per row."""
+    reach = kinship.reach(phrases) if kinship else NO_REACH
     reachable: list[tuple[AnchorFacts, RowLexicon]] = []
     for row in rows:
         lexicon = known.get(row.anchor_id) or row_lexicon(row)
-        if _row_may_be_named(lexicon, terms, phrases, runs):
+        role = row.anchor_id in reach.sole or row.anchor_id in reach.shared
+        if _row_may_be_named(lexicon, terms, phrases, runs, role=role):
             reachable.append((row, lexicon))
     return reachable
 
@@ -1913,6 +1970,7 @@ def candidates_for_each(
         frozenset().union(*(_turn_terms_folded(analysis, stopwords) for analysis in analyses)),
         frozenset().union(*(_turn_phrases(analysis, stopwords) for analysis in analyses)),
         runs,
+        keywords.get("kinship"),
     )
     named = [row for row, _lexicon in reachable]
     lexicons = {row.anchor_id: lexicon for row, lexicon in reachable}
@@ -1929,6 +1987,7 @@ def entry_named_anchors(
     stopwords: frozenset[str] = _STOPWORDS,
     config: RankingConfig | None = None,
     vocabulary_rows: Sequence[AnchorFacts] | None = None,
+    kinship: Kinship | None = None,
 ) -> frozenset[str]:
     """The ids of the rows ANY analysis reaches by `exact_alias` or
     `lexical_overlap` -- exactly the anchors `candidates_for` would return with
@@ -1940,6 +1999,8 @@ def entry_named_anchors(
     A caller that matches only some rows passes the whole catalogue as
     `vocabulary_rows`: the longer word that consumes a half or a head
     (`_consumed_turn_words`) may belong to a row it does not match.
+
+    A role phrase one entity alone holds names it (`kinship`); a shared role names none.
     """
     if not analyses:
         return frozenset()
@@ -1958,6 +2019,7 @@ def entry_named_anchors(
         frozenset().union(*(terms for terms, _phrases in worded)),
         frozenset().union(*(phrases for _terms, phrases in worded)),
         runs=False,
+        kinship=kinship,
     )
     vocabulary = rows if vocabulary_rows is None else vocabulary_rows
     known = row_lexicons or {}
@@ -1970,13 +2032,15 @@ def entry_named_anchors(
             stopwords,
         )
         entries.append((terms - half_terms, phrases, consumed))
+    reaches = [kinship.reach(phrases) if kinship else NO_REACH for _terms, phrases, _consumed in entries]
     return frozenset(
         row.anchor_id
         for row, lexicon in reachable
         if any(
             _exact_alias_phrases(lexicon, phrases, consumed)
+            or row.anchor_id in reach.sole
             or _lexical_overlap(terms & lexicon.terms, terms & lexicon.name_terms, min_terms)
-            for terms, phrases, consumed in entries
+            for (terms, phrases, consumed), reach in zip(entries, reaches, strict=True)
         )
     )
 
@@ -2307,7 +2371,7 @@ def _contact_terms(item: CandidateFacts) -> frozenset[str]:
 
     Alias phrases are split and folded with `_fold_lexical_term`, the fold `name_contact` already carries.
     """
-    phrase_words = (_fold_lexical_term(word) for phrase in item.exact_alias_phrases for word in phrase.lower().split())
+    phrase_words = (_fold_lexical_term(word.lower()) for word in spelled_tokens_of(item))
     return item.name_contact | frozenset(word for word in phrase_words if word)
 
 
@@ -2853,6 +2917,7 @@ def resolve(
                 neighbourhood=candidate.neighbourhood,
                 anchor_neighbourhood=candidate.anchor_neighbourhood,
                 exact_alias_phrases=candidate.exact_alias_phrases,
+                spelled_tokens=candidate.spelled_tokens,
                 name_contact=candidate.name_contact,
                 name_span=candidate.name_span,
                 name_spans=candidate.name_spans,
@@ -3184,11 +3249,19 @@ def _competing_groups(
     return tuple(groups)
 
 
-def _spelled_tokens(anchor: ResolvedAnchor) -> frozenset[str]:
-    """The tokens of every phrase the turn spelled this anchor's own name by."""
+def spelled_tokens_of(anchor: CandidateFacts | ResolvedAnchor) -> frozenset[str]:
+    """The tokens of every phrase the turn spelled this anchor's own name by.
+
+    A role phrase's marker is not one (`CandidateFacts.spelled_tokens`)."""
+    if anchor.spelled_tokens is not None:
+        return anchor.spelled_tokens
     return frozenset(
         token for phrase in anchor.exact_alias_phrases for token in phrase.split()
     )
+
+
+def _spelled_tokens(anchor: ResolvedAnchor) -> frozenset[str]:
+    return spelled_tokens_of(anchor)
 
 
 def _without_named_apart(group: Sequence[ResolvedAnchor]) -> list[ResolvedAnchor]:
@@ -3256,6 +3329,7 @@ def facts_from_rows(rows: Iterable[Any]) -> tuple[AnchorFacts, ...]:
             neighbourhood=row.neighbourhood,
             anchor_neighbourhood=row.anchor_neighbourhood,
             entity_type=str(getattr(row, "entity_type", "") or ""),
+            relationship=str(getattr(row, "relationship", "") or ""),
         )
         for row in rows
     )

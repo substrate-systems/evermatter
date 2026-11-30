@@ -72,6 +72,7 @@ from . import (
     working_set_conversation,
     working_set_heat,
     working_set_index,
+    working_set_kinship,
     working_set_resolve,
 )
 from .activation_result import DISABLED, UNAVAILABLE
@@ -350,6 +351,7 @@ def cache_key(
     heat_digest: str = "",
 
     conventions_turn_hash: str = "",
+    kinship_digest: str = "none",
 
 ) -> tuple:
     """The packet identity.
@@ -393,6 +395,10 @@ def cache_key(
     index generation nor `conventions_hash`, which the continuity token
     carries: a learned cue strands no conversation.
 
+    `kinship_digest` is the identity of the relationship roles the owner's role
+    phrases ("my mother") read (`working_set_kinship.digest`), and `none` for
+    anyone else. An overlay edit changes it and no index, so it joins the key.
+
     """
     return (
         # Currency and weak-state ages change at midnight without a vault write.
@@ -411,6 +417,7 @@ def cache_key(
         str(heat_digest),
 
         str(conventions_turn_hash),
+        str(kinship_digest),
 
     )
 
@@ -3062,6 +3069,7 @@ def serve(
         continuity_refs=continuity_refs,
         heat_digest=heat_digest,
         conventions_turn_hash=conventions_registry.turn_hash,
+        kinship_digest=working_set_kinship.digest(root),
     )
     # A reader other than the owner resolves anchors over its own view
     # (`working_set_resolve.audience_view`), so its packet is neither served

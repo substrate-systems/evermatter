@@ -54,6 +54,7 @@ from . import (
     working_set_currency,
     working_set_heat,
     working_set_index,
+    working_set_kinship,
     working_set_resolve,
     working_set_state,
 )
@@ -5270,6 +5271,15 @@ def _compile_packet(
         # silently narrow an overridden packet to the anchor kind's default roles.
         analysis = working_set_resolve.analyze_turn(turn, vocabulary=conventions.referential)
         rows = working_set_resolve.facts_from_rows(index.anchors())
+        # The owner's relatives by role ("my mother"): counted over the whole catalogue, and
+        # only for the owner, whom "my" names (`working_set_kinship`).
+        kinship = (
+            working_set_kinship.lexicon(
+                root, rows, markers=conventions.owner_markers, index_token=index_token
+            )
+            if visible is None
+            else None
+        )
 
         # This is a whole-index count, so only the owner may see it; one
         # rejected name on a withheld page must look like no such page.
@@ -5374,6 +5384,7 @@ def _compile_packet(
                     row_lexicons=row_lexicons,
                     retrieval_without=retrieval_without if retrieval_paths else None,
                     checkpoint=lambda: budget_checkpoint("working_set.resolve"),
+                    kinship=kinship,
                 )
 
             candidates = _candidates(rows)
@@ -5441,6 +5452,7 @@ def _compile_packet(
                 term_anchor_counts=term_counts,
                 stopwords=conventions.stopwords,
                 rare_term_max_anchors=conventions.rare_term_max_anchors,
+                kinship=kinship,
             )
         if _origins is not None:
             by_id = {row.anchor_id: row for row in rows}

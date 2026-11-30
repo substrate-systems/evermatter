@@ -105,6 +105,7 @@ def classify(
     recent: Iterable[str],
     stopwords: frozenset[str],
     filler: frozenset[str],
+    kinship: Any | None = None,
 ) -> Observation:
     """Classify one admitted pick. No I/O: every input is already in hand.
 
@@ -139,7 +140,8 @@ def classify(
         # With one row, R2's consumption test cannot fire, which could only
         # find MORE contact, so the sensor errs toward silence.
         candidates = working_set_resolve.candidates_for(
-            analysis, (row,), term_anchor_counts=term_anchor_counts, stopwords=stopwords
+            analysis, (row,), term_anchor_counts=term_anchor_counts, stopwords=stopwords,
+            kinship=kinship,
         )
         worded = any(
             set(candidate.evidence) & working_set_resolve.WORDED_CONTACT_KINDS
@@ -482,6 +484,7 @@ def observe_pick(
         working_set,
         working_set_heat,
         working_set_index,
+        working_set_kinship,
         working_set_resolve,
     )
 
@@ -501,7 +504,7 @@ def observe_pick(
         conventions = registry.conventions
         analysis = working_set_resolve.analyze_turn(turn, vocabulary=conventions.referential)
         index = working_set_index.WorkingSetIndex(Path(vault_root))
-        rows = working_set_resolve.facts_from_rows(index.anchors())
+        rows = full_rows = working_set_resolve.facts_from_rows(index.anchors())
         visible = working_set._reader_view(Path(vault_root), purpose)
         counts = index.term_anchor_counts() if not analysis.referential else {}
         if visible is not None:
@@ -512,6 +515,14 @@ def observe_pick(
                 analysis, rows, counts, visible
             )
         row = next((item for item in rows if item.path == chosen_path), None)
+        # The turn may have named the pick as the owner's relative ("my mother").
+        kinship = (
+            working_set_kinship.lexicon(
+                Path(vault_root), full_rows, markers=conventions.owner_markers, index_token=index.token()
+            )
+            if visible is None
+            else None
+        )
         leads = working_set_heat.leading(profile, attribution=attribution, for_referent=True)
         leading = working_set_heat.members(leads, limit=working_set.HOT_PROFILE_K).paths
         recent = [
@@ -529,6 +540,7 @@ def observe_pick(
             recent=recent,
             stopwords=conventions.stopwords,
             filler=conventions.referential_filler,
+            kinship=kinship,
         )
         if observation.klass not in {"naming", "cue"}:
             return None
