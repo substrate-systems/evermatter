@@ -110,6 +110,10 @@ _DEFAULT_INTAKE_WAIT_SECONDS = 2.0
 #: How long retryable refusals may hold the save at the head of the queue, and every save behind it, before it
 #: fails with its input kept (operator decision, 2026-11-30).
 _DEFAULT_HEAD_WAIT_SECONDS = 30 * 60.0
+#: What a receipt says of a file that the boundary refused in a partly stored batch, while the service retries it
+#: and after the head wait ended its retries.
+_RETRYING_FILE_REASON = "The boundary was busy; this file is not stored yet. The service retries it on this receipt."
+_GAVE_UP_FILE_REASON = "The boundary stayed busy; this file was not stored. Send it again in a new save."
 _DISMISS_RECLAIM_LOCK_SECONDS = 1.0
 _MAX_INTAKE_WAIT_SECONDS = 600.0
 _STORE_TIMEOUT_SECONDS = 5.0
@@ -589,6 +593,9 @@ class _Claim:
     #: The dispatcher identity of an identical claim that was still executing when this save was accepted.
     #: The replay settles through it, so it returns that claim's terminal and never writes a second time.
     replay_key: str | None = None
+    #: The reply of an earlier replay of this attached Source batch that stored some files while the boundary
+    #: refused others. The next replay commits only the refused files and carries the stored outcomes.
+    progress: dict[str, Any] | None = None
 
 
 @dataclass
@@ -1370,6 +1377,15 @@ def _decoded(
     return arguments, principal, surface, inputs
 
 
+def _progress(row: sqlite3.Row) -> dict[str, Any] | None:
+    # An open attached Source row keeps the files that an earlier replay stored in `outcome`; settlement overwrites it.
+    try:
+        progress = json.loads(row["outcome"]) if row["outcome"] else None
+    except ValueError:
+        return None
+    return progress if isinstance(progress, dict) else None
+
+
 def _unproved_replay_effect() -> OpError:
     return OpError(
         write_intake_access.UNKNOWN_EFFECT, "the service could not prove the queued save's commit outcome",
@@ -1446,6 +1462,7 @@ def _claim_head(vault_root: Path) -> _Claim | float | None:
                     commit_reached=bool(row["commit_reached"]) and generation == row["generation"],
                     inputs=inputs,
                     replay_key=row["replay_key"] if "replay_key" in row.keys() else None,
+                    progress=_progress(row) if inputs is not None else None,
                 )
                 break
     except FileNotFoundError:
@@ -1477,7 +1494,13 @@ def _apply_in_context(
     vault_root: Path, claim: _Claim, stop: threading.Event | None = None, head_wait: _HeadWait | None = None,
 ) -> None:
     outcome = _replay(vault_root, claim, stop=stop)
-    if outcome[0] == APPLIED:
+    if outcome[0] == APPLIED and (busy := _busy_source_files(claim, outcome[1])):
+        progress = _source_progress(outcome[1], busy, _RETRYING_FILE_REASON)
+        if not _with_store_retry(lambda: _requeue_source_rest(vault_root, claim, progress, head_wait=head_wait)):
+            _with_store_retry(lambda: _finish_failed(
+                vault_root, claim, *_gave_up_source_rest(outcome[1], busy), effect_proved=True,
+            ))
+    elif outcome[0] == APPLIED:
         _with_store_retry(lambda: _finish_applied(vault_root, claim, outcome[1]))
         _prune_applied(vault_root)
     elif outcome[0] == QUEUED:
@@ -1485,6 +1508,57 @@ def _apply_in_context(
             _with_store_retry(lambda: _finish_gave_up(vault_root, claim, outcome[1]))
     else:
         _with_store_retry(lambda: _finish_failed(vault_root, claim, *outcome[1:]))
+
+
+def _busy_source_files(claim: _Claim, result: Any) -> list[int]:
+    """The positions of kept files that the boundary refused in a Source reply that names every requested file."""
+    if claim.inputs is None or not isinstance(result, Mapping):
+        return []
+    requested, files = claim.arguments.get("files"), result.get("files")
+    if not isinstance(requested, list) or not isinstance(files, list) or len(files) != len(requested) or not all(
+        isinstance(file, Mapping) for file in files
+    ):
+        return []
+    kept = {item.get("index") for item in claim.inputs.get("files", ()) if isinstance(item, Mapping)}
+    return [index for index, file in enumerate(files)
+            if index in kept and file.get("outcome") == "failed" and file.get("code") in ACCEPTED_REFUSALS]
+
+
+def _source_progress(result: Mapping[str, Any], busy: Sequence[int], reason: str) -> dict[str, Any]:
+    """The bounded Source reply whose busy files name what happens to them now."""
+    progress = _bounded_outcome(result, attached_source=True)
+    files = [dict(file) for file in progress["files"]]
+    for index in busy:
+        files[index]["reason"] = reason
+    return {**progress, "files": files}
+
+
+def _requeue_source_rest(
+    vault_root: Path, claim: _Claim, progress: Mapping[str, Any], *, head_wait: _HeadWait | None = None,
+) -> bool:
+    """Queue the busy files of a partly stored batch under a new identity; False once the head wait has passed.
+
+    The stored files' identity is settled and their outcomes ride on the row, so the next replay commits only the
+    refused files and never writes a second Source for a stored one. The head wait counts as `_requeue` counts it
+    and follows the save into the new generation, so the batch's partial passes share one wait.
+    """
+    if head_wait is not None and head_wait.held_for(claim) >= head_wait_seconds():
+        return False
+    delay = min(MAX_BACKOFF_SECONDS, FIRST_BACKOFF_SECONDS * 2 ** max(0, claim.attempts - 1))
+    now = time.time()
+    with _write(vault_root) as conn:
+        # A replay key named the identity that just settled; the rest replays under the row's own next identity.
+        settled_key = ", replay_key = NULL" if claim.replay_key is not None else ""
+        moved = conn.execute(
+            "UPDATE intake SET state = ?, owner = NULL, updated_at = ?, next_attempt_at = ?, error_code = ?, "
+            f"outcome = ?, generation = generation + 1, commit_reached = 0{settled_key} "
+            "WHERE id = ? AND state = ? AND generation = ?",
+            (QUEUED, now, now + delay, "MUTATION_BUSY", _report_json(dict(progress)), claim.id, APPLYING,
+             claim.generation),
+        ).rowcount
+    if moved and head_wait is not None:
+        head_wait.follow(claim, claim.generation + 1)
+    return True
 
 
 def _all_source_files_failed(claim: _Claim, result: Any) -> bool:
@@ -1534,9 +1608,9 @@ def _replay(vault_root: Path, claim: _Claim, *, stop: threading.Event | None = N
         else:
             injected = (vault_root,)
         if claim.inputs is not None:
-            from .write_intake_inputs import source_attempt
+            from .write_intake_inputs import remaining_attempt, source_attempt
 
-            stack.enter_context(source_attempt(vault_root, claim.inputs))
+            stack.enter_context(source_attempt(vault_root, remaining_attempt(claim.inputs, claim.progress)))
         try:
             replay.conn = stack.enter_context(_store(vault_root, mode="write"))
         except Exception:  # noqa: BLE001 - without its marker connection the replay waits for the next pass
@@ -1655,6 +1729,14 @@ class _HeadWait:
             self._held = (key, now)
         return now - self._held[1]
 
+    def follow(self, claim: _Claim, generation: int) -> None:
+        """Keep the wait running when the save's own partial retry moves it to `generation`.
+
+        A resend that queues a gave-up save at the tail also takes a new generation, and there the wait starts again.
+        """
+        if self._held is not None and self._held[0] == (claim.id, claim.generation):
+            self._held = ((claim.id, generation), self._held[1])
+
 
 def _requeue(vault_root: Path, claim: _Claim, code: str, *, head_wait: _HeadWait | None = None) -> bool:
     """Queue the claim again after a retryable refusal; False, leaving it applying, once the head wait has passed.
@@ -1685,19 +1767,44 @@ def _finish_gave_up(vault_root: Path, claim: _Claim, code: str) -> None:
         unknown = _unproved_replay_effect()
         _finish_failed(vault_root, claim, unknown.code, unknown.as_public_dict())
         return
+    if claim.progress is not None:
+        # The retry wrote nothing, so the earlier replay's reply is still each file's outcome.
+        _finish_failed(vault_root, claim, *_gave_up_source_rest(claim.progress, _busy_source_files(claim, claim.progress)),
+                       effect_proved=True)
+        return
     # With no effect, the retry binding stays open until the owner dismisses the save, so the text holds after any wait.
     _finish_failed(vault_root, claim, code, _gave_up(code), keep_binding=True)
 
 
 def _gave_up(code: str) -> dict[str, Any]:
     """The failure of a save with no effect that retryable refusals held at the head of the queue past the head wait."""
-    wait = head_wait_seconds()
-    held_for = f"{round(wait / 60)} minute(s)" if wait >= 120 else f"{round(wait)} second(s)"
     return {
         "code": code,
-        "message": f"the service retried this save for {held_for} and gave up so the saves behind it can run",
+        "message": f"the service retried this save for {_head_wait_text()} and gave up so the saves behind it can run",
         "remediation": "Send the same save again once the service is available. It queues again under this reference.",
         "committed": False,
+    }
+
+
+def _head_wait_text() -> str:
+    wait = head_wait_seconds()
+    return f"{round(wait / 60)} minute(s)" if wait >= 120 else f"{round(wait)} second(s)"
+
+
+def _gave_up_source_rest(result: Mapping[str, Any], busy: Sequence[int]) -> tuple[str, dict[str, Any]]:
+    """The failure of a partly stored batch whose busy files the boundary still refused at the end of the head wait."""
+    from .write_intake_inputs import STORED_OUTCOMES
+
+    progress = _source_progress(result, busy, _GAVE_UP_FILE_REASON)
+    stored = sum(1 for file in progress["files"] if file.get("outcome") in STORED_OUTCOMES)
+    return "MUTATION_BUSY", {
+        "code": "MUTATION_BUSY",
+        "message": (f"the service stored {stored} of {len(progress['files'])} files, retried the rest for "
+                    f"{_head_wait_text()} and gave up so the saves behind it can run"),
+        "remediation": ("Send the files that failed again in a new save that names only them. "
+                        "Dismiss this receipt to free the copies it keeps."),
+        "committed": stored > 0,
+        **progress,
     }
 
 
@@ -1762,8 +1869,9 @@ def _prune_applied(vault_root: Path) -> None:
 
 def _finish_failed(
     vault_root: Path, claim: _Claim, code: str, refusal: Mapping[str, Any], rolled_back: bool = False,
-    confirmed_cleanup: bool = False, keep_binding: bool = False,
+    confirmed_cleanup: bool = False, keep_binding: bool = False, *, effect_proved: bool = False,
 ) -> None:
+    """Fail the claim. `rolled_back` and `effect_proved` each say the refusal states the whole effect."""
     now = time.time()
     stored_code = write_intake_access.CONFIRMED_CLEANUP if confirmed_cleanup else code
     with _write(vault_root) as conn:
@@ -1774,8 +1882,8 @@ def _finish_failed(
             "origin_ttl = CASE WHEN ? AND origin IS NOT NULL THEN 1e999 ELSE origin_ttl END, "
             "finished_at = ? WHERE id = ? AND state = ? AND generation = ? "
             f"RETURNING {write_intake_access.retry_deadline_sql()}",
-            (FAILED, stored_code, _report_json(dict(refusal)), now, rolled_back, keep_binding, now, claim.id, APPLYING,
-             claim.generation),
+            (FAILED, stored_code, _report_json(dict(refusal)), now, rolled_back or effect_proved, keep_binding, now,
+             claim.id, APPLYING, claim.generation),
         ).fetchone()
     if finished is None:
         log.warning("write intake dropped a stale finish of %s", claim.id)
@@ -3205,6 +3313,9 @@ def _view(
         view["position"] = position
         if row["error_code"]:
             view["last_wait_reason"] = row["error_code"]
+        if full and details and row["outcome"] is not None:
+            # A partly stored Source batch: the files stored so far, and the ones the service still retries.
+            view["outcome"] = json.loads(row["outcome"])
     if row["state"] == FAILED:
         if row["unresolved_effect"]:
             unknown = row["error_code"] == write_intake_access.UNKNOWN_EFFECT
@@ -3232,6 +3343,16 @@ def _view(
     if full and details and row["arguments"] is not None:
         view["arguments"] = json.loads(row["arguments"])
     return view
+
+
+def _stored_files(outcome: Any) -> tuple[int, int] | None:
+    """How many of a Source reply's files are stored, and of how many, when the reply names each file."""
+    from .write_intake_inputs import STORED_OUTCOMES
+
+    files = outcome.get("files") if isinstance(outcome, Mapping) else None
+    if not isinstance(files, list) or not all(isinstance(file, Mapping) for file in files):
+        return None
+    return sum(1 for file in files if file.get("outcome") in STORED_OUTCOMES), len(files)
 
 
 def _summary_line(state_counts: Mapping[str, int]) -> str:
@@ -3696,6 +3817,12 @@ def read(
         summary = summaries[view["state"]]
         if view["state"] == QUEUED and row["commit_reached"]:
             summary = "Accepted. The commit is unconfirmed."
+        progress = _stored_files(view.get("outcome") if view["state"] != FAILED else view.get("error"))
+        if progress is not None and view["state"] in _OPEN_STATES:
+            summary = f"Partly saved: {progress[0]} of {progress[1]} files are stored. The service retries the rest."
+        elif progress is not None and view["state"] == FAILED and view.get("error", {}).get("committed") is True:
+            summary = (f"Partly saved: {progress[0]} of {progress[1]} files are stored. "
+                       "Send the failed files again; dismiss this receipt to free the copies it keeps.")
         outcome = view.get("outcome")
         if view["state"] == APPLIED and isinstance(outcome, dict) and outcome.get("mutated") is False:
             summary = "The queued save completed without making a new change. Check its result below."

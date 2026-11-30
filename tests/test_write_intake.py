@@ -2580,6 +2580,149 @@ def test_a_failed_sources_kept_file_refuses_an_over_cap_save_until_it_is_dismiss
     assert [path.read_bytes()[:6] for path in vault.rglob("*.bin")] == [b"file-b"]
 
 
+def _stage_eight_files(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[dict[str, str]]:
+    """Stand in for the download of eight distinct caller files; returns their handles."""
+
+    def stage(file, _budget, **_kwargs):  # noqa: ANN001, ANN202
+        content = f"figures of {file['file_id']}".encode()
+        staged = tmp_path / f"staged-{file['file_id']}-{time.monotonic_ns()}.bin"
+        staged.write_bytes(content)
+        return client_artifacts.StagedArtifact(
+            file_id=file["file_id"], path=staged, size=len(content), sha256=hashlib.sha256(content).hexdigest(),
+            content_type="application/octet-stream", filename=f"{file['file_id']}.bin",
+        )
+
+    monkeypatch.setattr(client_artifacts, "stage_artifact", stage)
+    return [{"download_url": f"https://files.example/{n}", "file_id": f"file-{n}"} for n in range(8)]
+
+
+def _hold_from_the_fourth_file(writer: writer_lease.LeaseManager, hold: _Hold, monkeypatch) -> None:
+    """Start `hold` just before the fourth file's commit asks for the boundary, so three files store first."""
+    real_guard = writer.absorbing_mutation_guard
+    commits: list[str] = []
+
+    @contextmanager
+    def guard(vault_root, *, operation, request_id=None):  # noqa: ANN001, ANN202
+        if operation == "capture_source_artifacts_commit":
+            commits.append(operation)
+            if len(commits) == 4:
+                hold.__enter__()
+        with real_guard(vault_root, operation=operation, request_id=request_id) as mutation:
+            yield mutation
+
+    monkeypatch.setattr(writer, "absorbing_mutation_guard", guard)
+
+
+def _accept_capture(vault: Path, caller: RequestPrincipal, retry: str, capture: dict) -> dict:
+    deadline = time.monotonic() + _LAND_SECONDS
+    while True:
+        try:
+            with write_intake.receipt_delivery(managed_receipts=True, source_mode="accept"):
+                return _send(_command("capture_source"), vault, capture, principal=caller, scope=retry,
+                             injected=(schema_module.load_source_schema(vault),))
+        except OpError as error:
+            # While the drainer starts and enrolls its capacity accounting, the queue answers that it cannot
+            # check yet; a client retries those, and only those.
+            unchecked = error.code == "QUEUED_WRITE_STATUS_UNAVAILABLE" or (
+                error.details.get("cause") == "write_intake_capacity_unavailable")
+            if not unchecked or time.monotonic() > deadline:
+                raise
+            time.sleep(0.05)
+
+
+def _kept_original_bytes(vault: Path) -> int:
+    from exomem import write_intake_capacity
+
+    with write_intake._store(vault, mode="read") as reader:
+        return write_intake_capacity.usage(reader).original_bytes
+
+
+def test_an_accepted_batch_retries_its_busy_files_on_its_receipt_until_every_file_is_stored(
+    vault: Path, tmp_path: Path, managers, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A batch that stored three files while the boundary refused five used to settle as applied with five
+    files lost; their outcome lived only in a replay record that expired. Now the receipt keeps each file's
+    outcome, the kept copies stay charged, and the service stores the five once the boundary frees."""
+    writer, holder = managers
+    caller, retry = _remote_owner(tmp_path, monkeypatch)
+    monkeypatch.setenv("EXOMEM_EARLY_WRITE_RECEIPTS", "1")
+    monkeypatch.setenv("EXOMEM_CAPTURE_WAIT_SECONDS", "0.5")
+    monkeypatch.setattr(writer_lease, "_IMPLICIT_RETRY_TTL_SECONDS", 1.0)
+    files = _stage_eight_files(monkeypatch, tmp_path)
+    hold = _Hold(holder, vault)
+    _hold_from_the_fourth_file(writer, hold, monkeypatch)
+
+    write_intake.start(vault)
+    try:
+        receipt = _accept_capture(vault, caller, retry, {
+            "title": "Quarterly figures", "source_type": "research-report", "files": files,
+        })
+        ref = receipt["queued_write"]["ref"]
+        deadline = time.monotonic() + _LAND_SECONDS
+        while not hold.holding.is_set() or "outcome" not in write_intake.read(vault, ref=ref)["queued_write"]:
+            assert time.monotonic() < deadline, "the batch never recorded its first three files"
+            time.sleep(0.1)
+        time.sleep(1.5)  # past the replay window of the call that stored the first three files
+        partly = write_intake.read(vault, ref=ref)
+        assert partly["queued_write"]["state"] in ("queued", "applying"), partly
+        assert partly["user_summary"].startswith("Partly saved: 3 of 8 files are stored.")
+        outcomes = [(file["file_id"], file["outcome"], file.get("code")) for file in partly["queued_write"]["outcome"]["files"]]
+        assert outcomes == [(f"file-{n}", "stored", None) for n in range(3)] + [
+            (f"file-{n}", "failed", "MUTATION_BUSY") for n in range(3, 8)]
+        assert all("retries it" in file["reason"] for file in partly["queued_write"]["outcome"]["files"][3:])
+        assert _kept_original_bytes(vault) >= sum(len(f"figures of file-{n}") for n in range(3, 8))
+        hold.release.set()
+        applied = _wait_for_state(vault, ref, "applied")
+    finally:
+        hold.release.set()
+        write_intake.stop(vault)
+        if hold.thread.ident is not None:
+            hold.thread.join(timeout=_HOLD_SECONDS)
+    assert [file["outcome"] for file in applied["outcome"]["files"]] == ["stored"] * 8
+    kept = sorted(path.read_bytes() for path in vault.rglob("*.bin"))
+    assert kept == sorted(f"figures of file-{n}".encode() for n in range(8))
+
+
+def test_a_partly_stored_batch_fails_with_each_files_outcome_after_the_head_wait_and_dismissal_frees_its_copies(
+    vault: Path, tmp_path: Path, managers, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Without this, a batch whose boundary never freed settled as applied and kept its refused files' copies
+    with no receipt to free them; now it fails naming each file, and its dismissal returns the bytes."""
+    writer, holder = managers
+    caller, retry = _remote_owner(tmp_path, monkeypatch)
+    monkeypatch.setenv("EXOMEM_EARLY_WRITE_RECEIPTS", "1")
+    monkeypatch.setenv("EXOMEM_CAPTURE_WAIT_SECONDS", "0.5")
+    monkeypatch.setenv("EXOMEM_WRITE_INTAKE_HEAD_WAIT_SECONDS", "3")
+    files = _stage_eight_files(monkeypatch, tmp_path)
+    hold = _Hold(holder, vault)
+    _hold_from_the_fourth_file(writer, hold, monkeypatch)
+
+    write_intake.start(vault)
+    try:
+        receipt = _accept_capture(vault, caller, retry, {
+            "title": "Quarterly figures", "source_type": "research-report", "files": files,
+        })
+        ref = receipt["queued_write"]["ref"]
+        failed = _wait_for_state(vault, ref, "failed")
+        summary = write_intake.read(vault, ref=ref)["user_summary"]
+        assert _kept_original_bytes(vault) >= sum(len(f"figures of file-{n}") for n in range(3, 8))
+        write_intake.dismiss(vault, ref)
+        reclaimed = _kept_original_bytes(vault)
+    finally:
+        hold.release.set()
+        write_intake.stop(vault)
+        if hold.thread.ident is not None:
+            hold.thread.join(timeout=_HOLD_SECONDS)
+    assert failed["error"]["committed"] is True
+    assert [(file["file_id"], file["outcome"]) for file in failed["error"]["files"]] == [
+        (f"file-{n}", "stored") for n in range(3)] + [(f"file-{n}", "failed") for n in range(3, 8)]
+    assert all("Send it again" in file["reason"] for file in failed["error"]["files"][3:])
+    assert summary.startswith("Partly saved: 3 of 8 files are stored. Send the failed files again")
+    assert reclaimed == 0
+    assert sorted(path.read_bytes() for path in vault.rglob("*.bin")) == sorted(
+        f"figures of file-{n}".encode() for n in range(3))
+
+
 def test_a_file_capture_past_its_call_time_commits_with_the_file_it_fetched(
     vault: Path, managers, drainer, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
