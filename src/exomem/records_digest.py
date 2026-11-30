@@ -509,9 +509,10 @@ def _attach(packet: dict[str, Any], items: list[_Item], settings: _Settings, now
     listed = items[:MAX_LISTED]
     omitted = len(items) - len(listed)
     forms = [_forms(item, now, settings) for item in listed]
-    # The frame at its widest: the key, a state, a reason and the count of everything left out.
-    spent = len(f'"{KEY}":,') + len(_compact({"state": "unavailable", "reason": _BLOCK_UNAVAILABLE, "entries": [],
-                                              "omitted": len(items)}))
+    # The frame at its widest for this block: the key, the reason of the state that carries the longest one, and the
+    # count of everything left out. A skipped block's reason is longer than an unavailable block's.
+    frame = {"state": "skipped", "reason": _BLOCK_SKIPPED} if skipped else {"state": "unavailable", "reason": _BLOCK_UNAVAILABLE}
+    spent = len(f'"{KEY}":,') + len(_compact({**frame, "entries": [], "omitted": len(items)}))
     if spent > room:
         log.debug("records digest: no room for %d entries", len(items))
         return

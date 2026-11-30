@@ -381,6 +381,25 @@ def test_a_spent_recall_budget_skips_the_reads_and_still_names_each_collection(s
     assert "working_set.records" in budget._skipped
 
 
+def test_a_skipped_block_never_passes_the_reply_character_limit(vault):
+    """The failure this catches: a frame sized with the shorter "unavailable" reason, so a skipped block overshoots."""
+    depot(vault)
+
+    def skipped_block(limit_chars):
+        packet = packet_of(depot_lead(), budget={"limit_chars": limit_chars, "used_chars": 0})
+        token = request_budget.set_current(request_budget.RequestBudget(seconds=0.5))
+        try:
+            return digest(vault, packet)
+        finally:
+            request_budget.reset_current(token)
+
+    whole = skipped_block(6000)
+    assert records(whole)["state"] == "skipped"
+    # A limit a few characters under what the block spent: the block must degrade or leave, never overshoot.
+    tight = skipped_block(whole["budget"]["used_chars"] - 5)
+    assert tight["budget"]["used_chars"] <= tight["budget"]["limit_chars"]
+
+
 def test_a_total_the_store_cannot_count_in_time_leaves_the_rows_and_no_zero(store, monkeypatch, corpus_cache_on):
     """The failure this catches: "0 rows" or "3 of 3" printed for a count that never finished."""
     build = world(store, monkeypatch, indexes=NEWEST_DAY)
@@ -557,7 +576,10 @@ def statements_of(monkeypatch, root, packet):
 
 def test_the_statements_a_read_runs_share_one_snapshot_and_do_not_grow_with_the_rows(store, monkeypatch,
                                                                                     corpus_cache_on):
-    """The failure this catches: a query per collection that reopens the store, or one per row of a big collection."""
+    """The failure this catches: a query per collection that reopens the store, or one per row of a big collection.
+
+    The statement count is a fixed part plus a constant per collection; it does not grow with a collection's rows.
+    """
     build = world(store, monkeypatch, indexes=BY_DAY)
     _override(build.root, {"schema_version": 1, "budgets": {"records_rows": 2, "records_deadline_ms": 2000}})
     leads = declared(build, 3)
