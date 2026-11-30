@@ -3240,43 +3240,6 @@ def test_identical_recently_orphaned_legacy_pending_still_reports_acknowledgemen
     assert pending_payload["committed"] is None
 
 
-@pytest.mark.parametrize(
-    ("action", "continues"), [("relocate", True), ("resume", True), ("propose", False)]
-)
-def test_an_unconfirmed_continuing_call_tells_its_caller_to_make_the_same_call_again(
-    tmp_path: Path, action: str, continues: bool
-) -> None:
-    """Failure caught: a caller of `relocate` or `resume` whose answer was lost at the
-    acknowledgement deadline is told to retry only with the original replay identity, which it
-    cannot present because each such call carries its own request id. It then gives up on work
-    that the same call made again would have gone on with. A call that does not continue keeps
-    the identity advice."""
-    from exomem import command_surface
-
-    def leaf(**_arguments: object) -> None:
-        raise OpError(
-            "MUTATION_ACKNOWLEDGEMENT_PENDING",
-            "the accepted collection-store operation is still executing and may still commit",
-        )
-
-    manager = LeaseManager(LeaseConfig(state_dir=tmp_path), idempotency_wait_seconds=0)
-    command = SimpleNamespace(name="maintain_memory", read_only=False, leaf=leaf)
-    arguments = {"mode": "curation", "curation_action": action}
-
-    with pytest.raises(OpError) as pending:
-        manager.invoke(command, (), arguments)
-    refusal = error_dict(pending.value)
-    reply = command_surface.agent_refusal_result(
-        refusal, pending.value, "maintain_memory", arguments, (), write=True
-    )["error"]
-
-    assert refusal["committed"] is None
-    assert ("same call made again" in reply["message"]) is continues
-    assert ("retry" in reply) is continues
-    assert ("original replay identity" in refusal["remediation"]) is not continues
-    assert ("same call again" in refusal["remediation"]) is continues
-
-
 def test_pending_row_with_dead_owner_becomes_abandoned(tmp_path: Path) -> None:
     manager = LeaseManager(
         LeaseConfig(state_dir=tmp_path),

@@ -66,10 +66,14 @@ READ_ONLY_ACTIONS: Final[frozenset[str]] = frozenset({"work-item", "preview", "s
 CONTINUING_ACTIONS: Final[frozenset[str]] = frozenset({"resume", "relocate"})
 #: What a caller is told when the outcome of such a call is not confirmed
 #: (`MUTATION_ACKNOWLEDGEMENT_PENDING`). The caller cannot present a replay identity, because each
-#: call carries its own request id, and the same call made again is what continues the work.
-CONTINUES_WHEN_REPEATED_FATE: Final[str] = "Its progress is kept, so the same call made again goes on from it."
+#: call carries its own request id, and the same call made again is what goes on from what the
+#: call kept: the steps it prepared or applied, or the result it reached after its caller stopped
+#: waiting (`progress_is_kept`).
+CONTINUES_WHEN_REPEATED_FATE: Final[str] = (
+    "What this call finished is kept, so the same call made again goes on from it."
+)
 CONTINUES_WHEN_REPEATED_REMEDIATION: Final[str] = (
-    "Make the same call again with the same arguments: it goes on from the progress kept, "
+    "Make the same call again with the same arguments: it goes on from what is kept, "
     "and no replay identity is needed."
 )
 #: The actions that hold the vault mutation boundary themselves, one canonical seam at a time
@@ -550,6 +554,22 @@ def continues_when_repeated(command_name: str, arguments: Mapping[str, Any]) -> 
         and isinstance(action, str)
         and action in CONTINUING_ACTIONS
     )
+
+
+def progress_is_kept(vault_root: Path, command_name: str, arguments: Mapping[str, Any]) -> bool:
+    """Whether the same call made again goes on from what this call kept, so its caller may be told so.
+
+    `resume` goes on from the steps a run has committed. `relocate` keeps a preparation and a
+    result for a caller whose ceiling can be read (`relocate.reader_key`) and nothing for another,
+    which prepares to the seal in one call; that caller is not promised progress.
+    """
+    if not continues_when_repeated(command_name, arguments):
+        return False
+    if arguments["curation_action"] != "relocate":
+        return True
+    from . import relocate
+
+    return relocate.reader_key(Path(vault_root)) is not None
 
 
 def guards_own_boundary(kwargs: Mapping[str, Any]) -> bool:
@@ -7082,6 +7102,7 @@ __all__ = [
     "CONTINUES_WHEN_REPEATED_FATE",
     "CONTINUES_WHEN_REPEATED_REMEDIATION",
     "continues_when_repeated",
+    "progress_is_kept",
     "STEP_KINDS",
     "MAX_PLAN_BYTES",
     "MAX_SEALED_BYTES",

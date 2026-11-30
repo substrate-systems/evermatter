@@ -7,6 +7,8 @@ compensation undoes it. Each test names the failure it catches.
 
 from __future__ import annotations
 
+import dataclasses
+import math
 import threading
 import time
 import uuid
@@ -19,7 +21,8 @@ import pytest
 import yaml
 from granted_writer import grant_writer
 
-from exomem import commands, curation, memory_refs, page_fields, relocate, request_budget, writer_lease
+from exomem import commands, curation, memory_refs, page_fields, relocate, writer_lease
+from exomem.cli_ops import OpError
 from exomem.governance.principal import owner_principal, request_scope
 from exomem.vault import find_body_wikilinks, parse_frontmatter
 
@@ -539,20 +542,36 @@ def test_a_relocation_with_many_referrers_rewrites_them_in_bounded_disjoint_step
     assert _snapshot(vault, list(before)) == before
 
 
-class _TwoStepBudget:
-    """A request budget that covers two prepared steps of a call: the second check runs short.
+class _StepWindow:
+    """The acknowledgement window of a call, standing for a request budget that covers a few steps.
 
-    A check before the first step asks only for the delivery reserve, and this budget covers it.
+    A relocation stops against `writer_lease.acknowledgement_budget_deadline`. This window answers
+    far ahead while the call has prepared fewer than `steps` steps, and in the past after that.
+    `next_call` opens it again for the next call, and `shut` closes it where a test needs the call
+    to outlast it.
     """
 
-    def __init__(self) -> None:
-        self.checks = 0
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, *, steps: float = math.inf) -> None:
+        self.steps, self.prepared, self.closed = steps, 0, False
+        prepare = curation._prepare_step  # noqa: SLF001
+        counted = self
 
-    def can_afford(self, reserve: float) -> bool:
-        if reserve <= request_budget.DELIVERY_RESERVE_SECONDS:
-            return True
-        self.checks += 1
-        return self.checks < 2
+        def counting(*arguments: object, **keywords: object) -> object:
+            counted.prepared += 1
+            return prepare(*arguments, **keywords)
+
+        monkeypatch.setattr(curation, "_prepare_step", counting)
+        monkeypatch.setattr(writer_lease, "acknowledgement_budget_deadline", self.deadline)
+
+    def deadline(self, entry: float | None = None, budget: object = None) -> float:
+        open_window = self.prepared < self.steps and not self.closed
+        return time.monotonic() + (3600.0 if open_window else -1.0)
+
+    def next_call(self) -> None:
+        self.prepared, self.closed = 0, False
+
+    def shut(self) -> None:
+        self.closed = True
 
 
 def test_a_proposal_that_runs_short_goes_on_from_its_prepared_steps_to_the_same_seal(
@@ -566,8 +585,7 @@ def test_a_proposal_that_runs_short_goes_on_from_its_prepared_steps_to_the_same_
     monkeypatch.setattr(relocate, "REFERRERS_PER_STEP", 2)
     built = _relocation_vault(vault)
     pages: list[str] = built["pages"][:6]  # type: ignore[index]
-    unbounded = curation._call_budget
-    monkeypatch.setattr(curation, "_call_budget", _TwoStepBudget)
+    window = _StepWindow(monkeypatch, steps=2)
 
     result = _maintain(vault, "relocate", pages=pages, to_project="meadow")
     calls, prepared = 1, 0
@@ -578,12 +596,13 @@ def test_a_proposal_that_runs_short_goes_on_from_its_prepared_steps_to_the_same_
         assert progress["prepared"] == prepared + progress["this_call"], "a kept step ran again"
         prepared = progress["prepared"]
         assert calls <= progress["steps"], "the proposal does not advance"
+        window.next_call()
         result = _maintain(vault, "relocate", pages=pages, to_project="meadow")
         calls += 1
     assert result["sealed"] is True and result["next_action"] == "apply"
     assert calls > 2
 
-    monkeypatch.setattr(curation, "_call_budget", unbounded)
+    window.steps = math.inf
     at_once = propose_relocation(vault, pages=pages, to_project="meadow")
     assert at_once["plan_fingerprint"] == result["plan_fingerprint"]
     assert at_once["run_id"] == result["run_id"]
@@ -600,13 +619,12 @@ def test_a_page_that_changes_after_its_step_was_kept_refuses_the_seal(
     monkeypatch.setattr(relocate, "REFERRERS_PER_STEP", 2)
     built = _relocation_vault(vault)
     pages: list[str] = built["pages"][:6]  # type: ignore[index]
-    unbounded = curation._call_budget
-    monkeypatch.setattr(curation, "_call_budget", _TwoStepBudget)
+    window = _StepWindow(monkeypatch, steps=2)
     assert _maintain(vault, "relocate", pages=pages, to_project="meadow")["phase"] == "preparing"
     first = vault / pages[0]
     added = "A reading added between two calls."
     first.write_text(first.read_text(encoding="utf-8") + f"\n{added}\n", encoding="utf-8")
-    monkeypatch.setattr(curation, "_call_budget", unbounded)
+    window.steps = math.inf
 
     with pytest.raises(curation.CurationError) as refused:
         propose_relocation(vault, pages=pages, to_project="meadow")
@@ -663,13 +681,12 @@ def test_a_kept_preparation_goes_on_only_for_a_caller_under_the_same_ceiling(
         own = propose_relocation(vault, pages=[plan])
     assert own["summary"]["referrers_rewritten"] == 1
 
-    unbounded = curation._call_budget
-    monkeypatch.setattr(curation, "_call_budget", _TwoStepBudget)
+    window = _StepWindow(monkeypatch, steps=2)
     with request_scope(owner_principal(surface="mcp")):
         paused = _maintain(vault, "relocate", pages=[plan])
     assert paused["phase"] == "preparing"
     assert paused["progress"]["prepared"] == paused["progress"]["steps"]
-    monkeypatch.setattr(curation, "_call_budget", unbounded)
+    window.steps = math.inf
 
     with request_scope(client):
         continued = propose_relocation(vault, pages=[plan])
@@ -681,6 +698,48 @@ def test_a_kept_preparation_goes_on_only_for_a_caller_under_the_same_ceiling(
     [moved] = _all_moves(vault, continued["run_id"])
     assert _link(moved["to"]) in (vault / seen).read_text(encoding="utf-8")
     assert (vault / withheld).read_bytes() == withheld_before
+
+
+@pytest.mark.parametrize(
+    ("action", "kept", "goes_on"),
+    [("relocate", True, True), ("relocate", False, False), ("resume", True, True), ("propose", True, False)],
+)
+def test_an_unconfirmed_call_says_the_same_call_goes_on_only_where_something_is_kept(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, action: str, kept: bool, goes_on: bool
+) -> None:
+    """Failure caught: a caller whose answer was lost at the acknowledgement deadline is told to
+    retry only with the original replay identity, which a `relocate` or `resume` call cannot
+    present because each carries its own request id. A `relocate` caller whose ceiling cannot be
+    read keeps nothing, so it is not promised that the same call goes on. A call that continues
+    nothing keeps the identity advice."""
+    from exomem import command_surface
+
+    def unconfirmed(*_arguments: object, **_keywords: object) -> None:
+        raise OpError(
+            "MUTATION_ACKNOWLEDGEMENT_PENDING",
+            "the accepted operation is still executing and may still commit",
+        )
+
+    if not kept:
+        monkeypatch.setattr(relocate, "reader_key", lambda _root: None)
+    arguments = {"mode": "curation", "curation_action": action}
+
+    with pytest.raises(OpError) as pending:
+        writer_lease.invoke_command(
+            dataclasses.replace(MAINTAIN, leaf=unconfirmed),
+            vault,
+            implicit_idempotency_scope="principal:test",
+            **arguments,
+        )
+    public = pending.value.as_public_dict()
+    reply = command_surface.agent_refusal_result(
+        public, pending.value, "maintain_memory", arguments, (), write=True
+    )["error"]
+
+    assert public["committed"] is None
+    assert ("same call made again" in reply["message"]) is goes_on
+    assert ("retry" in reply) is goes_on
+    assert ("original replay identity" in public["remediation"]) is not goes_on
 
 
 @pytest.mark.parametrize("folder", ["Survey/2026", "Survey: field"])

@@ -12,7 +12,8 @@ only, and seals it through the curation lane:
 
 The plan is sealed with `derived_by="relocate"`. Preparing it runs under the request budget: a
 call that runs short keeps the steps it prepared and answers `preparing`, and the same call made
-again goes on from them. The person approves one fingerprint, apply runs the steps under the
+again goes on from them. A call that finishes after its caller stopped waiting keeps its result
+for that same call. The person approves one fingerprint, apply runs the steps under the
 request budget, and one compensation plan undoes them. The page-field
 registry's `carries` attribute says which fields hold project keys. The note writer's own
 placement says where a page lands and what it is named (`note.planned_destination`,
@@ -55,6 +56,10 @@ PREPARATION_TTL_SECONDS: Final[float] = 900.0
 #: Where paused preparations wait, in the vault's state directory: they are a cache of work that
 #: the same call can redo, not vault content.
 PREPARATIONS_DIRNAME: Final[str] = "relocate-preparations"
+#: What a call leaves before the store stops waiting for its answer (`stop_by`): time to keep the
+#: preparation it pauses and to hand the `preparing` answer back. Provisional: nothing measured it
+#: yet, and the live check in the change's tasks records what a pause costs.
+PAUSE_ROOM_SECONDS: Final[float] = 2.0
 #: The estimate of what a sealed plan holds for each moved page, each page that links to one and
 #: each link between them, besides the link lines that a rewrite seals twice (`_fitting`).
 #: Measured 2026-11-23 on rename batches of a generated 3,000-page vault: a move seals about 1.7
@@ -116,11 +121,22 @@ def propose(
     """Derive and seal the plan that relocates these pages, and answer with its grouped summary.
 
     A call that runs short of time before the plan seals answers `preparing` with its progress,
-    and keeps the steps it prepared for the same call made again (`_keep_paused`).
+    and keeps the steps it prepared for the same call made again (`_keep_paused`). A call that
+    ends after its caller stopped waiting keeps its outcome, a seal or a refusal, and the same call
+    made again returns it (`_conclude`).
     """
     root = Path(vault_root)
-    # The request's deadline, taken first so the phases before the steps spend from it too.
+    # The call's start and its request's deadline: the store's acknowledgement deadline counts
+    # from both (`_answered_by`), and the phases before the steps spend from them too.
+    entry = time.monotonic()
     budget = curation._call_budget()  # noqa: SLF001 -- the lane's one request deadline
+    answered_by = functools.partial(_answered_by, entry, budget)
+    # Arguments that refuse whatever the pages are, checked before anything scans the corpus.
+    if to_project is None and (folder is not None or from_project is not None):
+        raise _error(
+            "INVALID_RELOCATION", "folder and from_project apply only to a relocation with to_project"
+        )
+    registry, registers = _destination_registry(root, to_project, folder)
     preparation_key = _preparation_key(
         root,
         {
@@ -131,15 +147,22 @@ def propose(
             "from_project": from_project,
         }
     )
+    concluded = _concluded(root, preparation_key)
+    if concluded is not None:
+        refusal = concluded.get("refusal")
+        if refusal is not None:
+            raise curation.CurationError(
+                refusal["code"], refusal["reason"], refusal["step_id"], tuple(refusal["pages"])
+            )
+        return concluded["result"]
     paused = _paused(root, preparation_key)
     # The same call goes on from the batch it chose, so the review item's scan of the whole corpus
     # runs once for the batch, not once per call.
-    raw = list(paused["selected"]) if paused is not None else _requested(root, pages, review_ref)
-    if to_project is None and (folder is not None or from_project is not None):
-        raise _error(
-            "INVALID_RELOCATION", "folder and from_project apply only to a relocation with to_project"
-        )
-    registry, registers = _destination_registry(root, to_project, folder)
+    try:
+        raw = list(paused["selected"]) if paused is not None else _requested(root, pages, review_ref)
+    except curation.CurationError as error:
+        _conclude(root, preparation_key, answered_by, _refusal_outcome(error))
+        raise
     selected, refused = _select(root, raw)
     resumed = (
         paused is not None
@@ -229,15 +252,15 @@ def propose(
         return True
 
     def out_of_time(slowest: float) -> bool:
-        """Whether this call stops before another step or the seal, by apply's rule (`_advance`).
+        """Whether this call stops before another step or the seal, so that its pause still lands.
 
-        A call with no preparation key can keep nothing, so it prepares to the seal in one call.
+        It stops against the deadline the store waits on, with room to keep the preparation, so a
+        call that pauses answers `preparing` before the store reports it as pending. A call with
+        no preparation key can keep nothing, so it prepares to the seal in one call.
         """
-        from . import request_budget
-
         if preparation_key is None:
             return False
-        return not budget.can_afford(slowest + request_budget.DELIVERY_RESERVE_SECONDS)
+        return time.monotonic() + slowest + PAUSE_ROOM_SECONDS > answered_by()
 
     def pause(derived: _Derived | None) -> dict[str, Any]:
         """Keep what this call prepared for the same call to go on from, and say how far it got.
@@ -302,9 +325,10 @@ def propose(
             derived.refused[:0] = refused
             derived.deferred = list(deferred)
             if not derived.steps:
-                _drop_paused(root, preparation_key)
                 summary = _summary(derived, to_project=to_project, registers=False)
-                return {"action": "relocate", "mutated": False, "sealed": False, "summary": summary}
+                result = {"action": "relocate", "mutated": False, "sealed": False, "summary": summary}
+                _conclude(root, preparation_key, answered_by, {"result": result})
+                return result
             writes_key = registers and any(
                 step["kind"] == "edit" or "fields" in step["args"] for step in derived.steps
             )
@@ -359,9 +383,8 @@ def propose(
                 if shrink(error):
                     continue
                 raise
-            _drop_paused(root, preparation_key)
             response = {key: value for key, value in sealed.items() if key != "plan"}
-            return {
+            result = {
                 **response,
                 "action": "relocate",
                 "sealed": True,
@@ -369,8 +392,14 @@ def propose(
                 "summary": summary,
                 "next_action": "apply",
             }
+            _conclude(root, preparation_key, answered_by, {"result": result})
+            return result
+    except curation.CurationError as error:
+        # A refusal ends the proposal: the same call made again derives it afresh, unless its
+        # caller stopped waiting before this answer.
+        _conclude(root, preparation_key, answered_by, _refusal_outcome(error))
+        raise
     except Exception:
-        # A refusal ends the proposal: the same call made again derives it afresh.
         _drop_paused(root, preparation_key)
         raise
 
@@ -422,8 +451,20 @@ def _paused_path(root: Path, key: str) -> Path:
     return state_paths.vault_state_dir(root) / PREPARATIONS_DIRNAME / f"{key}.json"
 
 
-def _paused(root: Path, key: str | None) -> dict[str, Any] | None:
-    """The preparation that this call paused, else None.
+def _answered_by(entry: float, budget: Any) -> float:
+    """When the store stops waiting for the answer of a call that started at ``entry``, monotonic.
+
+    The deadline that the store thread's caller waits on, so that a call stops against the one
+    definition (`writer_lease.acknowledgement_budget_deadline`) and a change to it moves this
+    call too.
+    """
+    from . import writer_lease
+
+    return writer_lease.acknowledgement_budget_deadline(entry, budget)
+
+
+def _kept(root: Path, key: str | None) -> dict[str, Any] | None:
+    """What a call of this key kept: a paused preparation or an outcome, else None.
 
     An unreadable one is not used. An expired one is deleted, since it holds page bytes.
     """
@@ -440,6 +481,55 @@ def _paused(root: Path, key: str | None) -> dict[str, Any] | None:
     except (OSError, ValueError):
         return None
     return held if isinstance(held, dict) and held.get("version") == 1 else None
+
+
+def _paused(root: Path, key: str | None) -> dict[str, Any] | None:
+    """The preparation that this call paused, else None."""
+    held = _kept(root, key)
+    return None if held is None or "concluded" in held else held
+
+
+def _concluded(root: Path, key: str | None) -> dict[str, Any] | None:
+    """The outcome that an earlier call of this key kept for its caller (`_conclude`), given once."""
+    held = _kept(root, key)
+    if held is None or "concluded" not in held:
+        return None
+    _drop_paused(root, key)
+    return held["concluded"]
+
+
+def _refusal_outcome(error: curation.CurationError) -> dict[str, Any]:
+    return {
+        "refusal": {
+            "code": error.code,
+            "reason": error.reason,
+            "step_id": error.step_id,
+            "pages": list(error.pages),
+        }
+    }
+
+
+def _conclude(
+    root: Path, key: str | None, answered_by: Callable[[], float], outcome: Mapping[str, Any]
+) -> None:
+    """End a call's kept preparation, and keep its outcome when its caller may not have received it.
+
+    A call that ends after the store stopped waiting answered a caller who was told that its
+    outcome is not confirmed, and that caller makes the same call again. The outcome is kept for
+    that call (`_concluded`), so a seal or a refusal that was lost is returned instead of prepared
+    again from the start, which would overrun again. A call that answered in time keeps nothing,
+    so a refused call made again after its cause is fixed derives afresh.
+    """
+    if key is None:
+        return
+    try:
+        if time.monotonic() > answered_by():
+            _keep_paused(root, key, {"concluded": dict(outcome)})
+            return
+    except (OSError, TypeError, ValueError):
+        # Keeping is for a caller whose answer was lost; the call's own outcome stands without it.
+        pass
+    _drop_paused(root, key)
 
 
 def _keep_paused(root: Path, key: str, state: Mapping[str, Any]) -> None:
