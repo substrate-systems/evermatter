@@ -270,7 +270,7 @@ class SearchMemory(Wire):
         default=None, description='Metadata filter, such as {"page.status": "active"}.'
     )
     options: dict[str, Any] | None = Field(
-        default=None, description="Mode, rerank, scope, relations, categories, kinds, or pending_write_refs from your saves."
+        default=None, description="Rare knobs: mode, rerank, scope, relations, categories, kinds, pending_write_refs."
     )
     deep: bool | None = Field(default=None, description="Return a packed context for reasoning.")
     limit: int | None = None
@@ -302,7 +302,7 @@ def _search(wire: dict[str, Any], ctx: Context) -> Translated:
 
 
 class ReadPage(Wire):
-    page: Annotated[str, Field(description="Page title, page ID, or a receipt from your save.")]
+    page: Annotated[str, Field(description="Page title, id or receipt.")]
     part: Literal["text", "history", "units", "brief"] | None = Field(
         default=None, description="Text by default. Get unit IDs or a topic brief.",
     )
@@ -310,7 +310,7 @@ class ReadPage(Wire):
     options: dict[str, Any] | None = Field(
         default=None,
         description="links, frontmatter_only, include_raw, unit_ref, offset, expand_embeds, "
-        "relationship_limit, relationship_after, and pending_write_refs from your saves.",
+        "relationship_limit, relationship_after, pending_write_refs.",
     )
 
 

@@ -67,12 +67,12 @@ def public_input_schema() -> dict[str, Any]:
             "focus": {
                 "type": "string",
                 "maxLength": FOCUS_MAX_CHARS,
-                "description": "Assistant-authored subject cue; separate from user words.",
+                "description": "Assistant subject cue; separate from user words.",
             },
             "recent": {
                 "type": "array",
                 "maxItems": RECENT_MAX_ENTRIES,
-                "description": f"Relevant excerpts, newest last; {RECENT_MAX_TOTAL_CHARS:,} characters total.",
+                "description": f"Relevant excerpts, newest last; {RECENT_MAX_TOTAL_CHARS:,} chars total.",
                 "items": {
                     "type": "object",
                     "additionalProperties": False,
@@ -82,7 +82,7 @@ def public_input_schema() -> dict[str, Any]:
                         "text": {
                             "type": "string",
                             "maxLength": max(USER_ENTRY_MAX_CHARS, ASSISTANT_ENTRY_MAX_CHARS),
-                            "description": f"Max {USER_ENTRY_MAX_CHARS} user or {ASSISTANT_ENTRY_MAX_CHARS} assistant characters.",
+                            "description": f"Max {USER_ENTRY_MAX_CHARS} user or {ASSISTANT_ENTRY_MAX_CHARS} assistant chars.",
                         },
                     },
                 },
@@ -91,7 +91,7 @@ def public_input_schema() -> dict[str, Any]:
                 "type": "array",
                 "maxItems": REFS_MAX,
                 "items": {"type": "string", "maxLength": REF_MAX_CHARS},
-                "description": "Canonical page references already read.",
+                "description": "Canonical page refs already read.",
             },
         },
     }

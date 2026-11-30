@@ -7420,15 +7420,14 @@ def op_activate_context(
         max_chars: Prose cap clamped to 500..8,000; overflow becomes pointers.
         purpose: Visibility; never ranking.
         continuity: Prior token unchanged; drop on compaction/new session.
-        anchor: Visible compiled ref for an established prior subject, ambiguity or correction.
-        client: Lowercase client label; invalid labels ignored.
-        session: Stable opaque conversation ID; max 256 chars.
+        anchor: Visible compiled ref for a prior subject, ambiguity or correction.
+        client: Lowercase client label; invalid ignored.
+        session: Stable conversation ID; max 256 chars.
         workspace: Thread project key; max 256 chars.
         conversation: Relevant excerpts and refs; never full history.
         trigger: user_turn: initial recall. task_refresh: keep turn; task in focus.
-        initiator: Caller label; no authority. Invalid labels ignored.
-        native_skills: Skills the client loads itself; omitted from `skills`.
-        pending_write_refs: Up to five receipts from your write replies. Shows their accepted status separately from evidence.
+        initiator: Caller label; no authority; invalid ignored.
+        native_skills: Skills the client loads; omitted from `skills`.
     """
     # `RequestBudget` is bound in exactly one place, the MCP dispatch
     # middleware: `request_budget.current()` is always None on the REST and
