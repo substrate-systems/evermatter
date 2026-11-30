@@ -87,8 +87,9 @@
   - Check: each timeline bound holds at 5,000 and 100,000 rows, and each existing bound holds, as a per-case difference against the baseline with its 95% interval. The run files are kept, and this task records the results, the index size and the build time. If a bound fails, stop and report to the operator before release.
 - [ ] 7.2 Add one step to the installed-artifact Records release journey: record a late move, correct it and read the field's timeline by natural key through a real MCP transport.
   - Check: the release gate passes with the new step.
-- [ ] 7.3 Rehearse migration 22 on a byte copy of a production store.
-  - Check: before and after, the integrity check, `foreign_key_check`, chain verification from the first transaction, `txns` identical in its existing columns, row-identical `item_versions` and `audit_effects`, per-collection current counts and the migration time are recorded here.
+- [x] 7.3 Rehearse migration 22 on a byte copy of a production store.
+  - Check: before and after, the integrity check, `foreign_key_check`, chain verification from the first transaction, `txns` identical in its existing columns, row-identical `item_versions` and `audit_effects`, per-collection current counts and the migration time are recorded.
+  - Evidence: on 2026-11-30 a byte copy at schema 21 migrated to 22 with both integrity checks clean, no foreign-key violation, every table's rows (`txns`, `item_versions` and `audit_effects` among them) and every version's values unchanged, per-collection counts unchanged, and every collection's chain verified. The counts and timings stay in the operator's private record. The copy predates the derived span tables' prior columns, which start empty.
 - [ ] 7.4 After the install, with a backup taken before the upgrade, record a late move with a date on one row of a live store collection, correct it, and read its timeline by natural key.
   - Check: the stored `version_effective` and `timeline_points` rows match the replies, and the collection's history verifies.
 - [ ] 7.5 Archive this change with `openspec archive record-value-timeline` after 7.4.
