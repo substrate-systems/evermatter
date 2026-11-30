@@ -81,7 +81,7 @@ A covered save that meets `MUTATION_ACKNOWLEDGEMENT_PENDING` SHALL get, in place
 
 ### Requirement: An accepted Source batch retries its busy files on its receipt
 
-When the drainer applies an accepted `save_source` batch with kept originals, and the vault boundary refuses some files after others are stored, the receipt SHALL keep each file's outcome and SHALL stay open while the drainer applies the refused files from their kept originals. The retry SHALL NOT store a file that an earlier attempt of the receipt stored. The head wait SHALL end the retries, and it SHALL run once across the batch's attempts rather than restart with each one. Every failed ending of such a receipt SHALL name each file: the stored files, and the rest as not stored or, when the last attempt may have written, as unconfirmed. A matching resend after the head wait SHALL queue the refused files again on the same receipt.
+When the drainer applies an accepted `save_source` batch with kept originals, and the vault boundary refuses some files after others are stored, the receipt SHALL keep each file's outcome and SHALL stay open while the drainer applies the refused files from their kept originals. The retry SHALL NOT store a file that an earlier attempt of the receipt stored. The head wait SHALL end the retries, and it SHALL run once across the batch's attempts rather than restart with each one.
 
 #### Scenario: A partly stored batch keeps its per-file outcome
 
@@ -95,6 +95,10 @@ When the drainer applies an accepted `save_source` batch with kept originals, an
 - **WHEN** the boundary frees while such a receipt is open
 - **THEN** the drainer stores the five refused files from their kept originals, without the caller or its download URLs
 - **AND** the receipt settles as committed with all eight files stored, and the vault holds one Source for each file
+
+### Requirement: A partly stored Source batch names each file when it fails
+
+When the receipt of a partly stored accepted Source batch settles failed, it SHALL name each file: the files that earlier attempts stored, and each other file as not stored or, when the last attempt may have written, as unconfirmed. After the head wait ends the retries, a matching resend SHALL queue the refused files again on the same receipt, and its attempt SHALL store only them.
 
 #### Scenario: The head wait ends a batch that stays busy
 
