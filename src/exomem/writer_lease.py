@@ -4646,6 +4646,11 @@ class IdempotencyStore:
     ) -> Any:
         _log_mutation_event("pending", receipt=_receipt_tag(key))
         deadline = self.monotonic() + self.wait_seconds
+        from . import save_answer
+
+        if (ceiling := save_answer.ceiling_deadline()) is not None:
+            # An interactive covered save waits for the earlier claim no longer than the ceiling C from its entry.
+            deadline = min(deadline, self.monotonic() + max(0.0, ceiling - time.monotonic()))
         while True:
             now = self.clock()
             del now

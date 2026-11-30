@@ -464,7 +464,11 @@ def _stored_call(command: Any, leaf: Mapping[str, Any]) -> tuple[ArgumentForm, d
         # One stored form serves the flat shim and the operation form, so the guard path `operation.*` holds.
         from .edit_operations import normalize_edit_surface_arguments
 
-        stored = normalize_edit_surface_arguments(stored)
+        try:
+            stored = normalize_edit_surface_arguments(stored)
+        except ValueError:
+            # An edit the surface cannot read is kept as sent: the leaf refuses it, and keeping never fails the call.
+            pass
     return "leaf", to_jsonable_python(stored), None
 
 
