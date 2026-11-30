@@ -682,6 +682,15 @@ Incomplete coverage cannot establish acceptance. A breach still diagnoses the
 retained slow observations. The existing startup grace, conditional sweep and
 hourly breach interval remain unchanged.
 
+A store-mode vault's governed writes have their own bar, `governed-write-hold`: the
+99th-percentile hold of the vault mutation boundary is at most 100 ms over a day, with
+at least 100 holds. The mutation lock gives each released `command` hold to a separate
+ring of 2,048 holds, beside the `exomem_boundary_hold_ms` observation and with the same
+value, so the lent time of a long mutation counts. Background, graph, derived-worker and
+reserved-state holds, and holds in a file-mode vault, are not in it. `doctor` reports the ring as
+`hold-ring`; a breach names the operations that held longest. `read_instructions` never
+reports it, because a hold belongs to no client.
+
 `read_instructions` (the `bootstrap` command) reports only the calling client's breaches. Structured breach events
 omit caller identities. `doctor` reads the ledger and activation log independently,
 including their archived or rotated segments, and also reports the process ring.
