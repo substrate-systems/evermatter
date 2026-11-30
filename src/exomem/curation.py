@@ -4947,6 +4947,20 @@ def _store_recorded_move(vault_root: Path, binding: Mapping[str, Any]) -> bool:
     return row is not None
 
 
+def _move_never_started(vault_root: Path, binding: Mapping[str, Any]) -> bool:
+    """Whether the vault holds a move's sealed precondition: its page at the old path, unchanged.
+
+    A move whose step stopped uncertain with no intent record never began to rename (the intent
+    precedes the rename), so a page still in its sealed place means that the move did not happen:
+    the step is retried, as it was before a store-mode move could block (`_void_unrenamed`). A
+    page anywhere else must be proved to have moved (`_moved_without_witness`).
+    """
+    try:
+        return _rename_placement(vault_root, binding) == _UNPROVABLE
+    except (CurationError, OSError):
+        return False
+
+
 def _moved_without_witness(
     store: CurationStore,
     run_identity: str,
@@ -5010,10 +5024,11 @@ def _blocked_move(
     plan: Mapping[str, Any],
     reconstructed: Mapping[str, Any],
 ) -> tuple[int, Mapping[str, Any], Mapping[str, Any], str] | None:
-    """The store-mode move step that this run is blocked on, or None.
+    """The move step that this run is blocked on with no rename intent, or None.
 
-    A store-mode move records no rename intent, so a state that names its operation as uncertain,
-    with no intent, is the one that `_moved_without_witness` can reconcile.
+    A store-mode move records no rename intent, and a file-mode move whose intent record could not
+    be written has none either. Whether the page moved is told by the vault
+    (`_move_never_started`, `_moved_without_witness`).
     """
     item = _next_step(plan, reconstructed)
     if item is None or item[1]["kind"] not in _RENAME_STEP_KINDS:
@@ -5423,8 +5438,11 @@ def _execute_step(
                 operation_identity=operation_identity,
                 compensation=compensation,
             )
-        if _blocked_on(store, run_identity, operation_identity):
-            # A store-mode move records no intent: the vault shows whether the move committed.
+        if _blocked_on(store, run_identity, operation_identity) and not _move_never_started(
+            vault_root, binding
+        ):
+            # A store-mode move records no intent: the vault shows whether the move committed. A
+            # step whose page never moved is not reconciled: it goes on and is retried below.
             if scoped:
                 return under_boundary()
             witness = _moved_without_witness(
@@ -5438,6 +5456,9 @@ def _execute_step(
                 compensation=compensation,
             )
             store._write_json(evidence_path, witness, create_only=True)
+            # A stop after the evidence and before the receipt completes through the committed
+            # witness above, whose receipt does not say `reconciled`: the witness schema is fixed.
+            _forget_old_path(vault_root, binding)
             return _recover_committed_witness(
                 store,
                 run_identity,
@@ -6044,6 +6065,9 @@ def status(vault_root: Path, *, run_id: str) -> dict[str, Any]:
         moved = _blocked_move(store, run_id, plan, reconstructed)
         if moved is None:
             return blocked
+        if _move_never_started(root, moved[2]):
+            # The page never moved: resume retries the step.
+            return {**blocked, "recovery": "retry-uncommitted", "next_action": "resume"}
         # Resume is offered only where it can succeed: it reconciles this move from the vault.
         try:
             _moved_without_witness(

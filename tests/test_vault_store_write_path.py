@@ -21,7 +21,16 @@ from test_vault_store_migration import ALPHA, BETA, DIAGRAM, DIAGRAM_BYTES, vaul
 from test_vault_store_read_write import stored, writer  # noqa: F401
 from test_workflow_contracts import _proposal as workflow_contract_proposal
 
-from exomem import bm25, commands, curation_witness, deferred_index, mode, note, workflow_contracts
+from exomem import (
+    bm25,
+    commands,
+    curation,
+    curation_witness,
+    deferred_index,
+    mode,
+    note,
+    workflow_contracts,
+)
 from exomem import vault as vault_module
 from exomem.cli_ops import OpError
 from exomem.collection_store import connection, preview, runtime
@@ -841,6 +850,38 @@ def test_a_run_blocked_by_a_move_that_committed_without_its_witness_finishes_on_
         ("move-0001", "recovered-committed", "postcondition"),
         ("move-0002", "committed", None),
     ]
+
+
+def test_a_blocked_move_whose_page_never_moved_is_retried_by_the_resume(served, monkeypatch):
+    """Failure caught: every move step blocked as uncertain with no rename intent was reconciled as
+    a move that had landed, so a step that stopped before its page moved failed for good on resume
+    and status offered none, where it once retried the step and completed the run."""
+    proposed = propose_moves(served, ALPHA)
+    with monkeypatch.context() as patch:
+        def stop_uncertain(*_arguments, **_keywords):
+            raise CurationError("CURATION_OUTCOME_UNCERTAIN", "the leaf stopped before it moved the page")
+
+        patch.setattr(curation, "_dispatch_step", stop_uncertain)
+        with pytest.raises(CurationError):
+            apply_curation_run(served, proposed)
+    blocked = curation_status(served, proposed)
+    assert blocked["phase"] == "blocked" and blocked["next_action"] == "resume"
+
+    done = commands.op_maintain_memory(
+        served, mode="curation", curation_action="resume",
+        run_id=proposed["run_id"], plan_id=proposed["plan_id"],
+    )
+    while done["phase"] == "executing":
+        done = commands.op_maintain_memory(
+            served, mode="curation", curation_action="resume",
+            run_id=proposed["run_id"], plan_id=proposed["plan_id"],
+        )
+
+    assert done["phase"] == "completed"
+    with read.snapshot(served) as view:
+        assert view.page(ALPHA) is None and view.page(MOVED[ALPHA]) is not None
+    receipts = curation_status(served, proposed)["receipts"]
+    assert [(r["outcome"], r["effect"].get("reconciled")) for r in receipts] == [("committed", None)]
 
 
 def test_a_blocked_move_whose_page_changed_after_it_moved_stays_blocked_with_no_receipt(

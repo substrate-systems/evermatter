@@ -301,10 +301,11 @@ the batch. A step whose witness did not commit SHALL NOT complete.
 - **THEN** the run completes, the page is at its new path and a committed receipt
   exists for the step
 
-### Requirement: A blocked store-mode move finishes only from what the vault shows
+### Requirement: A blocked move is finished or retried only from what the vault shows
 
 `resume` of a run blocked as uncertain on a `move` or `unmove` step with no rename
-intent SHALL record the step committed only when the source is absent, the
+intent SHALL retry the step when its page is still at its old path with the sealed
+bytes. It SHALL record the step committed only when the source is absent, the
 destination holds the sealed bytes and the store records the move. Otherwise it
 SHALL stay blocked with no receipt and name what differs.
 
@@ -313,6 +314,13 @@ SHALL stay blocked with no receipt and name what differs.
 - **WHEN** a run is blocked as uncertain after its move committed without its witness
 - **THEN** `status` offers `resume`, and `resume` records the step as recovered from
   the postcondition and completes the run
+
+#### Scenario: A move that never started is retried
+
+- **WHEN** a run is blocked as uncertain with no rename intent and its page is still
+  at its old path with the sealed bytes
+- **THEN** `status` offers `resume`, and `resume` moves the page once and completes
+  the run with one committed receipt
 
 #### Scenario: A page that changed after the move keeps the run blocked
 
