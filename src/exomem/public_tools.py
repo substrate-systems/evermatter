@@ -270,7 +270,7 @@ class SearchMemory(Wire):
         default=None, description="Page metadata filter; read_instructions lists the keys."
     )
     options: dict[str, Any] | None = Field(
-        default=None, description="Rare settings: mode, rerank, scope, relations, categories, kinds."
+        default=None, description="Rare settings: mode, rerank, scope, relations, categories, kinds, pending_write_refs."
     )
     deep: bool | None = Field(default=None, description="Also return the matching passages.")
     limit: int | None = None
@@ -302,14 +302,16 @@ def _search(wire: dict[str, Any], ctx: Context) -> Translated:
 
 
 class ReadPage(Wire):
-    page: Page
+    # The tool description names what `page` takes; a second copy here would cost the ceiling twice.
+    page: str
     part: Literal["text", "history", "units", "brief"] | None = Field(
         default=None, description="Text by default. Get unit IDs or a topic brief.",
     )
     more: str | None = Field(default=None, description="Continuation token.")
     options: dict[str, Any] | None = Field(
         default=None,
-        description="Rare settings: links, frontmatter_only, include_raw, unit_ref, offset, expand_embeds, relationship_limit, relationship_after.",
+        description="Rare settings: links, frontmatter_only, include_raw, unit_ref, offset, expand_embeds, relationship_limit, "
+        "relationship_after, pending_write_refs.",
     )
 
 
@@ -1236,7 +1238,7 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
           SearchMemory, "read", _search,
           [Route("ask_memory", inverse={"continuation": "more"}, bag="options")], idempotent=True),
     _tool("read_page", "Read page",
-          "Read one page by title or id. part units lists observations with the ids the edit tools take; ids change on edit, so read again before a second edit.",
+          "Read one page by title, id or save ref. part units lists observations with the ids the edit tools take; ids change on edit, so read again before a second edit.",
           ReadPage, "read", _read_page,
           [Route("read_memory", reverse=_spell_read)], idempotent=True,
           claims=(("read_memory", "page"),)),

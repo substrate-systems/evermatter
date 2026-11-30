@@ -114,6 +114,9 @@ TOP_LEVEL_KEEP = frozenset(
         "anchors",
         "related",
         "vocabulary_delta",
+        # The caller's own saves: what the agent must check before it tells the user a save landed.
+        "pending_write_refs",
+        "unsettled_writes",
     }
 )
 

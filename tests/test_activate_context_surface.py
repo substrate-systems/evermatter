@@ -647,6 +647,12 @@ def test_the_server_instructions_skip_a_turn_a_hook_already_activated() -> None:
     assert "task_refresh" in text
 
 
+def test_the_server_instructions_stay_within_the_900_character_bound() -> None:
+    """conversation-aware-activation, 'Instructions point at the tool and stay
+    short': the bound SHALL NOT be raised."""
+    assert len(server.SERVER_INSTRUCTIONS) <= 900
+
+
 def test_every_key_of_a_real_packet_is_classified(activation_vault):
     """The compact projection's classification runs on a real assembled packet,
     not only the fixture in test_recall_summary."""
