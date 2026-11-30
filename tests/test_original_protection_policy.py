@@ -239,7 +239,8 @@ def test_a_persistent_census_failure_costs_one_walk_across_planner_passes(vault,
     monkeypatch.setattr(media_protection_work, "_SWEEP_INTERVAL", 0)
     monkeypatch.setattr(media_protection_work, "_RETRY_SECONDS", 0)  # No timer paces the census.
     walks = []
-    monkeypatch.setattr(media_bindings, "rebuild", lambda root: walks.append(root) or False)
+    # The rebuild records its own failure in the ledger, so the census inside it is what fails.
+    monkeypatch.setattr(media_bindings, "_rebuild_files", lambda root, ledger, **_: walks.append(root) or False)
 
     for _ in range(3):
         assert not media_protection_work.plan(vault, originals.configuration(vault), deadline=None)
