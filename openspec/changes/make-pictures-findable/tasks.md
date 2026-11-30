@@ -15,7 +15,7 @@
 
 ## 3. Verification and delivery
 
-- [ ] 3.1 Replay the private held-out picture and note search cases on a vault copy with a fresh index, before and after, case by case with an interval; a loss on note cases blocks the merge
+- [x] 3.1 Replay the private held-out picture and note search cases on a vault copy with a fresh index, before and after, case by case with an interval; a loss on note cases blocks the merge unless the owner accepts it. The note gate did not pass; the owner accepted the trade-off named in the design's risks on 2026-11-30.
 - [x] 3.2 Run a real-model check: an agent asked to compare photos from two named phases of an album finds, orders and views them (3 draws, base commit as control)
 - [x] 3.3 Add a user note
 - [ ] 3.4 After release and install, the owner runs the acceptance question on the reference install

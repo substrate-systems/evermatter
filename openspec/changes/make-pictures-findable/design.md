@@ -89,7 +89,7 @@
 
 ## Risks / Trade-offs
 
-- **Album-name queries.** Photos may crowd them. Mitigation: verification replays note cases as well as picture cases, and a loss there blocks the merge.
+- **Album-name queries.** Photos may crowd them. Verification replays note cases as well as picture cases. A short query that matches a folder or album name can rank that folder's photos above a note; the owner accepted this trade-off on 2026-11-30. A cap on photos that match only by their terms is the remedy if it bites in use.
 - **Hydration cost.** Under a policy, each pointer costs a full release decision, which reads the picture page; the decisions are not announced for the store's batched decision, so a store-mode vault may pay one request each. Mitigation: pointers are built only for released hits, input is capped at 20 targets per note hit, and output at 3 per result page. A paired before-and-after probe, on a generated vault whose note hits link pictures, measures the added cost as a small bounded difference. The cap also holds without a policy, because every pointer costs the agent context.
 - **Hosted search.** The projected path gets no pointers. It is out of scope.
 - **English month words.** A non-English vault matches only the ISO date form. Mitigation: named here as a known limit.
