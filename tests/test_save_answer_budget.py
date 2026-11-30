@@ -246,6 +246,7 @@ def test_early_receipts_mode_keeps_its_queued_receipt_outside_the_budget(
     page = "Knowledge Base/Notes/Insights/percentage-based-feature-flag-rollout.md"
     save = {"path": page, "operation": "add", "category": "operating_constraint", "content": "Receipted before dispatch"}
     with _Hold(holder, vault):
+        time.sleep(_W_SECONDS + 0.2)  # a hold older than W is the one a budgeted save answers busy at once
         deadline = time.monotonic() + 10
         while True:
             try:
