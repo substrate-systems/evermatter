@@ -122,7 +122,9 @@ _UNRESOLVED_CACHE_LIMIT = 256
 _RETRY_BINDING_COLUMNS = (
     "intake.id, intake.seq, intake.principal, intake.state, intake.accepted_at, intake.finished_at, "
     "intake.error_code, intake.commit_reached, "
-    f"{write_intake_access.retry_deadline_sql()} AS retry_deadline"
+    f"{write_intake_access.retry_deadline_sql()} AS retry_deadline, "
+    f"{write_intake_access.unresolved_effect_sql()} AS unresolved_effect, "
+    f"{write_intake_access.queues_again_sql()} AS queues_again"
 )
 # Cold attachment preparation can install the private store before the acceptance timer starts.
 _ATTACHMENT_PREPARATION_SQL_SECONDS = 0.25
@@ -1057,6 +1059,9 @@ class Drainer:
                 flight.settled.add(intake_id)
             if origin is not None and self._open_origins.get(origin) == intake_id:
                 del self._open_origins[origin]
+            if origin is not None and expires_at != float("inf") and self._unresolved_origins.get(origin) == intake_id:
+                # A give-up that queued again and then settled follows the retry window from now on.
+                del self._unresolved_origins[origin]
             if origin is not None and expires_at == float("inf"):
                 if origin in self._unresolved_origins:
                     self._unresolved_origins.pop(origin)
@@ -1477,7 +1482,7 @@ def _apply_in_context(
         _prune_applied(vault_root)
     elif outcome[0] == QUEUED:
         if not _with_store_retry(lambda: _requeue(vault_root, claim, outcome[1], head_wait=head_wait)):
-            _with_store_retry(lambda: _finish_failed(vault_root, claim, *_gave_up(claim, outcome[1])))
+            _with_store_retry(lambda: _finish_gave_up(vault_root, claim, outcome[1]))
     else:
         _with_store_retry(lambda: _finish_failed(vault_root, claim, *outcome[1:]))
 
@@ -1670,9 +1675,18 @@ def _requeue(vault_root: Path, claim: _Claim, code: str, *, head_wait: _HeadWait
     return True
 
 
-def _gave_up(claim: _Claim, code: str) -> tuple[str, dict[str, Any]]:
+def _finish_gave_up(vault_root: Path, claim: _Claim, code: str) -> None:
+    """Record a give-up from the commit marker as the attempt left it; the attempt can set it after the claim."""
+    with _store(vault_root, mode="read") as conn:
+        marker = conn.execute("SELECT commit_reached FROM intake WHERE id = ? AND generation = ?",
+                              (claim.id, claim.generation)).fetchone()
+    reached = claim.commit_reached if marker is None else bool(marker["commit_reached"])
+    _finish_failed(vault_root, claim, *_gave_up(reached, code))
+
+
+def _gave_up(commit_reached: bool, code: str) -> tuple[str, dict[str, Any]]:
     """The failure of a save that retryable refusals held at the head of the queue past the head wait."""
-    if claim.commit_reached or code in UNCERTAIN_REFUSALS:
+    if commit_reached or code in UNCERTAIN_REFUSALS:
         unknown = _unproved_replay_effect()
         return unknown.code, unknown.as_public_dict()
     wait = head_wait_seconds()
@@ -1680,25 +1694,11 @@ def _gave_up(claim: _Claim, code: str) -> tuple[str, dict[str, Any]]:
     return code, {
         "code": code,
         "message": f"the service retried this save for {held_for} and gave up so the saves behind it can run",
+        # The retry binding stays open until the owner dismisses the save, so this holds after any wait.
         "remediation": "Send the same save again once the service is available. It queues again under this reference.",
         "committed": False,
-        _RESEND_QUEUES_AGAIN: True,
+        write_intake_access.RESEND_QUEUES_AGAIN: True,
     }
-
-
-#: Marks a give-up proven to have no effect: a matching resend queues the same save again.
-_RESEND_QUEUES_AGAIN = "resend_queues_again"
-
-
-def _resend_queues_again(row: sqlite3.Row, error: str | None) -> bool:
-    """Whether a matching resend of this failed save queues a fresh attempt under the same reference.
-
-    Only a give-up that no attempt carried to its commit qualifies: it proves no canonical effect.
-    """
-    if row["state"] != FAILED or row["commit_reached"] or row["retry_deadline"] == float("inf") or not error:
-        return False
-    failure = json.loads(error)
-    return failure.get(_RESEND_QUEUES_AGAIN) is True and write_intake_access.failure_commit_status(failure) is False
 
 
 def _bounded_outcome(result: Any, *, attached_source: bool = False) -> dict[str, Any]:
@@ -1799,8 +1799,8 @@ def _requeue_at_tail(conn: sqlite3.Connection, intake_id: str, origin: str | Non
     `seq` is both the queue order and the key of the side tables, whose triggers follow the move.
     """
     row = conn.execute(
-        "SELECT seq FROM intake WHERE id = ? AND origin = ? AND state = ? AND commit_reached = 0 "
-        f"AND json_extract(error, '$.{_RESEND_QUEUES_AGAIN}') = 1", (intake_id, origin, FAILED),
+        f"SELECT seq FROM intake WHERE id = ? AND origin = ? AND {write_intake_access.queues_again_sql()}",
+        (intake_id, origin),
     ).fetchone()
     if row is None:
         return False
@@ -2153,7 +2153,7 @@ class Admission:
             outcome = _applied_result(payload) or {}
             return self._applied_answer(row["id"], outcome)
         if row["state"] == FAILED:
-            if _resend_queues_again(row, payload["error"]):
+            if row["queues_again"]:
                 return _QueueAgain(row["id"])
             return _failed_answer(row, payload["error"])
         return None
@@ -2189,10 +2189,10 @@ class Admission:
 
         root, who = self.drainer.vault_root, principal.effective_principal()
         if not _stored_details_admitted(root, who):
-            return {**_index_answer(intake_id, APPLIED), "committed": True}
+            return _index_answer(intake_id, APPLIED)
         result = egress.postfilter(self.command.name, outcome, root, request_kwargs=self.arguments)
         if not isinstance(result, Mapping) or result != outcome:
-            return {**_index_answer(intake_id, APPLIED), "committed": True}
+            return _index_answer(intake_id, APPLIED)
         return {**result, "queued_write": {"ref": ref_for(intake_id), "state": APPLIED, "status": COMMITTED}}
 
     def _accept(self, *, reason: str, started: float, replay_key: str | None = None) -> dict[str, Any]:
@@ -2300,7 +2300,7 @@ class Admission:
         if row["state"] == APPLIED:
             return self._applied_answer(row["id"], _applied_result(row) or {})
         if row["state"] == FAILED:
-            if _resend_queues_again(row, row["error"]):
+            if row["queues_again"]:
                 return self._queue_again(row["id"])
             return _failed_answer(row, row["error"])
         raise _scoped_retry_unavailable()
@@ -2569,8 +2569,10 @@ def _has_retry_index(conn: sqlite3.Connection) -> bool:
 
 
 def _load_recent_unresolved(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+    # Read every binding that no window ends, as the projection's unbounded expiry does.
     return conn.execute(
-        f"SELECT origin, id, {write_intake_access.unresolved_effect_sql()} AS unresolved "
+        f"SELECT origin, id, {write_intake_access.unresolved_effect_sql()} "
+        f"OR {write_intake_access.queues_again_sql()} AS unresolved "
         "FROM intake INDEXED BY intake_state WHERE state = 'failed' ORDER BY seq DESC LIMIT ?",
         (_UNRESOLVED_CACHE_LIMIT + 1,),
     ).fetchall()
@@ -2677,9 +2679,10 @@ def _index_answer(intake_id: str, state: str, *, committed: bool | None = None) 
             "route": route,
         }
     if state == APPLIED:
+        # Applied means the queued replay committed, whichever path read the state.
         return {
             "success": True,
-            "committed": None,
+            "committed": True,
             "user_summary": "The earlier save settled. Check the receipt when its full result is available.",
             "queued_write": {"ref": ref, "state": APPLIED, "status": COMMITTED},
             "route": route,
@@ -2698,7 +2701,7 @@ def _failed_answer(row: sqlite3.Row, error: str | None) -> dict[str, Any]:
     """Answer a resend of a failed save from its retry binding row and stored refusal."""
     if row["error_code"] == write_intake_access.CONFIRMED_CLEANUP:
         return _index_answer(row["id"], FAILED, committed=True)
-    if row["retry_deadline"] == float("inf"):
+    if row["unresolved_effect"]:
         return _index_answer(row["id"], FAILED)
     failure = json.loads(error) if error else {}
     committed = write_intake_access.failure_commit_status(failure)

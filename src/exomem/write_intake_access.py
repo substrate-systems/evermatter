@@ -478,10 +478,21 @@ def unresolved_effect_sql(row: str = "") -> str:
             f"({prefix}commit_reached AND {prefix}error_code IS NOT '{CONFIRMED_CLEANUP}')))")
 
 
-def retry_deadline_sql(row: str = "") -> str:
-    """Keep unresolved effects eligible; settled outcomes use the normal retry window."""
+#: Marks a give-up proven to have no effect: a matching resend queues the same save again.
+RESEND_QUEUES_AGAIN = "resend_queues_again"
+
+
+def queues_again_sql(row: str = "") -> str:
+    """A failed save that gave up with no effect, which a matching resend queues again under its reference."""
     prefix = f"{row}." if row else ""
-    return (f"CASE WHEN {unresolved_effect_sql(row)} THEN 1e999 "
+    return (f"(CASE WHEN {prefix}state = 'failed' AND NOT {prefix}commit_reached AND json_valid({prefix}error) "
+            f"THEN json_extract({prefix}error, '$.{RESEND_QUEUES_AGAIN}') IS 1 ELSE 0 END)")
+
+
+def retry_deadline_sql(row: str = "") -> str:
+    """Keep unresolved effects and give-ups that queue again eligible until dismissed; others use the retry window."""
+    prefix = f"{row}." if row else ""
+    return (f"CASE WHEN {unresolved_effect_sql(row)} OR {queues_again_sql(row)} THEN 1e999 "
             f"ELSE {prefix}finished_at + {prefix}origin_ttl END")
 
 

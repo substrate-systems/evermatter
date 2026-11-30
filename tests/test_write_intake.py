@@ -1246,6 +1246,22 @@ def test_a_resend_of_a_save_that_gave_up_with_no_effect_queues_it_again_under_th
     assert attempts[-1] not in attempts[:-1]
 
 
+def test_a_resend_long_after_a_no_effect_give_up_still_queues_it_again_under_the_same_reference(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Defect: past the implicit retry window the resend landed as a new save and the failed receipt stayed forever."""
+    _writer, holder = managers
+    observation, ref, _failed, _attempts = _observation_that_gives_up_at_the_head(
+        vault, holder, monkeypatch, "COLLECTION_STORE_BUSY", False)
+    wall = time.time
+    monkeypatch.setattr(time, "time", lambda: wall() + 700)
+    resent = _send(_command("observe_memory"), vault, observation)
+    assert (resent["state"], resent["queued_write"]["ref"]) == ("queued", ref)
+    _wait_for_state(vault, ref, "applied")
+    page = vault / observation["path"]
+    assert page.read_text(encoding="utf-8").count(observation["content"]) == 1
+
+
 def test_a_resend_of_a_save_that_gave_up_with_an_unknown_commit_returns_its_failure_and_writes_nothing(
     vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
