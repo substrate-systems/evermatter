@@ -666,12 +666,51 @@ def reconcile_files(root: Path, record: dict, notes: str) -> None:
         (root / name).write_text(content)
     config["last-release-sha"] = record["source"]
     config_path.write_text(json.dumps(config, indent=2) + "\n")
+    # The user notes: the entry gains the release's "What's new" section and the notes' files go.
+    # The note code needs PyYAML and markdown-it, which this controller's bare python3 lacks.
+    # A notes failure must not stop the release train: this entry then keeps the page as it is,
+    # with no section, and no note file goes; the next reconciliation deletes those files.
+    try:
+        answer = subprocess.run(
+            (
+                "uv",
+                "run",
+                "--frozen",
+                "python",
+                "scripts/release_notes_asset.py",
+                "changelog",
+                "--version",
+                record["version"],
+                "--release",
+                record["release"],
+                "--source",
+                record["source"],
+            ),
+            input=notes,
+            text=True,
+            encoding="utf-8",
+            capture_output=True,
+            timeout=180,
+            cwd=root,
+            env=child_environment(root),
+        )
+        failure = answer.stderr.strip() if answer.returncode else None
+    except subprocess.TimeoutExpired:
+        failure = "the notes step timed out"
+    if failure is None:
+        released = json.loads(answer.stdout)
+    else:
+        print(
+            f"::warning::user notes left out of the changelog for {record['tag']}: {failure}",
+            file=sys.stderr,
+        )
+        released = {"entry": notes, "released": []}
     result = subprocess.run(
         ("node", str(Path(__file__).with_name("release_changelog.cjs"))),
         input=json.dumps(
             {
                 "version": record["version"],
-                "notes": notes,
+                "notes": released["entry"],
                 "content": (root / "CHANGELOG.md").read_text(),
             }
         ),
@@ -681,6 +720,8 @@ def reconcile_files(root: Path, record: dict, notes: str) -> None:
         timeout=60,
     )
     (root / "CHANGELOG.md").write_text(result.stdout)
+    for name in released["released"]:
+        (root / name).unlink()
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n")
 
@@ -746,6 +787,8 @@ def reconciliation_tree(base: str, record: dict, notes: str):
             ],
             "plugins/cloud/generated",
             "plugins/claude-code",
+            # Git 2 stages a path's removals as well, so the released notes' deletions land.
+            "user-notes",
             cwd=root,
         )
         yield root, git("write-tree", cwd=root)
