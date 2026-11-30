@@ -82,8 +82,8 @@ def resolve_relation(
         },
         "honest_outcomes": {
             "plain_link": (
-                "last resort when no specific or proposed relation fits and one end is not an "
-                f"entity: write `{registry.link_key}`; between two entities it is refused"
+                "last resort when no specific or proposed relation fits: write "
+                f"`{registry.link_key}`; between two people it is refused"
             ),
             "no_edge": "available when no durable relationship is established",
         },

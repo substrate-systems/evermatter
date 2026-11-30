@@ -12,16 +12,20 @@ A page is an entity when its note type's role is `entity` (`relation_endpoints.p
 
 ### 1. One predicate decides where the plain link answers an edge
 
-`relation_options.plain_link_allowed(registry, subject, target, types, accepts=...)` is false only when both pages are entities and an admissible relation's own endpoints name both pages, which is the menu's first tier.
+`relation_options.plain_link_allowed(registry, subject, target, types, accepts=...)` is false only when both pages are entities whose types declare `requires_named_relation`, and an admissible relation's own endpoints name both pages, which is the menu's first tier.
 For every other pair the plain link stays the last resort.
+
+`requires_named_relation` is a pack-only entity-type attribute, like the relation registry's `generic`: `SPEC.attributes` omits it, so no delta sets it, and `EntityTypeRegistry.requires_named_relation` reads it through the parent chain, so a vault subtype of person inherits it.
+Only the person type declares it.
+The registry declares endpoints that name organizations too (`member_of`, `operates`, `supplies`), but none says "works at" or "founded", so refusing the plain link there would push agents to a wrong relation.
+A later change that adds such relations sets the attribute on organization.
 
 The tier condition keeps the refusal honest.
 Core entity types include concepts, libraries and decisions; between two concepts the only admissible relations are epistemic ones such as `supports` or `refines`.
 Refusing the plain link there would push the writer to a relation that claims more than the evidence holds.
 Where the registry declares a relation for both ends, as the new person relations do for two people, the relation has a name and the plain link is no answer.
-A vault widens the refusal by declaring endpoints on its own relations.
 
-The predicate reads declared data only: the note type's role, declared endpoints, and the caller's scope check.
+The predicate reads declared data only: the note type's role, the entity types' `requires_named_relation`, declared endpoints, and the caller's scope check.
 It compares no relation key, family or entity type.
 
 ### 2. The barrier refuses a plain link that the predicate does not allow
@@ -84,6 +88,7 @@ A menu option for such a core relation carries `write: core.partner_of`, the spe
 ### 7. Teaching
 
 The scaffold skill says: name a specific relation; propose a durable relation type when none fits; between two entities that the registry has a relation for, such as two people, a plain link is refused; an observation may quote what was said about a relationship, but the relation carries the fact.
+Until the follow-up change gives the owner's own page an identity, how a person relates to the user stays in that person's `relationship` field, and the scaffold says so; a relation between two other people is a typed relation and never also a `relationship` value.
 Generated copies are regenerated through their generators.
 
 ## Out of scope

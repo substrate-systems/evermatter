@@ -5,7 +5,7 @@
 A governed live write SHALL refuse before commit with `UNTYPED_ENTITY_RELATION_REFUSED` when it adds a plain link that the plain-link predicate does not allow.
 Such a link SHALL be an added relation with the `plain_link` behaviour, written as a `## Relations` bullet or a semantic relation.
 The barrier SHALL keep the generic-relation refusal's scope and exemptions.
-It SHALL read only the relation's behaviours, the fact's origin, the note types' roles and declared endpoints.
+It SHALL read only declared data: behaviours, the fact's origin, roles, entity-type attributes and endpoints.
 
 #### Scenario: A plain link between two people is refused
 - **WHEN** a create or an edit adds `- links_to [[Other Person]]` under `## Relations` of a person entity, and the target is a person entity
@@ -31,10 +31,23 @@ It SHALL read only the relation's behaviours, the fact's origin, the note types'
 - **WHEN** a draft page, or an `adoption_compile` write, adds a plain link between two people
 - **THEN** the barrier does not refuse the write
 
+### Requirement: Only the person type requires a named relation
+
+The pack-only entity-type attribute `requires_named_relation` SHALL be declared by the core person type only.
+A vault type SHALL take it from its parent type, and no registry delta SHALL set it.
+
+#### Scenario: A plain link between a person and an organization commits
+- **WHEN** a write adds a plain link from a person entity to an organization entity
+- **THEN** the barrier does not refuse the write, because the organization type does not declare `requires_named_relation`
+
+#### Scenario: A vault subtype of person inherits the attribute
+- **WHEN** a vault declares an entity type whose parent is person, and a write adds a plain link between two of its pages
+- **THEN** the write is refused with `UNTYPED_ENTITY_RELATION_REFUSED`
+
 ### Requirement: The plain link is offered only where it stays writable
 
 One predicate SHALL decide whether the plain link answers an edge.
-It SHALL refuse the plain link only when both pages are entities and an admissible relation's own endpoints name both pages.
+It SHALL refuse it only for two entities whose types declare `requires_named_relation` and that an admissible relation's own endpoints name.
 A target that the writer cannot see or that does not resolve SHALL keep the plain link, so both states SHALL give the same result.
 Every surface that offers the plain link SHALL offer it only where the predicate allows it.
 

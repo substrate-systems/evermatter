@@ -243,7 +243,9 @@ def test_the_plain_link_predicate_reads_declared_endpoints() -> None:
     )
 
     assert allowed("person", "person") is False
-    assert allowed("person", "organization") is False
+    # Only types that declare `requires_named_relation` lose the plain link: a person and an
+    # organization keep it until organizations declare it.
+    assert allowed("person", "organization") is True
     assert allowed("concept", "concept") is True
     assert allowed(None, "person") is True
     assert relation_options.plain_link_allowed(registry, kind("person"), None, types) is True
@@ -323,3 +325,30 @@ def test_usage_never_lifts_knows_above_the_named_person_relations() -> None:
     keys = [option["key"] for option in options]
     assert keys[0] == "friend_of"
     assert keys[: len(PERSON_RELATIONS)][-1] == "knows"
+
+
+def test_a_vault_subtype_of_person_inherits_the_named_relation_rule() -> None:
+    types = entity_types.load_entity_types(
+        proposal={
+            "schema_version": 1,
+            "entity_types": {
+                "crew_member": {
+                    "folder": "Crew",
+                    "label": "Crew member",
+                    "aliases": [],
+                    "cue_nouns": ["crew member"],
+                    "capture_guidance": "A stable synthetic crew member identity.",
+                    "status": "active",
+                    "parent": "person",
+                }
+            },
+        }
+    )
+    crew = relation_endpoints.page_kind(relation_endpoints.ENTITY_ROLE, "crew_member", types)
+
+    assert types.requires_named_relation("crew_member") is True
+    assert types.requires_named_relation("organization") is False
+    assert (
+        relation_options.plain_link_allowed(relation_registry.core_registry(), crew, crew, types)
+        is False
+    )

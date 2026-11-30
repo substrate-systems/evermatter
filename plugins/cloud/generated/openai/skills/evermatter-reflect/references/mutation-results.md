@@ -107,8 +107,8 @@ call. Wait `after_s` seconds when provided. With no `retry`, follow the fix in `
 Name a specific relation on every new edge. A new generic edge is refused for every pair of pages,
 and the write commits nothing. Choose one of the listed candidates, best first. When none fits,
 propose one with `schema.propose_relation` and save it with `schema.save_relations`
-([vocabulary](vocabulary.md)). The plain link is the last resort. Between two entities that the registry
-has a relation for, such as two people, a new plain link is refused with
+([vocabulary](vocabulary.md)). The plain link is the last resort. Between two people
+a new plain link is refused with
 `UNTYPED_ENTITY_RELATION_REFUSED`, which lists the candidates and no plain link.
 An edge a page already carried is not judged again.
 

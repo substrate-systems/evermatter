@@ -2,7 +2,7 @@
 
 ## 1. Barrier
 
-- [ ] 1.1 Add `relation_options.plain_link_allowed`, false only for two entity pages that an admissible relation's own endpoints name. Check: false for two persons; true for two concepts, a note and a person, and an unresolved target.
+- [ ] 1.1 Add the pack-only entity-type attribute `requires_named_relation`, set on person, and `relation_options.plain_link_allowed`, false only for two entity pages whose types declare it and that an admissible relation's own endpoints name. Check: false for two persons; true for a person and an organization, two concepts, a note and a person, and an unresolved target.
 - [ ] 1.2 Refuse an added plain link that the predicate does not allow with `UNTYPED_ENTITY_RELATION_REFUSED`; give `Refusal` its code, reason, remediation and conditional plain-link route, and read the code in `semantic_writes.py`. Check: a create and an edit that add a plain link between two persons are refused with no plain link offered; the retry with the top option commits; a plain link between two concepts, a body wikilink, a note-to-person plain link, a legacy plain link and an `adoption_compile` write commit; a withheld person target gives the result of an absent one.
 - [ ] 1.3 Leave out the plain-link route and candidate of `GENERIC_RELATION_REFUSED` where the predicate refuses the plain link. Check: a generic edge between two persons is refused with two routes and a remediation without the plain link.
 

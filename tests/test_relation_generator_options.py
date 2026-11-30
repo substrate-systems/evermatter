@@ -68,12 +68,16 @@ def _shared_source_item(
     raise AssertionError(f"no shared-source candidate {from_page} -> {to_page}: {queue}")
 
 
-def _person_and_organization(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    """A person and an organization that cite one source, and the queue's candidate between them."""
+def _person_and_organization(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    other: tuple[str, str] = ("organization", "Birch Works"),
+):
+    """A person and another entity (an organization by default) that cite one source."""
     vault, call = _served(tmp_path, monkeypatch)
     epistemic_graph.EpistemicGraphIndex(vault).rebuild_all()
     person = _page_path(_entity(call, "person", "Ada Marsh"))
-    organization = _page_path(_entity(call, "organization", "Birch Works"))
+    organization = _page_path(_entity(call, *other))
     source = _page_path(
         call(
             "capture_source",
@@ -127,25 +131,29 @@ def test_accepting_without_naming_a_relation_is_refused_and_writes_nothing(
     refused = _accept(call, group, item)
 
     assert refused["error"]["code"] == "RELATION_CHOICE_REQUIRED", refused
-    # Relations name how a person and an organization relate, so the plain link is no answer: the
-    # agent reads the top five options and no plain link.
-    assert item["plain_link"] is None
-    assert refused["error"]["candidates"] == [o["key"] for o in item["options"][:5]]
+    # The agent reads five names: the top four options, with the plain link in the last slot.
+    assert refused["error"]["candidates"] == [
+        *(o["key"] for o in item["options"][:4]),
+        item["plain_link"],
+    ]
     assert refused["error"]["message"].endswith("Nothing was saved.")
     assert (vault / person).read_bytes() == before
 
 
-def test_accepting_a_candidate_between_a_person_and_an_organization_with_the_plain_link_is_refused(
+def test_a_candidate_between_two_people_offers_no_plain_link_and_refuses_one(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    vault, call, person, organization = _person_and_organization(tmp_path, monkeypatch)
-    group, item = _shared_source_item(call, person, organization)
+    vault, call, person, other = _person_and_organization(
+        tmp_path, monkeypatch, other=("person", "Bram Wick")
+    )
+    group, item = _shared_source_item(call, person, other)
     before = (vault / person).read_bytes()
 
+    assert item["plain_link"] is None
     refused = _accept_requesting(call, group, item, "links_to")
 
     assert refused["error"]["code"] == "UNTYPED_ENTITY_RELATION_REFUSED", refused
-    assert "member_of" in refused["error"]["candidates"]
+    assert "friend_of" in refused["error"]["candidates"]
     assert "links_to" not in refused["error"]["candidates"]
     assert (vault / person).read_bytes() == before
 

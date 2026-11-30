@@ -88,17 +88,19 @@ def plain_link_allowed(
 ) -> bool:
     """Whether the plain link is an honest answer for an edge between these two pages.
 
-    Between two entities for which the registry declares a relation whose own endpoints name
-    both pages, the relation has a name, so the plain link is no answer there. Every other pair,
-    an end whose kind is unknown, and a pair of entities the registry has no such relation for
-    keep it as the last resort: refusing it there would push the writer to a relation that only
-    claims more than the evidence holds.
+    Between two entities whose types both declare `requires_named_relation`, and for which the
+    registry declares a relation whose own endpoints name both pages, the relation has a name, so
+    the plain link is no answer there. Every other pair, an end whose kind is unknown, and a pair
+    the registry has no such relation for keep it as the last resort: refusing it there would push
+    the writer to a relation that only claims more than the evidence holds.
     """
     if not (
         subject is not None
         and target is not None
         and subject.role == relation_endpoints.ENTITY_ROLE
         and target.role == relation_endpoints.ENTITY_ROLE
+        and types.requires_named_relation(subject.entity_type)
+        and types.requires_named_relation(target.entity_type)
     ):
         return True
     return not any(
