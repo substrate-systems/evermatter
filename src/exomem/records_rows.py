@@ -26,7 +26,6 @@ the key, so the collection is not read. Link fields are left out, so recall need
 from __future__ import annotations
 
 import datetime as dt
-import itertools
 import json
 import logging
 import os
@@ -149,10 +148,14 @@ def _is_link(spec) -> bool:
 
 
 def _shown(manifest, plan, key_parts: tuple[str, ...]) -> tuple[tuple[str, ...], int]:
-    """The readable non-link scalar fields in schema order beyond the key, the first `MAX_FIELDS`, and how many were left out."""
+    """The readable non-link scalar fields in schema order beyond the key, the first `MAX_FIELDS`, and how many were left out.
+
+    ``plan`` is a store-held read's field plan, which withholds fields; a file collection passes None, and the query
+    has already dropped from each row a field the caller may not read.
+    """
     eligible = [name for name, spec in manifest.schema.fields.items()
                 if spec.type in structured_collections.NON_LINK_SCALAR_TYPES and spec.references is None
-                and name not in key_parts and plan.admits_path(name)]
+                and name not in key_parts and (plan is None or plan.admits_path(name))]
     return tuple(eligible[:MAX_FIELDS]), max(0, len(eligible) - MAX_FIELDS)
 
 
@@ -278,61 +281,72 @@ def _value(value: Any) -> Any:
 def read_file(vault_root: Path, path: str, *, rows: int, scan_rows: int, seconds: float) -> Read | None:
     """The newest ``rows`` of a file collection by its date, or the reason none were read; None leaves it out.
 
-    The collection is read through the governed Records query, which releases only what the caller may read, under a
-    wall-clock bound of ``seconds``. A directory of item files is counted first, so a large one is never opened.
+    Admission and release come first, as the query makes them: a collection the caller may not read is left out,
+    and the size check counts only the entries the caller may read, so neither the title nor "too large" can hint
+    at what is withheld. The rows then come through the governed Records query under a wall-clock bound of
+    ``seconds``, so a large directory of item files is never opened.
     """
     from . import record_governance
 
-    try:
-        manifest = structured_collections.load_manifest(vault_root, path)
-    except Exception:  # noqa: BLE001 - a manifest that cannot be read leaves the collection out
-        log.debug("records digest: manifest of %s could not be read", path, exc_info=True)
-        return None
-    if manifest.semantic_profile != "records":
-        return None
-    title = manifest.title
-    order = _order_field(manifest, None)
-    if order is None:
-        return Read(HEADER, title, NO_ORDER)
-    if _directory_exceeds(vault_root, manifest, scan_rows):
-        return Read(HEADER, title, TOO_LARGE)
+    title = ""
     try:
         with request_budget.bound_to(seconds) as budget, request_budget.checking(request_budget.ReadCheckpoint(budget)):
+            # The pass ends before the query: the query verifies its own release in a scope of its own.
+            with record_governance.authorization_pass(vault_root):
+                manifest = record_governance.released_collection(vault_root, path)
+                if manifest is None or manifest.semantic_profile != "records":
+                    return None
+                title = manifest.title
+                order = _order_field(manifest, None)
+                if order is None:
+                    return Read(HEADER, title, NO_ORDER)
+                if _released_entries_exceed(vault_root, manifest, scan_rows,
+                                            lambda relative: record_governance.path_released(vault_root, relative)):
+                    return Read(HEADER, title, TOO_LARGE)
             result = record_governance.query_collection(
                 vault_root, manifest, semantic_profile="records", sort_by=order, descending=True, limit=rows,
                 # No vault-wide link index is built to serve an optional block (see the query's own docstring).
                 late_link_projection=True)
     except request_budget.ReadBudgetExhausted:
-        return Read(UNAVAILABLE, title, TIMED_OUT)
+        return Read(UNAVAILABLE, title, TIMED_OUT) if title else None
     except structured_collections.CollectionError as error:
-        return None if error.code == "COLLECTION_NOT_FOUND" else Read(UNAVAILABLE, title, UNREADABLE)
+        return None if error.code == "COLLECTION_NOT_FOUND" or not title else Read(UNAVAILABLE, title, UNREADABLE)
     except Exception:  # noqa: BLE001 - an optional block's read failure is its entry's state, never the request's
         log.debug("records digest: %s could not be read", path, exc_info=True)
-        return Read(UNAVAILABLE, title, UNREADABLE)
+        return Read(UNAVAILABLE, title, UNREADABLE) if title else None
     natural = manifest.schema.natural_key
     key_parts = () if any(_is_link(manifest.schema.fields[name]) for name in natural) else tuple(natural)
-    eligible = tuple(name for name, spec in manifest.schema.fields.items()
-                     if spec.type in structured_collections.NON_LINK_SCALAR_TYPES and spec.references is None
-                     and name not in key_parts)
-    shown = eligible[:MAX_FIELDS]
+    shown, fields_left = _shown(manifest, None, key_parts)
     served = []
     for record in result.rows:
         # A part the caller may not read is absent from the row, so the key is shown only when every part is there.
         parts = key_parts if all(record.get(name) is not None for name in key_parts) else ()
         served.append(_row(manifest.collection_id, record, parts, shown, False))
     return Read(READY, title, order=order, rows=tuple(served), total=int(result.total_matched),
-                fields_left=max(0, len(eligible) - MAX_FIELDS))
+                fields_left=fields_left)
 
 
-def _directory_exceeds(vault_root: Path, manifest, scan_rows: int) -> bool:
-    """Whether a directory of item files holds more than ``scan_rows`` entries; a single file is bounded by the wall clock."""
+def _released_entries_exceed(vault_root: Path, manifest, scan_rows: int, may_read) -> bool:
+    """Whether a directory of item files holds more than ``scan_rows`` entries the caller may read.
+
+    A withheld entry is never counted, so the answer is the one the caller's own query gives; the request's wall-clock
+    bound stops the walk. A single file is bounded by the same clock.
+    """
     if manifest.storage.strategy != "markdown-items":
         return False
-    source = Path(vault_root) / manifest.storage.source
+    source = manifest.storage.source.rstrip("/")
+    directory = Path(vault_root) / source
     try:
-        if not source.is_dir():
+        if not directory.is_dir():
             return False
-        with os.scandir(source) as entries:
-            return sum(1 for _ in itertools.islice(entries, scan_rows + 1)) > scan_rows
+        released = 0
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                request_budget.checkpoint()
+                if may_read(f"{source}/{entry.name}"):
+                    released += 1
+                    if released > scan_rows:
+                        return True
+        return False
     except OSError:
         return False

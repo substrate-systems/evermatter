@@ -19,7 +19,7 @@ from test_activation_conventions import _override
 from test_collection_row_references import path
 from test_collection_store_writer import store as store  # noqa: F401
 from test_context_catalogue import _built
-from test_governance_egress import _external
+from test_governance_egress import _external, write_rule, write_scope
 from test_subject_records import LEDGER, hide_rows
 from test_working_set_index import _seed_structure
 
@@ -157,6 +157,41 @@ def test_a_directory_past_the_scan_bound_is_a_header_and_is_never_opened(vault, 
     _override(vault, {"schema_version": 1, "budgets": {"records_scan_rows": 5}})
     entry = entry_of(_activate(vault, turn="Depot stock"), "Depot stock")
     assert entry["state"] == "header" and "rows" not in entry and "too large" in entry["summary"]
+
+
+def depot_lead(title="Depot stock"):
+    return lead(manifest=DEPOT_PATH, ref=f"exomem://memory/{DEPOT}", title=title)
+
+
+def withhold_from_external(root, paths: str) -> None:
+    write_scope(root, paths=paths)
+    write_rule(root, ceiling=0)
+
+
+def test_a_withheld_item_file_never_counts_toward_the_scan_bound(vault):
+    """The failure this catches: "too large" for a collection whose released rows fit, which tells the caller that a row is withheld."""
+    depot(vault)
+    # A caller under a release rule pays for each file's release check, so the load-sensitive default deadline is lifted.
+    _override(vault, {"schema_version": 1, "budgets": {"records_scan_rows": 6, "records_deadline_ms": 2000}})
+    withhold_from_external(vault, "Knowledge Base/Records/Depot Stock/Items/2026-11-02-sled-2.md")
+    entry = entry_of(digest(vault, packet_of(depot_lead()), principal=_external()), "Depot stock")
+    # Six released files fit the bound of six; the seventh is withheld and the caller's own query counts six too.
+    assert entry["state"] == "ready" and entry["total"] == 6
+    assert "2026-11-02" not in str(entry)
+
+
+@pytest.mark.parametrize("early_header", ["too_large", "no_date"])
+def test_a_collection_the_caller_may_not_read_has_no_entry_and_no_title(vault, early_header):
+    """The failure this catches: a header with the manifest's title for a collection the caller may not read at all."""
+    depot(vault)
+    if early_header == "too_large":
+        _override(vault, {"schema_version": 1, "budgets": {"records_scan_rows": 5}})
+    else:
+        manifest = vault / DEPOT_PATH
+        manifest.write_text(manifest.read_text().replace("    observed_on:\n      type: date\n", "    observed_on:\n      type: string\n"))
+    withhold_from_external(vault, "Knowledge Base/Records/Depot Stock/**")
+    packet = digest(vault, packet_of(depot_lead(title="")), principal=_external())
+    assert "records" not in packet
 
 
 def test_the_block_is_timed_as_its_own_span(vault, monkeypatch):

@@ -1121,6 +1121,28 @@ def _authorize(
     )
 
 
+def released_collection(vault_root: Path, path: str) -> collections.CollectionManifest | None:
+    """The manifest at ``path`` when the caller may read the collection, else None.
+
+    It makes the two checks `query_collection` makes first, so a caller learns nothing from a collection's
+    manifest (its title or its schema) beyond what its own query releases. A withheld collection, a missing one
+    and a path that is no collection are the same None. Call it inside `authorization_pass`.
+    """
+    root = Path(vault_root)
+    try:
+        manifest = _resolve_released_collection(root, path, receipt=False)
+    except collections.CollectionError as error:
+        if error.code == "COLLECTION_NOT_FOUND":
+            return None
+        raise
+    return manifest if _authorize(root, manifest.storage.source) else None
+
+
+def path_released(vault_root: Path, relative: str) -> bool:
+    """Whether the caller may read the file at ``relative``: the path-only check a query makes of each item file."""
+    return _authorize(Path(vault_root), relative)
+
+
 @dataclass(frozen=True, slots=True)
 class LinkResolution:
     """What a link value names for one reader: `page` (with its path), `row` (with its label),
