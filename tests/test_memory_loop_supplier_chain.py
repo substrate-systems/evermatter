@@ -586,8 +586,9 @@ def test_scripted_brand_capture_passes_and_a_plain_link_does_not(
     _entity(root, "brand", "Tarrow Crown", "The valley growers' quality mark.")
     _save_relation(root, "vault.sells_under", "Sells its produce under a mark or label.")
     _relate(root, world.key_to_path["org_merrow"], "vault.sells_under", "Tarrow Crown")
-    # The last-resort plain link is a valid write, and still no capture of the brand relation.
-    _relate(root, world.key_to_path["org_pellow"], "links_to", "Tarrow Crown")
+    # A plain link between two entities is refused, so the lazy write captures nothing.
+    with pytest.raises(Exception, match="UNTYPED_ENTITY_RELATION_REFUSED"):
+        _relate(root, world.key_to_path["org_pellow"], "links_to", "Tarrow Crown")
 
     check = _check("brand", root, world, before)
     assert check.failed() == ("brand/pellow-sells-under",), check.results

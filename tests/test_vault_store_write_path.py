@@ -128,7 +128,7 @@ def test_source_capture_stores_sealed_original_declarations_without_manifest_fil
         served, writer, source_schema, selected_store, monkeypatch):  # noqa: F811
     from test_media_store import _offload
 
-    from exomem import add, media_store, source_custody, writer_lease
+    from exomem import add, media_bindings, media_store, source_custody, writer_lease
 
     monkeypatch.setenv("EXOMEM_SOURCE_ERASURE_POLICY", '{"enabled_systems":["archive"]}')
     original = b"Sealed transcript retained by the canonical store.\n"
@@ -148,6 +148,8 @@ def test_source_capture_stores_sealed_original_declarations_without_manifest_fil
     retained, _ = source_custody.read_manifest(served, saved.ref)
     assert retained.originals == manifest.originals
     path = served / saved.artifact_path
+    # The watcher's reconcile thread makes the allowance's projection current; this test runs no watcher.
+    assert media_bindings.recover(served)
     _offload(served, path)
     assert media_store.evict(served, path)
     writer.connection.execute("BEGIN")
@@ -168,7 +170,7 @@ def test_unenrolled_original_hydration_preserves_a_callers_sql_transaction(
         served, writer, source_schema, selected_store, monkeypatch):  # noqa: F811
     from test_media_store import _offload
 
-    from exomem import add, media_store, source_custody, writer_lease
+    from exomem import add, media_bindings, media_store, source_custody, writer_lease
 
     monkeypatch.delenv("EXOMEM_SOURCE_ERASURE_POLICY", raising=False)
     original = b"Ordinary original with Source custody disabled.\n"
@@ -177,6 +179,8 @@ def test_unenrolled_original_hydration_preserves_a_callers_sql_transaction(
             artifact=add.SourceArtifact(io.BytesIO(original), "ordinary.txt", "text/plain"))
     assert source_custody.read_manifest(served, saved.ref)[0] is None
     path = served / saved.artifact_path
+    # The watcher's reconcile thread makes the allowance's projection current; this test runs no watcher.
+    assert media_bindings.recover(served)
     _offload(served, path)
     assert media_store.evict(served, path)
     writer.connection.execute("BEGIN")

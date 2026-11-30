@@ -96,16 +96,20 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # `media.process` publishes, in 164 B each.
 # `response_detail` (compact|full) on recall_context added exactly 176 wire B on 2026-12-01
 # (speak-plainly-to-agents) — the only growth the design's budget decision allows.
-TOTAL_BUDGET = 33_400 + 176 + 641
 # `upload_files.files`, the attached file handles the call routes through the save tools, and the read door's
 # `uploads.status` operation added 641 wire B on 2026-11-30 (route-attachments-on-upload).
+# `effective_at` on `add_record` and `edit_record`, when the written values took effect, `corrects` in
+# `edit_record.options`, which names the earlier write that an edit corrects, and `query_records.timeline`, one field's
+# values over effective time, added 456 B (record-value-timeline): the three ceilings rise to 1,500 B, 1,040 B and
+# 1,310 B, and the total rises 455 B, the growth less the 1 B it left unused before.
+TOTAL_BUDGET = 33_400 + 176 + 641 + 455
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
     "add_observation": 1940,
     "add_plan_item": 500,
     # Plain wording (speak-plainly-to-agents): ceilings follow measured size; the total stays fixed.
-    "add_record": 1360,
+    "add_record": 1500,
     "cancel_uploads": 600,
     "create_note": 2060,
     "decide_review_item": 1030,
@@ -114,7 +118,7 @@ TOOL_CEILINGS: dict[str, int] = {
     # (add-unit-level-supersession).
     "edit_note": 3760,
     "edit_plan_item": 750,
-    "edit_record": 850,
+    "edit_record": 1040,
     # inspect_name_drift joined the read door on 2026-11-23 (align-names-with-titles); faces.status on 2026-11-27
     # (add-face-search) took it to 2,265 B. `files.classify` joined the read door's preview enum on 2026-11-25
     # (classify-sensitive-material-at-capture).
@@ -126,7 +130,7 @@ TOOL_CEILINGS: dict[str, int] = {
     "query_plan_items": 1050,
     # `options` names `query`, the typed version-1 query that a derived collection also answers, added 32 B on
     # 2026-11-25 (legacy arguments on a derived collection).
-    "query_records": 1190,
+    "query_records": 1310,
     "read_instructions": 780,
     "read_page": 800,
     "recall_context": 2930,

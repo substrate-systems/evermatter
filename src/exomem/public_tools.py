@@ -952,6 +952,8 @@ class QueryRecords(Wire):
     descending: bool | None = None
     limit: int | None = None
     more: str | None = Field(default=None, description="Continuation token.")
+    timeline: dict[str, Any] | None = Field(
+        default=None, description="One field's values over effective time: {field, value?, at? or from?/to?, changes?}.")
     options: dict[str, Any] | None = Field(default=None, description="Options: aggregate, date_from, date_to, view, output_format, query (typed v1).")
 
 
@@ -971,6 +973,7 @@ def _query_collection(command: str, tool: str, key: str | None):
             "action": "inspect" if collection is None else "query", "collection": collection,
             "filters": wire.get("filters"), "columns": columns, "sort_by": wire.get("sort_by"),
             "descending": wire.get("descending"), "limit": wire.get("limit"), "continuation": wire.get("more"),
+            "timeline": wire.get("timeline"),
         }
         call = _leaf_call(wire, "options", ctx, command, tool, leaf)
         # No collection lists them all; the other fields then have nothing to select.
@@ -994,6 +997,9 @@ def _spell_collection_list(arguments: Mapping[str, Any]) -> dict[str, Any] | Non
     return None if arguments.get("collection") is not None else {}
 
 
+_EFFECTIVE_AT = "When the values took effect: a date or a dated time, not after now. Omit for now."
+
+
 class NewCollection(Wire):
     """The collection `add_record` creates from the row: the leaf takes exactly `natural_key`."""
 
@@ -1011,6 +1017,7 @@ class AddRecord(Wire):
     body: str | None = None
     hold: bool | None = None
     held: str | None = None
+    effective_at: str | None = Field(default=None, description=_EFFECTIVE_AT)
     sensitivity: list[str] | None = Field(
         default=None,
         description="Classes this row adds to its collection's; the item schema needs a `sensitivity` array field.",
@@ -1032,7 +1039,8 @@ def _add_record(wire: dict[str, Any], ctx: Context) -> Translated:
     leaf = {
         "action": "append", "collection": wire["collection"], "item": _row_item(wire), "why": wire["why"],
         "body": wire.get("body"), "hold": wire.get("hold"), "held": wire.get("held"),
-        "new_collection": wire.get("new_collection"), "response_detail": wire.get("detail"),
+        "new_collection": wire.get("new_collection"), "effective_at": wire.get("effective_at"),
+        "response_detail": wire.get("detail"),
     }
     return "record_memory", _leaf_call(wire, "options", ctx, "record_memory", "add_record", leaf)
 
@@ -1047,7 +1055,9 @@ class EditRecord(Wire):
     refresh_presentation: bool | None = Field(
         default=None, description="Redraw the row's page; changes may then be empty."
     )
-    options: dict[str, Any] | None = Field(default=None, description="Rare settings: new_fields.")
+    effective_at: str | None = Field(default=None, description=_EFFECTIVE_AT)
+    options: dict[str, Any] | None = Field(
+        default=None, description="Rare settings: new_fields; corrects, the transition id in the reply of a write to correct.")
     detail: Detail | None = _DETAIL
 
 
@@ -1055,7 +1065,8 @@ def _edit_record(wire: dict[str, Any], ctx: Context) -> Translated:
     leaf = {
         "action": "update", "collection": wire["collection"], "item_id": wire["record"], "changes": wire["changes"],
         "why": wire["why"], "body": wire.get("body"), "held": wire.get("held"),
-        "refresh_presentation": wire.get("refresh_presentation"), "response_detail": wire.get("detail"),
+        "refresh_presentation": wire.get("refresh_presentation"), "effective_at": wire.get("effective_at"),
+        "response_detail": wire.get("detail"),
     }
     return "record_memory", _leaf_call(wire, "options", ctx, "record_memory", "edit_record", leaf)
 

@@ -95,6 +95,11 @@ def ranked_with_link(options: Collection[Mapping[str, Any]], link: str) -> list[
     return [*keys[: MAX_CANDIDATES - 1], link]
 
 
+def ranked_without_link(options: Collection[Mapping[str, Any]], link: str) -> list[str]:
+    """The ranked option keys for an edge the plain link does not answer, never naming the link."""
+    return [str(option["key"]) for option in options if option["key"] != link][:MAX_CANDIDATES]
+
+
 def _candidates(refusal: Mapping[str, Any]) -> list[Any]:
     """The values the agent can choose from, from the producer that knows them.
 
