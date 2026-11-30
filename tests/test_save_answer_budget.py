@@ -108,6 +108,24 @@ def test_a_covered_save_that_cannot_start_inside_the_budget_answers_busy_keeps_i
     assert _pages_titled(vault, "Queued save 50") == []
 
 
+def test_a_cloud_cell_answers_busy_within_the_budget_with_its_input_kept_and_no_receipt(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Spec: a Cloud cell gets the same budget and busy refusal; its notice waits for the Cloud switch."""
+    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
+    _writer, holder = managers
+    kwargs = _remember_kwargs(vault, 64)
+    with _Hold(holder, vault):
+        with pytest.raises(OpError) as busy:
+            _send(_command("remember"), vault, kwargs)
+
+    reply = _reply(busy.value, kwargs)
+    assert reply["code"] == "COLLECTION_STORE_BUSY" and reply["message"].startswith("Not saved: Evermatter is busy.")
+    assert "queued_write" not in reply and "save_notice" not in reply
+    assert [row["arguments"]["title"] for row in _kept_rows(vault)] == ["Queued save 64"]
+    assert _intake_states(vault) == ["kept"]
+
+
 def test_an_identical_resend_after_a_busy_answer_runs_and_closes_the_kept_row(
     vault: Path, managers, drainer,
 ) -> None:
