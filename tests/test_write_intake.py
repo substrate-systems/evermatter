@@ -2725,6 +2725,50 @@ def test_a_partly_stored_batch_fails_with_each_files_outcome_after_the_head_wait
 
 
 
+
+def test_a_batch_that_stores_one_file_per_attempt_shares_one_head_wait_across_its_attempts(
+    vault: Path, tmp_path: Path, managers, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each partial attempt takes a new generation; a head wait keyed on it alone restarted on every attempt,
+    so a batch that stored one file per attempt held the queue for a full wait per file."""
+    writer, _holder = managers
+    caller, retry = _remote_owner(tmp_path, monkeypatch)
+    monkeypatch.setenv("EXOMEM_EARLY_WRITE_RECEIPTS", "1")
+    monkeypatch.setenv("EXOMEM_WRITE_INTAKE_HEAD_WAIT_SECONDS", "1")
+    monkeypatch.setattr(write_intake, "FIRST_BACKOFF_SECONDS", 0.2)
+    files = _stage_eight_files(monkeypatch, tmp_path)
+    commits_this_attempt = [0]
+    real_invoke, real_guard = write_intake.invoke_in_background, writer.absorbing_mutation_guard
+
+    def one_attempt(*args, **kwargs):  # noqa: ANN002, ANN003, ANN202
+        commits_this_attempt[0] = 0
+        return real_invoke(*args, **kwargs)
+
+    @contextmanager
+    def one_file_per_attempt(vault_root, *, operation, request_id=None):  # noqa: ANN001, ANN202
+        if operation == "capture_source_artifacts_commit":
+            commits_this_attempt[0] += 1
+            if commits_this_attempt[0] > 1:
+                raise OpError("MUTATION_BUSY", "the vault boundary is busy", "Retry shortly.",
+                              details={"committed": False, "status": "retryable"})
+        with real_guard(vault_root, operation=operation, request_id=request_id) as mutation:
+            yield mutation
+
+    monkeypatch.setattr(write_intake, "invoke_in_background", one_attempt)
+    monkeypatch.setattr(writer, "absorbing_mutation_guard", one_file_per_attempt)
+    write_intake.start(vault)
+    try:
+        receipt = _accept_capture(vault, caller, retry, {
+            "title": "Quarterly figures", "source_type": "research-report", "files": files,
+        })
+        failed = _wait_for_state(vault, receipt["queued_write"]["ref"], "failed")
+    finally:
+        write_intake.stop(vault)
+    stored = [file["file_id"] for file in failed["error"]["files"] if file["outcome"] == "stored"]
+    assert 2 <= len(stored) < 8, failed["error"]["files"]
+    assert sorted(path.read_bytes() for path in vault.rglob("*.bin")) == sorted(
+        f"figures of {file_id}".encode() for file_id in stored)
+
 def test_a_partly_stored_batch_whose_login_ends_before_its_retry_still_names_the_files_it_stored(
     vault: Path, tmp_path: Path, managers, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
