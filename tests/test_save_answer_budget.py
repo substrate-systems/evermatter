@@ -236,6 +236,33 @@ def test_a_queued_row_does_not_hold_an_interactive_save(
     assert len(states) == 2 and states.count("kept") == 1
 
 
+def test_early_receipts_mode_keeps_its_queued_receipt_outside_the_budget(
+    vault: Path, tmp_path: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Early receipts mode accepts a save before it runs: the budget does not turn that receipt into a busy answer."""
+    _writer, holder = managers
+    caller, retry = test_write_intake._remote_owner(tmp_path, monkeypatch)  # noqa: SLF001
+    monkeypatch.setenv("EXOMEM_EARLY_WRITE_RECEIPTS", "1")
+    kwargs = _remember_kwargs(vault, 59)
+    with _Hold(holder, vault):
+        deadline = time.monotonic() + 10
+        while True:
+            try:
+                with write_intake.receipt_delivery(managed_receipts=True):
+                    receipt = _send(_command("remember"), vault, kwargs, principal=caller, scope=retry)
+                break
+            except OpError as error:
+                # The drainer's capacity accounting starts with the process; a client retries that, and only that.
+                if error.code != "QUEUED_WRITE_STATUS_UNAVAILABLE" or time.monotonic() > deadline:
+                    raise
+                time.sleep(0.05)
+        assert receipt["queued_write"]["ref"].startswith(write_intake.REF_PREFIX)
+        assert "kept" not in _intake_states(vault)
+    ref = receipt["queued_write"]["ref"]
+    assert test_write_intake._wait_for_state(vault, ref, "applied")["state"] == "applied"  # noqa: SLF001
+    assert len(_pages_titled(vault, "Queued save 59")) == 1
+
+
 def test_a_boundary_held_longer_than_the_budget_answers_busy_without_waiting(vault: Path, monkeypatch) -> None:
     """The first take of the boundary is capped at W, and a hold already older than W is not waited for at all."""
     config = writer_lease.LeaseConfig(state_dir=vault.parent / "state")
