@@ -33,17 +33,17 @@
 
 ### Requirement: The store maintains each declared title index
 
-The store SHALL build the folded title index of every title-declared native collection without a manifest change. It SHALL leave collections without `title_lookup` unchanged. Until the index is ready, title lookup SHALL count the collection as not checked and SHALL say whether a retry or a manifest revise is needed.
+The store SHALL build the folded title index of every title-declared native collection without a manifest change. It SHALL leave collections without `title_lookup` unchanged. Until the index is ready, title lookup SHALL count the collection as not checked and SHALL say whether a retry or a named change is needed.
 
 #### Scenario: A title index is being prepared
 
-- **WHEN** a title-declared collection's folded index is still building
+- **WHEN** a title-declared collection's folded index is building or waiting to build
 - **THEN** the lookup counts it as being prepared, tells the caller to retry shortly, and the collection's ordinary queries keep working
 
 #### Scenario: A title index build failed
 
 - **WHEN** a title-declared collection's folded index build failed
-- **THEN** the lookup counts it as not checked and names the manifest revise that retries the build
+- **THEN** the lookup counts it as not checked and states the recorded cause and the change that clears it
 
 #### Scenario: A collection has no title declaration
 
