@@ -401,10 +401,13 @@ def test_an_entity_whose_name_candidate_always_fails_lands_its_own_rows_on_its_r
         return real(self, rel)
 
     monkeypatch.setattr(derive._Derivation, "_graph_page", graph_page)
+    # A retry time is stamped to the whole second, so on a running clock the retry can fall due inside this drain.
+    frozen = derivation._now()
+    monkeypatch.setattr(derivation, "_now", lambda: frozen)
     derivation.drain(stored, writer)
     assert store_rows(stored, "SELECT attempts FROM store_derivation_queue WHERE path = ?", AMBER) == [(1,)]
 
-    later = derivation._now() + timedelta(seconds=derivation.RETRY_SECONDS * 4)
+    later = frozen + timedelta(seconds=derivation.RETRY_SECONDS * 4)
     monkeypatch.setattr(derivation, "_now", lambda: later)
     derivation.drain(stored, writer)
 
