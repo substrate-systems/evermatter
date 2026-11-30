@@ -69,7 +69,7 @@ def refusal(
     fields = _unique(field for pointer in pointers.values() for field in pointer.fields)
     if fields:
         details["candidates"] = fields[:_MAX_FIELDS]
-    patch = _move(tool, body, unknown, pointers) if unknown and not (missing or nested or others) else None
+    patch = _move(tool, body, pointers) if pointers and not (nested or others) else None
     if patch is not None:
         details["retry_wire"] = patch
     reply = OpError(code, f"{name}: {' '.join(sentences) or 'the call is not complete.'}", details=details)
@@ -121,9 +121,11 @@ def _pointer(
     elsewhere = elsewhere if len(elsewhere) <= _MAX_TOOLS else []
     known = sorted(model.model_fields)
     close = get_close_matches(key, known, n=3)
-    # One field of this tool that takes the value is where it belongs. Several only help a caller whose
-    # value another tool takes under this name; otherwise the nearest names are the better hint.
-    typed = list(fits) if len(fits) == 1 or elsewhere else []
+    # A required field that the call lacks and that takes the value is where it belongs, whatever else
+    # takes the type. Otherwise the other tools named for this field answer it, and this tool's same-type
+    # fields would only add noise; with none named, one fitting field is the place and several are not.
+    needed = [field for field in fits if model.model_fields[field].is_required()]
+    typed = needed or ([] if elsewhere else list(fits) if len(fits) == 1 else [])
     return _Pointer(typed, any(fits[f] == "list" for f in typed), elsewhere, close, known)
 
 
@@ -145,21 +147,19 @@ def _takes(model: type[BaseModel], field: str, value: Any) -> str | None:
     return None
 
 
-def _move(
-    tool: WireTool, body: Mapping[str, Any], unknown: list[str], pointers: Mapping[str, _Pointer],
-) -> dict[str, Any] | None:
-    """The changes that move every unknown field to the one field of this tool that takes it, else None.
+def _move(tool: WireTool, body: Mapping[str, Any], pointers: Mapping[str, _Pointer]) -> dict[str, Any] | None:
+    """The changes that move every pointed unknown field to the one field of this tool that takes it, else None.
 
-    It is a retry only when the moved call is valid, so `retry` stays the call that can succeed.
+    It is a retry only when the moved call is valid, so `retry` stays the call that can succeed: a field
+    that is still missing, or an unknown field that no pointer covers, makes the moved call invalid.
     """
     patch: dict[str, Any] = {}
-    for key in unknown:
-        pointer = pointers[key]
+    for key, pointer in pointers.items():
         if len(pointer.typed) != 1 or pointer.typed[0] in patch:
             return None
         patch[pointer.typed[0]] = [body[key]] if pointer.wrapped else body[key]
         patch[key] = None
-    moved = {**{k: v for k, v in body.items() if k not in unknown}, **{k: v for k, v in patch.items() if v is not None}}
+    moved = {**{k: v for k, v in body.items() if k not in pointers}, **{k: v for k, v in patch.items() if v is not None}}
     try:
         tool.model.model_validate(moved)
     except ValidationError:

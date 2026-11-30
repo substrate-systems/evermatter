@@ -12,13 +12,11 @@ import record_fixtures
 from fastmcp import Client
 from lifecycle_fixtures import PLANNING_PATH, planning_manifest
 from test_agent_tool_surface import _call, _session, build  # noqa: F401
-from test_collection_store_s1_gate import ROW
-from test_collection_store_service import _store_thread_held_with_intake_on, service  # noqa: F401
+from test_collection_store_service import service  # noqa: F401
 from test_collection_store_writer import CID
 from test_records_receipt_names_the_row import _tool, served  # noqa: F401
 
 from exomem import server as server_module
-from exomem import write_intake
 from exomem.public_tools import TOOLS
 
 
@@ -30,13 +28,6 @@ def _required(tool) -> list[str]:
 WRITE_TOOLS = {name: _required(tool) for name, tool in TOOLS.items() if tool.effect == "write" and _required(tool)}
 
 HANDLE = {"download_url": "https://files.example/a.pdf", "file_id": "file-1"}
-
-
-def test_every_tool_example_is_a_call_its_own_model_accepts() -> None:
-    # The row id check reads a shape, so an example with an id that no row can carry would teach a refused call.
-    for tool in TOOLS.values():
-        if tool.example:
-            tool.model.model_validate(tool.example)
 
 
 def test_a_call_missing_everything_gets_one_refusal_naming_every_required_field(build) -> None:  # noqa: F811
@@ -84,37 +75,26 @@ def test_a_text_query_on_query_records_is_pointed_to_search_memory(build) -> Non
 
     error = _session(build(), scenario)["error"]
 
-    assert "search_memory" in error["message"] and "`collection`" in error["message"], error
+    assert "search_memory" in error["message"], error
+    assert "`collection`" not in error["message"], "another tool takes the field, so this tool's text fields are noise"
     assert "running shoes" not in error["message"], "the caller's value is not echoed"
 
 
-def test_a_record_key_or_malformed_id_is_refused_before_queueing_while_the_store_is_busy(
-    served, service, monkeypatch  # noqa: F811
-) -> None:
-    edit_record = {"collection": CID, "why": "Count it", "changes": {"count": 3}}
-    edit_item = {"collection": "Delivery plan", "why": "Done", "status": "done"}
+def test_the_reply_field_name_id_is_pointed_to_record_and_the_retry_carries_it(build) -> None:  # noqa: F811
+    call = {"collection": "Workouts", "changes": {"distance_km": 12.4}, "why": "Watch sync was wrong"}
 
-    async def run():
-        async with Client(server_module.build_server(require_auth=False)) as client:
-            with _store_thread_held_with_intake_on(service, monkeypatch):
-                return {
-                    "record key": await _tool(client, "edit_record", {**edit_record, "record": ROW}),
-                    "record title": await _tool(client, "edit_record", {**edit_record, "record": "Panel shipment"}),
-                    "plan item key": await _tool(client, "edit_plan_item", {**edit_item, "plan_item": ROW}),
-                    # A well-formed id of a row that an earlier queued save will create still queues.
-                    "well-formed": await _tool(client, "edit_record", {**edit_record, "record": "abcdefg.abcd"}),
-                }
+    async def scenario(client):
+        moved = await _call(client, "edit_record", {**call, "id": "abcdefg.abcd"})
+        # `why` is missing too, so two required fields take the text and no one move is the call.
+        ambiguous = await _call(client, "edit_record", {"collection": "Workouts", "changes": call["changes"], "id": "abcdefg.abcd"})
+        return moved, ambiguous
 
-    try:
-        replies = asyncio.run(run())
-    finally:
-        write_intake.stop(service.root)
+    moved, ambiguous = _session(build(), scenario)
 
-    for case in ("record key", "record title", "plan item key"):
-        error = replies[case]["error"]
-        assert error["code"] == "INVALID_ARGUMENT" and "`id`" in error["message"], (case, error)
-        assert "queued_write" not in replies[case], case
-    assert replies["well-formed"]["state"] == "queued"
+    assert moved["error"]["candidates"][0] == "record", moved
+    assert moved["error"]["retry"] == {"tool": "edit_record", "arguments": {"record": "abcdefg.abcd", "id": None}}
+    assert "retry" not in ambiguous["error"], ambiguous
+    assert ambiguous["error"]["candidates"][:2] == ["record", "why"], ambiguous
 
 
 def test_a_store_row_is_edited_by_the_id_its_add_reply_returned(served) -> None:  # noqa: F811

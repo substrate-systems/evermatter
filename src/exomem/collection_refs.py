@@ -11,7 +11,7 @@ no row id: it names no version, so it guards no edit, and the leaf refuses it an
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Container, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, TypeVar
 
@@ -30,20 +30,7 @@ _SCAN_LIMIT = 500
 #: They are this tool's own reply names, not data, so code fixes them.
 _ID_SLOTS = ("id", "row_id")
 #: Where a reply puts a row's id, said once for each message that sends a caller to it.
-ID_SLOT_RULE = f"`{_ID_SLOTS[0]}` (`{_ID_SLOTS[1]}` where the collection declares its own `{_ID_SLOTS[0]}` field)"
-
-
-def id_problem(item_id: str) -> str | None:
-    """Why `item_id` can name no row, from its shape alone, else None.
-
-    A row id is `<head>.<version>`. This reads no page, so an id of a row that an earlier queued save
-    will create is not refused here: whether a row carries the id is decided where the write commits.
-    """
-    if memory_refs.normalize_id(item_id) is not None:
-        return "is the row's key, which names no version of it"
-    if not page_ids.is_page_id(item_id):
-        return "is not a row id"
-    return None
+_ID_SLOT_RULE = f"`{_ID_SLOTS[0]}` (`{_ID_SLOTS[1]}` where the collection declares its own `{_ID_SLOTS[0]}` field)"
 
 
 def names_a_manifest(selector: str) -> bool:
@@ -121,27 +108,22 @@ def mark_rows(result: Any, *, profile: str) -> Any:
     for row in rows:
         if not isinstance(row, dict):
             continue
-        slot = id_slot(row)
+        slot = next((name for name in _ID_SLOTS if name not in row), None)
         if slot is not None and (found := row_id(profile, row)) is not None:
             row[slot] = found
     return result
 
 
-def id_slot(carried: Container[str]) -> str | None:
-    """The first of `_ID_SLOTS` that the reply does not already carry, or None when it carries both."""
-    return next((name for name in _ID_SLOTS if name not in carried), None)
-
-
 def mark_receipt(receipt: dict[str, Any], key: object, version: object) -> None:
-    """Put on a committed row write's reply the id that the next edit of the row takes.
+    """Put on a committed row write's reply the id that the next edit of the row takes, under `id`.
 
     The id is the row's key at the version this write committed, which the reply already carries as
-    `item_key` and `after_item_hash`. It goes under the slot a query row uses. A write that leaves
-    no row at a version (a retraction) or commits no single row names none.
+    `item_key` and `after_item_hash`. A reply carries no collection columns, so `id` cannot collide
+    with one and `row_id` is never needed. A write that leaves no row at a version (a retraction) or
+    commits no single row names none.
     """
-    slot = id_slot(receipt)
-    if slot is not None and isinstance(key, str) and isinstance(version, str):
-        receipt[slot] = page_ids.part_id(key, version)
+    if isinstance(key, str) and isinstance(version, str):
+        receipt[_ID_SLOTS[0]] = page_ids.part_id(key, version)
 
 
 def id_head(item_id: str) -> str:
@@ -168,7 +150,7 @@ def bound_row(
             raise OpError(
                 "ITEM_ID_IS_KEY",
                 f"{item_id} is the row's {label}. It names the row but no version of it, so it cannot guard an "
-                f"edit. Edit by the row's {ID_SLOT_RULE}. A query returns it beside {label}, and it changes "
+                f"edit. Edit by the row's {_ID_SLOT_RULE}. A query returns it beside {label}, and it changes "
                 "with each edit.",
             )
         matches = []
