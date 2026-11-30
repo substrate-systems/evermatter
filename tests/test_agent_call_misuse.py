@@ -32,6 +32,13 @@ WRITE_TOOLS = {name: _required(tool) for name, tool in TOOLS.items() if tool.eff
 HANDLE = {"download_url": "https://files.example/a.pdf", "file_id": "file-1"}
 
 
+def test_every_tool_example_is_a_call_its_own_model_accepts() -> None:
+    # The row id check reads a shape, so an example with an id that no row can carry would teach a refused call.
+    for tool in TOOLS.values():
+        if tool.example:
+            tool.model.model_validate(tool.example)
+
+
 def test_a_call_missing_everything_gets_one_refusal_naming_every_required_field(build) -> None:  # noqa: F811
     async def scenario(client):
         return {name: await _call(client, name, {}) for name in WRITE_TOOLS}
