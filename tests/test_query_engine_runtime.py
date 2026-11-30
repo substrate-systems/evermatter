@@ -4,6 +4,7 @@ import json
 import pickle
 import runpy
 import sqlite3
+import threading
 from contextlib import closing
 from pathlib import Path
 
@@ -14,6 +15,7 @@ from test_collection_store_writer import CID, KEY, OTHER, create, manifest_path,
 from test_collection_store_writer import store as store
 from test_governance_egress import _external, write_rule, write_scope
 
+from exomem import request_budget
 from exomem.collection_store import connection, governance
 from exomem.collection_store.preview import preview_store
 from exomem.governance import authorization_session_authority
@@ -34,6 +36,26 @@ def test_query_reader_allows_private_temp_membership(store):
         assert reader.execute("PRAGMA cache_size").fetchone() == (-8192,)
         assert reader.execute("PRAGMA mmap_size").fetchone() == (0,)
         assert reader.execute("PRAGMA temp_store").fetchone() == (1,)
+
+
+def test_a_records_read_waits_out_a_brief_store_lock_as_it_opens(tmp_path):
+    """Defect: a Records query failed with "database is locked" when its first store read opened while
+    another connection held the store for a moment, as one does while it rebuilds the WAL index of a
+    store that had no open connection."""
+    path = tmp_path / "store.sqlite"
+    with closing(sqlite3.connect(path, check_same_thread=False)) as locker:
+        locker.execute("CREATE TABLE store_meta (key TEXT PRIMARY KEY, value TEXT)")
+        locker.execute("BEGIN EXCLUSIVE")
+        # Half a second covers the reader's first-call setup; the query's wall allowance is two seconds.
+        unlock = threading.Timer(0.5, locker.execute, ("COMMIT",))
+        unlock.start()
+        try:
+            deadline = runtime.Deadline(runtime.PROFILES["records"]["timeout_ms"])
+            with request_budget.checking(deadline.admission_checkpoint()):
+                with connection.head_reader(path) as reader:
+                    assert reader.execute("SELECT value FROM store_meta").fetchall() == []
+        finally:
+            unlock.join()
 
 
 def test_subjects_do_not_read_rows_before_manifest_admission(store):
