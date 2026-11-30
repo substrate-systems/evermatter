@@ -141,10 +141,10 @@ A busy covered save that the intake does not queue SHALL be kept as a `kept` row
 
 In the serving process, a covered save SHALL get its own outcome within 8 s of entry, except on a Cloud cell whose switch is off. After the inline absorb it SHALL queue and free its tool worker while the call awaits settlement. An outcome inside the wait SHALL be the reply; a success SHALL be rendered from the replay's full result under the caller's own request. Past the wait the reply SHALL lead with "Not saved yet." and give one reference and no position.
 
-#### Scenario: An edit by record id commits inside the wait
+#### Scenario: An edit by row id commits inside the wait
 
 - **WHEN** no save is queued and the store frees within 8 s of entry
-- **AND** the owner sends `edit_record` naming the row by its record id
+- **AND** the owner sends `edit_record` naming the row by its versioned row id
 - **THEN** the reply is the edit's own success reply, within 8 s of entry
 - **AND** it names no reference to poll
 
@@ -152,7 +152,7 @@ In the serving process, a covered save SHALL get its own outcome within 8 s of e
 
 - **WHEN** the owner sends a busy `add_record` that queues
 - **AND** its replay commits within 8 s of entry
-- **THEN** the reply is the full `add_record` reply, with `record_id` and `id`, as a direct call gives
+- **THEN** the reply is the full `add_record` reply, as a direct call gives
 - **AND** the caller's own egress filter, not the replay's, shapes it
 
 #### Scenario: A refusal inside the wait is the reply
@@ -354,7 +354,7 @@ Before a Records or store-owned Planning save queues, the service SHALL check un
 #### Scenario: An edit of a row that does not exist is refused at once
 
 - **WHEN** earlier saves are queued and no open save in any scope could create the named row
-- **AND** the owner sends `edit_record` naming, by record id, natural key value or `{record_id}` JSON text, a row that the snapshot does not hold
+- **AND** the owner sends `edit_record` naming, by a versioned row id or `{record_id, item_version}` JSON text, a row that the snapshot does not hold
 - **THEN** the call returns `ITEM_NOT_FOUND` with a kept reference
 - **AND** the save is not queued
 
@@ -368,7 +368,7 @@ Before a Records or store-owned Planning save queues, the service SHALL check un
 #### Scenario: An edit of a row that a queued add creates still queues
 
 - **WHEN** a queued `add_record` from any login of the owner will create a row
-- **AND** the owner sends an `edit_record` that names that row by its natural key
+- **AND** the owner sends an edit that names that row
 - **THEN** the edit is queued behind the add, not refused for the missing row
 
 #### Scenario: A queued add with new fields lets a save that uses them queue
@@ -461,7 +461,7 @@ Only one redeem of a row SHALL run at a time, under an identity derived from the
 
 ### Requirement: A redeemed edit applies only to the version it was kept on
 
-An `update` row SHALL record its resolved target and guard values. A redeem that resolves to that target SHALL send them in the entry's guard paths, dropping what each written path replaces, or check them just before dispatch where the leaf has no guard; one that resolves to another row SHALL bind that row's current version. The redeem SHALL be refused when the target changed since, when the overrides state another version of the target, or when no value was recorded and the target exists.
+An `update` row SHALL record its resolved target and guard values. A redeem that resolves to that target SHALL send them in the entry's guard paths, dropping what each written path replaces, or check them just before dispatch where the leaf has no guard; one that resolves to another row SHALL run as a new edit of it. The redeem SHALL be refused when the target changed since, when the overrides state another version of the target, or when no value was recorded and the target exists.
 
 #### Scenario: A redeem of an edit whose target changed refuses
 
@@ -479,21 +479,15 @@ An `update` row SHALL record its resolved target and guard values. A redeem that
 
 #### Scenario: Overrides that name the same row in another form keep the guard
 
-- **WHEN** a kept `edit_record` named its row by record id, and another save changed the row since
-- **AND** the redeem's overrides name the same row by its natural key value
+- **WHEN** a kept `edit_record` named its row by a versioned id, and another save changed the row since
+- **AND** the redeem's overrides name the same row by `{record_id, item_version}` JSON text of the recorded version
 - **THEN** the redeem resolves the same row, sends the recorded version as its guard, and writes nothing
 
-#### Scenario: Overrides that name another row bind its current version
+#### Scenario: Overrides that name another row run as a new edit of it
 
-- **WHEN** the redeem's overrides name a different row than the kept edit's
-- **THEN** the redeem binds that row's current version and commits as a new edit would
+- **WHEN** the redeem's overrides name a different row than the kept edit's, by that row's versioned id
+- **THEN** the redeem commits on that version as a new edit would
 - **AND** the kept row stays
-
-#### Scenario: A leaf-form guard-free update by item key redeems
-
-- **WHEN** a kept `record_memory` `update` named its row by `item_key` with no guards, and the row has not changed since
-- **AND** the agent redeems it
-- **THEN** the redeem sends the recorded versioned id in `item_id`, without `item_key`, and the update commits on that version
 
 #### Scenario: A kept relation acceptance holds to the page it was kept on
 
@@ -520,6 +514,17 @@ An `update` row SHALL record its resolved target and guard values. A redeem that
 - **WHEN** a kept edit's target has not changed since the edit was kept
 - **AND** the agent redeems it with a corrected value
 - **THEN** the edit commits on that version of the target
+
+### Requirement: A redeem never turns a key into a version
+
+A kept edit that named its row by a key alone, such as a record id, stated no version. Its row SHALL record the version that one read finds at keep time, only to check the overrides. Its redeem SHALL write no version into the call, so a key alone SHALL meet the refusal of a key again, and overrides that state a version other than the recorded one SHALL be refused as another version of the target.
+
+#### Scenario: A kept edit by key redeems only with a stated version
+
+- **WHEN** a kept `edit_record` named its row by its record id, and the row has not changed since
+- **AND** the agent redeems it with no overrides
+- **THEN** the redeem writes no version into the call, the call meets the refusal of a key again, and the row stays kept
+- **AND** a redeem whose overrides name the row by its versioned id at the recorded version commits on that version
 
 ### Requirement: A refused redeem shows the current values
 
@@ -960,10 +965,11 @@ A Cloud cell SHALL keep refused saves, redeem them through their reference and s
 - **AND** it says that nothing more is needed from the agent
 - **AND** the row stays listed as not confirmed in `unsettled_writes`
 
-#### Scenario: A Cloud edit by record id still binds the current row
+#### Scenario: A Cloud edit sent as JSON text with its version binds that version
 
-- **WHEN** a Cloud login sends `edit_record` naming a row by its record id
-- **THEN** the edit commits on the current version of the row
+- **WHEN** the Cloud switch is off and a Cloud login sends `edit_record` with `record` set to the text `{"record_id": ..., "item_version": ...}`
+- **AND** no other save changed the row after that version
+- **THEN** the edit commits on that version of the row
 
 ## RENAMED Requirements
 
