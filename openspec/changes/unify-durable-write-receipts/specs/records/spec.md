@@ -2,7 +2,7 @@
 
 ### Requirement: A bulk upsert reply names the rows it did not apply
 
-A `bulk_upsert` reply SHALL carry `unapplied` with the count and request positions of each row that it did not apply: each rejected row, and, when the batch did not commit, every row that was not unchanged. An unchanged row already holds its content and SHALL NOT be named. A reply that applied every row SHALL omit the key. The compact reply SHALL carry `unapplied` together with `committed` and each row's outcome, and its summary SHALL say how many of the rows it applied.
+A `bulk_upsert` reply SHALL carry `unapplied` with the count and request positions of each row that it did not apply: each rejected row, and, when the batch did not commit, every row that was not unchanged. It SHALL name only rows known not to be applied, and never an unchanged row. A reply that applied every row SHALL omit the key. The compact reply SHALL carry `unapplied`, `committed` and each row's outcome.
 
 #### Scenario: Skip mode names the rejected row
 

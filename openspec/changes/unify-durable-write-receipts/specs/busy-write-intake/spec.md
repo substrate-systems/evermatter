@@ -108,12 +108,13 @@ When the drainer applies an accepted `save_source` batch with kept originals, an
 
 ### Requirement: A partly stored Source batch names each file when it fails
 
-When the receipt of a partly stored accepted Source batch settles failed, it SHALL settle with `SAVE_INCOMPLETE` and `committed: true`, never with a busy refusal that reports a commit. The failure SHALL carry each file's outcome, `unapplied` for the files that no attempt stored, and in `cause` the code of the refusal that ended it. A matching resend SHALL follow the resend rule, and an attempt that the resend queues SHALL store only the files not yet stored.
+When the receipt of a partly stored accepted Source batch settles failed, it SHALL settle with `SAVE_INCOMPLETE` and `committed: true`. The failure SHALL carry each file's outcome, `unapplied` for the files that no attempt stored, and `unconfirmed` for the files that the last attempt may have stored. When the batch ends after a refusal, `cause` SHALL carry that refusal's code. A resend SHALL follow the resend rule and store only the files not yet stored.
 
 #### Scenario: The head wait ends a batch that stays busy
 
 - **WHEN** the boundary still refuses the remaining files after the head wait
 - **THEN** the receipt settles failed with `SAVE_INCOMPLETE`, `cause` `MUTATION_BUSY`, each file's outcome and `unapplied` for the files not stored, and reports that the stored files committed
+- **AND** it never settles as a busy refusal that reports a commit
 - **AND** each file that no attempt stored reads as not stored
 - **AND** dismissing the receipt releases its kept originals without an effect check
 
@@ -133,7 +134,15 @@ When the receipt of a partly stored accepted Source batch settles failed, it SHA
 - **WHEN** a later attempt of such a receipt crashes after it reaches its commit
 - **THEN** the receipt settles failed with `SAVE_INCOMPLETE` and `cause` `MUTATION_OUTCOME_UNKNOWN`
 - **AND** it names the files that earlier attempts stored, and reports as unconfirmed every file that the crashed attempt sent again: each kept file that no earlier attempt stored, refused as busy or not
+- **AND** those files are named in `unconfirmed`, and `unapplied` names only a file that no attempt sent, such as one that could not be fetched at acceptance
 - **AND** dismissing the receipt still needs an effect check
+- **AND** a login whose access policy withholds stored details reads the failure as `SAVE_INCOMPLETE` with its `cause`
+
+#### Scenario: A retry that fails before its commit gate names the rest as not stored
+
+- **WHEN** a later attempt of such a receipt fails before its commit gate with a refusal that does not say whether it committed
+- **THEN** the receipt settles failed with `SAVE_INCOMPLETE`, that refusal's code in `cause`, and each file that no attempt stored named as not stored in `unapplied`
+- **AND** dismissing the receipt needs no effect check
 
 ### Requirement: Admission remains bounded under backlog
 

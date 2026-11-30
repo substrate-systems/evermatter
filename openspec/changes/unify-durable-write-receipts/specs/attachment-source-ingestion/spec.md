@@ -2,7 +2,7 @@
 
 ### Requirement: A Source batch reply names the files it did not store
 
-A Source batch reply SHALL carry `unapplied` with the count and request positions of each file whose outcome failed. A stored, replayed or unselected file SHALL NOT be named. A reply with no failed file SHALL omit the key.
+A Source batch reply SHALL carry `unapplied` with the count and request positions of each file whose outcome failed. A stored, replayed or unselected file SHALL NOT be named, and `unapplied` SHALL name only files known not to be stored. A reply with no failed file SHALL omit the key. A queued batch whose last attempt may have stored a file SHALL name that file under `unconfirmed` instead.
 
 #### Scenario: A batch with a file that could not be fetched names it
 

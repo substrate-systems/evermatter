@@ -29,6 +29,7 @@ Saves accepted as queued can also fail later in the background, and nobody learn
 - `recall-read-path` discloses a caller's accepted writes until the ordinary committed-write overlay takes over.
 - `records` names the rows that an inline `bulk_upsert` reply did not apply, in its `unapplied` key.
 - `attachment-source-ingestion` names the files that a Source batch reply did not store, in its `unapplied` key.
+- `client-artifact-preservation` names the files that an Evidence batch reply did not store, in its `unapplied` key.
 
 ## Impact
 
