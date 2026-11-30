@@ -138,6 +138,11 @@ Only a store-mode write's leaf SHALL run on the store thread. The worker SHALL r
 - **WHEN** a committed save's snapshot cannot open, in a store handoff, a publication, a bootstrap or after an idle release
 - **THEN** the filter runs on the store thread and the reply holds the same content
 
+#### Scenario: A slow filter is not cut
+
+- **WHEN** the filter of a committed save runs longer than the snapshot-open allowance after its snapshot opened
+- **THEN** it finishes inside the snapshot, without a fallback and without a cut reply
+
 #### Scenario: The owner gets the same reply
 
 - **WHEN** the owner saves a store-owned page or a Records item
@@ -220,6 +225,7 @@ When the terminal filter of a committed store-mode save cannot run, the reply SH
 - **WHEN** a keyed save is replayed after its reply was cut
 - **THEN** the stored outcome shows the withheld mark and its reason
 - **AND** the replay returns the stored result through the filter, or the cut reply with its mark again if the filter still cannot run
+- **AND** its advice is `sync: unavailable` with the withheld reason, unless advice was attached since
 
 ### Requirement: Advice That Cannot Run Is Marked, Never Dropped
 
