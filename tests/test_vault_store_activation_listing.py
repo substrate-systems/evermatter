@@ -11,12 +11,23 @@ from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_migration import ALPHA, vault  # noqa: F401
 from test_vault_store_read_write import NEW, put, stored, writer  # noqa: F401
 
-from exomem import context_catalogue, find, reserved_paths, working_set_index, working_set_runtime
+from exomem import (
+    activation_manifest,
+    context_catalogue,
+    find,
+    record_governance,
+    reserved_paths,
+    working_set_index,
+    working_set_runtime,
+)
 from exomem.vault_store import mode, write
 
 ARCHIVED = "Knowledge Base/_archive/Gamma Old.md"
 TRASHED = "Knowledge Base/_trash/Gamma Gone.md"
 PAGE = b"---\ntitle: Gamma\ntype: note\n---\n# Gamma\n\nA page that only the store holds.\n"
+INSIGHT = "Knowledge Base/Notes/Insights/Tide Table.md"
+INSIGHT_V1 = b"---\ntype: insight\nstatus: active\n---\n\n# Tide Table\n\nFirst reading.\n"
+INSIGHT_V2 = INSIGHT_V1.replace(b"First", b"Second")
 DELTA = "Knowledge Base/Entities/Delta.md"
 DELTA_LINKING_ALPHA = (
     b"---\ntitle: Delta\ntype: entity\nentity_type: person\n---\n# Delta\n\nSee [[Alpha]] for more.\n"
@@ -110,3 +121,29 @@ def test_a_background_built_index_follows_the_store_revision_while_the_projectio
     assert mode.projections_queued(stored)
     [anchor] = [anchor for anchor in index.anchors() if anchor.path == DELTA]
     assert ALPHA in anchor.neighbourhood
+
+
+def test_the_activation_census_lists_a_page_that_only_the_store_holds(stored, writer):  # noqa: F811
+    """The census walked the Knowledge Base folder, so a page whose file the projector had not
+    written was missing from the activation snapshot."""
+    write.commit(writer, put(INSIGHT, INSIGHT_V1))
+    write.commit(writer, put(INSIGHT, INSIGHT_V2))
+    assert not (stored / INSIGHT).exists()
+
+    census = activation_manifest.build_census(stored)
+
+    assert census.by_path[INSIGHT].source_hash == activation_manifest.baseline_hash(
+        INSIGHT_V2.decode()
+    )
+
+
+def test_the_record_link_walk_indexes_a_page_that_only_the_store_holds(stored, writer):  # noqa: F811
+    """A bare title in a record's link field resolved against the pages that have a file: a page
+    saved a moment ago was withheld as if it did not exist."""
+    write.commit(writer, put(NEW, PAGE))
+    assert not (stored / NEW).exists()
+    links = record_governance._LinkProjector.create(stored, None)
+
+    assert links._walk_candidate_index() is True
+
+    assert links.resolver.title_key_for_path(NEW) == "gamma"

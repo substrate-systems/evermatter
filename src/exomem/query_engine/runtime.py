@@ -137,6 +137,8 @@ class Deadline:
 
 
 class _QueryCheckpoint(request_budget.ReadCheckpoint):
+    waits_for_store_locks = True
+
     def __init__(self, query: Deadline, *, releasing: bool, queued: bool = False) -> None:
         budget = request_budget.RequestBudget(seconds=query.wall_ms / 1000, entry=query._wall)
         super().__init__(budget, bound_disclosure=releasing or queued, bound_store_reads=True,

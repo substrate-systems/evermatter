@@ -94,7 +94,7 @@ def test_the_activation_texts_keep_the_disconnect_sentence(monkeypatch):
     """A cut that drops it quietly re-creates the 2026-11-23 silent-disconnect
     incident: tools vanish, the agent carries on, the user hears nothing."""
     assert "disconnected" in retrieve._MCP_ACTIVATION
-    assert "Tell the user" in retrieve._MCP_ACTIVATION
+    assert "tell the user" in retrieve._MCP_ACTIVATION
     # The light variant builds its own text; the head must carry the sentence too.
     monkeypatch.setattr(retrieve, "_prominence", lambda: "light")
     assert "disconnected" in retrieve._mcp_activation_text()

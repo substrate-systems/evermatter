@@ -633,14 +633,7 @@ def prepare_sample(root, monkeypatch, request, sample):
 #: Each registered read that still breaks the store-mode read contract, why, and the only violations
 #: it may show. Its marker is strict, so a fix that makes the read pass fails here until its entry
 #: goes, and any other violation fails it as a regression.
-STORE_READ_GAPS: dict[str, tuple[str, frozenset[str]]] = {
-    "manage_memory_file:move": (
-        "the store-mode move preview runs the move's own checks, which stat the moved page and walk "
-        "its linkers on disk (store_targets.resolve_existing, store_targets.inbound_links, "
-        "move_file.plan_inbound_rewrites); the answer is the store's",
-        frozenset({"page filesystem read"}),
-    ),
-}
+STORE_READ_GAPS: dict[str, tuple[str, frozenset[str]]] = {}
 
 
 @pytest.mark.parametrize("sample", [
@@ -780,6 +773,8 @@ def test_each_registered_read_uses_the_store(vault, monkeypatch, record_property
                 violations.append("off-thread snapshot")
             if events["machinery"]:
                 violations.append("file-mode machinery")
+            if events["checkpoints"]:
+                violations.append("file-mode graph checkpoint read")
             observations.append({
                 "caller": caller, "damage": damage, "violations": violations,
                 "events": events, "file_answer": before[caller], "expected_answer": expected[caller],

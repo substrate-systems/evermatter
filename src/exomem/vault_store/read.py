@@ -278,6 +278,10 @@ class StoreSnapshot:
         """The paths in ``rels`` that the store holds a page at, read in a few queries."""
         return frozenset(path for path, in self._each(rels, "path"))
 
+    def page_paths(self) -> frozenset[str]:
+        """The path of every page that the store holds, in one query over the key."""
+        return frozenset(path for path, in self.connection.execute("SELECT path FROM store_pages"))
+
     def page_hashes(self, rels: Iterable[str]) -> dict[str, str]:
         """The SHA-256 of each page in ``rels`` that the store holds, read from the metadata index."""
         return dict(self._each(rels, "path, sha256", source=_META_FROM))
@@ -331,6 +335,22 @@ class StoreSnapshot:
                 (prefix, prefix + AFTER),
             )
         )
+
+    def folders_named(self, prefix: str, suffix: str) -> frozenset[str]:
+        """The folders below ``prefix`` whose name ends with ``suffix`` and that hold a page or a binary
+        record directly, selected in the query so that no other path leaves it."""
+        escaped = suffix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        rows = self.connection.execute(
+            "SELECT path FROM store_pages WHERE path >= ?1 AND path < ?2 AND path LIKE ?3 ESCAPE '\\' "
+            "UNION SELECT path FROM store_binaries WHERE path >= ?1 AND path < ?2 AND path LIKE ?3 ESCAPE '\\'",
+            (prefix, prefix + AFTER, f"%{escaped}/%"),
+        )
+        found = set()
+        for (path,) in rows:
+            folder, _, leaf = path.rpartition("/")
+            if folder.endswith(suffix) and leaf:
+                found.add(folder)
+        return frozenset(found)
 
     def holds_below(self, folder: str) -> bool:
         """Whether the store holds a page or a binary record whose path is below ``folder``."""
@@ -770,6 +790,9 @@ class _RequestScope:
 _REQUEST: ContextVar[_RequestScope | None] = ContextVar(
     "vault_store_request_snapshot", default=None
 )
+#: What the request names for the snapshots that it opens, so the store thread can say whose snapshot
+#: keeps the WAL from resetting (``connection.pinned_read``). A fixed label such as a tool's name.
+_HOLDER: ContextVar[str] = ContextVar("vault_store_snapshot_holder", default="unnamed")
 # This stack identifies borrowed read connections without treating writer-side derivation as a read.
 _SNAPSHOTS: ContextVar[tuple[StoreSnapshot, ...]] = ContextVar("vault_store_snapshots", default=())
 
@@ -795,7 +818,9 @@ def records_page_snapshot(vault_root: Path, records: QuerySnapshot) -> Iterator[
 
 
 @contextmanager
-def request_snapshot(vault_root: Path, *, catch_up: bool = False) -> Iterator[None]:
+def request_snapshot(
+    vault_root: Path, *, catch_up: bool = False, holder: str | None = None
+) -> Iterator[None]:
     """Hold one snapshot of the store for a whole request: every ``snapshot`` call that the request
     makes on this thread, for this vault, joins it.
 
@@ -810,11 +835,16 @@ def request_snapshot(vault_root: Path, *, catch_up: bool = False) -> Iterator[No
     invocation) first waits for the intents at or below the revision that it first read
     (``_caught_up``): what it reads then reflects every write acknowledged before it began. Any
     other scope reads at once, so no write, drain, warm-up or cache build waits for rows.
+
+    ``holder`` names the request (a tool's name) for the snapshots that it opens: they stay open for
+    the whole request, and a long one keeps every later commit in the WAL.
     """
     root = Path(vault_root)
     with mode.read_mode_scope(root) as stored:
         if _REQUEST.get() is None and stored:
             with ExitStack() as scope:
+                if holder is not None:
+                    scope.callback(_HOLDER.reset, _HOLDER.set(holder))
                 try:
                     view, held_back = _caught_up(root, scope, catch_up)
                 except connection.CollectionStoreError as error:
@@ -894,7 +924,10 @@ def snapshot(vault_root: Path, *, join_request: bool = True) -> Iterator[StoreSn
     # A service reads its schema pages before its writer takes the lease and migrates the store, and a standby
     # never takes the lease, so page reads also serve a store that its writer has not migrated yet.
     oldest = schema.VAULT_STORE_READ_SCHEMA_VERSION
-    with connection.store_reader(path, runtime.reader_pool(root, path), oldest=oldest) as reader:
+    with (
+        connection.pinned_read(path, _HOLDER.get()),
+        connection.store_reader(path, runtime.reader_pool(root, path), oldest=oldest) as reader,
+    ):
         reader.execute("BEGIN")
         try:
             row = reader.execute("SELECT mode, revision FROM store_mode WHERE id = 1").fetchone()
@@ -1282,7 +1315,7 @@ def served_lookup(vault_root: Path) -> Callable[[str], bool | None]:
     if not mode.store_mode_for_reads(root):
         return _not_served
     with snapshot(root) as view:
-        held = frozenset(row[0] for row in view.connection.execute("SELECT path FROM store_pages"))
+        held = view.page_paths()
     page = ownership.Ownership.PAGE
     return lambda rel: rel in held if ownership.classify(rel) is page else None
 

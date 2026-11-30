@@ -1,0 +1,146 @@
+"""The store thread's bound on the WAL while a reader's snapshot is open (OpenSpec make-vault-store-canonical 2.13).
+
+A read snapshot that stays open keeps every later commit in the WAL: no copy can reset it past that
+reader. The store thread says which snapshot is the oldest, and empties the WAL as soon as none
+holds it.
+"""
+
+# Imported fixtures are requested by the tests.
+# ruff: noqa: F811
+
+from __future__ import annotations
+
+import threading
+import time
+
+import pytest
+from test_managed_collections_migration import coordinator_url  # noqa: F401
+from test_vault_store_migration import vault  # noqa: F401
+from test_vault_store_read_write import stored  # noqa: F401
+from test_vault_store_served import NOTES, commit, derived, store_thread
+
+from exomem import writer_lease
+from exomem.collection_store import connection, runtime
+from exomem.vault_store import mode as store_mode
+from exomem.vault_store import read, write
+
+LIMIT = 12  # frames, so that a dozen small commits pass it
+PAGE_BYTES = 4096
+
+
+@pytest.fixture(autouse=True)
+def _small_limit(monkeypatch):
+    monkeypatch.setattr(runtime, "CHECKPOINT_WAL_PAGES", LIMIT)
+    monkeypatch.setattr(runtime, "WAL_RETRY_SECONDS", 0.05)
+    yield
+    writer_lease.reset_managers_for_tests()
+
+
+def _wal_bytes(root) -> int:
+    path = connection.store_path(root)
+    wal = path.with_name(path.name + "-wal")
+    return wal.stat().st_size if wal.exists() else 0
+
+
+def _until(condition, what, seconds=30.0):
+    deadline = time.monotonic() + seconds
+    while not (found := condition()):
+        assert time.monotonic() < deadline, what
+        time.sleep(0.05)
+    return found
+
+
+def _wal_record(root):
+    figure = store_mode.status(root).get("wal")
+    return figure if isinstance(figure, dict) else None
+
+
+def _save_pages(root, count):
+    for number in range(count):
+        body = f"# Page {number}\n\n" + "".join(f"- [finding] Line {k} of page {number}.\n" for k in range(80))
+        commit(root, puts=(write.PagePut(f"{NOTES}/Bound {number}.md", body.encode()),))
+    derived(root)
+
+
+def test_the_wal_returns_under_its_limit_and_the_file_shrinks_once_the_reader_that_held_it_closes(stored):
+    opened, release = threading.Event(), threading.Event()
+
+    def slow_reader():
+        with read.request_snapshot(stored, holder="slow_tool"):
+            opened.set()
+            release.wait(60)
+
+    reader = threading.Thread(target=slow_reader)
+    with store_thread(stored):
+        reader.start()
+        try:
+            assert opened.wait(30), "the reader did not open its snapshot"
+            _save_pages(stored, 12)
+            waiting = _until(
+                lambda: (record := _wal_record(stored)) and record["pending_frames"] > LIMIT and record,
+                "status never reported frames waiting past the limit",
+            )
+            held_size = _wal_bytes(stored)
+        finally:
+            release.set()
+            reader.join(30)
+        _until(
+            lambda: _wal_bytes(stored) <= LIMIT * PAGE_BYTES,
+            "the WAL file stayed over its limit after the reader closed",
+        )
+        cleared = _until(
+            lambda: (record := _wal_record(stored)) and record["pending_frames"] <= LIMIT and record,
+            "status kept reporting frames waiting past the limit",
+        )
+
+    assert waiting["oldest_pin"] == "slow_tool" and waiting["limit_frames"] == LIMIT
+    assert held_size > LIMIT * PAGE_BYTES
+    assert cleared["oldest_pin"] is None
+
+
+def test_a_store_that_no_reader_holds_never_reports_frames_waiting(stored):
+    with store_thread(stored):
+        _save_pages(stored, 12)
+        # A turn ends with its WAL check, so the second request is served after the first one's check.
+        server = runtime._SERVERS[stored.resolve()]
+        server.call(lambda: None)
+        server.call(lambda: None)
+
+    assert store_mode.status(stored)["wal"] is None
+
+
+def test_a_restarted_store_thread_clears_the_frames_that_the_stopped_one_reported(stored):
+    opened, release = threading.Event(), threading.Event()
+
+    def slow_reader():
+        with read.request_snapshot(stored, holder="slow_tool"):
+            opened.set()
+            release.wait(60)
+
+    reader = threading.Thread(target=slow_reader)
+    reader.start()
+    try:
+        with store_thread(stored):
+            assert opened.wait(30), "the reader did not open its snapshot"
+            _save_pages(stored, 12)
+            _until(
+                lambda: (record := _wal_record(stored)) and record["pending_frames"] > LIMIT and record,
+                "status never reported frames waiting past the limit",
+            )
+        # The store thread has stopped while the reader still holds the frames.
+    finally:
+        release.set()
+        reader.join(30)
+
+    with store_thread(stored):
+        _save_pages(stored, 1)
+        # A turn ends with its WAL check, so the later requests are served after the first one's check.
+        server = runtime._SERVERS[stored.resolve()]
+        server.call(lambda: None)
+        server.call(lambda: None)
+        cleared = _until(
+            lambda: (record := _wal_record(stored)) and record["pending_frames"] <= LIMIT and record,
+            "status kept reporting the frames that the stopped store thread left waiting",
+        )
+
+    assert cleared["oldest_pin"] is None

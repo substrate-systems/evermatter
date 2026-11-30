@@ -131,7 +131,8 @@ def test_an_agent_names_pages_by_title_and_id_end_to_end(build) -> None:
             ambiguous = await _tool(client, "read_page", {"page": "Retry policy"})
             error = ambiguous["error"]
             assert error["code"] == "AMBIGUOUS_REFERENCE"
-            assert error["message"] == "2 pages are titled “Retry policy”."
+            assert "2 pages are titled “Retry policy”." in error["message"]
+            assert error["message"].endswith("Nothing was read or changed.")
             assert [set(row) for row in error["candidates"]] == [
                 {"title", "type", "date", "id"}
             ] * 2

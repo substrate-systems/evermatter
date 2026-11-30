@@ -233,7 +233,10 @@ def _delete_file_local(
         source_rel
     ) is store_ownership.Ownership.PAGE
     try:
-        # A stored page has no file to acquire; its spelling is checked when its bytes are read.
+        if stored_page and reserved_paths.classify_logical(rel_path).blocked:
+            # A stored page has no file to acquire, so its reserved spelling is judged by the rule
+            # that acquiring a file runs first: a family that the store holds is still its owner's.
+            raise reserved_paths.ReservedPathLeafError("RESERVED_PATH")
         if evicted_original is None and not stored_page:
             reserved_paths.inspect_generic_file(vault_root, rel_path)
     except reserved_paths.ReservedPathLeafError as error:
@@ -499,7 +502,9 @@ def _delete_file_local(
     store_log: LogWritePlan | None = None
     catalog_target: catalog_publication.PreparedMarkdownCatalogPublication | None = None
     if store_writer is not None:
-        store_targets.refuse_kind_change("delete_file", source_rel, moved_trash_rel)
+        # A file that the store does not own has no record to move; a schema overlay file trashed to
+        # a binary is the one kind change that `_trash_in_store` has a form for.
+        store_targets.refuse_crossing("delete_file", [(source_rel, moved_trash_rel)])
         # Before validation returns, so a plan that validates is a plan that commits. The log entry
         # commits with the trash, so the catalog names the same writes that file mode's does.
         store_log = plan_log_entry(
@@ -950,6 +955,9 @@ def _trash_in_store(
     with the trash, and an active catalog publication, prepared before validation returned,
     publishes after the commit.
 
+    A schema overlay file that is not Markdown is a page whose trash entry is a binary: the commit
+    deletes the page and records the entry, whose file lands after the commit.
+
     A digest-addressed ``filing`` moves its page alone and leaves its shared bytes in place. The
     store record that a converted filing keeps at its original's path goes in the same commit, as
     a new filing has none: the page that the Trash placement maps is the whole entry.
@@ -960,7 +968,7 @@ def _trash_in_store(
     from .vault_store import binaries, governed
     from .vault_store import media as store_media
     from .vault_store import read as store_read
-    from .vault_store.write import BinaryDelete, Expect, PageMove, StoreConflict
+    from .vault_store.write import BinaryDelete, Expect, PageDelete, PageMove, StoreConflict
 
     root = Path(vault_root)
     page = store_ownership.classify(rel_path) is store_ownership.Ownership.PAGE
@@ -970,6 +978,8 @@ def _trash_in_store(
     # The sidecar is a file that the commit records, so it waits in a temporary until the commit.
     sidecar = binaries.Placement(meta_rel, metadata_bytes)
     moves: list[PageMove] = []
+    page_deletes: list[PageDelete] = []
+    placements: list[binaries.Placement] = [sidecar]
     expect: dict[str, Expect] = {}
     entries: list[binaries.Entry] = []
     binary_deletes: list[BinaryDelete] = []
@@ -985,7 +995,19 @@ def _trash_in_store(
             source = judged_hash or getattr(view.page_meta(rel_path), "sha256", None)
             if source is None:
                 raise DeleteFileError("STALE_DELETE", "delete source changed since it was read")
-            moves.append(PageMove(rel_path, trash_rel))
+            if store_ownership.is_schema_overlay(rel_path) and store_ownership.classify(
+                trash_rel
+            ) is store_ownership.Ownership.BINARY:
+                # A schema overlay file that is not Markdown: the store holds it as a page, and its
+                # trash entry is a binary. The commit deletes the page and records the entry, and the
+                # file follows (``binaries.Placement``), so the overlay change settles the registries.
+                held = view.bodies([rel_path]).get(rel_path)
+                if held is None or hashlib.sha256(held).hexdigest() != source:
+                    raise DeleteFileError("STALE_DELETE", "delete source changed since it was read")
+                page_deletes.append(PageDelete(rel_path))
+                placements.append(binaries.Placement(trash_rel, held))
+            else:
+                moves.append(PageMove(rel_path, trash_rel))
             expect[rel_path] = Expect(sha256=source, linked_from=linked_from)
             parts = extraction_parts.folder_for(Path(rel_path)).as_posix()
             trashed_parts = extraction_parts.folder_for(Path(trash_rel)).as_posix()
@@ -999,7 +1021,7 @@ def _trash_in_store(
                 entries.append(binaries.Entry(parts, trashed_parts, folder=True))
         else:
             entries.append(binaries.Entry(rel_path, trash_rel))
-        relocation = binaries.plan(view, entries, (sidecar,))
+        relocation = binaries.plan(view, entries, placements)
     expect.update(relocation.expect({rel_path: linked_from}))
     failed = "Trash placement could not be published"
     # A governed item's receipt intent and tombstone come last before the commit, as in file mode.
@@ -1024,6 +1046,7 @@ def _trash_in_store(
                 vault_root=root,
                 lifecycle=store_batch.Lifecycle(
                     moves=tuple(moves),
+                    deletes=tuple(page_deletes),
                     binary_deletes=tuple(binary_deletes),
                     binary_moves=moved.binary_moves,
                     expect=expect,
