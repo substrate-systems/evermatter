@@ -13,6 +13,7 @@ from . import (
     native_identity,
     native_layout,
     native_metadata,
+    title_index_failure,
     tokens,
     typed_storage,
 )
@@ -205,6 +206,7 @@ def _publish(conn, plan, source):
                  (cid, plan.generation))
     if source is not None and (old is None or source.current_table != old.table_name):
         conn.execute(f"DROP TABLE {source.current_table}")
+    title_index_failure.clear(conn, cid)
     return "ready"
 
 
