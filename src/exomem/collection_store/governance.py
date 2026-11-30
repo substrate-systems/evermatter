@@ -1376,6 +1376,9 @@ class OperationAuthorization:
         self.grants = {}
         self.catalogs = {}
         self.file_decisions = {}
+        # The lattice's answer per scope set for a file that no session grant names: policy, caller and purpose are
+        # fixed for the snapshot, so many files in the same scopes evaluate it once.
+        self.scope_decisions: dict[frozenset[str], Decision] = {}
         self._presentation_wikilinks = None
         # A relationship value's resolved target, by value (`views.presentation_identity`).
         self._presentation_identities: dict[str, str] = {}
@@ -3114,8 +3117,16 @@ class OperationAuthorization:
                 grants.extend(policy.StandingGrant(grant.grant_id, "authorization-session", grant.scope_ids,
                                                   grant.audience, grant.ceiling)
                               for identity, grant in matched if identity == path and current[0] in grant.membership)
-            decision = decide(scope_ids, audience=self.who.audience_id, purpose=self.purpose,
-                              policy=self.policy, active_grants=grants)
+            if len(grants) == len(self.policy.grants):
+                scopes = frozenset(scope_ids)
+                decision = self.scope_decisions.get(scopes)
+                if decision is None:
+                    decision = self.scope_decisions[scopes] = decide(
+                        scopes, audience=self.who.audience_id, purpose=self.purpose, policy=self.policy,
+                        active_grants=grants)
+            else:
+                decision = decide(scope_ids, audience=self.who.audience_id, purpose=self.purpose,
+                                  policy=self.policy, active_grants=grants)
         except (membership.MembershipUnresolved, vault.VaultPathError, OSError, ValueError,
                 sqlite3.Error, authorization_session_lifecycle.AuthorizationSessionUnavailable):
             pass

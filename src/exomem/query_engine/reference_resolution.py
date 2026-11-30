@@ -14,9 +14,10 @@ from __future__ import annotations
 
 import json
 from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import closing
 from dataclasses import dataclass
+from functools import partial
 from typing import Any
 
 from .. import state_paths
@@ -57,12 +58,14 @@ def row_released(session, lookup, item_key: str) -> bool:
     """
     if lookup.uniform:
         return True
-    operation = session._authorization
-    session.check()
+    return _row_decided(session._authorization, session.connection, lookup.collection_id, item_key, session.check)
+
+
+def _row_decided(operation, connection, collection_id: str, item_key: str, check: Callable[[], None]) -> bool:
+    check()
     try:
-        with closing(governance.iter_subjects(session.connection, lookup.collection_id,
-                                              operation.logical_vault_id, row_key=item_key,
-                                              include_held=False)) as subjects:
+        with closing(governance.iter_subjects(connection, collection_id, operation.logical_vault_id,
+                                              row_key=item_key, include_held=False)) as subjects:
             subject = next(subjects, None)
         return subject is not None and operation.decision(subject).level >= 6
     except (ValueError, TypeError, collections.CollectionError):
@@ -108,23 +111,36 @@ def row_filter(session, lookup) -> governance.RowFilter | None:
 
 
 def _rows_released(session, lookup, wanted: list[int]) -> set[int]:
-    operation = session._authorization
-    released, decided = set(), set()
     session.check()
-    if lookup.source is derived_rows.STORE:
+    return decide_release(session._authorization, session.connection, lookup.collection_id, wanted,
+                          check=session.check, batched=lookup.source is derived_rows.STORE,
+                          items=lookup.source.items)
+
+
+def decide_release(operation, connection, collection_id: str, wanted: list[int], *,
+                   check: Callable[[], None] = lambda: None, batched: bool = True, items: str = "items") -> set[int]:
+    """The rows of ``wanted`` that ``operation`` releases: together where it can, else each by itself.
+
+    ``batched`` lets rows of the store whose decision inputs are equal share one decision
+    (`OperationAuthorization.released_rows`). When that stops, or the rows are not the store's, one read
+    decides each row by its subject; when a row stops that read, each row it left is decided by itself, so
+    a row whose basis cannot be built reads like a withheld one alone. ``items`` holds the rows, and
+    ``check`` runs between decisions.
+    """
+    released, decided = set(), set()
+    if batched:
         try:
-            released = operation.released_rows(lookup.collection_id, wanted)
+            released = operation.released_rows(collection_id, wanted)
         except (ValueError, TypeError, collections.CollectionError):
             pass  # each row is decided by itself below, so a row that cannot be read alone stays withheld
         else:
-            session.check()
+            check()
             return released
     try:
-        with closing(governance.iter_subjects(session.connection, lookup.collection_id,
-                                              operation.logical_vault_id, row_ids=wanted,
-                                              include_held=False)) as subjects:
+        with closing(governance.iter_subjects(connection, collection_id, operation.logical_vault_id,
+                                              row_ids=wanted, include_held=False)) as subjects:
             for subject in operation.class_batches(subjects):
-                session.check()
+                check()
                 decided.add(subject.row_id)
                 if operation.decision(subject).level >= 6:
                     released.add(subject.row_id)
@@ -132,10 +148,11 @@ def _rows_released(session, lookup, wanted: list[int]) -> set[int]:
     except (ValueError, TypeError, collections.CollectionError):
         pass
     left = [row_id for row_id in wanted if row_id not in decided]
-    keys = dict(session.connection.execute(
-        f"SELECT row_id, item_key FROM {lookup.source.items} WHERE row_id IN (SELECT value FROM json_each(?))",
+    keys = dict(connection.execute(
+        f"SELECT row_id, item_key FROM {items} WHERE row_id IN (SELECT value FROM json_each(?))",
         (json.dumps(left),)).fetchall())
-    return released | {row_id for row_id in left if row_id in keys and row_released(session, lookup, keys[row_id])}
+    return released | {row_id for row_id in left
+                       if row_id in keys and _row_decided(operation, connection, collection_id, keys[row_id], check)}
 
 
 @dataclass(frozen=True, slots=True)
@@ -176,9 +193,13 @@ def resolve_row(session, ref: tuple[str, str, str]) -> ResolvedRow | None:
 
 def label_fields(lookup) -> tuple[str, ...]:
     """The natural-key fields that may name a row of this lookup to its caller; none when the key is withheld."""
-    plan = lookup.plan
+    return key_label_fields(lookup.manifest, lookup.plan)
+
+
+def key_label_fields(manifest, plan) -> tuple[str, ...]:
+    """The natural-key fields of `manifest` that may name a row to a caller under field plan `plan`."""
     return () if plan.natural_key_withheld else tuple(
-        name for name in lookup.manifest.schema.natural_key if name in plan.whole_fields)
+        name for name in manifest.schema.natural_key if name in plan.whole_fields)
 
 
 def label_of(values: Mapping[str, Any], fields: Sequence[str], item_key: str) -> str:
@@ -195,10 +216,11 @@ def row_label(session, row: ResolvedRow) -> str:
 
 
 def row_labeller(session):
-    """The label of the row a canonical row ref names, or None, for a link projector reading as ``session`` reads."""
-    def label(ref: tuple[str, str, str]) -> str | None:
+    """The label of the row a canonical row ref names, deferred until asked, or None, for a link projector reading
+    as ``session`` reads. A projector asks only whether the reader may read the row; it reads the label to show it."""
+    def label(ref: tuple[str, str, str]) -> Callable[[], str] | None:
         found = resolve_row(session, ref)
-        return None if found is None else row_label(session, found)
+        return None if found is None else partial(row_label, session, found)
     return label
 
 
