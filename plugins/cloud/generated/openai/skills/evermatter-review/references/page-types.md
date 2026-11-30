@@ -581,10 +581,12 @@ registry; [vocabulary](vocabulary.md) covers saving a new type.
 
 ### People
 
-Optional fields: `affiliation`, `relationship` (how this person relates to the user, for example
-colleague, public-figure, source-author) and `aliases` for reviewed alternate spellings or names. How
-this person relates to another person is a typed relation in `## Relations`, such as
-`- friend_of [[Other Person]]`, and does not go in `relationship`.
+Optional fields: `affiliation`, `relationship` (the user's own words for how this person relates to
+the user, for example "friend", "former colleague; now a collaborator" or "public figure") and
+`aliases` for reviewed alternate spellings or names. How this person relates to another person is a
+typed relation in `## Relations`, such as `- friend_of [[Other Person]]`, and does not go in
+`relationship`. How this person relates to the user is also a typed relation, on this page and
+pointing at the owner's own page: see [People and the owner's page](writing.md#people-and-the-owners-page).
 
 ```markdown
 # Jordan Lee

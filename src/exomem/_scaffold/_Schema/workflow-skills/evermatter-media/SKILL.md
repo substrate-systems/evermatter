@@ -2,7 +2,7 @@
 name: evermatter-media
 description: 'Find, view, cite and keep media in Evermatter: PDFs, images, audio and video, with their transcripts, pages and frames. Use when the user asks about a recording, photo, scan or video, wants to look inside one, or shares media to keep.'
 metadata:
-  skill_contract: d9c41a47539fabb718a132a37236000220c79aa5099184b6e1e6b144f570d4ef
+  skill_contract: 5a9e7cd2a034f4362bba16aaf2788b1b77b5cd9fa1911561364ed129a63c508c
   version: "0.2.0"
 ---
 

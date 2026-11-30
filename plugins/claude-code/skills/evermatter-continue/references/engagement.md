@@ -48,7 +48,9 @@ later decision. Write each page through the [agent write loop](writing.md#agent-
   beyond the current source. An incidental name, an unresolved identity or a transient
   participant stays in the note's context. Resolve first with
   [entity resolution](writing.md#entity-resolution). An update to a resolved entity follows the
-  live capture disposition, even below the threshold for a new one.
+  live capture disposition, even below the threshold for a new one. A named person whose relation to
+  the user or to another named entity the source states also earns a page, because the relation is
+  reusable beyond the source.
 - A **durable personal baseline** is a stable preference, a recurring routine, a historical baseline
   or a durable affiliation. Capture it only when its stability or recurrence and its reusable comparison,
   interpretation or decision value are both clear. Add a facet to a uniquely resolved Entity with
@@ -57,7 +59,10 @@ later decision. Write each page through the [agent write loop](writing.md#agent-
   Otherwise save one concise compiled observation under `proactive_capture`. A recurring named item or measurement goes to
   Records: reuse the matching collection by natural key, else create a minimal one under
   `proactive_capture`. Fleeting preferences, one-off activity, incidental associations and trivial
-  metrics get no note. A tentative or unresolved claim never becomes a baseline, a facet or an
+  metrics get no note. One association is the exception: when the user says they met or talked with a
+  named person, capture that person's relation to the owner's page on that person's page, `knows` unless
+  more is said, under `proactive_capture` ([people](writing.md#people-and-the-owners-page)).
+  A tentative or unresolved claim never becomes a baseline, a facet or an
   affiliation. Eligibility alone creates no Entity, collection or schema: a new Entity or your own
   affiliation edge follows `proactive_capture`; accepting a queued relation uses `link_acceptance`;
   a merge or substantial curation uses confirmed `restructure_execution`.
