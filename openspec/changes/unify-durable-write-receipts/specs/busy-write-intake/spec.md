@@ -115,7 +115,7 @@ The service SHALL bound accepted work by its configured open-save count and reta
 
 ### Requirement: A failed save's kept originals count against the byte bound
 
-The kept originals of a failed save SHALL count against the admission byte bound until the owner dismisses the save or a re-send of it is accepted.
+The kept originals of a failed save SHALL count against the admission byte bound until the owner dismisses the save. Until then, a re-send of the same Source returns that failed receipt.
 
 #### Scenario: A failed save's kept files count until it is dismissed
 

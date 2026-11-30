@@ -107,6 +107,10 @@ MAX_BACKOFF_SECONDS = 30.0
 #: Long enough for an ordinary boundary wait (99% of direct commits waited under 1.6 s on a busy
 #: personal service), short enough that a busy caller gets its receipt at once.
 _DEFAULT_INTAKE_WAIT_SECONDS = 2.0
+#: How long retryable refusals may hold the save at the head of the queue, and every save behind it, before it
+#: fails with its input kept (operator decision, 2026-11-30).
+_DEFAULT_HEAD_WAIT_SECONDS = 30 * 60.0
+_DISMISS_RECLAIM_LOCK_SECONDS = 1.0
 _MAX_INTAKE_WAIT_SECONDS = 600.0
 _STORE_TIMEOUT_SECONDS = 5.0
 #: One `unsettled_writes` read opens the store and runs a few bounded seeks; a miss shows unknown.
@@ -182,6 +186,15 @@ def intake_wait_seconds() -> float:
     if not math.isfinite(wait):
         return _DEFAULT_INTAKE_WAIT_SECONDS
     return min(max(0.0, wait), _MAX_INTAKE_WAIT_SECONDS)
+
+
+def head_wait_seconds() -> float:
+    """How long retryable refusals may hold the save at the head of the queue before it fails."""
+    try:
+        wait = float(os.environ.get("EXOMEM_WRITE_INTAKE_HEAD_WAIT_SECONDS", _DEFAULT_HEAD_WAIT_SECONDS))
+    except ValueError:
+        return _DEFAULT_HEAD_WAIT_SECONDS
+    return wait if math.isfinite(wait) and wait > 0 else _DEFAULT_HEAD_WAIT_SECONDS
 
 
 def store_path(vault_root: Path) -> Path:
@@ -375,6 +388,12 @@ def _add_replay_key(conn: sqlite3.Connection) -> None:
     """Add the column only an acknowledgement-pending acceptance writes; other stores never gain it."""
     if "replay_key" not in {row[1] for row in conn.execute("PRAGMA table_info(intake)")}:
         conn.execute("ALTER TABLE intake ADD COLUMN replay_key TEXT")
+
+
+def _add_held_since(conn: sqlite3.Connection) -> None:
+    """Add the column a requeue writes when a retryable refusal first holds a save; a new store gains it at once."""
+    if "held_since" not in {row[1] for row in conn.execute("PRAGMA table_info(intake)")}:
+        conn.execute("ALTER TABLE intake ADD COLUMN held_since REAL")
 
 
 def _add_declaration_marker(conn: sqlite3.Connection) -> None:
@@ -1402,7 +1421,8 @@ def _apply_in_context(vault_root: Path, claim: _Claim, stop: threading.Event | N
         _with_store_retry(lambda: _finish_applied(vault_root, claim, outcome[1]))
         _prune_applied(vault_root)
     elif outcome[0] == QUEUED:
-        _with_store_retry(lambda: _requeue(vault_root, claim, outcome[1]))
+        if not _with_store_retry(lambda: _requeue(vault_root, claim, outcome[1])):
+            _with_store_retry(lambda: _finish_failed(vault_root, claim, *_gave_up(claim, outcome[1])))
     else:
         _with_store_retry(lambda: _finish_failed(vault_root, claim, *outcome[1:]))
 
@@ -1558,16 +1578,41 @@ def invoke_in_background(principal: Any, descriptor: Any, command: Any, /, *args
         return writer_lease.invoke_command(command, *args, **kwargs)
 
 
-def _requeue(vault_root: Path, claim: _Claim, code: str) -> None:
+def _requeue(vault_root: Path, claim: _Claim, code: str) -> bool:
+    """Queue the claim again after a retryable refusal; False, leaving it applying, once the head wait has passed.
+
+    The head wait starts at the first retryable refusal. Order is strict, so only the head save requeues.
+    """
     delay = min(MAX_BACKOFF_SECONDS, FIRST_BACKOFF_SECONDS * 2 ** max(0, claim.attempts - 1))
     now = time.time()
     with _write(vault_root) as conn:
+        _add_held_since(conn)
+        held = conn.execute("SELECT held_since FROM intake WHERE id = ? AND state = ? AND generation = ?",
+                            (claim.id, APPLYING, claim.generation)).fetchone()
+        if held is not None and held[0] is not None and now - held[0] >= head_wait_seconds():
+            return False
         conn.execute(
             "UPDATE intake SET state = ?, owner = NULL, updated_at = ?, next_attempt_at = ?, error_code = ?, "
-            "commit_reached = CASE WHEN ? THEN 1 ELSE commit_reached END "
+            "commit_reached = CASE WHEN ? THEN 1 ELSE commit_reached END, held_since = COALESCE(held_since, ?) "
             "WHERE id = ? AND state = ? AND generation = ?",
-            (QUEUED, now, now + delay, code, code in UNCERTAIN_REFUSALS, claim.id, APPLYING, claim.generation),
+            (QUEUED, now, now + delay, code, code in UNCERTAIN_REFUSALS, now, claim.id, APPLYING, claim.generation),
         )
+    return True
+
+
+def _gave_up(claim: _Claim, code: str) -> tuple[str, dict[str, Any]]:
+    """The failure of a save that retryable refusals held at the head of the queue past the head wait."""
+    if claim.commit_reached or code in UNCERTAIN_REFUSALS:
+        unknown = _unproved_replay_effect()
+        return unknown.code, unknown.as_public_dict()
+    wait = head_wait_seconds()
+    held_for = f"{round(wait / 60)} minute(s)" if wait >= 120 else f"{round(wait)} second(s)"
+    return code, {
+        "code": code,
+        "message": f"the service retried this save for {held_for} and gave up so the saves behind it can run",
+        "remediation": "Send the save again with its arguments below once the service is available.",
+        "committed": False,
+    }
 
 
 def _bounded_outcome(result: Any, *, attached_source: bool = False) -> dict[str, Any]:
@@ -2330,7 +2375,7 @@ def prepare_attached_source(
             yield prepared, borrowed.refusals
 
 
-def _reclaim_source_inputs(vault_root: Path) -> None:
+def _reclaim_source_inputs(vault_root: Path, *, lock_timeout: float = 0) -> None:
     from . import private_state
     from . import write_intake_inputs as inputs
 
@@ -2345,7 +2390,7 @@ def _reclaim_source_inputs(vault_root: Path) -> None:
         return
     for key in keys:
         try:
-            with inputs.preparation_lock(store, key, timeout=0):
+            with inputs.preparation_lock(store, key, timeout=lock_timeout):
                 with _bounded_receipt_snapshot(vault_root) as conn:
                     if not inputs.reclaimable_preparation(conn, key):
                         continue
@@ -3559,9 +3604,20 @@ def dismiss(vault_root: Path, intake_id: str, *, effect_checked: bool = False) -
                     "`evermatter intake dismiss <ref> --effect-checked` before sending it again.",
                 )
             _add_retry_indexes(conn)
+            kept_inputs = conn.execute(
+                "SELECT 1 FROM sqlite_schema WHERE name = 'intake_input_preparations'").fetchone() is not None
+            if kept_inputs:
+                # A store whose last preparation predates the release trigger gains it before this delete.
+                from .write_intake_inputs import install_release
+
+                install_release(conn)
             conn.execute("DELETE FROM intake WHERE id = ?", (intake_id,))
     except FileNotFoundError:
         raise OpError(
             "QUEUED_WRITE_NOT_FOUND", f"no queued save {intake_id}", "List saves with `evermatter intake list`."
         ) from None
+    if kept_inputs:
+        # Return the kept originals' bytes now, not at the drainer's next reclaim pass; wait out a preparer
+        # or the drainer's own pass that holds the shared lock file for a moment.
+        _reclaim_source_inputs(vault_root, lock_timeout=_DISMISS_RECLAIM_LOCK_SECONDS)
     return {"dismissed": ref_for(intake_id)}

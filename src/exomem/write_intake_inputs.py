@@ -133,6 +133,17 @@ def install_capacity(conn: sqlite3.Connection) -> None:
     conn.execute("CREATE INDEX IF NOT EXISTS intake_input_alias_receipt ON intake_input_aliases(receipt_id)")
     conn.execute("CREATE TRIGGER IF NOT EXISTS intake_input_drop_aliases AFTER DELETE ON intake FOR EACH ROW "
                  "BEGIN DELETE FROM intake_input_aliases WHERE receipt_id=OLD.id; END")
+    install_release(conn)
+
+
+def install_release(conn: sqlite3.Connection) -> None:
+    """Make a removed receipt's kept originals reclaimable, so they stop counting against the byte cap.
+
+    A failed save's originals count until the owner dismisses it (operator decision, 2026-11-30); a re-send of
+    a failed Source returns that receipt through its alias until then.
+    """
+    conn.execute("CREATE TRIGGER IF NOT EXISTS intake_input_release_removed AFTER DELETE ON intake FOR EACH ROW "
+                 "BEGIN UPDATE intake_input_preparations SET done = 1 WHERE receipt_id = OLD.id; END")
 
 
 def begin_preparation(conn: sqlite3.Connection, key: str, *, now: float, max_preparations: int) -> None:

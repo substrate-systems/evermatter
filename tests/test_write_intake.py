@@ -1133,6 +1133,37 @@ def test_a_save_sent_after_a_queued_one_runs_after_it(
     assert one["finished_at"] <= two["finished_at"]
 
 
+def test_a_save_held_at_the_head_past_the_head_wait_fails_with_its_input_kept_and_the_next_save_applies(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Defect: a dependency that stayed down held the head save, and every save behind it, without end."""
+    _writer, holder = managers
+    monkeypatch.setenv("EXOMEM_WRITE_INTAKE_HEAD_WAIT_SECONDS", "1")
+    real_invoke = write_intake.invoke_in_background
+
+    def collection_store_down_for_observations(principal, descriptor, command, *args, **kwargs):
+        if command.name == "observe_memory":
+            raise OpError("COLLECTION_STORE_BUSY", "the collection store is busy", "Retry shortly.",
+                          details={"committed": False, "status": "retryable"})
+        return real_invoke(principal, descriptor, command, *args, **kwargs)
+
+    monkeypatch.setattr(write_intake, "invoke_in_background", collection_store_down_for_observations)
+    observation = {
+        "path": "Knowledge Base/Notes/Insights/percentage-based-feature-flag-rollout.md",
+        "operation": "add", "category": "operating_constraint", "content": "A busy vault must not lose a save",
+    }
+    with _Hold(holder, vault):
+        head = _send(_command("observe_memory"), vault, observation)
+        behind = _send(_command("remember"), vault, _remember_kwargs(vault, 41), scope="principal:session-b")
+    assert (head["state"], behind["state"]) == ("queued", "queued")
+    failed = _wait_for_state(vault, head["queued_write"]["ref"], "failed")
+    assert failed["error"]["code"] == "COLLECTION_STORE_BUSY"
+    assert failed["error"]["committed"] is False
+    assert failed["arguments"]["content"] == observation["content"]
+    _wait_for_state(vault, behind["queued_write"]["ref"], "applied")
+    assert len(_pages_titled(vault, "Queued save 41")) == 1
+
+
 def test_a_save_behind_queued_saves_is_queued_at_once_without_the_intake_wait(
     vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2207,6 +2238,70 @@ def _fetch_figures(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[str]
 
     monkeypatch.setattr(client_artifacts, "stage_artifact", stage)
     return fetched
+
+
+def test_a_failed_sources_kept_file_refuses_an_over_cap_save_until_it_is_dismissed(
+    vault: Path, tmp_path: Path, managers, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A failed save's kept original counts against the byte cap, and its dismissal returns the bytes at once."""
+    figures = b"f" * 65536
+    caller, retry = _remote_owner(tmp_path, monkeypatch)
+    monkeypatch.setenv("EXOMEM_EARLY_WRITE_RECEIPTS", "1")
+    # Room for one kept original and its receipt, not for two.
+    monkeypatch.setenv("EXOMEM_WRITE_INTAKE_MAX_BYTES", str(len(figures) + 16384))
+
+    def stage(file, _budget, **_kwargs):  # noqa: ANN001, ANN202
+        content = file["file_id"].encode() + figures[len(file["file_id"]):]
+        staged = tmp_path / f"staged-{file['file_id']}-{time.monotonic_ns()}.bin"
+        staged.write_bytes(content)
+        return client_artifacts.StagedArtifact(
+            file_id=file["file_id"], path=staged, size=len(content), sha256=hashlib.sha256(content).hexdigest(),
+            content_type="application/octet-stream", filename=f"{file['file_id']}.bin",
+        )
+
+    monkeypatch.setattr(client_artifacts, "stage_artifact", stage)
+    real_invoke = write_intake.invoke_in_background
+    refused_once = []
+
+    def refuse_the_first_replay(*args, **kwargs):
+        if not refused_once:
+            refused_once.append(True)
+            raise OpError("INVALID_SOURCE", "the capture is not valid", "Correct the capture.",
+                          details={"committed": False})
+        return real_invoke(*args, **kwargs)
+
+    monkeypatch.setattr(write_intake, "invoke_in_background", refuse_the_first_replay)
+
+    def capture(title, file_id):
+        with write_intake.receipt_delivery(managed_receipts=True, source_mode="accept"):
+            return _send(_command("capture_source"), vault, {
+                "title": title, "source_type": "research-report",
+                "files": [{"download_url": f"https://files.example/{file_id}", "file_id": file_id}],
+            }, principal=caller, scope=retry, injected=(schema_module.load_source_schema(vault),))
+
+    write_intake.start(vault)
+    try:
+        deadline = time.monotonic() + _LAND_SECONDS
+        while True:
+            try:
+                failed = capture("First figures", "file-a")["queued_write"]["ref"]
+                break
+            except OpError as error:
+                # The drainer enrolls the queue's capacity accounting just after it starts; a client retries.
+                if error.details.get("cause") != "write_intake_capacity_unavailable" or time.monotonic() > deadline:
+                    raise
+                time.sleep(0.05)
+        assert _wait_for_state(vault, failed, "failed")["error"]["code"] == "INVALID_SOURCE"
+        with pytest.raises(OpError) as full:
+            capture("Second figures", "file-b")
+        assert (full.value.code, full.value.details["cause"]) == ("WRITE_INTAKE_BUSY", "write_intake_full")
+        write_intake.dismiss(vault, failed)
+        accepted = capture("Second figures", "file-b")
+        assert accepted["queued_write"]["status"] == "accepted", accepted
+        _wait_for_state(vault, accepted["queued_write"]["ref"], "applied")
+    finally:
+        write_intake.stop(vault)
+    assert [path.read_bytes()[:6] for path in vault.rglob("*.bin")] == [b"file-b"]
 
 
 def test_a_file_capture_past_its_call_time_commits_with_the_file_it_fetched(
