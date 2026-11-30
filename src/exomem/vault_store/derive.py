@@ -342,11 +342,17 @@ def resume_dependencies(
     ).resume_dependencies(cursor)
 
 
-def resume_name_mentions(tx: Connection, root: Path, before: tuple, keys: list[str]) -> None:
-    """Re-derive one bounded step of the pages that the Entity name walks of ``keys`` move."""
+def resume_name_mentions(
+    tx: Connection, root: Path, before: tuple, keys: list[str], reached: dict[str, tuple[int, str]],
+) -> None:
+    """Re-derive one bounded step of the pages that the Entity name walks of ``keys`` move.
+
+    ``reached`` receives where the step takes each walk that continues before its pages derive, so a
+    step that fails knows how far it went (``name_mention_pass.record_failure``).
+    """
     _Derivation(
         tx, root, written=[], removed=[], refreshed=[], existing=frozenset(), before=before,
-    ).resume_name_mentions(keys)
+    ).resume_name_mentions(keys, reached)
 
 
 class _Derivation:
@@ -577,7 +583,7 @@ class _Derivation:
             return False
         return True
 
-    def resume_name_mentions(self, keys: list[str]) -> None:
+    def resume_name_mentions(self, keys: list[str], reached: dict[str, tuple[int, str]]) -> None:
         """Re-derive one bounded step of the name walks of ``keys`` and record where each stands."""
         walks = name_mention_pass.for_keys(self.tx, keys)
         if not walks:
@@ -587,6 +593,7 @@ class _Derivation:
             self.tx, walks, names=inputs.entity_names, covered=frozenset(),
             candidates=name_mention_pass.StoreCandidates(self.tx, self.root),
         )
+        reached.update((walk.name_key, (walk.phase, walk.after)) for walk in remaining)
         self._write_graph_batch(sorted(found), inputs, require_live=True)
         if self.stamp_unit_links:
             epistemic_graph.stamp_unit_links_generation(self.tx)

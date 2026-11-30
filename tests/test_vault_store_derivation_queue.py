@@ -274,10 +274,12 @@ def test_an_entity_whose_name_walk_fails_reports_its_mention_list_incomplete(sto
 
 
 def test_a_restarted_walk_reads_incomplete_until_it_passes_the_page_that_failed(stored, writer, monkeypatch):  # noqa: F811
-    """A restart sends a failed walk back to its first page. Its first step there succeeded over pages that
-    had never failed and cleared the failed attempts, so the list read `pending` before the walk was back
-    at the failing page: a withheld Entity's edit changed what a reader of the visible Entity heard."""
-    name_amber_in_notes(writer, 45)
+    """A restart sends a failed walk back to its first page. A step there that succeeded over pages that
+    had never failed cleared the failed attempts, so the list read `pending` before the walk was back at
+    the failing page: a withheld Entity's edit changed what a reader of the visible Entity heard. The walk
+    marked the failure where the failed step started, so deleted pages that moved the later steps'
+    boundaries let a step end past that mark short of the failing page."""
+    name_amber_in_notes(writer, 65)
     queue_amber(writer, monkeypatch)
     broken = {"Knowledge Base/Notes/Name repair 30.md"}
     real = derive._Derivation._graph_page
@@ -301,13 +303,18 @@ def test_a_restarted_walk_reads_incomplete_until_it_passes_the_page_that_failed(
         derivation.drain(stored, writer, deadline=time.monotonic() + 600)
         return status()
 
+    # Five deleted pages move where the walk's later steps end.
+    write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "test", deletes=tuple(
+        write.PageDelete(f"Knowledge Base/Notes/Name repair {number:02}.md") for number in range(5)
+    )))
     # A withheld Entity takes the name as an alias, and its commit restarts the key's walk.
     with writer.handle.transaction() as tx:
         name_mention_pass.restart(tx, {"Knowledge Base/Entities/Organizations/Quarry Office.md": {
             "amber registry": {"Amber Registry"},
         }})
-    # The recorded pages, the candidates up to where the walk failed, then the failing step again.
-    assert [status(), one_step(), one_step(), one_step()] == ["incomplete"] * 4
+    # The recorded pages and the candidates short of the failing page, then the failing step again.
+    assert [status(), one_step(), one_step()] == ["incomplete"] * 3
+    assert [attempts for (attempts,) in store_rows(stored, "SELECT attempts FROM graph_name_mention_pass")] == [2]
 
     broken.clear()
     later = frozen + timedelta(seconds=derivation.RETRY_SECONDS * 8)

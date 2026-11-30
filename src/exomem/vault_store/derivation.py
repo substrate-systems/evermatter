@@ -885,6 +885,7 @@ def _walk_name_mentions(root: Path, writer: CollectionWriter, result: Drained) -
     if not keys:
         return False
     started = False
+    reached: dict[str, tuple[int, str]] = {}
     try:
         with writer.handle.transaction(collection_free=True) as tx:
             started = True
@@ -893,7 +894,7 @@ def _walk_name_mentions(root: Path, writer: CollectionWriter, result: Drained) -
                 result.stopped = True
                 return True
             before = read.vault_triple(tx, mode_row[1])
-            derive.resume_name_mentions(tx, root, before, keys)
+            derive.resume_name_mentions(tx, root, before, keys, reached)
             revision = mode_row[1] + 1
             tx.execute("UPDATE store_mode SET revision = ? WHERE id = 1", (revision,))
             after = read.vault_triple(tx, revision)
@@ -903,7 +904,7 @@ def _walk_name_mentions(root: Path, writer: CollectionWriter, result: Drained) -
         log.warning("an Entity name walk failed (%s)", type(error).__name__, exc_info=not isinstance(error, OpError))
         try:
             with writer.handle.transaction() as tx:
-                name_mention_pass.record_failure(tx, keys, _retry_at)
+                name_mention_pass.record_failure(tx, keys, _retry_at, reached)
         except Exception:  # noqa: BLE001 - the walks stay due, and the next drain counts this attempt
             log.warning("a failed name walk could not be recorded", exc_info=True)
             result.stopped = True

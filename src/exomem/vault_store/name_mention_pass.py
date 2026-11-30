@@ -42,6 +42,10 @@ RECORDED, CANDIDATES = 0, 1
 #: A scan position. Scan positions order as their pages do, so walks that scan can share one scan.
 SCAN = "scan:"
 
+#: A failed position that only the walk's end passes: the failed step's own end is not known, or it
+#: ended the walk.
+END = (CANDIDATES + 1, "")
+
 #: The store's Entity name generation: a new value whenever a commit may change the Entity names.
 ENTITY_NAMES = "vault_store_entity_names"
 
@@ -61,8 +65,9 @@ class Walk:
     #: The spellings of the name that the changed Entities had before and have now. A page whose
     #: rows the change may move holds one of them, or a spelling that an Entity answers to now.
     spellings: frozenset[str] = frozenset()
-    #: The (phase, position) where the furthest failed step started. The walk keeps its failed
-    #: attempts until a step takes it past that position, also after a restart sends it back.
+    #: The (phase, position) where the furthest failed step would have ended, so its failing page lies
+    #: at or before it. The walk keeps its failed attempts until a step that succeeds reaches that
+    #: position, also after a restart sends it back, or until the walk ends.
     failed_at: tuple[int, str] | None = None
 
 
@@ -173,8 +178,8 @@ def restarted(walks: Sequence[Walk], changed: Mapping[str, Mapping[str, Collecti
     ``changed`` maps each Entity to its changed keys and their spellings (``name_mentions.changed_spellings``).
     A key started again keeps the spellings, the Entities, the failed attempts and the failed position
     of its earlier walk: pages after that walk's position may still hold those spellings, and a reader
-    who may see one of those Entities still hears of the walk, and of its failure until a step passes
-    the place where it failed. It runs now.
+    who may see one of those Entities still hears of the walk, and of its failure until a step gets past
+    the page that failed. It runs now.
     """
     held = {walk.name_key: walk for walk in walks}
     fresh: dict[str, Walk] = {}
@@ -231,16 +236,21 @@ def store(conn: Connection, remaining: Sequence[Walk], ended: Sequence[Walk]) ->
         conn.executemany(f"DELETE FROM {table} WHERE name_key = ?", [(walk.name_key,) for walk in ended])
 
 
-def record_failure(conn: Connection, keys: Sequence[str], retry_at: Callable[[int], str]) -> None:
+def record_failure(
+    conn: Connection, keys: Sequence[str], retry_at: Callable[[int], str], reached: Mapping[str, tuple[int, str]],
+) -> None:
     """Count a failed step against each walk of ``keys``; ``retry_at`` gives the retry time of an attempt count.
 
-    The step started at the walk's position, so that is where it failed, unless an earlier failure
-    lies further on and the walk has not passed it yet.
+    ``reached`` holds where the step would have taken each walk that continues
+    (``derive.resume_name_mentions``). The failing page lies at or before that position. A walk the
+    step would have ended, or one the step failed before it knew where, is marked with ``END``. An
+    earlier failure that the walk has not got past yet keeps the further mark.
     """
     rows = []
     for walk in for_keys(conn, keys):
-        here = (walk.phase, walk.after)
-        mark = walk.failed_at if walk.failed_at is not None and not _passed(here, walk.failed_at) else here
+        mark = reached.get(walk.name_key, END)
+        if walk.failed_at is not None:
+            mark = _further(walk.failed_at, mark)
         rows.append((walk.attempts + 1, retry_at(walk.attempts + 1), *mark, walk.name_key))
     conn.executemany(
         f"UPDATE {TABLE} SET attempts = ?, retry_at = ?, failed_phase = ?, failed_after = ? WHERE name_key = ?",
@@ -249,17 +259,32 @@ def record_failure(conn: Connection, keys: Sequence[str], retry_at: Callable[[in
 
 
 def _passed(position: tuple[int, str], mark: tuple[int, str]) -> bool:
-    """Whether a walk at ``position`` has gone past ``mark``, a (phase, position) pair.
+    """Whether a walk at ``position`` has reached ``mark``, a (phase, position) pair: every page up to it is behind.
 
-    Positions of one phase order as strings. A seek position and a scan position come from different
-    orders, so neither passes the other; the start of a phase passes nothing.
+    Positions of one order compare as strings. The candidates phase has several orders: the scan, and
+    the index of each catalogue generation, whose rowids a whole rebuild renumbers. A position in one
+    of them never reaches a mark in another, so such a walk keeps its failure until it ends.
     """
     (phase, after), (mark_phase, mark_after) = position, mark
     if phase != mark_phase:
         return phase > mark_phase
-    if after and mark_after and after.startswith(SCAN) != mark_after.startswith(SCAN):
+    if not mark_after:
+        return True
+    if phase == CANDIDATES and _order(after) != _order(mark_after):
         return False
-    return after > mark_after
+    return after >= mark_after
+
+
+def _order(after: str) -> str:
+    """The order of a candidates position: the scan, or one index, which the rowid after the last colon seeks."""
+    return SCAN if after.startswith(SCAN) else after.rpartition(":")[0]
+
+
+def _further(mark: tuple[int, str], other: tuple[int, str]) -> tuple[int, str]:
+    """The mark that a walk reaches last of two; ``END`` when they come from different orders."""
+    if _passed(other, mark):
+        return other
+    return mark if _passed(mark, other) else END
 
 
 def make_due(conn: Connection) -> bool:
@@ -327,7 +352,7 @@ def advance(
 
     def advanced(walk: Walk, **changes: object) -> None:
         moved = replace(walk, retry_at=None, **changes)
-        # A step over pages before the failed one proves nothing about it, as after a restart.
+        # A step over pages before the failing one proves nothing about it, as after a restart.
         if walk.failed_at is None or _passed((moved.phase, moved.after), walk.failed_at):
             moved = replace(moved, attempts=0, failed_at=None)
         states[walk.name_key] = moved
