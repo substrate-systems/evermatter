@@ -2144,8 +2144,23 @@ class OpenReceipt:
     origin_ttl: float
     generation: int = 0
 
-    def settle_applied(self, result: Any) -> bool:
-        """The request committed after its caller left: end the receipt as applied. False when another settler won."""
+    def settle(self, result: Any, error: BaseException | None, *, answered: bool) -> None:
+        """Apply the end of the request to the receipt. `answered`: the caller has not left, and answers with it.
+
+        A commit ends the receipt as applied. A refusal that proves nothing committed ends it only when the caller
+        answers with that refusal (the kept input then stands for the save); after the caller left, the drainer's
+        replay under the same identity runs the save. Any other end leaves the row open with its commit unconfirmed,
+        so the replay settles through the save's claim and never writes twice.
+        """
+        if error is None:
+            self._settle_applied(result)
+        elif isinstance(error, OpError) and error.details.get("committed") is False:
+            if answered:
+                self._withdraw()
+        else:
+            self._mark_commit_unconfirmed()
+
+    def _settle_applied(self, result: Any) -> None:
         now = time.time()
         try:
             with _write(self.vault_root) as conn:
@@ -2156,13 +2171,11 @@ class OpenReceipt:
                 ).rowcount
         except Exception:  # noqa: BLE001 - the drainer's replay reads the commit from the claim and settles it
             log.warning("write intake could not settle receipt %s as applied", self.id, exc_info=True)
-            return False
+            return
         if settled:
             _note_finished(self.vault_root, self.origin, self.id, now + self.origin_ttl, state=APPLIED)
-        return bool(settled)
 
-    def withdraw(self) -> None:
-        """The request was refused before the receipt left: the caller's own refusal is the answer, so no row stays."""
+    def _withdraw(self) -> None:
         try:
             with _write(self.vault_root) as conn:
                 _add_retry_indexes(conn)
@@ -2172,6 +2185,14 @@ class OpenReceipt:
             log.warning("write intake could not withdraw receipt %s", self.id, exc_info=True)
             return
         _note_finished(self.vault_root, self.origin, self.id, None, state=FAILED)
+
+    def _mark_commit_unconfirmed(self) -> None:
+        try:
+            with _write(self.vault_root) as conn:
+                conn.execute("UPDATE intake SET commit_reached = 1 WHERE id = ? AND state = ? AND generation = ?",
+                             (self.id, QUEUED, self.generation))
+        except Exception:  # noqa: BLE001 - the drainer's replay reads the claim whatever this mark says
+            log.warning("write intake could not mark receipt %s unconfirmed", self.id, exc_info=True)
 
     def release(self) -> None:
         """The request ended: the drainer may take the receipt's row."""

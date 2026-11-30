@@ -1803,10 +1803,7 @@ class StoreServer:
             if completed and receipt is not None:
                 # The request ended while the receipt was written: this caller settles it with that outcome.
                 try:
-                    if request.error is None:
-                        receipt.settle_applied(request.result)
-                    else:
-                        receipt.withdraw()
+                    receipt.settle(request.result, request.error, answered=True)
                 finally:
                     receipt.release()
         if not completed:
@@ -2307,11 +2304,10 @@ class StoreServer:
         from ..writer_lease import keep_abandoned_request
 
         if request.receipt is not None:
-            # A commit settles the receipt as applied. A refusal settles nothing and keeps nothing: the drainer's
-            # replay under the original identity runs the save again, which is safe because nothing committed.
+            # A late commit settles the receipt as applied. A late refusal that proves nothing committed keeps
+            # nothing: the drainer's replay under the original identity runs the save again.
             try:
-                if request.error is None:
-                    request.receipt.settle_applied(request.result)
+                request.receipt.settle(request.result, request.error, answered=False)
             finally:
                 request.receipt.release()
         elif request.attempt is not None and request.attempt.abandoned:
