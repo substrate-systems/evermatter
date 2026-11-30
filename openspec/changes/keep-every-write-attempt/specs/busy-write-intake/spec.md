@@ -336,13 +336,27 @@ The sweep SHALL check commit evidence first, with the invocation's own check; ve
 
 ### Requirement: Snapshot checks run before queueing
 
-Before a Records or store-owned Planning save queues, the service SHALL check unknown and required fields and the named row's binding against the served snapshot, except on a Cloud cell whose switch is off. It SHALL refuse only when a snapshot is served and no open save in any scope could change the answer. A save adding fields or a collection SHALL count as a declaration change, and an add with no derivable item key as creating the named row. Each refusal SHALL keep the save.
+Before a Records or store-owned Planning save queues, the service SHALL check unknown and required fields and the named row and its stated version against the served snapshot, except on a Cloud cell whose switch is off. It SHALL refuse only when a snapshot is served and no open save in any scope could change the answer. A save adding fields or a collection SHALL count as a declaration change, and an add with no derivable item key as creating the named row. Each refusal SHALL keep the save.
 
 #### Scenario: An unknown field behind the queue is refused at once
 
 - **WHEN** earlier saves are queued and none of them changes the collection's declaration
 - **AND** the owner sends `add_record` with a field that the collection does not declare
 - **THEN** the call returns that refusal with a kept reference
+- **AND** the save is not queued
+
+#### Scenario: An edit of a row that does not exist is refused at once
+
+- **WHEN** earlier saves are queued and no open save in any scope could create the named row
+- **AND** the owner sends `edit_record` naming, by record id, natural key value or `{record_id}` object, a row that the snapshot does not hold
+- **THEN** the call returns `ITEM_NOT_FOUND` with a kept reference
+- **AND** the save is not queued
+
+#### Scenario: A stated stale version is refused at once
+
+- **WHEN** earlier saves are queued and none of them names the row
+- **AND** the owner sends `edit_record` with a `{record_id, item_version}` object or a versioned row id whose version the snapshot shows changed
+- **THEN** the call returns `STALE_ITEM` with the current id and a kept reference
 - **AND** the save is not queued
 
 #### Scenario: An edit of a row that a queued add creates still queues
