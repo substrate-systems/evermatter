@@ -25,9 +25,10 @@ The system SHALL maintain rebuildable SQLite graph rows derived from page bytes,
 
 #### Scenario: Restricted store reads retain scalar admission parity
 - **WHEN** a restricted caller reads a stored graph after a commit, on process start or during an owner pass
-- **THEN** batch admission equals scalar admission for selectors, exclusions, purposes, grants, connector ceilings and tombstones, except for the differences and exceptions of the requirement "A restricted read equals the vault without the pages withheld from the reader" in the governance-kernel delta of this change
+- **THEN** batch admission equals scalar admission for selectors, exclusions, purposes, grants, connector ceilings and tombstones, except for the differences and exceptions of the requirement "A restricted read equals the vault without the pages withheld from the reader"
 - **AND** container, bridge, RAW and unnameable-caller cases, and pages whose facts are not simple, retain the scalar chain
-- **AND** a page with a pending derivation, a page in pending lineage, and an inheriting page whose row fails its proof are absent
+- **AND** a page with a pending derivation, a page in the pending lineage set (the pages that a commit marks pending under the sensitivity propagation change), and an inheriting page whose row fails its proof are absent
+- **AND** the differences are five effects: more visible hits for a search, a refusal when a deadline cuts a read, absence while a derivation is pending, absence of an inheriting page until the scope-set pass re-derives it (and of every page after a release upgrade or policy-document edit under a sensitivity selector, and of a page derived while the policy was blocked), and absence for up to ten minutes of a page whose access cannot be resolved for a moment
 - **AND** an ordinary page uses versioned selector facts, or a stored scope set that passes its currency proof, bound to the same snapshot's canonical page hash
 - **AND** a part, frame or inheriting page whose stored scope set fails its proof is withheld until the store derives its row again, and is never evaluated from its own subject alone
 - **AND** a withheld homonym changes link resolution exactly as the corpus-wide scalar algorithm does, whether the reader re-resolves the link or resolves it for the view from stored link candidates

@@ -14,13 +14,13 @@ In store mode, the derivation of a stored page MAY record that page's scope set:
 of scope ids that select it, computed by this same evaluation, with the membership epoch
 it was computed under. The epoch SHALL be a digest of the release version, a scope-set
 version, the facts version, the inputs that `membership.subject_inputs` names and a digest of
-the recall-exclusion inputs. A recorded scope set SHALL answer a request only under its
-currency proof. Otherwise only a simple page whose row fails only the epoch check, under a
-policy with no sensitivity selector, SHALL be evaluated from its stored subject. A named
+the parsed excluded tier of the access file, not its fail-closed state. A recorded scope set SHALL answer a request only under its
+currency proof. Otherwise only a simple page (one whose admission fact `simple` is 1) whose row fails only the epoch check, under a
+policy with no sensitivity selector (a selector over a page's effective sensitivity class, defined by the sensitivity propagation change), SHALL be evaluated from its stored subject. A named
 exception SHALL be decided per path, and any other page SHALL be absent for a filtering
 caller until the store derives its row. Membership that is unresolved
 SHALL be recorded as unresolved and never as an empty scope set. The derivation SHALL
-record no scope set under a blocked policy. A recorded scope set SHALL NOT
+record no scope set under a blocked policy or while the access file is fail-closed. A recorded scope set SHALL NOT
 hold a caller's verdict, level, grant or purpose.
 
 Non-Markdown membership SHALL distinguish `CLASSIFIED(scope_ids)` from `UNRESOLVED`.
@@ -96,6 +96,7 @@ membership authority. New companions SHALL carry the descriptor at creation, exc
 - **WHEN** a store-mode vault's scopes, rules or grants documents or release version change after a page's scope set was recorded
 - **THEN** a request under the new epoch does not use that recorded scope set
 - **AND** a simple page is evaluated from its stored subject under a policy with no sensitivity selector, and a part, frame or inheriting page is absent until the re-derivation pass records a scope set under the new epoch
+- **AND** under a policy with a sensitivity selector, every page is absent until the pass completes
 
 #### Scenario: Unresolved membership is not recorded as empty
 
@@ -108,6 +109,12 @@ membership authority. New companions SHALL carry the descriptor at creation, exc
 - **WHEN** the policy is blocked while a page is derived
 - **THEN** the derivation records no scope set for the page
 - **AND** the evaluation of a blocked policy never reads as an empty scope set
+
+#### Scenario: A fail-closed access file records nothing
+
+- **WHEN** the access file is fail-closed while a page is derived
+- **THEN** the derivation records no scope set for the page, and earlier records stay valid
+- **AND** the pass records the missing scope set after the access file recovers
 
 #### Scenario: Missing companion under semantic-only scope is unresolved
 
@@ -204,7 +211,7 @@ membership authority. New companions SHALL carry the descriptor at creation, exc
 
 ### Requirement: A restricted read equals the vault without the pages withheld from the reader
 
-In store mode, a read by a caller that a filter applies to SHALL return the result that the same read returns for that caller on the vault with the caller's withheld pages removed. A withheld page is a page that the read neither shows nor turns into a notice. The only differences SHALL be the named differences and exceptions in the scenarios.
+In store mode, a read by a caller that a filter applies to SHALL return the result that the same read returns for that caller on the vault with the caller's withheld pages removed. A withheld page is a page that the read neither shows nor turns into a notice. The only differences SHALL be five effects and four exceptions, each named in the scenarios. An unfenced owner sees none of the five effects. A fenced owner is a filtering caller and sees them.
 
 #### Scenario: A withheld page does not take a candidate slot
 
@@ -235,6 +242,18 @@ In store mode, a read by a caller that a filter applies to SHALL return the resu
 - **WHEN** a release upgrade, a policy-document edit or a source edit leaves a part's or frame's row stale
 - **THEN** the page is absent for filtering callers until the pass re-derives it
 - **AND** the stale route never evaluates it
+
+#### Scenario: A sensitivity policy makes every page wait
+
+- **WHEN** a release upgrade or a policy-document edit moves the epoch under a policy with a sensitivity selector
+- **THEN** every page is absent for filtering callers until the pass completes
+- **AND** a page that was derived while the policy was blocked stays absent after recovery until the pass derives it
+
+#### Scenario: An unresolved page is absent for up to ten minutes
+
+- **WHEN** a page's access cannot be resolved for a moment and a filtering caller reads
+- **THEN** the page is absent until the pass retries it, within ten minutes
+- **AND** today's per-path chain recovers on the next request, so this is a named difference
 
 #### Scenario: Four cases stay exceptions
 
