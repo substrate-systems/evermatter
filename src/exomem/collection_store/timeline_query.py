@@ -21,7 +21,7 @@ from ..governance import egress
 from ..query_compat import DEFAULT_OP, OPS, match
 from ..query_engine import ir, legacy, runtime, scalars, validation
 from ..vault_store import mode as store_mode
-from . import timeline, timeline_index
+from . import ownership, timeline, timeline_index
 
 #: The keys of a `timeline` argument: closed names that the tool schema fixes.
 KEYS = frozenset({"field", "value", "at", "from", "to", "changes"})  # nosemgrep: ep-word-set -- tool-schema keys
@@ -474,9 +474,11 @@ def read(writer, readable, request: Request, *, filters=None, columns=None, desc
     One Records deadline covers the whole read, so the query engine's selection and every link decision share it.
     """
     deadline = runtime.current_deadline() or runtime.Deadline(runtime.QueryLimits(profile="records").timeout_ms)
-    # Every page decision reads the same host configuration and vault mode, each answered once for the read.
-    with runtime.deadline_scope(deadline), state_paths.resolution_scope(), \
-            store_mode.read_mode_scope(writer._operation.root):
+    # Every page decision reads the same host configuration, vault mode and collection ownership, each answered
+    # once for the read; the ownership binding is proved again when the read ends, as a flat query proves it.
+    root = writer._operation.root
+    with runtime.deadline_scope(deadline), state_paths.resolution_scope(), store_mode.read_mode_scope(root), \
+            ownership.read_scope(root, finalize=True):
         return _read(writer, readable, request, deadline, filters=filters, columns=columns, descending=descending,
                      limit=limit, continuation=continuation)
 
