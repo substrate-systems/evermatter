@@ -78,23 +78,39 @@ def test_a_text_query_on_query_records_is_pointed_to_search_memory(build) -> Non
     assert "search_memory" in error["message"], error
     assert "`collection`" not in error["message"], "another tool takes the field, so this tool's text fields are noise"
     assert "running shoes" not in error["message"], "the caller's value is not echoed"
+    assert "candidates" not in error, "the other tool answers it, so this tool's first fields would only mislead"
 
 
-def test_the_reply_field_name_id_is_pointed_to_record_and_the_retry_carries_it(build) -> None:  # noqa: F811
+def test_the_reply_field_name_id_is_pointed_to_record_first_with_no_retry_while_other_text_fields_are_free(build) -> None:  # noqa: F811
     call = {"collection": "Workouts", "changes": {"distance_km": 12.4}, "why": "Watch sync was wrong"}
 
     async def scenario(client):
-        moved = await _call(client, "edit_record", {**call, "id": "abcdefg.abcd"})
-        # `why` is missing too, so two required fields take the text and no one move is the call.
-        ambiguous = await _call(client, "edit_record", {"collection": "Workouts", "changes": call["changes"], "id": "abcdefg.abcd"})
-        return moved, ambiguous
+        named = await _call(client, "edit_record", {**call, "id": "abcdefg.abcd"})
+        # `why` is missing too, so two required fields take the text and `record` is no longer first by itself.
+        both = await _call(client, "edit_record", {"collection": "Workouts", "changes": call["changes"], "id": "abcdefg.abcd"})
+        return named, both
 
-    moved, ambiguous = _session(build(), scenario)
+    named, both = _session(build(), scenario)
 
-    assert moved["error"]["candidates"][0] == "record", moved
-    assert moved["error"]["retry"] == {"tool": "edit_record", "arguments": {"record": "abcdefg.abcd", "id": None}}
-    assert "retry" not in ambiguous["error"], ambiguous
-    assert ambiguous["error"]["candidates"][:2] == ["record", "why"], ambiguous
+    assert named["error"]["candidates"][0] == "record", named
+    assert "retry" not in named["error"], "`body` and `held` take text too, so the type alone does not decide"
+    assert both["error"]["candidates"][:2] == ["record", "why"], both
+    assert "retry" not in both["error"], both
+
+
+def test_a_note_under_an_unknown_name_is_never_moved_into_why_by_a_retry(build) -> None:  # noqa: F811
+    note = "Felt strong on the hills"
+
+    async def scenario(client):
+        edit = await _call(client, "edit_record", {
+            "collection": "Workouts", "record": "abcdefg.abcd", "changes": {"distance_km": 12.4}, "note": note})
+        add = await _call(client, "add_record", {"collection": "Workouts", "item": {"title": "Run"}, "notes": note})
+        return edit, add
+
+    for error in (reply["error"] for reply in _session(build(), scenario)):
+        assert "retry" not in error, "a value's type says nothing about meaning, so no retry may place it in `why`"
+        assert "`why`" in error["message"], "the missing audit reason is still named"
+        assert note not in str(error), "the caller's value is not echoed"
 
 
 def test_a_store_row_is_edited_by_the_id_its_add_reply_returned(served) -> None:  # noqa: F811
