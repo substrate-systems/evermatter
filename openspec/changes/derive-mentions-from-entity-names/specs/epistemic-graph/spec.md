@@ -84,7 +84,7 @@ The `orphan_entity` audit SHALL count only body and frontmatter wikilinks as inb
 ### Requirement: Deriving mentions stays cheap
 
 The derivation SHALL read the Entity names as one input built once per pass or commit, with no model call. Deriving a page SHALL read no other page; a name walk step SHALL read only the candidate pages it checks, within its bound.
-A recall connections read SHALL fetch at most a bound of derived edges per seed and direction that follows from the connections it serves, the first in neighbour order. A task lead whose derived edges pass that bound SHALL say that its omitted count is a floor.
+A recall connections read SHALL fetch at most a bound of admitted derived edges per seed and direction: the first in neighbour order that the reader may see. A task lead whose derived edges pass that bound SHALL say that its omitted count is a floor.
 
 #### Scenario: A page derives from its own bytes and the name index
 
@@ -96,6 +96,11 @@ A recall connections read SHALL fetch at most a bound of derived edges per seed 
 - **WHEN** an Entity that thousands of pages name is a seed of a recall connections read
 - **THEN** the read fetches no more of its derived edges than the bound, and serves from those
 - **AND** a task lead that went past the bound carries `links_truncated: true` beside its omitted count
+
+#### Scenario: Withheld mentions leave a restricted reader's share unchanged
+
+- **WHEN** pages that a restricted reader may not see name an Entity, and they come first in neighbour order
+- **THEN** the reader's connections read serves the same mentions of the Entity as before those pages existed
 
 ### Requirement: A derived mention discloses no more than a shared name
 

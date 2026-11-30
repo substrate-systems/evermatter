@@ -7,6 +7,7 @@ sidecar, then exposes read-only context and propose-only relation suggestions.
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import heapq
 import json
@@ -10574,25 +10575,28 @@ class EpistemicGraphIndex:
                 heard = [walk for walk in walks if reader is None or any(map(view.allowed, walk.paths))]
                 if heard:
                     status = "incomplete" if any(walk.attempts for walk in heard) else "pending"
-                while True:
-                    request_budget.checkpoint()
-                    batch = conn.execute(
+
+                def fetch(last: dict[str, tuple[Any, ...] | None]) -> dict[str, list[tuple[Any, ...]]]:
+                    seek = after if last[target] is None else last[target][0]
+                    return {target: conn.execute(
                         "SELECT source_path, json_extract(metadata, '$.line') FROM graph_edges "
                         "WHERE dst_page_key = ? AND origin = ? AND source_path > ? "
                         "ORDER BY source_path LIMIT ?",
-                        (target, origin, after, size),
-                    ).fetchall()
+                        (target, origin, seek, size),
+                    ).fetchall()}
+
+                def admitted(pages: dict[str, list[tuple[Any, ...]]]) -> dict[str, list[tuple[Any, ...]]]:
                     if pinned:
-                        view.admit(source for source, _line in batch)
-                    for source, line in batch:
-                        if not view.allowed(source):
-                            continue
-                        if len(mentions) == limit:
-                            return _name_mentions_page(status, mentions, mentions[-1]["path"])
-                        mentions.append({"path": source, "body_line": line, "origin": origin})
-                    if len(batch) < size:
-                        break
-                    after = batch[-1][0]
+                        view.admit(source for source, _line in pages[target])
+                    return {target: [row for row in pages[target] if view.allowed(row[0])]}
+
+                found, open_keys = _seek_admitted(fetch, admitted, [target], want=size, size=size)
+                mentions = [{"path": source, "body_line": line, "origin": origin} for source, line in found[target]]
+                if len(mentions) > limit:
+                    return _name_mentions_page(status, mentions[:limit], mentions[limit - 1]["path"])
+                if open_keys:
+                    # The budget ran out mid-seek: answer as when it runs out anywhere else.
+                    raise request_budget.ReadBudgetExhausted()
             return _name_mentions_page(status, mentions)
         except request_budget.ReadBudgetExhausted:
             # Resume after the last admitted row; a withheld path never becomes a cursor.
@@ -10852,6 +10856,7 @@ class EpistemicGraphIndex:
         unread: set[str] | None = None,
         derived_per_seed: int = 0,
         truncated: set[str] | None = None,
+        admits: Callable[[str], bool] | None = None,
     ) -> list[GraphNeighbor]:
         """Typed edges touching `seeds` in both directions, batched over SQL.
 
@@ -10888,14 +10893,20 @@ class EpistemicGraphIndex:
 
         Edges derived from the Entity names (`relation_registry.DERIVED_ORIGINS`)
         join only when `derived_per_seed` is positive, and then at most that many
-        per seed and direction, the first in the order above. An Entity named in
-        many pages has a mention fan-in that grows with the vault, so the read
-        fetches only that many and serves no more. `truncated`, when given,
-        receives each seed whose derived edges went past the bound. Find ranking,
+        per seed and direction: the first in the order above whose other end the
+        reader may see. That end must pass `keep` and `admits`, the caller's own
+        admission of the pages it serves, and a derived edge to any other page is
+        neither counted nor returned. An Entity named in many pages has a mention
+        fan-in that grows with the vault, so the read seeks past withheld rows
+        until it has one edge more than the bound, within the request's read
+        budget. `truncated`, when given, receives each seed whose derived edges
+        went past the bound, or whose seek the budget stopped. Find ranking,
         find's graph hits and referent corroboration read only what pages wrote,
         so they keep the default; a reader that serves each edge with its origin
         asks for as many as it can serve.
         """
+        from .vault_store import read as store_read
+
         if not seeds:
             return []
         allowed_paths: dict[str, bool] = {}
@@ -10932,6 +10943,31 @@ class EpistemicGraphIndex:
                 return []
             keys = list(seed_rel_by_key)
             key_placeholders = ",".join("?" for _ in keys)
+            # `reads_placeholders=False` is safe only because every caller
+            # drops a neighbour outside the reader's view before using it:
+            # `find_candidates` drops each row whose other end is outside
+            # `recall_paths` before its tally, and the referent stage reads
+            # only edges seeded by released hits and withholds the rest at
+            # egress. The links it leaves alone point at withheld pages,
+            # not placeholders.
+            view = GraphView(
+                self.vault_root, conn, keep=keep, admitted=allowed_paths,
+                resolver=resolver, reads_placeholders=False,
+            )
+            served_ends: dict[str, bool] = {}
+
+            def _serves(other_path: str) -> bool:
+                """Whether the reader may see a derived edge's other end: the derived bound counts only those."""
+                verdict = served_ends.get(other_path)
+                if verdict is None:
+                    # `_path_allowed` decides recall alone, so the reader's `keep` decides here too.
+                    verdict = served_ends[other_path] = (
+                        _path_allowed(other_path)
+                        and (keep is None or keep(other_path))
+                        and (admits is None or admits(other_path))
+                    )
+                return verdict
+
             # These reads only bound the fetch. The checks below hold for every row served, a row
             # that the reader's view re-derived too.
             written = f" AND NOT {derived_edge_sql('e')}"
@@ -10950,48 +10986,25 @@ class EpistemicGraphIndex:
                 ).fetchall(),
             }
             if derived_per_seed > 0:
+                pinned = store_read.request_memo(self.vault_root) is not None
+                want = derived_per_seed + 1
                 pages = sorted(set(seed_rel_by_key.values()))
-                # One more than the bound tells a seed that went past it. A page derives its own
-                # outbound edges, and an inbound one lands on the seed's page key, so each read
-                # seeks one index range per seed in neighbour order and stops at the bound.
-                outbound = conn.execute(
-                    f"SELECT e.source_path, e.rowid, e.src_key, n.path, {EDGE_COLUMNS} "
-                    "FROM json_each(?) seed JOIN graph_edges e ON e.rowid IN ("
-                    f"SELECT d.rowid FROM graph_edges d WHERE d.source_path = seed.value AND {derived_edge_sql('d')} "
-                    "ORDER BY d.rowid LIMIT ?) "
-                    "JOIN graph_nodes n ON n.node_key = e.dst_key",
-                    (json.dumps(pages), derived_per_seed + 1),
-                ).fetchall()
-                inbound = conn.execute(
-                    f"SELECT e.source_path, e.rowid, e.dst_key, n.path, {EDGE_COLUMNS} "
-                    "FROM json_each(?) seed JOIN graph_edges e ON e.rowid IN ("
-                    f"SELECT d.rowid FROM graph_edges d WHERE d.dst_page_key = seed.value AND {derived_edge_sql('d')} "
-                    "ORDER BY d.source_path, d.rowid LIMIT ?) "
-                    "JOIN graph_nodes n ON n.node_key = e.src_key",
-                    (json.dumps([_file_key(page) for page in pages]), derived_per_seed + 1),
-                ).fetchall()
-                if truncated is not None:
-                    for reached in (
-                        Counter(row[0] for row in outbound),
-                        Counter(seed_rel_by_key.get(row[2]) for row in inbound),
-                    ):
-                        truncated.update(
-                            str(page) for page, count in reached.items()
-                            if page is not None and count > derived_per_seed
-                        )
-                batches["outbound"].extend(outbound)
-                batches["inbound"].extend(inbound)
-            # `reads_placeholders=False` is safe only because every caller
-            # drops a neighbour outside the reader's view before using it:
-            # `find_candidates` drops each row whose other end is outside
-            # `recall_paths` before its tally, and the referent stage reads
-            # only edges seeded by released hits and withholds the rest at
-            # egress. The links it leaves alone point at withheld pages,
-            # not placeholders.
-            view = GraphView(
-                self.vault_root, conn, keep=keep, admitted=allowed_paths,
-                resolver=resolver, reads_placeholders=False,
-            )
+                # One more than the bound tells a seed that went past it.
+                for direction, seed_of in (
+                    ("outbound", {page: page for page in pages}),
+                    ("inbound", {_file_key(page): page for page in pages}),
+                ):
+                    found, stopped = _seek_admitted(
+                        functools.partial(_derived_neighbour_pages, conn, direction, size=want),
+                        functools.partial(
+                            _derived_neighbours_seen, seed_of, _serves, view if pinned and keep is not None else None
+                        ),
+                        seed_of, want=want, size=want,
+                    )
+                    for seek_key, found_rows in found.items():
+                        batches[direction].extend(found_rows)
+                        if truncated is not None and (len(found_rows) > derived_per_seed or seek_key in stopped):
+                            truncated.add(seed_of[seek_key])
             positioned = _neighbor_rows(
                 None if keep is None else view, seed_rel_by_key, batches
             )
@@ -11013,9 +11026,11 @@ class EpistemicGraphIndex:
                     if edge is None:
                         continue
                     if edge.get("origin") in relation_registry.DERIVED_ORIGINS:
+                        if derived_per_seed <= 0 or not _serves(str(other_path)):
+                            continue
                         derived_served[seed_rel, direction] += 1
                         if derived_served[seed_rel, direction] > derived_per_seed:
-                            if derived_per_seed > 0 and truncated is not None:
+                            if truncated is not None:
                                 truncated.add(seed_rel)
                             continue
                     relation_type = edge.get("relation_type")
@@ -16308,6 +16323,43 @@ def _name_mentions_page(status: str, mentions: list[dict[str, Any]], continuatio
     return page
 
 
+def _seek_admitted(
+    fetch: Callable[[dict[str, tuple[Any, ...] | None]], dict[str, list[tuple[Any, ...]]]],
+    admitted: Callable[[dict[str, list[tuple[Any, ...]]]], dict[str, list[tuple[Any, ...]]]],
+    keys: Iterable[str],
+    *,
+    want: int,
+    size: int,
+) -> tuple[dict[str, list[tuple[Any, ...]]], set[str]]:
+    """Up to `want` rows per key that the reader may see, read in keyset order `size` rows at a time.
+
+    `fetch` reads, in one statement, the next page of each open key after the last row read for that key
+    (None before the first), each page in keyset order. `admitted` returns the rows of those pages that
+    the reader may see, in the same order. A withheld row only moves its key's seek position, and the
+    reads stay within the request's read budget: the keys still open when it runs out come back second,
+    with the rows found so far.
+    """
+    from . import request_budget
+
+    found: dict[str, list[tuple[Any, ...]]] = {key: [] for key in keys}
+    after: dict[str, tuple[Any, ...] | None] = dict.fromkeys(found)
+    try:
+        while after:
+            request_budget.checkpoint()
+            pages = fetch(after)
+            kept = admitted(pages)
+            for key in list(after):
+                page = pages.get(key, [])
+                found[key].extend(kept.get(key, [])[: want - len(found[key])])
+                if len(found[key]) >= want or len(page) < size:
+                    del after[key]
+                else:
+                    after[key] = page[-1]
+    except request_budget.ReadBudgetExhausted:
+        return found, set(after)
+    return found, set()
+
+
 def _hash(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()[:16]
 
@@ -18496,6 +18548,56 @@ _VIEW_ROW_BATCH = 500
 #: Fewest rows one batch of a reader's bounded read asks for, so a run of withheld rows does not
 #: cost a query each.
 _VIEW_ROW_FLOOR = 64
+
+
+def _derived_neighbour_pages(
+    conn: sqlite3.Connection, direction: str, last: dict[str, tuple[Any, ...] | None], *, size: int,
+) -> dict[str, list[tuple[Any, ...]]]:
+    """Each seed's next `size` derived edges in one direction after the last row read for it, in neighbour order.
+
+    An edge derives from its own page's text and lands on its target's page key, so each seed reads one
+    index range. A row is `neighbors_for`'s (source path, rowid, seed key, other path, edge columns), with
+    no other path when no node holds that end.
+    """
+    column, seed_end, other_end = (
+        ("source_path", "src_key", "dst_key") if direction == "outbound" else ("dst_page_key", "dst_key", "src_key")
+    )
+    # With planner statistics the page-key index can win and sort every mention of an Entity; this partial
+    # index holds the rows of the one derived origin in neighbour order.
+    indexed = "" if direction == "outbound" else " INDEXED BY idx_graph_name_mentions"
+    seeks = [[key, *(("", 0) if row is None else row[:2])] for key, row in last.items()]
+    pages: dict[str, list[tuple[Any, ...]]] = {}
+    for seek_key, *row in conn.execute(
+        f"SELECT json_extract(seek.value, '$[0]'), e.source_path, e.rowid, e.{seed_end}, n.path, {EDGE_COLUMNS} "
+        f"FROM json_each(?) seek JOIN graph_edges e ON e.rowid IN (SELECT d.rowid FROM graph_edges d{indexed} "
+        f"WHERE d.{column} = json_extract(seek.value, '$[0]') AND {derived_edge_sql('d')} "
+        "AND (d.source_path, d.rowid) > (json_extract(seek.value, '$[1]'), json_extract(seek.value, '$[2]')) "
+        "ORDER BY d.source_path, d.rowid LIMIT ?) "
+        f"LEFT JOIN graph_nodes n ON n.node_key = e.{other_end}",
+        (json.dumps(seeks), size),
+    ):
+        pages.setdefault(seek_key, []).append(tuple(row))
+    for page in pages.values():
+        page.sort(key=lambda row: (row[0], row[1]))
+    return pages
+
+
+def _derived_neighbours_seen(
+    seed_of: dict[str, str],
+    serves: Callable[[str], bool],
+    view: GraphView | None,
+    pages: dict[str, list[tuple[Any, ...]]],
+) -> dict[str, list[tuple[Any, ...]]]:
+    """The rows of `pages` whose other end the reader may see, other than the seed itself.
+
+    `view`, when given, first decides those ends in one batch, as a pinned request does.
+    """
+    if view is not None:
+        view.admit(row[3] for page in pages.values() for row in page if row[3] is not None)
+    return {
+        key: [row for row in page if row[3] is not None and row[3] != seed_of[key] and serves(row[3])]
+        for key, page in pages.items()
+    }
 
 
 def _neighbor_rows(

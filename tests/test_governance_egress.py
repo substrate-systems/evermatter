@@ -4097,6 +4097,108 @@ def test_restricted_neighbours_keep_a_name_mention_beside_withheld_homonyms(vaul
         assert neighbours() == alone
 
 
+def test_withheld_mentioning_pages_leave_a_restricted_reader_the_mentions_it_may_see(vault: Path) -> None:
+    """The bound on an Entity's derived edges was taken before the reader's admission. Withheld
+    pages that sort first used it up, and the reader got none of the visible mentions."""
+    from exomem import epistemic_graph
+
+    entity = "Knowledge Base/Entities/Libraries/Flint Registry.md"
+    visible_notes = [f"Knowledge Base/Notes/Insights/z-{n}.md" for n in range(2)]
+    mention = "---\ntype: insight\n---\n\nFlint Registry recorded this.\n"
+    for rel, text in {
+        entity: "---\ntitle: Flint Registry\ntype: entity\nentity_type: library\nstatus: active\n---\n",
+        **dict.fromkeys(visible_notes, mention),
+    }.items():
+        (vault / rel).parent.mkdir(parents=True, exist_ok=True)
+        (vault / rel).write_text(text, encoding="utf-8")
+    write_scope(vault, paths="Notes/Decisions/**")
+    write_rule(vault, ceiling=egress.LEVEL_NONE)
+    index = epistemic_graph.EpistemicGraphIndex(vault)
+
+    def neighbours() -> tuple[list[tuple[str, str | None]], set[str]]:
+        _reset_caches()
+        index.rebuild_all()
+        truncated: set[str] = set()
+        with request_scope(_external()):
+            visible = egress.visible_page_filter(vault)
+            served = sorted(
+                (n.other_rel, n.origin)
+                for n in index.neighbors_for([entity], keep=visible, derived_per_seed=2, truncated=truncated)
+            )
+        return served, truncated
+
+    alone = neighbours()
+    assert alone == ([(note, "name_mention") for note in visible_notes], set())
+    decisions = vault / "Knowledge Base/Notes/Decisions"
+    decisions.mkdir(parents=True, exist_ok=True)
+    for n in range(3):
+        (decisions / f"a-{n}.md").write_text(mention, encoding="utf-8")
+    assert neighbours() == alone
+
+
+@pytest.mark.parametrize("direction", ["outbound", "inbound"])
+def test_withheld_pages_leave_a_restricted_readers_connections_unchanged(vault: Path, direction: str) -> None:
+    """Five withheld pages read before a visible one took the whole bounded read of a seed's
+    derived edges. The graph lane then served the reader no connection, or a floor, where it served
+    the visible one without them."""
+    from test_context_catalogue import _built
+
+    from exomem import context_views, working_set
+
+    entity = "Knowledge Base/Entities/Libraries/Flint Registry.md"
+    note = "Knowledge Base/Notes/Insights/registry-use.md"
+    withheld_names = ["Alder Agency", "Birch Agency", "Cedar Agency", "Delta Agency", "Ember Agency"]
+    pages = {entity: "---\ntitle: Flint Registry\ntype: entity\nentity_type: library\nstatus: active\n---\n"}
+    if direction == "outbound":
+        # The note names five Entities in a withheld folder before the visible one.
+        seed, expected = note, entity
+        pages[note] = f"---\ntype: insight\n---\n\n{', '.join(withheld_names)} and Flint Registry met.\n"
+        write_scope(vault, paths="Entities/Organizations/**")
+        withheld = {
+            f"Knowledge Base/Entities/Organizations/{name}.md":
+            f"---\ntitle: {name}\ntype: entity\nentity_type: organization\nstatus: active\n---\n"
+            for name in withheld_names
+        }
+    else:
+        # Five withheld notes name the Entity, in a folder that sorts before the visible note's.
+        seed, expected = entity, note
+        pages[note] = "---\ntype: insight\n---\n\nFlint Registry recorded this.\n"
+        write_scope(vault, paths="Notes/Decisions/**")
+        withheld = dict.fromkeys(
+            (f"Knowledge Base/Notes/Decisions/d-{n}.md" for n in range(5)),
+            "---\ntype: decision\n---\n\nFlint Registry decided this.\n",
+        )
+    write_rule(vault, ceiling=egress.LEVEL_NONE)
+
+    def connections() -> tuple[list[tuple[str, str]], int, set[str]]:
+        for rel, text in pages.items():
+            (vault / rel).parent.mkdir(parents=True, exist_ok=True)
+            (vault / rel).write_text(text, encoding="utf-8")
+        _reset_caches()
+        catalogue = _built(vault)
+        truncated: set[str] = set()
+        try:
+            with request_scope(_external()):
+                visible = egress.visible_page_filter(vault)
+                # The catalogue view the activation graph lane builds for this caller.
+                by_path = {
+                    entry.path: entry for entry in catalogue.task_entries()
+                    if entry.path and context_views._admits(entry, visible)
+                }
+                served = working_set.read_connections(
+                    vault, [seed], by_path=by_path, visible=visible, per_seed=1, truncated=truncated,
+                )
+        finally:
+            catalogue.close()
+        listed, omitted = served.get(seed, ([], 0))
+        return [(c.target_path, c.origin) for c in listed], omitted, truncated
+
+    alone = connections()
+    assert alone == ([(expected, "name_mention")], 0, set())
+    pages.update(withheld)
+    assert connections() == alone
+
+
 def test_written_edge_reads_get_no_name_mention_for_a_restricted_reader_beside_a_withheld_homonym(
     vault: Path,
 ) -> None:

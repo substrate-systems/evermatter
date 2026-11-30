@@ -2097,11 +2097,12 @@ def read_connections(
     ranked: dict[str, dict[str, tuple[int, int, int, Connection]]] = {}
     try:
         # Recall serves the edges derived from Entity names too; ranking reads only closed registry attributes.
-        # An Entity's mention fan-in grows with the vault, so the read takes a bounded share of it, with room
-        # for the edges that the caller's view or catalogue then drops.
+        # An Entity's mention fan-in grows with the vault, so the read takes a bounded share of the mentions
+        # this caller may see, with room for the edges that ranking then folds into one per target.
         neighbors = index.neighbors_for(
             list(seeds), keep=visible, refuse_unavailable=True, unread=unread,
             derived_per_seed=per_seed * epistemic_graph.EDGE_INSPECTION_MULTIPLIER, truncated=truncated,
+            admits=by_path.__contains__,
         )
     except epistemic_graph.GraphSnapshotUnavailable:
         # The availability check passed, then the snapshot refused: the graph cannot answer, as when it is unavailable.
