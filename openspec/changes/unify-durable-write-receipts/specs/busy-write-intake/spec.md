@@ -20,6 +20,7 @@ The service SHALL persist a covered save and all inputs needed to resume it befo
 - **WHEN** some attachments cannot be acquired and other attachments have durable custody
 - **THEN** the receipt covers the files in durable custody
 - **AND** the receipt keeps the other files' specific acquisition refusals
+- **AND** once the drainer applies the batch, the receipt settles failed with `SAVE_INCOMPLETE`, names each file that it could not fetch in its file outcomes and in `unapplied`, and stays in `unsettled_writes` until the owner dismisses it
 
 #### Scenario: A save its arguments condemn is not accepted
 
@@ -64,10 +65,11 @@ The service SHALL settle each accepted reference as committed or failed with a r
 
 #### Scenario: A save that applies only part of its content settles failed
 
-- **WHEN** a queued `bulk_upsert` skips a rejected row, or stops at one under the default `abort`, or a queued file batch stores some files and fails others
+- **WHEN** a queued `bulk_upsert` skips a rejected row under `on_reject: "skip"`, or stops at one under the default `abort`, or a queued file batch stores some files and fails others for a reason other than a busy boundary
 - **THEN** its reply carries `unapplied` with the count and request positions of each row or file it did not apply, and the inline reply carries the same key
 - **AND** the receipt settles failed with `SAVE_INCOMPLETE`, says whether the rest was saved, and keeps the save's arguments
 - **AND** the failure keeps `unapplied` when the rest of the reply exceeds the receipt's outcome budget
+- **AND** a kept file that a busy boundary refused leaves the receipt open while the drainer retries that file
 
 #### Scenario: An earlier dispatcher can still execute the original write
 
@@ -106,30 +108,32 @@ When the drainer applies an accepted `save_source` batch with kept originals, an
 
 ### Requirement: A partly stored Source batch names each file when it fails
 
-When the receipt of a partly stored accepted Source batch settles failed, it SHALL name each file: the files that earlier attempts stored, and each other file as not stored or, when the last attempt may have written, as unconfirmed. After the head wait ends the retries, a matching resend SHALL queue the refused files again on the same receipt, and its attempt SHALL store only them.
+When the receipt of a partly stored accepted Source batch settles failed, it SHALL settle with `SAVE_INCOMPLETE` and `committed: true`, never with a busy refusal that reports a commit. The failure SHALL carry each file's outcome, `unapplied` for the files that no attempt stored, and in `cause` the code of the refusal that ended it. A matching resend SHALL follow the resend rule, and an attempt that the resend queues SHALL store only the files not yet stored.
 
 #### Scenario: The head wait ends a batch that stays busy
 
 - **WHEN** the boundary still refuses the remaining files after the head wait
-- **THEN** the receipt settles failed, with each file's outcome, and reports that the stored files committed
+- **THEN** the receipt settles failed with `SAVE_INCOMPLETE`, `cause` `MUTATION_BUSY`, each file's outcome and `unapplied` for the files not stored, and reports that the stored files committed
+- **AND** each file that no attempt stored reads as not stored
 - **AND** dismissing the receipt releases its kept originals without an effect check
 
-#### Scenario: A resend after the head wait retries only the refused files
+#### Scenario: A resend after the head wait retries only the files not stored
 
 - **WHEN** the caller sends the same save again after such a receipt failed at the end of the head wait
 - **THEN** the reply is the same receipt, accepted again behind the saves accepted before the resend
-- **AND** the drainer stores only the refused files from their kept originals, and the vault holds one Source for each file
+- **AND** the drainer stores only the files not yet stored, from their kept originals, and the vault holds one Source for each file
 
 #### Scenario: A retry that writes nothing keeps the stored files' outcomes
 
 - **WHEN** a later attempt of such a receipt fails before it writes anything, for example because the login that sent it has ended
-- **THEN** the receipt settles failed with that attempt's failure and each file's outcome, and reports that the stored files committed
+- **THEN** the receipt settles failed with `SAVE_INCOMPLETE`, that attempt's code in `cause` and each file's outcome, and reports that the stored files committed
 
 #### Scenario: A retry whose commit is unconfirmed still names the stored files
 
 - **WHEN** a later attempt of such a receipt crashes after it reaches its commit
-- **THEN** the receipt settles failed with its commit unconfirmed
-- **AND** it names the files that earlier attempts stored, and reports each other file as unconfirmed
+- **THEN** the receipt settles failed with `SAVE_INCOMPLETE` and `cause` `MUTATION_OUTCOME_UNKNOWN`
+- **AND** it names the files that earlier attempts stored, and reports as unconfirmed every file that the crashed attempt sent again: each kept file that no earlier attempt stored, refused as busy or not
+- **AND** dismissing the receipt still needs an effect check
 
 ### Requirement: Admission remains bounded under backlog
 
@@ -143,7 +147,7 @@ The service SHALL bound accepted work by its configured open-save count and reta
 
 ### Requirement: A failed save's kept originals count against the byte bound
 
-The kept originals of a failed save SHALL count against the admission byte bound until the owner dismisses the save. Until then, a re-send of the same Source returns that failed receipt, unless the save gave up at the head of the queue with no attempt reaching its commit; that re-send queues the save again with its kept originals.
+The kept originals of a failed save SHALL count against the admission byte bound until the owner dismisses the save. Until then, a re-send of the same Source returns that failed receipt, unless the resend rule queues the save again; that re-send keeps the kept originals for its attempt.
 
 #### Scenario: A failed save's kept files count until it is dismissed
 
@@ -159,7 +163,7 @@ When retryable refusals have held the save at the head of the queue for longer t
 #### Scenario: A dependency stays down longer than the head wait
 
 - **WHEN** every attempt of the save at the head of the queue meets a retryable refusal for longer than the head wait
-- **THEN** after its last attempt ends, the save settles failed with that refusal
+- **THEN** after its last attempt ends, the save settles failed with that refusal, or, when it is a batch that stored some files, with `SAVE_INCOMPLETE` and that refusal's code in `cause`
 - **AND** its commit reads not committed when no attempt reached the commit, and unknown when one did
 - **AND** the save behind it is attempted and applied
 - **AND** the failed save keeps its arguments and original files until the owner dismisses it
@@ -184,9 +188,9 @@ The head wait SHALL count only time the service ran with the save at the head, o
 - **WHEN** the machine sleeps for longer than the head wait while the save at the head of the queue is held
 - **THEN** the save's next retryable refusal after the wake queues it again and does not end it as failed
 
-### Requirement: A resend of a save that gave up with no effect queues it again
+### Requirement: A resend of a save that gave up with its effect proved queues it again
 
-A matching resend of a save that gave up at the head of the queue, with no attempt reaching its commit, SHALL queue a fresh attempt under the same reference at the tail of the queue, behind every save accepted before the resend, until the owner dismisses the failed save. A resend of a gave-up save whose commit is unknown SHALL return its failed receipt and run no write.
+The resend rule: a matching resend SHALL queue a failed save again only when the save gave up at the end of the head wait with its effect proved: no attempt reached its commit, or the last attempt of a partly stored batch proved each file's outcome. It SHALL queue the save under the same reference at the tail of the queue, until the owner dismisses it. A resend of any other failed save SHALL return its failed receipt and run no write.
 
 #### Scenario: A resend after a give-up queues the same save again
 
@@ -195,6 +199,7 @@ A matching resend of a save that gave up at the head of the queue, with no attem
 - **THEN** the resend returns the same reference as queued
 - **AND** the save is applied once the dependency is available again
 - **AND** a resend of a gave-up save whose commit is unknown returns its failed receipt and runs no write
+- **AND** a resend of a save that failed for any other reason returns its failed receipt and runs no write
 
 #### Scenario: A resent give-up queues behind later saves
 
@@ -297,7 +302,7 @@ A failed save under an older access identifier SHALL count as the caller's own o
 
 ### Requirement: Queued saves land once, in arrival order
 
-One drainer in the serving process SHALL apply queued saves in acceptance order, through the ordinary dispatcher, as the principal that sent each save. A contention refusal during application SHALL leave the save queued and retried until the head wait ends it. A new eligible save that arrives while saves are queued SHALL be queued behind them at once, without waiting for the queue to empty. The one exception is a resent give-up with no effect: it SHALL queue at the tail.
+One drainer in the serving process SHALL apply queued saves in acceptance order, through the ordinary dispatcher, as the principal that sent each save. A contention refusal during application SHALL leave the save queued and retried until the head wait ends it. A new eligible save that arrives while saves are queued SHALL be queued behind them at once, without waiting for the queue to empty. The one exception is a save that the resend rule queues again: it SHALL queue at the tail.
 
 #### Scenario: Two clients' saves land after the hold ends
 
@@ -314,9 +319,21 @@ One drainer in the serving process SHALL apply queued saves in acceptance order,
 
 #### Scenario: A save whose prepared basis moved is retried
 
-- **WHEN** another write or a native edit changes a Records collection after a queued save prepared against it and before it commits
+- **WHEN** another write or a native edit changes a Records collection's rows or manifest, or the row's own pages or cited Sources, after a queued save prepared against it and before it commits
+- **AND** the save is an append, a save that pins no guard, or an edit by `item_id`, which reads its guards again on each attempt
 - **THEN** the replay refuses with `COLLECTION_STORE_BASIS_MOVED` and `committed: false`, a contention refusal
 - **AND** the save stays queued and applies on a later attempt
+
+#### Scenario: A save whose pinned guard moved keeps its stale refusal
+
+- **WHEN** another write moves the `expected_container_hash` or `expected_item_version` that a Records save's caller pinned, after the save prepared and before it commits
+- **THEN** the save refuses with `STALE_RECORD`, the refusal that its replay would give
+- **AND** an inline save returns that refusal at once instead of a queued receipt, and a queued save settles failed
+
+#### Scenario: A change to the collection's own pages does not refuse a save
+
+- **WHEN** another row's commit writes the collection's summary, log or history pages again while a Records save reads its Sources
+- **THEN** the save commits, publishing against its final observation of those pages
 
 #### Scenario: A save whose request or store changed stays final
 
@@ -395,7 +412,8 @@ After setup, an idle drainer SHALL preserve vault identities and check for saves
 
 - **WHEN** a queued Records save is applied
 - **AND** its commit warns that a link value names no page the caller can read, so the value was stored as written
-- **THEN** the read of its `ref` leads with "Saved. <field> names no page yet, so reads will not show it until that page exists."
+- **THEN** its outcome lists the field of each such value in `unresolved_links`
+- **AND** the read of its `ref` leads with "Saved. <field> names no page yet, so reads will not show it until that page exists.", naming the first field in that list
 
 #### Scenario: An unreadable store is not reported as empty
 
