@@ -415,7 +415,7 @@ def warm_caches(
     return durations
 
 
-def warm_method_unit_statistics(vault_root: Path, *, deadline: float) -> None:
+def warm_method_unit_statistics(vault_root: Path, *, deadline: float, retry_on_ready: bool = True) -> None:
     """Build the method-unit statistics a worker's first task context would build. Reads only.
 
     Without this the first task context after a start builds them: 41 s on a vault of about four thousand
@@ -427,6 +427,11 @@ def warm_method_unit_statistics(vault_root: Path, *, deadline: float) -> None:
     request budget that ends at it, stopped at by the catalogue query itself, so a build that reaches it
     leaves no statistics rather than running on, though it keeps the parents it interpreted for the next
     build. It builds nothing when warm-up is disabled or no time is left. Never raises.
+
+    A warm the lexical catalogue left unbuilt, or that failed, registers one retry for the next time the
+    catalogue reports ready, as a stale catalogue after a cutover otherwise leaves the first request to
+    build them. The retry is never itself retried (`retry_on_ready=False`), so a catalogue that stays
+    unusable costs one more attempt and not a loop.
     """
     if not warmup_enabled():
         return
@@ -442,10 +447,26 @@ def warm_method_unit_statistics(vault_root: Path, *, deadline: float) -> None:
             outcome = working_set.warm_owner_method_units(vault_root)
     except Exception:  # noqa: BLE001 - the first request builds them itself when this fails
         log.info("method-unit statistics warm failed", exc_info=True)
+        if retry_on_ready:
+            _retry_method_units_when_ready(vault_root)
         return
     finally:
         request_budget.reset_current(token)
-    log.info("method-unit statistics warm: %s (%.1f s)", outcome, time.monotonic() - began)
+    log.info("method-unit statistics warm: %s (%.1f s)", outcome.note, time.monotonic() - began)
+    if outcome.retry and retry_on_ready:
+        _retry_method_units_when_ready(vault_root)
+
+
+def _retry_method_units_when_ready(vault_root: Path) -> None:
+    """Register the one retry of a failed method-unit warm for the lexical catalogue's next ready report."""
+    from . import readiness
+    from .service_manager import cold_start_budget
+
+    def retry() -> None:
+        # The deadline starts when the retry does, not when it was registered, so a long wait leaves it a whole budget.
+        warm_method_unit_statistics(vault_root, deadline=time.monotonic() + cold_start_budget(), retry_on_ready=False)
+
+    readiness.after_ready("retrieval_catalog", retry)
 
 
 def warm_store_reads(vault_root: Path) -> None:

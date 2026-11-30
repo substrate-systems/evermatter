@@ -945,7 +945,8 @@ def test_the_method_unit_statistics_warm_runs_while_the_old_worker_still_serves(
     seen: list[tuple[bool, bool]] = []
     monkeypatch.setattr(
         working_set, "warm_owner_method_units",
-        lambda root: seen.append((readiness.is_warming(), service_standby.cutover_ready())) or "recorded",
+        lambda root: seen.append((readiness.is_warming(), service_standby.cutover_ready()))
+        or working_set.MethodUnitWarm("recorded", retry=False),
     )
 
     service_standby.enter_standby()
@@ -965,7 +966,10 @@ def test_a_standby_whose_graph_proof_declined_skips_the_method_unit_statistics_w
     monkeypatch.setattr(service_standby, "snapshot_token", lambda root: "checkpoint-1")
     _stub_adoption(monkeypatch, adopted=False, reason="declined")
     seen: list[str] = []
-    monkeypatch.setattr(working_set, "warm_owner_method_units", lambda root: seen.append("built") or "recorded")
+    monkeypatch.setattr(
+        working_set, "warm_owner_method_units",
+        lambda root: seen.append("built") or working_set.MethodUnitWarm("recorded", retry=False),
+    )
 
     service_standby.enter_standby()
     service_standby.warm(vault)
@@ -1001,6 +1005,73 @@ def test_a_method_unit_statistics_build_the_warm_budget_ends_leaves_no_statistic
 
     assert not delays, "the build never started, so this proved nothing about stopping it"
     assert _method_search(vault, pages) == (1, 3), "an interrupted build must leave no statistics behind"
+
+
+def _finish_ready_retries() -> None:
+    """Wait for every callback that a catalogue ready report started."""
+    import threading
+
+    for thread in threading.enumerate():
+        if thread.name == readiness.AFTER_READY_THREAD:
+            thread.join(30)
+
+
+def test_a_method_unit_warm_that_built_nothing_builds_the_statistics_when_the_catalogue_reports_ready(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """A catalogue that could not answer at the warm, as after a cutover, left the first request to build them."""
+    import time
+
+    from exomem import lexstore, request_budget
+
+    vault, pages = _method_unit_vault(tmp_path, monkeypatch)
+    monkeypatch.setattr(lexstore, "_BUDGET_CHECK_INSTRUCTIONS", 1)
+    build = lexstore.LexicalStore._admitted_unit_statistics
+    stopped: list[bool] = []
+
+    def stop_first_build(self, *args, **kwargs):
+        # The first build finds its budget spent, as a build the warm's budget ends; the retry's build does not.
+        if not stopped:
+            request_budget.current().deadline = time.monotonic() - 1
+            stopped.append(True)
+        return build(self, *args, **kwargs)
+
+    monkeypatch.setattr(lexstore.LexicalStore, "_admitted_unit_statistics", stop_first_build)
+    service_standby.enter_standby()
+    service_standby.warmup.warm_method_unit_statistics(vault, deadline=time.monotonic() + 30)
+    assert stopped, "the build never started, so this proved nothing about the retry"
+
+    readiness.mark_ready("retrieval_catalog")
+    _finish_ready_retries()
+
+    assert _method_search(vault, pages) == (0, 0)
+
+
+def test_a_failed_method_unit_warm_is_retried_once_and_only_when_the_catalogue_reports_ready(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """A retry that ran at once would meet the same catalogue, and one that retried itself would loop on a bad one."""
+    import time
+
+    from exomem import working_set
+
+    vault, _pages = _method_unit_vault(tmp_path, monkeypatch)
+    warms: list[str] = []
+    monkeypatch.setattr(
+        working_set, "warm_owner_method_units",
+        lambda root: warms.append("warm") or working_set.MethodUnitWarm("not built", retry=True),
+    )
+
+    service_standby.warmup.warm_method_unit_statistics(vault, deadline=time.monotonic() + 30)
+    _finish_ready_retries()
+    assert warms == ["warm"], "the retry ran before the catalogue reported ready"
+
+    readiness.mark_ready("retrieval_catalog")
+    _finish_ready_retries()
+    readiness.mark_ready("retrieval_catalog")
+    _finish_ready_retries()
+
+    assert warms == ["warm", "warm"]
 
 
 def test_a_method_unit_build_the_request_budget_stops_keeps_the_parents_it_interpreted(

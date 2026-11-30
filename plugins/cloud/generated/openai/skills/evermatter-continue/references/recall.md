@@ -159,6 +159,13 @@ incomplete. Keep the human `turn` verbatim and put the task in `conversation.foc
 follows that focus, and `intent_resolution` qualifies the human request separately. A focus is your
 cue: an ambiguous human referent stays ambiguous until you have evidence for a visible choice.
 
+A reply whose `next_action` says recall ran out of time still carries the context it found. The
+`next_action` names the blocks that were cut and the subjects they were cut for. Make the one
+refresh call it gives, with the same `turn` and those subjects in `conversation.focus`, and hold
+the continuity value unchanged. If that refresh is cut too, its `next_action` points at
+`search_memory`: use it and do not refresh again. A reply cut only by its character allowance is
+not out of time, so a refresh gains nothing: read the refs it lists.
+
 Before consequential output, or after a continuation is restored, check held episode open items and
 Planning refs against newer closure evidence. Refresh only for a gap that remains. Memory replies
 and rephrased summaries never justify another refresh. Tool-only clients start refresh on a best

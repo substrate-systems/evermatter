@@ -7432,7 +7432,7 @@ def op_activate_context(
         session: Conversation id, if any.
         workspace: Project, if any.
         conversation: Excerpts that bear on this message, and refs already read; never the whole history.
-        trigger: task_refresh when the subject changed without a new message: same turn, new subject in conversation.focus.
+        trigger: task_refresh when the subject changed without a new message, or when next_action asks for it: same turn, the subject in conversation.focus.
         initiator: Who started this call. It grants nothing.
         native_skills: Skills your application already loads.
         response_detail: compact (default) fits most calls; full adds debugging diagnostics.
@@ -7494,6 +7494,11 @@ def op_activate_context(
     # Finalization and logging share the leaf's budget, including error paths.
     bound_token = None
     activation_scope = ExitStack()
+    # What the final guard kept of the task context compile found, read for the activation log below.
+    from . import context_task as context_task_module
+
+    guard_counts: dict[str, int] = {}
+    activation_scope.callback(context_task_module.GUARD_COUNTS.reset, context_task_module.GUARD_COUNTS.set(guard_counts))
     try:
         from .collection_store import ownership
 
@@ -7564,7 +7569,7 @@ def op_activate_context(
                         # Spend the reserved move before optional carriers share the public ceiling.
                         if isinstance(packet.get("budget"), dict):
                             packet["budget"]["limit_chars"] = requested_chars
-                        read_next_action.attach(packet)
+                        read_next_action.attach(packet, trigger=trigger, turn=turn)
                         read_next_action.attach_later_turns(packet, continuity)
                         # Outside the packet cache, like `continuity`: the live disposition is read per request.
                         capture_carrier_module.for_packet(packet, capture_policy)
@@ -7660,6 +7665,7 @@ def op_activate_context(
                 conversation=bounded.counts if bounded is not None else None,
                 spans=[{"name": name, "ms": stage["ms"]}
                        for name, stage in observation_timings.stages.items() if "ms" in stage],
+                trigger=trigger, task_context_guard=dict(guard_counts) or None,
             )
             leaf_budget = None
 

@@ -1620,6 +1620,19 @@ def _activation_packet(
                 prepare_slice()
             packet["turn_slice"] = slice_block
             packet["budget"]["used_chars"] += slice_packet_chars(slice_block)
+        if positions is not None:
+            from . import positions as positions_block
+
+            # Compiled as soon as the task context has recorded its reach, before the recurrence pointers, the
+            # profiles and the skills. Those are optional catalogues, and the positions answer for the pages the
+            # task context served, so a spent budget cuts them first. The block has its own bound, the vault's
+            # `positions_max_chars`, so it neither reduces `max_chars` nor counts as spent from it.
+            with find_types.timing_span(timings, "working_set.positions"):
+                try:
+                    packet["positions"] = positions(prepared.caller)
+                except Exception:  # noqa: BLE001 - optional positions must leave the map and the task context available
+                    log.warning("positions unavailable", exc_info=True)
+                    packet["positions"] = positions_block._empty("unavailable")  # noqa: SLF001
         # Attached last of the turn-reading blocks: the pointers size from what
         # is LEFT after the map, the task context and the slice, so they never
         # cost another lane an item.
@@ -1667,17 +1680,6 @@ def _activation_packet(
                 except Exception:  # noqa: BLE001 - optional skills must leave the map, stance and turn context available
                     log.warning("skills unavailable", exc_info=True)
                     packet["skills"] = skills_context._empty("unavailable")  # noqa: SLF001
-        if positions is not None:
-            from . import positions as positions_block
-
-            # Compiled once the task context has recorded its reach. The block has its own bound, the vault's
-            # `positions_max_chars`, so it neither reduces `max_chars` nor counts as spent from it.
-            with find_types.timing_span(timings, "working_set.positions"):
-                try:
-                    packet["positions"] = positions(prepared.caller)
-                except Exception:  # noqa: BLE001 - optional positions must leave the map and the task context available
-                    log.warning("positions unavailable", exc_info=True)
-                    packet["positions"] = positions_block._empty("unavailable")  # noqa: SLF001
         packet["abstained"] = False
         packet.pop("abstention", None)
         return packet

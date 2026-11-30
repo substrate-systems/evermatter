@@ -1482,7 +1482,16 @@ def search_method_units(
     )
 
 
-def warm_owner_method_units(vault_root: Path) -> str:
+class MethodUnitWarm(NamedTuple):
+    """What one warm of the method-unit statistics did."""
+
+    #: The line the warm logs.
+    note: str
+    #: The lexical catalogue, not the owner's setup, left the statistics unbuilt, so a later warm may build them.
+    retry: bool
+
+
+def warm_owner_method_units(vault_root: Path) -> MethodUnitWarm:
     """Build in this process the method-unit statistics an owner's first task context builds; say what happened.
 
     For a warm, which has no request to read from and must publish nothing. It reads the lexical
@@ -1502,22 +1511,22 @@ def warm_owner_method_units(vault_root: Path) -> str:
     # `effective_principal` leaves to a caller that declares it.
     with principal.library_scope():
         if not context_task.full_source_access(vault_root, context_views.CallerView.current(vault_root)):
-            return "skipped: the owner reads through a release filter"
+            return MethodUnitWarm("skipped: the owner reads through a release filter", retry=False)
         categories = method_unit_categories(vault_root)
         if not categories:
-            return "skipped: no category is projected as a method"
+            return MethodUnitWarm("skipped: no category is projected as a method", retry=False)
         store = lexstore.get_store(vault_root)
         published = store.published_recall_checkpoint("kb")
         allowed = None if published is None else store.recall_admitted_paths("kb", published)
         if published is None or allowed is None:
-            return "skipped: the catalogue publishes no recall projection"
+            return MethodUnitWarm("skipped: the catalogue publishes no recall projection", retry=True)
         result = search_method_units(
             vault_root, [], 1, categories=categories, allowed=set(allowed),
             fresh=published.triple, checkpoint=published,
         )
     if not result.readiness.complete:
-        return f"not built: the catalogue answered {result.readiness.status}"
-    return f"built over {len(allowed)} pages"
+        return MethodUnitWarm(f"not built: the catalogue answered {result.readiness.status}", retry=True)
+    return MethodUnitWarm(f"built over {len(allowed)} pages", retry=False)
 
 
 @governance_policy.request_policy_snapshot()
@@ -3633,6 +3642,7 @@ def _carry_by_retrieval(
             recall_checkpoint=recall_checkpoint,
             status_basis=status_basis,
             visible=visible,
+            timings=timings,
         )
     if state != "available":
         return ()
@@ -3729,6 +3739,7 @@ def _carry_groups_by_retrieval(
             status_basis=status_basis,
             visible=visible,
             query_context=query_context,
+            timings=timings,
         )
     if state != "available":
         return ()
@@ -3909,6 +3920,7 @@ def _title_named_anchors(
             visible=visible,
             status_basis=status_basis or lifecycle_statuses.Basis(vault_root),
             query_context=query_context,
+            timings=timings,
         )
     if listing.state != "available":
         return (), None
