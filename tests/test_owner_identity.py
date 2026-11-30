@@ -142,8 +142,8 @@ def test_the_audit_proposes_no_page_as_the_one_to_clear(vault: Path) -> None:
 
     (finding,) = commands.op_audit(vault, categories=["owner_identity"])["findings"]
 
-    assert "'path': '<path of a page the owner says is not theirs>'" in finding["proposed_fix"]
-    assert f"'path': '{ADA}'" not in finding["proposed_fix"] and f"'path': '{GRACE}'" not in finding["proposed_fix"]
+    assert "path='<path of a page the owner says is not theirs>'" in finding["proposed_fix"]
+    assert f"path='{ADA}'" not in finding["proposed_fix"] and f"path='{GRACE}'" not in finding["proposed_fix"]
 
 
 def test_a_mark_written_by_hand_on_a_type_that_cannot_carry_it_claims_nothing_and_the_audit_names_it(
