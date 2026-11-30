@@ -2370,15 +2370,22 @@ class MediaJobStore:
             raise ValueError("media result limit must be a positive integer")
         if keys is not None and not keys:
             return []
-        conditions = [
-            "(media_job_results.job_id = ? AND media_job_results.claim_revision = ?)"
-            for _key in keys or ()
-        ]
-        wanted = "WHERE (" + " OR ".join(conditions) + ")" if conditions else ""
+        conditions: list[str] = []
+        parameters: list[object] = []
+        if keys:
+            conditions.append(
+                "("
+                + " OR ".join(["(media_job_results.job_id = ? AND media_job_results.claim_revision = ?)"] * len(keys))
+                + ")"
+            )
+            parameters.extend(value for key in keys for value in key)
         if handoff is not None:
-            kinds = ",".join(f"'{kind}'" for kind in sorted(HANDOFF_KINDS))  # fixed constants, never input
-            condition = f"media_job_results.kind {'IN' if handoff else 'NOT IN'} ({kinds})"
-            wanted = f"{wanted} AND {condition}" if wanted else f"WHERE {condition}"
+            kinds = sorted(HANDOFF_KINDS)
+            conditions.append(
+                f"media_job_results.kind {'IN' if handoff else 'NOT IN'} ({','.join('?' for _kind in kinds)})"
+            )
+            parameters.extend(kinds)
+        wanted = "WHERE " + " AND ".join(conditions) if conditions else ""
         conn = self._connect()
         try:
             rows = conn.execute(
@@ -2393,7 +2400,7 @@ class MediaJobStore:
                 {wanted}
                 ORDER BY media_job_results.updated_at, jobs.id LIMIT ?
                 """,
-                (*(value for key in keys or () for value in key), limit),
+                (*parameters, limit),
             ).fetchall()
             results: list[MediaJobResult] = []
             for row in rows:

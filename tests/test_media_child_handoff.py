@@ -51,8 +51,13 @@ def test_a_child_that_serves_no_store_leaves_an_offload_to_the_serving_process(
     (stored / PICTURE).write_bytes(PICTURE_BYTES)
     settling.import_paths([PICTURE])
     assert media_bindings.recover(stored)
-    assert media_store.enqueue_offload(stored, stored / PICTURE) == 1
     jobs = media_jobs.MediaJobStore(stored)
+    # The row that a scan queues for an original that is still on the volume.
+    jobs.enqueue(
+        media_jobs.MediaJob(
+            stored / PICTURE, stored / f"{PICTURE}.md", media_jobs.OFFLOAD_MEDIA_TYPE, do_ocr=False, do_offload=True
+        )
+    )
     offload = jobs.claim_next()
     assert offload is not None and offload.do_offload
     worker = media_worker.MediaWorker(stored, execution_mode="process")

@@ -853,7 +853,9 @@ class MediaWorker:
             outcome = self._run_extraction(job)
         if outcome.state == _HANDOFF:
             return outcome
-        if job.do_clip and self._run_clip(job):
+        # The frames go to the parent only when nothing else is left to say about this claim: a handed-off
+        # result ends the claim, so it would drop a blocked or stale extraction outcome.
+        if job.do_clip and self._run_clip(job, hand_off_frames=outcome.state == _COMPLETE):
             return _ProcessOutcome(_HANDOFF)  # the parent completes the CLIP stage's frames; the other stages queue
         if job.do_reembed:
             self._run_reembed(job)
@@ -2105,7 +2107,7 @@ class MediaWorker:
                 )
         return False
 
-    def _run_clip(self, job: _Job) -> bool:
+    def _run_clip(self, job: _Job, *, hand_off_frames: bool = True) -> bool:
         """CLIP-embed an image (one vector) or a video (per-keyframe vectors) so it's
         findable by visual content — video at the specific moment, not as one blur.
 
@@ -2201,6 +2203,7 @@ class MediaWorker:
                 scene_pairs,
                 parent_clip_samples=parent_clip_samples,
                 expected_binary=expected_binary,
+                hand_off=hand_off_frames,
             )
         return False
 
@@ -2211,6 +2214,7 @@ class MediaWorker:
         *,
         parent_clip_samples: tuple[projected_retrieval.ProjectionClipSample, ...],
         expected_binary: tuple[tuple[int, int, int, int, int], str | None] | None = None,
+        hand_off: bool = True,
     ) -> bool:
         """Write scene JPEGs + pending sidecars, then queue each frame for OCR only.
 
@@ -2225,6 +2229,9 @@ class MediaWorker:
         from .vault_store import media as store_media
 
         if self._store is not None and not store_media.hop_available(self._vault_root):
+            if not hand_off:
+                log.info("scene frames for %s skipped: this claim has another outcome to settle", job.binary_path.name)
+                return False
             return self._hand_scene_frames_to_parent(
                 job, pairs, parent_clip_samples=parent_clip_samples, expected_binary=expected_binary
             )
