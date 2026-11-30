@@ -139,5 +139,7 @@ are candidates (`info`) for a human call; nothing merges them.
 
 `owner_identity` (run by default) reports two or more live pages that carry the owner's own mark (the
 `self` field). The finding (`warn`) names every page, and none of them is the owner's page until one is
-chosen. Ask the owner which page is theirs, then clear the mark on the others with `edit_memory`. The check
-reads the stored catalogue and reports coverage `unknown` when it cannot say yet; that is not a clean result.
+chosen. Ask the owner which page is theirs, then clear the mark on each page they say is not theirs with
+`edit_memory`. A second finding names any page that carries the mark on an entity type that cannot hold it
+(only a type that sets `self_identity` can); such a page claims nothing. The check reads the stored catalogue
+and reports coverage `unknown` when it cannot say yet; that is not a clean result.
