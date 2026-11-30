@@ -297,6 +297,22 @@ class RelationFit:
             accepts=lambda key: _usable_relation(registry, key, page, target) is not None,
         )
 
+    def plain_link_refused(self, candidate: dict[str, Any], *, source_page: Any | None = None) -> bool:
+        """Whether the candidate's own relation is a plain link that the pair does not take.
+
+        A prose link observed between two entities that the registry can relate shows its
+        bullet, but accepting it takes a named relation. Only an entity source reads its target.
+        """
+        page = source_page or self._page(str(candidate.get("from") or ""))
+        if page is None or not self.registry(page).has(
+            str(candidate.get("relation_type") or ""), "plain_link"
+        ):
+            return False
+        kind = self._basis.resolve(semantic_contract_module.normalized_compiled_type(page.page_type))
+        if kind.note_type is None or kind.note_type.role != relation_endpoints.ENTITY_ROLE:
+            return False
+        return not self.plain_link_allowed(candidate, source_page=page)
+
     def options(
         self,
         candidate: dict[str, Any],
@@ -368,8 +384,10 @@ def _candidate_options(
     (re-)typed, not re-authored. Without a proposal a plain link offers what
     it offered before relation sensing."""
     relation = str(candidate.get("relation_type") or "")
-    if candidate.get("method") == "retype" or (
-        sensed and relation == fit.registry(page).link_key
+    if (
+        candidate.get("method") == "retype"
+        or (sensed and relation == fit.registry(page).link_key)
+        or fit.plain_link_refused(candidate, source_page=page)
     ):
         relation = relation_registry.generic_relation_key()
     return fit.options(candidate, source_page=page, relation=relation)
@@ -397,9 +415,17 @@ def require_relation_choice(
     if requested_relation is not None:
         chosen = selected_relation(vault_root, candidate, requested_relation, source_page=page)
         relation = str(chosen.get("relation_type") or "")
-    if registry.is_generic(relation):
-        options = fit.options(candidate, registry=registry, source_page=page)
-        if fit.plain_link_allowed(candidate, source_page=page):
+    # A prose link between two entities that the registry can relate is not written as a plain
+    # link either: accepting it takes a relation from the same menu.
+    plain_refused = requested_relation is None and fit.plain_link_refused(candidate, source_page=page)
+    if registry.is_generic(relation) or plain_refused:
+        options = fit.options(
+            candidate,
+            registry=registry,
+            source_page=page,
+            relation=relation_registry.generic_relation_key() if plain_refused else None,
+        )
+        if not plain_refused and fit.plain_link_allowed(candidate, source_page=page):
             raise OpError(
                 "RELATION_CHOICE_REQUIRED",
                 "the generic relation is not written; name a specific relation or the plain link",
@@ -413,7 +439,11 @@ def require_relation_choice(
             )
         raise OpError(
             "RELATION_CHOICE_REQUIRED",
-            "the generic relation is not written; name a specific relation",
+            (
+                "a plain link between two entities is not written; name a specific relation"
+                if plain_refused
+                else "the generic relation is not written; name a specific relation"
+            ),
             ENTITY_RELATION_CHOICE_REMEDIATION,
             details={
                 "options": options,

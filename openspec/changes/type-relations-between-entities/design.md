@@ -28,7 +28,7 @@ It compares no relation key, family or entity type.
 
 An added fact is refused when the registry gives its relation the `plain_link` behaviour, its origin is in `relation_registry.AUTHORED_ORIGINS` (a `## Relations` bullet or a semantic relation), its target resolves, and the predicate is false.
 A body wikilink and a collection link have other origins and are never refused.
-A frontmatter relation field is out of scope: the registry treats it as derived structure, not an authored edge.
+A frontmatter relation field (`related:`) is out of scope: the registry treats it as derived structure, not an authored edge, so it remains a way to write a plain link that this barrier does not see.
 
 The barrier keeps its scope: added edges only, the same operations, live pages only, `adoption_compile` exempt.
 An edit that leaves an existing plain link between entities alone commits.
@@ -59,6 +59,7 @@ So a restricted writer cannot learn from this refusal that a hidden page is an e
 - The queue's choice refusal (`RELATION_CHOICE_REQUIRED`) leaves out the plain link for such a pair.
 - Queue acceptance with the plain link for such a pair raises `UNTYPED_ENTITY_RELATION_REFUSED` with the options, not the vocabulary-decision route.
 - The upkeep link proposal (`dreamer_families._link_route`) keys its `choose` block on the presence of `plain_link`, so a candidate with no plain link still requires a choice.
+- A queue item for a body wikilink keeps its bullet, because the batch read holds no page type for the pair. Accepting it without a chosen relation, where the predicate refuses the plain link, raises `RELATION_CHOICE_REQUIRED` with the menu, and a relation from the menu is accepted (`RelationFit.plain_link_refused`). Only an entity source reads its target page.
 - `relation_vocabulary.py` and the `create_note` guidance in `commands.py` say where the plain link is refused.
 
 ### 6. Core person relations

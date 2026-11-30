@@ -14,9 +14,11 @@ from pathlib import Path
 
 import pytest
 from test_relation_endpoints import _entity, _page_path, _served
+from test_relation_generator_options import _accept_requesting, _rebuild
 
 from exomem import (
     entity_types,
+    epistemic_graph,
     relation_barrier,
     relation_endpoints,
     relation_options,
@@ -271,3 +273,39 @@ def test_a_saved_alias_that_shadows_a_person_relation_keeps_its_binding_and_the_
     assert options["partner_of"]["write"] == "core.partner_of"
     assert registry.resolve(options["partner_of"]["write"]).canonical == "partner_of"
     assert "write" not in options["friend_of"]
+
+
+def test_a_prose_link_between_two_people_is_accepted_only_as_a_named_relation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vault, call = _served(tmp_path, monkeypatch)
+    # Build the graph first, as the queue tests do, so later writes sync it and never rebuild it.
+    epistemic_graph.EpistemicGraphIndex(vault).rebuild_all()
+    ben = _target(_entity(call, "person", "Ben Quay"))
+    cy = _page_path(_entity(call, "person", "Cy Dock"))
+    summary = "Cy Dock is an invented entity for the endpoint check."
+    # The prose link is written on disk, as an editor would, and the graph then reads it.
+    (vault / cy).write_text(
+        _page(vault, cy).replace(summary, f"{summary} Cy met [[{ben}]] at the quay."),
+        encoding="utf-8",
+    )
+    _rebuild(vault, monkeypatch)
+    queue = call("review_memory", {"mode": "relation-queue"})
+    [(group, item)] = [
+        (group, item)
+        for group in queue["groups"]
+        for item in group["items"]
+        if (item["from"], item["method"]) == (cy, "wikilink")
+    ]
+    before = _page(vault, cy)
+
+    refused = _accept_requesting(call, group, item, None)
+
+    assert refused["error"]["code"] == "RELATION_CHOICE_REQUIRED", refused
+    assert refused["error"]["candidates"] == PERSON_RELATIONS[:5]
+    assert _page(vault, cy) == before
+
+    accepted = _accept_requesting(call, group, item, "friend_of")
+
+    assert "error" not in accepted, accepted
+    assert f"- friend_of [[{ben}]]" in _page(vault, cy)

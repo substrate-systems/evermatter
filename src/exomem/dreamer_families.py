@@ -517,7 +517,7 @@ def _link_route(rel_path: str, enriched: dict[str, Any]) -> dict[str, Any]:
     }
     route: dict[str, Any] = {"tool": "connect_memory", "args": args}
     # `relation_queue.generic_choice` sets `plain_link` on every candidate that needs a choice; it is
-    # None for a pair of entities, which takes a specific relation only.
+    # None for a pair that the plain-link predicate refuses, which takes a specific relation only.
     if "plain_link" in enriched:
         args["requested_relation"] = (
             "<a key from `choose.options`, or `choose.plain_link`>"

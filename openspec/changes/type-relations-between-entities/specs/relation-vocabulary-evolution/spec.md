@@ -42,6 +42,10 @@ Every surface that offers the plain link SHALL offer it only where the predicate
 - **WHEN** a restricted writer adds a plain link from a person to a person page it cannot see
 - **THEN** the write observes the same result as a plain link to a page that does not exist
 
+#### Scenario: A prose link between two people is accepted only as a named relation
+- **WHEN** an agent accepts, without naming a relation, a queue item for a body wikilink from one person entity to another
+- **THEN** the call is refused with `RELATION_CHOICE_REQUIRED` and the person relations, and accepting it with one of them writes that relation
+
 #### Scenario: Accepting a candidate with a refused plain link
 - **WHEN** an agent accepts a relation candidate between two people with the plain link
 - **THEN** the call is refused with `UNTYPED_ENTITY_RELATION_REFUSED`, the ranked options and no plain link, and the page is unchanged

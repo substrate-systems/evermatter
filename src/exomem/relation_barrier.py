@@ -176,11 +176,12 @@ def evaluate(
     has_generic = any(_generic(registry, fact) for fact in current)
     if not has_generic and not any(_plain_relation(registry, fact) for fact in current):
         return None
-    types = semantic_contract.entity_type_registry(corpus.vault_root)
     # A plain link this page authors as a relation starts at the page itself, so only an
-    # entity page can add one between two entities; any other page stops here.
-    if not has_generic and not _is_entity(semantic_contract.endpoint_page_kind(page, types)):
+    # entity page can add one between two entities; any other page stops here, before the
+    # entity types are read.
+    if not has_generic and semantic_contract.page_role(page) != relation_endpoints.ENTITY_ROLE:
         return None
+    types = semantic_contract.entity_type_registry(corpus.vault_root)
     from . import relation_census
 
     prior_facts = (
@@ -221,10 +222,6 @@ def evaluate(
         code=code,
         plain_link=_plain_link_allowed(page, corpus, registry, fact, types),
     )
-
-
-def _is_entity(kind: Any) -> bool:
-    return kind is not None and kind.role == relation_endpoints.ENTITY_ROLE
 
 
 def _generic(registry: relation_registry.RelationRegistry, fact: semantic_contract.RelationFact) -> bool:
