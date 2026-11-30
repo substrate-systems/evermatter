@@ -98,6 +98,11 @@ A reader for whom `egress.caller_restricted` is true, including the owner on a c
 - **WHEN** a restricted reader reads one row that links a page withheld from that reader and one that links a missing page
 - **THEN** both rows leave out the field alike, and the reply carries no `links_without_page`
 
+#### Scenario: A plan's hierarchy node reads as its row does
+
+- **WHEN** a restricted reader expands a Planning query's hierarchy, and a plan above the selected row links a page withheld from that reader
+- **THEN** that plan's node leaves out the link exactly as the plan's row does, and the reply carries no ref of the withheld page
+
 ### Requirement: Collection creation suggests extending an overlapping collection
 
 Records and Planning collection creation SHALL compare the new manifest with the admitted collections of the same profile, by field-name overlap and by title and description similarity. It SHALL return `similar_collections`: at most three collections passing both configured thresholds, each with the existing reshape route and `merge_into` as its step.

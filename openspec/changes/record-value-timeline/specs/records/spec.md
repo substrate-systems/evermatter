@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: A Records write can state when its values took effect
-`add_record`, `edit_record` and bulk upsert SHALL take an optional `effective_at`: an RFC 3339 instant or a calendar date when the written values became true. Bulk upsert SHALL take it per row and for the batch, and a row's own value SHALL win. A write that states none SHALL take its write time. Each reply, history revision and timeline span SHALL give the effective time with its basis, `stated` or `written`.
+`add_record`, `edit_record` and bulk upsert SHALL take an optional `effective_at`: an RFC 3339 instant or a calendar date when the written values became true. Bulk upsert SHALL take it per row and for the batch, and a row's own value SHALL win. A write that states none SHALL take its write time. Each reply and history revision SHALL give the effective time with its basis, `stated` or `written`, and each timeline span SHALL give its basis with the time at which it takes effect.
 
 #### Scenario: A move recorded late keeps its real date
 - **GIVEN** a lamp's `location` has been Shelf A since 1 March
@@ -9,7 +9,7 @@
 - **THEN** the current location is Shelf B, the reply gives `effective_at` `2026-03-07` with basis `stated`, and the timeline shows Shelf A until 7 March and Shelf B from 7 March
 
 #### Scenario: An unstated effective time says it was defaulted
-- **WHEN** an edit sets `location` without `effective_at`
+- **WHEN** an edit sets `location` without `effective_at`, and the field's latest point orders no later than the write
 - **THEN** the reply, the history revision and the new span give the write time as the effective time with basis `written`
 
 #### Scenario: A bulk row's own effective time wins over the batch's
@@ -166,9 +166,16 @@ A span SHALL carry the row `id`, the value, the previous span's value unless it 
 - **WHEN** two edits on 1 March state `effective_at` `2026-03-01`, first Shelf B and then Shelf C
 - **THEN** the timeline keeps a zero-length Shelf B span and a Shelf C span, and a change query for March lists both changes
 
+### Requirement: A span shows the instant at which its point takes effect
+A timeline span SHALL show the instant at which its point orders when that is later than the point's stated or written time, as when the point follows a later point, and that time otherwise. Its `effective_basis` SHALL describe the point, not the instant shown, and the reply and history revision SHALL keep the point's own time.
+
 #### Scenario: A move that orders after its own time shows when it takes effect
 - **WHEN** a lamp moved to Shelf B at 09:00 on 12 March, and a later edit states `effective_at` `2026-03-12` for Shelf C
-- **THEN** the Shelf C span starts, and the Shelf B span ends, at `2026-03-12T09:00:00Z`, the instant at which Shelf C is placed
+- **THEN** the Shelf C span starts, and the Shelf B span ends, at `2026-03-12T09:00:00Z`, the instant at which Shelf C is placed; the Shelf C span keeps basis `stated`, and its history revision keeps `2026-03-12`
+
+#### Scenario: A span shows when a defaulted write takes effect
+- **WHEN** a lamp's location is dated `2026-03-11` at 23:30 UTC on 10 March, and an edit moves it again at 23:40 UTC without `effective_at`
+- **THEN** the reply and the history revision give the write time, 23:40 UTC on 10 March, with basis `written`, and the new span starts at `2026-03-11T00:00:00Z`, the instant at which it orders, with basis `written`
 
 ### Requirement: Timeline reads follow field and row governance
 A timeline on a field withheld from the caller SHALL be refused `QUERY_FIELD_UNKNOWN`, identical to the refusal for a field the collection does not declare. A withheld row SHALL contribute no span, count or continuation state. A span's transition id, `why` and sources SHALL go only to a caller who reads the whole row. A caller who reads the field but not the whole row SHALL receive the value and the effective and write times.
