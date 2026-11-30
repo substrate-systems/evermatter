@@ -444,6 +444,48 @@ class ContextCatalogue:
         conn = self._connect()
         return [] if conn is None else [row[0] for row in conn.execute("SELECT entry_id FROM entries WHERE skill != ''")]
 
+    def skill_file_rows(self) -> list[tuple[str, str, str | None]]:
+        """Each `SKILL.md` page's `(path, skill name, status class)`, by path; the name is empty for a page that is no skill.
+
+        One native filter over the stored paths reads no page. The count grows with the skills, so a page of findings
+        reads these rows and opens only the skill pages whose text it checks.
+        """
+        conn = self._connect()
+        if conn is None:
+            return []
+        # GLOB is case-sensitive, as the format's file name is; `SKILL_FILE` holds no wildcard character.
+        return [
+            (str(path), str(skill), None if lifecycle_class is None else str(lifecycle_class))
+            for path, skill, lifecycle_class in conn.execute(
+                "SELECT path, skill, lifecycle_class FROM entries WHERE path GLOB ? ORDER BY path",
+                (f"*/{vault_skills.SKILL_FILE}",),
+            )
+        ]
+
+    def current_skill_rows(self, paths: Iterable[str]) -> dict[str, tuple[str, str | None, str | None]]:
+        """`path -> (skill name, page ref, status class)` for the named skill pages whose row still matches the file.
+
+        One query reads the rows and one stat per page checks them, so a page the file has outrun, a page the catalogue
+        names as pending and a page held in the store (whose signature is not a file's) are left out for the caller to
+        read itself.
+        """
+        conn = self._connect()
+        wanted = sorted(set(paths))
+        if conn is None or not wanted:
+            return {}
+        rows: dict[str, tuple[str, str | None, str | None]] = {}
+        for start in range(0, len(wanted), SQL_VARIABLE_CHUNK):
+            chunk = wanted[start : start + SQL_VARIABLE_CHUNK]
+            for path, skill, ref, lifecycle_class, signature in conn.execute(
+                "SELECT path, skill, ref, lifecycle_class, source_signature FROM entries "
+                f"WHERE skill != '' AND path IN ({', '.join('?' * len(chunk))}) "
+                "AND path NOT IN (SELECT path FROM pending)",
+                chunk,
+            ):
+                if signature == working_set_index._source_signature(self.vault_root / path):  # noqa: SLF001 - the signature the catalogue's own fold stored
+                    rows[str(path)] = (str(skill), ref, None if lifecycle_class is None else str(lifecycle_class))
+        return rows
+
     def profile_ids(self) -> list[str]:
         """Only the entries of a profile note type, without loading declarations."""
         conn = self._connect()

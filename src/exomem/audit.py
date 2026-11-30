@@ -233,6 +233,8 @@ ALL_CATEGORIES: tuple[str, ...] = (
     "path_variants",
     # Two pages that claim to be the owner's own leave every agent without one to read.
     "owner_identity",
+    # A skill that is broken or hidden still lists in the catalogue, so only the owner's audit says it is not served as written.
+    "skill_findings",
 )
 # The two exact-duplicate checks (`duplicate_audit`). Selectable through `audit` and `attention`, and out of the default union.
 DUPLICATE_CATEGORIES: tuple[str, ...] = ("duplicate_content", "duplicate_source_url")
@@ -622,7 +624,7 @@ def audit(
     kb = kb_root(vault_root)
     # These read the catalogue's columns and re-read their own members, so none parses the corpus first.
     projection_checks = _SEMANTIC_AUDIT_CATEGORIES | {
-        RELATION_GENERIC_SHARE_CATEGORY, RELATIONSHIP_ORPHAN, "owner_identity",
+        RELATION_GENERIC_SHARE_CATEGORY, RELATIONSHIP_ORPHAN, "owner_identity", "skill_findings",
     } | set(DUPLICATE_CATEGORIES)
     sense_scope = None
     release = _AUDIT_RELEASE_DEFAULT
@@ -893,6 +895,13 @@ def audit(
             owner_findings, owner_coverage = _check_owner_identity(vault_root)
             findings.extend(owner_findings)
             metadata.setdefault("coverage", {})["owner_identity"] = owner_coverage
+    with stage('skill_findings') as run:
+        if run:
+            from . import skill_findings
+
+            found, coverage = skill_findings.check(vault_root)
+            findings.extend(found)
+            metadata.setdefault("coverage", {})[skill_findings.CATEGORY] = coverage
     duplicate_categories = selected & set(DUPLICATE_CATEGORIES)
     with stage(duplicate_categories) as run:
         if run:

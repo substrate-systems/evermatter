@@ -145,8 +145,8 @@ _BLOCK_ITEM_LISTS: Mapping[str, tuple[str, ...]] = {
 }
 
 #: Item keys kept everywhere (the content: title, ref or read ref, description
-#: or text, and date). `task_context.methods` items also keep `approval` and
-#: their prose `contract` line; `relevant_due_refs` items keep `id` and
+#: or text, and date). `task_context.methods` items also keep `approval`,
+#: their prose `contract` line and a skill's `skill` block; `relevant_due_refs` items keep `id` and
 #: `category`.
 ITEM_KEEP = frozenset(
     {
@@ -168,7 +168,7 @@ ITEM_KEEP = frozenset(
     }
 )
 
-METHOD_ITEM_KEEP = ITEM_KEEP | frozenset({"approval", "contract"})
+METHOD_ITEM_KEEP = ITEM_KEEP | frozenset({"approval", "contract", "skill"})
 DUE_ITEM_KEEP = frozenset({"id", "category", "ref", "fingerprint", "due_since", "anchor"})
 
 #: Kept top-level keys that carry a flat list of items, reduced to ITEM_KEEP in

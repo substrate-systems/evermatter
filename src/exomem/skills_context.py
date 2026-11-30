@@ -44,7 +44,8 @@ def _advice() -> str:
     read = capabilities.active_call_text("read_memory", {"path": "<ref>"})
     return (
         "These are the owner's own skills and collections; "
-        f"when one covers this turn, open it with {read} and follow it within existing authority."
+        f"when one covers this turn, open it with {read} (a skill's result says how to follow it) "
+        "and follow it within existing authority."
     )
 
 
@@ -81,7 +82,7 @@ def _fit_names(candidates: list[_Candidate], max_chars: int | None) -> tuple[dic
     return {kind: names[kind] for kind, _ in vault_skills.NAMES_GROUPS if kind in names}, named
 
 
-def _unit(item: Mapping[str, Any], path: str) -> dict[str, Any]:
+def served_unit(item: Mapping[str, Any], path: str) -> dict[str, Any]:
     """The unit shape admission decides for one catalogue line, with its page path.
 
     A release-gated vault withholds a unit that names a page only by a bare memory ref, so
@@ -89,7 +90,7 @@ def _unit(item: Mapping[str, Any], path: str) -> dict[str, Any]:
     """
     line = working_set.LaneItem(
         role="", level="page", ref=item["ref"], path=path, title=item["name"],
-        text=f"{item['name']}: {item['summary']}" if item["summary"] else item["name"],
+        text=f"{item['name']}: {item['summary']}" if item.get("summary") else item["name"],
         lifecycle="", updated="", anchor=path,
     )
     return working_set._served_unit(line)  # noqa: SLF001 - exactly the existing unit admission shape
@@ -166,7 +167,11 @@ def compile_block(
     catalogue = catalogue or context_catalogue.ContextCatalogue(root)
     try:
         pending = set(catalogue.pending())
-        skills = _visible(caller, catalogue.entries_by_id(catalogue.skill_ids()), pending)
+        # A skill whose status class is not live is switched off: it is no visible skill page, so no line names it.
+        skills = [
+            entry for entry in _visible(caller, catalogue.entries_by_id(catalogue.skill_ids()), pending)
+            if not vault_skills.switched_off(entry.lifecycle_class)
+        ]
         collections = _visible(caller, catalogue.entries_by_id(_records_manifest_paths(root)), pending)
     finally:
         if own_catalogue:
@@ -186,7 +191,7 @@ def compile_block(
         )
         for entry in sorted(collections, key=lambda entry: (entry.title, entry.path))
     ]
-    verdicts = egress.classify_units(root, [_unit(c.item, c.path) for c in candidates], purpose=caller.purpose)
+    verdicts = egress.classify_units(root, [served_unit(c.item, c.path) for c in candidates], purpose=caller.purpose)
     admitted = [candidate for candidate, verdict in zip(candidates, verdicts, strict=True) if verdict == egress.UNIT_KEPT]
     block = _empty()
     served: list[dict[str, Any]] = []
@@ -199,7 +204,7 @@ def compile_block(
             unlisted.append(candidate)
             continue
         block["items"].append(candidate.item)
-        served.append(_unit(candidate.item, candidate.path))
+        served.append(served_unit(candidate.item, candidate.path))
         used += cost
     # Each item left without a line is still named while its name fits, so the agent sees every collection and
     # skill it may choose from and decides itself; `omitted` then counts only the items not even named.
@@ -219,14 +224,14 @@ def compile_block(
         if named:
             block["names_advice"] = _names_advice()
         # Terminal egress decides the whole unit each name comes from, so a name never outlives its page's release.
-        served.extend(_unit(candidate.item, candidate.path) for candidate in named)
+        served.extend(served_unit(candidate.item, candidate.path) for candidate in named)
     turn_items, turn_used = [], 0
     for candidate in _of_the_turn(root, unlisted, domains, reached) if unlisted and turn_chars else ():
         cost = len(vault_skills.item_line(candidate.item)) + 1
         if turn_used + cost > turn_chars:
             continue
         turn_items.append(candidate.item)
-        served.append(_unit(candidate.item, candidate.path))
+        served.append(served_unit(candidate.item, candidate.path))
         turn_used += cost
     if turn_items:
         block["turn_items"] = turn_items
