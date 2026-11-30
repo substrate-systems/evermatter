@@ -1263,6 +1263,23 @@ def test_an_oversized_recap_behind_the_queue_is_refused_at_once_and_never_queued
     _wait_for_state(vault, first["queued_write"]["ref"], "applied")
 
 
+@pytest.mark.parametrize(("command", "arguments", "code"), [
+    ("episode_memory", {"action": "record", "subject": "Rollout review", "summary": "Reviewed the rollout steps.",
+                        "decided": ["Keep the cohort steps " + "x" * 300]}, "EPISODE_TOO_LARGE"),
+    ("remember", {"content": "# Rollout\n\n## Observations\n\n- [operating constraint] Roll out in steps\n",
+                  "title": "Rollout", "note_type": "entity", "suggestions": False}, "INVALID_NOTE"),
+], ids=["over-long-recap", "unsupported-note-type"])
+def test_a_save_its_own_arguments_refuse_is_refused_while_the_store_is_held_not_queued(
+    vault: Path, managers, drainer, command: str, arguments: dict, code: str
+) -> None:
+    """Defect: a save that its arguments alone condemn came back queued and failed only at the replay."""
+    _writer, holder = managers
+    with _Hold(holder, vault):
+        with pytest.raises(ValueError, match=code):
+            _send(_command(command), vault, arguments)
+    assert write_intake.read(vault)["items"] == []
+
+
 def test_a_record_call_with_arguments_its_action_refuses_behind_the_queue_is_never_queued(
     vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch
 ) -> None:

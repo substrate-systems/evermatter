@@ -16326,6 +16326,29 @@ def busy_intake_applies(command: Command, arguments: Mapping[str, Any]) -> bool:
     return operations.queues_when_busy(action, arguments)
 
 
+def _observation_argument_refusal(arguments: Mapping[str, Any]) -> Exception | None:
+    error = observe_memory_module.argument_refusal(arguments)
+    return None if error is None else error.leaf_error()
+
+
+def _note_type_argument_refusal(arguments: Mapping[str, Any]) -> Exception | None:
+    # An omitted type takes the writer's default, or the superseded page's own type.
+    if (note_type := arguments.get("note_type")) is None:
+        return None
+    error = note_module.note_type_refusal(note_type)
+    return None if error is None else ValueError(_leaf_error_message(error))
+
+
+#: The request-only check of each command whose own arguments can condemn a save before it queues. The keys
+#: are the registry's own command names; each check reads no page.
+_ARGUMENT_REFUSALS: Mapping[str, Callable[[Mapping[str, Any]], Exception | None]] = MappingProxyType({  # nosemgrep: ep-word-dict -- the registry's own command names, each mapped to its request-only check.
+    "observe_memory": _observation_argument_refusal,
+    "episode_memory": lambda arguments: episode_memory_module.argument_refusal(dict(arguments)),
+    "remember": _note_type_argument_refusal,
+    "replace_memory": _note_type_argument_refusal,
+})
+
+
 def refusal_before_queueing(command: Command, arguments: Mapping[str, Any]) -> Exception | None:
     """The refusal that a save's arguments alone are certain to get, or None.
 
@@ -16333,11 +16356,8 @@ def refusal_before_queueing(command: Command, arguments: Mapping[str, Any]) -> E
     fail only later. Each check reads no page, so a save that depends on an earlier queued
     save is never refused for what that save has not written yet.
     """
-    if command.name == "observe_memory":
-        error = observe_memory_module.argument_refusal(arguments)
-        return None if error is None else error.leaf_error()
-    if command.name == "episode_memory":
-        return episode_memory_module.argument_refusal(dict(arguments))
+    if (check := _ARGUMENT_REFUSALS.get(command.name)) is not None:
+        return check(arguments)
     rules = _ARGUMENT_RULES.get(command.name)
     operations = None if rules is None else operation_entries.register_operations(command.name)
     if rules is None or operations is None or operations.selector is None:
