@@ -216,7 +216,7 @@ Every recall reply, and every reply to a save the intake admits, to an owner cal
 
 ### Requirement: The unsettled block names how to clear a failed save
 
-When the caller has failed saves, the `unsettled_writes` block SHALL name how to clear one: the owner runs `evermatter intake dismiss <ref>` on the machine that hosts the vault. It SHALL say that a connector cannot dismiss a save.
+When the caller has failed saves, the `unsettled_writes` block SHALL name how to clear one: the owner runs `evermatter intake dismiss <ref>` on the machine that hosts the vault. It SHALL say that the agent cannot dismiss a save through its connection.
 
 #### Scenario: A login with a failed save learns how it is cleared
 
