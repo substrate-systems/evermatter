@@ -381,11 +381,12 @@ def test_an_invalid_record_audit_refusal_names_the_repair(tmp_path: Path, monkey
     assert _check({"invalid_record_audit": error["message"]}, _all_tool_allowed(ctx), "refusal") == []
 
 
-def test_a_plain_read_refusal_keeps_the_producer_message() -> None:
-    """Only the seam's composed codes carry a read fate; a producer refusal keeps its own text."""
+def test_a_plain_read_refusal_says_nothing_was_read_or_changed() -> None:
+    """The producer text stays, and the message ends with the read fate."""
     refused = _refused("INVALID_FILTER_FIELD", "query_records", write=False)
 
-    assert refused["message"] == "The producer said why in its own words."
+    assert "The producer said why in its own words." in refused["message"]
+    assert refused["message"].endswith("Nothing was read or changed.")
 
 
 def test_a_gateway_refusal_to_a_write_command_reports_the_write_fate() -> None:

@@ -138,13 +138,9 @@ def _blocking_finding(error: BaseException) -> Any | None:
 
 
 def _fate(refusal: Mapping[str, Any], *, write: bool) -> str | None:
-    """What happened to the data; None when the refusal states it itself.
-
-    Only a composed read refusal reports the read fate: the seam names it for its own
-    codes, while a producer's read refusal keeps its own message.
-    """
+    """What happened to the data; None when the refusal states it itself. A refused read changed nothing."""
     if not write:
-        return None
+        return _NOTHING_READ
     outcome = refusal.get("outcome")
     if isinstance(outcome, Mapping):
         # A batch refusal states its own outcome. Its message names a failed step, so say when the

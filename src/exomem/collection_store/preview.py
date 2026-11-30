@@ -883,9 +883,8 @@ def dispatch(
                     if output_format is None:
                         from .. import command_surface
 
-                        # The MCP query_records seam never serves `rendered`; every
-                        # other caller keeps the rendered default.
-                        output_format = None if command_surface.current_rendering() == "query_records" else "json"
+                        # Every caller but the MCP query_records seam keeps the rendered default.
+                        output_format = None if command_surface.serves_no_rendered() else "json"
                     projected = record_governance.project_query_result(
                         result, manifest, output_format=output_format,
                         agent_history=agent_history(writer, manifest) if include_history else None,

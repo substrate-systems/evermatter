@@ -517,7 +517,7 @@ def _query_output_format(output_format: str | None) -> str | None:
         return output_format
     from . import command_surface
 
-    return None if command_surface.current_rendering() == "query_records" else "json"
+    return None if command_surface.serves_no_rendered() else "json"
 
 
 def _append_creating(vault_root: Path, values: dict[str, Any], declared: dict[str, Any]) -> dict[str, Any]:

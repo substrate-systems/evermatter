@@ -784,6 +784,11 @@ def current_rendering() -> str | None:
     return _MCP_RENDERING.get()
 
 
+def serves_no_rendered() -> bool:
+    """True on the MCP `query_records` seam, the one surface that never serves `rendered`."""
+    return current_rendering() == "query_records"
+
+
 def pending_rendering_refusal() -> BaseException | None:
     """The refusal that translation recorded for this request, if it refused."""
     return _MCP_RENDERING_REFUSAL.get()
