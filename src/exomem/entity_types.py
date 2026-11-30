@@ -86,11 +86,22 @@ RESERVED_ENTITY_FRONTMATTER = frozenset(
         "kind",
         "note_type",
         "facets",
-        # The owner's self mark, a page field with the identity role (`page_fields.IDENTITY_ROLE`).
-        "self",
         *ENTITY_WRITER_OPTIONAL_FRONTMATTER,
     }
 )
+
+
+def _reserved_facet_name(name: str) -> bool:
+    """Whether a facet cannot take `name`: a key above, the `exomem` prefix, or the shipped identity page field's key."""
+    from . import page_fields  # imported late: the pack defines the key once, and this module loads without its registry
+
+    return (
+        name in RESERVED_ENTITY_FRONTMATTER
+        or name.startswith("exomem")
+        or name in page_fields.identity_fields(None)
+    )
+
+
 _RESERVED_PATH_CHARS = frozenset('<>:"/\\|?*')
 _RESERVED_WINDOWS_NAMES = frozenset(
     {"con", "prn", "aux", "nul"}
@@ -873,7 +884,7 @@ def _parse_facets(
                     )
                 )
                 continue
-            if name in RESERVED_ENTITY_FRONTMATTER or name.startswith("exomem"):
+            if _reserved_facet_name(name):
                 local.append(
                     _finding(
                         "reserved_facet_name",
