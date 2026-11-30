@@ -690,7 +690,7 @@ class PageContext:
         self.epoch = (self.path, self.source, self.layout, self.view_mode, version, digest,
                       basis.type_name, basis.type_version, basis.declaration_hash, basis.default_audience, found.key)
         self.subjects, self.windows, self.reader_sets = OrderedDict(), OrderedDict(), OrderedDict()
-        self.row_classes = {}  # this projection's row class proofs
+        self.row_classes = {}  # the current batch's row class proofs
         self.unresolved = False
         if cache is not None:
             cache.check()
@@ -737,7 +737,7 @@ class PageContext:
         return subject
 
     def _prove_classes(self, subjects):
-        """Read the class proofs of one projection's rows in one query."""
+        """Read the class proofs of one batch of transactions' rows in one query."""
         from ..vault_store import row_sensitivity
 
         self.row_classes = {}
@@ -785,13 +785,11 @@ class PageContext:
             return None
         historical_paths = event_paths(txn)
         paths, omitted = [], False
-        subjects = {index: self._subject(row) for index, row in enumerate(effects) if row[0] is not None}
-        self._prove_classes(subjects.values())
-        for index, row in enumerate(effects):
+        for row in effects:
             if row[0] is None:
                 omitted = True
                 continue
-            subject = subjects[index]
+            subject = self._subject(row)
             if (not self._allows(subject, readers)
                     or any(not self._allows(subject, readers, path) for path in historical_paths)):
                 omitted = True
@@ -839,6 +837,8 @@ class PageContext:
                 (json.dumps([txn["txn_id"] for txn in batch]),),
             ):
                 effects.setdefault(row[0], []).append(row[1:])
+            # A legacy event's row comes from its own lookup, and `_allows` proves that one row alone.
+            self._prove_classes([self._subject(row) for rows in effects.values() for row in rows if row[0] is not None])
             for txn in batch:
                 yield txn["txn_id"], self._project(txn, effects.get(txn["txn_id"], ()), readers)
 

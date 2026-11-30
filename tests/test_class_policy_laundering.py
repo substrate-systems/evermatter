@@ -117,19 +117,61 @@ def test_the_owner_edits_a_note_while_a_policy_selects_by_class(served, writer):
         assert "45 minutes" in view.page(note).body.decode()
 
 
-def test_the_owner_reads_collection_history_while_a_policy_selects_by_class(served, writer):  # noqa: F811
+def test_the_owner_reads_collection_history_while_a_policy_selects_by_class(
+    served, writer, monkeypatch,  # noqa: F811
+):
+    from exomem.vault_store import row_sensitivity
+
     _health_policy(served)
     with library_scope():
         writer.create_collection(FINDINGS, manifest_text().replace(CID, FINDINGS_ID).replace("Work", "Findings"),
                                  why="create records", scaffold=False)
         writer.append_record(FINDINGS_ID, item={"title": "Plain row"}, item_key=KEY, why="record history-marker")
+        for number in range(8):
+            writer.append_record(FINDINGS_ID, item={"title": f"Row {number}"}, why=f"record row {number}")
     _settle(served, writer)
-    with library_scope():
+    lookups = []
+    real = row_sensitivity.current
+    with monkeypatch.context() as patched, library_scope():
+        patched.setattr(row_sensitivity, "current", lambda conn, keys: lookups.append(len(keys)) or real(conn, keys))
         writer.reconcile_views()
     _settle(served, writer)
 
+    # A history render reads its transactions' row classes together, not one lookup per transaction.
+    assert len(lookups) < 9 and max(lookups) == 9
+
     history = FINDINGS.rsplit("/", 1)[0] + "/_history.md"
     assert "history-marker" in json.dumps(_as(served, owner_principal(surface="mcp"), "read_memory", path=history))
+
+
+def test_the_owner_reads_collection_history_after_a_cited_source_gains_a_class(served, writer):  # noqa: F811
+    _health_policy(served)
+    source = "Knowledge Base/Sources/Thyroid Panel.md"
+    with library_scope():
+        writer.create_collection(FINDINGS, manifest_text().replace(CID, FINDINGS_ID).replace("Work", "Findings"),
+                                 why="create records", scaffold=False)
+    write.commit(writer, put(source, b"---\ntype: source\nexomem_id: 5b0f3c1e-8d2a-4f6b-9c7e-1a2b3c4d5e6f\n---\n"
+                                     b"# Thyroid Panel\n\nTSH reading.\n"))
+    _settle(served, writer)
+    with library_scope():
+        writer.append_record(FINDINGS_ID, item={"title": "Thyroid row"}, item_key=KEY, sources=(source,),
+                             why="record tsh-marker")
+        writer.reconcile_views()
+    _settle(served, writer)
+    history = FINDINGS.rsplit("/", 1)[0] + "/_history.md"
+    owner = owner_principal(surface="mcp")
+    assert "tsh-marker" in json.dumps(_as(served, owner, "read_memory", path=history))
+
+    _as(served, owner, "manage_memory_file", operation="classify", path=source, sensitivity=["health"],
+        reason="a lab result")
+    _settle(served, writer)
+    # The class change queues the history page, so the ordinary pending drain renders it again.
+    with library_scope():
+        writer.reconcile_views(pending_only=True)
+    _settle(served, writer)
+
+    page = json.dumps(_as(served, owner, "read_memory", path=history))
+    assert "create records" in page and "tsh-marker" not in page, page
 
 
 def test_an_ambiguous_citation_beside_a_resolved_one_keeps_the_note_withheld(
