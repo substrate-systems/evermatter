@@ -27,6 +27,6 @@ Agents then answer without the answer-bearing context and do not know how to ask
 
 ## Impact
 
-- **Tool surface.** `recall_context` replies gain a `task_refresh` next-action state. This changes the public tool surface; the operator has approved it.
+- **Tool surface.** `recall_context` replies gain a `task_refresh` next-action state. This changes the public tool surface.
 - **Review.** The final egress guard changes how it ends on a deadline, so the review applies the risk lens.
 - **Logging.** The activation log gains spans and a kept-of-found count.

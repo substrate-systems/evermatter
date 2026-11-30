@@ -2,9 +2,9 @@
 
 ## 1. Implementation
 
-- [ ] 1.1 Check selected methods first, keep the checked prefix on a guard deadline, treat the owner-path deadline as a deadline, keep the compiled reset value, and log kept and found counts.
+- [ ] 1.1 Check selected methods first and keep the checked prefix on a guard deadline. Treat a deadline in `_current_methods`, `_revalidate` and compile's catch-all as a deadline, never a reset. Log kept and found counts.
 - [ ] 1.2 Build positions directly after task context.
-- [ ] 1.3 Add the `task_refresh` next-action state with its stage-based trigger, bounded `say`, arguments, precedence, hook template and `search_memory` fallback.
+- [ ] 1.3 Add the `task_refresh` next-action state with its stage-based trigger, bounded `say`, arguments, precedence, hook-door text and `search_memory` fallback, and log the call's trigger.
 - [ ] 1.4 Add child spans to the carry and the task-context sub-lanes.
 - [ ] 1.5 Retry a failed method-unit warm when the lexical catalogue reports ready.
 
