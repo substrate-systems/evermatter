@@ -190,35 +190,81 @@ the vault.
 - **AND** the same relocation made again prepares from the vault as it is, and
   seals
 
-### Requirement: A relocation spends the request budget before its first step too
+### Requirement: A relocation answers before its caller stops waiting
 
-A relocation SHALL check the request budget after it chooses and sizes its batch
-and after it derives its plan, before its first step. A call that finds the
-budget spent there SHALL keep the batch it chose and answer `preparing`. The same
-relocation made again by the same caller SHALL go on from the kept batch without
-choosing it again, and SHALL prepare at least one step.
+A relocation SHALL stop before a step or the seal when the time left to the
+deadline that the collection store waits on, less the room to keep its progress,
+would not cover the slowest step so far, and SHALL answer `preparing` with its
+progress. A call that goes on from kept progress SHALL prepare at least one step.
 
-#### Scenario: A batch chosen by a scan that spent the budget is chosen once
+#### Scenario: A call that spent the window answers preparing
 
-- **WHEN** a relocation by a review item's `review_ref` finds the budget spent
+- **WHEN** a relocation routed through the collection store spends the window
+  before its first step
+- **THEN** the caller receives `preparing` with its progress, not an unconfirmed
+  outcome
+- **AND** the next identical call goes on and seals
+
+### Requirement: A relocation chooses its batch once
+
+A relocation by `review_ref` that stops before its first step SHALL keep the
+batch it chose. The same relocation made again by the same caller SHALL go on
+from the kept batch without choosing it again.
+
+#### Scenario: A batch chosen by a scan that spent the window is chosen once
+
+- **WHEN** a relocation by a review item's `review_ref` finds the window spent
   after the scan that chooses its batch
 - **THEN** the call keeps the batch and answers `preparing` with its progress
 - **AND** each later identical call goes on from the kept batch without scanning
   the corpus again, until the plan seals
 
-### Requirement: An unconfirmed relocate or resume call says that the same call goes on
+### Requirement: A relocation that ends after its caller stopped waiting keeps its outcome
 
-When a `relocate` or `resume` call is acknowledged as pending
-(`MUTATION_ACKNOWLEDGEMENT_PENDING`), its outcome text SHALL tell the caller that
-the same call made again goes on from the progress kept. It SHALL NOT ask for a
-replay identity, which the caller cannot present, because each such call carries
-its own request id.
+A relocation that ends in a seal or a refusal after its caller stopped waiting
+SHALL keep that outcome for the same caller. The same relocation made again SHALL
+return it once, without preparing again.
 
-#### Scenario: A pending call says that the same call goes on
+#### Scenario: A repeat returns the seal or the refusal
 
-- **WHEN** a `relocate` or `resume` call is acknowledged as pending
-- **THEN** its outcome text says that the same call made again goes on from the
-  progress kept
+- **WHEN** a relocation seals, or is refused, after its caller stopped waiting
+- **THEN** the same relocation made again returns the same run and fingerprint,
+  or the same refusal, without reading the corpus again
+
+### Requirement: A relocation refuses invalid arguments before it reads the corpus
+
+A relocation SHALL refuse arguments that no pages could satisfy before it reads
+the corpus.
+
+#### Scenario: A folder without a destination project reads nothing
+
+- **WHEN** a relocation names a `folder` and no `to_project`
+- **THEN** it is refused with `INVALID_RELOCATION` and the corpus is not read
+
+### Requirement: An unconfirmed call says that the same call goes on only where progress is kept
+
+When a call is acknowledged as pending (`MUTATION_ACKNOWLEDGEMENT_PENDING`), on
+the in-process route and on the route through the collection store alike, its
+outcome text SHALL say that the same call made again goes on only for a `resume`
+or for a `relocate` whose progress is kept. Any other call keeps the advice to
+retry with its original replay identity.
+
+#### Scenario: A store-routed relocate says that the same call goes on
+
+- **WHEN** a store-routed `relocate` call is acknowledged as pending
+- **THEN** its remediation says that the same call made again goes on, and a
+  `propose` keeps the replay-identity advice
+
+### Requirement: A move rewrites only live links
+
+A move SHALL rewrite only the links that a write reads as live. A link inside a
+code span or a fenced block SHALL keep its bytes, on every page and not only on an
+append-only Source.
+
+#### Scenario: A page that quotes a link in code is still moved
+
+- **WHEN** a page links the moved page both live and inside inline code
+- **THEN** the move repoints the live link and leaves the quoted link unchanged
 
 ### Requirement: Kept steps go on only for the caller who kept them
 

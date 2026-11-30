@@ -1,4 +1,4 @@
 ---
-title: Large renames and moves finish
+title: Moves no longer fail on links quoted in code
 ---
-Renaming or moving many pages at once now finishes when you repeat the request, and a move no longer fails when a page shows a link to the moved page inside a code snippet.
+A move no longer fails when a page quotes a link to the moved page inside code, and a large rename or move keeps its progress and goes on.
