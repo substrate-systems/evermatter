@@ -69,8 +69,6 @@ A refresh is due when any of these holds:
 
 The five-file digest is a cost choice, not a complete set. The supervisor also runs code it does not cover: `state_migration`, the collection store's `handoff_state`, `authority`, `connection`, `capability` and `schema`, `writer_lease`, `governance.raw_protection`, `server_auth` and `auth_sessions` through `local_ingress`, and the third-party pins. A digest over that real set would change on nearly every release, which is the rejected option of refreshing on every upgrade. A fix outside the five files reaches a host through `upgrade.sh --refresh-launcher`, or through an edit to one of the hashed files.
 
-The module list is a closed set of source files that the supervisor runs. It is not a category set and needs no vocabulary registry.
-
 A lifecycle refusal from the operator is not a trigger. It cannot fire through `upgrade.sh`, because the operator and the supervisor share the launcher.
 
 Rejected: refresh only when blocked. A supervisor fix would then wait for the next format drift, which may never come.
@@ -96,11 +94,16 @@ So the stop runs only when every check below passes. The requirement "An unatten
 9. The backup of D4 succeeds and verifies.
 10. Ingress is quiet: consecutive status reads over a bounded window show active 0 and queued 0. Otherwise the run stops nothing.
 
-The unit has `KillMode=control-group`. A plain `systemctl stop` sends SIGTERM to the supervisor and the worker at once, and the worker's own uvicorn grace is 2 seconds (`timeout_graceful_shutdown` in `server.py`). So the stop signals the supervisor first:
+The unit has `KillMode=control-group`, `Restart=always` and `RestartSec=5` (`scripts/exomem-managed.service`). A plain `systemctl stop` sends SIGTERM to the supervisor and the worker at once, and the worker's own uvicorn grace is 2 seconds (`timeout_graceful_shutdown` in `server.py`).
 
-1. Signal only the main process: `systemctl --user kill --kill-whom=main --signal=SIGTERM <unit>`.
-2. Wait, bounded, for the supervisor to exit. Its own shutdown stops accepting, gives in-flight calls its 10-second grace while the worker still answers them, closes the ingress within another 10 seconds, and then stops the worker itself.
-3. Run `systemctl --user stop <unit>`. This also covers a supervisor that outlived the bounded wait.
+The supervisor's `serve()` keeps uvicorn's default signal capture. On SIGTERM, uvicorn finishes its graceful shutdown, so in-flight calls still get the supervisor's 10-second grace while the worker answers them. Uvicorn then restores the earlier SIGTERM action and raises the signal again, so the supervisor process ends there. `serve()`'s `finally` block does not run, and systemd's cgroup cleanup stops the worker, not the supervisor. The worker side documents the same uvicorn behaviour in `run_http_async` in `server.py`.
+
+`systemctl kill` creates no stop job, so `Restart=always` would start the unit again after `RestartSec`. So the stop runs these steps:
+
+1. Capture the unit's main PID.
+2. Signal only that process: `systemctl --user kill --kill-whom=main --signal=SIGTERM <unit>`.
+3. Wait, bounded, until the captured PID has exited.
+4. Run `systemctl --user stop <unit>` at once, inside `RestartSec`, so no restart begins. This also covers a supervisor that outlived the bounded wait.
 
 Against this sequence, the cost is narrow: only a call that starts after the last quiet read and runs longer than the supervisor's 10-second grace is cut. Its client sees a dropped connection and retries, and a cut write's outcome stays uncertain to that client until it reads again. Every refresh uses this check, so no supervisor needs a new control command and no refresh waits for a person.
 
@@ -131,7 +134,7 @@ When step 5 fails, the run reinstalls the rollback set with `uv pip install --of
 
 ### D6. Wait for full warm before staging
 
-After the maintenance restart, the run waits until `/health/ready` reports the warm finished: the catalogue repair done and the embedding matrix warm. Today the matrix warm is only a log line (`embedding matrix warm finished` in `server_runtime.py`). This change adds a worker-side readiness field for it, with the states `running`, `finished`, `skipped` and `failed`. The wait ends on any state but `running`, inside the cold-start budget, and the report shows a `skipped` or `failed` warm. A serving release that predates the field reports none. Then the run waits for the lexical repair to finish, then for a bounded settle window inside the cold-start budget, and the report records the warm state as `unknown`. Only then does the run stage the target. A standby warm beside a worker that is still repairing competes with that repair, and a running full lexical repair blocks the stop in D3.
+After the maintenance restart, the run waits until `/health/ready` reports the warm finished: the catalogue repair done and the embedding matrix warm. Today the matrix warm is only a log line (`embedding matrix warm finished` in `server_runtime.py`). This change adds a worker-side readiness field for it, with the states `running`, `finished`, `skipped` and `failed`. The wait ends on any state but `running`, inside the cold-start budget, and the report shows a `skipped` or `failed` warm. A serving release that predates the field reports none. Then the run waits for the lexical repair to finish, then for a bounded settle window inside the cold-start budget, and the report records the warm state as `unknown`. The settle window is sized to the matrix load measured in a large-vault rehearsal, not a guess. Only then does the run stage the target. A standby warm beside a worker that is still repairing competes with that repair, and a running full lexical repair blocks the stop in D3.
 
 ### D7. No automatic resume
 

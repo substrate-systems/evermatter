@@ -10,13 +10,13 @@ The upgrade script SHALL offer an unattended install, run as a transient user un
 - **THEN** the script backs up and verifies the vault under the active worker's interpreter, installs the serving release into the launcher and restarts the unit once
 - **AND** it waits until readiness reports the catalogue repair done and the embedding matrix warm no longer running before it stages the target and hands off
 - **AND** the supervisor then reports no `upgrade_blocker`
+- **AND** no step reads the vault's state through the launcher's own command-line tool
 
 #### Scenario: The serving release predates the matrix warm field
 
 - **WHEN** readiness after the maintenance restart reports no embedding matrix warm state
-- **THEN** the script waits for the lexical repair to finish, then for a bounded settle window inside the cold-start budget
+- **THEN** the script waits for the lexical repair to finish, then for a settle window sized to the matrix load measured in a large-vault rehearsal, inside the cold-start budget
 - **AND** the report records the warm state as unknown
-- **AND** no step reads the vault's state through the launcher's own command-line tool
 
 #### Scenario: The serving release ships different supervisor code
 
@@ -61,7 +61,8 @@ Before a launcher refresh stops the unit, the script SHALL prove the opt-in, eac
 
 - **WHEN** a refresh is due and every other precondition passes
 - **THEN** the script stops the unit only after consecutive status reads over a bounded window show no active and no queued requests
-- **AND** the script signals only the supervisor first, so its shutdown gives in-flight calls its grace and then stops the worker, before the unit is stopped
+- **AND** the script sends SIGTERM to the supervisor's captured main process alone, so in-flight calls get its graceful-shutdown grace while the worker still answers them
+- **AND** once that process has exited, the script stops the unit before the unit's automatic restart begins
 - **AND** only a call that starts after the last read and outlasts that grace is cut, and its client retries
 
 #### Scenario: Ingress stays busy
