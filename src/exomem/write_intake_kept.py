@@ -376,11 +376,14 @@ def _keep(vault_root: Path, attempt: Attempt, encoded: str, size: int, deadline:
             return Keeping(None, not_kept=full)
         intake_id = uuid.uuid4().hex
         collection, item = (tuple(attempt.target) + (None, None))[:2]
+        write_intake._add_declaration_marker(conn)  # noqa: SLF001 - one seek; an upgraded store lacks the column
         seq = conn.execute(
             "INSERT INTO intake (id, command, arguments, principal, surface, state, accepted_at, updated_at, "
             "next_attempt_at, error_code, error, finished_at, argument_form, argument_digest, attempt_count, "
-            "scope, target_collection, target_item, claim_key, told_at, kept_custody, write_attempt, outcome) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, 1, ?, ?)",
+            "scope, target_collection, target_item, claim_key, told_at, kept_custody, write_attempt, outcome, "
+            # A kept row never replays, so it cannot change a declaration before a later save does.
+            "declaration_change) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, 1, ?, ?, 0)",
             (
                 intake_id, attempt.command, encoded, write_intake._json(dict(attempt.principal)),  # noqa: SLF001
                 write_intake._json(dict(attempt.surface)) if attempt.surface else None,  # noqa: SLF001
