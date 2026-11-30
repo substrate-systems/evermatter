@@ -2896,7 +2896,10 @@ def test_a_partly_stored_batch_fails_with_each_files_outcome_after_the_head_wait
         write_intake.stop(vault)
         if hold.thread.ident is not None:
             hold.thread.join(timeout=_HOLD_SECONDS)
-    assert failed["error"]["committed"] is True
+    # A failure that stored files is `SAVE_INCOMPLETE`, never a busy refusal that says it committed.
+    assert (failed["error"]["code"], failed["error"]["cause"], failed["error"]["committed"]) == (
+        "SAVE_INCOMPLETE", "MUTATION_BUSY", True)
+    assert failed["error"]["unapplied"] == {"count": 5, "positions": [3, 4, 5, 6, 7]}
     assert [(file["file_id"], file["outcome"]) for file in failed["error"]["files"]] == [
         (f"file-{n}", "stored") for n in range(3)] + [(f"file-{n}", "failed") for n in range(3, 8)]
     assert all("Send the same save again" in file["reason"] for file in failed["error"]["files"][3:])
@@ -2981,18 +2984,23 @@ def test_a_partly_stored_batch_whose_login_ends_before_its_retry_still_names_the
         write_intake.stop(vault)
         if hold.thread.ident is not None:
             hold.thread.join(timeout=_HOLD_SECONDS)
-    assert failed["error"]["code"] == write_intake.LOGIN_REVOKED
-    assert failed["error"]["committed"] is True
+    assert (failed["error"]["code"], failed["error"]["cause"], failed["error"]["committed"]) == (
+        "SAVE_INCOMPLETE", write_intake.LOGIN_REVOKED, True)
+    assert failed["error"]["unapplied"] == {"count": 5, "positions": [3, 4, 5, 6, 7]}
     assert [(file["file_id"], file["outcome"]) for file in failed["error"]["files"]] == [
         (f"file-{n}", "stored") for n in range(3)] + [(f"file-{n}", "failed") for n in range(3, 8)]
     assert summary.startswith("Partly saved: 3 of 8 files are stored.")
 
 
+@pytest.mark.parametrize("fourth_file", ["busy", "unreadable"])
 def test_a_partly_stored_batch_whose_retry_crashes_past_its_commit_gate_still_names_the_files_it_stored(
-    vault: Path, tmp_path: Path, managers, monkeypatch: pytest.MonkeyPatch,
+    vault: Path, tmp_path: Path, managers, monkeypatch: pytest.MonkeyPatch, fourth_file: str,
 ) -> None:
     """A retry that may have written before it crashed ends with its commit unconfirmed; that ending dropped
-    each file's outcome, so the receipt no longer said which three files an earlier pass had stored."""
+    each file's outcome, so the receipt no longer said which three files an earlier pass had stored.
+
+    The retry sends every kept file that is not stored, so a fourth file that failed for its own reason is
+    unconfirmed too; the crash used to leave it with its first refusal, as if the retry had not sent it."""
     writer, _holder = managers
     caller, retry = _remote_owner(tmp_path, monkeypatch)
     monkeypatch.setenv("EXOMEM_EARLY_WRITE_RECEIPTS", "1")
@@ -3014,6 +3022,8 @@ def test_a_partly_stored_batch_whose_retry_crashes_past_its_commit_gate_still_na
                 # The retry passes its commit gate, then dies before it can say what it wrote.
                 write_intake.mark_replay_reached_commit()
                 raise RuntimeError("the worker died during its commit")
+            if commits_this_attempt[0] == 4 and fourth_file == "unreadable":
+                raise client_artifacts.SafeFetchError("SOURCE_FILE_UNREADABLE", "the file could not be read")
             if commits_this_attempt[0] > 3:
                 raise OpError("MUTATION_BUSY", "the vault boundary is busy", "Retry shortly.",
                               details={"committed": False, "status": "retryable"})
@@ -3030,13 +3040,20 @@ def test_a_partly_stored_batch_whose_retry_crashes_past_its_commit_gate_still_na
         ref = receipt["queued_write"]["ref"]
         failed = _wait_for_state(vault, ref, "failed")
         summary = write_intake.read(vault, ref=ref)["user_summary"]
+        with pytest.raises(OpError) as unchecked:
+            write_intake.dismiss(vault, ref)
     finally:
         write_intake.stop(vault)
-    assert (failed["error"]["code"], failed["error"]["committed"]) == ("MUTATION_OUTCOME_UNKNOWN", None)
+    assert (failed["error"]["code"], failed["error"]["cause"], failed["error"]["committed"]) == (
+        "SAVE_INCOMPLETE", "MUTATION_OUTCOME_UNKNOWN", True)
     assert [(file["file_id"], file["outcome"], file.get("code")) for file in failed["error"].get("files", [])] == [
         (f"file-{n}", "stored", None) for n in range(3)] + [
         (f"file-{n}", "failed", "MUTATION_OUTCOME_UNKNOWN") for n in range(3, 8)]
+    assert all("could not confirm" in file["reason"] for file in failed["error"]["files"][3:])
+    assert failed["error"]["unapplied"] == {"count": 5, "positions": [3, 4, 5, 6, 7]}
     assert summary.startswith("Partly saved: 3 of 8 files are stored. The service could not confirm the rest.")
+    # The unconfirmed files may have landed, so dismissing the receipt still asks for a check first.
+    assert unchecked.value.code == "QUEUED_WRITE_EFFECT_RETAINED", unchecked.value
     assert sorted(path.read_bytes() for path in vault.rglob("*.bin")) == sorted(
         f"figures of file-{n}".encode() for n in range(3))
 
