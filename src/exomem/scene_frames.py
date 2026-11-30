@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import datetime as dt
 import hashlib
+import io
 import logging
 import math
 import os
@@ -339,10 +340,36 @@ def _content_guard(
     )
 
 
+def encode_jpegs(
+    scenes_with_images: list[tuple[embeddings.Scene, object]],
+) -> list[tuple[embeddings.Scene, bytes | None]]:
+    """Each scene with its frame as JPEG bytes (None where one frame failed to encode), as `prepare_scene_frames` encodes them.
+
+    The media child encodes here and the serving process prepares from the bytes, because only the
+    serving process can commit the frames.
+    """
+    encoded: list[tuple[embeddings.Scene, bytes | None]] = []
+    for scene, image in scenes_with_images:
+        buffer = io.BytesIO()
+        try:
+            _save_jpeg(image, buffer)
+            encoded.append((scene, buffer.getvalue()))
+        except Exception as error:  # noqa: BLE001 - one bad frame must not block the rest
+            log.warning("scene frame encoding failed at %.3fs: %s", scene.rep_ts, error)
+            encoded.append((scene, None))
+    return encoded
+
+
 def _spooled_jpeg(img) -> tuple[tempfile.SpooledTemporaryFile[bytes], int, str]:
+    """Spool a frame's JPEG: encode a decoded image, or take bytes that `encode_jpegs` already encoded."""
+    if img is None:
+        raise ValueError("the scene frame was not encoded")
     stream = tempfile.SpooledTemporaryFile(max_size=_JPEG_SPOOL_MEMORY_BYTES, mode="w+b")
     try:
-        _save_jpeg(img, stream)
+        if isinstance(img, bytes):
+            stream.write(img)
+        else:
+            _save_jpeg(img, stream)
         size = stream.tell()
         stream.seek(0)
         digest = hashlib.sha256()

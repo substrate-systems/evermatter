@@ -2058,3 +2058,60 @@ def test_a_tool_caller_sees_the_machines_gpu_facts_on_a_personal_install_but_not
 
     assert personal["gpu_preflight"]["result"] == "failed"
     assert set(cloud).isdisjoint(media_jobs.MACHINE_STATUS_FIELDS)
+
+
+def _failed_offload(store: media_jobs.MediaJobStore, vault: Path, name: str) -> media_jobs.MediaJob:
+    """An offload row that its claim failed, as a store outage leaves it."""
+    processing = _job(vault, name=name, ocr=False)
+    store.enqueue(
+        media_jobs.MediaJob(
+            processing.binary_path, processing.sidecar_path, media_jobs.OFFLOAD_MEDIA_TYPE, do_ocr=False, do_offload=True
+        )
+    )
+    claimed = store.claim_next()
+    assert claimed is not None and claimed.do_offload
+    assert store.mark(claimed, media_jobs.FAILED, "StoreNotServed: no running service serves this vault's store")
+    return claimed
+
+
+def test_a_failed_offload_that_a_scan_arms_again_waits_while_other_stages_run(vault: Path, monkeypatch) -> None:
+    """Catches a failed offload that a scan re-arms with no wait: it is the first claim again at once,
+    so the stages behind it never run while offloads keep failing."""
+    store = media_jobs.MediaJobStore(vault)
+    failed = _failed_offload(store, vault, "failing.bin")
+    store.enqueue(_job(vault, name="waiting.mp4"))
+
+    assert store.rearm_offload(failed)
+    claimed = store.claim_next()
+
+    assert claimed is not None and not claimed.do_offload and claimed.binary_path.name == "waiting.mp4"
+    assert store.claim_next() is None  # the offload waits out its first return time
+    after_the_wait = time.time() + media_jobs.RETRY_FIRST_SECONDS + 1
+    monkeypatch.setattr(media_jobs.time, "time", lambda: after_the_wait)
+    later = store.claim_next()
+    assert later is not None and later.do_offload and later.binary_path.name == "failing.bin"
+
+
+def test_a_failed_offload_stops_re_arming_after_its_attempt_cap_until_a_person_retries(
+    vault: Path, monkeypatch
+) -> None:
+    """Catches a scan that re-arms a failed offload forever (hundreds of attempts a day on a store that never
+    comes back), and a cap that a person's retry cannot lift."""
+    store = media_jobs.MediaJobStore(vault)
+    failed = _failed_offload(store, vault, "failing.bin")
+    now = time.time()
+    monkeypatch.setattr(media_jobs.time, "time", lambda: now)
+
+    for _attempt in range(media_jobs.MAX_OFFLOAD_ATTEMPTS - 1):
+        assert store.rearm_offload(failed)
+        now += media_jobs.RETRY_LIMIT_SECONDS + 1
+        failed = store.claim_next()
+        assert failed is not None and failed.do_offload
+        assert store.mark(failed, media_jobs.FAILED, "StoreNotServed: no running service serves this vault's store")
+
+    assert failed.attempts == media_jobs.MAX_OFFLOAD_ATTEMPTS
+    assert not store.rearm_offload(failed)
+    assert store.get(failed.id).state == media_jobs.FAILED
+    assert store.rearm_offload(failed, explicit=True)
+    retried = store.claim_next()
+    assert retried is not None and retried.do_offload and retried.attempts == 1
