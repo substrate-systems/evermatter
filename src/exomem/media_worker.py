@@ -823,6 +823,12 @@ class MediaWorker:
             raise offload_error
         return outcome
 
+    def _hands_work_to_parent(self) -> bool:
+        """Whether this process, a child with a job ledger, cannot commit to the vault's store and leaves that to the parent."""
+        from .vault_store import media as store_media
+
+        return self._store is not None and not store_media.hop_available(self._vault_root)
+
     def _hand_offload_to_parent(self, job: _Job) -> _ProcessOutcome | None:
         """Leave an offload to the serving process when this one cannot publish it; None when it can.
 
@@ -830,9 +836,7 @@ class MediaWorker:
         which the media child does not have. The parent offloads the original itself, so a result
         of kind ``offload`` carries no payload: the parent reads the original, as a claim does.
         """
-        from .vault_store import media as store_media
-
-        if self._store is None or store_media.hop_available(self._vault_root):
+        if not self._hands_work_to_parent():
             return None
         expected_binary = self._identity(job)
         if expected_binary is None:
@@ -853,9 +857,10 @@ class MediaWorker:
             outcome = self._run_extraction(job)
         if outcome.state == _HANDOFF:
             return outcome
-        # The frames go to the parent only when nothing else is left to say about this claim: a handed-off
-        # result ends the claim, so it would drop a blocked or stale extraction outcome.
-        if job.do_clip and self._run_clip(job, hand_off_frames=outcome.state == _COMPLETE):
+        # A handed-off result ends the claim, so it would drop an extraction outcome that is blocked or stale;
+        # such a claim leaves the CLIP stage on its row for the retry.
+        clip_may_hand_off = outcome.state == _COMPLETE or not self._hands_work_to_parent()
+        if job.do_clip and clip_may_hand_off and self._run_clip(job):
             return _ProcessOutcome(_HANDOFF)  # the parent completes the CLIP stage's frames; the other stages queue
         if job.do_reembed:
             self._run_reembed(job)
@@ -2107,7 +2112,7 @@ class MediaWorker:
                 )
         return False
 
-    def _run_clip(self, job: _Job, *, hand_off_frames: bool = True) -> bool:
+    def _run_clip(self, job: _Job) -> bool:
         """CLIP-embed an image (one vector) or a video (per-keyframe vectors) so it's
         findable by visual content — video at the specific moment, not as one blur.
 
@@ -2203,7 +2208,6 @@ class MediaWorker:
                 scene_pairs,
                 parent_clip_samples=parent_clip_samples,
                 expected_binary=expected_binary,
-                hand_off=hand_off_frames,
             )
         return False
 
@@ -2214,7 +2218,6 @@ class MediaWorker:
         *,
         parent_clip_samples: tuple[projected_retrieval.ProjectionClipSample, ...],
         expected_binary: tuple[tuple[int, int, int, int, int], str | None] | None = None,
-        hand_off: bool = True,
     ) -> bool:
         """Write scene JPEGs + pending sidecars, then queue each frame for OCR only.
 
@@ -2226,12 +2229,7 @@ class MediaWorker:
         True when the frames went to the parent: a store-mode vault commits them only on the
         store thread, which the media child does not have (`_hand_scene_frames_to_parent`).
         """
-        from .vault_store import media as store_media
-
-        if self._store is not None and not store_media.hop_available(self._vault_root):
-            if not hand_off:
-                log.info("scene frames for %s skipped: this claim has another outcome to settle", job.binary_path.name)
-                return False
+        if self._hands_work_to_parent():
             return self._hand_scene_frames_to_parent(
                 job, pairs, parent_clip_samples=parent_clip_samples, expected_binary=expected_binary
             )
@@ -2889,15 +2887,17 @@ class MediaWorker:
         except Exception as error:  # noqa: BLE001 - every failure of an offload fails the claim, as in the child
             if isinstance(error, media_store.MediaStoreError) and error.code == media_store.STORE_BUSY_CODE:
                 # An offload that waits for the shared capacity spends no attempt (D12, choice 3).
-                self._store.return_result_for_retry(result, str(error))
+                settled = self._store.return_result_for_retry(result, str(error))
             else:
                 log.warning("media offload of %s failed", job.binary_path.name, exc_info=True)
-                self._store.terminalize_result(
+                settled = self._store.terminalize_result(
                     result, state=media_jobs.FAILED, error=f"{type(error).__name__}: {error}"
                 )
-            return
-        self._store.complete_offload(job)
-        self._store.finalize_result(result, requeue_remaining=True)
+        else:
+            self._store.complete_offload(job)
+            settled = self._store.finalize_result(result, requeue_remaining=True)
+        if not settled:
+            self._store.discard_result(result)  # the claim moved on; a result that nothing settles would repeat
 
     def _complete_scene_frames_handoff(self, result: media_jobs.MediaJobResult) -> None:
         """Commit the scene frames that the child encoded, then settle the CLIP stage as the child would.
@@ -2931,7 +2931,8 @@ class MediaWorker:
                 log.exception("scene frame persistence failed for %s", job.binary_path.name)
         else:
             log.warning("scene-frame result stale for %s; changed media was not persisted", job.binary_path.name)
-        self._store.finalize_result(result, requeue_remaining=True)
+        if not self._store.finalize_result(result, requeue_remaining=True):
+            self._store.discard_result(result)  # the claim moved on; a result that nothing settles would repeat
 
     def _publication_due(self) -> bool:
         """Whether a batch may take the boundary now: foreground writes are quiet, or a result has waited its floor.
