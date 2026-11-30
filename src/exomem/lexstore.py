@@ -13960,6 +13960,10 @@ class LexicalStore:
         """
         from . import duplicates
 
+        if self._reads_store():
+            # The commit derived these rows in its own transaction. Reading a page file that store mode
+            # never wrote would flag the catalogue stale, and the next lookup would walk the whole vault.
+            return True
         if self._failed:
             self._payload_stale = True
             return False

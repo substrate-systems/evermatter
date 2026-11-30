@@ -950,3 +950,33 @@ def test_the_rows_that_governed_commands_commit_equal_a_cold_derivation_from_the
         comparison = verify.compare_tables(store, expected)
     assert comparison.tables, "the comparison must cover tables for this check to mean anything"
     assert comparison.differences == ()
+
+
+def test_a_file_capture_finds_its_duplicate_without_walking_the_vault(served, tmp_path, monkeypatch):
+    """Each file of a batch commits under the mutation guard; a whole-catalogue reconcile there grows with the vault."""
+    from exomem import client_artifacts, lexstore, schema
+    from exomem.governance.principal import owner_principal, request_scope
+
+    def walk(self):
+        raise AssertionError("a store-mode capture reconciled the whole catalogue under the mutation guard")
+
+    monkeypatch.setattr(lexstore.LexicalStore, "ensure_fresh", walk)
+
+    def capture(*contents):
+        staged = {}
+        for index, content in enumerate(contents):
+            path = tmp_path / f"staged-{index}"
+            path.write_bytes(content)
+            staged[index] = client_artifacts.StagedArtifact(
+                "transfer", path, len(content), hashlib.sha256(content).hexdigest(), "text/plain", f"log-{index}.txt"
+            )
+        with request_scope(owner_principal()):
+            return client_artifacts._commit_staged_sources(
+                served, source_schema=schema.load_source_schema(served), title="Harbour log",
+                staged=staged, outcomes=[None] * len(contents), source_fields={"source_type": "session"},
+            )["files"]
+
+    first, second = capture(b"tide at dawn\n", b"tide at dusk\n")
+    assert [first["outcome"], second["outcome"]] == ["stored", "stored"]
+    [again] = capture(b"tide at dawn\n")
+    assert again["state"] == "already_stored" and again["ref"] == first["ref"]
