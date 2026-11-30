@@ -655,7 +655,10 @@ def door_schema(door: str, operations: Sequence[DoorOp]) -> dict[str, Any]:
     writes = door == DOORS["write"]
     properties: dict[str, Any] = {
         "operation": {"type": "string", "enum": [op.name for op in operations],
-                      "description": "area.action; read_instructions(topic=<operation>) lists its fields."},
+                      "description": (
+                          "Which change to make, such as records.create." if writes
+                          else "Which read to run, such as records.describe."
+                      )},
         "arguments": {"type": "object", "description": "The operation's fields."},
     }
     if writes:
@@ -665,10 +668,9 @@ def door_schema(door: str, operations: Sequence[DoorOp]) -> dict[str, Any]:
 
 _DOOR_TEXT = {
     "read": ("Inspect memory",
-             "Read-only fallback for files, schema, governance, imports, maintenance, connections, reviews, "
-             "episodes, media, collections and plans."),
+             "Read what no other tool covers, such as files, schema, sharing rules, imports, connections, media, collections and plans. read_instructions gives an operation's arguments."),
     "write": ("Manage memory",
-              "Writes beyond the typed tools. Preview with the matching inspect_memory operation, if listed."),
+              "Change what no other tool covers, such as files, schema, sharing rules, imports, repairs, connections, media and the structure of collections and plans. Run the inspect_memory read of the same name first to see what will change."),
 }
 
 

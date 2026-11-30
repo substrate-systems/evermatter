@@ -419,8 +419,10 @@ class Importer:
     def _known_hashes(self) -> dict[str, frozenset[str]]:
         """The hashes that the store expects a file to hold at each path: manifest, page, binary.
 
-        A manifest row counts only beside its page. With no page it is an Evermatter removal in flight or
-        a page that the store lost, which ``judge`` tells apart, so the sweep settles the file.
+        A manifest row counts beside its page, or beside a queued intent at or from its path or a
+        hold: an Evermatter delete or move in flight, whose file the projector settles, so the sweep
+        need not read the store's facts for it again. With none of these the row is a page that the
+        store lost, which ``judge`` adopts, so the sweep settles the file.
         A decorated page's canonical hash also goes to ``judge`` in case its block needs recovery.
         """
         known: dict[str, set[str]] = defaultdict(set)
@@ -430,7 +432,10 @@ class Importer:
             for path, sha256, canonical_sha256 in view.connection.execute(
                 "SELECT m.path, m.sha256, CASE WHEN m.revision = p.revision THEN p.sha256 END "
                 "FROM store_manifest AS m LEFT JOIN store_pages AS p ON p.path = m.path "
-                "WHERE p.path IS NOT NULL OR m.path LIKE '%' || ?",
+                "WHERE p.path IS NOT NULL OR m.path LIKE '%' || ? "
+                "OR m.path IN (SELECT path FROM store_projection_queue) "
+                "OR m.path IN (SELECT from_path FROM store_projection_queue WHERE from_path IS NOT NULL) "
+                "OR m.path IN (SELECT path FROM store_held)",
                 (relationship_files.RELATIONS_FILE_SUFFIX,),
             ):
                 if canonical_sha256 is not None:

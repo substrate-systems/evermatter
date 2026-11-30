@@ -607,7 +607,7 @@ def read(
     from .governance import egress
 
     size, after = record_history._page_bounds(limit, continuation)
-    with store_read.request_snapshot(root):
+    with store_read.request_snapshot(root, holder="compiled_history"):
         current = commands.read_memory_stored(root, path=path)
         if not isinstance(current.get("content_hash"), str):
             raise ValueError("NOT_FOUND: page is unavailable")

@@ -299,9 +299,14 @@ def note_withheld_pages(command_name, result, vault_root):
         warming["components"] = sorted({*warming.get("components", ()), find._STORE_UNAVAILABLE_COMPONENT})
         return {**out, "warming": warming}
     if command_name == "activate_context" and isinstance(result, dict) and isinstance(result.get("generation"), dict):
-        from .. import activation_result, context_views
+        from .. import activation_result, context_views, recall_summary
 
         out = {**result, "generation": {**result["generation"], "collection_store": activation_result.UNAVAILABLE}}
+        # The stamp lands after the leaf's attach, so `limits` and `user_summary`
+        # are recomposed here.
+        recall_summary.attach(
+            out, empty_turn=out.get("user_summary") == recall_summary._ABSTAINED["empty_turn"]
+        )
         if "map" in out and isinstance(out.get("budget"), dict):
             out["budget"] = {**out["budget"], "serialized_chars": context_views.serialized_chars(out)}
         return out
@@ -891,8 +896,14 @@ def dispatch(
                     from .history import agent_history
 
                     result = record_governance.query_collection(vault_root, manifest, **args)
+                    output_format = args.get("output_format")
+                    if output_format is None:
+                        from .. import command_surface
+
+                        # Every caller but the MCP query_records seam keeps the rendered default.
+                        output_format = None if command_surface.serves_no_rendered() else "json"
                     projected = record_governance.project_query_result(
-                        result, manifest, output_format=args.get("output_format", "json"),
+                        result, manifest, output_format=output_format,
                         agent_history=agent_history(writer, manifest) if include_history else None,
                     )
                     # The ids go on before the projection is sealed: a sealed payload that changes is refused.

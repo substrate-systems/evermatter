@@ -208,7 +208,7 @@ def _archive_root(vault_root: Path, named: str | None) -> Path | None:
 
 def _plan(root: Path, archive: Path | None, recovering: bool) -> _Plan:
     # One store snapshot answers the page census and each original's state, so the plan names one revision.
-    with read.request_snapshot(root):
+    with read.request_snapshot(root, holder="capture_backfill"):
         return _read_plan(root, archive, recovering)
 
 

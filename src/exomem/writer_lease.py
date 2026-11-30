@@ -9950,7 +9950,8 @@ def invoke_command(
                         snapshot_scope.enter_context(vault_store_read.records_page_snapshot(injected[0],
                                                                                            detached.query_snapshot))
                     else:
-                        snapshot_scope.enter_context(vault_store_read.request_snapshot(injected[0], catch_up=True))
+                        snapshot_scope.enter_context(vault_store_read.request_snapshot(
+                            injected[0], catch_up=True, holder=command.name))
                 # Fixed phase labels carry timing only, never caller or vault data.
                 with body_meter as measured, call_spans.span("command.body", measured):
                     result = _invoke()

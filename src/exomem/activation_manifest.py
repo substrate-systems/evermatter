@@ -662,47 +662,47 @@ def _owner_local_classes(vault_root: Path, labels: Iterable[str]) -> dict[str, s
 
 
 def _eligible_candidates(vault_root: Path) -> list[ActivationCandidate]:
-    kb = managed_root(vault_root)
     candidates: list[ActivationCandidate] = []
     # The census is shared and never served, so it reads the owner's note types.
     census_types = note_types.Basis(vault_root, owner_local=True)
-    if kb.is_dir():
-        paths = sorted(
-            find_module._walk_md(kb),
-            key=lambda item: item.relative_to(vault_root).as_posix(),
+    # The store's pages in a store-mode vault, with no stat of a projected file; the walk of the
+    # Knowledge Base in file mode, and nothing when its folder is missing.
+    paths = sorted(
+        find_module._corpus_walk(vault_root, "kb"),
+        key=lambda item: item.relative_to(vault_root).as_posix(),
+    )
+    for path in paths:
+        rel_path = path.relative_to(vault_root).as_posix()
+        if access.access_tier(vault_root, rel_path) != access.TIER_READ_WRITE:
+            continue
+        try:
+            raw, _guard = read_guarded_text(vault_root, path)
+        except (OSError, UnicodeDecodeError, PathGuardError) as error:
+            raise ActivationManifestError(
+                "ACTIVATION_MANIFEST_PAGE_UNREADABLE",
+                f"could not read activation candidate {path}: {error}",
+            ) from error
+        frontmatter, body, _ = parse_frontmatter(raw)
+        page = find_module.ParsedPage(
+            path=path,
+            rel_path=rel_path,
+            frontmatter=frontmatter,
+            body=body,
+            title="",
+            mtime=0.0,
         )
-        for path in paths:
-            rel_path = path.relative_to(vault_root).as_posix()
-            if access.access_tier(vault_root, rel_path) != access.TIER_READ_WRITE:
-                continue
-            try:
-                raw, _guard = read_guarded_text(vault_root, path)
-            except (OSError, UnicodeDecodeError, PathGuardError) as error:
-                raise ActivationManifestError(
-                    "ACTIVATION_MANIFEST_PAGE_UNREADABLE",
-                    f"could not read activation candidate {path}: {error}",
-                ) from error
-            frontmatter, body, _ = parse_frontmatter(raw)
-            page = find_module.ParsedPage(
-                path=path,
+        if not activation.structurally_eligible(
+            vault_root, page, selects=note_types.compiled, type_basis=census_types
+        ):
+            continue
+        candidates.append(
+            ActivationCandidate(
                 rel_path=rel_path,
-                frontmatter=frontmatter,
-                body=body,
-                title="",
-                mtime=0.0,
+                source_hash=baseline_hash(raw, frontmatter),
+                normalized_id=normalize_id(frontmatter.get(ID_FIELD)),
+                status=recorded_status(frontmatter.get("status")),
             )
-            if not activation.structurally_eligible(
-                vault_root, page, selects=note_types.compiled, type_basis=census_types
-            ):
-                continue
-            candidates.append(
-                ActivationCandidate(
-                    rel_path=rel_path,
-                    source_hash=baseline_hash(raw, frontmatter),
-                    normalized_id=normalize_id(frontmatter.get(ID_FIELD)),
-                    status=recorded_status(frontmatter.get("status")),
-                )
-            )
+        )
     return candidates
 
 

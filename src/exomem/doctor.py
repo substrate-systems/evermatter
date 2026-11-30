@@ -3875,13 +3875,15 @@ def _check_latency() -> DoctorCheck:
             rows.extend(latency_watch.summarize(samples, now=now))
         except Exception:  # noqa: BLE001 - doctor reports unavailable sources independently
             sources[name] = {"failed_reads": 1, "population": "unavailable"}
-    # The process ring is a separate source, never joined to a persisted census.
-    try:
-        live = latency_watch.current()
-        rows.extend(live.verdicts(now=now))
-        sources["live-ring"] = {"population": "retained", "observation_failures": live.failures}
-    except Exception:  # noqa: BLE001 - one failed source cannot hide another
-        sources["live-ring"] = {"population": "unavailable", "observation_failures": 1}
+    # The process rings are separate sources, never joined to a persisted census or to each other:
+    # the calls' ring and the governed-write holds' ring.
+    for name, ring in (("live-ring", latency_watch.current), ("hold-ring", latency_watch.holds)):
+        try:
+            live = ring()
+            rows.extend(live.verdicts(now=now))
+            sources[name] = {"population": "retained", "observation_failures": live.failures}
+        except Exception:  # noqa: BLE001 - one failed source cannot hide another
+            sources[name] = {"population": "unavailable", "observation_failures": 1}
     details["sources"] = sources
     # Caller identities stay internal to the watch for bootstrap isolation.
     details["rows"] = [{key: value for key, value in row.items() if key != "client"} for row in rows]
