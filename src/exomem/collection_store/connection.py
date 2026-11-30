@@ -820,7 +820,8 @@ def _budgeted_reader(path, *, head: bool, oldest: int, checkpoint):
     checkpoint()
     # A first reader can meet a brief lock as it opens: another connection rebuilding the WAL index, or
     # the last one checkpointing as it closes. A Records read waits it out within its allowance.
-    wait_ms = int(min(BUSY_TIMEOUT_MS / 1000, checkpoint.remaining()) * 1000) if checkpoint.waits_for_store_locks else 0
+    allowance = max(0.0, min(BUSY_TIMEOUT_MS / 1000, checkpoint.remaining()))
+    wait_ms = int(allowance * 1000) if checkpoint.waits_for_store_locks else 0
     conn, version = _open_read_only(path, wait_ms, checkpoint=checkpoint)
     with closing(conn), checked_sql(conn, checkpoint, on_steps=checkpoint.store_sql_progress):
         if wait_ms:
