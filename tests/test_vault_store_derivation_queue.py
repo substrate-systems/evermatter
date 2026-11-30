@@ -520,7 +520,8 @@ def test_an_entity_created_before_the_upgrade_pass_reaches_every_note_naming_it(
 def test_a_name_walk_whose_page_keeps_failing_holds_back_no_other_walk(stored, writer, monkeypatch):  # noqa: F811
     """The step ran both walks in one transaction, and each failure set the same retry on both."""
     cobalt = "Knowledge Base/Entities/Libraries/Cobalt Registry.md"
-    failing = "Knowledge Base/Notes/Cobalt 00.md"
+    # The last page, which the first step of the walks leaves to the later steps.
+    failing = "Knowledge Base/Notes/Cobalt 20.md"
     name_amber_in_notes(writer, 21)
     write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "test", puts=tuple(
         write.PagePut(f"Knowledge Base/Notes/Cobalt {number:02}.md", b"---\ntype: insight\n---\n\nCobalt Registry replied.\n")
