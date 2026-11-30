@@ -2854,18 +2854,19 @@ def _plural(count: int, one: str, many: str) -> str:
     return one if count == 1 else many
 
 
-def _unsettled_sentence(names: list[str], own: int, own_failed: int, others: int) -> str:
+def _unsettled_sentence(names: list[str], own: int, own_failed: int, others: int, unmatched: int) -> str:
     sentences = []
     if own:
         from . import capabilities
 
-        listed = ", ".join(names)
-        if own > len(names):
+        # An older save outside the index is counted but not named.
+        listed = f": {', '.join(names)}" if names else ""
+        if names and own > len(names):
             listed += f" and {own - len(names)} more"
         route = capabilities.active_call_text("review_memory", {"mode": MODE})
         sentences.append(
-            f"{own} {_plural(own, 'save', 'saves')} from earlier {_plural(own, 'is', 'are')} not confirmed: "
-            f"{listed}. Check {_plural(own, 'it', 'them')} with {route} before you tell the user "
+            f"{own} {_plural(own, 'save', 'saves')} from earlier {_plural(own, 'is', 'are')} not confirmed{listed}. "
+            f"Check {_plural(own, 'it', 'them')} with {route} before you tell the user "
             f"{_plural(own, 'it is', 'they are')} saved."
         )
     if own_failed:
@@ -2875,6 +2876,12 @@ def _unsettled_sentence(names: list[str], own: int, own_failed: int, others: int
         sentences.append(
             f"{others} {_plural(others, 'save', 'saves')} from another login failed. Check "
             f"{_plural(others, 'it', 'them')} with `evermatter intake list` where Evermatter runs."
+        )
+    if unmatched:
+        sentences.append(
+            f"{unmatched} failed {_plural(unmatched, 'save', 'saves')} from an older sign-in "
+            f"{_plural(unmatched, 'is', 'are')} not matched to a login yet. Check "
+            f"{_plural(unmatched, 'it', 'them')} with `evermatter intake list` where Evermatter runs."
         )
     return " ".join(sentences)
 
@@ -2946,14 +2953,19 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
             all_failed = conn.execute(
                 "SELECT COALESCE(SUM(n), 0) FROM intake_receipt_counts WHERE state = ?", (FAILED,),
             ).fetchone()[0]
+            # Failures under this login's older access identifiers are its own once the issuer verified them;
+            # unresolved ones are neither its own nor another login's, and the coverage says so.
+            complete = write_intake_access.complete_coverage(conn, scopes)
+            older_own, older_unresolved = (0, 0) if complete else write_intake_access.older_failed_counts(conn, scopes)
+            own_failed += older_own
     except FileNotFoundError:
         return None
     except Exception:  # noqa: BLE001 - an unreadable intake is a visible unknown and never fails the reply
         log.debug("write intake could not read unsettled saves for a reply", exc_info=True)
         return dict(_UNKNOWN_UNSETTLED)
-    others = max(0, all_failed - own_failed)
+    others = max(0, all_failed - own_failed - older_unresolved)
     own = own_failed + own_queued
-    if not own and not others:
+    if not own and not others and not older_unresolved:
         return None
     # Failed saves first, newest first, then the saves that have waited longest.
     rows = (sorted(failed_rows, key=lambda row: -row["seq"]) + sorted(queued_rows, key=lambda row: row["seq"]))
@@ -2963,14 +2975,18 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
     block: dict[str, Any] = {
         "state": "ready",
         "summary": _unsettled_sentence([save.get("title") or save["command"] for save in saves], own, own_failed,
-                                       others),
+                                       others, older_unresolved),
         "saves": saves,
         "queued": own_queued,
         "failed": own_failed,
         "truncated": own > len(saves),
+        **_coverage(complete),
     }
     if others:
         block["other_logins_failed"] = others
+    if older_unresolved:
+        block["unmatched_failed"] = older_unresolved
+    if others or older_unresolved:
         block["next_step"] = "evermatter intake list"
     return block
 

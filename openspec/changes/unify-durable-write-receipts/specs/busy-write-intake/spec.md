@@ -196,7 +196,9 @@ Every recall reply and write reply to an owner caller whose saves may queue SHAL
 
 ### Requirement: Other owner logins see only a count of failed saves
 
-The `unsettled_writes` block of every verified login of the owner account SHALL give the number of failed saves that the owner's other logins sent and that are not dismissed. It SHALL carry no title, argument, reference or time of those saves. It SHALL name the owner's local `evermatter intake list` as the next step for them.
+The `unsettled_writes` block of every verified login of the owner account SHALL give the number of failed saves that the owner's other logins sent and that are not dismissed. It SHALL carry no title, argument, reference or time of those saves. It SHALL name the owner's local `evermatter intake list` as the next step for them. This count is read across the whole vault, which is safe only because the intake accepts saves from the owner alone (see "Only eligible saves are accepted"); a change that admits saves from another account SHALL scope this count first.
+
+A failed save under an older access identifier SHALL count as the caller's own once the issuer has matched that identifier to the caller's login. Until then it SHALL count apart as unmatched, as neither the caller's own nor another login's, with the same next step.
 
 #### Scenario: Another login of the owner sees only a count
 
@@ -325,6 +327,7 @@ A signed personal receipt SHALL be available only to its originating owner accou
 
 - **WHEN** a verified login's indexed results may omit older access identifiers
 - **THEN** lists, counts, and `unsettled_writes` mark their coverage partial and withhold queue position
+- **AND** `unsettled_writes` counts a failed save under an older access identifier that the issuer matched to the login as its own, never as another login's
 - **AND** a login with no older access identifier gets complete coverage and its queue position
 - **AND** the drainer can restore exact lookup after it verifies an older access identifier with the issuer
 - **AND** matching a reference starts no issuer lookup for that reference

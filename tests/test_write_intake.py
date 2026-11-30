@@ -3518,6 +3518,41 @@ def test_scope_backfill_resumes_with_a_queued_head_and_unavailable_alias_issuer(
     assert _pages_titled(vault, "Queued save 993") == []
 
 
+def test_a_refreshed_logins_own_older_failed_save_counts_as_its_own_with_partial_coverage(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Defect: a login's failed save from before its token refresh counted as another login's failure, and the
+    block did not say that its coverage was partial."""
+    _, holder = managers
+    earlier = replace(local_owner_principal(surface="mcp"), issuer_family="mcp-oauth:fixture",
+                      client_binding=ClientBinding("https://issuer.invalid", "client-one"),
+                      origin_session=OriginSessionBinding("earlier-access", "1", "mcp"))
+    refreshed = replace(earlier, origin_session=OriginSessionBinding("refreshed-access", "1", "mcp"))
+    monkeypatch.setattr(auth_sessions, "origin_login_state_sync",
+                        lambda _who, **_kwargs: auth_sessions.OriginLogin.VALID)
+    monkeypatch.setattr(auth_sessions, "current_receipt_family", {refreshed: "family-a"}.get)
+    monkeypatch.setattr(auth_sessions, "legacy_receipt_family",
+                        lambda _who: (auth_sessions.OriginLogin.VALID, "family-a"))
+    claim_head = write_intake._claim_head
+    monkeypatch.setattr(write_intake, "_claim_head", lambda _root: 0.05)
+    remember = _command("remember")
+    with _Hold(holder, vault):
+        _send(remember, vault, _remember_kwargs(vault, 981), principal=earlier)
+    write_intake._finish_failed(vault, claim_head(vault), "FIXTURE_REFUSAL", {"committed": False})
+    deadline = time.monotonic() + _LAND_SECONDS
+    while True:
+        with write_intake._store(vault, mode="read") as database:
+            if database.execute("SELECT 1 FROM intake_legacy_aliases WHERE done = 1").fetchone() is not None:
+                break
+        assert time.monotonic() < deadline, "the issuer never matched the older access identifier to the login"
+        time.sleep(0.1)
+
+    block = _send(remember, vault, _remember_kwargs(vault, 982), principal=refreshed)["unsettled_writes"]
+    assert (block["failed"], block["coverage"]) == (1, "partial")
+    assert "other_logins_failed" not in block
+    assert "1 save from earlier is not confirmed." in block["summary"]
+
+
 def test_a_replay_that_stopped_before_its_commit_gate_lands_once_under_a_fresh_identity(
     vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch
 ) -> None:

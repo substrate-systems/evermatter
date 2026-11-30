@@ -335,13 +335,42 @@ def complete_coverage(conn: sqlite3.Connection, allowed: Scopes) -> bool:
     if allowed is None or len(allowed) < 2:
         return True
     family, access = allowed
-    binding = json.dumps(json.loads(access)[:-1], ensure_ascii=False, separators=(",", ":"))
-    # Every access scope of this binding starts with the binding list and a comma. "-" follows "," in byte order.
-    first, after = binding[:-1] + ",", binding[:-1] + "-"
+    first, after = _binding_range(access)
     return conn.execute(
         "SELECT 1 FROM intake_legacy_aliases WHERE access_scope >= ? AND access_scope < ? AND access_scope != ? "
         "AND (done = 0 OR family_scope = ?) LIMIT 1", (first, after, access, family),
     ).fetchone() is None
+
+
+def older_failed_counts(conn: sqlite3.Connection, allowed: Scopes) -> tuple[int, int]:
+    """Failed saves under this client binding's older access identifiers: (verified as this login, unresolved).
+
+    The same aliases that make `complete_coverage` partial: an alias the issuer resolved to this login's
+    family is this login's own, and an unresolved one may belong to this login or another.
+    """
+    if allowed is None or len(allowed) < 2:
+        return 0, 0
+    family, access = allowed
+    first, after = _binding_range(access)
+    own = unresolved = 0
+    for done, n in conn.execute(
+        "SELECT alias.done, counts.n FROM intake_legacy_aliases AS alias JOIN intake_receipt_counts AS counts "
+        "ON counts.scope = alias.access_scope AND counts.state = 'failed' "
+        "WHERE alias.access_scope >= ? AND alias.access_scope < ? AND alias.access_scope != ? "
+        "AND (alias.done = 0 OR alias.family_scope = ?)", (first, after, access, family),
+    ):
+        if done:
+            own += n
+        else:
+            unresolved += n
+    return own, unresolved
+
+
+def _binding_range(access: str) -> tuple[str, str]:
+    """The key range that holds every access scope of this access scope's client binding."""
+    binding = json.dumps(json.loads(access)[:-1], ensure_ascii=False, separators=(",", ":"))
+    # Every access scope of this binding starts with the binding list and a comma. "-" follows "," in byte order.
+    return binding[:-1] + ",", binding[:-1] + "-"
 
 
 def row_matches(row: sqlite3.Row, allowed: Scopes, *, prior_login=None) -> bool:
