@@ -75,9 +75,15 @@ def test_a_keyed_save_refused_after_its_caller_left_is_kept_at_the_claim_site(se
     assert row["command"] == "record_memory"
     assert row["arguments"]["item"] == {"title": "Late refused"}
     assert row["attempts"] == 1
-    # The claim was deleted with its request, and no claim anywhere still holds an input.
-    with service.manager.idempotency._connect() as conn:  # noqa: SLF001
-        assert conn.execute("SELECT COUNT(*) FROM mutations WHERE arguments IS NOT NULL").fetchone()[0] == 0
+    # The row is written before the claim is deleted, so wait for the delete: no claim keeps an input afterwards.
+    pause = threading.Event()
+    for _ in range(100):
+        with service.manager.idempotency._connect() as conn:  # noqa: SLF001
+            held = conn.execute("SELECT COUNT(*) FROM mutations WHERE arguments IS NOT NULL").fetchone()[0]
+        if held == 0:
+            break
+        pause.wait(0.1)
+    assert held == 0
 
 
 def test_an_unkeyed_save_refused_after_its_caller_left_is_kept_by_the_completion_hook(service, monkeypatch) -> None:
