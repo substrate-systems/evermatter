@@ -70,6 +70,7 @@ from exomem import find as find_module
 from exomem import vault as vault_module
 from exomem.cli_ops import OpError
 from exomem.epistemic_graph import EpistemicGraphIndex
+from exomem.vault_store import name_mention_pass
 
 PAGE_A = "Knowledge Base/Notes/Insights/queue-a.md"
 PAGE_B = "Knowledge Base/Notes/Insights/queue-b.md"
@@ -1284,15 +1285,14 @@ def test_a_name_that_another_entity_takes_keeps_the_spellings_of_its_running_wal
     graph = EpistemicGraphIndex(vault)
     graph.rebuild_all()
 
-    def walks() -> dict[str, tuple[str, list[str]]]:
+    def walk(key: str) -> tuple[list[str], list[str]] | None:
         with closing(sqlite3.connect(graph.path)) as conn:
-            return {key: (path, json.loads(spellings)) for key, path, spellings in conn.execute(
-                "SELECT name_key, path, spellings FROM graph_name_mention_pass"
-            )}
+            found = name_mention_pass.for_keys(conn, [key])
+        return (sorted(found[0].paths), sorted(found[0].spellings)) if found else None
 
     _write_without_graph_repair(vault, monkeypatch, {mercury: entity.format(title="Quicksilver")})
     index_sync.drain_graph_work(vault)
-    assert walks()["mercury"] == (mercury, ["Mercury"])
+    assert walk("mercury") == ([mercury], ["Mercury"])
 
     # The new Entity drains alone while the renamed one's walk still runs.
     _write_without_graph_repair(vault, monkeypatch, {
@@ -1301,7 +1301,7 @@ def test_a_name_that_another_entity_takes_keeps_the_spellings_of_its_running_wal
     graph.drain_paths([vault / probe])
 
     # Store mode restarts a key the same way: pages after the earlier position may still hold its spellings.
-    assert walks().get("mercury") == (probe, ["MERCURY", "Mercury"])
+    assert walk("mercury") == ([mercury, probe], ["MERCURY", "Mercury"])
 
 
 def test_a_new_name_rederives_no_page_that_only_holds_it_in_another_case(

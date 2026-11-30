@@ -28,6 +28,8 @@ if TYPE_CHECKING:
     from ..name_mentions import NameIndex
 
 TABLE = "graph_name_mention_pass"
+#: Every Entity whose change started or restarted a walk, one row each.
+ENTITIES = "graph_name_mention_pass_entities"
 
 #: The index probes, and the pages re-derived, in one step.
 NAME_MENTION_BATCH = 20
@@ -43,14 +45,15 @@ SCAN = "scan:"
 #: The store's Entity name generation: a new value whenever a commit may change the Entity names.
 ENTITY_NAMES = "vault_store_entity_names"
 
-_WALK_COLUMNS = "name_key, path, phase, after, attempts, retry_at, spellings"
+_WALK_COLUMNS = "name_key, phase, after, attempts, retry_at, spellings"
 
 
 @dataclass(frozen=True, slots=True)
 class Walk:
     name_key: str
-    #: The Entity whose change started the walk. File mode keeps its receipt queued until the walk ends.
-    path: str
+    #: Every Entity whose change started or restarted the walk. File mode keeps their receipts queued
+    #: until the walk ends, and a restricted reader hears of the walk when it may see any of them.
+    paths: frozenset[str]
     phase: int = RECORDED
     after: str = ""
     attempts: int = 0
@@ -76,12 +79,17 @@ class Candidates(Protocol):
 def create_schema(conn: Connection) -> None:
     conn.execute(f"""
         CREATE TABLE IF NOT EXISTS {TABLE} (
-            name_key TEXT PRIMARY KEY, path TEXT NOT NULL, phase INTEGER NOT NULL,
+            name_key TEXT PRIMARY KEY, phase INTEGER NOT NULL,
             after TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, retry_at TEXT,
             spellings TEXT NOT NULL DEFAULT '[]'
         )
     """)
-    conn.execute(f"CREATE INDEX IF NOT EXISTS {TABLE}_path ON {TABLE}(path)")
+    conn.execute(f"""
+        CREATE TABLE IF NOT EXISTS {ENTITIES} (
+            path TEXT NOT NULL, name_key TEXT NOT NULL, PRIMARY KEY (path, name_key)
+        ) WITHOUT ROWID
+    """)
+    conn.execute(f"CREATE INDEX IF NOT EXISTS {ENTITIES}_key ON {ENTITIES}(name_key)")
 
 
 def present(conn: Connection) -> bool:
@@ -91,20 +99,28 @@ def present(conn: Connection) -> bool:
 def _walks(conn: Connection, where: str, parameters: tuple, *, limit: int = -1) -> list[Walk]:
     try:
         rows = conn.execute(
-            f"SELECT {_WALK_COLUMNS} FROM {TABLE} WHERE {where} ORDER BY name_key LIMIT ?", (*parameters, limit),
+            f"SELECT {_WALK_COLUMNS}, (SELECT json_group_array(entity.path) FROM {ENTITIES} entity "
+            f"WHERE entity.name_key = walk.name_key) FROM {TABLE} walk WHERE {where} ORDER BY name_key LIMIT ?",
+            (*parameters, limit),
         ).fetchall()
     except OperationalError:
         if present(conn):
             raise
         return []  # The owner upgrade has not created the table yet.
-    return [Walk(*row[:-1], frozenset(json.loads(row[-1]))) for row in rows]
+    return [
+        Walk(key, frozenset(json.loads(paths)), phase, after, attempts, retry_at, frozenset(json.loads(spellings)))
+        for key, phase, after, attempts, retry_at, spellings, paths in rows
+    ]
 
 
 def for_paths(conn: Connection, paths: Sequence[str]) -> list[Walk]:
-    """The walks that the changes of these Entities started."""
+    """The walks that the changes of these Entities started or restarted."""
     if not paths:
         return []
-    return _walks(conn, "path IN (SELECT value FROM json_each(?))", (json.dumps(list(paths)),))
+    return _walks(
+        conn, f"name_key IN (SELECT name_key FROM {ENTITIES} WHERE path IN (SELECT value FROM json_each(?)))",
+        (json.dumps(list(paths)),),
+    )
 
 
 def for_keys(conn: Connection, keys: Sequence[str]) -> list[Walk]:
@@ -146,15 +162,19 @@ def restarted(walks: Sequence[Walk], changed: Mapping[str, Mapping[str, Collecti
     """``walks`` with each changed key of an Entity started again; a key that did not change keeps its progress.
 
     ``changed`` maps each Entity to its changed keys and their spellings (``name_mentions.changed_spellings``).
-    A key started again keeps the spellings of its earlier walk: pages after that walk's position may
-    still hold them.
+    A key started again keeps the spellings and the Entities of its earlier walk: pages after that
+    walk's position may still hold those spellings, and a reader who may see one of those Entities
+    still hears of the walk.
     """
     held = {walk.name_key: walk for walk in walks}
     fresh: dict[str, Walk] = {}
     for path, keys in sorted(changed.items()):
         for key, spellings in sorted(keys.items()):
             earlier = fresh.get(key) or held.get(key)
-            fresh[key] = Walk(key, path, spellings=frozenset(spellings) | (earlier.spellings if earlier else frozenset()))
+            fresh[key] = Walk(
+                key, frozenset({path}) | (earlier.paths if earlier else frozenset()),
+                spellings=frozenset(spellings) | (earlier.spellings if earlier else frozenset()),
+            )
     kept = [walk for walk in walks if walk.name_key not in fresh]
     return sorted((*kept, *fresh.values()), key=lambda walk: walk.name_key)
 
@@ -186,11 +206,17 @@ def continuing(
 def store(conn: Connection, remaining: Sequence[Walk], ended: Sequence[Walk]) -> None:
     """Record the walks that continue, and drop the ones that ended, in the caller's transaction."""
     conn.executemany(
-        f"INSERT OR REPLACE INTO {TABLE}({_WALK_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?)",
-        [(walk.name_key, walk.path, walk.phase, walk.after, walk.attempts, walk.retry_at,
+        f"INSERT OR REPLACE INTO {TABLE}({_WALK_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?)",
+        [(walk.name_key, walk.phase, walk.after, walk.attempts, walk.retry_at,
           json.dumps(sorted(walk.spellings))) for walk in remaining],
     )
-    conn.executemany(f"DELETE FROM {TABLE} WHERE name_key = ?", [(walk.name_key,) for walk in ended])
+    # A walk's Entities only grow while it runs, so a continuing walk adds rows and removes none.
+    conn.executemany(
+        f"INSERT OR IGNORE INTO {ENTITIES}(path, name_key) VALUES (?, ?)",
+        [(path, walk.name_key) for walk in remaining for path in sorted(walk.paths)],
+    )
+    for table in (TABLE, ENTITIES):
+        conn.executemany(f"DELETE FROM {table} WHERE name_key = ?", [(walk.name_key,) for walk in ended])
 
 
 def record_failure(conn: Connection, keys: Sequence[str], retry_at: Callable[[int], str]) -> None:

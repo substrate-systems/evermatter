@@ -312,6 +312,7 @@ def test_an_entity_created_before_the_upgrade_pass_reaches_every_note_naming_it(
     name_amber_in_notes(writer, 1)
     with writer.handle.transaction() as tx:
         tx.execute("DROP TABLE graph_name_mention_pass")
+        tx.execute("DROP TABLE graph_name_mention_pass_entities")
         tx.execute("UPDATE store_meta SET value = '10' WHERE key = ?", (rederive.OWNER_SCHEMA,))
     write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "test", puts=(write.PagePut(AMBER, AMBER_TEXT),)))
     write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "test", puts=(write.PagePut(

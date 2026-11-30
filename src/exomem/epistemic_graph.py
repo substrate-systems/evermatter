@@ -10213,8 +10213,8 @@ class EpistemicGraphIndex:
             withheld: str | None = None
             coverage: _DrainCoverage | None = None
             moved_coverage: set[str] = set()
-            # The Entities whose name walks continue keep their receipts queued; reads serve meanwhile.
-            pending_names = {walk.path for walk in name_walks[0]}
+            # The drained Entities whose name walks continue keep their receipts queued; reads serve meanwhile.
+            pending_names = {path for walk in name_walks[0] for path in walk.paths} & widened
 
             def retirable() -> dict[str, int]:
                 return {
@@ -10273,7 +10273,7 @@ class EpistemicGraphIndex:
                     withheld = "checkpoint_paths"
                 if target_topology != stored_topology:
                     self._write_resolver_topology(conn, target_topology)
-                if any(walk.path not in repaired for walk in (*name_walks[0], *name_walks[1])):
+                if any(not walk.paths & repaired for walk in (*name_walks[0], *name_walks[1])):
                     raise _DrainPublicationMoved("entity_name_source_uncovered")
                 name_mention_pass.store(conn, *name_walks)
                 if withheld is not None:
@@ -10541,7 +10541,7 @@ class EpistemicGraphIndex:
 
         The status is ``pending`` while a name walk for one of the Entity's names, or one that its
         own change started, still runs or has failed: the mentions served are those found so far.
-        A restricted reader hears that only for walks that a page it may see started.
+        A restricted reader hears that only for walks that an Entity it may see started or restarted.
         """
         from . import request_budget
         from .vault_store import read as store_read
@@ -10564,8 +10564,8 @@ class EpistemicGraphIndex:
                 target = _file_key(path)
                 walks = self._entity_name_walks(conn, path)
                 if pinned:
-                    view.admit(walk.path for walk in walks)
-                if any(reader is None or view.allowed(walk.path) for walk in walks):
+                    view.admit(path for walk in walks for path in walk.paths)
+                if any(reader is None or any(map(view.allowed, walk.paths)) for walk in walks):
                     status = "pending"
                 while True:
                     request_budget.checkpoint()

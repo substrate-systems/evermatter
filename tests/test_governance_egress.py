@@ -4018,12 +4018,45 @@ def test_a_withheld_entitys_name_walk_tells_a_restricted_reader_nothing(vault: P
     index.rebuild_all()
     # The alias walk has not finished: its row still waits in the graph's walk table.
     with closing(sqlite3.connect(index.path)) as conn, conn:
-        name_mention_pass.store(conn, [name_mention_pass.Walk("flint registry", withheld)], ())
+        name_mention_pass.store(conn, [name_mention_pass.Walk("flint registry", frozenset({withheld}))], ())
 
     owner = _inbound(vault, entity, owner_principal())["derived_mentions"]
     assert owner["status"] == "pending"
     restricted = _inbound(vault, entity, _external())["derived_mentions"]
     assert restricted == {"status": "partial", "mentions": []}
+
+
+def test_a_withheld_entity_that_restarts_a_visible_entitys_walk_tells_a_restricted_reader_nothing(
+    vault: Path,
+) -> None:
+    """A withheld Entity that takes the key of a visible Entity's running walk restarts that walk.
+    The restart handed the walk to the withheld Entity alone, so the reader's status changed."""
+    from exomem import epistemic_graph
+    from exomem.vault_store import name_mention_pass
+
+    entity = "Knowledge Base/Entities/Libraries/Flint Registry.md"
+    withheld = "Knowledge Base/Entities/Organizations/Quarry Office.md"
+    for path, text in {
+        entity: "---\ntitle: Flint Registry\ntype: entity\nentity_type: library\nstatus: active\n---\n",
+        withheld: "---\ntitle: Quarry Office\ntype: entity\nentity_type: organization\nstatus: active\n---\n",
+    }.items():
+        (vault / path).parent.mkdir(parents=True, exist_ok=True)
+        (vault / path).write_text(text, encoding="utf-8")
+    write_scope(vault, paths="Entities/Organizations/**")
+    write_rule(vault, ceiling=egress.LEVEL_NONE)
+    _reset_caches()
+    index = epistemic_graph.EpistemicGraphIndex(vault)
+    index.rebuild_all()
+    with closing(sqlite3.connect(index.path)) as conn, conn:
+        name_mention_pass.store(conn, [name_mention_pass.Walk("flint registry", frozenset({entity}))], ())
+    before = _inbound(vault, entity, _external())["derived_mentions"]
+
+    # The withheld Entity takes the name as an alias; its refresh restarts the key's walk.
+    with closing(sqlite3.connect(index.path)) as conn, conn:
+        name_mention_pass.restart(conn, {withheld: {"flint registry": {"Flint Registry"}}})
+
+    assert before["status"] == "pending"
+    assert _inbound(vault, entity, _external())["derived_mentions"] == before
 
 
 def test_restricted_neighbours_keep_a_name_mention_beside_withheld_homonyms(vault: Path) -> None:

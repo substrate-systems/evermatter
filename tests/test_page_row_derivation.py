@@ -201,7 +201,7 @@ def test_large_alias_edit_yields_even_when_names_match_no_pages(tmp_path: Path) 
     conn = sqlite3.connect(":memory:")
     epistemic_graph.create_row_schema(conn, publication=False)
     lexstore.create_catalogue_schema(conn)
-    walks = [name_mention_pass.Walk(f"generated alias {i}", HARBOUR) for i in range(500)]
+    walks = [name_mention_pass.Walk(f"generated alias {i}", frozenset({HARBOUR})) for i in range(500)]
     lookups = []
     conn.set_trace_callback(lookups.append)
 
@@ -243,7 +243,7 @@ def test_name_walks_without_an_index_share_one_scan() -> None:
     texts = {f"Notes/{number:02}.md": "The reed bed and the willow tree." for number in range(30)}
     texts.update({"Notes/07.md": "Reed Harbour opened.", "Notes/19.md": "Willow replied."})
     pages = _Pages(texts)
-    walks = [name_mention_pass.Walk(key, "E/Reed.md", phase=name_mention_pass.CANDIDATES)
+    walks = [name_mention_pass.Walk(key, frozenset({"E/Reed.md"}), phase=name_mention_pass.CANDIDATES)
              for key in ("reed", "reed harbour", "willow")]
 
     found, remaining, ended = name_mention_pass.advance(
