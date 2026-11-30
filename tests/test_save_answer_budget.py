@@ -243,7 +243,7 @@ def test_early_receipts_mode_keeps_its_queued_receipt_outside_the_budget(
     _writer, holder = managers
     caller, retry = test_write_intake._remote_owner(tmp_path, monkeypatch)  # noqa: SLF001
     monkeypatch.setenv("EXOMEM_EARLY_WRITE_RECEIPTS", "1")
-    page = "Knowledge Base/Notes/Insights/early-receipt-outside-the-budget.md"
+    page = "Knowledge Base/Notes/Insights/percentage-based-feature-flag-rollout.md"
     save = {"path": page, "operation": "add", "category": "operating_constraint", "content": "Receipted before dispatch"}
     with _Hold(holder, vault):
         deadline = time.monotonic() + 10
