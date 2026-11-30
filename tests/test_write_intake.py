@@ -38,6 +38,7 @@ from test_planning_mutation import _manifest as planning_manifest
 from exomem import (
     auth_sessions,
     call_ledger,
+    capabilities,
     client_artifacts,
     cloud_cell,
     cloud_origin,
@@ -910,6 +911,30 @@ def _unsettled_refs(reply: dict) -> list[str]:
     return [save["ref"] for save in reply.get("unsettled_writes", {}).get("saves", [])]
 
 
+def test_an_untitled_unsettled_save_is_named_by_the_tool_the_caller_sees(vault: Path, managers, drainer) -> None:
+    """Defect: the block's summary named an untitled save by its public tool, but `saves[].command` gave the internal
+    command name, which no tool list on that surface shows."""
+    _writer, holder = managers
+    page = "Knowledge Base/Notes/Insights/percentage-based-feature-flag-rollout.md"
+    listed = capabilities.ActiveSurfaceDescriptor(
+        surface="mcp", profile="product", tier2_enabled=True, product_commands=("create_note", "edit_note"),
+        tool_shape="public")
+    with _Hold(holder, vault):
+        ref = _send(_command("edit_memory"), vault, {
+            "path": page, "why": "A source corrected the cohort steps.",
+            "operation": {"kind": "replace_string", "old_string": "1%, 5%, 25%, 100%",
+                          "new_string": "1%, 10%, 50%, 100%"},
+        })["queued_write"]["ref"]
+        time.sleep(0.4)  # longer than the intake wait
+        with capabilities.active_surface(listed):
+            waiting = _send(_command("remember"), vault, _remember_kwargs(vault, 43), scope="principal:session-c")
+    (save,) = [save for save in waiting["unsettled_writes"]["saves"] if save["ref"] == ref]
+    assert save["command"] == "edit_note"
+    assert "untitled (edit_note)" in waiting["user_summary"]
+    _wait_for_state(vault, ref, "applied")
+    _wait_for_state(vault, waiting["queued_write"]["ref"], "applied")
+
+
 def test_unsettled_saves_stay_on_every_reply_until_they_settle(vault: Path, managers, drainer, monkeypatch) -> None:
     # A notice named once was lost with a reply that never arrived. Every later reply of the login
     # must name a save that is still queued or failed, until it is applied or the owner dismisses it.
@@ -1550,6 +1575,38 @@ def test_a_record_call_with_arguments_its_action_refuses_behind_the_queue_is_nev
     assert [item["ref"] for item in write_intake.read(vault)["items"]] == [first["queued_write"]["ref"]]
     paused.set()
     _wait_for_state(vault, first["queued_write"]["ref"], "applied")
+
+
+@pytest.mark.parametrize(("command", "call", "refusal"), [
+    ("record_memory", {"action": "update", "collection": "Reading list", "item_id": "row-1",
+                       "expected_item_version": "v1", "changes": {"status": "read"}, "why": "mark it read"},
+     "item_id applies to update, retract or history and replaces item_key and both guards"),
+    ("record_memory", {"action": "update", "collection": "Reading list", "item_key": "row-1",
+                       "changes": {"status": "read"}, "why": "mark it read"},
+     "update requires item_id, or item_key with expected_container_hash and expected_item_version"),
+    ("plan_memory", {"action": "update", "collection": "Release plan", "item_id": "item-1", "plan_id": "P-1",
+                     "changes": {"priority": "high"}, "why": "raise it"},
+     "item_id applies to update and triage and replaces plan_id and both guards"),
+    ("plan_memory", {"action": "update", "collection": "Release plan", "plan_id": "P-1",
+                     "changes": {"priority": "high"}, "why": "raise it"},
+     "update and triage need item_id, or plan_id with both guards; missing: expected_container_hash, "
+     "expected_item_version"),
+], ids=["record-id-beside-a-guard", "record-key-without-guards", "plan-id-beside-the-key", "plan-key-without-guards"])
+def test_a_row_update_whose_row_selector_its_command_refuses_behind_the_queue_is_never_queued(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch, command: str, call: dict, refusal: str,
+) -> None:
+    """Defect: an edit by item_id that the command refuses came back queued and failed only at its replay. How an update
+    names its row is the request's alone, so the refusal reads no page and comes before the save queues."""
+    _writer, holder = managers
+    first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
+    try:
+        with pytest.raises(OpError) as refused:
+            _send(_command(command), vault, call, scope="principal:session-b")
+        assert refusal in refused.value.message
+        assert [item["ref"] for item in write_intake.read(vault)["items"]] == [first]
+    finally:
+        paused.set()
+    _wait_for_state(vault, first, "applied")
 
 
 def test_a_record_call_its_arguments_refuse_is_still_refused_when_the_egress_filter_faults(

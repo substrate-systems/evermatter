@@ -5345,6 +5345,45 @@ def test_a_records_query_that_finds_no_link_index_warms_it_for_the_next_one(serv
     assert "unresolved_links" not in warm
 
 
+def test_a_row_edit_commits_when_the_collection_views_are_written_again_while_it_reads_its_sources(
+        original_service, monkeypatch):
+    """Defect: a queued Records edit failed COLLECTION_STORE_INPUT_CHANGED, "record dependency basis changed", only
+    because earlier queued edits of other rows had committed. Their publication wrote the collection's own pages again
+    while this edit read the Source its row cites, and the edit compared those pages as if they were its own."""
+    from exomem import provenance
+    from exomem.collection_store import record_inputs
+
+    service, reference, _original, expected, _source_path = original_service
+    root = service.root
+    body = provenance.encode_origin({"inputs": {"original": {"representation": "original",
+        "reference": reference, "version": hashlib.sha256(expected).hexdigest(), "size": len(expected)}},
+        "assessments": [], "bindings": []}) + "\nRetain the observation.\n"
+    for title in ("First observation", "Second observation"):
+        call(root, "record_memory", action="append", collection=CID, item={"title": title}, body=body,
+             why="retain the observation")
+    row = next(row for row in call(root, "record_memory", action="query", collection=CID)["rows"]
+               if row["title"] == "Second observation")
+    acquire, published = record_inputs.acquire, []
+
+    def publish_the_collection_pages_while_acquiring(*args, **kwargs):
+        acquire(*args, **kwargs)
+        # The collection page and its summary view: pages of the whole collection, never this row's own.
+        for page in sorted((root / "Knowledge Base/Records/Work").rglob("_*.md")):
+            # Another row's publication installs the same page anew: equal bytes in a new file.
+            staged = page.with_name(f".{page.name}.publishing")
+            staged.write_bytes(page.read_bytes())
+            os.replace(staged, page)
+            published.append(page.name)
+
+    monkeypatch.setattr(record_inputs, "acquire", publish_the_collection_pages_while_acquiring)
+    receipt = call(root, "record_memory", action="update", collection=CID, item_id=row["id"], changes={"count": 2},
+                   why="count the observation")
+    assert published
+    assert receipt["outcome"] == "committed", receipt
+    rows = call(root, "record_memory", action="query", collection=CID)["rows"]
+    assert {row["title"]: row.get("count") for row in rows}["Second observation"] == 2
+
+
 def test_a_write_that_records_source_dependencies_waits_for_a_read_beside_the_store_thread(original_service, monkeypatch):
     """A read beside the store thread borrows the store while it reads; a Source write waits for it to return.
 
