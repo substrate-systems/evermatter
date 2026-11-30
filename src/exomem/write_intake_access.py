@@ -660,10 +660,23 @@ def _install_scope_schema(conn: sqlite3.Connection) -> None:
                  "AND seq != OLD.seq); DELETE FROM intake_scoped_receipts WHERE seq = OLD.seq; END")
     conn.execute(f"CREATE TRIGGER intake_project_update AFTER UPDATE OF state, named_at, principal, origin, "
                  f"accepted_at, finished_at, origin_ttl, error_code, commit_reached ON intake "
-                 f"BEGIN {projection} ON CONFLICT(seq) DO UPDATE SET "
-                 "receipt_scope=excluded.receipt_scope, origin=excluded.origin, state=excluded.state, "
-                 "alias_scope=excluded.alias_scope, named_at=excluded.named_at, finished_at=excluded.finished_at, "
-                 "accepted_at=excluded.accepted_at, expires_at=excluded.expires_at; END")
+                 f"BEGIN {_upsert_projection()}; END")
+    follow_sequence_moves(conn)
+
+
+def _upsert_projection() -> str:
+    return (f"INSERT INTO intake_scoped_receipts VALUES ({_project('NEW')}) ON CONFLICT(seq) DO UPDATE SET "
+            "receipt_scope=excluded.receipt_scope, origin=excluded.origin, state=excluded.state, "
+            "alias_scope=excluded.alias_scope, named_at=excluded.named_at, finished_at=excluded.finished_at, "
+            "accepted_at=excluded.accepted_at, expires_at=excluded.expires_at")
+
+
+def follow_sequence_moves(conn: sqlite3.Connection) -> None:
+    """Move a save's projected row with its seq; a store projected before this trigger gains it here."""
+    if _scope_schema_exists(conn):
+        conn.execute("CREATE TRIGGER IF NOT EXISTS intake_project_sequence AFTER UPDATE OF seq ON intake "
+                     "WHEN NEW.seq IS NOT OLD.seq BEGIN DELETE FROM intake_scoped_receipts WHERE seq = OLD.seq; "
+                     f"{_upsert_projection()}; END")
 
 
 def ensure_index(conn: sqlite3.Connection) -> bool:

@@ -411,6 +411,11 @@ def _add_titles(conn: sqlite3.Connection) -> None:
     # Older writers delete rows too; the trigger keeps the titles in step with them.
     conn.execute("CREATE TRIGGER intake_titles_drop AFTER DELETE ON intake "
                  "BEGIN DELETE FROM intake_titles WHERE seq = OLD.seq; END")
+    conn.execute(_TITLES_FOLLOW_SEQUENCE)
+
+
+_TITLES_FOLLOW_SEQUENCE = ("CREATE TRIGGER IF NOT EXISTS intake_titles_sequence AFTER UPDATE OF seq ON intake "
+                           "BEGIN UPDATE intake_titles SET seq = NEW.seq WHERE seq = OLD.seq; END")
 
 
 def _add_declaration_marker(conn: sqlite3.Connection) -> None:
@@ -427,13 +432,23 @@ def _add_declaration_marker(conn: sqlite3.Connection) -> None:
     # A legacy save may change a declaration. The primary-key seek covers all legacy saves at once.
     conn.execute("INSERT INTO intake_declaration_state VALUES (1, COALESCE((SELECT MAX(seq) FROM intake), 0))")
     # Older writers run this trigger too. Their omitted column is NULL and must count as a possible change.
-    conn.execute("""
-        CREATE TRIGGER intake_declaration_on_insert AFTER INSERT ON intake
-        WHEN NEW.declaration_change IS NOT 0
-        BEGIN
-            UPDATE intake_declaration_state SET last_seq = MAX(last_seq, NEW.seq) WHERE id = 1;
-        END
-    """)
+    conn.execute(_declaration_marker_trigger("intake_declaration_on_insert", "INSERT"))
+    conn.execute(_declaration_marker_trigger("intake_declaration_on_move", "UPDATE OF seq"))
+
+
+def _declaration_marker_trigger(name: str, event: str) -> str:
+    """A save that may change a declaration moves the marker to its seq, when it is added or moves to the tail."""
+    return (f"CREATE TRIGGER IF NOT EXISTS {name} AFTER {event} ON intake WHEN NEW.declaration_change IS NOT 0 "
+            "BEGIN UPDATE intake_declaration_state SET last_seq = MAX(last_seq, NEW.seq) WHERE id = 1; END")
+
+
+def _follow_sequence_moves(conn: sqlite3.Connection) -> None:
+    """Keep each seq-keyed side table in step when a save's seq moves; a store from before these triggers gains them."""
+    write_intake_access.follow_sequence_moves(conn)
+    if _has_table(conn, "intake_titles"):
+        conn.execute(_TITLES_FOLLOW_SEQUENCE)
+    if _has_table(conn, "intake_declaration_state"):
+        conn.execute(_declaration_marker_trigger("intake_declaration_on_move", "UPDATE OF seq"))
 
 
 # --------------------------------------------------------------------------- identity and eligibility
@@ -1781,8 +1796,7 @@ def _requeue_at_tail(conn: sqlite3.Connection, intake_id: str, origin: str | Non
     """Queue a gave-up save with no effect again at the tail of the queue; False once it no longer qualifies.
 
     At its old place it would become the head again and hold every save behind it for another head wait.
-    `seq` is both the queue order and the key that the scope projection, the stored title and the declaration
-    marker follow. An insert keeps each in step through triggers, so this move keeps each in step here.
+    `seq` is both the queue order and the key of the side tables, whose triggers follow the move.
     """
     row = conn.execute(
         "SELECT seq FROM intake WHERE id = ? AND origin = ? AND state = ? AND commit_reached = 0 "
@@ -1794,9 +1808,7 @@ def _requeue_at_tail(conn: sqlite3.Connection, intake_id: str, origin: str | Non
     # AUTOINCREMENT order: above every seq ever assigned, as a new acceptance would get.
     new = conn.execute("SELECT MAX(COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'intake'), 0), "
                        "(SELECT COALESCE(MAX(seq), 0) FROM intake)) + 1").fetchone()[0]
-    if _has_table(conn, "intake_scoped_receipts"):
-        # The projection trigger below adds the new seq's row; the old one would count the save twice.
-        conn.execute("DELETE FROM intake_scoped_receipts WHERE seq = ?", (old,))
+    _follow_sequence_moves(conn)
     # A fresh replay identity, as for any attempt that never reached its commit.
     conn.execute(
         "UPDATE intake SET seq = ?, state = ?, owner = NULL, error = NULL, finished_at = NULL, named_at = NULL, "
@@ -1804,12 +1816,6 @@ def _requeue_at_tail(conn: sqlite3.Connection, intake_id: str, origin: str | Non
         (new, QUEUED, now, now, old),
     )
     conn.execute("UPDATE sqlite_sequence SET seq = MAX(seq, ?) WHERE name = 'intake'", (new,))
-    if _has_table(conn, "intake_titles"):
-        conn.execute("UPDATE intake_titles SET seq = ? WHERE seq = ?", (new, old))
-    if _has_table(conn, "intake_declaration_state"):
-        # The insert trigger's rule: a save that may change a declaration moves the marker to its seq.
-        conn.execute("UPDATE intake_declaration_state SET last_seq = MAX(last_seq, ?) WHERE id = 1 "
-                     "AND (SELECT declaration_change FROM intake WHERE seq = ?) IS NOT 0", (new, new))
     return True
 
 
