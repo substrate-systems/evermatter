@@ -182,3 +182,18 @@ def test_a_graph_that_cannot_answer_reads_unknown_never_clean(vault: Path) -> No
 
     assert report.findings == []
     assert report.metadata["coverage"][FAMILY] == "unknown"
+
+
+def test_an_ended_relation_to_the_owners_page_still_counts_as_linked(vault: Path) -> None:
+    """A former colleague is linked: an edge marked as history must not put the page back on the list."""
+    _person(vault, "Owner Birch", number=1, owner=True)
+    page = _person(vault, "Robin Larch", number=2, relationship="old colleague")
+    (vault / page).write_text(
+        (vault / page).read_text(encoding="utf-8")
+        + f"## Timeline event\n- id: stint\n- relations: colleague_of: [[{OWNER.removesuffix('.md')}]]\n"
+        + "- until: 2019-12-31\n- until_precision: on_or_before\n\nWorked together, years ago.\n",
+        encoding="utf-8",
+    )
+    _built(vault)
+
+    assert _listed(vault) == {}
