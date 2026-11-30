@@ -3801,6 +3801,53 @@ def test_other_writes_land_between_two_members_of_a_batch(vault: Path, selected_
     assert len(reads) == 1
 
 
+def test_a_write_takes_the_boundary_while_an_offload_counts_the_owner_references(vault: Path, selected_store, monkeypatch):
+    """Defect (2026-11-30): offload admission counted every owner reference inside the boundary, so each count held
+    every write for as long as the vault is large. Here a write lands while the count runs. The member that counted
+    across that commit returns to the queue instead of admitting against the older count, and its next try admits."""
+    import threading
+    from contextlib import suppress
+
+    from exomem import media_allowance, media_publication, media_store
+    from exomem.writer_lease import get_manager
+
+    (path,) = _filed(vault, 1)
+    counting, written = threading.Event(), threading.Event()
+    waited: list[float] = []
+    walk = media_allowance.bound_references
+
+    def slow_walk(*args, **kwargs):
+        counting.set()
+        written.wait(timeout=3 * media_publication.BATCH_HOLD_SECONDS)
+        yield from walk(*args, **kwargs)
+
+    def write() -> None:
+        counting.wait(timeout=30)
+        asked = time.monotonic()
+        with suppress(Exception):  # a write refused as busy waited for the whole of its timeout
+            with get_manager().mutation_guard(vault, operation="test_write_during_census"):
+                pass
+        waited.append(time.monotonic() - asked)
+        written.set()
+
+    monkeypatch.setattr(media_allowance, "bound_references", slow_walk)
+    writer = threading.Thread(target=write, daemon=True)
+    writer.start()
+    batch = media_store.OffloadBatch(vault)
+    try:
+        outcome = media_store.offload(vault, path, batch=batch)
+    except media_store.MediaStoreError as error:
+        outcome = error.code
+    writer.join(timeout=30)
+
+    assert waited and waited[0] < media_publication.BATCH_HOLD_SECONDS, waited
+    assert outcome == media_store.STORE_BUSY_CODE
+    assert originals.original_state(vault, path).reference is None
+
+    monkeypatch.setattr(media_allowance, "bound_references", walk)
+    assert media_store.offload(vault, path, batch=batch) is not None
+
+
 def test_a_batch_charges_each_version_it_publishes_to_its_census(vault: Path, selected_store, monkeypatch):
     """Catches a batch census that forgets its own earlier members, so the batch fills the allowance and passes it."""
     from exomem import media_store
@@ -3936,7 +3983,9 @@ def test_a_ledger_that_refuses_the_census_record_does_not_stop_the_batch(vault: 
         def _connect(self, **_options):
             raise error
 
-    usage = media_store.OffloadBatch(vault).usage(RefusingLedger())
+    batch = media_store.OffloadBatch(vault)
+    batch.prepare(RefusingLedger())
+    usage = batch.usage(RefusingLedger())
 
     assert usage.versions is not None
 
