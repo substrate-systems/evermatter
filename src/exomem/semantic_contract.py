@@ -4274,6 +4274,24 @@ def warm_writer_enrichment(vault_root: Path) -> None:
         build_corpus_context_with_census(root, registry=registry, language_registry=language)
 
 
+def _enrichment_lags(memo: tuple | None, context: SemanticCorpusContext) -> bool:
+    """Whether a preflight reading `context` would enrich more pages than a patch's worth again: the kept
+    enrichment is missing, or more than `_PAGE_DELTA_LIMIT` of the context's page states are not the ones it
+    enriched, as after a rebuild from nothing. Fewer pages are enriched under the boundary, as they always were."""
+    if memo is None:
+        return True
+    if memo[0] is context:
+        return False
+    kept = memo[0].pages
+    behind = 0
+    for path, state in context.pages.items():
+        if kept.get(path) is not state:
+            behind += 1
+            if behind > _PAGE_DELTA_LIMIT:
+                return True
+    return False
+
+
 def warm_writer_corpus_before_boundary(vault_root: Path, *, build_missing: bool = True) -> None:
     """Bring the corpus context and the enrichment that a write's preflight reads up to date before the write
     takes the mutation boundary.
@@ -4304,7 +4322,7 @@ def warm_writer_corpus_before_boundary(vault_root: Path, *, build_missing: bool 
             memos = tuple(_ENRICHED_CONTEXT_MEMO.get((cache_key, supplied)) for supplied in (False, True))
         if entry is None and not build_missing:
             return
-        if entry is not None and all(memo is not None and memo[0] is entry[1] for memo in memos):
+        if entry is not None and not any(_enrichment_lags(memo, entry[1]) for memo in memos):
             config = _config_census(root)
             # An unreadable census proves nothing either way; the preflight decides as it did.
             if config is None or _without_store_revision(config) == _without_store_revision(

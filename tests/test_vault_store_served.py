@@ -479,9 +479,10 @@ def test_a_save_after_an_access_policy_change_rebuilds_the_corpus_before_it_hold
     A save now does both on its request thread first; on the store thread it enriches only what it changes."""
     from exomem import access, semantic_contract
 
+    # More pages than a preflight patches by (`semantic_contract._PAGE_DELTA_LIMIT`), so a rebuild shows.
     commit(stored, puts=tuple(
         write.PagePut(f"{NOTES}/Filler {number}.md", f"# Filler {number}\n\nNear [[Alpha]].\n")
-        for number in range(40)
+        for number in range(120)
     ))
     probe = call(stored, "remember", **{**QUOKKA, "title": "Probe census"})["path"]
     earlier = call(stored, "remember", **{**QUOKKA, "title": "Earlier census"})["path"]
