@@ -3461,6 +3461,8 @@ def test_stateless_reads_only_disclose_explicit_owned_pending_receipts(vault, ma
     assert applied["status"] == "committed"
     result = _send(_command("read_memory"), vault, {"path": ref}, principal=sender, scope=None)
     assert result["pending_write_refs"] == []
+    # A settled save is gone from the waiting list, so the read must name the receipt route, not a dead end.
+    assert write_intake.MODE in result["user_summary"]
 
 
 def test_another_login_sees_only_a_count_of_failed_saves(

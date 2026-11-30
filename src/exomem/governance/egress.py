@@ -7169,14 +7169,19 @@ def _release_pending_write_refs(command, vault_root, result, arguments):
             refs, direct = [path], True
     if refs is None:
         return result
-    from ..write_intake import pending_refs
+    from ..write_intake import MODE, pending_refs
 
     pending = pending_refs(vault_root, refs, principal=effective_principal())
     result = {**result, "pending_write_refs": pending}
     if direct:
+        from .. import capabilities
+
+        # The read reports only waiting saves, so it names the receipt route that gives the outcome. It does not
+        # echo the ref, so a ref the caller cannot see reads the same as one that does not exist.
+        route = capabilities.active_call_text("review_memory", {"mode": MODE})
         result["user_summary"] = (
-            "Evermatter accepted this save. Check the receipt for its outcome."
-            if pending else "Check the receipt to find the save's current outcome."
+            f"Evermatter accepted this save and it is still waiting. Check its outcome with {route} and this ref."
+            if pending else f"This ref is not waiting. Check whether its save landed with {route} and this ref."
         )
     return result
 
