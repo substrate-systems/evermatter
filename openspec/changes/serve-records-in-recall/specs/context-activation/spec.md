@@ -32,3 +32,12 @@ The block SHALL release only rows and fields the caller may read, and SHALL neve
 
 - **WHEN** the read hits its deadline, the store refuses it, or the recall budget is spent
 - **THEN** the entry or block reports partial, header, unavailable or skipped, names the call that would read the rows, and leaves the agent's own query a reader
+
+### Requirement: The reply's limits agree with the records block
+
+The reply's `limits` SHALL NOT say that Records were not searched for a collection whose rows the `records` block serves, and SHALL NOT say that recall never reads Records rows. It SHALL keep naming a reached collection whose entry carries no rows and the call that reads it.
+
+#### Scenario: A collection is served and another is not
+
+- **WHEN** the `records` block serves rows for one reached collection and only a header for another
+- **THEN** `limits` names only the second collection as not searched and points at `query_records` for it

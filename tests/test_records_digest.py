@@ -103,6 +103,8 @@ def test_a_turn_naming_a_collection_gets_its_newest_rows_with_their_read_time_an
     assert entry["summary"].startswith("Newest 5 of 7 rows of Depot stock, by observed_on, read at ")
     assert "record_memory(action='query', collection='Knowledge Base/Records/Depot Stock/_collection.md'" in entry["summary"]
     assert packet["budget"]["used_chars"] <= packet["budget"]["limit_chars"]
+    # The reply's limits never call the collection it serves rows for unsearched.
+    assert not any("were not searched" in sentence for sentence in packet.get("limits", []))
 
 
 def test_a_weak_lexical_match_gets_a_header_and_the_call_and_no_rows(vault, monkeypatch):
