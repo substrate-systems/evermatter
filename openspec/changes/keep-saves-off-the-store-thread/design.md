@@ -109,14 +109,24 @@ So the worker runs the filter, the receipt and the advice inside one served snap
 - Cases 3 and 4 queue the work on the store thread, as `read_beside` does with its default `queue=True`.
 - In cases 1 and 2 `read_beside` raises before it runs the work. The worker catches that `COLLECTION_STORE_BUSY` and queues the same work. The queued work waits out a handoff as any request does (`await_store_admission`). Task 2.8 confirms that the refusal comes before the work runs (inferred).
 - A fallback costs store-thread time. The occupancy record shows it by call site, and the share of saves that used it is reported by reason (task 1.6).
-- The worker opens its snapshot under a read checkpoint within W (`request_budget.checking`). `_store_refused` then does not wait for a coalesced publication, because `wait_for_publication` is false when a checkpoint bounds store reads. Without one it waits up to the mutation timeout, 5 s by default, which is longer than W. A publication therefore goes to the fallback, and the fallback share counts it as its own reason (inferred: task 2.8 confirms it).
+- Only the snapshot open gets its own short allowance, independent of W: a `ReadCheckpoint` with `bound_store_reads=True` (`request_budget.py`, `store_read_checkpoint`; `read_beside` reads it at its checkout), set to 100 ms. This is an allowance, not a measurement. The open takes local locks and admission calls and no I/O of consequence, so a longer wait only delays the fallback. The checkpoint ends when the snapshot is open. The filter then runs without a bound, as it does on the store thread today, because a bound that expired mid-filter would cut a reply that the store could have filtered.
+- With that checkpoint in force, `_store_refused` does not wait for a coalesced publication, because `wait_for_publication` is false when a checkpoint bounds store reads. Without one it waits up to the mutation timeout, 5 s by default. A publication, and an open that spent its allowance, therefore go to the fallback. The fallback share counts each as its own reason (inferred: task 2.8 confirms it).
+- The queued fallback read runs under no checkpoint of its own, so `StoreServer._call` gives it the request's acknowledgement deadline (`acknowledgement_budget_deadline`: the earlier of the lease's own bound and the request budget less the delivery reserve). Its wait to be taken is capped at the mutation timeout, 5 s by default. A miss is the third cut case below.
 - A reply that cannot be filtered is never sent unfiltered.
 
-**A committed save whose filter cannot run.** Three cases leave even the store-thread fallback unable to filter: a rollback has disabled the store, the store is closed, and the queued read missed its deadline. The save has committed, so the reply is its committed outcome cut down to fields that disclose nothing: `committed: true` and the result reference. It never answers busy with `committed: false`, because an unkeyed retry would then duplicate the save. Tasks 2.8 tests each case.
+**A committed save whose filter cannot run.** Three cases leave even the store-thread fallback unable to filter: a rollback has disabled the store, the store is closed, and the queued read missed its deadline. The save has committed, so the reply is its committed outcome cut down to fields that disclose nothing:
+
+- `committed: true`.
+- The request id or the idempotency key, so the caller can look the save up.
+- The result reference, only where fast acknowledgement issued one (`EXOMEM_FAST_DURABLE_ACK`, off by default). It is absent otherwise.
+- A withheld mark with a reason, in the reply and in the stored outcome. The mark takes the shape of the `sync: unavailable` mark below. Where the store cannot record it (a closed or disabled store), the reply carries it alone (inferred).
+- Never a page path.
+
+It never answers busy with `committed: false`, because an unkeyed retry would then duplicate the save. A replay after a cut reply re-runs the filter on the stored result. It returns the filtered result when the filter now runs, and the cut reply with its mark again when it still cannot. It never returns the omission as the whole reply. These three cases are the only exception to "the reply's content does not change". A cut reply is a defect at the designed load, so task 1.6 gives its share a bar. Task 2.8 tests each case.
 
 **Advice that still cannot run is marked, never dropped.** If the queued advice is refused too (the store closes, or the handoff outlasts the deadline), the reply carries `sync: unavailable` with a reason, in the shape of `vocabulary_delivery._sync`, which marks an unreadable projection the same way. The stored outcome carries the same mark. A replay then never presents the omission as the whole advice. Empty advice means "nothing to say", never "could not run".
 
-**Steps that need no snapshot.** `promotions.record_page_write`, `take_advisory`, the due-state delta, the observation delta and the capture-sweep ledger record need no bound writer. They run on the worker beside the review-state writes, outside the served snapshot, and are never skipped (`semantic_writes.py` names them as fail-open steps that cannot break a commit). The due-state block that the delta returns is an egress decision, so it passes the filter in the snapshot with the other advice.
+**Steps that need no snapshot.** `promotions.record_page_write`, `take_advisory`, the due-state delta, the observation delta and the capture-sweep ledger record need no bound writer. They run on the worker beside the review-state writes, outside the served snapshot, and are never skipped (`semantic_writes.py` names them as fail-open steps that cannot break a commit). `due_state.block_for_write` splits to match. `apply_write_delta` runs on the worker outside the snapshot and is never skipped. `_affected_block`, which counts the affected pages, is an egress decision, so it runs inside the bound snapshot, inside its own `due_state_advisory` disclosure boundary, with the other advice.
 
 If one of these cannot run, its state heals itself:
 
@@ -125,7 +135,7 @@ If one of these cannot run, its state heals itself:
 
 The filter and the advice add CPU on the worker, which shares the GIL with the store thread (inferred). D6 budgets the CPU of both threads together and gives worker-side time its own bar.
 
-S1 changes no reply content, and each advice block passes the same filter as the rest of the reply. A replay keeps its advice: the worker attaches the advice blocks to the stored outcome before it replies, and a replay returns what was stored, through the filter. A crash between the commit and the attach loses only advice, which cannot change a committed outcome. Where the outcome record is written, and whether the attach is one short store-thread unit, is open for evidence (task 2.10).
+S1 changes no reply content, except in the three cut cases above, and each advice block passes the same filter as the rest of the reply. A replay keeps its advice: the worker attaches the advice blocks to the stored outcome before it replies, and a replay returns what was stored, through the filter. A crash between the commit and the attach loses only advice, which cannot change a committed outcome. Where the outcome record is written, and whether the attach is one short store-thread unit, is open for evidence (task 2.10).
 
 **Must finish before the reply:**
 
@@ -226,7 +236,7 @@ Such a save runs its whole leaf on the store thread. It never loops on `BASIS_MO
 - The cells are one uncontended cell, one contended cell and one conflict cell.
 - The fixed save script includes a refresh commit and an edit of a Markdown file that the store does not own.
 
-**Load derivation.** The load target (`make-vault-store-canonical`, D13) fixes the vault (20,000 pages, a 10,000-link hub) and a one-second answer. This change adds the one rate to that record: a sustained 2.4 saves per second per vault, at half interpreter load. Sustained load above it is out of scope and answers retryable busy. The rate is a design decision, not a measurement of any vault. The record holds it once, and this derivation takes it as given, so the bars cannot conflict.
+**Load derivation.** The load target (`make-vault-store-canonical`, D13) fixes the vault (20,000 pages, a 10,000-link hub) and a one-second answer. This change adds the one rate to that record: a sustained 2.4 saves per second per vault, at half interpreter load. Above it the one-second answer is not promised. This change builds no admission mechanism and claims no busy shedding. The rate is a design decision, not a measurement of any vault. The record holds it once, and this derivation takes it as given, so the bars cannot conflict.
 
 1. A save answers within W = 1000 ms at p95. Its time is queue wait, plus store-thread service, plus worker-side time: the terminal filter, the disclosure receipt, the advice blocks and GIL contention. For these independent, light-tailed times the p95 of the sum is below the sum of the p95s. The harness also measures the sum directly.
 2. Give worker-side time its own share: 250 ms at p95. This is an allowance, not a measurement. S0's sub-spans measure the filter and advice time today. The allowance changes only on that evidence, and the derivation is then redone. The store thread keeps the other 750 ms.
@@ -262,6 +272,7 @@ The exponential spread is an assumption. The harness reports the measured mean, 
 - Zero corpus builds or reconciles on the store thread.
 - The conflict cell (two saves of one title, two edits of one page) gives the same refusals as today.
 - The share of saves whose filter or advice used the store-thread fallback, and of saves whose advice was marked unavailable, by reason.
+- The share of cut replies, by reason: zero in each cell of the drill. At the designed load the queue wait p95 is far below the deadline of the queued read, so a cut reply there is a defect. The induced cases of task 2.8 run outside the drill.
 - After S2: the share of saves that ran whole, by reason.
 
 **Comparison.** The per-case difference between paired arms, with a confidence interval from a bootstrap over the pairs. An interval that includes zero is "no change". Dispatches of the drill run on hosted runners that differ, so a comparison across dispatches states both runners and claims no same host.

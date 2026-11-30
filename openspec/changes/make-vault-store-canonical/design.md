@@ -276,7 +276,7 @@ Restricted graph reads that drop placeholders decide only pages sharing a link n
 
 This reuses the collection reader's pattern: normalize a subject, establish its scopes, then apply the existing kernels. Collections do not cover page-specific container, bridge and RAW dependencies. The added maintenance is one derived table, its version and the migration proof. A retained per-caller verdict map would still make restarts, policy edits and grant changes run the scalar chain across the corpus.
 
-The load target remains 20,000 pages, about 100,000 units and 120,000 edges, including a hub with 10,000 links. Restricted first reads after a commit target about one second. It also fixes one save rate: a sustained 2.4 saves per second per vault is the rate that the store-thread design supports at half interpreter load (`keep-saves-off-the-store-thread`, D6). Sustained load above it is out of scope and answers retryable busy. Ranking on slim rows and hydrating only emitted hits remain a separate slice.
+The load target remains 20,000 pages, about 100,000 units and 120,000 edges, including a hub with 10,000 links. Restricted first reads after a commit target about one second. It also fixes one save rate: a sustained 2.4 saves per second per vault is the rate that the store-thread design supports at half interpreter load (`keep-saves-off-the-store-thread`, D6). Above it the one-second answer is not promised, and no admission mechanism sheds that load. Ranking on slim rows and hydrating only emitted hits remain a separate slice.
 
 ### D14. Keep collection view decisions across vault commits
 

@@ -121,7 +121,7 @@ A write leaf SHALL declare, as a flag on its command, that it supplies its commi
 
 ### Requirement: A Store-Mode Write's Reply Is Built On The Request Worker
 
-For a store-mode write, the request worker SHALL run the command's wrapper, and only the leaf SHALL run on the store thread, with its read of a stored replay result. The terminal egress filter, the disclosure receipt and the advice blocks SHALL run on the worker in a served snapshot bound as the writer, so each decision matches the store-thread path. Where no such snapshot can open, the filter SHALL run on the store thread, and no reply MAY leave unfiltered. The reply's content MUST NOT change.
+Only a store-mode write's leaf SHALL run on the store thread. The worker SHALL run the terminal egress filter, the disclosure receipt and the advice blocks in a served snapshot bound as the writer, so each decision matches the store-thread path. Where no snapshot can open, the filter SHALL run on the store thread, and no reply MAY leave unfiltered. The reply's content MUST NOT change, except in the cut cases of "A Committed Save Never Answers Busy Because Its Filter Cannot Run".
 
 #### Scenario: A slow terminal filter does not hold the store thread
 
@@ -179,6 +179,12 @@ After a save commits, its advisory steps SHALL run on the request worker, outsid
 - **WHEN** the owner saves into a store-owned page or a Records item
 - **THEN** each advice block decides release as the store-thread path did, in the served snapshot bound as the writer
 
+#### Scenario: A restricted caller's due-state counts
+
+- **WHEN** a restricted caller saves and a due item is hidden from that caller
+- **THEN** the due-state counts in the reply exclude that item
+- **AND** the due-state delta was applied outside the snapshot and not skipped
+
 #### Scenario: A replay returns the same advice
 
 - **WHEN** a keyed save is replayed after its first reply carried advice
@@ -186,23 +192,34 @@ After a save commits, its advisory steps SHALL run on the request worker, outsid
 
 ### Requirement: A Committed Save Never Answers Busy Because Its Filter Cannot Run
 
-A committed store-mode save whose terminal filter cannot run SHALL answer with its committed outcome cut down to fields that disclose nothing: `committed: true` and the result reference. It MUST NOT answer busy with `committed: false`, because an unkeyed retry would duplicate the save. This holds when a rollback has disabled the store, when the store is closed, and when the queued read missed its deadline.
+When the terminal filter of a committed store-mode save cannot run, the reply SHALL be the committed outcome cut down to `committed: true`, the request id or idempotency key, and a withheld mark with a reason. It SHALL carry a result reference only where fast acknowledgement issued one, and MUST NOT carry a page path. It MUST NOT answer busy with `committed: false`, because an unkeyed retry would duplicate the save. The stored outcome SHALL carry the same mark.
 
 #### Scenario: The store is disabled by a rollback
 
 - **WHEN** a save commits and a rollback then disables the store before its filter runs
-- **THEN** the reply holds `committed: true` and the result reference, and nothing else of the result
+- **THEN** the reply holds `committed: true`, the request id or idempotency key and a withheld mark with its reason, and nothing else of the result
 
 #### Scenario: The store is closed
 
 - **WHEN** a save commits and the store closes before its filter runs
-- **THEN** the reply holds `committed: true` and the result reference, and nothing else of the result
+- **THEN** the reply holds `committed: true`, the request id or idempotency key and a withheld mark with its reason, and nothing else of the result
 
 #### Scenario: The queued read misses its deadline
 
 - **WHEN** a committed save's filter queues on the store thread and the read misses its deadline
-- **THEN** the reply holds `committed: true` and the result reference, and nothing else of the result
+- **THEN** the reply holds `committed: true`, the request id or idempotency key and a withheld mark with its reason
 - **AND** the save is not answered busy
+
+#### Scenario: A result reference only where one was issued
+
+- **WHEN** a cut reply answers a save for which fast acknowledgement issued no result reference
+- **THEN** the reply carries no result reference and no page path
+
+#### Scenario: A replay after a cut reply
+
+- **WHEN** a keyed save is replayed after its reply was cut
+- **THEN** the stored outcome shows the withheld mark and its reason
+- **AND** the replay returns the stored result through the filter, or the cut reply with its mark again if the filter still cannot run
 
 ### Requirement: Advice That Cannot Run Is Marked, Never Dropped
 
