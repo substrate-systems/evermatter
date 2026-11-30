@@ -27,17 +27,17 @@ from exomem import (
 )
 
 CODE = "UNTYPED_ENTITY_RELATION_REFUSED"
-# The menu for two people: the named person relations, then `supplies`, which also names two
-# people. `knows` is a fallback and only on the full list.
+# The menu for two people: the first eight named person relations, in the order the core pack lists
+# them. The rest (`manages`, `reports_to`, `supplies`, and the fallback `knows`) are on the full list.
 PERSON_RELATIONS = [
     "kin_of",
     "spouse_of",
     "partner_of",
     "friend_of",
     "colleague_of",
-    "manages",
-    "reports_to",
-    "supplies",
+    "parent_of",
+    "child_of",
+    "sibling_of",
 ]
 
 
@@ -189,6 +189,35 @@ def test_a_generic_relation_between_two_people_offers_no_plain_link(
     assert set(refused["diagnostics"]["error"]["routes"]) == {"specific", "propose"}
     assert "links_to" not in refused["error"]["candidates"]
     assert "plain link" not in refused["error"]["message"]
+
+
+@pytest.mark.parametrize(
+    ("relation", "code"),
+    [
+        ("links_to", CODE),
+        ("relates_to", "GENERIC_RELATION_REFUSED"),
+    ],
+)
+def test_a_refusal_on_a_person_page_sends_the_owner_relation_to_the_owner_page(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, relation: str, code: str
+) -> None:
+    """Catches the old remediation, which told a writer to keep how a person relates to the user only
+    in `relationship`: no typed edge reached the graph, so "my friends" found nobody."""
+    _vault, call = _served(tmp_path, monkeypatch)
+    ben = _target(_entity(call, "person", "Ben Quay"))
+    edge = {"kind": relation, "target": ben}
+    refused = (
+        _entity(call, "person", "Cy Dock", connections=[f"[[{ben}]]"])
+        if relation == "links_to"
+        else _entity(call, "person", "Cy Dock", relations=[edge])
+    )
+
+    assert refused["error"]["code"] == code, refused
+    remediation = refused["diagnostics"]["error"]["remediation"]
+    assert "`owner_page`" in remediation
+    assert "pointing at the owner's page" in remediation
+    assert "`relationship` field" in remediation
+    assert "instead" not in remediation
 
 
 def test_a_withheld_person_target_gives_the_result_of_an_absent_one(tmp_path: Path) -> None:

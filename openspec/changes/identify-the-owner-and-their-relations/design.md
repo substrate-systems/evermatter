@@ -138,12 +138,13 @@ a role ("recruiter", "source-author"), and history or context ("former",
 - From then on, the skill teaches the agent to write both: the typed relation,
   with the full record of decision 5 when more is known, and the owner's
   words.
-- One upkeep item lists, page by page, the person pages whose field is set and
-  which have no relation to the owner's page. It reads no words. The owner can
-  dismiss a page from the list, and the dismissal holds, so a role-only page is
-  asked about once.
+- One review family lists the person pages whose field is set and which have no
+  relation to the owner's page, as one item per page, and the due state counts
+  them as one group. It reads no words. The owner can dismiss a page's item,
+  and the dismissal holds until the field's words change, so a role-only page
+  is asked about once.
 
-Cost: one migration, two records of one relation, and one grouped upkeep item. Result: the graph follows "my friends", and the owner's
+Cost: one migration, two records of one relation, and one review family. Result: the graph follows "my friends", and the owner's
 words and the kinship resolution stay as they are.
 
 ### Option 2, not chosen: keep the field as it is
@@ -313,8 +314,8 @@ The owner does not dictate relations. When the owner says "I talked to Elin,
 who is Joss's wife", the agent records two edges without being asked:
 
 - Elin's page gets a relation to the owner's page. The sentence shows only that
-  they talked, so the relation is `knows`, which asks the writer to confirm on
-  a second call because it is the fallback.
+  they talked, so the relation is `knows`, the fallback relation, ranked after
+  every other person relation.
 - Elin's page gets `spouse_of [[Joss]]`, a relation between two other people.
   The capture of such edges belongs to the follow-up of
   `type-relations-between-entities`.

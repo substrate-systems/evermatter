@@ -489,9 +489,9 @@ def test_relations_whose_endpoints_name_both_pages_come_before_those_that_name_n
     assert person_to_organization[:6] == [
         "member_of", "affiliated_with", "works_at", "founded", "operates", "supplies",
     ]
-    # `knows` is a fallback, so the eight slots hold the named person relations and `supplies`.
+    # `knows` is a fallback, so the eight slots hold the first eight named person relations.
     assert person_to_person == [
-        "kin_of", "spouse_of", "partner_of", "friend_of", "colleague_of", "manages", "reports_to", "supplies",
+        "kin_of", "spouse_of", "partner_of", "friend_of", "colleague_of", "parent_of", "child_of", "sibling_of",
     ]
     assert "kin_of" not in person_to_organization
     assert len(person_to_organization) <= 8

@@ -15,19 +15,19 @@
 
 ## 3. Kin relations (decision 6)
 
-- [ ] 3.1 Add `parent_of`, `child_of` and `sibling_of` to the core relations pack.
+- [x] 3.1 Add `parent_of`, `child_of` and `sibling_of` to the core relations pack.
 
 ## 4. Teaching (decisions 3, 4, 8 and 9)
 
-- [ ] 4.1 Teach the owner's page, the relation direction, the full record and the `find` lookup in the skill scaffold's People section and relation guidance.
-- [ ] 4.2 Change the untyped-relation refusal remediation in `relation_barrier.py` to name the owner's page.
-- [ ] 4.3 Add one grouped, paged upkeep item that lists person pages whose `relationship` field is set and which have no relation to the owner's page; a dismissed page stays dismissed.
-- [ ] 4.4 Teach the relations that fit an organization owner, and the belief unit that assesses a relation unit.
+- [x] 4.1 Teach the owner's page, the relation direction, the full record and the `find` lookup in the skill scaffold's People section and relation guidance.
+- [x] 4.2 Change the untyped-relation refusal remediation in `relation_barrier.py` to name the owner's page.
+- [x] 4.3 Add one review family, an item per page, counted as one group, that lists person pages whose `relationship` field is set and which have no relation to the owner's page; a dismissed page stays dismissed.
+- [x] 4.4 Teach the relations that fit an organization owner, and the belief unit that assesses a relation unit.
 
 ## 5. Migration of an existing vault
 
-- [ ] 5.1 Give agents a route that drafts, per person page, the relation lines and full records that its `relationship` value names, grouped by relation, for the owner to confirm.
-- [ ] 5.2 Write only the confirmed lines.
+- [x] 5.1 Give agents a route that drafts, per person page, the relation lines and full records that its `relationship` value names, grouped by relation, for the owner to confirm.
+- [x] 5.2 Write only the confirmed lines.
 
 ## 6. Proof
 

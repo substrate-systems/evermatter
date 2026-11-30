@@ -13,6 +13,7 @@ relations:
   blocks: {direction: directed, origins: [semantic_relation]}
   caused_by: {direction: directed, inverse: causes, origins: [semantic_relation]}
   causes: {direction: directed, inverse: caused_by, origins: [semantic_relation]}
+  child_of: {direction: directed, inverse: parent_of, origins: [semantic_relation]}
   cites: {direction: directed, origins: [collection_link, semantic_relation]}
   colleague_of: {direction: symmetric, origins: [semantic_relation]}
   compatible_with: {direction: symmetric, origins: [semantic_relation]}
@@ -45,6 +46,7 @@ relations:
   operates: {direction: directed, origins: [semantic_relation]}
   owned_by: {direction: directed, inverse: owns, origins: [semantic_relation]}
   owns: {direction: directed, inverse: owned_by, origins: [semantic_relation]}
+  parent_of: {direction: directed, inverse: child_of, origins: [semantic_relation]}
   part_of: {direction: directed, inverse: contains, origins: [semantic_relation]}
   partner_of: {direction: symmetric, origins: [semantic_relation]}
   precedes: {direction: directed, inverse: follows, origins: [semantic_relation]}
@@ -54,6 +56,7 @@ relations:
   relates_to: {direction: symmetric, generic: true, origins: [semantic_relation]}
   reports_to: {direction: directed, inverse: manages, origins: [semantic_relation]}
   resolves: {direction: directed, origins: [semantic_relation]}
+  sibling_of: {direction: symmetric, origins: [semantic_relation]}
   spouse_of: {direction: symmetric, origins: [semantic_relation]}
   subsidiary_of: {direction: directed, inverse: has_subsidiary, origins: [semantic_relation]}
   supersedes: {direction: directed, origins: [frontmatter, semantic_relation]}
