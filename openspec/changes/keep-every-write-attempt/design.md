@@ -56,7 +56,32 @@ Custody covers the knowledge-save commands that the intake already serves, and `
 - `custody`: the save keeps its input;
 - `effect`: `create`, `append` or `update`;
 - `target`: the fields that name what the save writes;
-- `guard`, on an `update` entry: the argument that carries the exact version guard, and how the service reads and writes its value. The reading is one of two closed values that the intake implements. `item_ref` reads the version from a versioned item id: `record` on `edit_record`, `plan_item` on `edit_plan_item`, and the item guard argument of a leaf-form entry. `content_hash` reads a page's content hash from `expected_hash` on `edit_memory` and `replace_memory` (`edit_operations.py:40`, `edit_operations.py:52`). A registry check refuses a covered `update` entry with no `guard`, so redeem never needs a per-command branch (decision 11).
+- `guard`, on an `update` entry: each argument that carries an exact version guard, as a path into the stored call, with its reading. The redeem reads everything it needs from these, so it has no per-command branch (decision 11).
+
+A path names a nested argument, such as `operation.expected_hash` in the advertised form of `edit_memory` (`edit_operations.py:39-52`). Rows of `edit_memory` store the operation form; the flat shim form is turned into it before storage (`edit_operations.py:244`), so one path serves both. A wire-form row reads the same guard through the typed tool's spelling (`WireTool.spell`, `public_tools.py:96`): `record` on `edit_record`, `plan_item` on `edit_plan_item` and `note` on `edit_note` each stand for the leaf's guard (`public_tools.py:536`). No table of wire names is kept.
+
+The reading is one of four closed values that the intake implements:
+
+- `item_ref`: the version inside a versioned id of a row, plan item or page. When the call named its target without a version, the row records the version that the call bound, or reads it once.
+- `content_hash`: a page's content hash. When the call sent none, the row records the hash that the call read, or reads it once.
+- `as_sent`: a guard that the stored call already holds, because the leaf requires it or the caller sent it. The row records the stored value.
+- `checked`: the leaf takes no guard argument. The redeem compares one read of the target with the recorded value just before dispatch (`replace_memory` only; Known gaps).
+
+The covered `update` entries today:
+
+| Command | Operations | Guard paths and readings |
+|---|---|---|
+| `record_memory` | `update`, `retract` | `item_id`: `item_ref`; `expected_item_version`, `expected_container_hash`: `as_sent` when sent (`operation_entries.py:467-484`) |
+| `record_memory` | `bulk_upsert` | `expected_container_hash`: `as_sent`, required (`operation_entries.py:485-490`) |
+| `record_memory`, `plan_memory` | `revise`, `rebaseline` | `expected_manifest_hash`, `expected_container_hash`: `as_sent`, required (`operation_entries.py:395-401`, `operation_entries.py:496-503`, `operation_entries.py:588-595`) |
+| `plan_memory` | `update`, `triage` | `item_id`: `item_ref`; `expected_item_version`, `expected_container_hash`: `as_sent` when sent (`operation_entries.py:524-529`, `operation_entries.py:578-587`) |
+| `edit_memory` | its one operation | `operation.expected_hash`: `content_hash` |
+| `observe_memory` | `update`, `remove`, `move`, `assess`, `supersede` | `expected_hash`: `content_hash`; `expected_fingerprint`, `expected_revision`: `as_sent` when sent (`operation_entries.py:751-764`) |
+| `connect_memory` | `accept-relation` | `expected_hash`: `content_hash`; `expected_fingerprint`: `as_sent` when sent (`operation_entries.py:749`) |
+| `capture_source` | a call with `correction` | `correction.expected_hash`: `as_sent`, required (`source_corrections.py:21-26`) |
+| `replace_memory` | its one operation | `old_path`: `checked` against the predecessor's content hash |
+
+Every other covered write declares `create` or `append`: `remember`, `episode_memory`, `preserve_evidence`, `save_evidence`, `capture_source` without `correction`, the `append` and `add` operations, and `observe_memory` `add`, `insert` and `embed`. `capture_source` splits into two entries on `correction`, as `observe_memory` `supersede` splits on `validate_only`. A `record_memory` `discard` carries no values to keep or revert, so it declares no custody. A registry check refuses a covered `update` entry with no `guard`; with the list above it passes on today's entries.
 
 No second command list exists in code. `_BUSY_INTAKE_COMMANDS` (`commands.py:16317`) is an existing hand-kept list that `custody` can replace. Other writes keep today's refusals.
 
@@ -231,7 +256,7 @@ An inferred `applied` keeps the arguments, because a match does not prove that t
 
 **JSON object text.** `edit_record.record` and `edit_plan_item.plan_item` stay strict strings (`public_tools.py:1040-1042`, `public_tools.py:1086-1088`); this change does not widen the public tool surface. So an object at the wire is refused at once with `INVALID_ARGUMENT` and never queues. Today that refusal names no fix. It will name the three accepted forms (a versioned row id, a record id or `plan_id`, a natural key value), and custody keeps the save (decision 1).
 
-A queued edit can carry its row's identity as JSON text inside the `record` string, such as `{"record_id": "rec-1", "item_version": "v1"}`. No row has that text as its id, so today the replay fails `ITEM_NOT_FOUND`.
+A queued edit can carry its row's identity as JSON text inside the `record` string, such as `{"record_id": "rec-1", "item_version": "v1"}`. No row has that text as its id, so today the replay fails `ITEM_NOT_FOUND`. Today's intake stores the leaf form, where `edit_record` has filled `item_id` from `record`, so the binder reads the text in `item_id`, and the reading below serves the wire and leaf forms alike.
 
 The row binder reads such text as an object, but only after the string named no row in forms 1-3. Real ids are tried first, so the reading never takes a row from them, and it uses a JSON parser. The key names are data, not literals in the binder:
 
@@ -268,12 +293,12 @@ Redeem is an operation of the review write command, so it renders as `manage_mem
 
 **An edit is redeemed only onto the version it was kept on.** The rule reads everything it needs from the operation entry's `guard` (decision 1), so no command has its own branch.
 
-1. **Record.** A row of `update` effect records its target's resolved item key and its guard value when it is kept or fails. The guard value is the one that the refused call sent or bound, else one read of the target by its target key: an item version for `item_ref`, a content hash for `content_hash`.
+1. **Record.** A row of `update` effect records its target's resolved item key and the value of each declared guard when it is kept or fails, as its reading says: the value that the refused call sent or bound, else one read of the target by its target key. An `as_sent` value is the stored one; a `checked` value is the predecessor's content hash.
 2. **Resolve.** The redeem resolves the merged call's target through the binder, as the leaf would: a versioned id, an item id, a natural key value or a page reference. It compares the resolved row with the recorded one, never the field text. Overrides that name the same row in another form, such as its natural key instead of its record id, are the same item.
-3. **Same item.** The redeem writes the recorded guard value into the declared `guard` argument of the merged call. The leaf's own guard then runs inside the commit, with no gap between the check and the write. When the overrides send their own guard for that row, the sent guard is the caller's exact guard and wins.
+3. **Same item.** The redeem always uses the recorded guard values. It writes each into its declared path in the merged call, and the leaf's own guard runs inside the commit, with no gap between the check and the write. Overrides that send a different value for a guard path are refused with the reply below and write nothing: a guard says which version the save was meant for, and that is the version it was kept on. This covers coarse guards too. A kept `bulk_upsert` holds its `expected_container_hash`; when any row of that collection changed since, the redeem refuses, and a new save to that collection supersedes the row.
 4. **Another item.** When the resolved row differs, the redeem is a new edit of that row. It binds that row's current version, as any new edit does, and the kept row stays.
 
-When the target changed after the row was kept, the guard refuses and the redeem writes nothing. Its reply reads "Not saved: <title> changed after this save was kept. Its current values are below; send a new edit with the values you still want." It shows the current values of the fields that the row sets. Rows are owner-only, but an owner login can still be limited to some fields (`row_binding.py:72-84`), so owner scope does not make the read moot. The values pass the target's read decision, the read that `query_records`, `query_plan_items` or `read_page` runs for this caller, and then the caller's egress filter. A field that either withholds is named as withheld, with no value. The row stays as it was, and the new edit supersedes it (decision 15). So redeeming an old edit cannot revert newer values.
+When the target changed after the row was kept, the guard refuses and the redeem writes nothing. Its reply reads "Not saved: <title> changed after this save was kept. Its current values are below; send a new edit with the values you still want." The redeem replaces the leaf's own stale refusal with this reply, so it never carries the leaf's remedy of retrying with the current id: a retry of the redeem with that id would be refused as a different guard value. It shows the current values of the fields that the row sets. Rows are owner-only, but an owner login can still be limited to some fields (`row_binding.py:72-84`), so owner scope does not make the read moot. The values pass the target's read decision, the read that `query_records`, `query_plan_items` or `read_page` runs for this caller, and then the caller's egress filter. A field that either withholds is named as withheld, with no value. The row stays as it was, and the new edit supersedes it (decision 15). So redeeming an old edit cannot revert newer values.
 
 A row with no recorded guard value, because the read at keep time failed, has no version to hold the redeem to. Its redeem reads the target once on the refusal path: while the target exists, the redeem refuses with the same reply and current values, and writes nothing. The gate measures that read (gate step 8).
 
@@ -363,7 +388,16 @@ A cell is one serving runtime with its intake store; a personal install is one c
 
 The byte caps count stored arguments plus pinned file bytes. A superseded row leaves the row caps at once, so a later save can take its place, but its bytes count until the owner dismisses it. At any cap the reply says "input not kept" and names the cap, and the service counts the event.
 
-**The real disk bound.** The admission caps apply only in early receipts mode: `_AdmissionLimits.configured` returns no limits unless `EXOMEM_EARLY_WRITE_RECEIPTS=1` (`write_intake.py:162-174`). Outside that mode the intake's open, failed and applied rows have no row or byte cap; each save is limited to 4 MiB of arguments, and applied rows are pruned after seven days (`write_intake.py:103`). So this change adds a bounded amount to a store that is not otherwise bounded: at most the cell byte cap, 256 MiB of kept arguments and pinned files by default, superseded rows included. Kept rows stay out of the admission totals (`write_intake_capacity.py`), so in early receipts mode a kept cap and the admission caps never block each other. Bounding the open and failed rows outside early receipts mode is outside this change (Known gaps).
+**What the caps count.** The caps count every row that this change writes with arguments, and each such row carries a kept-custody mark:
+
+- `kept` and `redeeming` rows, and superseded rows by their bytes;
+- crash rows that the sweep writes from claim arguments (decision 8);
+- outcome-unknown rows written for `MUTATION_OUTCOME_UNKNOWN` (decision 2);
+- the `failed` rows that a `not_landed` settlement leaves (decision 12). These were outcome-unknown rows and stay counted.
+
+A crash row or an outcome-unknown row that meets a full cap is still written, because it records an outcome that the owner must see. It is written without its arguments, says "input not kept", and the service counts the event. Queued saves that fail in the drainer keep their arguments as today, without the mark and outside the caps (Known gaps).
+
+**The real disk bound.** The admission caps apply only in early receipts mode: `_AdmissionLimits.configured` returns no limits unless `EXOMEM_EARLY_WRITE_RECEIPTS=1` (`write_intake.py:162-174`). Outside that mode the intake's open rows, applied rows and queued saves that failed in the drainer have no row or byte cap; each save is limited to 4 MiB of arguments, and applied rows are pruned after seven days (`write_intake.py:103`). So this change adds a bounded amount to a store that is not otherwise bounded: at most the cell byte cap, 256 MiB by default, over every row that it writes with arguments. Rows with the kept-custody mark charge nothing to the admission totals: the capacity triggers change so (`write_intake_capacity.py:63-65`, `write_intake_capacity.py:83-104`), and a version on the totals row makes an upgrade recount them. So in early receipts mode a kept cap and the admission caps never block each other. Bounding the other rows outside early receipts mode is outside this change (Known gaps).
 
 **A full store is visible.** A cap that fills on a personal install must not stop keeping in silence. While a scope or its cell is at a cap, the owner's count-only notice adds one line, "Kept saves are full; review them to keep new ones." The line also shows when no save is failed or unconfirmed, for example when superseded rows fill the byte cap. The reply that keeps nothing because of a cap names the owner review and `evermatter intake list`. A Cloud cell whose switch is off shows no notice (decision 19); its cap reply names no local command, and the expiry frees its rows.
 
@@ -490,7 +524,7 @@ The cost: until the switch is on, only a redeem, a supersede or the 30-day expir
 
 ### Vocabulary
 
-`custody`, `effect`, `target` and `guard` live on operation entries, as data. The JSON-text reading takes its id key from the collection profile's `item_id_property`. Row states, effect kinds, guard readings (`item_ref`, `content_hash`), refusal codes, argument forms and redeem phases are closed protocol values that the intake schema fixes. Coercion reads the declared field type from the collection schema. The change adds no word list, regex or keyed dict of vocabulary to code.
+`custody`, `effect`, `target` and `guard` live on operation entries, as data. The JSON-text reading takes its id key from the collection profile's `item_id_property`. Row states, effect kinds, guard readings (`item_ref`, `content_hash`, `as_sent`, `checked`), refusal codes, argument forms and redeem phases are closed protocol values that the intake schema fixes. Coercion reads the declared field type from the collection schema. The change adds no word list, regex or keyed dict of vocabulary to code.
 
 ## Load target, latency budgets and measurement gate
 
@@ -533,7 +567,8 @@ The gate is a measurement:
 - An unkeyed save that crashes mid-call has no claim to carry its arguments.
 - An unkeyed save's refusal is written by the seam on exit. A process death in between loses it, but the caller's connection dies too, so the caller keeps its copy.
 - Crash rows of appends and updates wait for the owner.
-- Outside early receipts mode the intake's open, failed and applied rows have no row or byte cap (`write_intake.py:162-174`). This change bounds only its kept content (decision 14).
+- Outside early receipts mode the intake's open rows, applied rows and queued saves that failed in the drainer have no row or byte cap (`write_intake.py:162-174`). This change bounds every row that it writes with arguments, kept or failed, by the kept caps (decision 14).
+- `replace_memory` takes no version guard: `old_path` resolves by page head (`page_names.py:254-259`), and its predecessor check stays inside one call (`commands.py:5361-5371`). Its redeem compares the predecessor's content hash with the recorded one just before dispatch, so an edit inside that short window is superseded and stays readable in the old page. Closing the window needs a guard argument on the tool, which is a tool-surface change for the operator.
 - A replaced connector strands the old scope's kept rows. Only the owner's dismissal, or the Cloud expiry, removes them (decision 14).
 - A file whose link was never fetched before a kept row's grace ends cannot be redeemed; the row asks for the file again.
 - On a local install, an agent with shell access as the owner's OS user can run the settlement and dismissal commands.
