@@ -91,6 +91,22 @@ def test_a_selected_skill_is_served_first_with_its_whole_contract(vault: Path, m
     assert SKILL not in [item["source_ref"] for item in packet["task_context"]["candidates"]]
 
 
+def test_a_skill_block_that_cannot_be_built_costs_the_block_and_not_the_selected_method(
+    vault: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The follow text is an addition to the method; a failed lookup of the skills it links must not take the method with it."""
+    _seed(vault)
+    _judge(monkeypatch, {"methods": ["kiln-firing"]})
+
+    def broken(*_args: object, **_kwargs: object) -> dict:
+        raise RuntimeError("the lookup of linked skills failed")
+
+    monkeypatch.setattr(context_task.skill_block, "live", broken)
+    (method,) = _selected(_activate(vault, turn=TURN, max_chars=6000))
+    assert method["contract"] == {"text": SKILL_BODY.strip(), "complete": True}
+    assert "skill" not in method
+
+
 def test_a_skill_the_judgment_declines_stays_a_lead_and_is_never_a_method(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """With a placement, a skill that retrieval ranks is still no method unless the judgment selects it."""
     _seed(vault)

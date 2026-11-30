@@ -43,7 +43,7 @@ An example shows why this matters. A meeting tool's summary lists one person's s
 - **Load target:** the repository records no load target for Evermatter.
 - **What this change lets the owner see:**
   - The agent's own report of its steps, in the reply, on every client the server serves.
-  - Broken, duplicate, malformed and hidden skills, in inspection.
+  - Broken, duplicate and malformed skills, and the count of switched-off skills, in inspection.
   - Whether a step was done correctly, such as a suggestion kept apart from an assignment, is visible only to a judge. The bench measures it.
   - A skill that fits the task but is never opened: in this change only the bench detects it. The readout follow-up records catalogue servings, as served and never as relevant.
 - **What it does not cover:**

@@ -1,4 +1,4 @@
-"""The owner finds out which skills are broken or hidden, and a write says when it leaves a page that is no skill."""
+"""The owner finds out which skills are broken and which a status switched off, and a write says when it leaves a page that is no skill."""
 # Imported fixtures are requested by the tests.
 # ruff: noqa: F401, F811
 
@@ -79,15 +79,35 @@ def test_a_skill_page_without_its_fields_is_reported_and_a_captured_one_in_sourc
     assert [finding.path for finding in found] == [BAD]
 
 
-def test_hidden_skills_are_one_finding_with_their_count(skills_vault):
-    for number in range(3):
+def _report(root: Path) -> dict:
+    return audit_module.audit(root, categories=[skill_findings.CATEGORY]).as_public_dict()
+
+
+@pytest.mark.parametrize(
+    ("switched_off", "sentence"),
+    [(1, "1 skill is switched off by status, so no turn offers it."), (3, "3 skills are switched off by status, so no turn offers them.")],
+)
+def test_skills_a_status_switched_off_are_information_with_their_count_and_no_work(skills_vault, switched_off, sentence):
+    for number in range(switched_off):
         _skill_page(skills_vault, f"{KB}/Skills/off-{number}/SKILL.md", f"off-{number}", status="archived")
     _refresh(skills_vault)
 
-    (found,) = _of(skills_vault, skill_findings.HIDDEN)
+    report = _report(skills_vault)
+    info = report["metadata"][skill_findings.SWITCHED_OFF]
 
-    assert found.meta["count"] == 3
-    assert found.paths == [f"{KB}/Skills/off-{number}/SKILL.md" for number in range(3)]
+    assert info["count"] == switched_off
+    assert info["paths"] == [f"{KB}/Skills/off-{number}/SKILL.md" for number in range(switched_off)]
+    assert info["detail"].startswith(sentence)
+    # The owner chose this, so it is no finding and adds to no count of work.
+    assert [finding for finding in report["findings"] if finding["path"].startswith(f"{KB}/Skills/off-")] == []
+    assert report["presentation"]["actionable_count"] == len(_findings(skills_vault))
+
+
+def test_a_vault_that_switched_no_skill_off_reports_no_such_information(skills_vault):
+    _skill_page(skills_vault, MEETING, "meeting")
+    _refresh(skills_vault)
+
+    assert skill_findings.SWITCHED_OFF not in _report(skills_vault).get("metadata", {})
 
 
 def test_a_kind_lists_its_cap_and_counts_the_rest(skills_vault, monkeypatch):
@@ -98,7 +118,7 @@ def test_a_kind_lists_its_cap_and_counts_the_rest(skills_vault, monkeypatch):
 
     missing = _of(skills_vault, skill_findings.MISSING_FIELDS)
     (omitted,) = _of(skills_vault, skill_findings.OMITTED)
-    _findings_list, coverage = skill_findings.check(skills_vault)
+    _findings_list, coverage, _switched_off = skill_findings.check(skills_vault)
 
     assert len(missing) == 2
     assert (omitted.meta["kind"], omitted.meta["omitted"]) == (skill_findings.MISSING_FIELDS, 3)
@@ -106,15 +126,15 @@ def test_a_kind_lists_its_cap_and_counts_the_rest(skills_vault, monkeypatch):
 
 
 def test_a_vault_without_a_built_catalogue_says_unknown_and_never_none_found(tmp_path):
-    assert skill_findings.check(tmp_path) == ([], "unknown")
+    assert skill_findings.check(tmp_path) == ([], "unknown", None)
 
 
 def test_a_caller_that_is_not_the_owner_gets_no_findings(skills_vault):
     with principal.request_scope(_external()):
-        assert skill_findings.check(skills_vault) == ([], "unknown")
+        assert skill_findings.check(skills_vault) == ([], "unknown", None)
 
 
-def test_a_write_that_drops_a_skill_description_succeeds_and_says_the_page_is_no_longer_a_skill(skills_vault):
+def test_a_write_that_drops_a_skill_description_succeeds_and_says_the_page_is_not_a_skill(skills_vault):
     _skill_page(skills_vault, MEETING, "meeting")
     _refresh(skills_vault)
 

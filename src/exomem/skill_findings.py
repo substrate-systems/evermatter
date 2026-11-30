@@ -1,15 +1,18 @@
-"""Owner findings about vault skills: a broken link, a shared name, a page that is no skill, and the skills the status filter hides.
+"""Owner findings about vault skills: a broken link, a shared name and a page that is no skill; and the skills the status filter hides.
 
-An audit reads the catalogue's rows of `SKILL.md` pages, so the work grows with the number of skills and not with the
-vault; it opens only the live skills' pages, to read their links. Each kind lists at most `PER_KIND` findings and says
-how many it left out. The findings only report: nothing here blocks a write, a turn or the catalogue, and the audit
-that carries them is served to the owner alone.
+An audit reads the catalogue's rows of `SKILL.md` pages in one native filter that opens no page (it scans the
+catalogue's rows once, so that read grows with the catalogue), and opens only the live skills' pages, to read their
+links, so the page reads grow with the number of skills and not with the vault. Each kind lists at most `PER_KIND`
+findings and says how many it left out. A skill the owner switched off by its status is no finding: it is information
+that the audit reports beside its findings, because nothing in it is work to do. The findings only report: nothing here
+blocks a write, a turn or the catalogue, and the audit that carries them is served to the owner alone.
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterable
 from pathlib import Path
+from typing import Any
 
 from . import capture_method, context_catalogue, find, find_corpus, request_budget, vault_skills
 from .audit import AuditFinding
@@ -24,9 +27,11 @@ PER_KIND = 50
 BROKEN_LINK = "broken_link"
 DUPLICATE_NAME = "duplicate_name"
 MISSING_FIELDS = "missing_fields"
-HIDDEN = "hidden"
 OMITTED = "omitted"
 NOT_CHECKED = "not_checked"
+
+#: The audit metadata key that carries the skills a status switched off.
+SWITCHED_OFF = "switched_off_skills"
 
 #: How many of a finding's names or paths its text and `paths` carry.
 _SHOWN = 5
@@ -35,18 +40,19 @@ _SHOWN = 5
 _TARGET_CHARS = 120
 
 
-def check(vault_root: Path) -> tuple[list[AuditFinding], str]:
-    """The skill findings of the vault and how complete they are: `complete`, `partial` or `unknown`.
+def check(vault_root: Path) -> tuple[list[AuditFinding], str, dict[str, Any] | None]:
+    """The skill findings of the vault, how complete they are (`complete`, `partial` or `unknown`) and the information
+    about the skills a status switched off, or None when it switched none off.
 
     `unknown` says the catalogue is not built or this caller may not total the vault, never that no skill is broken.
     """
     root = Path(vault_root)
     if egress.owner_only_aggregate(root) is not None or not context_catalogue.sidecar_path(root).exists():
-        return [], "unknown"
+        return [], "unknown", None
     catalogue = context_catalogue.ContextCatalogue(root)
     try:
         if not catalogue.built():
-            return [], "unknown"
+            return [], "unknown", None
         pending = catalogue.pending()
         rows = [row for row in catalogue.skill_file_rows() if row[0] not in pending and vault_skills.is_skill_file(row[0])]
         behind = sorted(path for path in pending if vault_skills.is_skill_file(path))
@@ -71,15 +77,13 @@ def check(vault_root: Path) -> tuple[list[AuditFinding], str]:
                 detail=f"{len(found) - PER_KIND} more {kind} findings are not listed.",
                 meta={"class": OMITTED, "kind": kind, "omitted": len(found) - PER_KIND},
             ))
-    if hidden:
-        findings.append(_hidden(hidden))
     if behind:
         findings.append(AuditFinding(
             category=CATEGORY, severity="info", path=behind[0],
             detail=f"{len(behind)} skill pages changed since the catalogue last read them, so they are not checked yet.",
             paths=behind[:_SHOWN], meta={"class": NOT_CHECKED, "not_checked": len(behind)},
         ))
-    return findings, "complete" if complete else "partial"
+    return findings, "complete" if complete else "partial", _switched_off(hidden) if hidden else None
 
 
 def _missing_fields(paths: Iterable[str]) -> list[AuditFinding]:
@@ -153,10 +157,17 @@ def _broken_links(
     return found
 
 
-def _hidden(paths: list[str]) -> AuditFinding:
-    return AuditFinding(
-        category=CATEGORY, severity="info", path=paths[0],
-        detail=f"{len(paths)} skills are switched off by their status, so no turn offers them.",
-        proposed_fix="Give a skill a status whose class is live, or remove its status, to offer it again.",
-        paths=paths[:_SHOWN], meta={"class": HIDDEN, "count": len(paths)},
-    )
+def _switched_off(paths: list[str]) -> dict[str, Any]:
+    """The skills a status switched off, as information: the owner chose this, so it is no work and no finding."""
+    count = len(paths)
+    if count == 1:
+        detail = "1 skill is switched off by status, so no turn offers it. "
+        undo = "give it a live status, or remove its status"
+    else:
+        detail = f"{count} skills are switched off by status, so no turn offers them. "
+        undo = "give one a live status, or remove its status"
+    return {
+        "count": count,
+        "paths": paths[:_SHOWN],
+        "detail": f"{detail}This is information, not work to do: {undo} only to offer it again.",
+    }

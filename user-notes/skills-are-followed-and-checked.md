@@ -1,4 +1,4 @@
 ---
-title: Your skills are followed and checked
+title: Skipped skill steps are reported
 ---
-When your assistant uses one of your skills, it now runs each step, tells you what it skipped, and offers to fix the skill. A skill can also link another.
+Your assistant now reports which steps of your skill it skipped and offers to fix it, and a skill whose status is draft or archived is no longer offered.
