@@ -121,7 +121,7 @@ A write leaf SHALL declare, as a flag on its command, that it supplies its commi
 
 ### Requirement: A Store-Mode Write's Reply Is Built On The Request Worker
 
-For a store-mode write, the request worker SHALL run the command's wrapper, and only the leaf SHALL run on the store thread, with its read of a stored replay result. The terminal egress filter, the disclosure receipt and the advice blocks SHALL run on the worker in a served snapshot bound as the writer, so each decision matches the store-thread path. The reply's content MUST NOT change.
+For a store-mode write, the request worker SHALL run the command's wrapper, and only the leaf SHALL run on the store thread, with its read of a stored replay result. The terminal egress filter, the disclosure receipt and the advice blocks SHALL run on the worker in a served snapshot bound as the writer, so each decision matches the store-thread path. Where no such snapshot can open, the filter SHALL run on the store thread, and no reply MAY leave unfiltered. The reply's content MUST NOT change.
 
 #### Scenario: A slow terminal filter does not hold the store thread
 
@@ -132,6 +132,11 @@ For a store-mode write, the request worker SHALL run the command's wrapper, and 
 
 - **WHEN** a restricted caller saves a page
 - **THEN** the reply holds the content that the terminal filter allowed before this change
+
+#### Scenario: The filter falls back to the store thread
+
+- **WHEN** a committed save's snapshot cannot open, in a store handoff, a publication, a bootstrap or after an idle release
+- **THEN** the filter runs on the store thread and the reply holds the same content
 
 #### Scenario: The owner gets the same reply
 
@@ -179,6 +184,31 @@ After a save commits, its advisory steps SHALL run on the request worker, outsid
 - **WHEN** a keyed save is replayed after its first reply carried advice
 - **THEN** the replay returns the same advice
 
+### Requirement: Advice That Cannot Run Is Marked, Never Dropped
+
+Where no writer is admitted, an advice step SHALL run on the store thread, as the terminal filter does. If it still cannot run, the reply and the stored outcome SHALL mark the advice `sync: unavailable` with a reason, as the vocabulary delivery marks an unreadable projection, and a replay MUST return that mark and never present the omission as the whole advice. Steps that record review state need no snapshot and SHALL run regardless.
+
+#### Scenario: No writer is admitted
+
+- **WHEN** a committed save's advice finds no admitted writer
+- **THEN** the advice runs on the store thread and the reply carries it
+
+#### Scenario: The advice cannot run at all
+
+- **WHEN** the store thread refuses the advice as well
+- **THEN** the reply and the stored outcome carry `sync: unavailable` with a reason
+- **AND** the save's committed outcome is unchanged
+
+#### Scenario: A replay returns the mark
+
+- **WHEN** a keyed save is replayed after its advice was marked unavailable
+- **THEN** the replay returns the same mark, not an empty advice
+
+#### Scenario: Review state is recorded without a snapshot
+
+- **WHEN** no snapshot can open for a committed save
+- **THEN** the steps that record review state still run under their own review-state lock
+
 ### Requirement: Records Routing Reads The Committed Revision And Decides Release As Before
 
 Records routing for a save's advice SHALL run on the request worker, in the served snapshot bound as the writer and opened after the commit, so that it sees the saved page. It SHALL decide release as the store-thread path does. Its data source SHALL be the maintained claims projection, not a reread of every Records collection per save. A caller MUST NOT see an item that an ordinary Records read hides from it.
@@ -200,12 +230,12 @@ Records routing for a save's advice SHALL run on the request worker, in the serv
 
 ### Requirement: Store-Thread Occupancy Is Recorded Per Take
 
-The collection store SHALL record each request it takes and each background tick: request id, execution mode, call site and seconds on the store thread. Timing SHALL start at the take, so queue wait stays separate. It SHALL also export the WAL frames that open snapshots hold and the publications it refused. A record SHALL hold no vault content.
+The collection store SHALL record each request it takes and each background tick: request id, execution mode, call site, seconds on the store thread and the thread's CPU seconds. Timing SHALL start at the take, so queue wait stays separate. It SHALL also export the WAL frames that open snapshots hold and the publications it refused. A record SHALL hold no vault content.
 
 #### Scenario: A save's occupancy is attributable
 
 - **WHEN** a save runs on the store thread
-- **THEN** its record gives the seconds on the store thread by execution mode and call site
+- **THEN** its record gives the seconds and the CPU seconds on the store thread by execution mode and call site
 - **AND** the save's queue wait is not part of those seconds
 
 #### Scenario: A background tick is recorded

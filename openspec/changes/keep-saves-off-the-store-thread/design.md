@@ -28,7 +28,7 @@ Terms used in this change, each with one meaning:
 
 - A save answers within about a second at the load target: 20,000 pages and a hub that 10,000 pages link to (the store load drill).
 - Every check of a save costs in proportion to what changed, not to the vault.
-- A save holds the store thread for 95 ms on average, ticks that it owes included, and spends at most 250 ms at p95 on the worker after its leaf. D6 derives both figures from the one-second answer.
+- A save holds the store thread for 130 ms on average, ticks that it owes included, uses at most 80 ms of worker CPU, and spends at most 250 ms at p95 on the worker after its leaf. D6 derives these figures from the one-second answer.
 - Nothing is lost: advice that an answer cannot carry stays durable.
 
 **Non-Goals:**
@@ -97,10 +97,25 @@ Reading a stored replay result stays inside the leaf, on the store thread (`Leas
 
 So the worker runs the filter, the receipt and the advice inside one served snapshot, bound as the writer for this caller. That is `StoreServer.read_beside` (or `read_served`) over a `SnapshotHandle`, bound through `preview_store`. It refuses store writes, pins the policy and reads the last commit, which is at or after this save's. Every release decision then matches the store-thread path, for the owner and for a restricted caller (inferred: tasks 2.8 and 2.10 prove it).
 
-- The terminal filter must always run. It takes the queueing fallback of `read_beside`, which runs the work on the store thread when no writer is admitted. A missing writer then costs time, never a filter.
-- The advice does not queue (`queue=False`). With no admitted writer, the reply carries no advice. Right after a leaf committed the writer is admitted, so this is rare.
-- A step that writes review state is not a store write, so the snapshot's refusal does not reach it.
-- The filter and the advice add CPU on the worker, which shares the GIL with the store thread (inferred). D6 gives worker-side time its own bar.
+**Where the snapshot cannot open.** `_read_beside` opens no snapshot in four cases. Each is a fallback or a refusal, never a silent skip:
+
+1. Store handoff. `_collection_store_checkout` refuses with retryable `COLLECTION_STORE_BUSY` while a handoff runs or the store closes. It does so whatever `queue` says, because the caller is not a store borrower.
+2. Publication. The same refusal answers a read that cannot wait for a coalesced publication.
+3. Bootstrap. A runtime that has not reported ready after its takeover opens no snapshot. The read goes to the store thread, whose checkout resolves the takeover. With `queue=False` it is refused as busy.
+4. Idle release. After the lease was released when idle, no writer is admitted: no fencing token, a closed or replaced handle, or a fenced writer token. The read queues on the store thread, whose checkout takes the lease again. With `queue=False` it is refused as busy.
+
+**The fallback is the store thread, for the filter and for the advice.**
+
+- Cases 3 and 4 queue the work on the store thread, as `read_beside` does with its default `queue=True`.
+- In cases 1 and 2 `read_beside` raises before it runs the work. The worker catches that `COLLECTION_STORE_BUSY` and queues the same work. The queued work waits out a handoff as any request does (`await_store_admission`). Task 2.8 confirms that the refusal comes before the work runs (inferred).
+- A fallback costs store-thread time. The occupancy record shows it by call site, and the share of saves that used it is reported by reason (task 1.6).
+- A reply that cannot be filtered is never sent unfiltered.
+
+**Advice that still cannot run is marked, never dropped.** If the queued advice is refused too (the store closes, or the handoff outlasts the deadline), the reply carries `sync: unavailable` with a reason, in the shape of `vocabulary_delivery._sync`, which marks an unreadable projection the same way. The stored outcome carries the same mark. A replay then never presents the omission as the whole advice. Empty advice means "nothing to say", never "could not run".
+
+**Steps that need no snapshot.** `promotions.record_page_write` and `take_advisory` need no bound writer. They run on the worker outside the served snapshot, under their own review-state lock, and are never skipped.
+
+The filter and the advice add CPU on the worker, which shares the GIL with the store thread (inferred). D6 budgets the CPU of both threads together and gives worker-side time its own bar.
 
 S1 changes no reply content, and each advice block passes the same filter as the rest of the reply. A replay keeps its advice: the worker attaches the advice blocks to the stored outcome before it replies, and a replay returns what was stored, through the filter. A crash between the commit and the attach loses only advice, which cannot change a committed outcome. Where the outcome record is written, and whether the attach is one short store-thread unit, is open for evidence (task 2.10).
 
@@ -207,27 +222,32 @@ Such a save runs its whole leaf on the store thread. It never loops on `BASIS_MO
 
 1. A save answers within W = 1000 ms at p95. Its time is queue wait, plus store-thread service, plus worker-side time: the terminal filter, the disclosure receipt, the advice blocks and GIL contention. For these independent, light-tailed times the p95 of the sum is below the sum of the p95s. The harness also measures the sum directly.
 2. Give worker-side time its own share: 250 ms at p95. This is an allowance, not a measurement. S0's sub-spans measure the filter and advice time today. The allowance changes only on that evidence, and the derivation is then redone. The store thread keeps the other 750 ms.
-3. Model the store thread as one server. Saves arrive at random, and service times have an exponential spread. Let m be the mean service time and ρ the utilisation. The service p95 is m·ln 20, about 3.0 m. The wait p95 is m·ln(20ρ)/(1−ρ).
-4. Take ρ = 0.5, the meaning of "half writer load". The wait p95 is then about 4.6 m.
-5. So 3.0 m + 4.6 m = 7.6 m must stay at or under 750 ms. That gives m at or under 98 ms. Take m = 95 ms (7.6 × 95 = 722 ms).
-6. The bars follow: service p95 at or under 285 ms (3.0 × 95), wait p95 at or under 437 ms (4.6 × 95), worker-side p95 at or under 250 ms, and contended latency p95 at or under 1000 ms (285 + 437 + 250 = 972 ms).
-7. The rate follows: λ = ρ / m = 0.5 / 0.095, about 5.3 saves per second, with open-loop arrivals spread over 8 clients.
+3. The interpreter is the shared resource. The store thread and the request workers run in one process under one GIL, so their CPU adds. Let c_s be the mean store-thread CPU per save, c_w the mean worker CPU per save, and U the interpreter's utilisation, in process CPU seconds per wall-clock second. At λ saves per second, U = λ·(c_s + c_w). "Half load" means U = 0.5.
+4. Budget the CPU. Treat the store thread as CPU-bound, so c_s = m, its mean service time. A worker-side p95 of 250 ms implies a mean near 250 / 3.0 = 83 ms, so budget c_w = 80 ms.
+5. Model the store thread as one server. Saves arrive at random, and service times have an exponential spread. The service p95 is m·ln 20, about 3.0 m. The wait p95 is m·ln(20ρ)/(1−ρ), with ρ = λ·m.
+6. The rate follows from the CPU budget: λ = 0.5 / (m + 80 ms). So ρ = 0.5·m / (m + 80 ms). The interpreter reaches half load before the store thread does.
+7. Solve 3.0 m + wait p95 at or under 750 ms. At m = 130 ms, λ = 0.5 / 0.210 = 2.38 saves per second and ρ = 0.31. The service p95 is 390 ms and the wait p95 is 343 ms, together 733 ms. At m = 135 ms the total is 767 ms, which is over.
+8. The bars follow: service p95 at or under 390 ms, wait p95 at or under 345 ms, worker-side p95 at or under 250 ms, and contended latency p95 at or under 1000 ms (390 + 345 + 250 = 985 ms). The CPU budget is c_s at or under 130 ms and c_w at or under 80 ms per save.
+9. The rate is 2.4 saves per second, open-loop over 8 clients. U = 2.4 × 0.210 = 0.50.
 
-The exponential spread is an assumption. The harness reports the measured mean, spread and utilisation. If the measured coefficient of variation is above 1.5, redo steps 3 to 6 with it before judging a queue bar. The wait scales with (1 + c²) / 2.
+The exponential spread is an assumption. The harness reports the measured mean, spread, store-thread utilisation, and process CPU per wall-clock second. If the measured coefficient of variation is above 1.5, redo steps 5 to 8 with it before judging a queue bar. The wait scales with (1 + c²) / 2.
 
 **Bars.** Each is a new row in `request_latency_contract.json`, provisional until S1 passes.
 
-- Mean store-thread seconds per save at or under 95 ms in each cell. Ticks are attributed as total store-thread seconds of the cell, ticks included, divided by the saves committed in it.
-- Store-thread service time per save at or under 285 ms at p95 in the uncontended cell.
-- Request queue wait at or under 437 ms at p95 in the contended cell. After S2 it is the unit's queue wait.
+- Mean store-thread seconds per save at or under 130 ms in each cell. Ticks are attributed as total store-thread seconds of the cell, ticks included, divided by the saves committed in it.
+- Store-thread service time per save at or under 390 ms at p95 in the uncontended cell.
+- Request queue wait at or under 345 ms at p95 in the contended cell. After S2 it is the unit's queue wait.
 - Worker-side time per save (the terminal filter, the disclosure receipt, the advice blocks, GIL contention), measured from the leaf's return to the reply, at or under 250 ms at p95 in the contended cell.
 - Contended save latency at or under 1000 ms at p95.
-- Measured store-thread utilisation in the contended cell, reported.
+- CPU per save: the store thread's at or under 130 ms and the workers' at or under 80 ms, in each cell.
+- Process CPU per wall-clock second in the contended cell, within 0.1 of 0.5. A run above 0.6 has a saturated interpreter and counts as a run whose load was not as designed (D7).
+- Measured store-thread utilisation in the contended cell, reported. The design gives 0.31.
 - `ordinary-write-warm` p95 under 1000 ms, read in the uncontended cell.
 - `COLLECTION_STORE_BASIS_MOVED`, busy and `MUTATION_WARMING` answers at or under 1% of the saves outside the overlay change window.
 - WAL frames that open snapshots hold, at or under `CHECKPOINT_WAL_PAGES` at the end of each cell, and no more publication refusals than the other arm.
 - Zero corpus builds or reconciles on the store thread.
 - The conflict cell (two saves of one title, two edits of one page) gives the same refusals as today.
+- The share of saves whose filter or advice used the store-thread fallback, and of saves whose advice was marked unavailable, by reason.
 - After S2: the share of saves that ran whole, by reason.
 
 **Comparison.** The per-case difference between paired arms, with a confidence interval from a bootstrap over the pairs. An interval that includes zero is "no change". Dispatches of the drill run on hosted runners that differ, so a comparison across dispatches states both runners and claims no same host.
@@ -249,10 +269,10 @@ The exponential spread is an assumption. The harness reports the measured mean, 
 
 **The S1-to-S2 rule.** Bars alone never start S2, and neither does the queueing arithmetic. S2 starts only when both hold:
 
-1. A bar of task 1.6 fails in a cell whose load was as designed. In the contended cell, measured utilisation must be within 0.1 of 0.5. The wait bar counts only when both service bars hold, because the derivation makes it follow from them. A wait bar that fails while utilisation is above the design is the arithmetic of a slow service time, not evidence for S2. The contended-latency bar counts only when the occupancy records place its excess in store-thread wait or service, not in worker-side time.
+1. A bar of task 1.6 fails in a cell whose load was as designed. In the contended cell, the process CPU per wall-clock second must be within 0.1 of 0.5. A run above 0.6 has a saturated interpreter, so its load was not as designed, and a bar that fails in it is not evidence for S2. The wait bar counts only when both service bars hold, because the derivation makes it follow from them. A wait bar that fails while store-thread utilisation is above its derived value is the arithmetic of a slow service time, not evidence for S2. The contended-latency bar counts only when the occupancy records place its excess in store-thread wait or service, not in worker-side time.
 2. The occupancy records show that more than half of the store-thread seconds per save are preflight work that S2 moves to the worker.
 
-A failure whose seconds sit in the commit transaction, in derivation ticks, in an O(N) step, or in worker-side filter or advice time is a defect of S1 or of the commit, and it gets its own fix. S2 would add worker CPU, so it cannot cure a worker-side miss.
+A failure whose seconds sit in the commit transaction, in derivation ticks, in an O(N) step, in worker-side filter or advice time, or in CPU per save above its budget on either thread is a defect of S1 or of the commit, and it gets its own fix. S2 moves CPU between threads under one GIL, so it cannot cure a worker-side miss or a CPU budget miss.
 
 ## Alternatives considered
 
