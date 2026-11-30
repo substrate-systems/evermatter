@@ -80,8 +80,8 @@ def _index_proof(query: ir.Query, plan: ProjectionPlan) -> tuple[str | None, boo
     A key is a field under a fold, so a folded key proves only a folded equality and an exact key never a folded one.
     """
     leaves = _leaves(query.where)
-    # The query IR fixes its equality operators (these two, and the range operators below).
-    equal = {(leaf.field.path, fold_of(leaf)) for leaf in leaves or () if leaf.op in {"eq", ir.FOLDED_EQ}}  # nosemgrep: ep-word-membership
+    equal = {(leaf.field.path, fold_of(leaf)) for leaf in leaves or ()
+             if leaf.op in {"eq", ir.FOLDED_EQ}}  # nosemgrep: ep-word-membership -- The query IR fixes its equality operators.
     order = [((key.field.path, None), key.direction) for key in query.order_by.keys]
     if any(key.nulls != "last" for key in query.order_by.keys):
         return None, False
@@ -93,8 +93,9 @@ def _index_proof(query: ir.Query, plan: ProjectionPlan) -> tuple[str | None, boo
             (path, direction) for path, direction in order if path not in equal
         ]:
             continue
-        if leaves is None or any(leaf.op not in {"eq", ir.FOLDED_EQ, "gt", "gte", "lt", "lte", "between"}  # nosemgrep: ep-word-membership
-                                 for leaf in leaves):
+        if leaves is None or any(
+                leaf.op not in {"eq", ir.FOLDED_EQ, "gt", "gte", "lt", "lte", "between"}  # nosemgrep: ep-word-membership -- The query IR fixes its comparison operators.
+                for leaf in leaves):
             return name, False
         by_path = {}
         for leaf in leaves:
