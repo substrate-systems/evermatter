@@ -456,6 +456,50 @@ def test_a_link_to_a_page_the_caller_may_not_read_reads_as_absent_in_past_and_cu
     assert not [trace for trace in (RESTRICTED_MANUAL, "Restricted Guide", "Withheld") if trace in str(guest)]
 
 
+def test_back_to_back_hidden_links_read_as_one_span_to_a_reader_who_may_not_see_them(manual_lamps, monkeypatch):
+    """Two absent spans in a row would tell a guest that one withheld manual replaced another, and when."""
+    writer = manual_lamps
+    second = writer.root / "Knowledge Base" / "Manuals/Withheld/Second Guide.md"
+    second.write_text("---\nexomem_id: 33333333-3333-4333-8333-333333333333\ntitle: Second Guide\n---\n# Second Guide\n")
+    open_ref = f"exomem://memory/{PUBLIC_MANUAL}"
+    key = add(writer, {"asset_tag": "L-20", "manual": "Open Guide"}, "2026-03-02")
+    edit(writer, key, {"manual": "Restricted Guide"}, effective_at="2026-03-05")
+    edit(writer, key, {"manual": "Second Guide"}, effective_at="2026-03-08")
+    edit(writer, key, {"manual": "Open Guide"}, effective_at="2026-03-11")
+    write_scope(writer.root, paths="Manuals/Withheld/**")
+    write_rule(writer.root, ceiling=0)
+    lamp = [{"column": "asset_tag", "op": "eq", "value": "L-20"}]
+    asking = {"every span": {"filters": lamp, "timeline": {"field": "manual"}},
+              "inside the second": {"filters": lamp, "timeline": {"field": "manual", "from": "2026-03-09",
+                                                                  "to": "2026-03-10"}},
+              "changes": {"filters": lamp, "timeline": {"field": "manual", "from": "2026-03-06", "changes": True}},
+              # Every lamp, and a value predicate, read the index's other two shapes of query.
+              "every lamp": {"timeline": {"field": "manual", "from": "2026-03-06"}},
+              "absent": {"timeline": {"field": "manual", "value": {"op": "missing"}}}}
+
+    owner = query(writer, **asking["every span"])
+    guest = {name: query(writer, who=_external(), **arguments) for name, arguments in asking.items()}
+    pytest.raises(OpError, from_index, monkeypatch, writer, who=_external(), **asking["every span"])
+    build(writer)
+    indexed = {name: from_index(monkeypatch, writer, who=_external(), **arguments)
+               for name, arguments in asking.items()}
+
+    def read(reply):
+        return [(span.get("value"), span.get("previous"), span["effective_from"], span["effective_to"])
+                for span in reply["spans"]], reply["total_matched"]
+
+    assert owner["total_matched"] == 4
+    assert read(guest["every span"]) == ([(open_ref, None, "2026-03-02", "2026-03-05"),
+                                          (None, open_ref, "2026-03-05", "2026-03-11"),
+                                          (open_ref, None, "2026-03-11", None)], 3)
+    assert guest["every span"]["spans"][2]["previous_missing"] is True
+    assert read(guest["inside the second"]) == ([(None, open_ref, "2026-03-05", "2026-03-11")], 1)
+    assert read(guest["changes"]) == ([(open_ref, None, "2026-03-11", None)], 1)
+    for name, reply in indexed.items():
+        assert reply["timeline"]["source"] == "index", name
+        assert {**reply, "timeline": guest[name]["timeline"]} == guest[name], name
+
+
 def test_a_link_timeline_is_refused_while_the_link_index_is_coming(manual_lamps, monkeypatch):
     """Without the index every bare-title link reads as absent, so an answer then would report false absences."""
     writer = manual_lamps

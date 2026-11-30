@@ -12,7 +12,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from .. import collection_profiles, collection_refs, query_data, record_formats
@@ -95,6 +95,12 @@ class Request:
         if self.changes:
             return self.lo is None or start >= self.lo
         return self.lo is None or end is None or end > self.lo or start >= self.lo
+
+    def absorbs(self, start: int) -> bool:
+        """Whether a span that continues a hidden run (`_runs`) gives way to the span before it: always when only
+        changes answer, since it is no change the caller can see, and otherwise when that span also answers, which
+        a span before the window does not."""
+        return self.changes or self.lo is None or start > self.lo
 
 
 def _instant(micros: int) -> str:
@@ -256,6 +262,36 @@ class _Shown:
         if self.links is None or type(value) is not str:
             return value
         return value if self.links({self.field: value}).get(self.field) is not None else timeline.MISSING
+
+
+def _runs(spans: list[tuple[int, timeline.Span]], shown: _Shown) -> dict[tuple[int, int, int], tuple[bool, timeline.Span]]:
+    """Each span, by (row_id, start order), with whether it continues a hidden run, and its run's span.
+
+    Back-to-back spans of a row that the caller reads as absent are one span to the caller, from the first one's
+    start, previous value and change to the last one's end, so a reader learns nothing of a change between values
+    it may not see. `spans` holds every span of each row it names, in order, as `timeline_index.folded` gives them.
+    """
+    found: dict[tuple[int, int, int], tuple[bool, timeline.Span]] = {}
+    members: list[tuple[int, int, int]] = []
+
+    def close() -> None:
+        if members:
+            merged = replace(found[members[0]][1], end=found[members[-1]][1].end)
+            for index, member in enumerate(members):
+                found[member] = (index > 0, merged)
+            members.clear()
+
+    for row_id, span in spans:
+        at = (row_id, *span.start.order)
+        found[at] = (False, span)
+        hidden = shown.value(span.value) is timeline.MISSING
+        if not (hidden and members and members[-1][0] == row_id and not span.first
+                and shown.value(span.previous) is timeline.MISSING):
+            close()
+        if hidden:
+            members.append(at)
+    close()
+    return found
 
 
 def _links(writer, manifest, field: str, filters, columns):
@@ -424,17 +460,27 @@ def read(writer, readable, request: Request, *, filters=None, columns=None, desc
     shown = _Shown(request.field, links if kind == "link" else None)
     rows, every = _selection(writer, readable, filters, released, snapshot, links)
     decide = _decider(request, readable, shown)
+    # An owner may open every page, so it reads each change as it was made; only another caller's hidden links merge.
+    from ..governance import raw_protection
+
+    merging = shown.links is not None and not raw_protection.has_unrestricted_access(operation.root, operation.who)
     details: dict[tuple[int, int, int], timeline.Span] = {}
     # A ready index is current through the last write, and it answers any selection faster than its versions fold.
     field_key = timeline_index.ready(conn, readable, request.field)
     small = sum(version for _, version in rows) <= DIRECT_BOUND
     if field_key is None and not small:
         raise _warming(writer, readable, request.field)
+    runs: dict[tuple[int, int, int], tuple[bool, timeline.Span]] = {}
     if field_key is None:
         source, entries = "versions", []
-        for row_id, span, tag, key in timeline_index.folded(conn, request.field, kind, [row for row, _ in rows]):
+        folded = list(timeline_index.folded(conn, request.field, kind, [row for row, _ in rows]))
+        if merging:
+            runs = _runs([(row_id, span) for row_id, span, _, _ in folded], shown)
+        for row_id, span, tag, key in folded:
             start_at, start_seq = span.start.order
             details[(row_id, start_at, start_seq)] = span
+            if runs.get((row_id, start_at, start_seq), (False,))[0] and request.absorbs(start_at):
+                continue
             entries.append((start_at, start_seq, row_id, None if span.end is None else span.end.order[0], tag, key))
         kept = sorted((entry for entry in entries if request.holds(entry[0], entry[3]) and decide(entry[4], entry[5])),
                       key=lambda entry: entry[:3], reverse=bool(descending))
@@ -447,14 +493,27 @@ def read(writer, readable, request: Request, *, filters=None, columns=None, desc
         # The read seeks the values that answer, each decided once, never each span.
         held = None if request.op is None else sorted(
             pair for pair in timeline_index.values(conn, field_key, **window) if decide(*pair))
-        total, page = timeline_index.page(conn, field_key, **window, held=held, descending=bool(descending),
-                                          offset=offset, limit=limit)
+        hidden = None
+        if merging:
+            # The link values the caller reads as absent, so the index drops the spans `_runs` merges. A changes
+            # read also lists the values before its window, where the span before its first change may start.
+            seen = timeline_index.values(conn, field_key, **{**window, "lo": None} if request.changes else window)
+            # Only a link reads as absent for want of access (`_Shown.key`).
+            hidden = [key for tag, key in seen
+                      if tag == scalars.LINK_TAG and shown.key(tag, key)[0] == scalars.MISSING_TAG] or None
+        total, page = timeline_index.page(conn, field_key, **window, held=held, hidden=hidden,
+                                          descending=bool(descending), offset=offset, limit=limit)
     page_rows = sorted({entry[2] for entry in page})
     if source == "index":
-        for row_id, span, _, _ in timeline_index.folded(conn, request.field, kind, page_rows):
+        folded = list(timeline_index.folded(conn, request.field, kind, page_rows))
+        if merging:
+            runs = _runs([(row_id, span) for row_id, span, _, _ in folded], shown)
+        for row_id, span, _, _ in folded:
             details[(row_id, *span.start.order)] = span
     try:
         spans = [(entry[2], details[(entry[2], entry[0], entry[1])]) for entry in page]
+        # A span that answers for its hidden run reads as the run, whichever of its spans the window took.
+        spans = [(row_id, runs[(row_id, *span.start.order)][1] if runs else span) for row_id, span in spans]
     except KeyError as error:
         raise RuntimeError("the timeline index disagrees with the versions it was built from") from error
     current = {item["row_id"]: values for item, values in _current(writer, readable, page_rows, snapshot, links)}

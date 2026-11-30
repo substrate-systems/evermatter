@@ -303,15 +303,17 @@ def _window(field_key: int, *, lo: int | None, hi: int | None, changes: bool, ro
     return entries, where, parameters
 
 
-#: Each distinct (tag, key) of a field, one primary-key seek after another, up to a count.
+#: Each distinct (tag, key) of a field, one primary-key seek after another, up to a count. Each step seeks the
+#: next key within the tag, else the first key of the next tag: SQLite reads a row-value `>` on the key as a range
+#: on the tag alone, and a field's values share a tag, so that form scanned the field once per value.
+_NEXT_KEY = "(SELECT min(value_key) FROM field_spans WHERE field_key=?1 AND value_tag=seen.tag AND value_key>seen.key)"
+_NEXT_TAG = "(SELECT min(value_tag) FROM field_spans WHERE field_key=?1 AND value_tag>seen.tag)"
 _DISTINCT = (
     "WITH RECURSIVE seen(tag,key) AS ("
     "SELECT * FROM (SELECT value_tag,value_key FROM field_spans WHERE field_key=?1 "
     "ORDER BY value_tag,value_key LIMIT 1) UNION ALL "
-    "SELECT (SELECT value_tag FROM field_spans WHERE field_key=?1 AND (value_tag,value_key)>(seen.tag,seen.key) "
-    "ORDER BY value_tag,value_key LIMIT 1),"
-    "(SELECT value_key FROM field_spans WHERE field_key=?1 AND (value_tag,value_key)>(seen.tag,seen.key) "
-    "ORDER BY value_tag,value_key LIMIT 1) "
+    f"SELECT CASE WHEN {_NEXT_KEY} IS NOT NULL THEN seen.tag ELSE {_NEXT_TAG} END,"
+    f"coalesce({_NEXT_KEY},(SELECT min(value_key) FROM field_spans WHERE field_key=?1 AND value_tag={_NEXT_TAG})) "
     "FROM seen WHERE seen.tag IS NOT NULL LIMIT ?2) "
     "SELECT tag,key FROM seen WHERE tag IS NOT NULL")
 
@@ -334,14 +336,18 @@ def values(conn, field_key: int, *, lo: int | None, hi: int | None, changes: boo
 
 
 def page(conn, field_key: int, *, lo: int | None, hi: int | None, changes: bool, rows: list[int] | None,
-         by_row: bool = False, held: list[tuple[int, str]] | None = None, descending: bool,
-         offset: int, limit: int) -> tuple[int, list[tuple[int, int, int, int | None, int, str]]]:
+         by_row: bool = False, held: list[tuple[int, str]] | None = None,
+         hidden: list[str] | None = None, descending: bool, offset: int, limit: int) -> tuple[int, list[tuple[int, int, int, int | None, int, str]]]:
     """How many entries answer, and the (start_at, start_seq, row_id, end_at, tag, key) of one page of them.
 
     `held` lists the (tag, key) pairs that answer, or is None when every value does. Unless the read goes
     `by_row`, it seeks up to SEEK_LIMIT of them in the primary key, so it touches only the entries that held one
     of them before the window ends (design D7); it looks more up as it scans the window once. The count and the
     page are one statement each, so a read touches the entries in the window and returns only the page.
+
+    `hidden` lists the link keys the caller reads as absent. An entry that holds one, or none, right after an entry
+    that also does, continues that entry's run (`timeline_query._runs`) and drops out as `Request.absorbs` says,
+    found by one seek of the by-row index for the entry before it.
     """
     if held is not None and not held:
         return 0, []
@@ -361,10 +367,26 @@ def page(conn, field_key: int, *, lo: int | None, hi: int | None, changes: bool,
         where.append("(value_tag,value_key) IN "
                      "(SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]') FROM json_each(?))")
         parameters.append(json.dumps(held))
+    prefix = ""
+    if hidden:
+        # The hidden keys are read once into a table that each check probes by key, not parsed per entry.
+        prefix = "WITH hid(key) AS MATERIALIZED (SELECT value FROM json_each(?)) "
+        absent, link = scalars.MISSING_TAG, scalars.LINK_TAG
+        prior = ("SELECT p.value_tag AS tag,p.value_key AS key FROM field_spans AS p INDEXED BY field_spans_by_row "
+                 "WHERE p.row_id=field_spans.row_id AND p.field_key=field_spans.field_key "
+                 "AND (p.start_at,p.start_seq)<(field_spans.start_at,field_spans.start_seq) "
+                 "ORDER BY p.start_at DESC,p.start_seq DESC LIMIT 1")
+        parts = [] if changes or lo is None else ["start_at>?"]
+        parts += [f"(value_tag={absent} OR (value_tag={link} AND value_key IN (SELECT key FROM hid)))",
+                  f"EXISTS (SELECT 1 FROM ({prior}) AS prior "
+                  f"WHERE prior.tag={absent} OR (prior.tag={link} AND prior.key IN (SELECT key FROM hid)))"]
+        where.append(f"NOT ({' AND '.join(parts)})")
+        parameters = [json.dumps(hidden), *parameters, *([] if changes or lo is None else [lo])]
     condition = " AND ".join(where)
-    total = conn.execute(f"SELECT count(*) FROM {entries} WHERE {condition}", parameters).fetchone()[0]  # noqa: S608
+    total = conn.execute(f"{prefix}SELECT count(*) FROM {entries} WHERE {condition}",  # noqa: S608
+                         parameters).fetchone()[0]
     order = "start_at DESC,start_seq DESC,row_id DESC" if descending else "start_at,start_seq,row_id"
     found = conn.execute(
-        f"SELECT start_at,start_seq,row_id,end_at,value_tag,value_key FROM {entries} "  # noqa: S608 - fixed text
+        f"{prefix}SELECT start_at,start_seq,row_id,end_at,value_tag,value_key FROM {entries} "  # noqa: S608 - fixed text
         f"WHERE {condition} ORDER BY {order} LIMIT ? OFFSET ?", [*parameters, limit, offset]).fetchall()
     return total, found
