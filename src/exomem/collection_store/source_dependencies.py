@@ -318,6 +318,8 @@ def _bulk_plan(writer, prepared, arguments):
         identity = views.store_identity(writer.connection)
         if identity != prepared.store_identity:
             raise connection.CollectionStoreError("COLLECTION_STORE_INPUT_CHANGED", "bulk store instance changed")
+        # A batch always pins its container: a moved one keeps that guard's refusal, which a replay would repeat.
+        records._expect_hash(arguments["expected_container_hash"], writer._container(row), "container")
         if writer._container(row) != prepared.before_hash or actual.manifest_version != manifest.manifest_version:
             raise connection.basis_moved("bulk candidate basis changed")
         if effective and any(not writer._operation.allows_file(path) for path in prepared.source_guards):

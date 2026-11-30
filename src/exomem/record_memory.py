@@ -5,6 +5,7 @@ from __future__ import annotations
 import datetime as dt
 import math
 from collections.abc import Mapping
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any, Literal, Never
 
@@ -278,7 +279,7 @@ def record_memory(
         manifest_text = structured_collections.fill_collection_id(manifest_text, selected)
         values["manifest_text"] = manifest_text
     try:
-        from .collection_store import preview
+        from .collection_store import preview, record_inputs
 
         if action == "create" and automatic:
             automatic_collection.require_bounds(vault_root, manifest_path, manifest_text)
@@ -286,7 +287,8 @@ def record_memory(
             return _with_new_fields(vault_root, action, values, new_fields, new_collection)
         if automatic_collection.creates_from_row(action, collection, new_collection):
             return _append_creating(vault_root, values, new_collection)
-        selected, result = preview.dispatch(vault_root, "records", action, values)
+        with record_inputs.guards_rebound() if item_id is not None else nullcontext():
+            selected, result = preview.dispatch(vault_root, "records", action, values)
         if selected:
             return _name_unapplied_rows(structured_collections.note_assigned_id(result, action, assigned_id))
         if action == "find_title":

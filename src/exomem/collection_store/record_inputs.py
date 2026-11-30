@@ -6,6 +6,8 @@ import hashlib
 import json
 import uuid
 from collections.abc import Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from copy import deepcopy
 from dataclasses import dataclass, field
 
@@ -120,6 +122,20 @@ def legacy_origin(root, candidate):
         raise collections.CollectionError(error.code, error.reason) from error
 
 
+# Set while a request's guards were read for it from an `item_id`, which binds them again on every attempt.
+_GUARDS_REBOUND = ContextVar("record_guards_rebound", default=False)
+
+
+@contextmanager
+def guards_rebound():
+    """Mark the guards of the writes in this block as read for the caller, not pinned by it."""
+    token = _GUARDS_REBOUND.set(True)
+    try:
+        yield
+    finally:
+        _GUARDS_REBOUND.reset(token)
+
+
 def recheck_snapshot(writer, candidate):
     """Reauthorize and compare canonical data in the controller's fresh final snapshot."""
     row, manifest, declared = writer._collection(candidate.collection)
@@ -131,9 +147,17 @@ def recheck_selected(writer, candidate, row, manifest, declared):
     writer._rows_writable(manifest, "append" if candidate.name == "append_record" else candidate.arguments["operation"])
     if views.store_identity(writer.connection) != candidate.store_identity:
         raise connection.CollectionStoreError("COLLECTION_STORE_INPUT_CHANGED", "record store instance changed")
+    current = writer._item(manifest.collection_id, candidate.key)
+    if not _GUARDS_REBOUND.get():
+        # A guard the caller pinned keeps its own refusal: a replay would only fail that guard again.
+        if candidate.arguments.get("expected_container_hash") is not None:
+            records._expect_hash(candidate.arguments["expected_container_hash"], writer._container(row), "container")
+        if candidate.name == "update_record":
+            records._expect_hash(candidate.arguments["expected_item_version"],
+                                 None if current is None else writer._version(current), "item")
     if (writer._container(row) != candidate.container_hash
             or manifest.manifest_version != candidate.manifest.manifest_version
-            or writer._item(manifest.collection_id, candidate.key) != candidate.before
+            or current != candidate.before
             or writer._held(manifest.collection_id, candidate.arguments["held"], corrections=True) != candidate.held_basis):
         raise connection.basis_moved("record candidate basis changed")
     if candidate.error is None:
