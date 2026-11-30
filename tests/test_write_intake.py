@@ -1263,23 +1263,36 @@ def test_an_oversized_recap_behind_the_queue_is_refused_at_once_and_never_queued
     _wait_for_state(vault, first["queued_write"]["ref"], "applied")
 
 
-@pytest.mark.parametrize(("command", "arguments", "code"), [
-    ("episode_memory", {"action": "record", "subject": "Rollout review", "summary": "Reviewed the rollout steps.",
-                        "decided": ["Keep the cohort steps " + "x" * 300]}, "EPISODE_TOO_LARGE"),
-    ("remember", {"content": "# Rollout\n\n## Observations\n\n- [operating constraint] Roll out in steps\n",
-                  "title": "Rollout", "note_type": "entity", "suggestions": False}, "INVALID_NOTE"),
-], ids=["over-long-recap", "unsupported-note-type"])
-def test_a_save_its_own_arguments_refuse_is_refused_while_the_store_is_held_not_queued(
-    vault: Path, managers, drainer, command: str, arguments: dict, code: str
+def test_an_oversized_recap_sent_while_the_store_is_held_is_refused_not_queued(
+    vault: Path, managers, drainer
 ) -> None:
-    """Defect: a save that its arguments alone condemn came back queued and failed only at the replay."""
+    """A recap that its own arguments condemn gets its refusal on the held path too, never a queued receipt."""
     _writer, holder = managers
-    leaf = _command(command)
-    injected = (schema_module.load_source_schema(vault),) if leaf.needs_schema else ()
     with _Hold(holder, vault):
-        with pytest.raises(ValueError, match=code):
-            _send(leaf, vault, arguments, injected=injected)
+        with pytest.raises(ValueError, match="EPISODE_TOO_LARGE"):
+            _send(_command("episode_memory"), vault, {
+                "action": "record", "subject": "Rollout review", "summary": "Reviewed the rollout steps.",
+                "decided": ["Keep the cohort steps " + "x" * 300],
+            }, injected=(schema_module.load_source_schema(vault),))
     assert write_intake.read(vault)["items"] == []
+
+
+def test_a_note_of_an_unsupported_type_behind_the_queue_is_refused_at_once_and_never_queued(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Defect: a note whose type this release cannot write came back queued and failed only at the replay."""
+    _writer, holder = managers
+    first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
+    try:
+        with pytest.raises(ValueError, match="INVALID_NOTE: note_type 'entity' is not supported"):
+            _send(_command("remember"), vault, {
+                "content": "# Rollout\n\n## Observations\n\n- [operating constraint] Roll out in steps\n",
+                "title": "Rollout", "note_type": "entity", "suggestions": False,
+            }, scope="principal:session-b")
+        assert [item["ref"] for item in write_intake.read(vault)["items"]] == [first]
+    finally:
+        paused.set()
+    _wait_for_state(vault, first, "applied")
 
 
 def test_a_record_call_with_arguments_its_action_refuses_behind_the_queue_is_never_queued(
