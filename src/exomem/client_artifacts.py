@@ -1828,6 +1828,16 @@ def _source_attempt_outcomes(
         if entry.get("outcome") != "failed" or entry.get("file_id") != str(files[index].get("file_id") or ""):
             raise unavailable
         outcomes[index] = _failed(entry["file_id"], SafeFetchError(entry["code"], entry["reason"]))
+    from .write_intake_inputs import STORED_OUTCOMES
+
+    # A retry of a partly stored batch: an earlier replay of this receipt stored these files.
+    for entry in manifest.get("settled", ()):
+        index = entry.get("index")
+        if type(index) is not int or not 0 <= index < len(files) or index in prepared or outcomes[index] is not None:
+            raise unavailable
+        if entry.get("outcome") not in STORED_OUTCOMES or entry.get("file_id") != str(files[index].get("file_id") or ""):
+            raise unavailable
+        outcomes[index] = {key: value for key, value in entry.items() if key != "index"}
     if prepared.keys() != {index for index, outcome in enumerate(outcomes) if outcome is None} or any(
         _file_id(files[index]) != artifact.file_id for index, artifact in prepared.items()
     ):
@@ -1897,6 +1907,8 @@ def _commit_staged_sources(
     manager = active_manager()
     refusals: list[OpError] = []
     wrote_import_receipt = False
+    # Files that an earlier attempt of this batch stored still count toward the batch, so its titles stay the same.
+    settled = sum(1 for outcome in outcomes if outcome is not None and outcome.get("outcome") == "stored")
     try:
         for index, artifact in staged.items():
             body_started = False
@@ -1912,7 +1924,7 @@ def _commit_staged_sources(
                 # One title per artifact, because each becomes its own source
                 # page. A batch would otherwise land several pages under one
                 # name and rely on uniquify to tell them apart.
-                item_title = title if len(staged) == 1 else f"{title} — {artifact.filename}"
+                item_title = title if len(staged) + settled == 1 else f"{title} — {artifact.filename}"
                 # Read before the guard, so a slow or hostile PDF never holds the mutation boundary.
                 claimed_url = source_fields.get("url")
                 identity = (
