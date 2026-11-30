@@ -19,7 +19,7 @@ from .. import collection_profiles, collection_refs, query_data, record_formats
 from .. import structured_collections as collections
 from ..governance import egress
 from ..query_compat import DEFAULT_OP, OPS, match
-from ..query_engine import ir, legacy, scalars, validation
+from ..query_engine import ir, legacy, runtime, scalars, validation
 from . import timeline, timeline_index
 
 #: The keys of a `timeline` argument: closed names that the tool schema fixes.
@@ -255,10 +255,14 @@ def _decider(request: Request, readable, shown) -> Callable[[int, str], bool]:
 
 
 class _Shown:
-    """A link field's values as the caller sees them: a link the caller may not follow reads as absent."""
+    """A link field's values as the caller sees them: a link the caller may not follow reads as absent.
 
-    def __init__(self, field: str, links) -> None:
-        self.field, self.links, self.keys = field, links, {}
+    Deciding a link may check its page's access, and a read can meet a link per row, so every decision of one
+    read spends that read's Records `deadline` and stops it past the budget.
+    """
+
+    def __init__(self, field: str, links, deadline) -> None:
+        self.field, self.links, self.keys, self.deadline = field, links, {}, deadline
 
     def key(self, tag: int, key: str) -> tuple[int, str]:
         if self.links is None or tag != scalars.LINK_TAG:
@@ -271,6 +275,11 @@ class _Shown:
     def value(self, value: Any) -> Any:
         if self.links is None or type(value) is not str:
             return value
+        if (expired := self.deadline.expired()) is not None:
+            refusal = runtime.records_refusal(expired, self.deadline)
+            refusal.details["remediation"] = ("This read checks access to every page its links name. Narrow the "
+                                              "window with at, from or to, or select fewer rows with filters.")
+            raise refusal
         return value if self.links({self.field: value}).get(self.field) is not None else timeline.MISSING
 
 
@@ -302,26 +311,6 @@ def _runs(spans: list[tuple[int, timeline.Span]], shown: _Shown) -> dict[tuple[i
             members.append(at)
     close()
     return found
-
-
-def _hidden_keys(seen: list[tuple[int, str]], shown: _Shown) -> list[str]:
-    """The link keys among `seen` that the caller reads as absent; only a link does, for want of access.
-
-    Each decision may check a page's access, and a window can hold a link per row, so the decisions spend the
-    Records CPU budget and stop past it with a remediation that narrows the read.
-    """
-    from ..query_engine import runtime
-
-    deadline, hidden = runtime.Deadline(runtime.QueryLimits(profile="records").timeout_ms), []
-    for count, (tag, key) in enumerate(seen):
-        if count % 64 == 0 and (expired := deadline.expired()) is not None:
-            raise collections.CollectionError(
-                "QUERY_TIMEOUT", expired.message,
-                {"remediation": "This read checks access to every page its links name. Narrow the window with at, "
-                                "from or to, or select fewer rows with filters."})
-        if tag == scalars.LINK_TAG and shown.key(tag, key)[0] == scalars.MISSING_TAG:
-            hidden.append(key)
-    return hidden
 
 
 def _links(writer, manifest, field: str, filters, columns):
@@ -372,7 +361,7 @@ def _scanned(writer, manifest, filters, strings: frozenset[str]) -> list[int] | 
     and `StoreAdapter.selecting`): None for a caller other than the owner, a link field or a system column,
     whose filters only the rows as that caller reads them decide.
     """
-    from ..query_engine import runtime, sqlite
+    from ..query_engine import sqlite
     from .reader import StoreAdapter
 
     roots = record_formats._selection_roots(manifest, filters=filters, sort_by=None, date_column=None,
@@ -487,7 +476,8 @@ def read(writer, readable, request: Request, *, filters=None, columns=None, desc
                 "descending": bool(descending), "limit": limit}
     offset = record_formats._continuation_offset(continuation, readable, snapshot, identity)
     links, linked = _links(writer, readable, request.field, filters, columns)
-    shown = _Shown(request.field, links if kind == "link" else None)
+    shown = _Shown(request.field, links if kind == "link" else None,
+                   runtime.current_deadline() or runtime.Deadline(runtime.QueryLimits(profile="records").timeout_ms))
     rows, every = _selection(writer, readable, filters, released, snapshot, links)
     decide = _decider(request, readable, shown)
     # An owner may open every page, so it reads each change as it was made; only another caller's hidden links merge.
@@ -539,7 +529,9 @@ def read(writer, readable, request: Request, *, filters=None, columns=None, desc
             # window read also lists a span that ends at the window's start.
             seen = timeline_index.values(conn, field_key, **{**window, "lo": None}) if request.changes else \
                 timeline_index.values(conn, field_key, **window, touching=True)
-            hidden = _hidden_keys(seen, shown)
+            # Only a link reads as absent for want of access (`_Shown.key`).
+            hidden = [key for tag, key in seen
+                      if tag == scalars.LINK_TAG and shown.key(tag, key)[0] == scalars.MISSING_TAG]
         total, page = timeline_index.page(conn, field_key, **window, held=held, hidden=hidden,
                                           descending=bool(descending), offset=offset, limit=limit)
     page_rows = sorted({entry[2] for entry in page})

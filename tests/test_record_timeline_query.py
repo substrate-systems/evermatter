@@ -43,6 +43,7 @@ from exomem.collection_store import (
 from exomem.collection_store.preview import preview_store
 from exomem.collection_store.writer import CollectionWriter
 from exomem.governance.principal import library_scope, owner_principal, request_scope
+from exomem.query_engine import runtime as query_runtime
 from exomem.query_engine import validation
 from exomem.record_memory import record_memory
 
@@ -615,6 +616,32 @@ def test_a_merged_hidden_span_keeps_its_place_whatever_hidden_change_the_window_
     assert direct == indexed == [*expected, ["L-22", "L-21", "L-20"]]
     assert by_row == many_values == expected
     assert paged == expected[3]
+
+
+def test_a_restricted_link_timeline_stops_at_the_records_budget_on_every_route(manual_lamps, monkeypatch):
+    """Each link decision may check a page's access, and a window can hold one per row; a route that decided them
+    outside the read's budget ran on for seconds instead of refusing."""
+    writer = manual_lamps
+    add(writer, {"asset_tag": "L-20", "manual": "Restricted Guide"}, "2026-03-02")
+    write_scope(writer.root, paths="Manuals/Withheld/**")
+    write_rule(writer.root, ceiling=0)
+    timelines = ({"field": "manual", "from": "2026-03-01"},
+                 {"field": "manual", "from": "2026-03-01", "value": {"op": "exists"}})
+
+    def refusals(read):
+        with monkeypatch.context() as tight:
+            tight.setitem(query_runtime.PROFILES["records"], "timeout_ms", 0)
+            return [pytest.raises(OpError, read, writer, who=_external(), timeline=timeline).value
+                    for timeline in timelines]
+
+    # The versions answer before the index is built, then the index over every row.
+    found = refusals(query)
+    pytest.raises(OpError, from_index, monkeypatch, writer, who=_external(), timeline={"field": "manual"})
+    build(writer)
+    found += refusals(functools.partial(from_index, monkeypatch))
+
+    assert [refused.code for refused in found] == ["QUERY_TIMEOUT"] * 4
+    assert all("Narrow the window" in refused.details["remediation"] for refused in found)
 
 
 def test_a_link_timeline_is_refused_while_the_link_index_is_coming(manual_lamps, monkeypatch):
