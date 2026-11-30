@@ -204,9 +204,9 @@ def record_memory(
         reads_history = action == "history"
         if reads_history:
             _require_one_history_selector({"item_key": item_key, "item_id": item_id, "natural_key": natural_key})
-        elif action not in {"update", "retract"} or any(
-                v is not None for v in (item_key, expected_container_hash, expected_item_version)):
-            _invalid_arguments("item_id applies to update, retract or history and replaces item_key and both guards")
+        else:
+            _require_item_id_alone(action, {"item_key": item_key, "expected_container_hash": expected_container_hash,
+                                            "expected_item_version": expected_item_version})
         from .collection_store import preview
 
         # A reader guards no write, so the id names its row at any version.
@@ -266,8 +266,7 @@ def record_memory(
     _validate_arguments(action, values)
     # A leaf takes only the arguments it declares, and these two are the facade's alone.
     del values["new_collection"], values["new_fields"]
-    if action in {"update", "retract"} and None in (item_key, expected_container_hash, expected_item_version):
-        _invalid_arguments(f"{action} requires item_id, or item_key with expected_container_hash and expected_item_version")
+    _require_row_guards(action, values)
     from .query_engine.errors import QueryError
 
     assigned_id = None
@@ -923,7 +922,26 @@ def validate_arguments(action: object, arguments: Mapping[str, Any]) -> None:
     """
     values: dict[str, Any] = dict.fromkeys(operation_entries.RECORDS.every_field(), None)
     values.update(arguments)
+    # How an update names its row is the request's alone, so a busy save is refused for it before it queues.
+    if values["item_id"] is not None and action != "history":
+        _require_item_id_alone(action, values)
     _validate_arguments(action, values)
+    if values["item_id"] is None:
+        _require_row_guards(action, values)
+
+
+def _require_item_id_alone(action: object, values: Mapping[str, Any]) -> None:
+    """item_id names the row an update or retract writes, in place of item_key and both guards."""
+    if action not in {"update", "retract"} or any(
+            values[name] is not None for name in ("item_key", "expected_container_hash", "expected_item_version")):
+        _invalid_arguments("item_id applies to update, retract or history and replaces item_key and both guards")
+
+
+def _require_row_guards(action: object, values: Mapping[str, Any]) -> None:
+    """Without item_id, an update or retract names its row by item_key and holds both guards."""
+    if action in {"update", "retract"} and None in (
+            values["item_key"], values["expected_container_hash"], values["expected_item_version"]):
+        _invalid_arguments(f"{action} requires item_id, or item_key with expected_container_hash and expected_item_version")
 
 
 def _validate_arguments(action: object, values: dict[str, Any]) -> None:
