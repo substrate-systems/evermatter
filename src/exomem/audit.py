@@ -72,6 +72,11 @@ Checks (all read-only; no writes ever):
   listed with the backlog items after dated obligations. Its fingerprint changes with the drifted
   set. A page with no usable title, or whose rename this caller cannot plan, is counted, never
   proposed.
+- `owner_relation_missing`: a person page whose `relationship` field is set and that holds no specific
+  relation, in either direction, current or ended, with the owner's page. Reported at `info` as one item
+  per page, and kept out of the default attention union because a vault written before the owner's page
+  existed meets its whole backlog at once. Its fingerprint is the field's value, so a dismissal holds
+  until the words change. With no identified owner page it lists nothing.
 - `supersession_integrity`: a `supersedes`/`superseded_by` pointer that does not
   resolve, and a supersession component with more than one current head. Both
   are `warn` DEFECTS in authored state with no threshold anywhere, which is why
@@ -156,6 +161,7 @@ from . import find as find_module
 from . import provenance as provenance_module
 from . import review_state as review_state_module
 from . import vault as vault_module
+from .owner_relation_review import CATEGORY as OWNER_RELATION_MISSING
 from .collection_store import ownership
 from .collection_store.aliases import link_target as retired_link_target
 from .collection_store.preview import canonical_read, selected_writer
@@ -244,6 +250,9 @@ OPTIONAL_CATEGORIES: tuple[str, ...] = (
     # Every past recap with a Decided line is uncited after an upgrade, so a default
     # audit would list each one with a compile instruction. Run it only on request.
     review_state_module.EPISODE_BACKLOG,
+    # A vault written before the owner's page existed holds the owner's words on every person page and no
+    # relation to that page, so the whole backlog would arrive in the first default audit.
+    OWNER_RELATION_MISSING,
 )
 TYPED_SEMANTIC_CATEGORIES: tuple[str, ...] = (
     "semantic_malformed_unit",
@@ -303,6 +312,10 @@ EPISTEMIC_REVIEW_CATEGORIES: tuple[str, ...] = (
     # recap with a Decided line that no live page cites is a threshold the product
     # chose, and the family ships dark (`review_state.DEFAULT_DISPOSITIONS`).
     review_state_module.EPISODE_BACKLOG,
+    # A fourth, held back for the grandfathered POPULATION reason: every person page written before the
+    # owner's page existed is a candidate on the first run. Registered, selectable and triageable from it;
+    # due-state serves it as one count.
+    OWNER_RELATION_MISSING,
 )
 _SEMANTIC_AUDIT_CATEGORIES = frozenset({"semantic_contract_drift", *TYPED_SEMANTIC_CATEGORIES})
 _LEGACY_BACKLOG_CODE = "RELATION_DISPOSITION_MISSING"
@@ -821,6 +834,11 @@ def audit(
     with stage('name_drift') as run:
         if run:
             findings.extend(_check_name_drift(vault_root, pages))
+    with stage(OWNER_RELATION_MISSING) as run:
+        if run:
+            relation_findings, relation_coverage = _check_owner_relation_missing(vault_root, pages)
+            findings.extend(relation_findings)
+            metadata.setdefault("coverage", {})[OWNER_RELATION_MISSING] = relation_coverage
     with stage('entity_recurrence') as run:
         if run:
             findings.extend(
@@ -7336,6 +7354,24 @@ def _check_name_drift(
 
     found = name_drift.finding(vault_root, name_drift.scan(vault_root, pages))
     return [found] if found is not None else []
+
+
+# ---------------- check: owner_relation_missing ----------------
+
+
+@call_spans.timed("audit.owner_relation_missing")
+def _check_owner_relation_missing(
+    vault_root: Path,
+    pages: list[find_module.ParsedPage],
+) -> tuple[list[AuditFinding], str]:
+    """One finding per person page that names its relationship to the owner and holds no relation to their page.
+
+    The rule, the question and the graph read live in `owner_relation_review`. The coverage is `unknown`
+    while the owner's page or the relation graph cannot say, never a clean result.
+    """
+    from . import owner_relation_review
+
+    return owner_relation_review.check(vault_root, pages)
 
 
 # ---------------- check: supersession_integrity ----------------
