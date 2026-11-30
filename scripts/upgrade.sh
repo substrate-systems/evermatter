@@ -14,8 +14,12 @@
 #   bash scripts/upgrade.sh --cli-sync always          # install CLI if absent
 #   bash scripts/upgrade.sh --resume-stopped-transition # roll forward after failure
 #   bash scripts/upgrade.sh --resume                    # managed: finish a failed handoff
+#   bash scripts/upgrade.sh --unattended                # managed: refresh a drifted launcher when due, then upgrade
+#   bash scripts/upgrade.sh --refresh-launcher          # managed: refresh the launcher now, then upgrade
+#   bash scripts/upgrade.sh --refresh-launcher --resume-stopped-transition  # managed: finish a refresh that stopped
 #   bash scripts/upgrade.sh --unit-file ~/Library/LaunchAgents/com.exomem.http.plist
 # A managed --resume takes the --unit-file, --profile and --cli-sync of the failed run.
+# --unattended and --refresh-launcher run as a transient user unit; docs/managed-service-upgrades.md has the rest.
 
 set -euo pipefail
 
@@ -33,8 +37,19 @@ RESUME_STOPPED_TRANSITION=0
 RESUME=0
 CLI_SYNC="auto"
 UNIT_FILE=""
+UNATTENDED=0
+REFRESH_LAUNCHER=0
+# The unattended run re-executes this script inside a transient unit with the same arguments.
+ORIGINAL_ARGS=("$@")
+# 1 inside an unattended run, where a death is a stop-and-report outcome (see unattended_exit).
+UNATT_ACTIVE=0
+UNATT_DETAIL=""
 
-die() { echo "upgrade: $*" >&2; exit 1; }
+die() {
+    echo "upgrade: $*" >&2
+    UNATT_DETAIL="$*"
+    exit 1
+}
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -45,8 +60,10 @@ while [[ $# -gt 0 ]]; do
         --unit-file)       UNIT_FILE="${2:?}"; shift 2 ;;
         --resume-stopped-transition) RESUME_STOPPED_TRANSITION=1; shift ;;
         --resume)          RESUME=1; shift ;;
+        --unattended)      UNATTENDED=1; shift ;;
+        --refresh-launcher) REFRESH_LAUNCHER=1; shift ;;
         --skip-restart)    die "--skip-restart is unavailable during state-root migration; a target install must complete offline migration and restart or remain stopped on failure" ;;
-        -h|--help)         sed -n '2,18p' "$0"; exit 0 ;;
+        -h|--help)         sed -n '2,22p' "$0"; exit 0 ;;
         *)                 die "unknown option: $1" ;;
     esac
 done
@@ -65,6 +82,12 @@ if [[ "$RESUME" == 1 ]]; then
     [[ -z "$PACKAGE_VERSION" ]] || die "--resume finishes the recorded target; --package-version is unavailable"
     [[ "$RESUME_STOPPED_TRANSITION" == 0 ]] \
         || die "--resume is for managed units and --resume-stopped-transition for the others; pass one"
+fi
+if [[ "$RESUME" == 1 && ( "$UNATTENDED" == 1 || "$REFRESH_LAUNCHER" == 1 ) ]]; then
+    die "--resume finishes a recorded transition; --unattended and --refresh-launcher start a new run"
+fi
+if [[ "$UNATTENDED" == 1 && "$RESUME_STOPPED_TRANSITION" == 1 ]]; then
+    die "--unattended starts a new run; to finish a refresh that stopped the unit, pass --refresh-launcher --resume-stopped-transition"
 fi
 
 OS="$(uname -s)"
@@ -116,6 +139,9 @@ if [[ "$CLI_SYNC" == "auto" ]] && ! exomem_unit_is_default "$UNIT_FILE"; then
     echo "CLI sync: $UNIT_FILE is not the default unit; leaving the uv-tool CLI alone."
     CLI_SYNC="never"
 fi
+
+# shellcheck source=_unattended-upgrade.sh
+. "$SCRIPT_DIR/_unattended-upgrade.sh"
 
 # The steps a managed switch owes the installation once a release serves: the
 # managed-install manifest, the uv-tool CLI, the handoff line and the diarizer
@@ -171,6 +197,8 @@ if phase == "ready":
     held = ""
     if holders:
         held = " (the drain was held by {} for {}s)".format(holders[0].get("call", "unknown"), holders[0].get("age_s", "unknown"))
+    if status.get("upgrade_blocker"):
+        held += "; the supervisor is older than the vault'"'"'s state, so run bash scripts/upgrade.sh --unattended (it restarts the unit once to refresh the launcher) or --refresh-launcher"
     print("the current worker is still serving; retry the upgrade" + held)
 elif phase == "recovery-required":
     step = (status.get("pending") or {}).get("failed_step")
@@ -180,6 +208,11 @@ else:
     print("the service reports phase {}; inspect --status before acting".format(phase))
 ' "$resume" 2>/dev/null)" \
         || advice="could not read --status; inspect it with: $VENV_PYTHON -m exomem.service_upgrade --runtime-dir $RUNTIME_DIR --status"
+    if [[ "$UNATT_ACTIVE" == 1 ]]; then
+        # The unattended report names what the operator does next, and whether the unit still serves.
+        UNATT_UNIT_STATE="$([[ "$(json_get "${status:-null}" 'print(s.get("phase"))' 2>/dev/null || true)" == "ready" ]] && echo serving || echo stopped)"
+        UNATT_NEXT="$advice"
+    fi
     die "$summary; $advice"
 }
 
@@ -224,7 +257,7 @@ fi
 
 if exomem_service_is_managed "$UNIT_FILE"; then
     [[ "$OS" == "Linux" ]] || die "managed upgrades are supported only on Linux/WSL"
-    [[ "$RESUME_STOPPED_TRANSITION" == 0 ]] \
+    [[ "$RESUME_STOPPED_TRANSITION" == 0 || "$REFRESH_LAUNCHER" == 1 ]] \
         || die "managed recovery uses bash scripts/upgrade.sh --resume"
     [[ -z "$VAULT" ]] || die "managed upgrades use the installed service environment; --vault is unavailable"
     VENV_PYTHON="$(exomem_service_python "$UNIT_FILE" || true)"
@@ -237,6 +270,11 @@ if exomem_service_is_managed "$UNIT_FILE"; then
         managed_post_switch "$RESULT"
         exit 0
     fi
+    if [[ "$UNATTENDED" == 1 || "$REFRESH_LAUNCHER" == 1 ]]; then
+        [[ "${EXOMEM_UNATTENDED_RUN:-}" == "$SERVICE_ID" ]] || unattended_in_transient_unit
+        unattended_run
+        UNATT_STEP="stage_and_handoff"
+    fi
     MANAGED_ARGS=(--runtime-dir "$RUNTIME_DIR" --profile "$PROFILE")
     [[ -z "$PACKAGE_VERSION" ]] || MANAGED_ARGS+=(--package-version "$PACKAGE_VERSION")
     echo "Staging a managed release while $SERVICE_ID serves..."
@@ -245,8 +283,12 @@ if exomem_service_is_managed "$UNIT_FILE"; then
     # A retention skip or failure repeats on every upgrade unless someone sees it.
     printf '%s' "$RESULT" | "$VENV_PYTHON" -c 'import json,sys; r=json.load(sys.stdin).get("release_retention"); print("Release retention: removed {} freed_bytes {}{} failures {} skipped {}".format(len(r["removed"]), "at_least " if r.get("bytes_freed_is_lower_bound") else "", r["bytes_freed"], len(r["failures"]), r["skipped"] or "no")) if r else print("Release retention: this operator predates release retention")' || true
     managed_post_switch "$RESULT"
+    managed_blocker_notice
+    [[ "$UNATT_ACTIVE" == 0 ]] || unattended_complete
     exit 0
 fi
+[[ "$UNATTENDED" == 0 && "$REFRESH_LAUNCHER" == 0 ]] \
+    || die "--unattended and --refresh-launcher refresh a managed launcher; $UNIT_FILE is not managed"
 [[ "$PROFILE" != "onnx" ]] || die "onnx profile is available only for managed Linux upgrades"
 
 # --- Locate the venv the service ACTUALLY runs ----------------------------------

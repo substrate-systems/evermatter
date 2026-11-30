@@ -4209,6 +4209,63 @@ def _check_managed_hook_refresh() -> DoctorCheck:
     )
 
 
+def _check_unattended_upgrade() -> DoctorCheck:
+    """Surface the latest unattended managed install, written by `scripts/upgrade.sh --unattended`.
+
+    Read-only, like `upgrade.hook_refresh`. The script keeps one report in the managed runtime directory
+    and replaces it on each run, so a failure shows here until the next run succeeds.
+    """
+    from . import managed_runtime
+
+    runtime = managed_runtime.runtime_dir()
+    if runtime is None:
+        return _check("upgrade.unattended", "pass", "no managed service unit is installed for an unattended install")
+    try:
+        report = managed_runtime.read_unattended_report(runtime)
+    except (OSError, ValueError) as exc:
+        return _check(
+            "upgrade.unattended",
+            "warn",
+            f"the unattended install report cannot be read: {exc}",
+            f"Inspect {runtime / managed_runtime.UNATTENDED_REPORT}; the next unattended install replaces it.",
+        )
+    if report is None:
+        return _check("upgrade.unattended", "pass", "no unattended install has run yet")
+    if report.get("outcome") == "completed":
+        refreshed = "refreshed the launcher and " if report.get("refreshed") else ""
+        return _check(
+            "upgrade.unattended",
+            "pass",
+            f"the last unattended install {refreshed}completed",
+            details=report,
+        )
+    step = report.get("step") or "an unnamed step"
+    if report.get("outcome") == "running":
+        # The run writes this first and replaces it at its end, so it stays only while the run lives or after it was killed.
+        return _check(
+            "upgrade.unattended",
+            "warn",
+            f"an unattended install started at {report.get('started_at') or 'an unrecorded time'} has not finished; "
+            f"it is running or was killed at {step}",
+            "Follow it with `journalctl --user -u <the unit in the report's run_unit>`; if it was killed, check "
+            "whether the service is running, then run `bash scripts/upgrade.sh --unattended` again.",
+            details=report,
+        )
+    unit_state = report.get("unit_state")
+    stopped = unit_state in ("stopped", "unknown")
+    state = {
+        "stopped": "left the service stopped",
+        "unknown": "could not confirm that the service is running",
+    }.get(unit_state, "stopped without changing the serving release")
+    return _check(
+        "upgrade.unattended",
+        "fail" if stopped else "warn",
+        f"the last unattended install {state} at {step}",
+        report.get("next_step") or "Read the journal of the unit the report names, then run `bash scripts/upgrade.sh` again.",
+        details=report,
+    )
+
+
 def _check_legacy_tool_references() -> DoctorCheck:
     """Warn about permission rules and hooks of the user's that no server answers any more.
 
@@ -4532,6 +4589,7 @@ def _doctor_report(vault_root, vault_check, *, profile, probe, replica_urls):
     checks.append(_check_recall_canary())
     checks.append(_check_idempotency_store())
     checks.append(_check_managed_hook_refresh())
+    checks.append(_check_unattended_upgrade())
     checks.append(_check_legacy_tool_references())
 
     return DoctorReport(profile=profile, checks=checks)

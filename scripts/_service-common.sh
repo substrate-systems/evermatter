@@ -987,3 +987,131 @@ exomem_verify_visible_clis() {
         return 1
     fi
 }
+
+# --- Unattended launcher refresh (upgrade.sh --unattended / --refresh-launcher) ----------------
+
+# The supervisor revision of the venv that interpreter $1 runs: a digest of its installed supervisor
+# and operator modules, read as files and never imported. Fails when the venv cannot be read.
+exomem_supervisor_revision() {
+    "$1" "$EXOMEM_SERVICE_COMMON_DIR/supervisor-revision.py" digest 2>/dev/null
+}
+
+# Whether release $2 is newer than release $3, read by interpreter $1: 0 when it is, 1 when it is not,
+# 2 when either version cannot be read. Never a version comparison by `sort -V`: a pre-release sorts wrong.
+exomem_release_is_newer() {
+    local status=0
+    "$1" "$EXOMEM_SERVICE_COMMON_DIR/supervisor-revision.py" newer "$2" "$3" 2>/dev/null || status=$?
+    return "$status"
+}
+
+# The extras of an install profile, from the one table the managed operator stages releases by. Printed
+# without brackets; empty for `lean`. Fails for a profile that table does not define.
+exomem_profile_extras() {
+    local python="$1" profile="$2"
+    "$python" -c 'import sys; from exomem.service_upgrade import PROFILES; print(PROFILES[sys.argv[1]])' "$profile" 2>/dev/null
+}
+
+# Stop a managed unit that has `Restart=always`, so that no automatic restart begins. `systemctl stop`
+# alone signals the supervisor and its worker at once, and the worker has seconds to answer what the
+# supervisor still forwards. So signal the main process alone, wait for it to exit, then stop the unit at
+# once, inside the unit's RestartSec. Args: service id, the captured main pid, seconds to wait for the pid.
+# A main process that outlives the wait is stopped by the unit's own stop.
+exomem_stop_managed_unit() {
+    local service_id="$1" main_pid="$2" wait_seconds="$3" polls
+    polls=$(( wait_seconds * 5 ))
+    systemctl --user kill --kill-whom=main --signal=SIGTERM "$service_id" || true
+    while (( polls > 0 )) && exomem_pid_alive "$main_pid"; do
+        sleep 0.2
+        polls=$(( polls - 1 ))
+    done
+    exomem_stop_service "$service_id"
+}
+
+# Prove that no process remains in the stopped unit's cgroup. The service id's ControlGroup is read
+# before the stop, as it is gone after. An absent cgroup directory is a proof of its own.
+exomem_assert_cgroup_empty() {
+    local group="$1" root procs
+    if [[ "$group" != /* || "$group" == "/" || "$group" == *..* ]]; then
+        echo "invalid service cgroup '$group'; maintenance refused." >&2
+        return 1
+    fi
+    root="/sys/fs/cgroup$group"
+    [[ -d "$root" ]] || return 0
+    while IFS= read -r procs; do
+        if grep -q . "$procs" 2>/dev/null; then
+            echo "service cgroup $group still has processes; maintenance refused." >&2
+            return 1
+        fi
+    done < <(find "$root" -name cgroup.procs 2>/dev/null)
+}
+
+# The report of the latest unattended install, in the managed runtime directory. `exomem doctor`
+# reads it as `upgrade.unattended`; managed_runtime.UNATTENDED_REPORT names the same file.
+EXOMEM_UNATTENDED_REPORT_NAME="unattended-install.json"
+
+# Write the report: owner-only (0600) in the owner-only runtime directory, replaced atomically.
+# Args: interpreter, runtime directory, then key=value pairs. `refreshed` is a boolean and `triggers`
+# a comma-separated list; every other value is text. An empty value is left out.
+exomem_write_unattended_report() {
+    local python="$1" runtime="$2"
+    shift 2
+    "$python" - "$runtime" "$EXOMEM_UNATTENDED_REPORT_NAME" "$@" <<'PY'
+import json
+import os
+import sys
+import tempfile
+
+runtime, name, *pairs = sys.argv[1:]
+info = os.lstat(runtime)
+if info.st_uid != os.getuid() or info.st_mode & 0o077:
+    raise SystemExit("the runtime directory is not owner-only; the report was not written")
+report = {"schema": 1}
+for pair in pairs:
+    key, _, value = pair.partition("=")
+    if not value:
+        continue
+    if key == "refreshed":
+        report[key] = value == "true"
+    elif key == "triggers":
+        report[key] = value.split(",")
+    else:
+        report[key] = value
+descriptor, temporary = tempfile.mkstemp(prefix=".unattended-", dir=runtime)
+try:
+    with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+        json.dump(report, handle, sort_keys=True, indent=2)
+        handle.write("\n")
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.chmod(temporary, 0o600)
+    os.replace(temporary, os.path.join(runtime, name))
+except BaseException:
+    try:
+        os.unlink(temporary)
+    except FileNotFoundError:
+        pass
+    raise
+PY
+}
+
+# Print the report's outcome, failed step and next step, or nothing when there is no report.
+exomem_print_unattended_report() {
+    local python="$1" runtime="$2"
+    "$python" - "$runtime/$EXOMEM_UNATTENDED_REPORT_NAME" <<'PY'
+import json
+import sys
+
+try:
+    with open(sys.argv[1], encoding="utf-8") as handle:
+        report = json.load(handle)
+except (OSError, ValueError):
+    raise SystemExit(0)
+line = "Unattended install: " + str(report.get("outcome", "unknown"))
+if report.get("step"):
+    line += " at " + str(report["step"])
+print(line)
+for key, label in (("detail", "Detail"), ("restored_version", "Launcher restored to"), ("warm_state", "Matrix warm"), ("next_step", "Next step")):
+    if report.get(key):
+        print(f"  {label}: {report[key]}")
+PY
+}
