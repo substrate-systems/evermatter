@@ -143,7 +143,7 @@ When retryable refusals have held the save at the head of the queue for longer t
 
 ### Requirement: The head wait counts only service run time
 
-The head wait SHALL count only time the service ran with the save at the head. It SHALL count from the later of the first retryable refusal and the last service start, so time while the service was stopped or the machine slept never counts.
+The head wait SHALL count only time the service ran with the save at the head, on a clock that stops while the machine sleeps. It SHALL count from the first retryable refusal that the running service saw, so a restart counts the wait again and time while the service was stopped or the machine slept never counts.
 
 #### Scenario: A restart starts the head wait again
 
@@ -151,9 +151,14 @@ The head wait SHALL count only time the service ran with the save at the head. I
 - **AND** the service starts again after longer than the head wait
 - **THEN** the save's next retryable refusal queues it again and does not end it as failed
 
+#### Scenario: A machine sleep does not count
+
+- **WHEN** the machine sleeps for longer than the head wait while the save at the head of the queue is held
+- **THEN** the save's next retryable refusal after the wake queues it again and does not end it as failed
+
 ### Requirement: A resend of a save that gave up with no effect queues it again
 
-A matching resend within the retry window of a save that gave up at the head of the queue, with no attempt reaching its commit, SHALL queue a fresh attempt under the same reference, in its original place in the queue. A resend of a gave-up save whose commit is unknown SHALL return its failed receipt and run no write.
+A matching resend within the retry window of a save that gave up at the head of the queue, with no attempt reaching its commit, SHALL queue a fresh attempt under the same reference at the tail of the queue, behind every save accepted before the resend. A resend of a gave-up save whose commit is unknown SHALL return its failed receipt and run no write.
 
 #### Scenario: A resend after a give-up queues the same save again
 
@@ -162,6 +167,13 @@ A matching resend within the retry window of a save that gave up at the head of 
 - **THEN** the resend returns the same reference as queued
 - **AND** the save is applied once the dependency is available again
 - **AND** a resend of a gave-up save whose commit is unknown returns its failed receipt and runs no write
+
+#### Scenario: A resent give-up queues behind later saves
+
+- **WHEN** a save gave up at the head of the queue with no attempt reaching its commit
+- **AND** another save was accepted after the give-up and is still queued
+- **AND** the caller sends the gave-up save again
+- **THEN** the save behind which it queues is applied first, and the resent save after it
 
 ### Requirement: Unsettled saves stay on every reply until their state settles
 
@@ -254,6 +266,29 @@ A failed save under an older access identifier SHALL count as the caller's own o
 - **AND** the call with that `continuation` lists the older failed saves without repeating a save
 
 ## MODIFIED Requirements
+
+### Requirement: Queued saves land once, in arrival order
+
+One drainer in the serving process SHALL apply queued saves in acceptance order, through the ordinary dispatcher, as the principal that sent each save. A contention refusal during application SHALL leave the save queued and retried until the head wait ends it. A new eligible save that arrives while saves are queued SHALL be queued behind them at once, without waiting for the queue to empty. The one exception is a resent give-up with no effect: it SHALL queue at the tail.
+
+#### Scenario: Two clients' saves land after the hold ends
+
+- **WHEN** saves from two clients come back queued during a long hold
+- **AND** the hold ends
+- **THEN** every queued save commits exactly once, in the order it was accepted
+
+#### Scenario: An edit sent after a queued create runs after it
+
+- **WHEN** a `remember` save is queued
+- **AND** an `edit_memory` of that page arrives while the create is still queued
+- **THEN** the edit is applied after the create
+
+#### Scenario: A save behind queued saves gets its receipt at once
+
+- **WHEN** saves are queued and not yet applied
+- **AND** the owner sends another eligible save
+- **THEN** the call returns its queued receipt without waiting the intake wait
+- **AND** the save is applied after the earlier ones
 
 ### Requirement: Only eligible saves are accepted
 
