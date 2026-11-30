@@ -179,7 +179,7 @@ def _refs(packet: dict) -> list[str]:
 #: A policy that withholds the store's pages leaves the map's one batched decision. Sharing one decision among the
 #: components is the store's own follow-up; until then, more requests here mean a new component or a per-page one.
 STORE_REQUESTS = {
-    "owner": {"unresolved turn": 2, "phrase turn": 4, "title turn": 4, "follow-up": 4, "ask_memory": 2},
+    "owner": {"unresolved turn": 2, "phrase turn": 3, "title turn": 3, "follow-up": 3, "ask_memory": 2},
     "owner_with_policy": {"unresolved turn": 2, "phrase turn": 3, "title turn": 3, "follow-up": 3, "ask_memory": 2},
     "external": {"unresolved turn": 1, "phrase turn": 1, "title turn": 1, "follow-up": 1, "ask_memory": 1},
 }
