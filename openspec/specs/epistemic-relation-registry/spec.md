@@ -297,3 +297,10 @@ The relation menu of the generic-relation refusal SHALL use fitting endpoint dec
 
 - **WHEN** an agent authors an `owns` edge whose subject family is outside the declared subject families
 - **THEN** the edge is written and its receipt carries `endpoint_mismatch`
+
+### Requirement: Core Kin Relations
+The core pack SHALL declare `parent_of` and `child_of` as directed inverses and `sibling_of` as symmetric, each in the `kinship` family with person endpoints. `kin_of` SHALL remain for other relatives.
+
+#### Scenario: A parent found from the child's side
+- **WHEN** a page records `parent_of` to another person page
+- **THEN** a relation query from the other page for `parent_of` inbound returns the first page
