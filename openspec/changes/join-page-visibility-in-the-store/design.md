@@ -37,7 +37,7 @@ The worth of the change is correctness by construction, the end of per-reader fi
 
 Three new tables:
 
-- `page_scope_set(path PRIMARY KEY, sha256, epoch, state, scope_set_id, inherit_path, inherit_sha256, sensitivity_generation, recall_excluded)`;
+- `page_scope_set(path PRIMARY KEY, sha256, epoch, state, scope_set_id, inherit_path, inherit_sha256, sensitivity_generation)`;
 - `scope_set(scope_set_id, scope_ids UNIQUE)`;
 - `scope_set_queue(path PRIMARY KEY)` for pages that wait for the scope-set pass.
 
@@ -47,9 +47,9 @@ Three new tables:
 
 This is a new owner object. `page_admission` and `FACTS_VERSION` do not change. An older build treats a newer owner version as current (`_owners_behind` at `src/exomem/vault_store/rederive.py:247`) and never reads the table. So a git revert leaves an ignored table, and D13's facts keep serving. Store-mode rollback drops the table through `store_mode_objects` (`src/exomem/collection_store/schema.py`).
 
-The derivation writes the row where it writes the admission facts (`page_admission.replace_row` at `src/exomem/vault_store/derive.py:579`), through the unchanged membership kernel. It derives a plain page's row through `evaluate_subject` and a part's or frame's row through `evaluate_snapshot` (`src/exomem/governance/membership.py:909`), which reads the parent live. A part takes the parent's scopes. A frame takes the parent's scopes and its own. It writes no row under a blocked policy, and none while the access file is fail-closed (`_excluded_under` at `src/exomem/access.py:340`). Rows written before then stay valid, and the pass derives the missing rows after recovery (D2). A conflicted policy serves its last good compile with an unchanged fingerprint (`src/exomem/governance/policy.py:380`, `policy.py:1288`), so the derivation writes rows under it. A blocked policy compiles with empty scopes (`_blocked` at `src/exomem/governance/policy.py:965`), and an empty policy evaluates to the empty set (`src/exomem/governance/membership.py:317`).
+The derivation writes the row where it writes the admission facts (`page_admission.replace_row` at `src/exomem/vault_store/derive.py:579`), through the unchanged membership kernel. It derives a simple page's row through `evaluate_subject` and a part's or frame's row through `evaluate_snapshot` (`src/exomem/governance/membership.py:909`), which reads the parent live. A part takes the parent's scopes. A frame takes the parent's scopes and its own. It writes no row under a blocked policy. Recovery moves the epoch, because a blocked policy's fingerprint is the constant `BLOCKED_FINGERPRINT` (`src/exomem/governance/policy.py:134`, `_blocked` at `policy.py:965`), so the pass derives those pages (D2). The derivation never reads the access file, so a fail-closed access file affects no row and no epoch. A conflicted policy serves its last good compile with an unchanged fingerprint (`src/exomem/governance/policy.py:380`, `policy.py:1292`), so the derivation writes rows under it. A blocked policy compiles with empty scopes (`_blocked` at `src/exomem/governance/policy.py:965`), and an empty policy evaluates to the empty set (`src/exomem/governance/membership.py:317`).
 
-The derivation writes a row for a plain page, and for a single-level part or frame. Five kinds of path get no row: a container child, a child whose parent itself inherits (`src/exomem/governance/membership.py:703`), a RAW-marked page (whether or not it has a parent), any other page that is not simple and is not a single-level part or frame, and a non-Markdown artifact, which is not a page. The named exceptions decide them (D4).
+The derivation writes a row for a simple page, and for a single-level part or frame. Five kinds of path get no row: a container child, a child whose parent itself inherits (the multi-level refusal at `src/exomem/governance/membership.py:710`, which applies under `held_only`), a RAW-marked page (whether or not it has a parent), any other page that is not simple and is not a single-level part or frame, and a non-Markdown artifact, which is not a page. The named exceptions decide them (D4).
 
 A parent's derivation adds its children's paths to `scope_set_queue` in its own transaction. Their rows fail check 3 of D3 until the scope-set pass drains the queue. The derivation queues no intent for them, so the derivation backlog does not grow. The derivation publication of the sensitivity change adds the scope children of each page whose effective classes it publishes to the same queue, in the same transaction. Together these cover a parent whose class changes with no byte change.
 
@@ -60,16 +60,15 @@ The epoch is a digest of only the inputs of a stored scope set:
 - the release version;
 - a scope-set version;
 - `FACTS_VERSION`;
-- `membership.subject_inputs`;
-- a digest of the recall-exclusion inputs: the parsed excluded tier of the access file. The stored `recall_excluded` flag depends on it (`_excluded_under` at `src/exomem/access.py:340`).
+- `membership.subject_inputs`.
 
-The epoch does not digest the access file's fail-closed state. While the file is fail-closed, the derivation writes no row, as under a blocked policy (D1). Rows written earlier stay valid, and the pass derives the missing rows after recovery. A converted reader that filters on `recall_excluded` takes the fail-closed state from the access configuration that the admitted view holds, so a flag written before a fail-closed period never answers for it.
+The epoch holds no access-file input. Recall exclusion is not stored (D5).
 
 `membership.subject_inputs` (`membership.py:330`) digests the vault root, the compiled policy's fingerprint, the managed-root folder name and a digest of the connector requirement. The fingerprint hashes every scopes, rules and grants document of the policy (`_content_fingerprint` at `src/exomem/governance/policy.py:1226`). So `subject_inputs` already covers the scope definitions (`policy.scopes`, `residual_scope_id`), and an edit to any of those three document kinds, a policy-document edit, moves the epoch. No separate scope-definition digest is added. A session grant, the purpose and audience that a caller presents, and a tombstone are not in the epoch: the admitted view applies them for each request, and they touch no stored row. The organisation cap is a rule of kind `org_cap` (`policy.py:190`, `policy.py:302`), so it moves the fingerprint like any other rule.
 
 The release version makes every upgrade re-derive. So a change to the evaluation code cannot leave a stale stored scope set. An example is the case-insensitive path selectors of the sensitivity change (its D8).
 
-The store thread runs the pass in bounded batches, as a scheduler tick. The warm-up does not wait for it. The pass runs once for each epoch, with a watermark, as the registry pass records its progress in `PASS` (`vault_store/rederive.py:40`, set by `settle` at `rederive.py:328`). It covers every page that has no current resolved row: a page in `scope_set_queue`, a page with no row, a page with an `unresolved` row and a page with an old epoch. A page that gets no row by design is recorded as visited in that pass, and the pass does not visit it again until the epoch moves or the page changes. The pass retries an `unresolved` row on a doubling delay that stops at ten minutes. A queue entry for the page, or an epoch move, resets the delay to zero. The page stays absent meanwhile. The cap bounds how long a transient failure hides a page, and a page that stays unresolved costs at most six evaluations an hour. So a page derived under a blocked policy or a fail-closed access file, a transient `unresolved` row and a child derived before its parent are all retried, and none waits for an edit. A page derived while the policy was blocked has no row and stays absent after recovery until the pass derives it. The pass re-derives queued children first, then rows that inherit, then plain rows. Once for each epoch, it also deletes the `scope_set` rows that no `page_scope_set` row references. A registry pass moves the epoch only when it changes `subject_inputs`.
+The store thread runs the pass in bounded batches, as a scheduler tick. The warm-up does not wait for it. The pass runs once for each epoch, with a watermark, as the registry pass records its progress in `PASS` (`vault_store/rederive.py:40`, set by `settle` at `rederive.py:328`). It covers every page that has no current resolved row: a page in `scope_set_queue`, a page with no row, a page with an `unresolved` row and a page with an old epoch. A page that gets no row by design is recorded as visited in that pass, and the pass does not visit it again until the epoch moves or the page changes. The pass retries an `unresolved` row on a doubling delay that stops at ten minutes. A queue entry for the page, or an epoch move, resets the delay to zero. The page stays absent meanwhile. The cap bounds how long a transient failure hides a page, and a page that stays unresolved costs at most six evaluations an hour. So a page derived under a blocked policy, a transient `unresolved` row and a child derived before its parent are all retried, and none waits for an edit. A page derived while the policy was blocked has no row and stays absent after recovery until the pass derives it. The pass re-derives queued children first, then rows that inherit, then simple rows. Once for each epoch, it also deletes the `scope_set` rows that no `page_scope_set` row references. A registry pass moves the epoch only when it changes `subject_inputs`.
 
 This reverses a sentence of D13 and of `membership.py`: "a policy edit needs no rebuild". A policy-document edit now starts a background pass. Reads stay correct while the pass runs: a simple page takes the stale route, and any other page without a current row is absent until the pass reaches it (D4).
 
@@ -91,7 +90,7 @@ The derivation publication of the sensitivity change re-derives the row of each 
 
 ### D4. One stale route, named exceptions, otherwise absent
 
-**Stale route.** It applies only to a simple page (D1) whose admission facts are current at the snapshot and whose row fails only the epoch check, under a policy with no sensitivity selector. A SQL function evaluates the stored subject through `evaluate_subject` and memoizes the scope set in D13's map (`page_admission.py:141`). When the admitted view holds no level for that scope set, the function decides it and adds it to the view. The function takes the policy and header from the bound admitted view, never from `read.request_memo`. When a converted reader filters on the stored `recall_excluded` flag, the stale route recomputes the flag with `_excluded_under` (`src/exomem/access.py:340`), from the access configuration that the admitted view holds. That function is pure, so the route still reads no page and runs no SQL. In a version-1 vault with legacy registry storage, its registry lookup can stat registry files (`_legacy_storage` at `src/exomem/vocabulary/instances.py:262`). The admitted view memoizes that lookup for the request.
+**Stale route.** It applies only to a simple page (D1) whose admission facts are current at the snapshot and whose row fails only the epoch check, under a policy with no sensitivity selector. A SQL function evaluates the stored subject through `evaluate_subject` and memoizes the scope set in D13's map (`page_admission.py:141`). When the admitted view holds no level for that scope set, the function decides it and adds it to the view. The function takes the policy and header from the bound admitted view, never from `read.request_memo`. The route recomputes no recall-exclusion flag. In a version-1 vault with legacy registry storage, its registry lookup can stat registry files (`_legacy_storage` at `src/exomem/vocabulary/instances.py:262`). The admitted view memoizes that lookup for the request.
 
 **Named exceptions.** `_decide_path` decides these before the request's first governed statement, and `_DECISION_MEMO` (`egress.py:1859`) memoizes them. The memo holds at most 32,768 entries (`_DECISION_MEMO_CEILING`, `egress.py:1857`):
 
@@ -100,10 +99,9 @@ The derivation publication of the sensitivity change re-derives the row of each 
 - RAW-marked paths for a caller with RAW authority, or with a release grant that names the path for this audience, surface, issuer and purpose (`permits` at `src/exomem/governance/raw_protection.py:183`). A RAW-marked page is absent for any other non-owner;
 - container children, collection layers, payload trees, frontmatter disagreements and multi-level inheritance;
 - any other page whose facts are not simple;
-- non-Markdown artifacts, which hold no row;
 - failed intents, decided from their bytes.
 
-A named exception's level replaces any row level that the page holds. The two never combine. No governed view releases a page that has no current row unless that page is a named exception for this caller.
+A named exception's level replaces any row level that the page holds. The two never combine. A non-Markdown artifact is not an eager named exception: it holds no row, and the per-path chain decides it only when a caller names it. No governed view releases a page that has no current row unless that page is a named exception for this caller.
 
 **Absent.** A filtering caller does not see a page without an answering row in three cases, until the store derives its row:
 
@@ -113,7 +111,7 @@ A named exception's level replaces any row level that the page holds. The two ne
 
 Absence depends only on the page's own state and its parent's: the parent-hash check of D3, and the pending lineage set. The request door already waits up to one second for pending intents (D2 of `make-vault-store-canonical`).
 
-**Measurement gate.** Batch 1 measures the count of named exceptions on the drill vault and on a copy of a real vault, counting container children, payload-tree pages and non-Markdown artifacts as well as collection layers. The gate compares the eager exception count, the named exceptions that `_decide_path` decides before the first governed statement, with the memo ceiling of 32,768 entries. A count near the ceiling would evict decisions that the same request still needs. If the count is large or near the ceiling, two remedies come before any reader converts:
+**Measurement gate.** Batch 1 measures the count of named exceptions on the drill vault and on a copy of a real vault, counting container children and payload-tree pages as well as collection layers. The gate compares the eager exception count, the named exceptions that `_decide_path` decides before the first governed statement, with the memo ceiling of 32,768 entries. A count near the ceiling would evict decisions that the same request still needs. If the count is large or near the ceiling, two remedies come before any reader converts:
 
 - Collection views get a scope set from collection governance metadata, in the shape of `RowFilter` (`src/exomem/collection_store/governance.py:329`).
 - Container children get a stored row, derived through `evaluate_snapshot`, with the parent-hash check of D3 and the queue rules of D1. The release rule comes with it: a stored row admits the child only while, for this caller, its parent is at `LEVEL_FULL` and the parent's sidecar decision is full (`container_parent_allows` at `egress.py:2409`, the check at `egress.py:2436`). The governed views express this as a join on the parent's level in the admitted view. Until the remedy lands, container children stay named exceptions.
@@ -128,18 +126,19 @@ The request builds the admitted view once and holds it on the request scope (`_R
 - **Blocked.** The policy is blocked (`policy.blocked`), the principal is unresolved, or the connector boundary is unavailable. A blocked filtering caller gets no rows from any governed view, because each egress site refuses first today (`egress.py:1241`, `egress.py:3549`).
 - A level for each scope set: `decide` once, with the connector's `permits_scopes`, the audience, the purpose, the standing grants and the organisation cap.
 - The named exceptions with their levels, the tombstone list and the sensitivity flag.
+- The parsed access configuration and its fail-closed state, read once for the request. A reader that filters recall exclusion calls `_excluded_under` (`src/exomem/access.py:340`) through a deterministic SQL function that is registered on the bound connection. The function reads this configuration and memoizes its answers for the request. While the access file is fail-closed, it excludes every path, as today: `find` and embedding refuse the whole vault (`is_indexable` at `access.py:350`, `access_tier` at `access.py:312`), and a reader that does not call it is unaffected. No stored row holds the answer, so recovery needs no pass.
 
 One helper binds the admitted view wherever a request scope is installed: `request_snapshot`, `records_page_snapshot` (`read.py:803`) and `pinned`. `snapshot()` (`read.py:932`) binds the admitted view to every connection that it opens for the request, including the connections of inherited-context workers. It unbinds the view on release. On a connection with no bound admitted view, the view predicate raises an error and the statement fails. It never returns empty results, so a missing binding shows as a failure and not as an empty answer.
 
 A background builder binds an explicit system view. What it builds is caller-independent, and the path that serves it must still filter.
 
-### D6. Governed views filter rows, not content
+### D6. Governed views filter rows and expose one line of context
 
 The store creates the TEMP views when a connection opens, before `PRAGMA query_only=ON` (`src/exomem/collection_store/connection.py:802`). A probe on a stock SQLite shows that `query_only` refuses DDL afterwards. Batch 2 repeats the probe on the bundled SQLite.
 
 - Inner views with a per-connection random name do the base reads. The public names wrap them.
 - Predicates read the bound admitted view through SQL functions inside uncorrelated subqueries. In the probe, SQLite runs these once for each statement. Batch 2 confirms it.
-- `released_pages` and `full_pages` expose identity and metadata columns. `named_pages` and `notice_pages` expose `path` and `level` only, because a notice carries no path, title or metadata (`_notice` at `egress.py:1567`). No view exposes body or excerpt text, with one exception: `released_inbound` exposes `inbound_links.context`, the source page's line that holds a link, only where the source page's level is at least `RELEASE_FLOOR` (an excerpt). `list_inbound_links` already shows that line for each visible source (`InboundLink.context` at `vault.py:8963`, emitted at `vault.py:8970`; the `inbound_links` table at `vault.py:9631`), and the inbound list is of little use without it. Other content stays with today's per-page presentation (`annotate_hits`, `read_memory`), which receives the level.
+- `released_pages` and `full_pages` expose identity and metadata columns. `named_pages` and `notice_pages` expose `path` and `level` only, because a notice carries no path, title or metadata (`_notice` at `egress.py:1567`). No view exposes body or excerpt text, with one exception: `released_inbound` exposes `inbound_links.context`, the source page's line that holds a link, only where the source page's level is at least `RELEASE_FLOOR` (an excerpt). `list_inbound_links` already shows that line for each visible source (`InboundLink.context` at `vault.py:8963`, emitted at `vault.py:8970`; the `inbound_links` table at `vault.py:9631`), and the inbound list is of little use without it. `released_inbound` does not expose `raw_target`, which carries the withheld target's own text. `context` follows the source-level rule above plus the target gate below. Other content stays with today's per-page presentation (`annotate_hits`, `read_memory`), which receives the level.
 
 | View | Level | For |
 |---|---|---|
@@ -154,9 +153,11 @@ Built on these:
 - `released_edges`: both ends and the authoring page must be released, and targets come from `released_links`.
 - `released_nodes`, `released_units` and `released_inbound`.
 
-`released_inbound` keeps the inbound scan rule: a link counts by its path forms, or by its stem when the stem is unique among released pages (`_select_inbound_wikilinks` at `vault.py:10242`). A title link or a prior-path link does not count as inbound.
+`released_inbound` keeps the inbound scan rule (`_select_inbound_wikilinks` at `vault.py:10242`). A link counts only when its text, with the anchor removed, equals the target's full path, its path without `Knowledge Base/`, or its basename when that is unique among released pages. A link by a frontmatter title that differs from the basename does not count, and `find_inbound_wikilinks` defaults to `lineage=True` (`vault.py:9966`, `vault.py:10000`), so a link by a prior path does count. The reader resolves the prior paths with `lineage_link_targets` (`vault.py:9904`) and reads the rows for each of them.
 
-D9 maps every table that holds a page path or page text to one of these views, or excludes it with a reason.
+The target gate stays a reader-side check, as in `op_list_inbound_links` (`src/exomem/commands.py:6868-6905`): a target that the caller cannot see, and a target that does not exist, return the same empty result. A view cannot express it, because every inbound row's own `path` is a permitted source, so nothing about the row looks withheld.
+
+D9 maps every table of the store file that holds a page path or page text to one of these views, or excludes it with a reason.
 
 ### D7. Link candidates resolve for each view, before the graph readers convert
 
@@ -192,14 +193,14 @@ Batch 2 repeats each probe on the bundled SQLite. The existing action whitelist 
 
 **Trusted access.** Governance kernel reads and background builders use trusted system views. Only the governance module hands out their names.
 
-**What is protected.** Every table that holds a page path or page text maps to a governed view or is excluded here with its reason. A mapped table becomes protected with the batch that converts its readers. A search of the schema files that create store, lexical, graph, inbound, vector and working-set tables found these.
+**What is protected.** The guard covers the vault store database file only. In store mode that file holds the owner tables, the lexical catalogue, the graph, inbound and unit tables and the collection-schema store tables. A CI schema-walk check opens a migrated store and lists every table and column. It fails when a table that holds a page path or page text is neither mapped to a governed view in the table below nor on the exclusion list in that check. A mapped table becomes protected with the batch that converts its readers. `page_scope_set` is protected from batch 2, because the batch-2 inner views read it.
 
 | Table | Holds | Governed view, or exclusion | Protected from |
 |---|---|---|---|
 | `store_pages` | path, body, metadata | `named_pages`, `released_pages` and `full_pages`, which expose path, level and metadata and never `body`. The byte chokepoint reads a body through a trusted view | batch 2 |
 | `page_admission` | path, subject | read inside the inner views of every page view, for the stale route | batch 2 |
 | `identities`, `prior_paths` (`memory_refs.py:1979`, `:1989`) | a path with its id; a prior path with the page that claims it | `named_pages`: identity resolution returns a path only for a named page | batch 2 |
-| `page_scope_set`, `scope_set`, `scope_set_queue` | path, scope ids | read inside the inner views for the currency proof. The derivation and the pass read trusted views | batch 4 |
+| `page_scope_set`, `scope_set`, `scope_set_queue` | path, scope ids | read inside the inner views for the currency proof. The derivation and the pass read trusted views | batch 2 |
 | `store_unit_ids` | `parent_path`, anchor | `released_units`: the parent page must be released | batch 4 |
 | `store_relationships` (`collection_store/schema.py:1341`), `store_relationship_history` | `target_page_path`; history reason text | `released_edges`: both ends and the authoring page must be released. A history row follows its relationship | batch 4 |
 | `store_unit_block_names`, `store_unit_block_conflicts` | path, block name | `released_units` | batch 4 |
@@ -214,18 +215,23 @@ Batch 2 repeats each probe on the bundled SQLite. The existing action whitelist 
 | `pages` (lexical) | path, title, metadata | `named_pages` and `released_pages` | batch 5 |
 | `wikilink_keys` | path, name keys | the source of `link_candidate` rows (D7), read through `released_links` | batch 5 |
 | `semantic_units`, `unit_row_keys`, `unit_revisions` | `parent_path`, unit text, row keys | `released_units` | batch 5 |
-| `chunks`, `semantic_unit_vectors` | `file_path` or `parent_path`, chunk or unit text, vectors | `named_pages` filters candidate paths before ranking. Text stays with per-page presentation | batch 5 |
-| `anchors`, `anchor_links` (working-set index) | path, title; `other_path` | `released_pages` and `released_edges`. The sibling anchor tables hold no path and are reached through `anchors` | batch 5 |
 | `store_binaries`, `store_manifest` | path, hash, size; no text | Excluded: read by `children()`, `page_paths()` and the byte chokepoint on trusted views, and the per-path chain decides an artifact that a caller names | none |
 | `store_held` | path, body of an outside edit | Excluded: read by `vault_store/held.py`, the importer and the projector on trusted views | none |
 | `store_audit`, `store_projection_queue`, `store_derivation_queue` | path, operation | Excluded: operational bookkeeping that the writer, the projector and media bindings read on trusted views | none |
-| `graph_dependency_pass`, `store_page_vectors` | path, offsets or hash; no text | Excluded: builder bookkeeping on trusted views | none |
-| `page_names` (working-set index) | name to path | Excluded: name mentions keep vault-wide ambiguity on purpose (Deliberate differences), the guard decides each path it returns, and the table holds no text | none |
+| `graph_dependency_pass` | path, link names; no text | Excluded: builder bookkeeping on trusted views | none |
 | `fts`, `title_fts`, `tri`, `unit_fts` | indexed text | Excluded: FTS5's own shadow reads look exactly like direct reads in the probe | none |
 | `graph_meta` | no page | Excluded | none |
 | Records tables (`items.view_path`, `projection_state.path` and the rest) | Records rows | Excluded: Records rows stay on `RowFilter` (Non-Goals) | none |
 
-The working-set index is a separate SQLite file from the store. Batch 5 gives its connection its own inner views and its own binding.
+**Sidecar files this change does not guard.** Each of these is a separate SQLite file, and each keeps today's reader-side filter:
+
+- the embedding sidecar (`.embeddings.sqlite`: `chunks`, `semantic_unit_vectors`, `store_page_vectors`);
+- the working-set index (`.working-set.sqlite`: `anchors`, `anchor_links`, `page_names`) and the heat store (`.working-set-heat.sqlite`);
+- the context catalogue (`.context-catalogue.sqlite`);
+- claims, the dreamer store, the sensed model, entity evidence and intake titles;
+- the deferred-index queues.
+
+A later batch that converts a reader of a sidecar file adds that file to the schema-walk check, with its own inner views and its own binding. Batch 5 does that for the files that its readers use. `page_names` keeps vault-wide name ambiguity on purpose (Deliberate differences), and the guard decides each path that it returns.
 
 **The `StoreSnapshot` methods split by use** (`read.py:210`):
 
@@ -237,7 +243,7 @@ The byte chokepoint reads one named path through a trusted view.
 
 **Rollout.**
 
-1. CI runs the authorizer in record mode over the registered-read run, from batch 2. Any protected read outside a governed view fails the build.
+1. CI runs the authorizer in record mode over the registered-read run, from batch 2. Any protected read outside a governed view fails the build. The schema-walk check fails the build when a table of the store file that holds a page path or page text is neither mapped nor excluded.
 2. Production denies a table family once its last reader has converted.
 
 The authorizer does not stop deliberate bypass by in-process code.
@@ -283,7 +289,7 @@ Four cases stay exceptions to "as if absent", as they are today. They are not am
 
 1. **Equality check.** Run it on a small generated vault, for each drill caller layout and each registered read that has an argument generator: `R(vault, V) = R(vault minus V's withheld pages, V)`. Normalise revisions, cursors, receipts and timestamps first. The base-commit run lists its differences. Each one must map to a named difference or exception, or be fixed.
 2. **Canary run.** Run every registered read, enumerated from the registry, under a filtering caller. It fails on any canary path, title or count. A new read joins it with no test of its own. The equality check also needs the read's argument generator.
-3. **Authorizer** in record mode over the same run.
+3. **Authorizer** in record mode over the same run, and the schema-walk check of D9 over a migrated store.
 4. **Old against new,** for each converted reader, recorded in its pull request.
 5. **Staleness and fail-closed cases,** one each:
    - page commit, parent change, policy-document edit and release upgrade;
@@ -292,8 +298,8 @@ Four cases stay exceptions to "as if absent", as they are today. They are not am
    - a conflicted policy, a part during a pass, a page in pending lineage, a detached Records command and an inbound title link;
    - sensitivity publication and pending lineage;
    - session grant and tombstone;
-   - a RAW-marked plain page gets no row and is released only through its named exception;
-   - blocked policy, fail-closed access file, unresolved principal, unresolved membership and unbound worker (the view predicate raises an error);
+   - a RAW-marked page gets no row and is released only through its named exception;
+   - blocked policy and its recovery, a fail-closed access file (the recall-exclusion function excludes every path and no row changes), unresolved principal, unresolved membership and unbound worker (the view predicate raises an error);
    - migration, rollback and git revert.
 
 These run in the pull request tier only when a reader or a governance module changes, and in full on `main`.
@@ -345,6 +351,7 @@ Failure modes:
 
 - **An epoch input other than code is missed.** `subject_inputs` stays its single source, as for D13's header.
 - **Collection layers swell the named exceptions.** The measurement gate of batch 1 catches this.
+- **A new page-bearing table lands in the store file with no mapping.** The schema-walk check fails CI.
 - **A family is denied while one of its readers is unconverted.** That read errors. Record mode in CI runs first to prevent this.
 - **A pass uses CPU on a large vault.** It runs in the background, in bounded batches.
 - **FTS rows stay unguarded.** One reader module serves them, and the canary run covers it.
@@ -362,13 +369,14 @@ Failure modes:
 - **One relation.** A converted reader filters through one admitted relation, in SQL, before `LIMIT`, `COUNT` and recursion. Decisions are made once for each scope set for each request, and links resolve for each view after batch 3.
 - **No stale answers.** A stored scope set answers only under the full currency proof. Only a simple page is re-evaluated from its stored subject. Every other page waits for the pass.
 - **Fail closed.** For a filtering caller, a blocked policy, an unresolved principal, unresolved membership or an unbound connection releases nothing.
-- **CI catches a skipped relation.** CI fails on any protected-table read outside a governed view, and on any canary leak, across all registered reads.
+- **CI catches a skipped relation.** CI fails on any protected-table read outside a governed view, on any page-bearing table of the store file that the mapping misses, and on any canary leak, across all registered reads.
 - **Production defence in depth.** A fully converted family is refused outside governed views, and the scalar terminal check re-decides every path that a result names.
 - **Budgets.** The declared store-load budgets stay met, because the stale route and the named exceptions are today's work, and an absent row costs less to read.
 
 **It does not claim**
 
 - That the authorizer stops deliberate bypass, or covers the FTS tables, the byte chokepoint or Python caches (the resident resolver, catalogue rows and the working-set index).
+- That the sidecar files of D9 are guarded. Each keeps today's reader-side filter until a later batch adds it.
 - That a new reader needs no test at all. The canary run covers it. The equality check needs an argument generator.
 - That this change closes tasks 3.2 or 3.6, or improves latency.
 - That D13's memo is deleted. It becomes the engine of the stale route.
@@ -384,7 +392,7 @@ Failure modes:
 2. **Admitted view, binding, governed page views, the authorizer in CI record mode, and the equality and canary checks.** It also converts identity resolution and the page listings that read store tables. Risk: disclosure. Revert: git revert.
 3. **D7, equivalence proof first.** Risk: stored data. Revert: git revert. If the equivalence fails, batch 4 keeps homonym-group re-resolution.
 4. **Every reader of the graph and inbound families,** then production deny for those families, then the deletions. The readers are `neighbors_for`, `graph_context`, relation participants, `read_connections`, `relation_census`, `topic_brief`, `unit_embeds`, `unit_moves`, `epistemic_dimensions`, `dreamer_families`, the viewer map, `list_inbound_links` and the move-or-delete inbound check. Risk: disclosure. Revert: git revert.
-5. **Admission for `find`, `ask_memory`, the working set and activation (D8).** Risk: recall behaviour. Revert: git revert. It depends only on batch 2.
+5. **Admission for `find`, `ask_memory`, the working set and activation (D8).** It also adds each sidecar file that its readers use to the schema-walk check, with that file's inner views and binding (D9). Risk: recall behaviour. Revert: git revert. It depends only on batch 2.
 
 ## Working with the sensitivity change
 
@@ -399,7 +407,7 @@ The sensitivity change lives on its own branch and changes different requirement
 The owner decided questions 1 and 2 on 2026-11-30. Question 3 is deferred until batch 1 has a measurement.
 
 1. **Store-only graph and curation features. Decided: yes.** New graph and curation features ship for store-mode vaults only. A file-mode vault answers that the feature needs store mode. File-mode vaults include any vault not yet migrated, and a Windows vault until native acceptance. No batch pays for file-mode parity.
-2. **Withheld pages are absent as the single rule. Decided: yes.** "Withheld pages are absent" is the only rule. It has five effects that a restricted caller can see:
+2. **Withheld pages are absent as the single rule. Decided: yes (2026-11-30).** "Withheld pages are absent" is the only rule. It has five effects that a restricted caller can see:
    - `find` returns more visible hits.
    - A read that a deadline cuts refuses and says to retry or narrow.
    - A page whose derivation is pending stays absent until it is derived. That is normally under a second, which is unverified at the load target.
@@ -407,6 +415,8 @@ The owner decided questions 1 and 2 on 2026-11-30. Question 3 is deferred until 
    - A page whose access cannot be resolved for a moment stays absent for a filtering caller for up to ten minutes. Today the per-path chain recovers on the next request.
 
    An unfenced owner sees none of these. A fenced owner is a filtering caller and sees the same effects.
+
+   After the decision, review clarified that a fenced owner is a filtering caller, and that a release upgrade under a sensitivity selector opens the same window as a policy-document edit. Both were reported to the owner.
 
 3. **Deferred: the absence window after a release upgrade.** If batch 1 shows that the pass takes too long at the load target, the owner decides what to do about it, with the measurement. The epoch keeps the release version until then. Two options exist:
    - Keep the release version in the epoch and accept the window.

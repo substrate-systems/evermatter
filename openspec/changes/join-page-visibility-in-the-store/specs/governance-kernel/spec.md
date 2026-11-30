@@ -13,14 +13,13 @@ by fingerprint mismatch.
 In store mode, the derivation of a stored page MAY record that page's scope set: the set
 of scope ids that select it, computed by this same evaluation, with the membership epoch
 it was computed under. The epoch SHALL be a digest of the release version, a scope-set
-version, the facts version, the inputs that `membership.subject_inputs` names and a digest of
-the parsed excluded tier of the access file, not its fail-closed state. A recorded scope set SHALL answer a request only under its
+version, the facts version and the inputs that `membership.subject_inputs` names. The epoch SHALL hold no access-file input. A recorded scope set SHALL answer a request only under its
 currency proof. Otherwise only a simple page (one whose admission fact `simple` is 1) whose row fails only the epoch check, under a
 policy with no sensitivity selector (a selector over a page's effective sensitivity class, defined by the sensitivity propagation change), SHALL be evaluated from its stored subject. A named
 exception SHALL be decided per path, and any other page SHALL be absent for a filtering
 caller until the store derives its row. Membership that is unresolved
 SHALL be recorded as unresolved and never as an empty scope set. The derivation SHALL
-record no scope set under a blocked policy or while the access file is fail-closed. A recorded scope set SHALL NOT
+record no scope set under a blocked policy, and SHALL NOT read the access file. A recorded scope set SHALL NOT
 hold a caller's verdict, level, grant or purpose.
 
 Non-Markdown membership SHALL distinguish `CLASSIFIED(scope_ids)` from `UNRESOLVED`.
@@ -109,12 +108,13 @@ membership authority. New companions SHALL carry the descriptor at creation, exc
 - **WHEN** the policy is blocked while a page is derived
 - **THEN** the derivation records no scope set for the page
 - **AND** the evaluation of a blocked policy never reads as an empty scope set
+- **AND** recovery from the blocked policy moves the epoch, because the blocked fingerprint differs from the recovered one, so the pass records the page
 
-#### Scenario: A fail-closed access file records nothing
+#### Scenario: A fail-closed access file changes no scope set
 
 - **WHEN** the access file is fail-closed while a page is derived
-- **THEN** the derivation records no scope set for the page, and earlier records stay valid
-- **AND** the pass records the missing scope set after the access file recovers
+- **THEN** the derivation records the scope set that it records otherwise, and no recall-exclusion value
+- **AND** the access file's recovery moves no epoch and changes no record
 
 #### Scenario: Missing companion under semantic-only scope is unresolved
 
