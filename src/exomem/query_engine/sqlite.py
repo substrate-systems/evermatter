@@ -124,6 +124,32 @@ def execute_legacy(admitted: AdmittedCollection, query: LegacyQuery, *, path: st
                            tuple(entry[-1] for entry in leading.result()), tuple(query.warnings))
 
 
+def selected_rows(admitted: AdmittedCollection, query: LegacyQuery) -> list[int]:
+    """The id of every admitted row that ``query``'s filters select, ascending.
+
+    It reads only the fields the filters name and decides them as `execute_legacy` does; a caller that
+    needs every selected row, not one page, takes this instead.
+    """
+    admitted.check()
+    if not isinstance(query, LegacyQuery) or query.compatibility_version != compat.VERSION:
+        raise QueryError("QUERY_UNSUPPORTED")
+    session = admitted.session
+    predicates = json.loads(query.filters_json)
+    plan = session._field_plans[admitted.collection_id]
+    if not plan.owner and any(not plan.admits_path(predicate["column"]) for predicate in predicates):
+        raise QueryError("QUERY_FIELD_UNAVAILABLE")
+    roots = {str(predicate["column"]).split(".", 1)[0] for predicate in predicates}
+    tests = [(predicate, predicate["column"] in query.string_columns) for predicate in predicates]
+    match, found = compat.match, []
+    for count, (row_id, _, values) in enumerate(scan(admitted, tuple(name for name in admitted.fields
+                                                                     if name in roots)), 1):
+        if all(match(values, predicate, as_string=as_string) for predicate, as_string in tests):
+            found.append(row_id)
+        if count % 1024 == 0:
+            session.check()
+    return sorted(found)
+
+
 class _Descending:
     """A sort key in reverse; ties still fall to the input order that follows it."""
 

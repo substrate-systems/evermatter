@@ -1358,6 +1358,9 @@ class OperationAuthorization:
         self.grants = {}
         self.catalogs = {}
         self.file_decisions = {}
+        # The lattice's answer per scope set for a file that no session grant names: policy, caller and purpose are
+        # fixed for the snapshot, so many files in the same scopes evaluate it once.
+        self.scope_decisions: dict[frozenset[str], Decision] = {}
         self._presentation_wikilinks = None
         # A relationship value's resolved target, by value (`views.presentation_identity`).
         self._presentation_identities: dict[str, str] = {}
@@ -2186,8 +2189,13 @@ class OperationAuthorization:
         A row's body, its history and its file view can carry what any field holds, so only such a
         reader gets them; a reader of some fields gets the query's released projection instead.
         """
-        return (subject is not None and self.decision(subject).level >= egress.LEVEL_FULL
-                and self.holds_every_field(self.field_manifest(cid)))
+        return subject is not None and subject.row_id in self.whole_rows(cid, (subject,))
+
+    def whole_rows(self, cid: str, subjects: Iterable[CanonicalSubject]) -> set[int | str | None]:
+        """The row ids among ``subjects`` that this caller reads whole (`reads_whole_row`), with the fields decided
+        once for all of them."""
+        full = {subject.row_id for subject in subjects if self.decision(subject).level >= egress.LEVEL_FULL}
+        return full if full and self.holds_every_field(self.field_manifest(cid)) else set()
 
     def require_complete_fields(self, cid: str) -> None:
         # Partial field readers cannot guard full-state writes; a false refusal costs them a retry by the owner.
@@ -3033,8 +3041,16 @@ class OperationAuthorization:
                 grants.extend(policy.StandingGrant(grant.grant_id, "authorization-session", grant.scope_ids,
                                                   grant.audience, grant.ceiling)
                               for identity, grant in matched if identity == path and current[0] in grant.membership)
-            decision = decide(scope_ids, audience=self.who.audience_id, purpose=self.purpose,
-                              policy=self.policy, active_grants=grants)
+            if len(grants) == len(self.policy.grants):
+                scopes = frozenset(scope_ids)
+                decision = self.scope_decisions.get(scopes)
+                if decision is None:
+                    decision = self.scope_decisions[scopes] = decide(
+                        scopes, audience=self.who.audience_id, purpose=self.purpose, policy=self.policy,
+                        active_grants=grants)
+            else:
+                decision = decide(scope_ids, audience=self.who.audience_id, purpose=self.purpose,
+                                  policy=self.policy, active_grants=grants)
         except (membership.MembershipUnresolved, vault.VaultPathError, OSError, ValueError,
                 sqlite3.Error, authorization_session_lifecycle.AuthorizationSessionUnavailable):
             pass

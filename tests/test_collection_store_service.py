@@ -73,11 +73,14 @@ from exomem.collection_store import (
     connection,
     custody,
     importer,
+    index_migrations,
     replica,
     runtime,
     schema,
 )
 from exomem.collection_store.connection import CollectionStoreError
+from exomem.collection_store.query_indexes import folded_index
+from exomem.collection_store.writer import CollectionWriter
 from exomem.governance import egress
 from exomem.governance.principal import RequestPrincipal, owner_principal, request_scope
 from exomem.lease_coordinator import SQLiteLeaseStore
@@ -826,6 +829,97 @@ def test_the_service_builds_a_revised_rollup_and_publishes_the_summary_page(serv
     page = root / path.replace("_collection.md", "Items/_summary.md")
     _until(lambda: published(page, "3 committed rows"))
     _until(lambda: published(root / path, "rollups:"))
+
+
+TITLED = sqlite_text(manifest_text().replace("lifecycle: active\n", "lifecycle: active\ntitle_lookup:\n  field: title\n"))
+
+
+@pytest.fixture
+def derived_title_fold(monkeypatch):
+    """Stand in for the release that derives a folded title key from a manifest; this release derives none."""
+    monkeypatch.setattr(index_migrations, "derived_folds",
+                        lambda data: (folded_index("title"),) if "title_lookup" in data else ())
+
+
+@pytest.mark.parametrize("service", [TITLED], indirect=True)
+def test_the_serving_tick_gives_a_store_the_folded_key_its_manifest_derives(derived_title_fold, service):
+    """Defect: the targeted build never runs on the serving store thread, so a store whose manifest derives a
+    folded key keeps its old plan and the lookup that needs the key stays unavailable."""
+    def folded():
+        with closing(connection.open_reader(connection.store_path(service.root))) as reader:
+            plan = index_migrations.ready_plan(reader, CID)
+        return plan is not None and any(key.fold for index in plan.indexes for key in index.keys)
+
+    _until(folded, seconds=30)
+
+
+@pytest.fixture
+def quick_retry(monkeypatch):
+    monkeypatch.setattr(runtime, "IMPORT_RETRY_SECONDS", 0.2)
+
+
+@pytest.fixture
+def refused_folded_build(monkeypatch):
+    """Make the collection C refuse its folded build, as one whose own data cannot be read does."""
+    refused = []
+    begin = CollectionWriter.begin_folded_build
+
+    def begin_or_refuse(self, collection):
+        if collection == CID:
+            refused.append(collection)
+            raise collections.CollectionError("INVALID_MANIFEST", "this collection cannot start the build")
+        return begin(self, collection)
+
+    monkeypatch.setattr(CollectionWriter, "begin_folded_build", begin_or_refuse)
+    return refused
+
+
+@pytest.mark.parametrize("service", [TITLED], indirect=True)
+def test_a_refused_folded_build_leaves_the_other_backfills_running_and_is_not_retried_every_tick(
+        derived_title_fold, refused_folded_build, service, monkeypatch):
+    """Defect: one collection that refuses its folded build ends every tick early, so no other collection's
+    derived state ever advances, or it is checked again on every tick, each time with a writer checkout."""
+    root = service.root
+    monkeypatch.setattr(runtime, "BACKFILL_BATCH_ROWS", 1)
+    ticks, checks = [], []
+    backfill_tick, folded_due = runtime.StoreServer._backfill_tick, index_migrations.folded_due
+
+    def counted(self):
+        ticks.append(True)
+        return backfill_tick(self)
+
+    def checked(reader):
+        checks.append(True)
+        return folded_due(reader)
+
+    _until(lambda: refused_folded_build)
+    monkeypatch.setattr(runtime.StoreServer, "_backfill_tick", counted)
+    monkeypatch.setattr(index_migrations, "folded_due", checked)
+    activity = "77777777-7777-4777-8777-777777777777"
+    path = manifest_path().replace("Work", "Activity")
+    text = sqlite_text(manifest_text().replace(CID, activity).replace("title: Work", "title: Activity")
+                        .replace("    count: {type: integer}\n", "    count: {type: integer}\n    day: {type: date}\n"))
+    call(root, "record_memory", action="create", manifest_path=path, manifest_text=text, why="activity")
+    for n in range(12):
+        call(root, "record_memory", action="append", collection=activity, item={"title": f"r{n}", "day": "2026-10-01",
+                                                                                "count": n}, why="row")
+    guards = call(root, "record_memory", action="inspect", collection=activity)["lifecycle_guards"]
+    rollup = "rollups:\n  daily:\n    bucket: day\n    timestamp: day\n    values:\n      count: [sum]\n"
+    call(root, "record_memory", action="revise", collection=activity, manifest_text=text.removesuffix("---\n")
+         + rollup + "---\n", why="daily rollup", **guards)
+    daily = {"version": 1, "group_by": [{"field": "day", "bucket": "day"}],
+             "aggregates": {"total": {"op": "sum", "field": "count"}}, "mode": "explain"}
+    _until(lambda: call(root, "record_memory", action="query", collection=activity,
+                        query=daily)["plan"]["strategy"] == "rollup", seconds=30)
+    assert len(ticks) >= 5 and len(checks) <= 1 and len(refused_folded_build) == 1, (
+        len(ticks), len(checks), len(refused_folded_build))
+
+
+@pytest.mark.parametrize("service", [TITLED], indirect=True)
+def test_a_refused_folded_build_is_retried_after_the_delay(
+        derived_title_fold, refused_folded_build, quick_retry, service):
+    """Defect: a collection that once refused its folded build is never tried again until the writer changes."""
+    _until(lambda: len(refused_folded_build) >= 3, seconds=20)
 
 
 def test_the_release_lever_stops_the_service_building_derived_state(service, monkeypatch):
@@ -1849,6 +1943,30 @@ def test_optional_delegated_authority_keeps_records_on_ordinary_dispatch(service
         monkeypatch.setattr(server.runtime, "_admit", detached_reader_is_busy)
         with pytest.raises(AuthorizationSessionDecisionUnavailable):
             query()
+
+
+def test_a_filtered_timeline_waits_for_a_busy_store_rather_than_being_refused(service):
+    """A timeline result carries no row-list release proof, so a detached read of one could only be refused busy."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    root, server = service.root, runtime._server(service.root)
+    assert call(root, "record_memory", action="append", collection=CID, item={"title": "Lamp"},
+                why="timeline fixture")["outcome"] == "committed"
+    occupied, release = threading.Event(), threading.Event()
+
+    def occupy():
+        occupied.set()
+        assert release.wait(5)
+
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        holder = worker.submit(server.call, occupy, wake_maintenance=False)
+        assert occupied.wait(5)
+        threading.Timer(0.5, release.set).start()
+        reply = call(root, "record_memory", action="query", collection=CID, timeline={"field": "title"},
+                     filters=[{"column": "title", "op": "eq", "value": "Lamp"}])
+        holder.result(5)
+
+    assert [span["value"] for span in reply["spans"]] == ["Lamp"]
 
 
 @pytest.mark.parametrize("service", [sqlite_text(manifest_text().replace(

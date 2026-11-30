@@ -40,7 +40,7 @@ has the same name as the write, call it first: it previews the write.
 | Rename structured item files, merge tag variants, move or export a collection store | `maintenance.structured_files`, `maintenance.tag_variants`, `maintenance.adopt_local`, `maintenance.export` | [vault care](vault-care.md), [Planning and Records](planning-records.md) |
 | Find pages whose names drifted from their titles | `inspect_memory(operation="maintenance.name_drift")` | |
 | Resolve a held item | `inspect_memory(operation="review.held")`, then `maintenance.held_resolve` | |
-| Read or change the saved engagement level | `inspect_memory(operation="settings.inspect")`; `settings.set`, `settings.clear` with its `expected_revision` | Change it only on the user's explicit request ([engagement](engagement.md)) |
+| Read or change the saved engagement level | `memory_settings` with no arguments; `change` or `reset` | Change it only on the user's explicit request ([engagement](engagement.md)) |
 | Open, check, rotate or close a governed session | `session.open`, `session.status`, `session.rotate`, `session.close` | [governance](governance.md) |
 | See who holds the writer | `inspect_memory(operation="writer.status")` | Read-only |
 | Assess an existing vault, or copy chosen files as Sources | `imports.scan`; then `imports.save_manifest`, `imports.copy_as_sources` or `imports.compile_selected` with `selected_paths` | Originals stay unchanged. A whole folder goes through [importing](importing.md) |
@@ -70,6 +70,9 @@ on Evermatter Cloud.
 7. Tell the person the file is kept only when the save's receipt names the stored file and its hash
    matches the digest. The upload reply proves a temporary hold, not custody.
 8. If a held file will not be saved, release it with `cancel_uploads(uploads=["<exomem-held reference>"])`.
+
+Every upload and download reply carries `if_transfer_fails`: read it before you report a failed send
+or link. Evermatter answered the call, so it is up; never report it as down.
 
 A client with no shell and no networked sandbox cannot send bytes. On a personal server, give the
 person the `page` link from the evidence call of step 3; they pick the file on the device that holds

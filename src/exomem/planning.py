@@ -17,6 +17,7 @@ from . import (
     collection_refs,
     memory_refs,
     query_compat,
+    query_data,
     record_formats,
     record_governance,
     records,
@@ -668,8 +669,10 @@ def query(
             if view is None and lifecycle != "all":
                 assert effective_filters is not None
                 effective_filters.append({"column": "lifecycle", "op": "eq", "value": lifecycle})
+            # The projector that decided the rows' links also decides the hierarchy's, so a node reads as a row does.
+            links = None
             if authorize_path is None:
-                result = record_governance.query_collection(
+                result, links = record_governance.query_collection_and_links(
                     vault_root,
                     manifest,
                     semantic_profile="planning",
@@ -710,7 +713,11 @@ def query(
                 mode=hierarchy_mode,
                 depth=hierarchy_depth,
                 limit=hierarchy_limit,
+                project=links,
             )
+            as_text = result.links_without_page
+            if hierarchy is not None and links is not None and links.link_text is not None:
+                as_text = links.link_text.shown_in((result.rows, result.aggregate, hierarchy))
             source_versions = list(result.source_versions)
             hierarchy_contributors = ()
             if isinstance(hierarchy, Mapping) and isinstance(hierarchy.get("nodes"), list):
@@ -754,6 +761,7 @@ def query(
                 ],
                 "view": result.view,
                 "unresolved_links": list(result.unresolved_links) or None,
+                "links_without_page": record_governance.links_without_page(as_text) if as_text else None,
                 "hierarchy": hierarchy,
                 "agent_history": (
                     records.agent_audit_history(vault_root, manifest, authorize_path=adapter_authorize_path)
@@ -808,6 +816,8 @@ _QUERY_EGRESS_KEYS = frozenset(
         "agent_history",
         # The link fields whose values a query left out unchecked (`RecordQueryResult.unresolved_links`), else null.
         "unresolved_links",
+        # The saved link values the reply shows as text because they name no page, with a note, else null.
+        "links_without_page",
     }
 )
 _QUERY_DESCRIPTOR_KEYS = frozenset(
@@ -841,6 +851,15 @@ def _valid_query_payload(
     if unresolved is not None and (
         not isinstance(unresolved, list)
         or not set(unresolved) <= set(record_governance._link_fields(manifest, payload["query"]))
+    ):
+        return False
+    as_text = payload["links_without_page"]
+    if as_text is not None and (
+        not isinstance(as_text, Mapping)
+        or not isinstance(as_text.get("values"), list)
+        or not all(type(text) is str for text in as_text["values"])
+        or type(as_text.get("count")) is not int
+        or as_text["count"] < len(as_text["values"])
     ):
         return False
     if (
@@ -1079,8 +1098,13 @@ def _hierarchy(
     mode: str,
     depth: int,
     limit: int,
+    project: Callable[[Mapping[str, Any]], dict[str, Any]] | None = None,
 ) -> dict[str, Any] | None:
-    """The hierarchy around `roots` among the `authorized` rows that the query itself read."""
+    """The hierarchy around `roots` among the `authorized` rows that the query itself read.
+
+    `authorized` holds stored values, so each node passes `project`, the query's link projector, as each row
+    did; without it a node would carry the text of a link to a page the reader may not open.
+    """
     if mode == "none":
         return None
     if mode not in {"ancestors", "descendants"} or not 0 <= depth <= 8 or not 1 <= limit <= 500:
@@ -1137,10 +1161,11 @@ def _hierarchy(
         current_depth += 1
         if truncated:
             break
+    nodes = [rows[key] for key in sorted(seen)]
     return {
         "mode": mode,
         "roots": root_ids,
-        "nodes": [rows[key] for key in sorted(seen)],
+        "nodes": nodes if project is None else query_data.project_rows(project, nodes),
         "edges": edges,
         "max_depth": depth,
         "max_nodes": limit,

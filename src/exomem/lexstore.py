@@ -93,7 +93,8 @@ from . import (
     reserved_paths,
     state_paths,
 )
-from .find_types import ParsedPage, RankingPage
+from .find_types import ParsedPage, RankingInputs, RankingPage
+from .find_types import emitted_parent as page_emitted_parent
 from .kbdir import managed_join, managed_root, managed_root_rel, managed_split_parts
 from .log_events import log_event
 from .published_admission import Admission, admission_of, deciding
@@ -876,7 +877,9 @@ def _ranking_frontmatter(authored: str, memo: dict[str, dict] | None) -> dict:
 class _RankingFrontmatter(Mapping[str, Any]):
     """One request's exact structural YAML, with its existing typed status projection."""
 
-    def __init__(self, authored: str, status: list[Any] | None, memo: dict[str, dict] | None) -> None:
+    def __init__(
+        self, authored: str | Callable[[], str], status: list[Any] | None, memo: dict[str, dict] | None
+    ) -> None:
         self._authored = authored
         self._status = status
         self._memo = memo
@@ -884,7 +887,8 @@ class _RankingFrontmatter(Mapping[str, Any]):
 
     def _load(self) -> dict:
         if self._decoded is None:
-            self._decoded = _ranking_frontmatter(self._authored, self._memo)
+            authored = self._authored() if callable(self._authored) else self._authored
+            self._decoded = _ranking_frontmatter(authored, self._memo)
         return self._decoded
 
     def __getitem__(self, key: str) -> Any:
@@ -922,6 +926,157 @@ def _ranking_metadata(
     if not isinstance(payload["title"], str):
         raise ValueError("invalid ranking title")
     return RankingPage(frontmatter=frontmatter, **payload)
+
+
+# The fields of a stored ranking row that ordering a candidate reads. SQLite extracts them, so a pool
+# of candidates costs no decode of the page text; the other fields decode when a consumer asks.
+# nosemgrep: ep-word-set -- The ranking payload's own field names, a closed set that `_ranking_metadata_json` fixes.
+_ORDERING_FIELDS = (
+    "page_type", "updated", "media_type", "parent_media", "media_file", "frame_ts", "part_of",
+    "superseded_by",
+)
+_ORDERING_FIELDS_SQL = ", ".join(f"'$.{name}'" for name in _ORDERING_FIELDS)
+
+
+# The stored text fields whose JSON type `_ranking_metadata` requires before it builds a page; the same
+# set, so a slim read declines where the full one does. A closed set that the ranking payload fixes.
+# nosemgrep: ep-word-set -- The ranking payload's own field names and JSON types.
+_RANKING_TEXT_TYPES = (("title", ("text",)), ("stem_set", ("array",)), ("outbound_targets", ("array",)))
+# Proving a field's type costs about what one more column does, and does not decode the text. Proving the
+# elements of its lists, and the YAML of the front matter, costs about what the decode does, so those are
+# checked on first read.
+_RANKING_TEXT_SHAPE_SQL = " AND ".join(
+    f"json_type(p.ranking_json, '$.{name}') IN ({', '.join(repr(kind) for kind in kinds)})"
+    for name, kinds in _RANKING_TEXT_TYPES
+)
+
+
+class _OrderedRankingPage:
+    """A stored row's ranking inputs: the fields that order a candidate, and the page's text decoded on first read.
+
+    Ordering a pool reads each candidate's type, status, date and media links; only a candidate that is
+    emitted or corroborated reads its text, so the pool never pays for the rest.
+    """
+
+    def __init__(
+        self, fields: dict[str, Any], raw: str, status: list[Any], frontmatter_memo: dict[str, dict] | None
+    ) -> None:
+        self.page_type: str | None = fields["page_type"]
+        self.updated: str = fields["updated"]
+        self.media_type: str | None = fields["media_type"]
+        self.parent_media: str | None = fields["parent_media"]
+        self.media_file: str | None = fields["media_file"]
+        self.frame_ts: float | None = fields["frame_ts"]
+        self.part_of: str | None = fields["part_of"]
+        self.superseded_by: tuple[str, ...] = fields["superseded_by"]
+        self.frontmatter: Mapping[str, Any] = _RankingFrontmatter(
+            lambda: json.loads(raw)["frontmatter_yaml"], status, frontmatter_memo,
+        )
+        self._raw, self._status = raw, status
+        self._full: RankingPage | None = None
+
+    @property
+    def emitted_parent(self) -> str | None:
+        return page_emitted_parent(self.parent_media, self.part_of)
+
+    def _text(self) -> RankingPage:
+        if self._full is None:
+            self._full = _ranking_metadata(self._raw, None, status_view={"status": self._status})
+        return self._full
+
+    @property
+    def title(self) -> str:
+        return self._text().title
+
+    @property
+    def title_norm(self) -> str:
+        return self._text().title_norm
+
+    @property
+    def body_norm(self) -> str:
+        return self._text().body_norm
+
+    @property
+    def stem_set(self) -> frozenset[str]:
+        return self._text().stem_set
+
+    @property
+    def letter_script(self) -> str | None:
+        return self._text().letter_script
+
+    @property
+    def outbound_targets(self) -> tuple[str, ...]:
+        return self._text().outbound_targets
+
+
+def _ordered_ranking_page(
+    raw: str, ordering: str, status: str, frontmatter_memo: dict[str, dict] | None
+) -> RankingInputs:
+    fields = dict(zip(_ORDERING_FIELDS, json.loads(ordering), strict=True))
+    superseded = fields["superseded_by"]
+    if not isinstance(superseded, list) or not all(isinstance(value, str) for value in superseded):
+        raise ValueError("invalid ranking text projection")
+    fields["superseded_by"] = tuple(superseded)
+    return _OrderedRankingPage(fields, raw, json.loads(status), frontmatter_memo)
+
+
+# Both ranking reads take the requested pages and their emitted parents that the vault holds. A page the
+# catalogue holds with a content hash has a ranking row; one that has no hash has none.
+_WANTED_PAGES_SQL = (
+    "WITH requested AS (SELECT value AS path FROM json_each(?)), "
+    "wanted AS (SELECT path FROM requested UNION "
+    "SELECT emitted_parent_path FROM pages WHERE path IN (SELECT path FROM requested)) "
+    "SELECT {columns} FROM wanted w CROSS JOIN pages p ON p.path = w.path WHERE p.in_vault = 1"
+)
+
+
+def _wanted_page_rows(conn: sqlite3.Connection, paths: set[str], columns: str) -> list[tuple]:
+    return conn.execute(
+        _WANTED_PAGES_SQL.format(columns=columns), (json.dumps(sorted(paths), ensure_ascii=False),)
+    ).fetchall()
+
+
+def _require_ranking_row(ranking_json: str | None, content_hash: str | None) -> None:
+    if ranking_json is None and content_hash is not None:
+        raise ValueError("missing ranking metadata")
+
+
+def _ordering_metadata_query(
+    conn: sqlite3.Connection, paths: set[str]
+) -> dict[str, EligibilityMetadata]:
+    """Ranking rows of stored pages for ordering: no filter view, no decode of the page text.
+
+    A row with no stored filter view has no typed status to read, so it takes the full decode. A row
+    whose text fields have the wrong JSON type declines the read, as the full decode does.
+    """
+    rows = _wanted_page_rows(
+        conn, paths,
+        "p.path, p.emitted_parent_path, p.updated, p.ranking_json, p.content_hash, "
+        f"json_extract(p.ranking_json, {_ORDERING_FIELDS_SQL}), "
+        "json_quote(json_extract(p.eligibility_view_json, '$.view.status')), "
+        f"p.eligibility_view_json IS NULL, {_RANKING_TEXT_SHAPE_SQL}",
+    )
+    result = {}
+    frontmatter_memo: dict[str, dict] = {}
+    try:
+        for path, parent, updated, raw, content_hash, ordering, status, no_view, text_shaped in rows:
+            _require_ranking_row(raw, content_hash)
+            if raw is None:
+                result[str(path)] = EligibilityMetadata(None, parent, updated, None, None, content_hash=content_hash)
+                continue
+            if not text_shaped:
+                raise ValueError("invalid ranking text projection")
+            ranking = (
+                _ranking_metadata(raw, frontmatter_memo) if no_view
+                else _ordered_ranking_page(raw, ordering, status, frontmatter_memo)
+            )
+            result[str(path)] = EligibilityMetadata(
+                None, parent, updated, ranking.media_file, ranking.frame_ts, ranking=ranking,
+                content_hash=content_hash,
+            )
+    except (ValueError, TypeError, KeyError, AttributeError) as error:
+        raise sqlite3.DatabaseError("invalid eligibility metadata snapshot") from error
+    return result
 
 
 def unit_eligibility_columns(unit: object) -> tuple[str | None, ...]:
@@ -5743,7 +5898,7 @@ class EligibilityMetadata:
     media_file: str | None
     frame_ts: float | None
     units: tuple[dict[str, Any], ...] = ()
-    ranking: RankingPage | None = None
+    ranking: RankingInputs | None = None
     occurrences: tuple[tuple[SemanticUnitLexicalHit, Any, Mapping[str, Any], str], ...] = ()
     content_hash: str | None = None
     selected_parent: Any | None = None
@@ -5786,9 +5941,14 @@ def eligibility_metadata_result(
     include_ranking: bool = False,
     include_occurrences: bool = False,
     include_structure: bool = False,
+    ordering_only: bool = False,
     recall_checkpoint: Any | None = None,
 ) -> CatalogQueryResult[dict[str, EligibilityMetadata]]:
     """Exact filter views and parent hints from one proven catalogue snapshot.
+
+    `ordering_only` asks for the ranking rows alone, as `include_ranking` shapes them, with no filter
+    view; a store-mode vault answers them without decoding each page's text, and another vault
+    answers as `include_ranking` does.
 
     `parents_only` reads no filter view: its rows carry only the parent and
     `updated`, for a caller that decides on parents alone (recall admission).
@@ -5802,11 +5962,15 @@ def eligibility_metadata_result(
     return get_store(vault_root)._serve_from_ready_catalog_result(
         scope,
         freshness,
-        lambda conn: _eligibility_metadata_query(
-            vault_root, conn, paths, include_units=include_units, parents_only=parents_only,
-            include_ranking=include_ranking,
-            include_occurrences=include_occurrences,
-            include_structure=include_structure,
+        lambda conn: (
+            _ordering_metadata_query(conn, paths)
+            if ordering_only and store_rows_serve(vault_root)
+            else _eligibility_metadata_query(
+                vault_root, conn, paths, include_units=include_units, parents_only=parents_only,
+                include_ranking=include_ranking,
+                include_occurrences=include_occurrences,
+                include_structure=include_structure,
+            )
         ),
         "lexical eligibility metadata query failed (%s); filter eligibility declines",
         recall_checkpoint=recall_checkpoint,
@@ -5830,14 +5994,9 @@ def _eligibility_metadata_query(
     view = "NULL" if parents_only else "p.eligibility_view_json"
     ranking = "p.ranking_json" if include_ranking else "NULL"
     content_hash = "p.content_hash" if include_ranking or include_occurrences or include_structure else "NULL"
-    rows = conn.execute(
-        "WITH requested AS (SELECT value AS path FROM json_each(?)), "
-        "wanted AS (SELECT path FROM requested UNION "
-        "SELECT emitted_parent_path FROM pages WHERE path IN (SELECT path FROM requested)) "
-        f"SELECT p.path, {view}, p.emitted_parent_path, p.updated, {ranking}, {content_hash} "
-        "FROM wanted w CROSS JOIN pages p ON p.path = w.path WHERE p.in_vault = 1",
-        (json.dumps(sorted(paths), ensure_ascii=False),),
-    ).fetchall()
+    rows = _wanted_page_rows(
+        conn, paths, f"p.path, {view}, p.emitted_parent_path, p.updated, {ranking}, {content_hash}"
+    )
     result = {}
     frontmatter_memo: dict[str, dict] = {}
     stored_ranking = include_ranking and store_rows_serve(vault_root)
@@ -5849,8 +6008,8 @@ def _eligibility_metadata_query(
                 if payload is None
                 else {key: _decode_filter_value(value) for key, value in payload["view"].items()}
             )
-            if include_ranking and content_hash is not None and ranking is None:
-                raise ValueError("missing ranking metadata")
+            if include_ranking:
+                _require_ranking_row(ranking, content_hash)
             result[str(path)] = EligibilityMetadata(
                 view,
                 parent,

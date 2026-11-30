@@ -91,7 +91,7 @@ def public_input_schema() -> dict[str, Any]:
                 "type": "array",
                 "maxItems": REFS_MAX,
                 "items": {"type": "string", "maxLength": REF_MAX_CHARS},
-                "description": "Canonical page references already read.",
+                "description": "Canonical page refs already read.",
             },
         },
     }

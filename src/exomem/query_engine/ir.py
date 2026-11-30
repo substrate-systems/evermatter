@@ -10,6 +10,9 @@ from dataclasses import dataclass
 TEXT_OPS = frozenset({"contains", "icontains", "startswith"})
 NULL_STATE_OPS = frozenset({"is_null", "is_missing", "is_not_null"})
 PRESENCE_OPS = frozenset({"exists", "missing"})
+#: The store's own equality on a folded key. The public grammar never accepts it, so only code that builds
+#: an IR node can ask for it; the compiler serves it from a key under the same fold and nowhere else.
+FOLDED_EQ = "folded_eq"
 
 # This query field names canonical row identity, irrespective of the authored schema.
 ITEM_KEY_FIELD = "item_key"

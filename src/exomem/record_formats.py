@@ -2018,6 +2018,9 @@ class RecordQueryResult:
     # The returned link fields whose memory references and bare titles were left out unchecked,
     # because no published link index could be borrowed for this query.
     unresolved_links: tuple[str, ...] = ()
+    # The saved link values that the reply shows as text because they name no page the reader can open,
+    # sorted; only a reader that nothing could be withheld from gets such a value back.
+    links_without_page: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -2556,7 +2559,17 @@ def selection_columns(
     return roots
 
 
-def _selection_roots(
+def _selection_roots(manifest: collections.CollectionManifest, **query: Any) -> set[str] | None:
+    """The top-level columns a store query's selection reads, when link projection changes none of them.
+
+    None where it could: selection then needs the projected rows. This selects an optimization only;
+    existing validation owns every public refusal. `query` is `_selection_reads`'s.
+    """
+    roots = _selection_reads(manifest, **query)
+    return None if roots is None or projected_roots(manifest, roots) else roots
+
+
+def _selection_reads(
     manifest: collections.CollectionManifest,
     *,
     filters: list[dict] | None,
@@ -2568,10 +2581,8 @@ def _selection_roots(
     expand_children: bool,
     expand_child: str | None,
 ) -> set[str] | None:
-    """The top-level columns a store query's selection reads, when link projection changes none of them.
-
-    None where it could: selection then needs the projected rows. This selects an optimization only;
-    existing validation owns every public refusal.
+    """The top-level columns a store query's selection reads, or None for every cause that keeps
+    `_selection_roots` from selecting but the last: a link, list or object field among them (`projected_roots`).
     """
     system = _profile_system_fields(manifest)
     fields = manifest.schema.fields
@@ -2587,11 +2598,16 @@ def _selection_roots(
         op = predicate.get("op", query_data.DEFAULT_OP)
         if type(op) is not str or op not in query_data._OPS:
             return None
+    return roots
+
+
+def projected_roots(manifest: collections.CollectionManifest, roots: set[str]) -> list[str]:
+    """The selection columns that only the rows as the caller reads them decide: a link, list or object field."""
+    system = _profile_system_fields(manifest)
+    fields = manifest.schema.fields
     # Reuse the field schema's closed scalar types; arrays, objects and links can change selection.
     scalars = collections._PRESENTATION_SCALAR_TYPES - {"link"}
-    if all(name in system or (name in fields and fields[name].type in scalars) for name in roots):
-        return roots
-    return None
+    return sorted(name for name in roots if not (name in system or (name in fields and fields[name].type in scalars)))
 
 
 def _continuation_offset(
@@ -2811,7 +2827,7 @@ def _late_projected_result(
         date_column=date_column,
         string_columns=string_columns,
     )
-    governed = [project_values(row) for row in windowed.rows]
+    governed = query_data.project_rows(project_values, list(windowed.rows))
     if columns:
         out_rows = [{c: query_data._get_field(r, c) for c in columns} for r in governed]
         out_cols = list(columns)
@@ -2852,8 +2868,11 @@ def query_collection(
     late_link_projection: bool = False,
     stage_store_projection: bool = False,
     readable: collections.CollectionManifest | None = None,
+    reserve: int = 0,
 ) -> RecordQueryResult:
     """Query a fresh canonical adapter snapshot with a snapshot-bound cursor.
+
+    The rendered page keeps `reserve` bytes of the response cap free for what the caller adds to the reply.
 
     `readable` is `manifest` after the caller's field plan. A query that names a column or a
     child table may name only one of `readable`, so a withheld one refuses as an undeclared
@@ -3003,15 +3022,20 @@ def query_collection(
     else:
         parsed = adapter.read()
         _enforce_selected_child_cap(parsed.records, selected_child, manifest)
+        shown = manifest if readable is None else readable
+        if project_child_value is not None and project_values is not None and shown.child_tables:
+            # `project_child_value` projects through `project_values`, which an adapter that read raw values did not
+            # prime, so every record's child rows are primed before any is projected. Only the child rows: a late
+            # projection decides the other link fields for the rows it returns.
+            child_fields = [table.field for table in shown.child_tables]
+            query_data.prime_rows(project_values, [
+                {name: record.values[name] for name in child_fields if name in record.values}
+                for record in parsed.records
+            ])
         parsed = replace(
             parsed,
             records=tuple(
-                replace(
-                    record,
-                    values=_safe_presentation_values(
-                        record.values, manifest if readable is None else readable, project_child_value
-                    ),
-                )
+                replace(record, values=_safe_presentation_values(record.values, shown, project_child_value))
                 for record in parsed.records
             ),
         )
@@ -3101,13 +3125,14 @@ def query_collection(
         )
         rendered = render_query_result(response, output_format=output_format)
         size = len(rendered.encode("utf-8"))
-        if size <= query_data.MAX_RESPONSE_BYTES:
+        cap = query_data.MAX_RESPONSE_BYTES - reserve
+        if size <= cap:
             return replace(response, rendered=rendered)
         if aggregate is not None or len(kept) <= 1:
             raise collections.CollectionError(
                 "RECORD_RESPONSE_TOO_LARGE", "rendered query exceeds the response cap"
             )
-        kept = kept[: max(1, min(len(kept) - 1, len(kept) * query_data.MAX_RESPONSE_BYTES // size))]
+        kept = kept[: max(1, min(len(kept) - 1, len(kept) * cap // size))]
 
 
 @dataclass(frozen=True, slots=True)

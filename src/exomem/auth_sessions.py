@@ -1771,12 +1771,13 @@ def _receipt_family(family: str | None) -> str | None:
 
 def current_receipt_family(who: Any) -> str | None:
     """Extract a login family only from the verifier that actually bound this request."""
-    from . import local_ingress
-    from .governance.principal import _verified_access_token
-
     origin, client = who.origin_session, who.client_binding
     if origin is None or client is None:
         return None
+    # Imported only for a bound login: local_ingress loads the MCP server stack, which the CLI must not pay for.
+    from . import local_ingress
+    from .governance.principal import _verified_access_token
+
     verifier = _request_verifier(origin)
     if verifier is None or verifier[0].issuer != client.issuer:
         return None

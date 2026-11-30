@@ -18,8 +18,12 @@ from test_collection_store_writer import store as store  # noqa: F401
 from test_governance_egress import _external, write_rule, write_scope
 from test_records_bulk_upsert import EVIDENCE, _evidence
 
+from exomem import record_governance
 from exomem import structured_collections as collections
 from exomem.collection_store import connection, reference_index
+from exomem.collection_store.preview import preview_store
+from exomem.collection_store.row_labels import RowLabels
+from exomem.governance import policy
 from exomem.governance.principal import owner_principal, request_scope
 from exomem.query_engine import reference_resolution, route, runtime
 from exomem.record_governance import LinkResolution, _LinkProjector
@@ -293,6 +297,15 @@ def _rows_as(store, who):
             store, LOG, {"version": 1, "select": ["label", "pages"]}, facade_profile="records")["rows"]}
 
 
+def _reply_as(store, who):
+    with request_scope(who):
+        return route.run(store, LOG, {"version": 1, "select": ["label", "page", "pages"]}, facade_profile="records")
+
+
+def _by_label(reply):
+    return {item["label"]: item for item in reply["rows"]}
+
+
 def _row_refs_world(world):
     """Row 01 links to rows 02 and 03 and to a row that does not exist; a reader outside the owner sees 03 withheld."""
     row(world, LOG, K2, {"label": "02"})
@@ -308,19 +321,28 @@ def _row_refs_world(world):
 
 
 def test_a_row_ref_in_a_link_reads_only_for_a_reader_of_that_row(world):
-    """A withheld row and a missing row drop out of the link identically; a readable row stays."""
+    """For a restricted reader a withheld row and a missing row drop out of the link identically; a readable
+    row stays. The owner reads the missing row's ref back as it was saved."""
     refs = _row_refs_world(world)
-    assert _rows_as(world, owner_principal())["01"]["pages"] == refs[:2]
+    assert _rows_as(world, owner_principal())["01"]["pages"] == refs
     assert _rows_as(world, _external())["01"]["pages"] == refs[:1]
 
 
-def test_a_row_ref_resolves_to_the_label_of_a_row_the_reader_may_read_and_to_nothing_else(world, monkeypatch):
+@pytest.mark.parametrize("reader", ["session", "store"])
+def test_a_row_ref_resolves_to_the_label_of_a_row_the_reader_may_read_and_to_nothing_else(world, monkeypatch, reader):
+    """A version-1 query reads rows through its session and a flat read through the store writer; both label alike."""
     monkeypatch.setattr(connection, "store_path", lambda root: world.handle.path)
     refs = _row_refs_world(world)
     with world.read_collection(LOG, facade_profile="records") as manifest:
         pass
 
     def resolve(who, ref):
+        if reader == "store":
+            with request_scope(who), world.read_collection(LOG, facade_profile="records"):
+                operation = world._operation
+                return _LinkProjector.create(
+                    world.root, manifest, policy=operation.policy, authorize_path=operation.allows_file,
+                    row_label=RowLabels(world)).resolve(ref)
         with request_scope(who), runtime.read_session(world.root, world.handle.path) as session:
             operation = session._authorization
             return _LinkProjector.create(
@@ -332,6 +354,47 @@ def test_a_row_ref_resolves_to_the_label_of_a_row_the_reader_may_read_and_to_not
     assert resolve(_external(), refs[1]) == resolve(_external(), refs[2]) == LinkResolution("none")
     # A projector made without a session cannot read rows, so it withholds a row ref as it did before.
     assert _LinkProjector.create(world.root, manifest).resolve(refs[0]) == LinkResolution("none")
+
+
+OBSERVED = "55555555-5555-4555-8555-555555555555"
+MEASURED = ("record_presentation:\n  version: 1\n  summary:\n    - observed_on\n  tables:\n"
+            "    - field: measurements\n      label: Measurements\n      columns:\n"
+            "        - field: name\n          label: Name\n          type: string\n"
+            "        - field: source\n          label: Source\n          type: link\n          link_kind: note\n")
+
+
+def statements_of_a_late_read(store):
+    """The statements of the second of two reads that defer link projection to the rows they return."""
+    statements = []
+    for trace in (None, statements.append):
+        store.handle.connection.set_trace_callback(trace)
+        try:
+            with request_scope(owner_principal()), preview_store(store.root, store.handle):
+                record_governance.query_collection(store.root, OBSERVED, sort_by="observed_on", limit=1,
+                                                   late_link_projection=True)
+        finally:
+            store.handle.connection.set_trace_callback(None)
+    return len(statements)
+
+
+def test_a_read_that_defers_link_projection_looks_up_the_rows_its_child_rows_name_together(world, monkeypatch):
+    """Each record's child rows were projected unprimed, so each row ref they named cost its own lookup."""
+    monkeypatch.setattr(connection, "store_path", lambda root: world.handle.path)
+    fields = ("    observed_on: {type: date, required: true}\n"
+              "    measurements: {type: array, items: {type: object}}\n")
+    world.create_collection(path("Observed"), collection_text(OBSERVED, "Observed", "observed_on", fields,
+                                                              extra=MEASURED), why="declare", scaffold=False)
+
+    def observe(day):
+        missing = [collections.record_ref(LOG, f"00000000-0000-4000-8000-0000000{day:02d}{n:03d}") for n in range(2)]
+        row(world, OBSERVED, f"00000000-0000-4000-8000-0000000{day:02d}000",
+            {"observed_on": f"2026-03-{day:02d}", "measurements": [{"name": "m", "source": ref} for ref in missing]})
+
+    observe(1)
+    one = statements_of_a_late_read(world)
+    for day in range(2, 6):
+        observe(day)
+    assert statements_of_a_late_read(world) == one
 
 
 def test_a_heading_link_is_kept_as_written_with_a_warning_and_an_alias_alone_becomes_the_ref(world):
@@ -370,3 +433,106 @@ def test_a_row_that_links_a_page_saved_moments_before_publishes_its_item_view_wi
         assert f"- **Related:** [[{saved.removesuffix('.md')}|Thresholds]]" in view
     finally:
         service.stop()
+
+
+# --- reads: a value that names no page -------------------------------------------------------
+
+
+def test_the_owner_reads_a_value_that_names_no_page_back_as_saved_and_marked(world):
+    """Defect: the write committed, then every read left the field out, so the owner thought it was lost."""
+    append(world, {"page": "Knowledge Base/Notes/Nope.md", "pages": ["[[Nope]]", "Absent"]})
+    reply = _reply_as(world, owner_principal())
+    assert _by_label(reply)["c1"]["page"] == "Knowledge Base/Notes/Nope.md"
+    assert _by_label(reply)["c1"]["pages"] == ["[[Nope]]", "Absent"]
+    assert reply["links_without_page"]["values"] == ["Absent", "Knowledge Base/Notes/Nope.md", "[[Nope]]"]
+    assert reply["links_without_page"]["count"] == 3
+
+
+def test_a_restricted_reader_gets_no_field_for_a_withheld_page_or_a_missing_one(world):
+    """Only a reader with unrestricted access sees a value that names no page; anyone else must not be able
+    to tell a page withheld from them from one that does not exist."""
+    page(world.root, "Private/Secret.md", "Secret", HIDDEN)
+    write_scope(world.root, paths="Private/**")
+    write_rule(world.root, ceiling=0)
+    append(world, {"page": "Secret"}, key=K1)
+    append(world, {"page": "Absent"}, key=K2)
+    append(world, {"page": "Alpha"}, key=K3)
+    assert stored(world, K1)["page"] == f"exomem://memory/{HIDDEN}", "the owner may read the page, so it is a ref"
+    rows = _by_label(reply := _reply_as(world, _external()))
+    assert "page" not in rows["c1"] and "page" not in rows["c2"]
+    assert rows["c1"].keys() == rows["c2"].keys()
+    assert "links_without_page" not in reply
+    assert rows["c3"]["page"] == f"exomem://memory/{ALPHA}", "a page the reader may see still links"
+
+
+def test_a_restricted_owner_connection_gets_no_field_for_a_page_its_boundary_hides(world, tmp_path, monkeypatch):
+    """The owner on a connection that the connector boundary limits must not read a hidden page's ref as text."""
+    page(world.root, "Private/Secret.md", "Secret", HIDDEN)
+    append(world, {"page": "Secret"}, key=K1)
+    append(world, {"page": "Absent"}, key=K2)
+    write_scope(world.root, paths="Private/**")
+    config = tmp_path / "host-boundary.json"
+    config.write_text(json.dumps({"version": 1, "clients": [],
+                                  "default_denied_scope_ids": list(policy.load(world.root).scopes)}))
+    monkeypatch.setenv("EXOMEM_CONNECTOR_BOUNDARY_CONFIG", str(config))
+    rows = _by_label(reply := _reply_as(world, owner_principal(surface="rest")))
+    assert stored(world, K1)["page"] == f"exomem://memory/{HIDDEN}"
+    assert "page" not in rows["c1"] and rows["c1"].keys() == rows["c2"].keys()
+    assert "links_without_page" not in reply
+
+
+def test_a_title_saved_before_its_page_exists_links_once_the_page_exists(world):
+    """A read that never resolved a bare title left it as text after its page appeared."""
+    append(world, {"page": "Later"})
+    assert stored(world)["page"] == "Later"
+    assert _reply_as(world, owner_principal())["links_without_page"]["values"] == ["Later"]
+    page(world.root, "Notes/Later.md", "Later", BETA)
+    reply = _reply_as(world, owner_principal())
+    assert _by_label(reply)["c1"]["page"] == "Later"
+    assert "links_without_page" not in reply
+
+
+def test_an_ambiguous_title_links_once_one_twin_is_removed(world):
+    page(world.root, "Notes/One/Twin.md", "Twin", BETA)
+    page(world.root, "Notes/Two/Twin.md", "Twin", HIDDEN)
+    append(world, {"page": "Twin"})
+    assert _reply_as(world, owner_principal())["links_without_page"]["values"] == ["Twin"]
+    (world.root / "Knowledge Base/Notes/Two/Twin.md").unlink()
+    reply = _reply_as(world, owner_principal())
+    assert _by_label(reply)["c1"]["page"] == "Twin"
+    assert "links_without_page" not in reply
+
+
+def test_an_aggregate_under_an_alias_that_returns_a_saved_text_lists_it(world):
+    """An aggregate names its own key, so only the value it returns can tell the reply that it holds text."""
+    append(world, {"page": "Absent title"})
+    with request_scope(owner_principal()):
+        reply = route.run(world, LOG, {"version": 1, "aggregates": {"top": {"op": "max", "field": "page"}}},
+                          facade_profile="records")
+    assert "Absent title" in json.dumps(reply, default=str)
+    assert reply["links_without_page"]["values"] == ["Absent title"]
+
+
+def test_a_bare_value_with_an_alias_mark_is_not_read_as_a_wikilink(store):
+    """`Alpha|x` inside `[[...]]` would name Alpha with an alias, so a read would link a value that names no page."""
+    store.create_collection(path("Log"), log_text(), why="declare", scaffold=False)
+    append(store, {"page": "Alpha|x"})
+    page(store.root, "Notes/Alpha.md", "Alpha", ALPHA)
+    reply = _reply_as(store, owner_principal())
+    assert _by_label(reply)["c1"]["page"] == "Alpha|x"
+    assert reply["links_without_page"]["values"] == ["Alpha|x"]
+
+
+def test_a_read_of_many_bare_values_that_name_no_page_looks_up_no_retired_item(world, monkeypatch):
+    """A retired item has a path, so a bare title cannot name one; looking each up cost one store read per value."""
+    from exomem.collection_store import aliases
+
+    lookups = []
+    looked_up = aliases._link_target
+    monkeypatch.setattr(aliases, "_link_target", lambda *args: lookups.append(args[1]) or looked_up(*args))
+    for key, title in ((K1, "Gone one"), (K2, "Gone two"), (K3, "Gone three")):
+        append(world, {"page": title, "pages": [f"{title} again"]}, key=key)
+    lookups.clear()
+    reply = _reply_as(world, owner_principal())
+    assert reply["links_without_page"]["count"] == 6
+    assert lookups == []

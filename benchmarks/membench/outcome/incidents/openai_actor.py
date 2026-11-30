@@ -1,10 +1,13 @@
-"""The OpenAI actor: an Agents SDK agent on the arm's own stdio Exomem server, with no hooks.
+"""The OpenAI actor: an Agents SDK agent on the arm's own Exomem server (stdio, or loopback HTTP), with no hooks.
 
 It is the client class of a chat client that has MCP tools and the skill text but no hook surface, which is
 where an incident can happen that the Claude Code plugin's hooks would have prevented. The agent's instructions
 are the arm's Exomem skill files (the replay suite's, from the arm's scaffold) followed by the arm's server
 instructions, and nothing is injected before the turn. The server is the arm's own (``isolation.mcp_server``) on
-the unit's own vault, so a tool call reaches nothing else.
+the unit's own vault, so a tool call reaches nothing else. A case that names ``"transport": "http"`` is served as
+the Claude actor's is (``server.loopback_mcp``: the product's sign-in, one verified owner session), and this actor
+connects with the SDK's streamable-HTTP client, as a chat client does; only that session can hand a file's bytes
+to Exomem. Any other case runs the arm's own stdio server.
 
 The SDK is not a dependency of the product. Run the harness under ``uv run --no-project --python <interpreter
 that has the product's dependencies> --with openai-agents`` so that it layers over that interpreter, and under an
@@ -19,12 +22,14 @@ import importlib.util
 import json
 import subprocess
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+from contextlib import ExitStack
 from pathlib import Path
 
 from ..isolation import mcp_server
 from . import warmup
 from . import withhold as withholding
+from .server import loopback_mcp
 from .turns import user_turns
 
 #: The default actor model; ``--model`` overrides it.
@@ -159,6 +164,40 @@ async def run_turns(run, turns: list[str], trace: dict) -> list[str]:
     return answers
 
 
+def mcp_client(spec: dict, root: Path):
+    """The SDK's MCP client for the unit's server entry: streamable HTTP for a loopback entry (``"type": "http"``,
+    the shape ``loopback_mcp`` yields), else the arm's own stdio process.
+
+    Neither is connected here; the caller enters it as a context manager.
+    """
+    from agents.mcp import MCPServerStdio, MCPServerStreamableHttp
+
+    if spec.get("type") == "http":
+        return MCPServerStreamableHttp(
+            name="exomem",
+            params={
+                "url": spec["url"],
+                "headers": spec["headers"],
+                "timeout": SERVER_CALL_TIMEOUT_SECONDS,
+                "sse_read_timeout": SERVER_CALL_TIMEOUT_SECONDS,
+            },
+            cache_tools_list=True,
+            client_session_timeout_seconds=SERVER_CALL_TIMEOUT_SECONDS,
+        )
+    return MCPServerStdio(
+        name="exomem",
+        params={
+            "command": spec["command"],
+            "args": spec["args"],
+            "env": spec["env"],
+            # The unit root holds no `.env`; the caller's directory may, and the server loads it over `env`.
+            "cwd": str(root),
+        },
+        cache_tools_list=True,
+        client_session_timeout_seconds=SERVER_CALL_TIMEOUT_SECONDS,
+    )
+
+
 async def converse(
     spec: dict,
     root: Path,
@@ -171,11 +210,10 @@ async def converse(
 ) -> list[str]:
     """The user turns, as one session on one agent and one server, once that server is warm (``warmup``); each answer.
 
-    The server is this actor's own stdio process, so the wait runs on the connection that the session then uses.
+    ``spec`` is the server entry (``mcp_client``). The wait runs on the connection that the session then uses.
     ``trace`` collects the model responses and tool-call items of every turn (``run_turns``).
     """
     from agents import Agent, ModelSettings, OpenAIResponsesModel, Runner, set_tracing_disabled
-    from agents.mcp import MCPServerStdio
     from openai import AsyncOpenAI
 
     # The run's prompts and tool results stay with the run; nothing is exported to the provider's trace store.
@@ -184,18 +222,7 @@ async def converse(
     # second unit in the same process would fail on it. The timeout and the retry count are the run's bound.
     client = AsyncOpenAI(timeout=MODEL_TIMEOUT_SECONDS, max_retries=MODEL_RETRIES)
     try:
-        async with MCPServerStdio(
-            name="exomem",
-            params={
-                "command": spec["command"],
-                "args": spec["args"],
-                "env": spec["env"],
-                # The unit root holds no `.env`; the caller's directory may, and the server loads it over `env`.
-                "cwd": str(root),
-            },
-            cache_tools_list=True,
-            client_session_timeout_seconds=SERVER_CALL_TIMEOUT_SECONDS,
-        ) as server:
+        async with mcp_client(spec, root) as server:
 
             async def ask() -> dict:
                 return warmup.answer_of(
@@ -254,13 +281,16 @@ def play(
     timeout: float,
     arm_env: Mapping[str, str] | None = None,
     withhold: dict | None = None,
+    mint: Callable[[dict], str] | None = None,
 ) -> dict:
     """Run the case's session on the seeded vault; returns it as ``__main__.play_claude`` documents.
 
-    The turns are one session. A ``follow_up`` is a second session on the same vault: a fresh server, agent
-    and conversation, as a later day's client would have. With ``withhold`` (``arm_side.py withhold``) the main
-    session's server runs behind the relay that withholds one write's acknowledgement (``withhold.py``); the
-    follow-up's does not.
+    The turns are one session. A ``follow_up`` is a second session on the same vault: a fresh agent and
+    conversation, as a later day's client would have, on a fresh stdio server or, for an http case, a new
+    connection to the unit's one loopback server. ``mint`` (``arm_side.py mint``) signs that server's owner in and
+    is required for an http case. With ``withhold`` (``arm_side.py withhold``) the main session's server runs
+    behind the withholding transport (``withhold.py``): the relay of a stdio server, or the loopback proxy of an
+    http one; the follow-up's does not.
 
     The skill files are read at run time from the arm that is run, and ``server_instructions`` come from its
     own server, so neither can drift from what the arm's users have.
@@ -273,39 +303,58 @@ def play(
         f"{skill_text(arm, REPLAY_SUITE)}\n\n# Exomem server instructions\n\n{server_instructions}"
     )
     record["instructions_chars"] = len(instructions)
-    # This actor always runs its own stdio server, whatever transport the case names for a client that cannot.
-    record["transport"] = "stdio"
+    http = case.get("transport", "stdio") == "http"
+    record["transport"] = "http" if http else "stdio"
+    if http and mint is None:
+        raise ValueError("an http case needs `mint` to sign in to the loopback server")
     sessions = [user_turns(case)] + ([[case["follow_up"]]] if "follow_up" in case else [])
     traces: list[dict] = []
     answers: list[list[str]] = []
     started = time.monotonic()
     try:
-        for number, session_turns in enumerate(sessions):
-            traces.append({"responses": [], "items": []})
-            # The follow-up's own wait would overwrite the main session's `warm_seconds`.
-            warm: dict = record if number == 0 else {}
-            spec = mcp_server(root, arm, arm_env)
-            answers.append(
-                asyncio.run(
-                    asyncio.wait_for(
-                        converse(
-                            withholding.relayed(spec, withhold, root)
-                            if withhold and number == 0
-                            else spec,
-                            root,
-                            instructions,
-                            session_turns,
-                            model,
-                            max_turns,
-                            warm,
-                            traces[number],
-                        ),
-                        timeout * len(session_turns),
+        with ExitStack() as stack:
+            served = None
+            withholder = None
+            if http:
+                served = stack.enter_context(
+                    loopback_mcp(
+                        root, arm, mint, remote_owner=case.get("remote_owner", False), arm_env=arm_env
                     )
                 )
-            )
-            if number:
-                record["follow_up_warm_seconds"] = warm.get("warm_seconds")
+                if withhold:
+                    withholder = withholding.Withholder(withhold, root / "wire.json")
+                    served = stack.enter_context(withholding.proxied(served, withholder))
+            for number, session_turns in enumerate(sessions):
+                traces.append({"responses": [], "items": []})
+                # The follow-up's own wait would overwrite the main session's `warm_seconds`.
+                warm: dict = record if number == 0 else {}
+                if number and withholder:
+                    withholder.disarm()
+                if http:
+                    spec = served
+                else:
+                    spec = mcp_server(root, arm, arm_env)
+                    if withhold and number == 0:
+                        spec = withholding.relayed(spec, withhold, root)
+                answers.append(
+                    asyncio.run(
+                        asyncio.wait_for(
+                            converse(
+                                spec,
+                                root,
+                                instructions,
+                                session_turns,
+                                model,
+                                max_turns,
+                                warm,
+                                traces[number],
+                            ),
+                            timeout * len(session_turns),
+                        )
+                    )
+                )
+                if number:
+                    record["follow_up_warm_seconds"] = warm.get("warm_seconds")
     except Exception as error:  # noqa: BLE001 - a provider error, a timeout or a server fault is unknown, never a product failure
         # The SDK attaches what a run that stopped part-way (the turn limit, a bad model output) had done by then,
         # and its tokens were spent; any other fault leaves only the turns that had already finished.

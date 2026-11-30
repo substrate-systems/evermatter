@@ -681,7 +681,7 @@ def register_rest_facade(
                                           principal_module.request_scope(bound_principal)):
                                         return authorization_transport.release_receipt(
                                             delivery, bound_principal, result, check_boundary=check_boundary,
-                                            name_notice=lambda notice: write_intake.render_failure_notice(notice, result),
+                                            name_unsettled=lambda block: write_intake.render_unsettled_writes(block, result),
                                         )
 
                                 result = await run_in_threadpool(finish_receipt)
@@ -725,18 +725,17 @@ def register_rest_facade(
 
                     async def finalize():
                         def release(response):
-                            def name_notice(notice):
-                                # Count only rows won by this bounded transaction.
-                                noticed = write_intake.render_failure_notice(notice, result)
-                                return response if noticed is result else RestJSONResponse(
-                                    cli_ops.envelope(True, data=noticed),
+                            def name_unsettled(block):
+                                named = write_intake.render_unsettled_writes(block, result)
+                                return response if named is result else RestJSONResponse(
+                                    cli_ops.envelope(True, data=named),
                                 )
 
                             with (capabilities.active_surface(surface_descriptor),
                                   principal_module.request_scope(bound_principal)):
                                 return authorization_transport.release_receipt(
                                     delivery, bound_principal, response, check_boundary=check_boundary,
-                                    name_notice=name_notice, check=check,
+                                    name_unsettled=name_unsettled, check=check,
                                 )
 
                         try:

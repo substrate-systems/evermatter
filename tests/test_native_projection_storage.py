@@ -23,9 +23,9 @@ from exomem.collection_store.native_layout import Codec
 from exomem.collection_store.native_metadata import FieldMetadata
 from exomem.collection_store.native_operands import FileRole, scalar_operand
 from exomem.collection_store.native_projections import NativeProjectionPlan
-from exomem.collection_store.query_indexes import build_projection_plan
+from exomem.collection_store.query_indexes import build_projection_plan, folded_index
 from exomem.collection_store.typed_storage import TypedStorageError, canonical_json
-from exomem.query_engine.indexes import IndexKey, IndexSpec
+from exomem.query_engine.indexes import IndexDeclarationError, IndexKey, IndexSpec
 from exomem.structured_collections import FieldSpec
 
 CID = "00000000-0000-4000-8000-000000000001"
@@ -249,6 +249,57 @@ def test_revised_escaped_and_residual_paths_keep_large_integer_queries_exact(tmp
             *scalar_operand(values["evolving"]["value"], "number"), *scalar_operand(values["later"][0]["value"], "number"))
         assert conn.execute(f"SELECT k0_tag,k1_tag FROM {plan.read_relation('main')} WHERE row_id IN (2,3) ORDER BY row_id").fetchall() == [(0, 0), (0, 0)]
         assert conn.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+
+
+def test_a_folded_key_folds_plain_escaped_and_residual_titles_alike(tmp_path):
+    """Defect: a title stored beyond its text column (escaped, or in the residual JSON) is indexed unfolded,
+    so a lookup finds the namesakes stored one way and misses the rest."""
+    title = "The Glass Harbor"
+    variants = ["the  glass harbor ", "THE GLASS\tHARBOR", "The Glass Harbor"]
+    with closing(connection._connect(str(tmp_path / "native.sqlite"))) as conn:
+        conn.execute("CREATE TABLE item_rows(row_id INTEGER PRIMARY KEY) STRICT")
+        native_metadata.install(conn, canonical=False)
+        # `escaped` is declared as a number in the layout, so its text is stored as an escaped cell; `residual` is not in it.
+        layout = native_layout.build(CID, 7, {"plain": FieldSpec("string"), "escaped": FieldSpec("number")}, identity="uuid16")
+        fields = {name: {"type": "string"} for name in ("plain", "escaped", "residual")}
+        plan = build_projection_plan(CID, fields, tuple(folded_index(name) for name in fields), generation=13, payload_layout=layout)
+        for statement in plan.ddl:
+            conn.execute(statement)
+        conn.execute("BEGIN")
+        for ordinal, variant in enumerate(variants, 1):
+            conn.execute("INSERT INTO item_rows VALUES(?)", (ordinal,))
+            write(conn, plan, ordinal, {name: variant for name in fields})
+        conn.commit()
+        # The test must reach the escaped and residual representations, not only the text column.
+        cells = conn.execute(f"SELECT typeof(v{layout.fields.index('plain')}),typeof(v{layout.fields.index('escaped')}),r IS NOT NULL "
+                             f"FROM {plan.table_name} WHERE row_id=1").fetchone()
+        assert cells == ("text", "blob", 1)
+        for name in fields:
+            tag, key = plan.key_columns(name, "title-v1")
+            tag_value, band, folded = scalar_operand(title, "string", "title-v1")
+            assert conn.execute(f"SELECT row_id FROM {plan.read_relation('main')} WHERE {tag}=? AND {key}=? ORDER BY row_id",
+                                (tag_value, folded)).fetchall() == [(1,), (2,), (3,)], name
+        assert conn.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+
+
+def test_a_folded_index_keeps_its_own_scalar_and_costs_no_declared_index():
+    """Defect: a folded key shares the exact key's scalar so an exact lookup reads the folded text, or it spends
+    one of the eight declared indexes so a collection with eight cannot gain its title lookup."""
+    layout = native_layout.build(CID, 7, {"title": FieldSpec("string")}, identity="uuid16")
+    fields = {"title": {"type": "string"}}
+    plan = build_projection_plan(CID, fields, (IndexSpec("by_title", (IndexKey("title"),)), folded_index("title")),
+                                 generation=13, payload_layout=layout)
+    assert [(scalar.field, scalar.fold) for scalar in plan.scalars] == [("title", None), ("title", "title-v1")]
+    assert plan.key_columns("title") != plan.key_columns("title", "title-v1")
+    with pytest.raises(IndexDeclarationError):  # a JSON-v1 projection has no native payload to fold, so it carries no folded key
+        build_projection_plan(CID, fields, (folded_index("title"),), generation=13)
+    eight = tuple(IndexSpec(f"by_{name}", (IndexKey(name),)) for name in "abcdefgh")
+    many = build_projection_plan(CID, {name: {"type": "string"} for name in "abcdefghi"},
+                                 (*eight, folded_index("i")), generation=13, payload_layout=layout)
+    assert len(many.indexes) == 9
+    with pytest.raises(IndexDeclarationError):
+        build_projection_plan(CID, {name: {"type": "string"} for name in "abcdefghi"},
+                              (*eight, IndexSpec("by_i", (IndexKey("i"),))), generation=13, payload_layout=layout)
 
 
 def test_admitted_temp_relation_retains_only_released_operands_and_identity(tmp_path):

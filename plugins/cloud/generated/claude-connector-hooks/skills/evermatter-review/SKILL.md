@@ -2,7 +2,7 @@
 name: evermatter-review
 description: 'Work through what Evermatter flags for review: due items, stale or contradictory notes, unprocessed sources, relation suggestions, vocabulary and audit findings. Use when the user asks to review the KB, what needs attention, or to drain the backlog.'
 metadata:
-  skill_contract: db7d7b792bf6bc726d6cf7b0a63e9148e17d51e755ea90caa8c8e9a1592eef3d
+  skill_contract: 3332a94f372e5925375965ef56d4916e90a1f47e8e00303de3ed7186b23da194
   version: "0.2.0"
 ---
 
@@ -29,7 +29,7 @@ The user asks to review memory, what needs attention, or to drain the review bac
 5. Stale or contradictory note: read it with `read_page` and decide keep, `edit_note`, `supersede_note`, or `decision="competing"` when two views should both stand.
 6. Broader health checks: `inspect_memory(operation="maintenance.audit", arguments={"categories": [...]})`.
 7. Record each decision with `decide_review_item(review_item=..., decision=..., why=...)`; `why` starts with a reason code (`intentional:`, `false_positive:`, `handled:`, `deferred:`, `too_frequent:`). `snooze` takes `until`.
-8. When the user wants to stop hearing about a whole kind of signal, quiet that family with `manage_memory(operation="review.set_family", arguments={"ref": "exomem://review/family/<family>", "action": "quiet", "why": ...})` instead of lowering engagement. A quiet family is silent, not clean.
+8. When the user wants to stop hearing about a whole kind of signal, quiet that family with `memory_settings(change={"notices": {"<family>": "quiet"}}, why=...)` instead of lowering engagement. A quiet family is silent, not clean.
 
 ## Output contract
 The decisions made, the writes they led to, and the items left open.

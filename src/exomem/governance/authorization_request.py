@@ -162,6 +162,7 @@ _OPTIONAL_COMMANDS = frozenset(
         "list_trash",
         "maintain_memory",
         "manage_memory_file",
+        "memory_settings",
         "move_file",
         "note",
         "observe_memory",

@@ -586,8 +586,10 @@ exact value `skip` turns them off. Remove the field to bring the links back.
 
 ### People
 
-Optional fields: `affiliation`, `relationship` (for example colleague, public-figure, source-author) and
-`aliases` for reviewed alternate spellings or names.
+Optional fields: `affiliation`, `relationship` (how this person relates to the user, for example
+colleague, public-figure, source-author) and `aliases` for reviewed alternate spellings or names. How
+this person relates to another person is a typed relation in `## Relations`, such as
+`- friend_of [[Other Person]]`, and does not go in `relationship`.
 
 ```markdown
 # Jordan Lee

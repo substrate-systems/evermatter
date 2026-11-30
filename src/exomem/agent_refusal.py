@@ -93,6 +93,11 @@ def ranked_with_link(options: Collection[Mapping[str, Any]], link: str) -> list[
     return [*keys[: MAX_CANDIDATES - 1], link]
 
 
+def ranked_without_link(options: Collection[Mapping[str, Any]], link: str) -> list[str]:
+    """The ranked option keys for an edge the plain link does not answer, never naming the link."""
+    return [str(option["key"]) for option in options if option["key"] != link][:MAX_CANDIDATES]
+
+
 def _candidates(refusal: Mapping[str, Any]) -> list[Any]:
     """The values the agent can choose from, from the producer that knows them.
 
@@ -355,6 +360,15 @@ def reply(
         if patch is not None or call is not None
         else None
     )
+    if retry is None and call is not None and refusal.get("retry_same") is True:
+        # `retry_same` marks a producer retry that is the refused call itself: the retry machinery
+        # collapses an unchanged call to no retry because "nothing to change" cannot succeed, but
+        # this producer refreshed its own guard inside the refusal, so the same call does.
+        try:
+            tool, spelled = capabilities.active_spell_call(command, dict(call))
+            retry = {"tool": tool, "arguments": _without_nulls(spelled)}
+        except ValueError:
+            retry = None
     after = _after_seconds(refusal) or wait_seconds
     if retry is None and (
         refusal.get("status") == "retryable" or refusal.get("retryable") is True or after is not None

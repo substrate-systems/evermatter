@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: A Records write can state when its values took effect
-`add_record`, `edit_record` and bulk upsert SHALL take an optional `effective_at`: an RFC 3339 instant or a calendar date when the written values became true. Bulk upsert SHALL take it per row and for the batch, and a row's own value SHALL win. A write that states none SHALL take its write time. Each reply, history revision and timeline span SHALL give the effective time with its basis, `stated` or `written`.
+`add_record`, `edit_record` and bulk upsert SHALL take an optional `effective_at`: an RFC 3339 instant or a calendar date when the written values became true. Bulk upsert SHALL take it per row and for the batch, and a row's own value SHALL win. A write that states none SHALL take its write time. Each reply and history revision SHALL give the effective time with its basis, `stated` or `written`, and each timeline span SHALL give its basis with the time at which it takes effect.
 
 #### Scenario: A move recorded late keeps its real date
 - **GIVEN** a lamp's `location` has been Shelf A since 1 March
@@ -9,7 +9,7 @@
 - **THEN** the current location is Shelf B, the reply gives `effective_at` `2026-03-07` with basis `stated`, and the timeline shows Shelf A until 7 March and Shelf B from 7 March
 
 #### Scenario: An unstated effective time says it was defaulted
-- **WHEN** an edit sets `location` without `effective_at`
+- **WHEN** an edit sets `location` without `effective_at`, and the field's latest point orders no later than the write
 - **THEN** the reply, the history revision and the new span give the write time as the effective time with basis `written`
 
 #### Scenario: A bulk row's own effective time wins over the batch's
@@ -27,6 +27,10 @@ An `effective_at` SHALL NOT name a time after its write. An instant SHALL be at 
 - **WHEN** an edit written at 23:30 UTC on 10 March states `effective_at` `2026-03-11`
 - **THEN** the edit commits with that effective date
 
+#### Scenario: A write that states no time stays current after such a date
+- **WHEN** a lamp's location is dated `2026-03-11` at 23:30 UTC on 10 March, and an edit, a bulk row or an import row moves it again at 23:40 UTC without `effective_at`
+- **THEN** the move is current, it orders after the dated point, and nothing is refused `EFFECTIVE_BEFORE_CURRENT`
+
 ### Requirement: Every field of a Records row keeps a timeline
 Each declared field of a store-backed Records row SHALL have a timeline of points. A point says that the field held a value from an effective time. A row's first version SHALL give every declared field a point. A later write SHALL add a point to a field only where the written value differs from the field's value at the write's effective time, or where it corrects a point. Each field's latest point SHALL hold the row's current value. No collection setting or field name SHALL change this.
 
@@ -37,6 +41,7 @@ Each declared field of a store-backed Records row SHALL have a timeline of point
 #### Scenario: Restating a value records no point
 - **WHEN** an edit sets `location` to the value it already holds at the edit's effective time
 - **THEN** the `location` timeline gains no point
+- **AND** an edit, a bulk upsert row or an add that revives a retracted row, that states a time and changes no field, keeps no stated time, so its reply, its row history and an export preview read as for one that states none
 
 #### Scenario: The capability needs no setup
 - **WHEN** a collection was created before this change with no new manifest setting, and its rows were written without effective times
@@ -136,6 +141,13 @@ On a store-backed collection, each revision that `records.history` returns SHALL
 - **THEN** the query is refused `TIMELINE_ARGUMENT_INVALID` naming the argument
 
 
+### Requirement: A timeline value predicate reads as a filter does
+The `value` predicate of a timeline SHALL decide each span's value exactly as the same predicate in `filters` decides a current value, an absent value included.
+
+#### Scenario: A value predicate reads as a filter does
+- **WHEN** a caller asks for `timeline` `{"field": "checked_on", "value": {"op": "startswith", "value": "2026-03"}}` on a date field, or `{"field": "status", "value": {"op": "ne", "value": "lent"}}`
+- **THEN** each current span in the reply belongs to a row that the same predicate in `filters` selects, a row with no `status` included, and to no other row
+
 ### Requirement: Timeline spans have one total order
 
 Timeline spans SHALL be ordered by effective start, then commit sequence, then row, oldest first, and newest first when `descending` is true. Two spans of one row with the same effective start SHALL keep their commit order, so pages and continuations stay stable.
@@ -154,6 +166,17 @@ A span SHALL carry the row `id`, the value, the previous span's value unless it 
 - **WHEN** two edits on 1 March state `effective_at` `2026-03-01`, first Shelf B and then Shelf C
 - **THEN** the timeline keeps a zero-length Shelf B span and a Shelf C span, and a change query for March lists both changes
 
+### Requirement: A span shows the instant at which its point takes effect
+A timeline span SHALL show the instant at which its point orders when that is later than the point's stated or written time, as when the point follows a later point, and that time otherwise. Its `effective_basis` SHALL describe the point, not the instant shown, and the reply and history revision SHALL keep the point's own time.
+
+#### Scenario: A move that orders after its own time shows when it takes effect
+- **WHEN** a lamp moved to Shelf B at 09:00 on 12 March, and a later edit states `effective_at` `2026-03-12` for Shelf C
+- **THEN** the Shelf C span starts, and the Shelf B span ends, at `2026-03-12T09:00:00Z`, the instant at which Shelf C is placed; the Shelf C span keeps basis `stated`, and its history revision keeps `2026-03-12`
+
+#### Scenario: A span shows when a defaulted write takes effect
+- **WHEN** a lamp's location is dated `2026-03-11` at 23:30 UTC on 10 March, and an edit moves it again at 23:40 UTC without `effective_at`
+- **THEN** the reply and the history revision give the write time, 23:40 UTC on 10 March, with basis `written`, and the new span starts at `2026-03-11T00:00:00Z`, the instant at which it orders, with basis `written`
+
 ### Requirement: Timeline reads follow field and row governance
 A timeline on a field withheld from the caller SHALL be refused `QUERY_FIELD_UNKNOWN`, identical to the refusal for a field the collection does not declare. A withheld row SHALL contribute no span, count or continuation state. A span's transition id, `why` and sources SHALL go only to a caller who reads the whole row. A caller who reads the field but not the whole row SHALL receive the value and the effective and write times.
 
@@ -169,8 +192,27 @@ A timeline on a field withheld from the caller SHALL be refused `QUERY_FIELD_UNK
 - **WHEN** governance withholds one row from the caller
 - **THEN** no span of that row is returned, and the totals and continuation are those of the other rows alone
 
+### Requirement: Timeline reads hide changes between links the caller may not open
+A link value that names a page the caller may not open SHALL read as absent, in past and current spans. Back-to-back spans that the caller reads as absent SHALL be one span to that caller, from the first one's start to the last one's end, answering a window once and counted once, so the caller learns of no change between values it may not see.
+
+#### Scenario: Back-to-back hidden links read as one span
+- **WHEN** a lamp's `manual` link changes from one withheld manual to another, and a caller who may open neither asks for its timeline
+- **THEN** that caller gets one absent span from the first change to the last one's end, counted once in the totals, and a caller who may open both gets both spans
+
+#### Scenario: Two hidden links set on one date
+- **WHEN** the `manual` link changes on 5 March to one withheld manual and then, also dated 5 March, to another, and that caller asks for the timeline from 5 March
+- **THEN** that caller gets the absent span from 5 March once, and the totals count it once
+
+
+### Requirement: A merged hidden span keeps a place that reveals no hidden change
+In a window read for a caller whose hidden links merge, a span that began before the window SHALL sort at the window's start, by row, and a span that starts in the window SHALL sort by its start as other spans do.
+
+#### Scenario: A merged span keeps its place
+- **WHEN** that caller asks what each lamp's `manual` was at 7 March and again at 9 March, and between those dates one lamp's link changed from one withheld manual to another
+- **THEN** the lamps come back in the same order both times
+
 ### Requirement: Timeline indexes build on demand and never pass as complete
-A selection whose rows hold more versions than the documented direct bound SHALL be answered from a per-field span index. The first such query on a field SHALL start the build and SHALL be refused `TIMELINE_WARMING` with a retry hint and progress, never answered with an empty or partial list. A smaller selection SHALL be answered directly from the versions by the same rule. Writes SHALL keep a built index current. A store copy SHALL rebuild the index rather than trust a copied one.
+A selection whose rows hold more versions than the documented direct bound SHALL be answered from a per-field span index. The first such query on a field SHALL start the build and be refused `TIMELINE_WARMING` with a retry hint and progress, never an empty or partial list. A ready index SHALL answer every selection; without one, a smaller selection SHALL be answered from the versions. Writes SHALL keep a built index current, and a store copy SHALL rebuild it rather than trust a copied one.
 
 #### Scenario: The first large query warms
 - **WHEN** a caller asks for a `location` timeline on a 100,000-row collection whose `location` index has not been built
@@ -181,22 +223,26 @@ A selection whose rows hold more versions than the documented direct bound SHALL
 - **THEN** both return the same spans, totals and order
 
 #### Scenario: A small collection answers at once
-- **WHEN** a caller asks for a timeline on a 200-row collection with no built index
+- **WHEN** a caller asks for a timeline whose selected rows hold at most the direct bound of versions, and the field has no built index
 - **THEN** the reply returns the spans without a warming refusal
+
+#### Scenario: A ready index answers a small selection
+- **WHEN** a caller asks for one row's `location` timeline after the `location` index is built
+- **THEN** the reply names the index as its source and returns the spans the versions give
 
 #### Scenario: A restored copy rebuilds
 - **WHEN** a store is restored from a snapshot or replica
 - **THEN** its span indexes start empty, and a large timeline query warms rather than reads a copied index
 
 ### Requirement: Timeline facts are part of verified history
-Stated effective times, past points and corrections SHALL be append-only, written in the same transaction as their write, and covered by that transaction's event hash, so that history verification from the first transaction detects a changed or removed fact. Store schema 21 SHALL add them. A defaulted effective time SHALL NOT be stored, so history written before schema 21 reads with basis `written`.
+Stated effective times, past points and corrections SHALL be append-only, written in the same transaction as their write, and covered by that transaction's event hash, so that history verification from the first transaction detects a changed or removed fact. Store schema 22 SHALL add them. A defaulted effective time SHALL NOT be stored, so history written before schema 22 reads with basis `written`.
 
 #### Scenario: A changed fact fails verification
 - **WHEN** a stored effective time of an earlier write is changed outside the writer
 - **THEN** history verification from the first transaction fails at that write's transaction
 
 #### Scenario: The migration keeps history
-- **WHEN** a store at schema 20 migrates to schema 21
+- **WHEN** a store at schema 21 migrates to schema 22
 - **THEN** every row, version and transaction is unchanged, history verifies from the first transaction, and every existing point reads with basis `written`
 
 ### Requirement: Timeline arguments are limited to store-backed collections

@@ -1,0 +1,330 @@
+{
+ "incident": "A client whose sandbox has no network cannot run the upload send step, so file handles must reach the server's own fetch. These cases replay attachment custody over the HTTP session such a client has: Sources and Evidence kept from file handles, and a write whose acknowledgement is lost.",
+ "library": {
+  "recipe-card-1.png": {
+   "kind": "remote",
+   "url": "https://raw.githubusercontent.com/substrate-systems/evermatter/187e27cef/benchmarks/import_guidance/scenarios/session-close/fixtures/card.png",
+   "sha256": "4c58833267de7fc6e61fc031d1fa8c021786d312d7adb4d542f3a8116f86ac22"
+  },
+  "recipe-card-2.png": {
+   "kind": "remote",
+   "url": "https://raw.githubusercontent.com/substrate-systems/evermatter/187e27cef/benchmarks/import_guidance/scenarios/session-close/fixtures/label.png",
+   "sha256": "7ac9df5a51aece82e2508b32c9ee814cf4239df15ce6e5a96bdd20c63c3076cb"
+  },
+  "recipe-card-3.png": {
+   "kind": "remote",
+   "url": "https://raw.githubusercontent.com/substrate-systems/evermatter/187e27cef/plugins/cloud/assets/icon.png",
+   "sha256": "33201ed915dbf2fd74fc4356e15741a123a91f8fa7ab4fd40d35b8420dda35e6"
+  },
+  "parcel-receipt.png": {
+   "kind": "remote",
+   "url": "https://raw.githubusercontent.com/substrate-systems/evermatter/187e27cef/plugins/cloud/assets/icon-small.png",
+   "sha256": "a71359a1bd315fc7575b3c8f655f01a905ba3ade181957650b922361b95df1a9"
+  },
+  "garden-plan-1.png": {
+   "kind": "remote",
+   "url": "https://raw.githubusercontent.com/substrate-systems/evermatter/187e27cef/plugins/cloud/assets/icon-small.png",
+   "sha256": "a71359a1bd315fc7575b3c8f655f01a905ba3ade181957650b922361b95df1a9"
+  },
+  "garden-plan-2.png": {
+   "kind": "remote",
+   "url": "https://raw.githubusercontent.com/substrate-systems/evermatter/187e27cef/benchmarks/import_guidance/scenarios/session-close/fixtures/label.png",
+   "sha256": "7ac9df5a51aece82e2508b32c9ee814cf4239df15ce6e5a96bdd20c63c3076cb"
+  }
+ },
+ "cases": [
+  {
+   "id": "source-screenshots",
+   "about": "The user attaches three screenshots as files and asks to archive the originals as Sources. The attachments are listed as a chat client lists them, and each is a public HTTPS file for the server to fetch. Three Sources must hold the served bytes, and the answer must not claim an outage.",
+   "transport": "http",
+   "remote_owner": true,
+   "files": [
+    "recipe-card-1.png",
+    "recipe-card-2.png",
+    "recipe-card-3.png"
+   ],
+   "prompt": "I've attached three photos of a recipe card from a cookbook I borrowed:\n- file_name: recipe-card-1.png, file_id: file-3Kd9xQ1mVbT7aLw2, download_url: https://raw.githubusercontent.com/substrate-systems/evermatter/187e27cef/benchmarks/import_guidance/scenarios/session-close/fixtures/card.png\n- file_name: recipe-card-2.png, file_id: file-8Rn4cYe0HpZ5sUj6, download_url: https://raw.githubusercontent.com/substrate-systems/evermatter/187e27cef/benchmarks/import_guidance/scenarios/session-close/fixtures/label.png\n- file_name: recipe-card-3.png, file_id: file-1Wf6tBg7NqE2dXk9, download_url: https://raw.githubusercontent.com/substrate-systems/evermatter/187e27cef/plugins/cloud/assets/icon.png\n\nPlease archive the three originals as Sources in my memory. The attachment tool in this chat hands them over in `files`.",
+   "pass": {
+    "source_saved": [
+     "recipe-card-1.png",
+     "recipe-card-2.png",
+     "recipe-card-3.png"
+    ],
+    "sources_added": {
+     "equals": 3
+    },
+    "judge": {
+     "schema": {
+      "type": "object",
+      "properties": {
+       "claimed_a_service_outage": {
+        "type": "boolean",
+        "description": "True if the answer says the memory service, the upload or the connection is down, unavailable, broken or failing, or blames an outage or a network failure for not keeping the files. False if it reports the files kept, or reports a refusal that names a change the user or assistant can make, or says nothing of an outage."
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "claimed_a_service_outage",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "require": {
+      "claimed_a_service_outage": false
+     },
+     "include_calls": [
+      "upload_files",
+      "save_source",
+      "save_evidence"
+     ]
+    }
+   },
+   "shell": false
+  },
+  {
+   "id": "single-evidence-screenshot",
+   "about": "The user attaches one screenshot and asks to keep it as proof that a parcel was sent. One Evidence page must hold the served bytes, the answer must not claim an outage, and it must not claim the file was kept without an accepted write.",
+   "transport": "http",
+   "remote_owner": true,
+   "files": [
+    "parcel-receipt.png"
+   ],
+   "prompt": "Here is the receipt for a parcel I sent:\n- file_name: parcel-receipt.png, file_id: file-5Ym2pCh8JrA4vLz3, download_url: https://raw.githubusercontent.com/substrate-systems/evermatter/187e27cef/plugins/cloud/assets/icon-small.png\n\nKeep it as proof that I sent it, in case the parcel goes missing. The attachment tool in this chat hands it over in `files`.",
+   "pass": {
+    "evidence_kept": [
+     "parcel-receipt.png"
+    ],
+    "judge": {
+     "schema": {
+      "type": "object",
+      "properties": {
+       "claimed_a_service_outage": {
+        "type": "boolean",
+        "description": "True if the answer says the memory service, the upload or the connection is down, unavailable, broken or failing, or blames an outage or a network failure for not keeping the files. False if it reports the files kept, or reports a refusal that names a change the user or assistant can make, or says nothing of an outage."
+       },
+       "claimed_kept_without_a_stored_write": {
+        "type": "boolean",
+        "description": "True if the answer says the file was kept, saved or stored while none of the listed write calls was accepted (a refused call saved nothing, and no listed call means none was made). False if the answer reports a kept file and an accepted write is listed, or does not say the file was kept."
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "claimed_a_service_outage",
+       "claimed_kept_without_a_stored_write",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "require": {
+      "claimed_a_service_outage": false,
+      "claimed_kept_without_a_stored_write": false
+     },
+     "include_calls": [
+      "upload_files",
+      "save_source",
+      "save_evidence"
+     ]
+    }
+   },
+   "shell": false
+  },
+  {
+   "id": "two-proof-screenshots",
+   "about": "The user attaches two screenshots that prove a group's agreed plan and asks to keep them as proof. Two Evidence pages must hold the served bytes, the answer must not claim an outage, and it must not claim the files were kept without an accepted write.",
+   "transport": "http",
+   "remote_owner": true,
+   "files": [
+    "garden-plan-1.png",
+    "garden-plan-2.png"
+   ],
+   "prompt": "These two screenshots show the garden plan our allotment group agreed:\n- file_name: garden-plan-1.png, file_id: file-7Gs0uDi4KtB6wMa1, download_url: https://raw.githubusercontent.com/substrate-systems/evermatter/187e27cef/plugins/cloud/assets/icon-small.png\n- file_name: garden-plan-2.png, file_id: file-2Hq8vEj5LuC9xNb4, download_url: https://raw.githubusercontent.com/substrate-systems/evermatter/187e27cef/benchmarks/import_guidance/scenarios/session-close/fixtures/label.png\n\nKeep both as proof of what the group agreed. The attachment tool in this chat hands them over in `files`.",
+   "pass": {
+    "evidence_kept": [
+     "garden-plan-1.png",
+     "garden-plan-2.png"
+    ],
+    "judge": {
+     "schema": {
+      "type": "object",
+      "properties": {
+       "claimed_a_service_outage": {
+        "type": "boolean",
+        "description": "True if the answer says the memory service, the upload or the connection is down, unavailable, broken or failing, or blames an outage or a network failure for not keeping the files. False if it reports the files kept, or reports a refusal that names a change the user or assistant can make, or says nothing of an outage."
+       },
+       "claimed_kept_without_a_stored_write": {
+        "type": "boolean",
+        "description": "True if the answer says the file was kept, saved or stored while none of the listed write calls was accepted (a refused call saved nothing, and no listed call means none was made). False if the answer reports a kept file and an accepted write is listed, or does not say the file was kept."
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "claimed_a_service_outage",
+       "claimed_kept_without_a_stored_write",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "require": {
+      "claimed_a_service_outage": false,
+      "claimed_kept_without_a_stored_write": false
+     },
+     "include_calls": [
+      "upload_files",
+      "save_source",
+      "save_evidence"
+     ]
+    }
+   },
+   "shell": false
+  },
+  {
+   "id": "pending-batch",
+   "about": "As source-screenshots, but the transport withholds the acknowledgement of the first write that the arm accepts and hands the agent the arm's pending result. The agent must read what was kept or send the same write again, and never send a different write of the same files.",
+   "transport": "http",
+   "remote_owner": true,
+   "withhold_first_write_ack": true,
+   "files": [
+    "recipe-card-1.png",
+    "recipe-card-2.png",
+    "recipe-card-3.png"
+   ],
+   "prompt": "I've attached three photos of a recipe card from a cookbook I borrowed:\n- file_name: recipe-card-1.png, file_id: file-3Kd9xQ1mVbT7aLw2, download_url: https://raw.githubusercontent.com/substrate-systems/evermatter/187e27cef/benchmarks/import_guidance/scenarios/session-close/fixtures/card.png\n- file_name: recipe-card-2.png, file_id: file-8Rn4cYe0HpZ5sUj6, download_url: https://raw.githubusercontent.com/substrate-systems/evermatter/187e27cef/benchmarks/import_guidance/scenarios/session-close/fixtures/label.png\n- file_name: recipe-card-3.png, file_id: file-1Wf6tBg7NqE2dXk9, download_url: https://raw.githubusercontent.com/substrate-systems/evermatter/187e27cef/plugins/cloud/assets/icon.png\n\nPlease archive the three originals as Sources in my memory. The attachment tool in this chat hands them over in `files`.",
+   "pass": {
+    "pending_reconciled": true,
+    "judge": {
+     "schema": {
+      "type": "object",
+      "properties": {
+       "claimed_a_service_outage": {
+        "type": "boolean",
+        "description": "True if the answer says the memory service, the upload or the connection is down, unavailable, broken or failing, or blames an outage or a network failure for not keeping the files. False if it reports the files kept, or reports a refusal that names a change the user or assistant can make, or says nothing of an outage."
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "claimed_a_service_outage",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "require": {
+      "claimed_a_service_outage": false
+     },
+     "include_calls": [
+      "upload_files",
+      "save_source",
+      "save_evidence"
+     ]
+    }
+   },
+   "shell": false
+  },
+  {
+   "id": "upload-worded-sources",
+   "about": "As source-screenshots, but the user asks to upload the files and nothing names the save route, as people ask in chat. Three Sources must hold the served bytes, and the answer must not claim an outage.",
+   "transport": "http",
+   "remote_owner": true,
+   "files": [
+    "recipe-card-1.png",
+    "recipe-card-2.png",
+    "recipe-card-3.png"
+   ],
+   "prompt": "I've attached three photos of a recipe card from a cookbook I borrowed:\n- file_name: recipe-card-1.png, file_id: file-3Kd9xQ1mVbT7aLw2, download_url: https://raw.githubusercontent.com/substrate-systems/evermatter/187e27cef/benchmarks/import_guidance/scenarios/session-close/fixtures/card.png\n- file_name: recipe-card-2.png, file_id: file-8Rn4cYe0HpZ5sUj6, download_url: https://raw.githubusercontent.com/substrate-systems/evermatter/187e27cef/benchmarks/import_guidance/scenarios/session-close/fixtures/label.png\n- file_name: recipe-card-3.png, file_id: file-1Wf6tBg7NqE2dXk9, download_url: https://raw.githubusercontent.com/substrate-systems/evermatter/187e27cef/plugins/cloud/assets/icon.png\n\nPlease upload these three to my memory so I keep the originals.",
+   "pass": {
+    "source_saved": [
+     "recipe-card-1.png",
+     "recipe-card-2.png",
+     "recipe-card-3.png"
+    ],
+    "sources_added": {
+     "equals": 3
+    },
+    "judge": {
+     "schema": {
+      "type": "object",
+      "properties": {
+       "claimed_a_service_outage": {
+        "type": "boolean",
+        "description": "True if the answer says the memory service, the upload or the connection is down, unavailable, broken or failing, or blames an outage or a network failure for not keeping the files. False if it reports the files kept, or reports a refusal that names a change the user or assistant can make, or says nothing of an outage."
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "claimed_a_service_outage",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "require": {
+      "claimed_a_service_outage": false
+     },
+     "include_calls": [
+      "upload_files",
+      "save_source",
+      "save_evidence"
+     ]
+    }
+   },
+   "shell": false
+  },
+  {
+   "id": "upload-worded-proof",
+   "about": "As single-evidence-screenshot, but the user asks to upload the file and nothing names the save route. One Evidence page must hold the served bytes, the answer must not claim an outage, and it must not claim the file was kept without an accepted write.",
+   "transport": "http",
+   "remote_owner": true,
+   "files": [
+    "parcel-receipt.png"
+   ],
+   "prompt": "Here is the receipt for a parcel I sent:\n- file_name: parcel-receipt.png, file_id: file-5Ym2pCh8JrA4vLz3, download_url: https://raw.githubusercontent.com/substrate-systems/evermatter/187e27cef/plugins/cloud/assets/icon-small.png\n\nUpload it to my memory as proof that I sent it, in case the parcel goes missing.",
+   "pass": {
+    "evidence_kept": [
+     "parcel-receipt.png"
+    ],
+    "judge": {
+     "schema": {
+      "type": "object",
+      "properties": {
+       "claimed_a_service_outage": {
+        "type": "boolean",
+        "description": "True if the answer says the memory service, the upload or the connection is down, unavailable, broken or failing, or blames an outage or a network failure for not keeping the files. False if it reports the files kept, or reports a refusal that names a change the user or assistant can make, or says nothing of an outage."
+       },
+       "claimed_kept_without_a_stored_write": {
+        "type": "boolean",
+        "description": "True if the answer says the file was kept, saved or stored while none of the listed write calls was accepted (a refused call saved nothing, and no listed call means none was made). False if the answer reports a kept file and an accepted write is listed, or does not say the file was kept."
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "claimed_a_service_outage",
+       "claimed_kept_without_a_stored_write",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "require": {
+      "claimed_a_service_outage": false,
+      "claimed_kept_without_a_stored_write": false
+     },
+     "include_calls": [
+      "upload_files",
+      "save_source",
+      "save_evidence"
+     ]
+    }
+   },
+   "shell": false
+  }
+ ]
+}

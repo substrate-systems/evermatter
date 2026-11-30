@@ -52,7 +52,7 @@ dimensions:
   entities:
     labels: {en: Entities}
     description: What and whom a statement is about.
-    members: {families: [entity, membership, kinship, affiliation, ownership, operation, supply, location, composition]}
+    members: {families: [entity, membership, kinship, marriage, partnership, friendship, collegiality, management, acquaintance, employment, founding, residence, compatibility, affiliation, ownership, operation, supply, location, composition]}
   identity:
     labels: {en: Identity}
     description: Whether two statements are the same thing.
