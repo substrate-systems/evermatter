@@ -114,6 +114,7 @@ _DEFAULT_HEAD_WAIT_SECONDS = 30 * 60.0
 #: and after the head wait ended its retries.
 _RETRYING_FILE_REASON = "The boundary was busy; this file is not stored yet. The service retries it on this receipt."
 _GAVE_UP_FILE_REASON = "The boundary stayed busy; this file was not stored. Send it again in a new save."
+_UNSTORED_FILE_REASON = "This file was not stored; the failure above says why. Send it again in a new save."
 _DISMISS_RECLAIM_LOCK_SECONDS = 1.0
 _MAX_INTAKE_WAIT_SECONDS = 600.0
 _STORE_TIMEOUT_SECONDS = 5.0
@@ -1506,6 +1507,13 @@ def _apply_in_context(
     elif outcome[0] == QUEUED:
         if not _with_store_retry(lambda: _requeue(vault_root, claim, outcome[1], head_wait=head_wait)):
             _with_store_retry(lambda: _finish_gave_up(vault_root, claim, outcome[1]))
+    elif claim.progress is not None and (
+        (len(outcome) > 3 and outcome[3]) or write_intake_access.failure_commit_status(outcome[2]) is False
+    ):
+        # This pass wrote nothing, so the files that earlier passes stored are the batch's whole effect.
+        _with_store_retry(lambda: _finish_failed(
+            vault_root, claim, *_failed_after_settled(claim, outcome[1], outcome[2]), effect_proved=True,
+        ))
     else:
         _with_store_retry(lambda: _finish_failed(vault_root, claim, *outcome[1:]))
 
@@ -1599,6 +1607,7 @@ def _replay(vault_root: Path, claim: _Claim, *, stop: threading.Event | None = N
                 "code": LOGIN_REVOKED,
                 "message": "the login that sent this save has ended, so the service did not apply it",
                 "remediation": "Sign in again and send the save again with its arguments below.",
+                "committed": False,
             })
         descriptor = restore_surface(claim.surface, command.name)
         if command.needs_schema:
@@ -1803,6 +1812,22 @@ def _gave_up_source_rest(result: Mapping[str, Any], busy: Sequence[int]) -> tupl
                     f"{_head_wait_text()} and gave up so the saves behind it can run"),
         "remediation": ("Send the files that failed again in a new save that names only them. "
                         "Dismiss this receipt to free the copies it keeps."),
+        "committed": stored > 0,
+        **progress,
+    }
+
+
+def _failed_after_settled(claim: _Claim, code: str, refusal: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
+    """A later pass's failure of a partly stored batch that proved it wrote nothing, with each file's outcome."""
+    from .write_intake_inputs import STORED_OUTCOMES
+
+    progress = _source_progress(claim.progress or {}, _busy_source_files(claim, claim.progress), _UNSTORED_FILE_REASON)
+    stored = sum(1 for file in progress["files"] if file.get("outcome") in STORED_OUTCOMES)
+    return code, {
+        **refusal,
+        "message": f"the service stored {stored} of {len(progress['files'])} files; the rest failed: {refusal.get('message')}",
+        "remediation": (f"{refusal.get('remediation') or ''} Name only the files that failed when you send them "
+                        "again, and dismiss this receipt to free the copies it keeps.").strip(),
         "committed": stored > 0,
         **progress,
     }
