@@ -4000,18 +4000,18 @@ def test_a_withheld_entitys_name_walk_tells_a_restricted_reader_nothing(vault: P
     from exomem.vault_store import name_mention_pass
 
     entity = "Knowledge Base/Entities/Libraries/Flint Registry.md"
-    withheld = "Knowledge Base/Entities/Places/Quarry Office.md"
+    withheld = "Knowledge Base/Entities/Organizations/Quarry Office.md"
     pages = {
         entity: "---\ntitle: Flint Registry\ntype: entity\nentity_type: library\nstatus: active\n---\n",
         withheld: (
-            "---\ntitle: Quarry Office\ntype: entity\nentity_type: place\nstatus: active\n"
+            "---\ntitle: Quarry Office\ntype: entity\nentity_type: organization\nstatus: active\n"
             "aliases: [Flint Registry]\n---\n"
         ),
     }
     for path, text in pages.items():
         (vault / path).parent.mkdir(parents=True, exist_ok=True)
         (vault / path).write_text(text, encoding="utf-8")
-    write_scope(vault, paths="Entities/Places/**")
+    write_scope(vault, paths="Entities/Organizations/**")
     write_rule(vault, ceiling=egress.LEVEL_NONE)
     _reset_caches()
     index = epistemic_graph.EpistemicGraphIndex(vault)
