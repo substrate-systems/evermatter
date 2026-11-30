@@ -102,6 +102,7 @@
     "exomem": {
       "mcp": {
         "configure_memory": {"classification": "excluded", "reason": "engagement preferences control agent participation and do not change the knowledge graph measured by this benchmark"},
+        "memory_settings": {"classification": "excluded", "reason": "engagement preferences control agent participation and do not change the knowledge graph measured by this benchmark"},
         "coordination_status": {"classification": "excluded", "reason": "process coordination is harness preflight, not knowledge behavior"},
         "inspect_captured_sources": {"classification": "excluded", "reason": "captured-Source inventory pages publication state for an external identity system; the graph-value corpus declares no Source identities, and dedicated inventory tests cover this read"},
         "inspect_capture_erasure_policy": {"classification": "excluded", "reason": "host erasure policy for one external identity system changes no knowledge graph measured by this benchmark; dedicated erasure-policy tests cover this read"},

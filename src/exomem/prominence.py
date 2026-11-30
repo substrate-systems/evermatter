@@ -984,6 +984,8 @@ def configuration_route() -> str:
     """
     from . import capabilities
 
+    if capabilities.active_tools("memory_settings"):
+        return "memory_settings: show settings first; change only on an explicit user request."
     return (
         f"{capabilities.active_tools_text('configure_memory', 'write')}: "
         "inspect settings first; set/clear only on an explicit user request."

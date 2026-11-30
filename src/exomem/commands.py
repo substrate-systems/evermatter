@@ -1020,7 +1020,7 @@ def op_bootstrap(
     # connector-only user has no machine to type on.
     engagement_policy["change_with"] = (
         prominence_module.configuration_route()
-        if listed("configure_memory", "write")
+        if listed("configure_memory", "write") or listed("memory_settings", "write")
         else prominence_module.custom_instructions_route()
     )
     requested_workflow = workflow.strip() if workflow and workflow.strip() else "general"
@@ -16381,6 +16381,7 @@ _COMMAND_OUTCOME_VERBS: Mapping[str, operation_entries.OutcomeVerb] = MappingPro
     "note": "saved", "create_file": "saved", "move_file": "moved", "delete": "deleted",
     "append_to_file": "updated", "recover_from_trash": "restored",
     "remember": "saved", "edit_memory": "updated", "replace_memory": "replaced",
+    "memory_settings": "updated",
     "capture_source": "saved", "preserve_evidence": "saved", "preserve_artifacts": "saved",
     "transfer_artifact": "saved", "transfer_memory": "saved",
 })
@@ -16544,7 +16545,7 @@ _RC = frozenset({"rest", "cli"})
 _M = frozenset({"mcp"})
 _SPEC: tuple[tuple, ...] = (
     ("served_context", op_served_context, 2, False, False, None, _RC),
-    ("configure_memory", op_configure_memory, 1, True, False, None, _MCRC),
+    ("configure_memory", op_configure_memory, 1, True, False, None, _RC),
     ("coordination_status", op_coordination_status, 1, False, False, None, _MCRC),
     ("inspect_captured_sources", op_inspect_captured_sources, 1, False, False, None, _MCRC),
     ("inspect_name_drift", op_inspect_name_drift, 1, False, False, None, _MCRC),
@@ -16642,7 +16643,7 @@ _PRODUCT_SPEC: tuple[tuple, ...] = (
     ("served_context", op_served_context, 2, False, False, None, _RC, ("served_context",),
      {"public_title": "Inspect composed response metadata", "surface": "advanced", "actions": (), "first_run_safe": False}),
     (
-        "configure_memory", op_configure_memory, 1, True, False, None, _MCRC,
+        "configure_memory", op_configure_memory, 1, True, False, None, _RC,
         ("configure_memory",),
         {"public_title": "Read or change memory settings", "surface": "primary", "actions": (), "first_run_safe": False},
     ),

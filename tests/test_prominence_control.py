@@ -37,7 +37,8 @@ def _invoke(vault: Path, **kwargs):
 
 def test_configuration_is_registered_with_read_and_write_classification():
     command = _command()
-    assert set(command.surfaces) == {"mcp", "rest", "cli"}
+    # MCP carries the setting through memory_settings; this command stays on REST and the CLI.
+    assert set(command.surfaces) == {"rest", "cli"}
     assert commands.invocation_is_read_only(command, {})
     assert commands.invocation_is_read_only(command, {"action": "inspect"})
     assert not commands.invocation_is_read_only(command, {"action": "set"})
@@ -64,7 +65,7 @@ def test_saved_level_reaches_a_new_bootstrap_and_workflow_projection(vault, leve
         assert "engagement" in saved, saved
         assert saved["engagement"]["level"] == level
         assert saved["engagement"]["envelope"]["level"] == level
-        assert saved["engagement"]["change_with"].startswith("configure_memory:")
+        assert saved["engagement"]["change_with"].startswith("memory_settings:")
         bootstrap_command = next(c for c in commands.PRODUCT_COMMANDS if c.name == "bootstrap")
         result = writer_lease.invoke_command(bootstrap_command, vault, profile="compact")
         assert result["engagement"]["level"] == level
@@ -232,17 +233,15 @@ def test_mcp_setting_is_visible_to_a_new_client(vault, monkeypatch, level):
 
     async def scenario():
         async with Client(mcp) as first:
-            inspected = await first.call_tool(*public_call("configure_memory", {"action": "inspect"}))
-            before = inspected.data
+            shown = await first.call_tool("memory_settings", {})
+            assert shown.data["settings"]
             saved = await first.call_tool(
-                *public_call("configure_memory",
-                {
-                    "action": "set",
-                    "prominence": level,
-                    "expected_revision": before["revision"],
-                }),
+                "memory_settings", {"change": {"involvement": level}},
             )
-            assert saved.data["engagement"]["level"] == level
+            involvement = next(
+                item for item in saved.data["settings"] if item["name"] == "involvement"
+            )
+            assert involvement["value"] == level
         async with Client(mcp) as second:
             result = await second.call_tool(*public_call("bootstrap", {"profile": "compact"}))
             assert result.data["engagement"]["level"] == level
@@ -506,18 +505,16 @@ def test_two_clients_of_one_identity_split_by_engagement_context(vault, monkeypa
 
     async def scenario():
         async with Client(mcp) as coding:
-            inspected = await coding.call_tool(*public_call("configure_memory", {"action": "inspect"}))
+            await coding.call_tool("memory_settings", {})
             saved = await coding.call_tool(
-                *public_call("configure_memory",
-                {
-                    "action": "set",
-                    "prominence": "balanced",
-                    "expected_revision": inspected.data["revision"],
-                    "context": "coding",
-                }),
+                "memory_settings",
+                {"change": {"involvement": "balanced"}, "context": "coding"},
             )
-            assert saved.data["context"] == "coding"
-            assert saved.data["contexts"] == {"coding": "balanced"}
+            involvement = next(
+                item for item in saved.data["settings"] if item["name"] == "involvement"
+            )
+            assert involvement["value"] == "balanced"
+            assert involvement["applies"] == "coding"
         async with Client(mcp) as another_coding_client:
             result = await another_coding_client.call_tool(*public_call("bootstrap", {"profile": "compact"}))
             assert result.data["engagement"]["level"] == "balanced"
@@ -862,7 +859,7 @@ def test_a_surface_that_serves_the_control_still_names_it(vault):
     payload = commands.op_bootstrap(vault, profile="compact", section="all")
 
     assert payload["engagement"]["change_with"] == prominence.configuration_route()
-    assert payload["engagement"]["change_with"].startswith("configure_memory:")
+    assert payload["engagement"]["change_with"].startswith("memory_settings:")
 
 
 @pytest.mark.parametrize("level", prominence.CANON)

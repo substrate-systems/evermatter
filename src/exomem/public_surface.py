@@ -417,7 +417,11 @@ class PublicSurface:
         for side, door in DOORS.items():
             if effect in (None, side) and any(op.command == command for op in self.doors[door].values()):
                 names.append(door)
-        return tuple(dict.fromkeys(names)) or (command,)
+        if names:
+            return tuple(dict.fromkeys(names))
+        # A rendered command lists its carriers; only a command without renderings
+        # is listed under its own spelling.
+        return () if self._renderings.get(command) else (command,)
 
     def unspell(self, tool: str, arguments: Mapping[str, Any]) -> tuple[str, dict[str, Any]] | None:
         """The grouped command and flat arguments that a public call stands for, or None.
