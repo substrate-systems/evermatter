@@ -2,11 +2,11 @@
 
 ### Requirement: Exact-title lookup returns matching Records rows
 
-`query_records` SHALL accept a work title, with optional collection, limit and continuation. The lookup SHALL match a stored title regardless of letter case and runs of whitespace, through an index derived from `title_lookup`. A match SHALL carry its title as stored, released scalar identifying details, and collection and row provenance. Distinct rows SHALL stay distinct, and ordinary equality SHALL stay exact.
+`query_records` SHALL accept a work title, with optional collection, limit and continuation. The lookup SHALL match a stored title regardless of letter case and runs of whitespace, through the folded index derived from `title_lookup`. A match SHALL carry its title as stored, fully released scalar identifying details, and released collection and row provenance. Distinct matching rows SHALL remain distinct, and ordinary equality SHALL stay exact.
 
 #### Scenario: Two collections hold the same title
 
-- **WHEN** a caller looks up a title found in two eligible collections
+- **WHEN** a caller looks up an exact title found in two eligible collections
 - **THEN** one reply returns both matches with their provenance and admitted details
 
 #### Scenario: The caller types a title with different case or spacing
@@ -21,49 +21,31 @@
 
 #### Scenario: The caller lists or queries Records without an exact title
 
-- **WHEN** the caller omits the title
+- **WHEN** the caller omits the exact title
 - **THEN** the existing catalogue and named-collection queries keep their normal behavior
 
 #### Scenario: A lookup supplies filters or sorting
 
-- **WHEN** a caller combines a title with arguments outside title mode
+- **WHEN** a caller combines an exact title with arguments outside title mode
 - **THEN** the reply names the conflicting arguments for the caller to remove
 
-### Requirement: Exact-title lookup reports admitted coverage
+## ADDED Requirements
 
-The lookup SHALL prove collection-wide row admission before seeking titles. Coverage SHALL distinguish complete, partial and unavailable reads, counting as not checked a collection that is undeclared, still building its title index, or stored as files. The store SHALL build each declared title index without a manifest change. An unretryable reply SHALL name the needed change. Ownership intake SHALL be bounded before manifest bodies are read.
+### Requirement: The store maintains each declared title index
 
-#### Scenario: A visible collection has mixed row access
+The store SHALL build the folded title index of every title-declared native collection without a manifest change. It SHALL leave collections without `title_lookup` unchanged. Until the index is ready, title lookup SHALL count the collection as not checked and SHALL say whether a retry or a manifest revise is needed.
 
-- **WHEN** a visible title-declared collection needs row-specific admission and another is eligible
-- **THEN** the reply returns matches from the eligible collection and reports partial coverage
+#### Scenario: A title index is being prepared
 
-#### Scenario: A visible collection is not set up for title lookup
+- **WHEN** a title-declared collection's folded index is still building
+- **THEN** the lookup counts it as being prepared, tells the caller to retry shortly, and the collection's ordinary queries keep working
 
-- **WHEN** a visible native Records collection has no title declaration
-- **THEN** the reply reports partial coverage and the number of collections not set up, or, when no collection is set up, names the declaration that would set one up
+#### Scenario: A title index build failed
 
-#### Scenario: A title index is still being built
+- **WHEN** a title-declared collection's folded index build failed
+- **THEN** the lookup counts it as not checked and names the manifest revise that retries the build
 
-- **WHEN** a title-declared collection's title index has not finished building
-- **THEN** the reply counts that collection as not yet set up, answers for the other collections, and the collection's ordinary queries keep working
+#### Scenario: A collection has no title declaration
 
-#### Scenario: The named collection does not exist or is withheld
-
-- **WHEN** the caller names a collection that it cannot see as a native Records collection
-- **THEN** the lookup refuses with the same not-found answer for both cases
-
-#### Scenario: A collection or title field is withheld
-
-- **WHEN** a withheld collection or an unreadable title could otherwise supply a match
-- **THEN** matches, order, limits and provenance reflect only the values the caller may read
-
-#### Scenario: No searched collection has a matching title
-
-- **WHEN** the lookup returns zero matches
-- **THEN** coverage shows whether the requested scope was fully checked, partly checked, or unavailable
-
-#### Scenario: The canonical ownership catalogue exceeds the bound
-
-- **WHEN** the bounded identifier read finds more collections than it can certify
-- **THEN** the lookup returns unavailable without loading the manifest bodies or releasing matches
+- **WHEN** the store upgrades a collection without `title_lookup`
+- **THEN** that collection keeps its projection and does not rebuild

@@ -2,41 +2,51 @@
 
 ## Context
 
-Title lookup compiles an equality filter on the declared title field through the typed query compiler. A native projection index stores the raw text cell, and SQLite compares it with the bound title using binary collation. So the lookup matches only the exact bytes.
+Title lookup compiles an equality filter on the declared title field through the typed query compiler. A native projection index stores the raw text cell, and SQLite compares it with the bound title using binary collation, so the lookup matches only exact bytes.
 
-A native projection index is an expression index over the payload table. Each scalar gets rank, tag, band and key operands, built in `native_projections._expressions` and computed by a registered deterministic SQL function when the cell is not plain text. The projection plan descriptor stores each index key as a field and a direction. Its hash decides whether a build is needed. `begin_missing` starts a first build for a collection with no projection. A changed plan otherwise builds only on a governed manifest revise.
+A native projection index is an expression index over the payload table. Each scalar gets rank, tag, band and key operands, built in `native_projections._expressions`. A deterministic SQL function computes them when the cell is not plain text, for example when the value is escaped or sits in the residual column. The plan descriptor stores each index key as a field and a direction. `_plan` validates a stored descriptor again through `normalize_indexes`. `typed_storage.ready_layout` reads the ready plan for every native row read and write. Every new collection publishes a legacy plan first and reaches its native plan through `native_migrations._template`.
 
-`vault.title_key` already defines the vault's title comparison: NFC, trimmed, lowercased with `str.lower`. It deliberately does not casefold, so that titles such as "Straße" and "Strasse" stay distinct.
+SQLite needs every function used in an index expression to be registered on any connection that writes the table or runs `integrity_check`. A release that lacks the function cannot write the collection and fails `integrity_check` for the whole database.
+
+`vault.title_key` defines the page-title comparison: NFC, trimmed and lowercased with `str.lower`. It deliberately does not casefold, so "Straße" and "Strasse" stay distinct. `str.lower` and `unicodedata` follow the interpreter's Unicode database version.
 
 The Records load target covers store collections of up to 100,000 rows and filtered pages of up to 100 results ([Records load target](../../specs/records/spec.md#requirement-records-records-its-load-target)).
 
-No row of the primary-source roster covers storage-key normalization. This design reuses the store's own expression-index machinery instead.
+No row of the primary-source roster covers storage-key normalization. This design reuses the store's own expression-index machinery. A separate key table maintained in each write transaction was considered. It needs its own schema migration, every write path and its own revert story, so it is not simpler.
 
 ## Decisions
 
-1. **One folding rule.** `title_fold_v1(text)` returns `vault.title_key(text)` with every run of Unicode whitespace collapsed to one space. It lives in one function, and its name carries the version. Changing the rule needs a new version and a rebuild.
-2. **A derived folded index.** When a manifest declares `title_lookup`, the projection plan adds one internal index key on the title field with `fold: title-v1`. A manifest cannot declare `fold` in `indexes:`. A key without `fold` serializes as before, so the plan hash of every collection without `title_lookup` stays the same.
-3. **One expression for writes and reads.** The folded key operand is `exomem_title_fold_v1(cell)`, a deterministic SQL function registered wherever `exomem_native_operand_v1` is registered. The index declaration and `read_relation` share that expression text, so SQLite uses the index.
-4. **An internal folded equality.** Title lookup compiles a `folded_eq` filter. Its index proof accepts only a key with the same fold, and the compiler folds the literal with the same Python function. The public query language does not accept `folded_eq`. Ordinary equality keeps byte-exact semantics.
-5. **Rebuild on a changed derived plan.** `begin_stale`, beside `begin_missing`, compares the plan derived from the current manifest under the running code with the ready plan. When they differ and no candidate builds the derived plan, it starts a query-only rebuild. The serving store thread schedules it through `backfill_due`, which runs the existing bounded batches. The old ready plan serves ordinary queries until atomic publication. A failed rebuild keeps the old plan ready and waits for a governed revise, as a failed first build does.
-6. **Honest coverage during a rebuild.** Title lookup requires the folded key on the title field in the ready plan. A collection without it counts as incomplete, which the summary reports as not yet set up. The page recheck compares folded forms, and the cursor binds the folded title, so equivalent spellings resume the same page.
-7. **A simpler manifest rule.** `title_lookup` no longer requires a declared one-field index on the title. Declared indexes keep serving ordinary queries.
+1. **A frozen folding rule.** `title_fold_v1(text)` applies NFC, `str.lower` and a collapse of every run of Unicode whitespace to one space, then trims the result. It does not casefold. The function stands alone and does not call `vault.title_key`, so a change to page-title matching cannot move stored keys. The plan descriptor records `unicodedata.unidata_version` with each folded key.
+2. **A derived folded index.** When a manifest declares `title_lookup`, the native projection plan adds one internal single-key index on the title field with `fold: title-v1`. A manifest cannot declare `fold` in `indexes:`, and the derived index does not count toward the declared-index budget. A key without `fold` serializes as before, so the plan of a collection without `title_lookup` is unchanged. A legacy plan carries no folded key, because only a native plan serves title lookup.
+3. **One expression for writes and reads.** The folded key operand is `exomem_title_fold_v1`. It takes the same cell-decoding arguments as `exomem_native_operand_v1`, so escaped and residual titles fold too. It is registered wherever `exomem_native_operand_v1` is registered. The index declaration and `read_relation` share the expression text.
+4. **An internal folded equality.** Title lookup compiles a `folded_eq` filter. Its index proof accepts only a key with the same fold, and the compiler folds the literal with `title_fold_v1`. The public query language does not accept `folded_eq`, and ordinary equality stays exact.
+5. **Targeted builds.** Once per writer handle, the store finds the title-declared collections whose ready native plan lacks a folded key, or records another Unicode version for it. This follows `reference_index.seed_missing`. For each one, it starts a query-only build of the derived plan only when no candidate of any kind is building for that collection. The serving store thread runs it through the existing bounded batches. The old plan serves ordinary queries until atomic publication. A failed build keeps the old plan ready and waits for a governed revise.
+6. **Statuses the caller can act on.** Title lookup uses a collection only when its ready plan has a folded key under the running Unicode version. A building collection counts as being prepared: the summary says the title index is being prepared and to retry shortly. A failed build counts as failed: the summary names the manifest revise that retries it. A collection without a declaration keeps the existing not-set-up answer, which names only the `title_lookup` declaration. The page recheck compares folded forms, and the cursor binds the folded title.
+7. **Simpler inputs.** `title_lookup` no longer requires a declared index on the title. Declared indexes keep serving ordinary queries. A title that folds to an empty string is refused as invalid input. Tool and declaration descriptions say the lookup ignores case and spacing. The filter alternative that title-lookup refusals suggest explains that an `eq` filter matches exact text.
+
+## Delivery in two releases
+
+1. **Release N, dark machinery.** It registers `exomem_title_fold_v1`, accepts and builds `fold` keys in stored plans, compiles `folded_eq`, and adds the build trigger and the statuses. It derives no folded key, so no store changes.
+2. **Release N+1, switch-over.** It derives the folded key from `title_lookup`, drops the declared-index requirement, switches title lookup to `folded_eq`, and updates the descriptions.
+
+A downgrade from N+1 to N keeps every collection readable and writable, because N understands the folded plan. A store rebuilt under N+1 and taken back to v0.214.0 or earlier cannot read or write its title-declared collections, and `integrity_check` fails for the whole store. Only stores with title-declared collections are exposed, and title lookup first shipped in v0.214.0. The undo for N+1 is a downgrade to N. The release notes of N+1 say so.
 
 ## Scale
 
-A title seek remains one index interval per collection, and the statement count of a lookup does not change. Each write to a title-declared collection adds one function call for the folded key. A rebuild copies payload cells in the existing batches of at most 500 rows or 4 MiB. The proof measures lookup latency before and after at both published sizes, the write cost of a title-declared collection before and after on the same instrument, and the rebuild duration at 100,000 rows.
+A title seek remains one index interval per collection, and the statement count of a lookup does not change. The build trigger reads the title-declared collections once per writer handle, not on every scheduling tick. Each write to a title-declared collection adds one function call. Each read through its relation can evaluate the folded column too. The proof measures, before and after on the same instrument and at both published sizes:
 
-## Release and undo
-
-Ordinary release ships the change. After the upgrade, each existing title-declared collection rebuilds its projection once in the background. During that rebuild its lookup reports the collection as not yet set up.
-
-Reverting to an earlier release is not clean. An earlier release rejects a plan descriptor that carries `fold`, so ordinary queries on a rebuilt title-declared collection refuse until a later release is installed again. Collections without `title_lookup` are unaffected. The undo is the next forward release, not a downgrade. The release notes say so.
+- title lookup latency;
+- the write cost of a title-declared collection;
+- an ordinary filtered query on a title-declared collection;
+- the build duration at 100,000 rows.
 
 ## Proof
 
-- The public MCP workflow finds "The Glass Harbor" from "the glass harbor" and from "The  Glass Harbor  ", and returns the stored spelling.
-- "Straße" does not match "Strasse".
-- An existing collection with the exact index rebuilds after upgrade. While it rebuilds, the lookup reports it as not yet set up, and ordinary queries keep working.
-- A collection without `title_lookup` keeps its plan hash and does not rebuild.
-- Ordinary equality on the title field stays byte-exact.
+- The public MCP workflow finds "The Glass Harbor" from "the glass harbor" and from "The  Glass Harbor  ", and returns the stored spelling. "Strasse" does not match "Straße".
+- A title in the residual column or an escaped cell folds and matches.
+- An existing collection with the exact index builds after upgrade. While it builds, the lookup reports it as being prepared, and ordinary queries keep working. A failed build reports the revise.
+- A store created by an earlier release keeps the plans of its collections without `title_lookup`, and those collections do not rebuild.
+- A store with folded plans opens, writes and passes `integrity_check` under release N.
+- Ordinary equality on the title field stays exact.
+- The changed tool text passes the tool-selection check on an approved subscription model.
 - The same workflow runs on the published wheel.
