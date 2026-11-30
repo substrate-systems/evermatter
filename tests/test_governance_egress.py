@@ -4104,6 +4104,7 @@ def test_written_edge_reads_get_no_name_mention_for_a_restricted_reader_beside_a
     That view must not carry the note's derived name mentions into the reads of written edges that
     find ranking and referent corroboration make."""
     from exomem import epistemic_graph
+    from exomem import find as find_module
     from exomem import vault as vault_module
 
     entity = "Knowledge Base/Entities/Libraries/Flint Registry.md"
@@ -4120,20 +4121,25 @@ def test_written_edge_reads_get_no_name_mention_for_a_restricted_reader_beside_a
     write_rule(vault, ceiling=egress.LEVEL_NONE)
     index = epistemic_graph.EpistemicGraphIndex(vault)
 
-    def reads() -> tuple[list[tuple[str, str | None, str | None]], tuple]:
+    def reads() -> tuple[list[tuple[str, str | None, str | None]], list[tuple[str, str | None, str | None]], tuple]:
         _reset_caches()
         index.rebuild_all()
         with request_scope(_external()):
             visible = egress.visible_page_filter(vault)
             written = [(n.other_rel, n.relation_type, n.origin) for n in index.neighbors_for([note], keep=visible)]
+            # The call find's graph lane makes, with the recall resolver it passes.
+            found = [
+                (n.other_rel, n.relation_type, n.origin)
+                for n in index.neighbors_for([note], keep=visible, resolver=find_module.recall_resolver_snapshot(vault))
+            ]
             facts = referent_runtime._edge_facts(
                 vault, anchors=[note], entity_paths=frozenset({entity}), graph=True, anchor_cap=10,
                 keep=visible, resolver=vault_module.WikilinkResolver(vault),
             )
-        return written, facts
+        return written, found, facts
 
     alone = reads()
-    assert alone == ([(kestrel, "links_to", "wikilink")], ())
+    assert alone == ([(kestrel, "links_to", "wikilink")], [(kestrel, "links_to", "wikilink")], ())
     (vault / "Knowledge Base/Notes/Patterns/kestrel.md").write_text(
         "---\ntype: pattern\n---\n\nA withheld pattern.\n", encoding="utf-8",
     )
