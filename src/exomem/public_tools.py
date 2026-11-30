@@ -19,7 +19,8 @@ from dataclasses import dataclass, field
 from difflib import get_close_matches
 from typing import Annotated, Any, Literal, get_args
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field
+from pydantic_core import PydanticCustomError
 
 from .held_uploads import HOLD_MAX_COUNT
 from .query_compat import public_filter_annotation
@@ -185,6 +186,24 @@ def _links(links: list[dict[str, Any]] | None) -> list[dict[str, str]] | None:
 
 
 # --- Shared field types ---------------------------------------------------------------------
+
+
+def _row_id(sources: str) -> AfterValidator:
+    """Refuse a row id that no row can carry, before the write queues; `sources` says where a real one comes from.
+
+    The shape is all it reads. A row that an earlier queued save will create has a shape too, so
+    its edit still queues; the commit binds the id to a row and refuses a stale one.
+    """
+
+    def check(value: str) -> str:
+        from .collection_refs import ID_SLOT_RULE, id_problem
+
+        if (problem := id_problem(value)) is not None:
+            raise PydanticCustomError("row_id", f"this {problem}; pass the row's {ID_SLOT_RULE} from {sources}")
+        return value
+
+    return AfterValidator(check)
+
 
 #: The id, title or path of one page, as the page tools take it.
 Page = Annotated[str, Field(description="Page title or id.")]
@@ -1039,7 +1058,8 @@ def _add_record(wire: dict[str, Any], ctx: Context) -> Translated:
 
 class EditRecord(Wire):
     collection: str
-    record: str = Field(description="The row id from query_records, or the row's own id when the collection has an id column.")
+    record: Annotated[str, _row_id("the reply of add_record or edit_record, or from a row of query_records")] = Field(
+        description="The row id from query_records, or the row's own id when the collection has an id column.")
     changes: dict[str, Any] = Field(description="Columns to change, by name.")
     why: str
     body: str | None = None
@@ -1085,7 +1105,8 @@ def _add_plan_item(wire: dict[str, Any], ctx: Context) -> Translated:
 
 class EditPlanItem(Wire):
     collection: str
-    plan_item: str = Field(description="The item id that query_plan_items returned.")
+    plan_item: Annotated[str, _row_id("the reply of add_plan_item or edit_plan_item, or from an item of query_plan_items")] = Field(
+        description="The item id that query_plan_items returned.")
     why: str
     changes: dict[str, Any] | None = Field(default=None, description="Columns to change, by name.")
     status: str | None = Field(default=None, description="Move to this status; a refused move names the allowed ones.")
@@ -1326,7 +1347,7 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
           [Route("record_memory", when={"action": "update"}, inverse={"item_id": "record", "response_detail": "detail"},
                  bag="options", derived=frozenset({"item_key", "expected_item_version", "expected_container_hash"}))],
           destructive=True,
-          example={"collection": "Workouts", "record": "b3k9q2x.7mna", "changes": {"distance_km": 12.4}, "why": "Watch sync was wrong"},
+          example={"collection": "Workouts", "record": "b3k7q2x.7mna", "changes": {"distance_km": 12.4}, "why": "Watch sync was wrong"},
           claims=(("record_memory", "update"),),
           captures=True),
     _tool("query_plan_items", "Query plan items",
@@ -1347,7 +1368,7 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
                  derived=frozenset({"plan_id", "expected_item_version", "expected_container_hash"})),
            Route("plan_memory", when={"action": "triage"}, reverse=_spell_status_move)],
           destructive=True,
-          example={"collection": "Launch plan", "plan_item": "p3x9t2k.7mna", "why": "Draft finished", "status": "done"},
+          example={"collection": "Launch plan", "plan_item": "p3x7t2k.7mna", "why": "Draft finished", "status": "done"},
           claims=(("plan_memory", "update"), ("plan_memory", "triage")),
           captures=True),
     _tool("list_review_items", "List review items",

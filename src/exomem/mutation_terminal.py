@@ -202,6 +202,13 @@ _ENVELOPE_KEYS = (
     "replayed",
 )
 
+def _mark_row_id(compact: dict[str, Any], key: object, version: object) -> None:
+    """Name the row a Records or Planning write committed by the id that its next edit takes."""
+    from . import collection_refs  # deferred: it reads the whole Records stack
+
+    collection_refs.mark_receipt(compact, key, version)
+
+
 #: The wire fields that say how a write went for an operator or a program: outcome flags,
 #: correlation ids, content hashes, receipt audit fields and background-sync state. None is something
 #: an agent tells the user or passes to its next call, so they leave the default reply and sit under
@@ -2769,8 +2776,10 @@ def project_terminal(
                 }
             )
         compact.update({key: leaf[key] for key in _RECORD_RECEIPT_FIELDS if key in leaf})
+        _mark_row_id(compact, leaf.get("item_key"), leaf.get("after_item_hash"))
     elif valid_planning_receipt(leaf):
         compact.update({key: leaf[key] for key in _PLAN_RECEIPT_FIELDS if key in leaf})
+        _mark_row_id(compact, leaf.get("plan_id"), leaf.get("after_item_hash"))
     elif isinstance(leaf, Mapping) and leaf.get("operation") == "episode_workflow":
         # The agent resumes by leaf id and must see which leaves ran, which
         # reconciled and which are blocked; every list is bounded by the
