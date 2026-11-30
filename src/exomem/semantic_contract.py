@@ -4275,38 +4275,44 @@ def warm_writer_enrichment(vault_root: Path) -> None:
 
 
 def warm_writer_corpus_before_boundary(vault_root: Path, *, build_missing: bool = True) -> None:
-    """Build a corpus context that a configuration change retired, or that no cache holds, before a write
+    """Bring the corpus context and the enrichment that a write's preflight reads up to date before the write
     takes the mutation boundary.
 
-    A write's preflight reads the corpus context. Under the boundary, a cached context that only page changes
-    left behind is patched by those pages, but one that is missing or whose configuration inputs changed
-    (`_markdown_census_delta` gives no page delta) is built from nothing and every page is enriched again,
-    while every other write waits. This builds it first, with no boundary held. A context built here that a
-    commit outruns is confirmed or patched by the preflight's own census check, as any cached context is.
+    Under the boundary, a preflight patches a cached context by the pages that changed and enriches only those
+    pages. It builds the context from nothing when none is cached or a configuration input changed
+    (`_markdown_census_delta` gives no page delta), and it enriches every page again whenever the context was
+    rebuilt since the enrichment was kept, while every other write waits. This does that work first, with no
+    boundary held, as the owner, as the warm-up does: the enrichment is shared state that each caller reads
+    through its own filter. A commit that lands after this is patched by the preflight, as any commit is.
     `build_missing=False` leaves a missing context alone, for a caller that does not know whether the write
-    reads one: a process that has built none, such as a one-shot CLI write, then pays nothing.
+    reads one: a one-shot process that has built none then pays nothing.
     Best effort: a failure here only means that the write builds where it did before.
     """
     if not corpus_context_cache_enabled():
         return
     from . import mutation_lock
+    from .governance.principal import owner_local_producer
 
     if mutation_lock.current_thread_holds_boundary():
         return  # The preflight builds under this hold either way.
     root = Path(vault_root)
     try:
+        cache_key = _corpus_cache_key(root)
         with _CORPUS_CONTEXT_CACHE_LOCK:
-            entry = _CORPUS_CONTEXT_CACHE.get(_corpus_cache_key(root))
+            entry = _CORPUS_CONTEXT_CACHE.get(cache_key)
+            # The two keys that `warm_writer_enrichment` fills: without and with supplied registries.
+            memos = tuple(_ENRICHED_CONTEXT_MEMO.get((cache_key, supplied)) for supplied in (False, True))
         if entry is None and not build_missing:
             return
-        if entry is not None:
+        if entry is not None and all(memo is not None and memo[0] is entry[1] for memo in memos):
             config = _config_census(root)
             # An unreadable census proves nothing either way; the preflight decides as it did.
             if config is None or _without_store_revision(config) == _without_store_revision(
                 _stored_config_census(entry[0])
             ):
                 return
-        warm_writer_enrichment(root)
+        with owner_local_producer(root, "semantic_corpus_warm"):
+            warm_writer_enrichment(root)
     except AssertionError:
         raise
     except Exception as error:  # noqa: BLE001 - a best-effort warm never refuses a write

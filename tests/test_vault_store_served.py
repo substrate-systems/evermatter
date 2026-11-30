@@ -465,6 +465,68 @@ QUOKKA = {
 }
 
 
+@pytest.mark.parametrize(("save", "watched"), [
+    pytest.param("move", False, id="move-before-the-watcher-sees-the-change"),
+    pytest.param("edit", False, id="edit-before-the-watcher-sees-the-change"),
+    pytest.param("move", True, id="move-after-the-watcher-rebuilt-the-corpus"),
+])
+def test_a_save_after_an_access_policy_change_rebuilds_the_corpus_before_it_holds_every_other_writer(
+    stored, service, corpus_cache_on, monkeypatch, save, watched,  # noqa: F811
+):
+    """Defect (2026-11-30): after the access policy changed, a move rebuilt the whole corpus context and
+    enriched every page again on the store thread, under the mutation boundary, so every other write waited
+    for both. When the file watcher had already rebuilt the context, the move still enriched every page there.
+    A save now does both on its request thread first; on the store thread it enriches only what it changes."""
+    from exomem import access, semantic_contract
+
+    commit(stored, puts=tuple(
+        write.PagePut(f"{NOTES}/Filler {number}.md", f"# Filler {number}\n\nNear [[Alpha]].\n")
+        for number in range(40)
+    ))
+    probe = call(stored, "remember", **{**QUOKKA, "title": "Probe census"})["path"]
+    earlier = call(stored, "remember", **{**QUOKKA, "title": "Earlier census"})["path"]
+    # An earlier move, so the enrichment that a move reads is kept, as in a service that has run one.
+    call(stored, "manage_memory_file", operation="move", old_path=earlier, new_path=f"{NOTES}/Earlier moved.md")
+    pages = len(semantic_contract.build_corpus_context(stored).pages)
+    census = semantic_contract._config_census(stored)
+    policy = access.access_config_path(stored)
+    policy.write_text("excluded: ['Unrelated/**']\n", encoding="utf-8")
+    assert semantic_contract._config_census(stored) != census, "the corpus did not see the policy change"
+    if watched:
+        # What the watcher does with the event: retire the context, then build it again once its batch applied.
+        semantic_contract.publish_corpus_files_changed(stored, changed=[policy])
+        semantic_contract.populate_cold_corpus_context(stored)
+        assert semantic_contract._CORPUS_CONTEXT_CACHE.get(semantic_contract._corpus_cache_key(stored))
+
+    manager = writer_lease.active_manager()
+    holding = {"built": 0, "enriched": 0}
+    build, enrich = semantic_contract._build_corpus_context_uncached, semantic_contract.enrich_page_state
+
+    def holds_every_writer():
+        return manager.holds_mutation_boundary(stored) or runtime.on_store_thread(stored)
+
+    def building(*args, **kwargs):
+        holding["built"] += holds_every_writer()
+        return build(*args, **kwargs)
+
+    def enriching(*args, **kwargs):
+        holding["enriched"] += holds_every_writer()
+        return enrich(*args, **kwargs)
+
+    monkeypatch.setattr(semantic_contract, "_build_corpus_context_uncached", building)
+    monkeypatch.setattr(semantic_contract, "enrich_page_state", enriching)
+    if save == "move":
+        call(stored, "manage_memory_file", operation="move", old_path=probe, new_path=f"{NOTES}/Moved census.md")
+    else:
+        call(stored, "edit_memory", path=probe, why="a corrected count", operation={
+            "kind": "replace_string", "old_string": "population grew", "new_string": "population shrank",
+        })
+
+    assert holding["built"] == 0, holding
+    # Only the pages that the save changes, never a pass over every page.
+    assert holding["enriched"] < pages // 4, (holding, pages)
+
+
 def test_a_search_right_after_a_save_finds_the_page_and_the_graph_its_link(
     stored, service, monkeypatch
 ):

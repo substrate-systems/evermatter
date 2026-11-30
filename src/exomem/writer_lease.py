@@ -9527,12 +9527,15 @@ def _collection_store_thread(func):
                              and isinstance(import_request, Mapping) and import_request.get("mode") == "status")
             read_only = _invocation_reads_only(command, kwargs)
             if not (read_only or import_status):
-                from . import semantic_contract
+                from . import readiness, semantic_contract
 
                 # A store-mode write runs whole on the one store thread, and a wide file-mode write holds the
-                # boundary for its whole leaf; either way a rebuild of a corpus context that a configuration
-                # change retired would hold every other writer, so it runs here, on the request thread, first.
-                semantic_contract.warm_writer_corpus_before_boundary(Path(injected[0]), build_missing=False)
+                # boundary for its whole leaf; either way a corpus rebuild in its preflight would hold every
+                # other writer, so it runs here, on the request thread, first. A service builds a context
+                # that an event evicted; a one-shot process that never built one leaves it to the write.
+                semantic_contract.warm_writer_corpus_before_boundary(
+                    Path(injected[0]), build_missing=readiness.runtime_managed()
+                )
             # Keep demand visible between the routing proof and queue insertion.
             with foreground_priority.foreground():
                 # A title names a collection that the store may own; the request routes by the one it names.
