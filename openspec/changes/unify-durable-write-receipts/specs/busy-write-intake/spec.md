@@ -81,7 +81,7 @@ A covered save that meets `MUTATION_ACKNOWLEDGEMENT_PENDING` SHALL get, in place
 
 ### Requirement: An accepted Source batch retries its busy files on its receipt
 
-When the drainer applies an accepted `save_source` batch with kept originals, and the vault boundary refuses some files after others are stored, the receipt SHALL keep each file's outcome and SHALL stay open while the drainer applies the refused files from their kept originals. The retry SHALL NOT store a file that an earlier attempt of the receipt stored. The head wait SHALL end the retries, and it SHALL run once across the batch's attempts rather than restart with each one.
+When the drainer applies an accepted `save_source` batch with kept originals, and the vault boundary refuses some files after others are stored, the receipt SHALL keep each file's outcome and SHALL stay open while the drainer applies the refused files from their kept originals. The retry SHALL NOT store a file that an earlier attempt of the receipt stored. The head wait SHALL end the retries, and it SHALL run once across the batch's attempts rather than restart with each one. Every failed ending of such a receipt SHALL name each file: the stored files, and the rest as not stored or, when the last attempt may have written, as unconfirmed. A matching resend after the head wait SHALL queue the refused files again on the same receipt.
 
 #### Scenario: A partly stored batch keeps its per-file outcome
 
@@ -102,10 +102,22 @@ When the drainer applies an accepted `save_source` batch with kept originals, an
 - **THEN** the receipt settles failed, with each file's outcome, and reports that the stored files committed
 - **AND** dismissing the receipt releases its kept originals without an effect check
 
+#### Scenario: A resend after the head wait retries only the refused files
+
+- **WHEN** the caller sends the same save again after such a receipt failed at the end of the head wait
+- **THEN** the reply is the same receipt, accepted again behind the saves accepted before the resend
+- **AND** the drainer stores only the refused files from their kept originals, and the vault holds one Source for each file
+
 #### Scenario: A retry that writes nothing keeps the stored files' outcomes
 
 - **WHEN** a later attempt of such a receipt fails before it writes anything, for example because the login that sent it has ended
 - **THEN** the receipt settles failed with that attempt's failure and each file's outcome, and reports that the stored files committed
+
+#### Scenario: A retry whose commit is unconfirmed still names the stored files
+
+- **WHEN** a later attempt of such a receipt crashes after it reaches its commit
+- **THEN** the receipt settles failed with its commit unconfirmed
+- **AND** it names the files that earlier attempts stored, and reports each other file as unconfirmed
 
 ### Requirement: Admission remains bounded under backlog
 

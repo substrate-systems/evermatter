@@ -2717,8 +2717,8 @@ def test_a_partly_stored_batch_fails_with_each_files_outcome_after_the_head_wait
     assert failed["error"]["committed"] is True
     assert [(file["file_id"], file["outcome"]) for file in failed["error"]["files"]] == [
         (f"file-{n}", "stored") for n in range(3)] + [(f"file-{n}", "failed") for n in range(3, 8)]
-    assert all("Send it again" in file["reason"] for file in failed["error"]["files"][3:])
-    assert summary.startswith("Partly saved: 3 of 8 files are stored. Send the failed files again")
+    assert all("Send the same save again" in file["reason"] for file in failed["error"]["files"][3:])
+    assert summary.startswith("Partly saved: 3 of 8 files are stored. Send the same save again to retry the rest")
     assert reclaimed == 0
     assert sorted(path.read_bytes() for path in vault.rglob("*.bin")) == sorted(
         f"figures of file-{n}".encode() for n in range(3))
