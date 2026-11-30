@@ -54,7 +54,16 @@ from test_vault_store_read_write import put, stored, writer  # noqa: F401
 from test_vault_store_rederive import settle_to_the_end
 from test_vault_store_write_path import planned, served  # noqa: F401
 
-from exomem import adoption_run, attention, capabilities, derived_receipts, preserve, schema, server
+from exomem import (
+    adoption_run,
+    attention,
+    capabilities,
+    derived_receipts,
+    preserve,
+    schema,
+    server,
+    viewer_map,
+)
 from exomem import vault as vault_module
 from exomem.governance import egress, membership, policy, principal
 from exomem.governance.principal import library_scope, owner_principal, request_scope
@@ -230,7 +239,10 @@ class World:
 
 
 @pytest.fixture
-def world(vault, configured_boundary, request):  # noqa: F811
+def world(vault, configured_boundary, request, monkeypatch):  # noqa: F811
+    # The map stops at a 3.5 s wall-clock budget, and a loaded host stops it after a different number of pages on every
+    # read, with or without canaries; no page decides that, so the proof reads it without the deadline.
+    monkeypatch.setattr(viewer_map, "_SECONDS", 3600.0)
     config, authenticate = configured_boundary
     prepare_files(vault)
     arguments = sample_arguments(vault)
@@ -287,13 +299,15 @@ def invocations(arguments) -> dict[str, tuple[str, dict]]:
     return found
 
 
-def observe(world, who) -> dict[str, object]:
-    """What `who` reads from every registered read operation, with every cache cold."""
+def observe(world, who, only: set[str] | None = None) -> dict[str, object]:
+    """What `who` reads from every registered read operation (from those of `only`), with every cache cold."""
     root = world.root
     clear_reader_caches(root)
     source_schema = schema.load_source_schema(root)
     results = {}
     for label, (key, call) in invocations(world.arguments).items():
+        if only is not None and label not in only:
+            continue
         egress.clear_decision_memo()
         membership.clear_memo()
         with request_scope(who):
@@ -398,7 +412,7 @@ def leaks(results, baseline, noise, pages: PageSet) -> dict[str, list[str]]:
         problems = [f"shows {needle!r}: ...{text[max(0, text.find(needle.lower()) - 70):text.find(needle.lower()) + 90]}..."
                     for needle in needles if needle.lower() in text]
         moved = sorted((path for path in changed_paths(baseline[label], result)
-                        if not any(path[:len(quiet)] == quiet for quiet in noise[label])), key=str)
+                        if not any(path[:len(quiet)] == quiet for quiet in noise.get(label, ()))), key=str)
         problems += [f"{'/'.join(map(str, path))}: {value_at(baseline[label], path)} -> {value_at(result, path)}"
                      for path in moved[:6]]
         if problems:
@@ -410,21 +424,24 @@ def leaks(results, baseline, noise, pages: PageSet) -> dict[str, list[str]]:
 def test_a_restricted_caller_reads_no_canary_before_or_after_derivation(world, monkeypatch, caller):
     who = caller_principal(world, caller)
     root, writer_ = world.root, world.writer
+    adoption = [world.run_id, ADOPTION_FOLDER, "heliotrope"]
 
-    first = observe(world, who)
-    # An edit of a page in view moves every revision and clock that an answer carries, and nothing else.
-    write.commit(writer_, put(CONTROL, b"---\ntitle: Ledger Control\ntype: note\n---\n# Ledger Control\n\nPlain entry, edited.\n"))
-    with library_scope():
-        derivation.drain(root, writer_)
-    second = observe(world, who)
-    noise = {label: changed_paths(first[label], second[label]) | HOST_POSITION.get(label, set()) for label in first}
-    assert second["ask_memory"].get("hits"), f"the {caller} reads nothing, so the comparison proves nothing"
+    # Control: the owner reads the adoption run through the same doors, so a clean result is not an empty server.
+    owner_doors = mcp_doors(world, owner_principal(surface="mcp"), monkeypatch)
+    assert any(world.run_id in json.dumps(read_back) for read_back in owner_doors.values()), owner_doors
+    assert any(label.startswith("prompt ") for label in owner_doors) and any(label.startswith("resource") for label in owner_doors)
+    assert not [label for label, read_back in owner_doors.items() if isinstance(read_back, dict) and "refusal" in read_back], owner_doors
+
+    baseline = observe(world, who)
+    assert baseline["ask_memory"].get("hits"), f"the {caller} reads nothing, so the comparison proves nothing"
 
     commit_set(root, writer_, CANARIES, ["health"])
-    before = observe(world, who)
-    with library_scope():
-        derivation.drain(root, writer_)
-    after = observe(world, who)
+    reads = {}
+    for phase in ("before derivation", "after derivation"):
+        reads[phase] = observe(world, who), mcp_doors(world, who, monkeypatch)
+        if phase == "before derivation":
+            with library_scope():
+                derivation.drain(root, writer_)
 
     # Control: the owner reads each canary, so a clean result cannot come from a vault that holds none.
     source_schema = schema.load_source_schema(root)
@@ -436,31 +453,22 @@ def test_a_restricted_caller_reads_no_canary_before_or_after_derivation(world, m
     for read_back, text in zip(owner, (*CANARIES.markers, CANARIES.row), strict=True):
         assert text in json.dumps(read_back), f"the owner cannot read {text!r}: {read_back}"
 
-    found = {"before derivation": leaks(before, second, noise, CANARIES),
-             "after derivation": leaks(after, second, noise, CANARIES)}
-    found = {phase: labels for phase, labels in found.items() if labels}
-    assert not found, json.dumps(found, indent=1)[:8000]
-
-
-@pytest.mark.parametrize("caller", ["non-owner", "fenced-owner"])
-def test_a_restricted_caller_reads_no_canary_or_adoption_run_from_a_prompt_or_resource(world, monkeypatch, caller):
-    who = caller_principal(world, caller)
-    root = world.root
-    commit_set(root, world.writer, CANARIES, ["health"])
-    adoption = [world.run_id, ADOPTION_FOLDER, "heliotrope"]
-
-    # Control: the owner reads the adoption run through the same doors, so a clean result is not an empty server.
-    owner = mcp_doors(world, owner_principal(surface="mcp"), monkeypatch)
-    assert any(world.run_id in json.dumps(read_back) for read_back in owner.values()), owner
-    assert any(label.startswith("prompt ") for label in owner) and any(label.startswith("resource") for label in owner)
-    assert not [label for label, read_back in owner.items() if isinstance(read_back, dict) and "refusal" in read_back], owner
+    # An edit of a page in view moves every revision and clock that an answer carries, and nothing else. One edit
+    # shows which paths those are, on the doors whose answer the canaries moved: the others need no calibration.
+    moved = {label for label in baseline if any(changed_paths(baseline[label], observed[label]) for observed, _ in reads.values())}
+    write.commit(writer_, put(CONTROL, b"---\ntitle: Ledger Control\ntype: note\n---\n# Ledger Control\n\nPlain entry, edited.\n"))
+    with library_scope():
+        derivation.drain(root, writer_)
+    edited = observe(world, who, only=moved)
+    noise = {label: changed_paths(reads["after derivation"][0][label], edited[label]) | HOST_POSITION.get(label, set())
+             for label in moved}
 
     found = {}
-    for phase in ("before derivation", "after derivation"):
-        for label, read_back in mcp_doors(world, who, monkeypatch).items():
+    for phase, (observed, doors) in reads.items():
+        if problems := leaks(observed, baseline, noise, CANARIES):
+            found[phase] = problems
+        for label, read_back in doors.items():
             text = json.dumps(read_back).lower()
             if shown := [needle for needle in (*CANARIES.needles(), *adoption) if needle.lower() in text]:
                 found.setdefault(phase, {})[label] = shown
-        with library_scope():
-            derivation.drain(root, world.writer)
-    assert not found, json.dumps(found, indent=1)[:4000]
+    assert not found, json.dumps(found, indent=1)[:8000]
