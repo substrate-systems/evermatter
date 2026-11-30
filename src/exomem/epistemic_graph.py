@@ -10622,7 +10622,8 @@ class EpistemicGraphIndex:
                 def fetch(
                     last: dict[str, tuple[Any, ...] | None],
                 ) -> dict[str, list[tuple[Any, ...]]]:
-                    seek = after if last[target] is None else last[target][0]
+                    previous = last[target]
+                    seek = after if previous is None else previous[0]
                     return {target: conn.execute(
                         "SELECT source_path, json_extract(metadata, '$.line') FROM graph_edges "
                         "WHERE dst_page_key = ? AND origin = ? AND source_path > ? "
