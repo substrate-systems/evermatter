@@ -115,12 +115,19 @@ def _sqlite_connect_owned(
 SCHEMA_VERSION = 18
 _ENTITY_MENTION_NAMES = "entity_mention_names"
 #: What an Entity's inbound read says while name walks for its names still run.
-NAME_MENTIONS_PENDING_OUTCOME = "The mention list is still being built; it shows the mentions found so far."
-#: What it says once such a walk has failed on a page: the walk retries, but the list may stay short.
-NAME_MENTIONS_INCOMPLETE_OUTCOME = (
-    "Some pages could not be checked yet, so the mention list may be incomplete; it shows the mentions found so far."
+NAME_MENTIONS_PENDING_OUTCOME = (
+    "The mention list is still being built; it shows the mentions found so far."
 )
-_NAME_MENTIONS_OUTCOMES = {"pending": NAME_MENTIONS_PENDING_OUTCOME, "incomplete": NAME_MENTIONS_INCOMPLETE_OUTCOME}
+#: What it says once such a walk has failed on a page: the walk retries, but the list may stay
+#: short.
+NAME_MENTIONS_INCOMPLETE_OUTCOME = (
+    "Some pages could not be checked yet, so the mention list may be incomplete; "
+    "it shows the mentions found so far."
+)
+_NAME_MENTIONS_OUTCOMES = {
+    "pending": NAME_MENTIONS_PENDING_OUTCOME,
+    "incomplete": NAME_MENTIONS_INCOMPLETE_OUTCOME,
+}
 _DEPENDENCY_FORMAT = 2
 UNIT_SEED_MAX_BATCHES = 4
 #: Page cache for a private whole-vault rebuild connection, in KiB (see `_connect_retained`).
@@ -2496,7 +2503,8 @@ def name_mention_dependency_key(name: str) -> str:
 
 
 def is_name_mention_dependency(key: str, raw_target: str) -> bool:
-    """Whether a `graph_dependencies` row records a derived name, not a link target the page wrote."""
+    """Whether a `graph_dependencies` row records a derived name, not a link target the page
+    wrote."""
     return key == name_mention_dependency_key(raw_target)
 
 
@@ -2861,14 +2869,18 @@ def _indexed_entity_name_spellings(conn: sqlite3.Connection) -> dict[str, frozen
     return {
         path: frozenset(json.loads(spellings))
         for path, spellings in conn.execute(
-            "SELECT path, json_extract(metadata, ?) FROM graph_nodes WHERE node_key >= ? AND node_key < ?",
+            "SELECT path, json_extract(metadata, ?) FROM graph_nodes "
+            "WHERE node_key >= ? AND node_key < ?",
             (f"$.{STRUCTURAL_METADATA}.{_ENTITY_MENTION_NAMES}", prefix, prefix[:-1] + "0"),
         ) if spellings is not None
     }
 
 
 def _refresh_entity_name_spellings(
-    root: Path, conn: sqlite3.Connection, paths: Collection[str], resolver: vault_module.WikilinkResolver,
+    root: Path,
+    conn: sqlite3.Connection,
+    paths: Collection[str],
+    resolver: vault_module.WikilinkResolver,
 ) -> tuple[name_mentions.NameIndex, dict[str, dict[str, frozenset[str]]], dict[str, str]]:
     """Use the graph's committed Entity generation plus the pages selected for this batch: the name
     index, each touched Entity's changed keys with their spellings, and the witnesses read."""
@@ -2895,7 +2907,8 @@ def _refresh_entity_name_spellings(
 
 
 class _FileNameCandidates:
-    """A file-mode walk's name candidates: the file catalogue's index, or the graph's page membership."""
+    """A file-mode walk's name candidates: the file catalogue's index, or the graph's page
+    membership."""
 
     def __init__(self, root: Path, conn: sqlite3.Connection) -> None:
         self.root, self.conn = root, conn
@@ -2903,7 +2916,9 @@ class _FileNameCandidates:
     def seek(self, key: str, after: str, size: int) -> list[tuple[str, str]] | None:
         from . import lexstore
 
-        return lexstore.get_store(self.root).file_name_mention_candidates(key, after=after, limit=size)
+        return lexstore.get_store(self.root).file_name_mention_candidates(
+            key, after=after, limit=size
+        )
 
     def scan(self, after: str, size: int) -> list[tuple[str, str]]:
         from .vault_store import name_mention_pass
@@ -2912,9 +2927,14 @@ class _FileNameCandidates:
         # page is independently queued and derives with the latest Entity names.
         # A path position orders as its node key does, so walks can share this scan.
         prefix = f"file:{managed_join('')}"
-        position = after.removeprefix(name_mention_pass.SCAN) if after.startswith(name_mention_pass.SCAN) else ""
+        position = (
+            after.removeprefix(name_mention_pass.SCAN)
+            if after.startswith(name_mention_pass.SCAN)
+            else ""
+        )
         return [(path, f"{name_mention_pass.SCAN}{path}") for (path,) in self.conn.execute(
-            "SELECT path FROM graph_nodes WHERE node_key > ? AND node_key < ? ORDER BY node_key LIMIT ?",
+            "SELECT path FROM graph_nodes WHERE node_key > ? AND node_key < ? "
+            "ORDER BY node_key LIMIT ?",
             (f"file:{position}" if position else prefix, prefix[:-1] + "0", size),
         )]
 
@@ -3050,7 +3070,10 @@ def _name_mention_rows(
     # A link links every page that it names for some reader, so a withheld page that shares the
     # Entity's name changes no row (stored rows never depend on what a reader may see).
     for target in frontmatter_targets.union(regions.wikilinks):
-        linked.update(_file_key(path) for path in vault_module.wikilink_candidate_paths(target, vault_root, resolver))
+        linked.update(
+            _file_key(path)
+            for path in vault_module.wikilink_candidate_paths(target, vault_root, resolver)
+        )
     linked.update(
         _file_key(posixpath.normpath(posixpath.join(posixpath.dirname(rel), link.target)))
         for link in markdown_regions.local_links(state.body) if not link.image
@@ -9383,7 +9406,9 @@ class EpistemicGraphIndex:
                 resolver=resolver,
                 indexed_versions=indexed_versions,
                 resolver_fingerprint=resolver_fingerprint,
-                before_commit=publish_incremental if graph_checkpoint is not None else start_name_walks,
+                before_commit=(
+                    publish_incremental if graph_checkpoint is not None else start_name_walks
+                ),
                 entity_names=prepared_names,
             )
             if graph_checkpoint is not None:
@@ -9394,8 +9419,9 @@ class EpistemicGraphIndex:
                     and freshness.live_recall_checkpoint(self.vault_root, "vault") == checkpoint
                 ):
                     self._record_complete_read_publication(resolver)
-            # A drain steps the walks only for a queued Entity. The receipt names the generation this
-            # pass acknowledged, which no lineage probe asks about, so its partial set claims nothing.
+            # A drain steps the walks only for a queued Entity. The receipt names the generation
+            # this pass acknowledged, which no lineage probe asks about, so its partial set claims
+            # nothing.
             if changed_names and not self._queue_graph_repair(
                 set(changed_names), reason="entity_name_walks", graph_checkpoint=graph_checkpoint,
             ):
@@ -9791,7 +9817,9 @@ class EpistemicGraphIndex:
         }
         try:
             if entity_names is None:
-                entity_names = name_mentions.index_spellings(_indexed_entity_name_spellings(conn).items())
+                entity_names = name_mentions.index_spellings(
+                    _indexed_entity_name_spellings(conn).items()
+                )
             with conn:
                 with self._keeping_dependency_proof(conn, touched):
                     for path in paths:
@@ -9918,7 +9946,8 @@ class EpistemicGraphIndex:
             affected.update(
                 str(row[0])
                 for row in conn.execute(
-                    "SELECT DISTINCT source_path FROM graph_edges WHERE dst_page_key = ? AND origin != ?",
+                    "SELECT DISTINCT source_path FROM graph_edges "
+                    "WHERE dst_page_key = ? AND origin != ?",
                     (_file_key(rel), relation_registry.NAME_MENTION_ORIGIN),
                 )
             )
@@ -10103,13 +10132,16 @@ class EpistemicGraphIndex:
                     if affected is not None:
                         affected.difference_update(later)
                         topology_sources.difference_update(later)
-                        entity_names, changed_names, name_witnesses = _refresh_entity_name_spellings(
-                            self.vault_root, probe, widened, resolver,
+                        entity_names, changed_names, name_witnesses = (
+                            _refresh_entity_name_spellings(
+                                self.vault_root, probe, widened, resolver,
+                            )
                         )
                         walks = name_mention_pass.continuing(probe, sorted(widened), changed_names)
                         if walks:
                             named, remaining, ended = name_mention_pass.advance(
-                                probe, walks, names=entity_names, covered=widened | affected | later,
+                                probe, walks, names=entity_names,
+                                covered=widened | affected | later,
                                 candidates=_FileNameCandidates(self.vault_root, probe),
                             )
                             name_walks = (remaining, ended)
@@ -10151,7 +10183,10 @@ class EpistemicGraphIndex:
                 sources[rel] = self._drain_source(rel)
             except (OSError, UnicodeDecodeError, vault_module.PathGuardError):
                 continue
-        if any(rel not in sources or sources[rel].witness != witness for rel, witness in name_witnesses.items()):
+        if any(
+            rel not in sources or sources[rel].witness != witness
+            for rel, witness in name_witnesses.items()
+        ):
             return {**report, "moved": 1}
         batch = [self.vault_root / rel for rel in sorted(batch_rels)]
         previously_covered: dict[str, _DrainedSource] = {}
@@ -10219,7 +10254,8 @@ class EpistemicGraphIndex:
             withheld: str | None = None
             coverage: _DrainCoverage | None = None
             moved_coverage: set[str] = set()
-            # The drained Entities whose name walks continue keep their receipts queued; reads serve meanwhile.
+            # The drained Entities whose name walks continue keep their receipts queued; reads
+            # serve meanwhile.
             pending_names = {path for walk in name_walks[0] for path in walk.paths} & widened
 
             def retirable() -> dict[str, int]:
@@ -10351,7 +10387,9 @@ class EpistemicGraphIndex:
             if coverage is not None:
                 _log_drain_outcome(len(paths), withheld, coverage)
         return {
-            **pass_report, "published": published, "indexed": tuple(sorted(repaired - pending_names)),
+            **pass_report,
+            "published": published,
+            "indexed": tuple(sorted(repaired - pending_names)),
             **({"pending_names": tuple(sorted(pending_names))} if pending_names else {}),
             "held_paths": tuple(sorted(held_paths)),
         }
@@ -10534,7 +10572,10 @@ class EpistemicGraphIndex:
             return conn.execute(
                 "SELECT COUNT(*) FROM json_each(?) AS entity WHERE EXISTS ("
                 "SELECT 1 FROM graph_edges WHERE dst_page_key = entity.value AND origin = ?)",
-                (json.dumps([_file_key(path) for path in paths]), relation_registry.NAME_MENTION_ORIGIN),
+                (
+                    json.dumps([_file_key(path) for path in paths]),
+                    relation_registry.NAME_MENTION_ORIGIN,
+                ),
             ).fetchone()[0]
         finally:
             conn.close()
@@ -10572,11 +10613,15 @@ class EpistemicGraphIndex:
                 walks = self._entity_name_walks(conn, path)
                 if pinned:
                     view.admit(path for walk in walks for path in walk.paths)
-                heard = [walk for walk in walks if reader is None or any(map(view.allowed, walk.paths))]
+                heard = [
+                    walk for walk in walks if reader is None or any(map(view.allowed, walk.paths))
+                ]
                 if heard:
                     status = "incomplete" if any(walk.attempts for walk in heard) else "pending"
 
-                def fetch(last: dict[str, tuple[Any, ...] | None]) -> dict[str, list[tuple[Any, ...]]]:
+                def fetch(
+                    last: dict[str, tuple[Any, ...] | None],
+                ) -> dict[str, list[tuple[Any, ...]]]:
                     seek = after if last[target] is None else last[target][0]
                     return {target: conn.execute(
                         "SELECT source_path, json_extract(metadata, '$.line') FROM graph_edges "
@@ -10585,15 +10630,22 @@ class EpistemicGraphIndex:
                         (target, origin, seek, size),
                     ).fetchall()}
 
-                def admitted(pages: dict[str, list[tuple[Any, ...]]]) -> dict[str, list[tuple[Any, ...]]]:
+                def admitted(
+                    pages: dict[str, list[tuple[Any, ...]]],
+                ) -> dict[str, list[tuple[Any, ...]]]:
                     if pinned:
                         view.admit(source for source, _line in pages[target])
                     return {target: [row for row in pages[target] if view.allowed(row[0])]}
 
                 found, open_keys = _seek_admitted(fetch, admitted, [target], want=size, size=size)
-                mentions = [{"path": source, "body_line": line, "origin": origin} for source, line in found[target]]
+                mentions = [
+                    {"path": source, "body_line": line, "origin": origin}
+                    for source, line in found[target]
+                ]
                 if len(mentions) > limit:
-                    return _name_mentions_page(status, mentions[:limit], mentions[limit - 1]["path"])
+                    return _name_mentions_page(
+                        status, mentions[:limit], mentions[limit - 1]["path"]
+                    )
                 if open_keys:
                     # The budget ran out mid-seek: answer as when it runs out anywhere else.
                     raise request_budget.ReadBudgetExhausted()
@@ -10608,7 +10660,8 @@ class EpistemicGraphIndex:
 
     @staticmethod
     def _entity_name_walks(conn: sqlite3.Connection, path: str) -> list[Any]:
-        """The name walks for the Entity's names as its graph node holds them, and those its own change started."""
+        """The name walks for the Entity's names as its graph node holds them, and those its own
+        change started."""
         from .vault_store import name_mention_pass
 
         row = conn.execute(
@@ -10617,7 +10670,10 @@ class EpistemicGraphIndex:
         ).fetchone()
         spellings = json.loads(row[0]) if row is not None and row[0] is not None else []
         keys = sorted({entity_recurrence.identity_key(spelling) for spelling in spellings} - {""})
-        return name_mention_pass.for_paths(conn, [_page_rel(path)]) + name_mention_pass.for_keys(conn, keys)
+        return (
+            name_mention_pass.for_paths(conn, [_page_rel(path)])
+            + name_mention_pass.for_keys(conn, keys)
+        )
 
     def _edges_from_snapshot(
         self,
@@ -10961,10 +11017,12 @@ class EpistemicGraphIndex:
             served_ends: dict[str, bool] = {}
 
             def _serves(other_path: str) -> bool:
-                """Whether the reader may see a derived edge's other end: the derived bound counts only those."""
+                """Whether the reader may see a derived edge's other end: the derived bound counts
+                only those."""
                 verdict = served_ends.get(other_path)
                 if verdict is None:
-                    # The caller's own admission first: it turns a withheld end away before any decision.
+                    # The caller's own admission first: it turns a withheld end away before any
+                    # decision.
                     # `_path_allowed` decides recall alone, so the reader's `keep` decides here too.
                     verdict = served_ends[other_path] = (
                         (admits is None or admits(other_path))
@@ -10992,7 +11050,8 @@ class EpistemicGraphIndex:
             }
             if derived_per_seed > 0:
                 pinned = store_read.request_memo(self.vault_root) is not None
-                # Read once, in the read's own transaction, so the seeks name only an index its schema holds.
+                # Read once, in the read's own transaction, so the seeks name only an index its
+                # schema holds.
                 pin = _has_index(conn, _NAME_MENTIONS_INDEX)
                 # One more than the bound tells a seed that went past it.
                 want = derived_per_seed + 1
@@ -11003,7 +11062,9 @@ class EpistemicGraphIndex:
                     ("inbound", {_file_key(page): page for page in pages}),
                 ):
                     found, stopped = _seek_admitted(
-                        functools.partial(_derived_neighbour_pages, conn, direction, size=size, pin=pin),
+                        functools.partial(
+                            _derived_neighbour_pages, conn, direction, size=size, pin=pin,
+                        ),
                         functools.partial(
                             _derived_neighbours_seen, seed_of, _serves, admits,
                             view if pinned and keep is not None else None, want,
@@ -11012,7 +11073,9 @@ class EpistemicGraphIndex:
                     )
                     for seek_key, found_rows in found.items():
                         batches[direction].extend(found_rows)
-                        if truncated is not None and (len(found_rows) > derived_per_seed or seek_key in stopped):
+                        if truncated is not None and (
+                            len(found_rows) > derived_per_seed or seek_key in stopped
+                        ):
                             truncated.add(seed_of[seek_key])
             positioned = _neighbor_rows(
                 None if keep is None else view, seed_rel_by_key, batches
@@ -12859,7 +12922,8 @@ def edge_columns(alias: str = "e") -> str:
 EDGE_COLUMNS = edge_columns()
 
 
-#: The partial index that holds the derived mention rows in neighbour order, by the page key they land on.
+#: The partial index that holds the derived mention rows in neighbour order, by the page key
+#: they land on.
 _NAME_MENTIONS_INDEX = "idx_graph_name_mentions"
 
 
@@ -12868,15 +12932,19 @@ def _has_index(conn: sqlite3.Connection, name: str) -> bool:
 
     A store that an older build set up lacks a newer index until its owner pass creates it.
     """
-    return conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?", (name,)).fetchone() is not None
+    return conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?", (name,)
+    ).fetchone() is not None
 
 
 def derived_edge_sql(alias: str = "e") -> str:
-    """SQL that is true for an edge derived from the vault's Entity names, not written in its page."""
+    """SQL that is true for an edge derived from the vault's Entity names, not written in its
+    page."""
     # The derived origins are closed, schema-checked identifiers, so they can be quoted inline.
     origins = sorted(relation_registry.DERIVED_ORIGINS)
     if len(origins) == 1:
-        # SQLite uses the partial index `_NAME_MENTIONS_INDEX` for an equality, never for an IN list.
+        # SQLite uses the partial index `_NAME_MENTIONS_INDEX` for an equality, never for an IN
+        # list.
         return f"{alias}.origin = '{origins[0]}'"
     return f"{alias}.origin IN ({', '.join(f'{origin!r}' for origin in origins)})"
 
@@ -16335,7 +16403,9 @@ def _file_key(rel_path: str) -> str:
     return f"file:{_page_rel(rel_path)}"
 
 
-def _name_mentions_page(status: str, mentions: list[dict[str, Any]], continuation: str | None = None) -> dict[str, Any]:
+def _name_mentions_page(
+    status: str, mentions: list[dict[str, Any]], continuation: str | None = None
+) -> dict[str, Any]:
     page: dict[str, Any] = {"status": status, "mentions": mentions}
     if status in _NAME_MENTIONS_OUTCOMES:
         page["outcome"] = _NAME_MENTIONS_OUTCOMES[status]
@@ -16352,13 +16422,14 @@ def _seek_admitted(
     want: int,
     size: int,
 ) -> tuple[dict[str, list[tuple[Any, ...]]], set[str]]:
-    """Up to `want` rows per key that the reader may see, read in keyset order `size` rows at a time.
+    """Up to `want` rows per key that the reader may see, read in keyset order `size` rows
+    at a time.
 
-    `fetch` reads, in one statement, the next page of each open key after the last row read for that key
-    (None before the first), each page in keyset order. `admitted` returns the rows of those pages that
-    the reader may see, in the same order. A withheld row only moves its key's seek position, and the
-    reads stay within the request's read budget: the keys still open when it runs out come back second,
-    with the rows found so far.
+    `fetch` reads, in one statement, the next page of each open key after the last row read for that
+    key (None before the first), each page in keyset order. `admitted` returns the rows of those
+    pages that the reader may see, in the same order. A withheld row only moves its key's seek
+    position, and the reads stay within the request's read budget: the keys still open when it runs
+    out come back second, with the rows found so far.
     """
     from . import request_budget
 
@@ -18562,7 +18633,8 @@ class GraphView:
         return live, overflow
 
 
-#: Rows per statement of a seed's derived seek: a larger page no longer speeds a withheld seek and slows the owner's.
+#: Rows per statement of a seed's derived seek: a larger page no longer speeds a withheld seek
+#: and slows the owner's.
 _DERIVED_SEEK_ROWS = 256
 #: Rows a reader's view reads before re-applying the caller's inspection cap.
 _VIEW_ROW_LIMIT = 100_000
@@ -18574,29 +18646,42 @@ _VIEW_ROW_FLOOR = 64
 
 
 def _derived_neighbour_pages(
-    conn: sqlite3.Connection, direction: str, last: dict[str, tuple[Any, ...] | None], *, size: int, pin: bool,
+    conn: sqlite3.Connection,
+    direction: str,
+    last: dict[str, tuple[Any, ...] | None],
+    *,
+    size: int,
+    pin: bool,
 ) -> dict[str, list[tuple[Any, ...]]]:
-    """Each seed's next `size` derived edges in one direction after the last row read for it, in neighbour order.
+    """Each seed's next `size` derived edges in one direction after the last row read for it, in
+    neighbour order.
 
-    An edge derives from its own page's text and lands on its target's page key, so each seed reads one
-    index range. A row is `neighbors_for`'s (source path, rowid, seed key, other path, edge columns), with
-    no other path when no node holds that end. `pin` says the schema holds `_NAME_MENTIONS_INDEX`.
+    An edge derives from its own page's text and lands on its target's page key, so each seed reads
+    one index range. A row is `neighbors_for`'s (source path, rowid, seed key, other path, edge
+    columns), with no other path when no node holds that end. `pin` says the schema holds
+    `_NAME_MENTIONS_INDEX`.
     """
     column, seed_end, other_end = (
-        ("source_path", "src_key", "dst_key") if direction == "outbound" else ("dst_page_key", "dst_key", "src_key")
+        ("source_path", "src_key", "dst_key")
+        if direction == "outbound"
+        else ("dst_page_key", "dst_key", "src_key")
     )
-    # With planner statistics the page-key index can win and sort every mention of an Entity; this partial
-    # index holds the rows of the one derived origin in neighbour order. Without it the same rows are read,
-    # only slower. The pin needs the equality form of `derived_edge_sql`: a second derived origin makes it
-    # an IN list, which the partial index does not serve, and the pinned statement fails with "no query solution".
+    # With planner statistics the page-key index can win and sort every mention of an Entity; this
+    # partial index holds the rows of the one derived origin in neighbour order. Without it the same
+    # rows are read, only slower. The pin needs the equality form of `derived_edge_sql`: a second
+    # derived origin makes it an IN list, which the partial index does not serve, and the pinned
+    # statement fails with "no query solution".
     indexed = f" INDEXED BY {_NAME_MENTIONS_INDEX}" if direction == "inbound" and pin else ""
     seeks = [[key, *(("", 0) if row is None else row[:2])] for key, row in last.items()]
     pages: dict[str, list[tuple[Any, ...]]] = {}
     for seek_key, *row in conn.execute(
-        f"SELECT json_extract(seek.value, '$[0]'), e.source_path, e.rowid, e.{seed_end}, n.path, {EDGE_COLUMNS} "
-        f"FROM json_each(?) seek JOIN graph_edges e ON e.rowid IN (SELECT d.rowid FROM graph_edges d{indexed} "
+        "SELECT json_extract(seek.value, '$[0]'), e.source_path, e.rowid, "
+        f"e.{seed_end}, n.path, {EDGE_COLUMNS} "
+        "FROM json_each(?) seek JOIN graph_edges e ON e.rowid IN "
+        f"(SELECT d.rowid FROM graph_edges d{indexed} "
         f"WHERE d.{column} = json_extract(seek.value, '$[0]') AND {derived_edge_sql('d')} "
-        "AND (d.source_path, d.rowid) > (json_extract(seek.value, '$[1]'), json_extract(seek.value, '$[2]')) "
+        "AND (d.source_path, d.rowid) > "
+        "(json_extract(seek.value, '$[1]'), json_extract(seek.value, '$[2]')) "
         "ORDER BY d.source_path, d.rowid LIMIT ?) "
         f"LEFT JOIN graph_nodes n ON n.node_key = e.{other_end}",
         (json.dumps(seeks), size),
@@ -18615,13 +18700,21 @@ def _derived_neighbours_seen(
     want: int,
     pages: dict[str, list[tuple[Any, ...]]],
 ) -> dict[str, list[tuple[Any, ...]]]:
-    """The first `want` rows of each page whose other end the reader may see, other than the seed itself.
+    """The first `want` rows of each page whose other end the reader may see, other than the seed
+    itself.
 
-    `admits`, the caller's own admission of the pages it serves, turns a withheld end away before any
-    decision. `view`, when given, then decides the remaining ends in one batch, as a pinned request does.
+    `admits`, the caller's own admission of the pages it serves, turns a withheld end away before
+    any decision. `view`, when given, then decides the remaining ends in one batch, as a pinned
+    request does.
     """
     ends = {
-        key: [row for row in page if row[3] is not None and row[3] != seed_of[key] and (admits is None or admits(row[3]))]
+        key: [
+            row
+            for row in page
+            if row[3] is not None
+            and row[3] != seed_of[key]
+            and (admits is None or admits(row[3]))
+        ]
         for key, page in pages.items()
     }
     if view is not None:

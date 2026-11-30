@@ -270,7 +270,11 @@ class RelationRegistry:
     @cached_property
     def name_mention_key(self) -> str:
         """The core relation that derives from an Entity name in prose."""
-        return next(key for key, definition in self.core.items() if NAME_MENTION_ORIGIN in definition.origins)
+        return next(
+            key
+            for key, definition in self.core.items()
+            if NAME_MENTION_ORIGIN in definition.origins
+        )
 
     @cached_property
     def active_keys_by_label(self) -> dict[str, tuple[str, ...]]:
