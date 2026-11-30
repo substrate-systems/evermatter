@@ -25,6 +25,7 @@ retries it.
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import threading
@@ -33,8 +34,16 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from .. import index_paths, kbdir, recall_policy, reserved_paths, runtime_resources, vault
-from ..embedding_index import EmbeddingIndex, StoreStamp
+from .. import (
+    index_paths,
+    kbdir,
+    picture_terms,
+    recall_policy,
+    reserved_paths,
+    runtime_resources,
+    vault,
+)
+from ..embedding_index import EmbeddingIndex, StoreRecord, StoreStamp, stamp_basis
 from ..find_corpus import walk_name_admits
 from . import mode, ownership, read
 
@@ -121,10 +130,10 @@ def _withheld(vault_root: Path, index: EmbeddingIndex) -> Withheld:
     if not index.path.exists():
         return NOTHING_WITHHELD  # no sidecar, no rows to serve
     with index.store_record() as record, read.snapshot(vault_root) as view:
-        cursor = record.cursor()
+        cursor = _cursor(record)
         seq = _followed_seq(view, cursor)
         if seq is None:
-            stored = {meta.path: meta.sha256 for meta in view.pages()}
+            stored = {meta.path: _basis(meta) for meta in view.pages()}
             candidates = {path for path in record.row_paths() if owned(path)}
             stamps = record.stamps()
         else:
@@ -136,7 +145,7 @@ def _withheld(vault_root: Path, index: EmbeddingIndex) -> Withheld:
                 )
             }
             stored = {
-                path: meta.sha256
+                path: _basis(meta)
                 for path in candidates
                 if (meta := view.page_meta(path)) is not None
             }
@@ -147,9 +156,39 @@ def _withheld(vault_root: Path, index: EmbeddingIndex) -> Withheld:
     )
 
 
-def _proves(stamp: StoreStamp | None, sha256: str | None) -> bool:
-    """Whether the stamp shows that the page's rows were computed from the bytes with this hash."""
-    return stamp is not None and not stamp.owed and sha256 is not None and stamp.sha256 == sha256
+def _proves(stamp: StoreStamp | None, basis: str | None) -> bool:
+    """Whether the stamp shows that the page's rows were computed from the bytes and terms of this basis."""
+    return stamp is not None and not stamp.owed and basis is not None and stamp.sha256 == basis
+
+
+def _cursor(record: StoreRecord) -> tuple[int, int] | None:
+    """The sidecar's cursor, or None when its picture stamps were cut with other picture terms.
+
+    None makes `_followed_seq` call for a census, and `_basis` then names the picture pages whose
+    rows predate the current picture terms.
+    """
+    cursor = record.cursor()
+    return cursor if record.picture_terms() == picture_terms.PICTURE_TERMS_VERSION else None
+
+
+#: Whether the page with these bytes is a picture, per byte hash. A census reads every page's
+#: frontmatter on each query until it finishes, and the same bytes always give the same answer.
+_PICTURED: dict[str, bool] = {}
+_PICTURED_LIMIT = 65536
+
+
+def _basis(meta: read.PageMeta) -> str:
+    """What a current stamp of this page records: its byte hash, plus the picture-terms version for a picture."""
+    pictured = _PICTURED.get(meta.sha256)
+    if pictured is None:
+        if len(_PICTURED) >= _PICTURED_LIMIT:
+            _PICTURED.clear()
+        try:
+            frontmatter = json.loads(meta.frontmatter_json) if meta.frontmatter_json else None
+        except ValueError:
+            frontmatter = None
+        pictured = _PICTURED[meta.sha256] = isinstance(frontmatter, dict) and picture_terms.is_picture(frontmatter)
+    return stamp_basis(meta.sha256, picture_terms.PICTURE_TERMS_VERSION if pictured else None)
 
 
 def owned(path: str) -> bool:
@@ -240,7 +279,7 @@ class _Plan:
 
 
 def needs_vectors(stamp: StoreStamp | None, sha256: str) -> bool:
-    """Whether a page whose store bytes hash to `sha256` is owed new rows, given its stamp.
+    """Whether a page whose current stamp would record `sha256` (`_basis`) is owed new rows, given its stamp.
 
     An owed stamp on these very bytes waits for the retry turn: its attempt just failed, and a plan
     that took it again would never end.
@@ -278,7 +317,8 @@ def drain(
 
 
 def _plan(vault_root: Path, index: EmbeddingIndex, audit_rows: int) -> _Plan:
-    cursor = index.store_cursor()
+    with index.store_record() as record:
+        cursor = _cursor(record)
     with read.snapshot(vault_root) as view:
         seq = _followed_seq(view, cursor)
         if seq is None:
@@ -340,7 +380,7 @@ def _file_pages(
         meta = metas.get(path) if metas is not None else view.page_meta(path)
         if meta is None or not embeddable(path):
             plan.drop.append(path)
-        elif needs_vectors(stamps.get(path), meta.sha256):
+        elif needs_vectors(stamps.get(path), _basis(meta)):
             plan.work.append(path)
 
 
@@ -408,7 +448,7 @@ def _carry_out(
         for start in range(0, len(drop), PURGES_PER_CALL):
             purged += index.purge_paths_if_present(drop[start : start + PURGES_PER_CALL])
         if plan.cursor is not None:
-            index.set_store_cursor(*plan.cursor)
+            index.set_store_cursor(*plan.cursor, picture_terms=picture_terms.PICTURE_TERMS_VERSION)
     return Drained(
         embedded=embedded,
         purged=purged,
@@ -432,7 +472,7 @@ def _prepare(
         revision = view.revision
     if meta is None:
         return None
-    stamp = StoreStamp(meta.sha256, revision)
+    stamp = StoreStamp(_basis(meta), revision)
     try:
         with runtime_resources.parser_preparation(meta.size) as preparation:
             preparation.reserve_source(meta.size)
@@ -443,7 +483,7 @@ def _prepare(
                 return None
             if len(page.body) > meta.size:
                 preparation.reserve_source(len(page.body))
-            stamp = StoreStamp(page.meta.sha256, revision)
+            stamp = StoreStamp(_basis(page.meta), revision)
             if not recall_policy.admits_markdown_content(vault_root, rel, page.body):
                 return stamp, None
             preparation.hold(page.body)

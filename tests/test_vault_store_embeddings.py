@@ -37,6 +37,7 @@ from exomem import (
     index_paths,
     lexstore,
     memory_refs,
+    picture_terms,
     readiness,
     recall_space,
     semantic_drain,
@@ -559,6 +560,33 @@ def test_a_cursor_beyond_the_audit_trail_makes_the_drain_compare_every_page(stor
     assert drained.embedded == 1
     assert ALPHA in hit_paths(stored, "lighthouse keeper tide")
     assert index.store_cursor() == cursor
+
+
+def test_picture_rows_cut_with_older_picture_terms_are_withheld_then_recut_alone(
+    stored, writer, encoder, monkeypatch
+):
+    """An upgrade that moves the picture terms: a store-mode sidecar would keep serving picture
+    chunks without the new terms, because the cursor shows the drain no changed page."""
+    picture = "Knowledge Base/Notes/Harbour photo.jpg.md"
+    commit(
+        writer,
+        b'---\ntitle: "Harbour photo.jpg"\nmedia_type: image\nmedia_file: "Notes/Harbour photo.jpg"\n'
+        b'imported_from: "/import/Summer trip/Day 2/Harbour photo.jpg"\nimport_collection: "Summer trip"\n'
+        b'collection_path: "Day 2/Harbour photo.jpg"\n---\n# Harbour photo.jpg\n',
+        picture,
+    )
+    catch_up(stored)
+    assert any("Summer trip" in text for text in chunk_texts(stored, picture))
+    monkeypatch.setattr(picture_terms, "PICTURE_TERMS_VERSION", picture_terms.PICTURE_TERMS_VERSION + 1)
+
+    assert picture not in hit_paths(stored, "summer trip day")
+    assert ALPHA in hit_paths(stored, "lighthouse keeper tide"), "pages that are not pictures stay"
+    recut = catch_up(stored)
+    again = catch_up(stored)
+
+    assert recut.embedded == 1, "only the picture page is cut again"
+    assert picture in hit_paths(stored, "summer trip day")
+    assert again.embedded == 0
 
 
 def test_a_page_that_keeps_failing_does_not_keep_the_pages_behind_it_owed(stored, writer, encoder):

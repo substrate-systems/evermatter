@@ -141,6 +141,31 @@ def request(root: Path, paths: list[Path], *, edited: bool, claims_required: boo
     return len(receipts)
 
 
+#: Paths per receipt write of the picture-terms pass: an upgrade queues every picture page once.
+PICTURE_RECEIPT_BATCH = 512
+
+
+def enqueue_stale_pictures(root: Path) -> int | None:
+    """Queue a re-chunk for each picture page whose chunks were cut before the current picture terms.
+
+    The drain's upsert records the version with the rows, so a second pass after the debt is
+    drained finds nothing. Returns how many pages were queued, or None while the catalogue cannot
+    list the picture pages yet (the caller asks again on a later turn).
+    """
+    from . import embeddings, lexstore, picture_terms
+
+    pictures = lexstore.paths_of_file_type(root, picture_terms.PICTURE_KIND)
+    if pictures is None:
+        return None
+    stale = embeddings.get_embedding_index(root).stale_picture_terms(
+        pictures, picture_terms.PICTURE_TERMS_VERSION
+    )
+    for start in range(0, len(stale), PICTURE_RECEIPT_BATCH):
+        receipts = deferred_index.ensure_receipts(root, stale[start : start + PICTURE_RECEIPT_BATCH])
+        signal(root, tuple(receipt.rel_path for receipt in receipts))
+    return len(stale)
+
+
 def start(root: Path) -> SemanticDrain | None:
     if not mode.service_profile_enabled() or os.environ.get("EXOMEM_DISABLE_EMBEDDINGS"):
         return None
@@ -163,6 +188,8 @@ class SemanticDrain:
         self._proofs: OrderedDict[str, Any] = OrderedDict()
         self._inventory_proofs: OrderedDict[str, Any] = OrderedDict()
         self._proof_yield_to_mutations = False
+        # Picture pages cut before the current picture terms are queued once per worker start (file mode).
+        self._pictures_checked = False
 
     def start(self) -> SemanticDrain:
         with _LOCK:
@@ -270,6 +297,11 @@ class SemanticDrain:
         if vectors.in_store_mode(self.root):
             progressed, interval = self._store_turn(pages=max(1, vectors.PAGES_PER_TURN - int(proof_progressed)))
             return progressed or proof_progressed, MIN_WAKE_SECONDS if proof_progressed else interval
+        if not self._pictures_checked:
+            try:
+                self._pictures_checked = enqueue_stale_pictures(self.root) is not None
+            except Exception:  # noqa: BLE001 - the pass runs again next turn and never holds back queued debt
+                log.debug("picture re-chunk pass failed; it runs again next turn", exc_info=True)
         with self._lock:
             hints = self._hints
             self._hints = set()

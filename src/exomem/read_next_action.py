@@ -77,6 +77,17 @@ def _viewable(hit: object) -> tuple[str, dict[str, Any], str] | None:
     return None if call is None else (*call, kind)
 
 
+def _shown(hits: object) -> list[object]:
+    """What a search result can show, in order: its hits, then the pictures its note hits point at."""
+    listed = list(hits) if isinstance(hits, (list, tuple)) else []
+    pointers = [
+        pointer
+        for hit in listed if isinstance(hit, Mapping) and isinstance(hit.get("pictures"), list)
+        for pointer in hit["pictures"]
+    ]
+    return [*listed, *pointers]
+
+
 def _callable(command: str) -> bool:
     """Whether this surface lets the caller call `command`: a move never names a tool that would fail."""
     tools = capabilities.active_tools(command)
@@ -155,7 +166,7 @@ def state(packet: Mapping[str, Any], *, search: bool = False) -> str | None:
         hits = packet.get("hits", packet.get("results", packet.get("items")))
         if not hits:
             return "search_miss"
-        return "media_view" if any(_viewable(hit) for hit in hits) else None
+        return "media_view" if any(_viewable(hit) for hit in _shown(hits)) else None
     # Anchor selection has no effect in maps mode; slice leads must not acquire that promise.
     if "map" not in packet:
         reason = (packet.get("abstention") or {}).get("reason")
@@ -212,10 +223,15 @@ def move(packet: Mapping[str, Any], *, search: bool = False) -> dict[str, Any] |
 
 
 def _media_view_move(packet: Mapping[str, Any]) -> dict[str, Any]:
-    """Show the first viewable hit: a complete one-tool call; `say` adds the download where it is offered."""
+    """Show the first viewable hit, else the first picture a note hit points at: a complete one-tool call.
+
+    `say` adds the download where it is offered.
+    """
     hits = packet.get("hits", packet.get("results", packet.get("items"))) or ()
-    tool, args, kind = next(found for found in map(_viewable, hits) if found)
-    text = f"Call {tool} with these args to show this {kind}; for another hit of that kind, use its media_file as the path."
+    tool, args, kind = next(found for found in map(_viewable, _shown(hits)) if found)
+    more = ("to show several, pass their media_file values as paths in one call" if kind == "image"
+            else "for another hit of that kind, use its media_file as the path")
+    text = f"Call {tool} with these args to show this {kind}; {more}."
     download = _offered("transfer_artifact", {"operation": "download", "artifacts": ["<media_file>"]})
     if download is not None:
         text += f" To give the user the file, call {format_call(*download)}."

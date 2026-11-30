@@ -1200,7 +1200,9 @@ def _selected_axis_labels(vault_root: Path, conn: sqlite3.Connection) -> Selecte
 #: `capture_day` now holds the source-date fallback of a media sidecar that records no evidence date. A v18
 #: catalogue is rebuilt from canonical pages, which also derives both for every sidecar that exists.
 #: 20: `unit_row_keys` projects authored governed key presence; `title_fts` indexes title contact without BM25 statistics.
-SCHEMA_VERSION = 20
+#: 21: a picture's stemmed text also holds its metadata terms (`ParsedPage.metadata_terms`). A v20 catalogue
+#: is rebuilt from canonical pages, which also derives the terms of every picture that exists.
+SCHEMA_VERSION = 21
 
 #: FTS5 tokenizer for every pre-stemmed full-text column. Tokens arrive
 #: already NFKC-casefolded and stemmed; unicode61 must store each one verbatim:
@@ -1668,6 +1670,8 @@ _OCCURRENCE_COLUMNS = (
 #: Occurrence rows interpreted per batch. Batches are transport: a row the
 #: selected interpretation rejects never counts toward a result or a cap.
 _OCCURRENCE_TRANSPORT_BATCH = 256
+#: Paths bound in one `IN (...)` lookup: under SQLite's smallest default host-parameter limit.
+_PATH_BATCH = 500
 
 
 def _unit_hit(row: tuple, unit: Any, score: float | None) -> SemanticUnitLexicalHit:
@@ -4020,7 +4024,7 @@ def _page_identity(context: bytes, content_hash: str | None, text: str | None) -
     """What stands for a page's stemmed text, a fixed 17 bytes: change the text and the identity changes.
 
     `_insert_page` writes `fts.stemmed` and `pages.content_hash` from one parse of one byte string. The text is
-    `tokenize(title + search_body)`, and the title, the body and the origin-carrier rule read only those bytes,
+    `tokenize(ParsedPage.lexical_text)`, and the title, the body, the metadata terms and the origin-carrier rule read only those bytes,
     the page path and the KB folder name. So, with `context` keying it, the hash of the bytes names the text
     without reading it. A page with no hash is an unparseable one, whose text is its identity.
     """
@@ -6162,6 +6166,29 @@ def record_payload_commit(vault_root: Path, rel_paths: Iterable[str]) -> bool:
     return get_store(vault_root).record_payload_commit(wanted)
 
 
+def page_file_types(vault_root: Path, rel_paths: Iterable[str]) -> dict[str, str]:
+    """The stored `pages.file_type` of each path that has a row, in one query; a path without a row is left out.
+
+    An unusable or absent catalogue answers nothing, so a caller that only enriches its answer
+    leaves the enrichment out.
+    """
+    wanted = list(dict.fromkeys(str(rel) for rel in rel_paths))
+    if not wanted or not _custody_catalogue_live(vault_root):
+        return {}
+    return get_store(vault_root).page_file_types(wanted)
+
+
+def paths_of_file_type(vault_root: Path, file_type: str) -> list[str] | None:
+    """Every catalogued path whose `pages.file_type` is `file_type`, in one query; None while the catalogue cannot say.
+
+    None (absent, unusable, unreadable or mid-rebuild) is not "no such pages": a caller that must
+    see every page waits for a catalogue that can answer.
+    """
+    if not _custody_catalogue_live(vault_root):
+        return None
+    return get_store(vault_root).paths_of_file_type(file_type)
+
+
 def page_eligibility_rows(
     vault_root: Path, rel_paths: Iterable[str]
 ) -> dict[str, tuple[str | None, ...] | None]:
@@ -6632,7 +6659,7 @@ def page_rows(
         title = page.title
         title_lower = page.title_norm if title else ""
         body_lower = page.body_norm
-        stemmed = " ".join(bm25_module.tokenize((title or "") + " " + page.search_body))
+        stemmed = " ".join(bm25_module.tokenize(page.lexical_text))
         updated = page.updated or UNDATED
         # Scene-frame children carry the parent video they collapse into;
         # unparseable rows (page is None) stay NULL like ordinary pages.
@@ -13691,6 +13718,45 @@ class LexicalStore:
             rel: (None if row is None else row[-1])
             for rel, row in rows.items()
         }
+
+    def page_file_types(self, rel_paths: list[str]) -> dict[str, str]:
+        """Stored `pages.file_type` per path that has a row and a file type: one query per batch of paths."""
+        found: dict[str, str] = {}
+        if self._sidecar_unreadable():
+            return found
+        try:
+            with self._query_connection() as conn:
+                if not self._schema_is_current(conn):
+                    return found
+                for start in range(0, len(rel_paths), _PATH_BATCH):
+                    batch = rel_paths[start : start + _PATH_BATCH]
+                    marks = ", ".join("?" for _path in batch)
+                    for path, file_type in conn.execute(
+                        f"SELECT path, file_type FROM pages WHERE path IN ({marks})",  # noqa: S608 - placeholders only
+                        batch,
+                    ):
+                        if file_type is not None:
+                            found[str(path)] = str(file_type)
+                return found
+        except sqlite3.Error as error:
+            self._note_query_failure(error, "lexical file-type probe declined (%s)")
+            return {}
+
+    def paths_of_file_type(self, file_type: str) -> list[str] | None:
+        """Paths whose stored `pages.file_type` is `file_type`; None when this catalogue cannot answer."""
+        if self._sidecar_unreadable():
+            return None
+        try:
+            with self._query_connection() as conn:
+                if not self._schema_is_current(conn):
+                    return None
+                return [
+                    str(path)
+                    for (path,) in conn.execute("SELECT path FROM pages WHERE file_type = ?", (file_type,))
+                ]
+        except sqlite3.Error as error:
+            self._note_query_failure(error, "lexical file-type listing declined (%s)")
+            return None
 
     def page_eligibility_rows(
         self, rel_paths: list[str]
