@@ -27,7 +27,11 @@ Off and light remain explicit-request-only.
 
 ## Change the level through your agent
 
-Ask your connected agent to inspect or change your engagement level. It uses
+Ask your connected agent to inspect or change your engagement level. Over MCP it
+uses `memory_settings`: a bare call shows the settings, and
+`memory_settings(change={"involvement": "maximal"})` changes the level. The tool
+checks the change against the settings it last showed that session, so the agent
+needs no revision. REST and the CLI keep `configure_memory`: the agent calls
 `configure_memory(action="inspect")`, then passes the returned `revision` as
 `expected_revision` to `configure_memory(action="set", prominence="maximal", ...)`.
 The response includes the saved level and effective contract; the agent should
@@ -51,12 +55,15 @@ whole:
   that cannot run hooks.
 - `coding` — Codex, Claude Code, and any client the server does not recognise.
 
-Add `context` to a set and the level applies only to clients of that context:
+Add `context` to a change and the level applies only to clients of that context:
+`memory_settings(change={"involvement": "balanced"}, context="coding")` over MCP, or
 `configure_memory(action="set", prominence="balanced", expected_revision=..., context="coding")`
-leaves your identity-wide value untouched and quiets coding clients alone.
+over REST and the CLI, leaves your identity-wide value untouched and quiets coding
+clients alone. `memory_settings(reset=["involvement"], context="coding")` or
 `configure_memory(action="clear", context="coding", expected_revision=...)` removes
-it again; clearing a context that holds nothing changes nothing and says so.
-A set without a `context` keeps its original meaning and writes the identity-wide
+it again; with `configure_memory`, clearing a context that holds nothing changes
+nothing and says so.
+A change without a `context` keeps its original meaning and writes the identity-wide
 value.
 
 A clear still goes through when an operator has pinned `EVERMATTER_PROMINENCE`, and the
@@ -139,7 +146,7 @@ a service on another box has no credential to ask with.
 So on a client that runs them the two can disagree. Saving `off` through the
 agent makes every response say "never write on your own initiative" while the
 Stop hook on your laptop keeps injecting the capture reminder on its own timer.
-That is why `bootstrap()` and `configure_memory` serve a `hook_cadence` block to
+That is why `bootstrap()`, `memory_settings` and `configure_memory` serve a `hook_cadence` block to
 every client in the **coding** context -- Claude Code, Codex, and any client
 Evermatter does not recognise, since an unrecognised client is far more likely to be
 a hooked CLI than a web connector. Conversational clients get nothing, because
