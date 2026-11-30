@@ -1619,9 +1619,25 @@ def _gave_up(claim: _Claim, code: str) -> tuple[str, dict[str, Any]]:
     return code, {
         "code": code,
         "message": f"the service retried this save for {held_for} and gave up so the saves behind it can run",
-        "remediation": "Send the save again with its arguments below once the service is available.",
+        "remediation": "Send the same save again once the service is available. It queues again under this reference.",
         "committed": False,
+        _RESEND_QUEUES_AGAIN: True,
     }
+
+
+#: Marks a give-up proven to have no effect: a matching resend queues the same save again.
+_RESEND_QUEUES_AGAIN = "resend_queues_again"
+
+
+def _resend_queues_again(row: sqlite3.Row, error: str | None) -> bool:
+    """Whether a matching resend of this failed save queues a fresh attempt under the same reference.
+
+    Only a give-up that no attempt carried to its commit qualifies: it proves no canonical effect.
+    """
+    if row["state"] != FAILED or row["commit_reached"] or row["retry_deadline"] == float("inf") or not error:
+        return False
+    failure = json.loads(error)
+    return failure.get(_RESEND_QUEUES_AGAIN) is True and write_intake_access.failure_commit_status(failure) is False
 
 
 def _bounded_outcome(result: Any, *, attached_source: bool = False) -> dict[str, Any]:
@@ -1713,6 +1729,13 @@ class _RetainedClaim:
     id: str
     state: str
     checked_at: float
+
+
+@dataclass(frozen=True)
+class _QueueAgain:
+    """A resend matched a gave-up save with no effect; it queues again once the caller's access holds."""
+
+    id: str
 
 
 @dataclass
@@ -1973,6 +1996,8 @@ class Admission:
             return _index_answer(intake_id, state)
         if answer is not None and not during_admission:
             self._check_receipt_access()
+        if isinstance(answer, _QueueAgain):
+            return self._queue_again(answer.id)
         return answer
 
     def _durable_claim(self, checked_at: float) -> tuple[str, str] | None:
@@ -2000,7 +2025,7 @@ class Admission:
             return open_row["seq"]
         return write_intake_access.latest_retained_retry_sequence(conn, self.origin, now)
 
-    def _stored_answer(self, now: float, observed_open: str | None) -> dict[str, Any] | None:
+    def _stored_answer(self, now: float, observed_open: str | None) -> dict[str, Any] | _QueueAgain | None:
         # A missing database leaves the indexed receipt as the only available evidence.
         with _bounded_receipt_snapshot(self.drainer.vault_root) as conn:
             # A cached claim proves that executing again is unsafe. Its terminal can
@@ -2040,8 +2065,44 @@ class Admission:
             outcome = _applied_result(payload) or {}
             return self._applied_answer(row["id"], outcome)
         if row["state"] == FAILED:
+            if _resend_queues_again(row, payload["error"]):
+                return _QueueAgain(row["id"])
             return _failed_answer(row, payload["error"])
         return None
+
+    def _queue_again(self, intake_id: str) -> dict[str, Any]:
+        """Queue a gave-up save again for its matching resend, under the same reference and queue place."""
+        now = time.time()
+
+        def reopen() -> tuple[sqlite3.Row | None, int | None, bool]:
+            with _write(self.drainer.vault_root) as conn:
+                _add_held_since(conn)
+                # A fresh replay identity, as for any attempt that never reached its commit.
+                reopened = conn.execute(
+                    "UPDATE intake SET state = ?, owner = NULL, error = NULL, finished_at = NULL, named_at = NULL, "
+                    "held_since = NULL, attempts = 0, generation = generation + 1, updated_at = ?, next_attempt_at = ? "
+                    "WHERE id = ? AND origin = ? AND state = ? AND commit_reached = 0 "
+                    f"AND json_extract(error, '$.{_RESEND_QUEUES_AGAIN}') = 1 RETURNING seq",
+                    (QUEUED, now, now, intake_id, self.origin, FAILED),
+                ).fetchone() is not None
+                if reopened:
+                    self._enforce_capacity(conn)
+                row = conn.execute(f"SELECT {_RETRY_BINDING_COLUMNS}, intake.outcome, intake.error FROM intake "
+                                   "WHERE id = ?", (intake_id,)).fetchone()
+                open_row = row is not None and row["state"] in _OPEN_STATES
+                return row, _position(conn, row["seq"], self.receipt_scopes) if open_row else None, reopened
+
+        row, position, reopened = _with_store_retry(reopen)
+        if reopened:
+            self.drainer.note_accepted(self.origin, intake_id)
+        # Another resend of the same save may have queued it again, or the owner dismissed it, in between.
+        if row is None:
+            raise _scoped_retry_unavailable()
+        if row["state"] in _OPEN_STATES:
+            return _receipt(row, position=position)
+        if row["state"] == APPLIED:
+            return self._applied_answer(row["id"], _applied_result(row) or {})
+        return _failed_answer(row, row["error"])
 
     def _applied_answer(self, intake_id: str, outcome: Mapping[str, Any]) -> dict[str, Any]:
         from .governance import egress, principal
@@ -2158,6 +2219,8 @@ class Admission:
         if row["state"] == APPLIED:
             return self._applied_answer(row["id"], _applied_result(row) or {})
         if row["state"] == FAILED:
+            if _resend_queues_again(row, row["error"]):
+                return self._queue_again(row["id"])
             return _failed_answer(row, row["error"])
         raise _scoped_retry_unavailable()
 

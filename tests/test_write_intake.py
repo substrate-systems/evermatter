@@ -1164,6 +1164,63 @@ def test_a_save_held_at_the_head_past_the_head_wait_fails_with_its_input_kept_an
     assert len(_pages_titled(vault, "Queued save 41")) == 1
 
 
+def _observation_that_gives_up_at_the_head(vault, holder, monkeypatch, refusal: str, committed: bool | None):
+    """Queue an observation whose every attempt meets `refusal` until it gives up; return what the resend needs."""
+    monkeypatch.setenv("EXOMEM_WRITE_INTAKE_HEAD_WAIT_SECONDS", "1")
+    real_invoke = write_intake.invoke_in_background
+    available, attempts = threading.Event(), []
+
+    def refused_until_available(principal, descriptor, command, *args, **kwargs):
+        if command.name == "observe_memory":
+            attempts.append(kwargs["idempotency_key"])
+            if not available.is_set():
+                raise OpError(refusal, "the dependency is busy", "Retry shortly.",
+                              details={"committed": committed, "status": "retryable"})
+        return real_invoke(principal, descriptor, command, *args, **kwargs)
+
+    monkeypatch.setattr(write_intake, "invoke_in_background", refused_until_available)
+    observation = {
+        "path": "Knowledge Base/Notes/Insights/percentage-based-feature-flag-rollout.md",
+        "operation": "add", "category": "operating_constraint", "content": "A resent save lands exactly once",
+    }
+    with _Hold(holder, vault):
+        ref = _send(_command("observe_memory"), vault, observation)["queued_write"]["ref"]
+    failed = _wait_for_state(vault, ref, "failed")
+    available.set()
+    return observation, ref, failed, attempts
+
+
+def test_a_resend_of_a_save_that_gave_up_with_no_effect_queues_it_again_under_the_same_reference(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Defect: the give-up told the caller to send the save again, but the resend only returned the failure."""
+    _writer, holder = managers
+    observation, ref, failed, attempts = _observation_that_gives_up_at_the_head(
+        vault, holder, monkeypatch, "COLLECTION_STORE_BUSY", False)
+    assert failed["error"]["committed"] is False
+    resent = _send(_command("observe_memory"), vault, observation)
+    assert (resent["state"], resent["queued_write"]["ref"]) == ("queued", ref)
+    _wait_for_state(vault, ref, "applied")
+    page = vault / observation["path"]
+    assert page.read_text(encoding="utf-8").count(observation["content"]) == 1
+    # The fresh attempt runs under a new replay identity, never the one whose refusals ended the save.
+    assert attempts[-1] not in attempts[:-1]
+
+
+def test_a_resend_of_a_save_that_gave_up_with_an_unknown_commit_returns_its_failure_and_writes_nothing(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _writer, holder = managers
+    observation, ref, failed, attempts = _observation_that_gives_up_at_the_head(
+        vault, holder, monkeypatch, "MUTATION_ACKNOWLEDGEMENT_PENDING", None)
+    assert failed["error"]["committed"] is None
+    tried = len(attempts)
+    resent = _send(_command("observe_memory"), vault, observation)
+    assert (resent["state"], resent["committed"], resent["queued_write"]["ref"]) == ("failed", None, ref)
+    assert write_intake.read(vault, ref=ref)["queued_write"]["state"] == "failed"
+    assert len(attempts) == tried
+
+
 def test_a_service_stop_longer_than_the_head_wait_does_not_end_the_head_save(
     vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
