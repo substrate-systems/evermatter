@@ -8,14 +8,17 @@
 
 The lookup reads the `TOOLS` table, which is schema data, and nothing about the caller's value. A first version also ranked this tool's fields by the type of the value, and moved the value into the one free field of that type. Served over MCP, that moved `dry_run: true` into `refresh_presentation`, so an agent that followed the retry committed an edit it meant to preview, and `page: 2` into `limit`. A type says nothing about meaning, so no type decides anything.
 
+A second version moved a value only under a close spelling and offered it as `retry`. Served over MCP, a close spelling proved to be the opposite field as often as the right one: `no_overwrite: true` pointed at `overwrite`, `replace_first` and `replace_once` at `replace_all`, `skip_missing` at `create_missing`, and `ascending: true` at `descending`. An agent follows `retry` as the call that can succeed, so each of these flipped the caller's meaning. Spelling cannot tell a field from its opposite, and no list of opposites may decide it. So an unknown field gets no `retry` at all: the refusal names what to fix and the caller, who knows what it meant, corrects the call.
+
 For each unknown field the refusal applies one precedence, stated here once:
 
-1. Another typed tool declares the exact name: the refusal names those tools, three at most, then "and N more", and lists no candidates, because the tool answers the question.
-2. Otherwise `difflib.get_close_matches` over this tool's own declared field names gives the `candidates`, best first. The names are a closed set that the schema fixes, so this reads spelling and not meaning. With no close match the refusal lists the first five declared names.
+1. This tool's close spellings: `difflib.get_close_matches` over this tool's own declared field names, three at most, best first. The names are a closed set that the schema fixes, so this reads spelling and not meaning. The message names them first, and they come first in `candidates`.
+2. The other typed tools that declare the exact name: three at most, then "and N more". They follow the close spellings in the message.
+3. With neither, `candidates` lists this call's missing required fields first, then the tool's other fields in declared order, five at most. With other tools named and no close spelling, there are no `candidates`, because the tool answers the question.
 
-A retry is a third, narrower step on top of rule 2. It exists only when exactly one declared field is a close spelling, the call does not already supply it, and the moved call validates against the tool's own model. A close field that is a list takes the single value in a one-item list, which keeps `file` to `files` on `save_evidence`. `limt` to `limit` keeps its retry. A name with no close spelling (`dry_run`, `validate_only`, `page`, `offset`, `note`, `notes`, `id`) gets none.
+So `edit_record` given `id` lists `record` first, and `edit_plan_item` given `item` names `plan_item` as the nearest field and then add_record and add_plan_item as the tools that take `item`.
 
-The refusal travels as `retry_wire`, the field that carries the typed tool's retry arguments as they are, which `agent_refusal` places in `retry.arguments`. It bypasses `capabilities.active_spell_call` on purpose: that seam spells a grouped command's arguments, and the typed tool's own fields have no grouped-command spelling to translate into. This is also why the refusal is an exception to the `return-minimal-agent-replies` rules on naming at most three fields and on spelling every retry through that seam; the spec says so.
+The refusal bypasses `capabilities.active_spell_call` because it offers no call to spell. This is also why the refusal is an exception to the `return-minimal-agent-replies` rule on naming at most three fields: it names every missing field. The spec says so.
 
 ## Record key refusal
 

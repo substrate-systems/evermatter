@@ -14,7 +14,7 @@ Agents calling the public tools get stuck in retry loops that a better reply wou
 The decision: **a refusal names every problem in one reply and points to where a misplaced value belongs, a record key is refused before anything queues, and every Records and Planning write reply returns the id the next edit takes.**
 
 - A typed tool's argument refusal names every missing field, every unknown field and the first other error of each field, in the tool's own field names. The error code stays `MISSING_ARGUMENT` when fields are only missing and `INVALID_ARGUMENT` otherwise.
-- An unknown field that another typed tool declares under that exact name is named with those tools, three at most and then a count. Otherwise this tool's close spellings come first in `candidates`. A value's type never picks a field. A moved field rides in `retry` only when exactly one declared field is a close spelling, the call does not already supply it and the moved call validates, so `dry_run`, `validate_only`, `page`, `offset`, `note` and `id` get none. `retry` is the call that can succeed: it is absent unless the move supplies every missing required value.
+- An unknown field gets no `retry`, because a close spelling can be the opposite field (`no_overwrite` and `overwrite`, `ascending` and `descending`). The refusal names this tool's close spellings first, then the other typed tools that declare the exact name, three at most and then a count. With neither, `candidates` lists the missing required fields, then the other fields in declared order. A value's type never picks a field.
 - `edit_record` and `edit_plan_item` refuse a `record` or `plan_item` value shaped like a record key or another memory id (any UUID-form value) before the write queues, and say so. The check reads no page and no other string: a row id that no row carries yet, and any form that the commit binds, still queue. The stale-edit check stays.
 - `add_record`, `edit_record`, `add_plan_item` and `edit_plan_item` replies carry the row's `id` at its committed version. The stale-edit check on that id is unchanged.
 
@@ -27,7 +27,7 @@ The decision: **a refusal names every problem in one reply and points to where a
 
 ## Impact
 
-`src/exomem/public_surface.py` and `src/exomem/wire_refusal.py` (refusal formatting), the Records and Planning write receipts, and their tests. `src/exomem/public_tools.py` and `src/exomem/collection_refs.py` (the key refusal). Record identity binding at commit belongs to the keep-every-write-attempt change; this change adds only the key refusal.
+`src/exomem/public_surface.py` and `src/exomem/wire_refusal.py` (refusal formatting), the Records and Planning write receipts, and their tests. `src/exomem/public_tools.py` and `src/exomem/collection_refs.py` (the key refusal). Record identity binding at commit belongs to the keep-every-write-attempt change; this change adds only the key refusal. The published tool schemas and the tool-surface digest do not change: typed tools publish no output schema, so the added reply field `id` needs no connector refresh.
 
 This change also carries the plain-settings follow-ups that shipped on the same branch:
 
@@ -35,4 +35,4 @@ This change also carries the plain-settings follow-ups that shipped on the same 
 - An empty `memory_settings` reset counts as no reset, so the call shows the settings.
 - The context choices (prominence levels) have one source, and the route flag is required.
 - `read_instructions` answers every tool it lists.
-- `docs/prominence.md` names `memory_settings` as the MCP route to change the level. The published tool schemas and the tool-surface digest do not change: typed tools publish no output schema, so the added reply field `id` needs no connector refresh.
+- `docs/prominence.md` names `memory_settings` as the MCP route to change the level.
