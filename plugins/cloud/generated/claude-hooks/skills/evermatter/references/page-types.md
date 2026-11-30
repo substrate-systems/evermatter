@@ -581,7 +581,7 @@ registry; [vocabulary](vocabulary.md) covers saving a new type.
 
 A note that writes an Entity's title or alias gets a derived `mentions` link to the Entity. When the
 name is also an everyday word and those links point at the wrong thing, turn them off for that Entity:
-`edit_note(note=<the Entity page>, action="set_fields", fields={"name_mentions": "skip"})`. Only the
+`edit_note(note=<the Entity page>, action="set_fields", fields={"name_mentions": "skip"}, why="<why>")`. Only the
 exact value `skip` turns them off. Remove the field to bring the links back.
 
 ### People

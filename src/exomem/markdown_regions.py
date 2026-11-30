@@ -311,7 +311,7 @@ def table_header_spans(text: str) -> tuple[Span, ...]:
     starts, ends = line_bounds(text)
     return _merge([
         (starts[token.map[0]], ends[token.map[1] - 1])
-        for token in _BLOCK_PARSER.parse(text)
+        for token in _TABLE_PARSER.parse(text)
         if token.type == "thead_open" and token.map is not None
     ])
 
@@ -360,6 +360,8 @@ class LocalLink:
 # pay for that bookkeeping.
 _LINK_PARSER = MarkdownIt("commonmark")
 _BLOCK_PARSER = MarkdownIt("commonmark").enable("table")
+# Header rows are block structure, so the table reader skips the inline pass.
+_TABLE_PARSER = MarkdownIt("commonmark").enable("table").disable("inline")
 # These fixed markdown-it token kinds own inline or following block IDs.
 _INLINE_ID_BLOCKS = frozenset(("paragraph_open", "heading_open"))  # nosemgrep: ep-word-set -- parser protocol.
 _FOLLOWING_ID_BLOCKS = frozenset(("table_open", "fence", "code_block"))  # nosemgrep: ep-word-set -- parser protocol.

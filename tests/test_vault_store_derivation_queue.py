@@ -214,9 +214,7 @@ def queue_amber(store_writer, monkeypatch, raw=AMBER_TEXT):
         write.commit(store_writer, write.StoreChange(write.Origin.GOVERNED, "test", puts=(write.PagePut(AMBER, raw),)))
 
 
-def test_an_entity_page_that_sets_name_mentions_skip_loses_its_mentions_until_it_sets_it_back(  # noqa: F811
-    stored, writer, monkeypatch,
-):
+def test_an_entity_page_that_sets_name_mentions_skip_loses_its_mentions_until_it_sets_it_back(stored, writer, monkeypatch):  # noqa: F811, E501
     """Store mode: the field changes the Entity's names, so the name walk drops and restores its mentions."""
     name_amber_in_notes(writer, 3)
     skipped = AMBER_TEXT.replace(b"active\n", b"active\nname_mentions: skip\n")
