@@ -10,7 +10,13 @@ import json
 import sqlite3
 from pathlib import Path
 
-from exomem import commands, operation_entries, write_intake, write_intake_access, write_intake_capacity
+from exomem import (
+    commands,
+    operation_entries,
+    write_intake,
+    write_intake_access,
+    write_intake_capacity,
+)
 from exomem import write_intake_kept as kept
 from exomem.governance.principal import local_owner_principal
 
