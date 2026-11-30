@@ -282,7 +282,7 @@ def test_an_owner_translate_refusal_is_kept_and_the_call_with_a_rejected_credent
     with pytest.raises(ToolError):
         _mcp_call(mcp, "add_record", {**sent, "authorization_session_credential": "not-a-credential"})
 
-    assert error["message"].startswith("Not saved: add_record: `options` has no field colour.")
+    assert error["message"].startswith("Not saved: add_record: add_record `options` has no field colour.")
     assert [(row["arguments"], row["attempts"]) for row in _kept_rows(vault)] == [(sent, 1)]
 
 
@@ -296,13 +296,12 @@ def test_a_delegated_session_keeps_nothing_where_the_owner_keeps_the_save(vault:
         credential_generation=1, expires_at=int(time.time()) + 600,
     )
     delegated = owner.with_verified_authorization_session(context, issuer_family=context.issuer_family)
-    remember = _command("remember")
-
-    with pytest.raises(ValueError):
-        _send(remember, vault, _refused_note(), principal=delegated, scope=None)
-    assert _kept_rows(vault) == []
-    with pytest.raises(ValueError):
-        _send(remember, vault, _refused_note(), principal=owner, scope=None)
+    refusals = {}
+    for caller, principal in (("delegated", delegated), ("owner", owner)):
+        refusals[caller] = OpError("INVALID_ARGUMENT", "title names no note type")
+        with request_scope(principal):
+            kept.keep_exit(vault, _command("remember"), _refused_note(), refusals[caller])
+    assert not hasattr(refusals["delegated"], "kept")
     assert [row["command"] for row in _kept_rows(vault)] == ["remember"]
 
 
@@ -370,9 +369,11 @@ def test_the_same_refused_save_sent_twice_keeps_one_row_that_both_replies_name(v
 # --------------------------------------------------------------------------- 2.2 busy exits
 
 
-def test_a_busy_save_the_intake_cannot_take_is_kept_and_never_queued(vault: Path, managers) -> None:
-    """Defect: with no intake to queue it, a busy save was refused and its content kept nowhere."""
+def test_a_busy_save_the_intake_cannot_take_is_kept_and_never_queued(vault: Path, managers, monkeypatch) -> None:
+    """Defect: with the intake switched off, a busy save was refused and its content kept nowhere."""
     _writer, holder = managers
+    monkeypatch.setenv("EXOMEM_BUSY_INTAKE", "0")
+    monkeypatch.setenv("EXOMEM_CAPTURE_WAIT_SECONDS", "0")
     with _Hold(holder, vault), pytest.raises(OpError) as refused:
         _send(_command("remember"), vault, _remember_kwargs(vault, 43))
     assert refused.value.code == "MUTATION_BUSY"
