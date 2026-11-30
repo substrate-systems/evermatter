@@ -16,7 +16,8 @@ fused into one ranking. A natural-language query reaches pages that do not conta
   governance.
 - **Records and Planning rows are not in search.** Search finds a collection, not its items. For an
   event, a state or a planned item, use `query_records` or `query_plan_items`
-  ([Planning and Records](planning-records.md)). A search miss says nothing about a collection's rows.
+  ([Planning and Records](planning-records.md)). A search miss says nothing about a collection's rows. When a turn
+  names a collection, `recall_context` carries its newest rows in a `records` block, or a header with the call to run.
 - **A miss is not absence.** It means "not found in what I searched". Try adjacent terms, the vault
   scope, or `read_page` on a page you suspect. A refusal because the index is warming is not a miss.
 - **Filter-only lookups.** An empty query with `filters` lists the matching pages by recency.
