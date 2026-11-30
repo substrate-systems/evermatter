@@ -642,6 +642,7 @@ def _install_scope_schema(conn: sqlite3.Connection) -> None:
                  "seq DESC) WHERE alias_scope IS NOT NULL")
     conn.execute("CREATE INDEX intake_alias_retry_sequence ON intake_scoped_receipts(origin, alias_scope, seq DESC) "
                  "WHERE alias_scope IS NOT NULL")
+    # No reader here uses it now; the previous release queries INDEXED BY it, so a rollback still opens this store.
     conn.execute("CREATE INDEX intake_receipt_notice ON intake_scoped_receipts(receipt_scope) "
                  "WHERE state = 'failed' AND named_at IS NULL")
     conn.execute("CREATE INDEX intake_applied_retention ON intake_scoped_receipts(finished_at, seq) WHERE state = 'applied'")

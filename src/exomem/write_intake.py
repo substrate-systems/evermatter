@@ -3118,12 +3118,12 @@ def _plural(count: int, one: str, many: str) -> str:
     return one if count == 1 else many
 
 
-def _untitled_name(command: str) -> str:
-    """An untitled save, named by the tool that the serving surface lists for it, never the internal command."""
+def _listed_tool(command: str) -> str:
+    """The tool that the serving surface lists for a command, never the internal command name."""
     from . import capabilities
 
     tools = capabilities.active_tools(command, "write")
-    return f"untitled ({tools[0] if tools else capabilities.NO_LISTED_TOOL})"
+    return tools[0] if tools else capabilities.NO_LISTED_TOOL
 
 
 def _unsettled_sentence(names: list[str], own: int, own_failed: int, others: int, unmatched: int) -> str:
@@ -3242,10 +3242,10 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
     rows = (sorted(failed_rows, key=lambda row: -row["seq"]) + sorted(queued_rows, key=lambda row: row["seq"]))
     saves = [{"ref": ref_for(row["id"]), "state": row["state"],
               **({"title": row["title"]} if isinstance(row["title"], str) and row["title"].strip()
-                 else {"command": row["command"]})} for row in rows[:_UNSETTLED_LIMIT]]
+                 else {"command": _listed_tool(row["command"])})} for row in rows[:_UNSETTLED_LIMIT]]
     block: dict[str, Any] = {
         "state": "ready",
-        "summary": _unsettled_sentence([save.get("title") or _untitled_name(save["command"]) for save in saves], own,
+        "summary": _unsettled_sentence([save.get("title") or f"untitled ({save['command']})" for save in saves], own,
                                        own_failed, others, older_unresolved),
         "saves": saves,
         "queued": own_queued,
