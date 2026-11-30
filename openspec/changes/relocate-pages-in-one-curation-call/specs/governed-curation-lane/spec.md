@@ -253,9 +253,10 @@ on any other route, and a refusal that ends before the deadline, SHALL keep noth
 
 #### Scenario: A refusal that ended after the deadline is handed back once
 
-- **WHEN** a store-routed relocation is refused after the store stopped waiting
+- **WHEN** a store-routed relocation is refused after the store stopped waiting, whether by the
+  seal or by the corpus scan that found its review item empty
 - **THEN** the same relocation made again is refused with the same code and reason,
-  without preparing again
+  without preparing or scanning again
 - **AND** the call after that derives afresh
 
 #### Scenario: A refusal that its caller heard is derived afresh

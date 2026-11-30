@@ -310,6 +310,37 @@ def test_a_refusal_that_ends_after_the_store_stopped_waiting_is_handed_back_once
     assert fresh["sealed"] is True and len(scans) == 2, "the call after it was handed the refusal again"
 
 
+def test_an_empty_review_item_found_after_the_store_stopped_waiting_is_handed_back_once(
+    served, clock, monkeypatch  # noqa: F811
+) -> None:
+    """Failure caught: the refusal of the scan that chooses a review item's batch was dropped with
+    the preparation, so on a vault whose scan outlasts the window each repeat scanned the corpus
+    again and refused late again, while the pending text said that the call's progress is kept."""
+    ref, _scans = _pier_batch(served, monkeypatch, 3)
+    covered = curation._pages_of_review_item  # noqa: SLF001 -- the scan that chooses the batch
+    scanned: list[bool] = []
+
+    def empty_once_the_window_is_spent(*arguments, **keywords):
+        scanned.append(True)
+        if len(scanned) > 1:
+            return covered(*arguments, **keywords)
+        _spend_until(clock, -0.5)
+        return []
+
+    monkeypatch.setattr(curation, "_pages_of_review_item", empty_once_the_window_is_spent)
+
+    with pytest.raises(curation.CurationError) as first:
+        _relocate(served, clock, review_ref=ref)
+    with pytest.raises(curation.CurationError) as repeat:
+        _relocate(served, clock, review_ref=ref)
+    scans_for_the_repeat = len(scanned)
+    fresh = _relocate(served, clock, review_ref=ref)
+
+    assert first.value.code == repeat.value.code == "RELOCATE_REVIEW_ITEM_EMPTY"
+    assert scans_for_the_repeat == 1, "the repeat scanned the corpus again"
+    assert fresh["sealed"] is True and len(scanned) == 2, "the call after it was refused again"
+
+
 def test_a_refusal_that_ends_inside_the_pause_room_is_not_kept(
     served, clock, monkeypatch  # noqa: F811
 ) -> None:

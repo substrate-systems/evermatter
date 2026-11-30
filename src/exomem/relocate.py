@@ -183,8 +183,9 @@ def propose(
             # A page of the kept batch is gone or refused now: derive the call afresh.
             paused = None
             selected, refused = _select(root, _requested(root, pages, review_ref))
-    except Exception:
-        _drop_paused(root, preparation_key)
+    except Exception as error:
+        # The review item's scan can end in a refusal after the store stopped waiting: kept once.
+        _keep_refusal(root, preparation_key, error, answered_by)
         raise
     #: The Sources a leaf refused at preparation: each keeps its keys and is listed as refused.
     held_sources: set[str] = set()
