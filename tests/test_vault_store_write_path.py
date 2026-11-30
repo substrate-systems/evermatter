@@ -1189,6 +1189,30 @@ def test_a_note_bound_to_a_deleted_unresolved_source_resolves_once_its_claim_is_
     assert effective()[1] == frozenset({"health", "identity"})
 
 
+def test_a_note_created_through_the_file_door_inherits_the_class_of_the_source_it_cites(served, writer):  # noqa: F811
+    """Defect: the create door hands the lineage plan a cached page state, whose frontmatter lists are tuples,
+    and the plan read only lists, so the note bound no claim and inherited nothing from the Source it cited."""
+    from exomem import writer_lease
+    from exomem.governance.principal import library_scope
+    from exomem.vault_store import page_lifetimes, page_sensitivity
+
+    source, note_path = "Knowledge Base/Sources/Panel.md", "Knowledge Base/Notes/Panel summary.md"
+    write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "source", puts=(
+        write.PagePut(source, b"---\ntype: source\nsensitivity: [health]\n---\n# Panel\n"),)))
+    with library_scope():
+        derivation.drain(served, writer)
+        writer_lease.invoke_command(
+            next(command for command in commands.PRODUCT_COMMANDS if command.name == "manage_memory_file"),
+            served, operation="create", path=note_path,
+            content="---\ntype: note\nsources: ['[[Panel]]']\n---\n# Panel summary\n\nA reading.\n")
+        derivation.drain(served, writer)
+    with read.request_snapshot(served), read.snapshot(served) as view:
+        identity = page_lifetimes.by_path(view.connection, [note_path])[note_path].identity
+        proof = page_sensitivity.current(view.connection, [(note_path, identity)]).get((note_path, identity))
+
+    assert proof is not None and "health" in proof.classes.effective, proof
+
+
 def test_the_release_check_lists_a_page_waiting_for_its_classes_and_a_re_save_clears_it(served, writer):  # noqa: F811
     from exomem import doctor
     from exomem.governance.principal import library_scope

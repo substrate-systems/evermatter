@@ -15618,7 +15618,8 @@ def _frontmatter_links(value: Any) -> list[str]:
         return out
     if isinstance(value, str):
         out.extend(_links_from_string(value))
-    elif isinstance(value, list):
+    elif isinstance(value, list | tuple):
+        # A cached page state freezes its frontmatter, so a list arrives as a tuple.
         for item in value:
             out.extend(_frontmatter_links(item))
     elif isinstance(value, dict):

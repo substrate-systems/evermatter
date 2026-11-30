@@ -61,9 +61,12 @@ class DefinitionsSelection:
     def __init__(
         self, root: Path, subjects: tuple[str, ...], *,
         configured: Callable[[], dict[str, Any] | None] | None = None,
+        server_side: bool = False,
     ) -> None:
         self._root = Path(root)
         self._subjects = subjects
+        # Server state, such as a page's classes, reads the definitions whoever derives it (`registry.load`).
+        self._server_side = server_side
         self._selected: dict[tuple[str, str | None], tuple[RegistrySpec, Snapshot] | RegistryError] = {}
         self._configured = configured
 
@@ -80,7 +83,8 @@ class DefinitionsSelection:
                 spec = select(
                     self._root, registry_spec(subject), scope, configured=self.configuration,
                 )
-                outcome = (spec, registry.load(spec, self._root, configured=self.configuration))
+                outcome = (spec, registry.load(spec, self._root, configured=self.configuration,
+                                               server_side=self._server_side))
             except RegistryError as error:
                 outcome = error
             self._selected[(subject, scope)] = outcome

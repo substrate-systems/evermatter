@@ -176,7 +176,7 @@ def disclosure(vault_root: Path, rel_path: str | None) -> dict[str, Any]:
 def classes_of(frontmatter: Mapping[str, object]) -> tuple[str, ...]:
     """The classes a page records, exactly as stored; none for a page that has no `sensitivity` field."""
     value = frontmatter.get(FIELD)
-    return tuple(str(item) for item in value) if isinstance(value, list) else ()
+    return tuple(str(item) for item in value) if isinstance(value, list | tuple) else ()  # a cached state freezes lists
 
 
 def stored_report(

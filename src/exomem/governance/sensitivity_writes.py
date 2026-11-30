@@ -134,7 +134,7 @@ def holds_classes(root: Path, rel: str, frontmatter: dict, content_hash: str | N
 
     def listed(field: str) -> set[str]:
         value = frontmatter.get(field)
-        return {item for item in value if isinstance(item, str)} if isinstance(value, list) else set()
+        return {item for item in value if isinstance(item, str)} if isinstance(value, list | tuple) else set()
 
     mask = listed(sensitivity_classes.MASK_FIELD)
     if listed(sensitivity_classes.FIELD) or listed(page_fields.INHERITED_SENSITIVITY_FIELD) - mask:

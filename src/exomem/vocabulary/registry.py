@@ -438,8 +438,14 @@ def _build(spec: RegistrySpec, text: str | None) -> Snapshot:
 def load(
     spec: RegistrySpec, vault_root: Path | None, *,
     configured: Callable[[], dict[str, Any] | None] | None = None,
+    server_side: bool = False,
 ) -> Snapshot:
-    """The current snapshot of one registry for one vault (pack only without a vault)."""
+    """The current snapshot of one registry for one vault (pack only without a vault).
+
+    `server_side` rechecks the instance's binding but not the caller's admission. It is for server state whose
+    disclosure is decided where it is served. A release decision reads such state, so an admitted read there
+    would decide its own release again without end.
+    """
     if vault_root is None:
         return _pack_only(spec)
     from .. import registry_history, vault
@@ -448,7 +454,10 @@ def load(
     if spec.binding_revision is None and spec.instance_id == PUBLIC_INSTANCE:
         spec = instances.select(Path(vault_root), spec, configured=configured)
     if spec.binding_revision is not None:
-        instances.recheck(Path(vault_root), spec, configured=configured)
+        if server_side:
+            instances.recheck_binding(Path(vault_root), spec, configured=configured)
+        else:
+            instances.recheck(Path(vault_root), spec, configured=configured)
     root = Path(vault_root)
     path = spec.overlay(root)
     key = _cache_key(vault_root, spec)

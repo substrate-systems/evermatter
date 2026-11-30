@@ -58,9 +58,14 @@ def active(root: Path) -> bool:
 
 def carry(
     root: Path, writes: Sequence[vault.PlannedWrite], *, deletes: Sequence[str] = (),
-    moves: Sequence[tuple[str, str]] = (),
+    moves: Sequence[tuple[str, str]] = (), sealed: frozenset[str] = frozenset(),
 ) -> Carried:
-    """Plan a store batch and add each authored page's missing floor classes to its planned bytes."""
+    """Plan a store batch and add each authored page's missing floor classes to its planned bytes.
+
+    A page in `sealed` keeps its bytes: a vocabulary auxiliary manifest binds them, and its derived history is
+    built from them. Its citations still bind, so it inherits the classes through them once derived, and a
+    class policy withholds it until then; the floor joins its bytes at its next unsealed write.
+    """
     out = list(writes)
     pages = {}
     for index, write in enumerate(out):
@@ -70,7 +75,7 @@ def carry(
     plan, amended = plan_and_amend(root, {rel: out[index].content for index, rel in pages.items()},
                                    deletes=deletes, moves=moves)
     for index, rel in pages.items():
-        if rel in amended:
+        if rel in amended and rel not in sealed:
             out[index] = replace(out[index], content=amended[rel])
     return Carried(out, plan)
 

@@ -34,7 +34,7 @@ def seed_or_carry(
     """
     if not paths:
         return
-    selected = selection or instances.DefinitionsSelection(root, ("categories", "relations"))
+    selected = selection or instances.DefinitionsSelection(root, ("categories", "relations"), server_side=True)
     graph = [path for path in paths if epistemic_graph._is_graph_page(path)]
     for start in range(0, len(graph), derivation.BATCH_PAGES):
         batch = graph[start:start + derivation.BATCH_PAGES]

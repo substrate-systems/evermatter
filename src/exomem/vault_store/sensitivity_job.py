@@ -156,7 +156,7 @@ class Runner:
         pages: dict[str, sensitivity_flow.Page] = {}
         bindings: list[lineage_bindings.Binding] = []
         targets: dict[str, None] = {}
-        selection = instances.DefinitionsSelection(writer.root, ("categories", "relations"))
+        selection = instances.DefinitionsSelection(writer.root, ("categories", "relations"), server_side=True)
         identities = iter(members)
         while (batch := list(islice(identities, max(1, derivation.BATCH_PAGES // 2)))):
             with _pinned(writer) as conn:

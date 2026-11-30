@@ -102,9 +102,13 @@ def test_a_page_citing_a_class_withheld_source_inherits_nothing_and_answers_as_o
     assert created["withheld"].get("path") == paths["withheld"], created["withheld"]
     assert "__error__" not in created["withheld"] and "refusal" not in created["withheld"], created["withheld"]
     assert "A plain field note." in json.dumps(reads["withheld"]), reads["withheld"]
+    for read_answer in reads.values():
+        for own in ("id", "mtime", "content_hash"):  # Each page's own identity, time and bytes.
+            read_answer.pop(own, None)
     assert _without(reads["withheld"], paths["withheld"], cited["withheld"]) == _without(
         reads["missing"], paths["missing"], cited["missing"])
     with read.request_snapshot(served), read.snapshot(served) as view:
         stamps = page_lifetimes.by_path(view.connection, list(paths.values()))
         proofs = page_sensitivity.current(view.connection, [(path, stamps[path].identity) for path in paths.values()])
-    assert {path: proof.classes.effective for path, proof in proofs.items()} == {path: frozenset() for path in paths.values()}
+    assert {path: proof.classes.effective for (path, _identity), proof in proofs.items()} == {
+        path: frozenset() for path in paths.values()}

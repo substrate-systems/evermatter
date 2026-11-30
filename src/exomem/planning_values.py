@@ -215,7 +215,7 @@ class PlanningValues:
             try:
                 spec = instances.select(self.root, SPEC)
                 if self.server_side or admission_refusal(self.root, spec) is None:
-                    snapshot = registry.load(spec, self.root)
+                    snapshot = registry.load(spec, self.root, server_side=self.server_side)
                     self._snapshot = None if snapshot.findings else snapshot
             except registry.RegistryError:
                 self._snapshot = None

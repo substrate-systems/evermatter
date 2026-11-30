@@ -34,14 +34,21 @@ def key(reference: str) -> str:
 
 def claims(state: semantic_index.SemanticParentIndexState, definitions) -> frozenset[str]:
     """Every claim key the page image holds under the page's selected definitions."""
+    return frozenset(spellings(state, definitions))
+
+
+def spellings(state: semantic_index.SemanticParentIndexState, definitions) -> dict[str, str]:
+    """Each claim key the page image holds, with the reference as the page writes it.
+
+    A key is casefolded, so it compares claims; only the written reference resolves a path-form link exactly.
+    """
     fields = state.frontmatter
     registry = definitions.snapshots["relations"].typed
-    found = {
-        key(link)
-        for field, binding in registry.frontmatter_fields().items()
-        if binding.direction == "forward" and registry.has(binding.relation, INHERITS)
-        for link in epistemic_graph._frontmatter_links(fields.get(field))
-    }
+    found: dict[str, str] = {}
+    for field, binding in registry.frontmatter_fields().items():
+        if binding.direction == "forward" and registry.has(binding.relation, INHERITS):
+            for link in epistemic_graph._frontmatter_links(fields.get(field)):
+                found.setdefault(key(link), link)
     selected = semantic_index.interpret_admitted_parent(state, definitions)
     authored = chain(
         selected.document.note_relations, chain.from_iterable(unit.relations for unit in selected.document.units),
@@ -49,9 +56,9 @@ def claims(state: semantic_index.SemanticParentIndexState, definitions) -> froze
     for relation in authored:
         resolved = registry.resolve(relation.kind, origin="semantic_relation")
         if relation.target and registry.has(resolved.canonical or "", INHERITS):
-            found.add(key(relation.target))
-    found.discard("")
-    return frozenset(found)
+            found.setdefault(key(relation.target), relation.target)
+    found.pop("", None)
+    return found
 
 
 def rule(registry) -> dict[str, list]:
@@ -74,7 +81,7 @@ def rule_digest(root) -> str:
     """
     from ..vocabulary import instances
 
-    selection = instances.DefinitionsSelection(root, ("relations",))
+    selection = instances.DefinitionsSelection(root, ("relations",), server_side=True)
     try:
         document = selection.configuration()
     except instances.AssignmentRequired:

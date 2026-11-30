@@ -114,7 +114,7 @@ def plan(
     if not tx.in_transaction:
         raise ValueError("A lineage plan reads one pinned store snapshot.")
     moves = dict(moves or {})
-    selected = selection or instances.DefinitionsSelection(root, ("categories", "relations"))
+    selected = selection or instances.DefinitionsSelection(root, ("categories", "relations"), server_side=True)
     graph = [write for write in writes if epistemic_graph._is_graph_page(write.path)]
     held = page_lifetimes.by_path(tx, [*(write.moved_from or write.path for write in graph), *removed])
     reads: dict[str, page_lifetimes.Lifetime] = {
@@ -128,11 +128,12 @@ def plan(
         return old is not None and old == new
 
     resolved: dict[str, str | None] = {}
+    spelled: dict[str, str] = {}  # claim key: the reference as a page writes it
 
     def target_of(claim: str) -> str | None:
         if claim not in resolved:
             # The snapshot predates the batch's moves: a page is still held at the path it moves from.
-            path = _held_path(visibility, moves, claim)
+            path = _held_path(visibility, moves, spelled.get(claim, claim))
             resolved[claim] = None
             if path is not None and visibility.readable(path):
                 page = page_lifetimes.by_path(tx, [path]).get(path)
@@ -145,12 +146,12 @@ def plan(
     for write in graph:
         identity = identity_of[write.path]
         after_state = semantic_index.current_parent_index_state(root, write.path, source=write.after)
-        after_claims = _claims(after_state, selected)
+        after_claims = _claims(after_state, selected, spelled)
         before_claims = frozenset()
         before_front: Mapping[str, object] = {}
         if write.before is not None:
             before_state = semantic_index.current_parent_index_state(root, write.path, source=write.before)
-            before_claims = _claims(before_state, selected)
+            before_claims = _claims(before_state, selected, spelled)
             before_front = before_state.frontmatter
         bound = live.get(identity, {}) if identity else {}
         floor_before, floor_after = _floor(before_front), _floor(after_state.frontmatter)
@@ -164,7 +165,7 @@ def plan(
         if identity is not None:
             if mechanical:
                 for claim in after_claims - before_claims:
-                    target = _identity_for(tx, visibility, moves, claim)
+                    target = _identity_for(tx, visibility, moves, spelled.get(claim, claim))
                     old = next((key for key in before_claims - after_claims if bound.get(key) == target), None)
                     if old is not None and target is not None:
                         rekeys.append(lineage_bindings.Change(lineage_bindings.Binding(identity, old, target), True))
@@ -253,17 +254,25 @@ class _Absent:
 _NONE = _Absent()
 
 
-def _claims(state: semantic_index.SemanticParentIndexState, selection: instances.DefinitionsSelection) -> frozenset[str]:
+def _claims(state: semantic_index.SemanticParentIndexState, selection: instances.DefinitionsSelection,
+            spelled: dict[str, str]) -> frozenset[str]:
+    """The page image's claim keys; each key's written reference goes into `spelled`, which resolves it."""
     try:
         definitions = selection.page_definitions(state.path, dict(state.frontmatter))
     except (OSError, ValueError):
+        # No claim is bound, so derivation, which reads the same definitions, finds the page claimed and unbound
+        # or unreadable and leaves it unresolved: a class policy withholds it until a write binds its claims.
         return frozenset()
-    return lineage_claims.claims(state, definitions)
+    found = lineage_claims.spellings(state, definitions)
+    for claim, written in found.items():
+        spelled.setdefault(claim, written)
+    return frozenset(found)
 
 
 def _listed(front: Mapping[str, object], name: str) -> frozenset[str]:
     value = front.get(name)
-    return frozenset(item for item in value if isinstance(item, str)) if isinstance(value, list) else frozenset()
+    # A cached page state freezes its frontmatter, so a list arrives as a tuple.
+    return frozenset(item for item in value if isinstance(item, str)) if isinstance(value, list | tuple) else frozenset()
 
 
 def _floor(front: Mapping[str, object]) -> frozenset[str]:

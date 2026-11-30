@@ -621,7 +621,7 @@ def _apply_claim_rule(root: Path, writer: CollectionWriter) -> None:
     from ..vocabulary import instances
     from . import lineage_claims
 
-    dependency = instances.DefinitionsSelection(root, ("relations",)).dependency()
+    dependency = instances.DefinitionsSelection(root, ("relations",), server_side=True).dependency()
     known = _CLAIM_RULES.get(root)
     digest = known[1] if known is not None and known[0] == dependency else lineage_claims.rule_digest(root)
     _CLAIM_RULES[root] = (dependency, digest)

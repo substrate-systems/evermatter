@@ -1528,9 +1528,6 @@ def load(vault_root: Path) -> Policy:
     return policy
 
 
-_VALIDATING_CLASSES: ContextVar[frozenset[str]] = ContextVar("validating_classes", default=frozenset())
-
-
 def _policy_for_vault(vault_root: Path, compiled: Policy) -> Policy:
     """Check whether the vault can enforce the compiled class selectors."""
     if not compiled.sensitivity_scopes:
@@ -1543,18 +1540,10 @@ def _policy_for_vault(vault_root: Path, compiled: Policy) -> Policy:
             "SENSITIVITY_STORE_REQUIRED", compiled.sensitivity_scopes[0].source,
             "Set up the canonical vault store to use sensitivity selectors.",
         ),))
-    key = str(Path(vault_root).resolve())
-    validating = _VALIDATING_CLASSES.get()
-    if key in validating:
-        # Reading the class registry of an armed vault decides the overlay's release, which loads this
-        # policy again. That nested decision reads only paths, so it gets the selectors unchecked; `load`
-        # checks them again on every call, so no caller keeps the unchecked policy.
-        return compiled
-    token = _VALIDATING_CLASSES.set(validating | {key})
-    try:
-        registered = set(sensitivity_classes.active_keys(vault_root))
-    finally:
-        _VALIDATING_CLASSES.reset(token)
+    # The classes a vault registers are the policy's own input, whoever loads it, so the read skips the
+    # caller's admission; an admitted read would decide the registry's release through this policy again.
+    registered = {entry.key for entry in registry.load(
+        sensitivity_classes.SPEC, vault_root, server_side=True).active}
     unknown = tuple(_finding(
         sensitivity_classes.UNKNOWN_CODE, f"{scope.source}:{sensitivity_classes.FIELD}",
         f"Register these sensitivity classes first: {', '.join(sorted(set(scope.sensitivity) - registered))}.",

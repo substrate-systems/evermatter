@@ -456,10 +456,12 @@ def _commit(
     carried = None
     if lineage_carry.active(root):
         # Before the access gates, so validation judges the bytes the commit writes.
+        manifests = vocabulary_auxiliaries if isinstance(vocabulary_auxiliaries, tuple) else (vocabulary_auxiliaries,)
         carried = lineage_carry.carry(
             root, writes,
             deletes=[page.rel for page in (lifecycle.deletes if lifecycle is not None else ())],
             moves=[(move.src, move.dst) for move in (lifecycle.moves if lifecycle is not None else ())],
+            sealed=frozenset(getattr(manifest, "primary_path", None) for manifest in manifests) - {None},
         )
         writes[:] = carried.writes
     _validate(root, writes, vocabulary_auxiliaries, final=False)
