@@ -1199,7 +1199,7 @@ A Cloud cell SHALL keep refused saves, redeem them through their reference and s
 
 ### Requirement: An accepted save has a durable receipt before dispatch
 
-The service SHALL persist a covered save and its resume inputs before it reports the save accepted. With the synchronous answer on, an interactive save answers applied, refused or busy within the budget instead. Heavy work and early receipts mode SHALL return a pollable reference. A Source batch file SHALL stay outside acceptance until the service can retain it. For a save reported accepted, a refusal that reads vault state SHALL come from the replay, except the declared value refusal.
+The service SHALL persist a covered save and its resume inputs before it reports the save accepted. With the synchronous answer on, an interactive save answers applied, refused or busy within the budget instead. Heavy work and early receipts mode SHALL return a pollable reference. A Source batch file SHALL stay outside acceptance until the service can retain it. For a save reported accepted, a refusal that reads vault state SHALL come from the replay, except the declared value refusal and the snapshot checks.
 
 #### Scenario: The store cannot take an interactive write
 
