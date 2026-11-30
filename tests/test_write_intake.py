@@ -2474,8 +2474,8 @@ def test_a_failed_sources_kept_file_refuses_an_over_cap_save_until_it_is_dismiss
                     }, principal=caller, scope=retry, injected=(schema_module.load_source_schema(vault),))
             except OpError as error:
                 # While the drainer starts and enrolls its capacity accounting, the queue answers that it cannot
-                # check yet; a client retries those, and only those.
-                unchecked = error.code == "QUEUED_WRITE_STATUS_UNAVAILABLE" or (
+                # check yet or that its store is busy; a client retries those, and only those.
+                unchecked = error.code in ("QUEUED_WRITE_STATUS_UNAVAILABLE", "MUTATION_BUSY") or (
                     error.details.get("cause") == "write_intake_capacity_unavailable")
                 if not unchecked or time.monotonic() > deadline:
                     raise
@@ -4937,12 +4937,12 @@ def test_an_uncertain_replay_marks_its_identity_and_waits_for_proof_before_anoth
                           details={"committed": None})
         return real_invoke(*args, **kwargs)
 
-    def observing_requeue(root, claim, code):
+    def observing_requeue(root, claim, code, **kwargs):
         with write_intake._store(root, mode="read") as reader:
             marked_at_requeue.append(
                 reader.execute("SELECT commit_reached FROM intake WHERE id = ?", (claim.id,)).fetchone()[0]
             )
-        return real_requeue(root, claim, code)
+        return real_requeue(root, claim, code, **kwargs)
 
     def install() -> None:
         monkeypatch.setattr(writer_lease, "invoke_command", acknowledgement_pending_once)
