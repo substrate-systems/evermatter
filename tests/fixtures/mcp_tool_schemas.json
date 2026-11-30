@@ -171,7 +171,7 @@
         },
         "effective_at": {
           "type": "string",
-          "description": "When the values took effect: a date or an RFC 3339 instant, not after now. Omit for now."
+          "description": "When the values took effect: a date or a dated time, not after now. Omit for now."
         },
         "sensitivity": {
           "items": {
@@ -672,11 +672,11 @@
         },
         "effective_at": {
           "type": "string",
-          "description": "When the values took effect: a date or an RFC 3339 instant, not after now. Omit for now."
+          "description": "When the values took effect: a date or a dated time, not after now. Omit for now."
         },
         "options": {
           "type": "object",
-          "description": "Rare settings: new_fields; corrects, the timeline.transition_id of a write to correct."
+          "description": "Rare settings: new_fields; corrects, the transition id in the reply of a write to correct."
         },
         "detail": {
           "enum": [

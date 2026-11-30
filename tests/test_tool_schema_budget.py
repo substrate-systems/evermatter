@@ -98,9 +98,9 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # (speak-plainly-to-agents) — the only growth the design's budget decision allows.
 # `effective_at` on `add_record` and `edit_record`, when the written values took effect, `corrects` in
 # `edit_record.options`, which names the earlier write that an edit corrects, and `query_records.timeline`, one field's
-# values over effective time, added 364 B (record-value-timeline): the wire measures 33,940 B, the three ceilings
-# rise to 1,500 B, 1,040 B and 1,310 B, and the total to 33,940 B.
-TOTAL_BUDGET = 33_400 + 176 + 364
+# values over effective time, added 456 B (record-value-timeline): the wire measures 33,930 B, the three ceilings
+# rise to 1,500 B, 1,040 B and 1,310 B, and the total, which left 102 B unused before, rises 354 B to 33,930 B.
+TOTAL_BUDGET = 33_400 + 176 + 354
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {

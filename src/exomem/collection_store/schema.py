@@ -1426,8 +1426,8 @@ def _add_timeline_facts(conn: sqlite3.Connection) -> None:
       UNIQUE(collection_id,field_path)
     ) STRICT""")
     # Times are UTC microseconds since the Unix epoch; end_at is NULL while a span is current. prior_tag,
-    # prior_key and prior_start_at hold the value and start of the span before, NULL for a row's first span, so
-    # a read that merges a caller's hidden links decides each entry in place.
+    # prior_key and prior_start_at hold the value and start of the span before for a link field, NULL for a row's
+    # first span and for every other field, so a read that merges a caller's hidden links decides each entry in place.
     conn.execute("""CREATE TABLE field_spans(
       field_key INTEGER NOT NULL,
       value_tag INTEGER NOT NULL,

@@ -944,7 +944,7 @@ def _spell_collection_list(arguments: Mapping[str, Any]) -> dict[str, Any] | Non
     return None if arguments.get("collection") is not None else {}
 
 
-_EFFECTIVE_AT = "When the values took effect: a date or an RFC 3339 instant, not after now. Omit for now."
+_EFFECTIVE_AT = "When the values took effect: a date or a dated time, not after now. Omit for now."
 
 
 class NewCollection(Wire):
@@ -1004,7 +1004,7 @@ class EditRecord(Wire):
     )
     effective_at: str | None = Field(default=None, description=_EFFECTIVE_AT)
     options: dict[str, Any] | None = Field(
-        default=None, description="Rare settings: new_fields; corrects, the timeline.transition_id of a write to correct.")
+        default=None, description="Rare settings: new_fields; corrects, the transition id in the reply of a write to correct.")
     detail: Detail | None = _DETAIL
 
 

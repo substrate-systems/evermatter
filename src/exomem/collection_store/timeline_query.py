@@ -254,6 +254,15 @@ def _decider(request: Request, readable, shown) -> Callable[[int, str], bool]:
     return decide
 
 
+def _within(deadline) -> None:
+    """Stop a read that has spent its Records budget deciding links, naming what makes it cheaper."""
+    if (expired := deadline.expired()) is not None:
+        refusal = runtime.records_refusal(expired, deadline)
+        refusal.details["remediation"] = ("This read checks access to every page its links name. Select fewer rows "
+                                          "with filters, or narrow from and to.")
+        raise refusal
+
+
 class _Shown:
     """A link field's values as the caller sees them: a link the caller may not follow reads as absent.
 
@@ -275,11 +284,7 @@ class _Shown:
     def value(self, value: Any) -> Any:
         if self.links is None or type(value) is not str:
             return value
-        if (expired := self.deadline.expired()) is not None:
-            refusal = runtime.records_refusal(expired, self.deadline)
-            refusal.details["remediation"] = ("This read checks access to every page its links name. Select fewer "
-                                              "rows with filters, or ask for a shorter period.")
-            raise refusal
+        _within(self.deadline)
         return value if self.links({self.field: value}).get(self.field) is not None else timeline.MISSING
 
 
@@ -384,7 +389,7 @@ def _scanned(writer, manifest, filters, strings: frozenset[str]) -> list[int] | 
 
 
 def _selection(writer, manifest, filters, released: Callable[[int, str], bool], snapshot: str,
-               links) -> tuple[list[tuple[int, int]], bool]:
+               links, deadline) -> tuple[list[tuple[int, int]], bool]:
     """(row_id, row_version) of each current row the caller may read that `filters` select, by row id, and
     whether they are every current row of the collection.
 
@@ -411,6 +416,8 @@ def _selection(writer, manifest, filters, released: Callable[[int, str], bool], 
     versions = dict(rows)
     kept = []
     for offset in range(0, len(rows), _SELECT_BATCH):
+        # Reading a link value decides its page's access, so each batch spends the read's budget.
+        _within(deadline)
         for item, values in _current(writer, manifest, [row for row, _ in rows[offset:offset + _SELECT_BATCH]],
                                      snapshot, links):
             if all(match(values, predicate, as_string=as_string) for predicate, as_string in checks):
@@ -456,7 +463,18 @@ def _provenance(writer, spans: list[tuple[int, timeline.Span]]) -> tuple[dict[in
 
 def read(writer, readable, request: Request, *, filters=None, columns=None, descending=False, limit=None,
          continuation=None) -> dict[str, Any]:
-    """The page of spans that answers `request`, bound to the caller's snapshot of the collection."""
+    """The page of spans that answers `request`, bound to the caller's snapshot of the collection.
+
+    One Records deadline covers the whole read, so the query engine's selection and every link decision share it.
+    """
+    deadline = runtime.current_deadline() or runtime.Deadline(runtime.QueryLimits(profile="records").timeout_ms)
+    with runtime.deadline_scope(deadline):
+        return _read(writer, readable, request, deadline, filters=filters, columns=columns, descending=descending,
+                     limit=limit, continuation=continuation)
+
+
+def _read(writer, readable, request: Request, deadline, *, filters, columns, descending, limit,
+          continuation) -> dict[str, Any]:
     from .. import record_governance
 
     operation, conn, cid = writer._operation, writer.connection, readable.collection_id
@@ -476,9 +494,8 @@ def read(writer, readable, request: Request, *, filters=None, columns=None, desc
                 "descending": bool(descending), "limit": limit}
     offset = record_formats._continuation_offset(continuation, readable, snapshot, identity)
     links, linked = _links(writer, readable, request.field, filters, columns)
-    shown = _Shown(request.field, links if kind == "link" else None,
-                   runtime.current_deadline() or runtime.Deadline(runtime.QueryLimits(profile="records").timeout_ms))
-    rows, every = _selection(writer, readable, filters, released, snapshot, links)
+    shown = _Shown(request.field, links if kind == "link" else None, deadline)
+    rows, every = _selection(writer, readable, filters, released, snapshot, links, deadline)
     decide = _decider(request, readable, shown)
     # An owner may open every page, so it reads each change as it was made; only another caller's hidden links merge.
     from ..governance import raw_protection
