@@ -79,8 +79,11 @@ _PENDING_REFS_CAP = 5
 _PENDING_READ_SECONDS = 0.05
 
 #: Refusals that prove nothing committed because the boundary or the store was
-#: busy. Closed protocol codes: only these turn into a queued receipt.
-ACCEPTED_REFUSALS = frozenset({"MUTATION_BUSY", "MUTATION_WARMING", "COLLECTION_STORE_BUSY"})  # nosemgrep: ep-word-set -- closed public error codes of the mutation protocol.
+#: busy, or because another write moved what the call prepared. Closed protocol
+#: codes: only these turn into a queued receipt.
+ACCEPTED_REFUSALS = frozenset({  # nosemgrep: ep-word-set -- closed public error codes of the mutation protocol.
+    "MUTATION_BUSY", "MUTATION_WARMING", "COLLECTION_STORE_BUSY", "COLLECTION_STORE_BASIS_MOVED",
+})
 #: Replay outcomes that are not final: the drainer tries the same identity again
 #: later. An outcome-unknown or acknowledgement-pending replay resolves on a
 #: same-identity retry, which the idempotency store answers.

@@ -171,7 +171,7 @@ class DependencyPlan:
         for value in self.native.values:
             key = value.projection_path, value.token if value.slot != "offline" else None, value.slot
             if key in self.native_by_key and self.native_by_key[key] != value:
-                raise connection.CollectionStoreError("COLLECTION_STORE_INPUT_CHANGED", "native preparation changed during observation")
+                raise connection.basis_moved("native preparation changed during observation")
             self.native_by_key[key] = value
 
     @property
@@ -316,11 +316,12 @@ def _bulk_plan(writer, prepared, arguments):
         row, actual, _ = writer._collection(manifest.collection_id, facade_profile="records")
         writer._rows_writable(actual, "bulk_upsert")
         identity = views.store_identity(writer.connection)
-        if (identity != prepared.store_identity or writer._container(row) != prepared.before_hash
-                or actual.manifest_version != manifest.manifest_version):
-            raise connection.CollectionStoreError("COLLECTION_STORE_INPUT_CHANGED", "bulk candidate basis changed")
+        if identity != prepared.store_identity:
+            raise connection.CollectionStoreError("COLLECTION_STORE_INPUT_CHANGED", "bulk store instance changed")
+        if writer._container(row) != prepared.before_hash or actual.manifest_version != manifest.manifest_version:
+            raise connection.basis_moved("bulk candidate basis changed")
         if effective and any(not writer._operation.allows_file(path) for path in prepared.source_guards):
-            raise connection.CollectionStoreError("COLLECTION_STORE_INPUT_CHANGED", "bulk source authorization changed")
+            raise connection.basis_moved("bulk source authorization changed")
         requested = [(value.before_row_id, value.before_version) for value in inputs if value.before_row_id is not None]
         references.extend(value[0] for value in writer.connection.execute(
             "SELECT b.canonical_ref FROM json_each(?) r CROSS JOIN version_source_bindings b "
@@ -575,7 +576,7 @@ def _commit_record(root, method, collection, arguments, prepared, plan):
     record_inputs.recheck_native(writer, prepared)
     fresh = _observe_dependencies(root, selected, prepared)
     if _own_basis(fresh, prepared) != _own_basis(plan, prepared):
-        raise connection.CollectionStoreError("COLLECTION_STORE_INPUT_CHANGED", "record dependency basis changed")
+        raise connection.basis_moved("record dependency basis changed")
     # The final observation replaces preparation's: the leaf keeps in place any view bytes that differ from it.
     return _publish(root, method, collection, arguments, fresh, prepared)
 
