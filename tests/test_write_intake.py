@@ -1222,50 +1222,76 @@ def test_a_resend_of_a_save_that_gave_up_with_an_unknown_commit_returns_its_fail
     assert len(attempts) == tried
 
 
-def test_a_service_stop_longer_than_the_head_wait_does_not_end_the_head_save(
+def test_a_resent_give_up_queues_behind_a_save_accepted_after_it(
     vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Defect: the head wait counted the hours the service was stopped, so a save that met one busy
-    refusal before a sleep failed on its first refusal after the restart."""
+    """Defect: a resent give-up took back its old place at the head, ahead of saves accepted after it, and could
+    hold them for another whole head wait."""
+    _writer, holder = managers
+    observation, ref, _failed, _attempts = _observation_that_gives_up_at_the_head(
+        vault, holder, monkeypatch, "COLLECTION_STORE_BUSY", False)
+    applied, attempt = [], write_intake.invoke_in_background
+
+    def record_order(principal, descriptor, command, *args, **kwargs):
+        result = attempt(principal, descriptor, command, *args, **kwargs)
+        applied.append(command.name)
+        return result
+
+    monkeypatch.setattr(write_intake, "invoke_in_background", record_order)
+    paused = threading.Event()
+    paused.set()
+    claim_head = write_intake._claim_head
+    monkeypatch.setattr(write_intake, "_claim_head", lambda root: 0.05 if paused.is_set() else claim_head(root))
+    with _Hold(holder, vault):
+        later = _send(_command("remember"), vault, _remember_kwargs(vault, 43), scope="principal:session-b")
+    resent = _send(_command("observe_memory"), vault, observation)
+    assert (later["state"], resent["state"], resent["queued_write"]["ref"]) == ("queued", "queued", ref)
+    paused.clear()
+    _wait_for_state(vault, ref, "applied")
+    _wait_for_state(vault, later["queued_write"]["ref"], "applied")
+    assert applied == ["remember", "observe_memory"]
+
+
+def test_neither_downtime_nor_a_machine_sleep_counts_toward_the_head_wait(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Defect: the head wait read the wall clock, so a save held before a stop, or before the machine slept,
+    for longer than the wait failed on its next busy refusal."""
     _writer, holder = managers
     monkeypatch.setenv("EXOMEM_WRITE_INTAKE_HEAD_WAIT_SECONDS", "60")
+    # A stop or a sleep moves the wall clock past the head wait; the monotonic clock does not move.
+    wall, skipped = time.time, [0.0]
+    monkeypatch.setattr(time, "time", lambda: wall() + skipped[0])
     real_invoke = write_intake.invoke_in_background
-    restarted, refused_after_restart = threading.Event(), threading.Event()
+    held_before_stop, restarted, refused_after_restart = threading.Event(), threading.Event(), []
 
-    def busy_until_one_refusal_after_the_restart(principal, descriptor, command, *args, **kwargs):
-        if command.name == "observe_memory" and not refused_after_restart.is_set():
-            if restarted.is_set():
-                refused_after_restart.set()
+    def busy_until_two_refusals_after_the_restart(principal, descriptor, command, *args, **kwargs):
+        if command.name == "observe_memory" and len(refused_after_restart) < 2:
+            if not restarted.is_set():
+                held_before_stop.set()
+            else:
+                refused_after_restart.append(True)
+                if len(refused_after_restart) == 2:
+                    skipped[0] += 120  # the machine sleeps for twice the head wait while the service runs
             raise OpError("COLLECTION_STORE_BUSY", "the collection store is busy", "Retry shortly.",
                           details={"committed": False, "status": "retryable"})
         return real_invoke(principal, descriptor, command, *args, **kwargs)
 
-    monkeypatch.setattr(write_intake, "invoke_in_background", busy_until_one_refusal_after_the_restart)
+    monkeypatch.setattr(write_intake, "invoke_in_background", busy_until_two_refusals_after_the_restart)
     observation = {
         "path": "Knowledge Base/Notes/Insights/percentage-based-feature-flag-rollout.md",
         "operation": "add", "category": "operating_constraint", "content": "A stopped service must not end a save",
     }
     with _Hold(holder, vault):
-        queued = _send(_command("observe_memory"), vault, observation)
-    ref = queued["queued_write"]["ref"]
-    deadline = time.monotonic() + _LAND_SECONDS
-    while True:
-        with write_intake._store(vault, mode="read") as conn:
-            columns = {row[1] for row in conn.execute("PRAGMA table_info(intake)")}
-            held = (conn.execute("SELECT held_since FROM intake").fetchone()[0]
-                    if "held_since" in columns else None)
-        if held is not None:
-            break
-        assert time.monotonic() < deadline, "the first busy refusal never held the save at the head"
-        time.sleep(0.1)
+        ref = _send(_command("observe_memory"), vault, observation)["queued_write"]["ref"]
+    assert held_before_stop.wait(_LAND_SECONDS), "the first busy refusal never held the save at the head"
+    _wait_for_state(vault, ref, "queued")  # its refusal has been recorded and no attempt is running
     write_intake.stop(vault)
-    # An hour of downtime: every stored time of the held save moves an hour into the past.
-    with write_intake._write(vault) as conn:
-        conn.execute("UPDATE intake SET held_since = held_since - 3600, next_attempt_at = next_attempt_at - 3600")
+    skipped[0] += 120  # the service stays stopped for twice the head wait
     restarted.set()
     write_intake.start(vault)
     _wait_for_state(vault, ref, "applied")
-    assert refused_after_restart.is_set()
+    assert len(refused_after_restart) == 2
 
 
 def test_a_save_behind_queued_saves_is_queued_at_once_without_the_intake_wait(
@@ -3550,6 +3576,8 @@ def test_a_refreshed_logins_own_older_failed_save_counts_as_its_own_with_partial
     block = _send(remember, vault, _remember_kwargs(vault, 982), principal=refreshed)["unsettled_writes"]
     assert (block["failed"], block["coverage"]) == (1, "partial")
     assert "other_logins_failed" not in block
+    # The older save is counted but not named, so the block names where the owner can see it.
+    assert block["next_step"] == "evermatter intake list"
     assert "1 save from earlier is not confirmed." in block["summary"]
 
 

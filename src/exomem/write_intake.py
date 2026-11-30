@@ -390,12 +390,6 @@ def _add_replay_key(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE intake ADD COLUMN replay_key TEXT")
 
 
-def _add_held_since(conn: sqlite3.Connection) -> None:
-    """Add the column a requeue writes when a retryable refusal first holds a save; a new store gains it at once."""
-    if "held_since" not in {row[1] for row in conn.execute("PRAGMA table_info(intake)")}:
-        conn.execute("ALTER TABLE intake ADD COLUMN held_since REAL")
-
-
 #: A save's stored title is display text for the `unsettled_writes` block; it never needs more.
 _TITLE_CHARS = 200
 
@@ -405,9 +399,13 @@ def _stored_title(arguments: Mapping[str, Any]) -> str | None:
     return title.strip()[:_TITLE_CHARS] if isinstance(title, str) and title.strip() else None
 
 
+def _has_table(conn: sqlite3.Connection, name: str) -> bool:
+    return conn.execute("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?", (name,)).fetchone() is not None
+
+
 def _add_titles(conn: sqlite3.Connection) -> None:
     """Keep each save's bounded title beside it, so a reply names a save without reading its arguments."""
-    if conn.execute("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'intake_titles'").fetchone():
+    if _has_table(conn, "intake_titles"):
         return
     conn.execute("CREATE TABLE intake_titles (seq INTEGER PRIMARY KEY, title TEXT NOT NULL)")
     # Older writers delete rows too; the trigger keeps the titles in step with them.
@@ -806,8 +804,8 @@ class Drainer:
         self._capacity_retry_at = 0.0
         self._condition = threading.Condition()
         self._stop = threading.Event()
-        #: When this drainer's loop started; the head wait counts no time before it, so downtime never ends a save.
-        self._run_started = time.time()
+        #: The head wait lives in this drainer only: `stop` discards it, so a restart counts the wait again.
+        self._head_wait = _HeadWait()
         self._thread: threading.Thread | None = None
         self._starting = False
         #: Open saves, or None while unknown: a store that could not be read counts as non-empty.
@@ -858,7 +856,6 @@ class Drainer:
                 log.warning("write intake could not read its store at start; the backlog is unknown", exc_info=True)
             with self._condition:
                 if not self._stop.is_set():
-                    self._run_started = time.time()
                     thread = threading.Thread(
                         target=contextvars.Context().run, args=(self._loop,), name="exomem-write-intake", daemon=True,
                     )
@@ -1303,7 +1300,7 @@ class Drainer:
             return math.inf
         if isinstance(claimed, float):
             return claimed
-        _apply(self.vault_root, claimed, stop=self._stop, run_started=self._run_started)
+        _apply(self.vault_root, claimed, stop=self._stop, head_wait=self._head_wait)
         self._refresh_open()
         return None
 
@@ -1433,21 +1430,21 @@ def command_named(name: str) -> Any:
 
 
 def _apply(
-    vault_root: Path, claim: _Claim, *, stop: threading.Event | None = None, run_started: float = 0.0,
+    vault_root: Path, claim: _Claim, *, stop: threading.Event | None = None, head_wait: _HeadWait | None = None,
 ) -> None:
     """Replay one claimed save in a fresh context and record its outcome."""
-    contextvars.Context().run(_apply_in_context, vault_root, claim, stop, run_started)
+    contextvars.Context().run(_apply_in_context, vault_root, claim, stop, head_wait)
 
 
 def _apply_in_context(
-    vault_root: Path, claim: _Claim, stop: threading.Event | None = None, run_started: float = 0.0,
+    vault_root: Path, claim: _Claim, stop: threading.Event | None = None, head_wait: _HeadWait | None = None,
 ) -> None:
     outcome = _replay(vault_root, claim, stop=stop)
     if outcome[0] == APPLIED:
         _with_store_retry(lambda: _finish_applied(vault_root, claim, outcome[1]))
         _prune_applied(vault_root)
     elif outcome[0] == QUEUED:
-        if not _with_store_retry(lambda: _requeue(vault_root, claim, outcome[1], run_started=run_started)):
+        if not _with_store_retry(lambda: _requeue(vault_root, claim, outcome[1], head_wait=head_wait)):
             _with_store_retry(lambda: _finish_failed(vault_root, claim, *_gave_up(claim, outcome[1])))
     else:
         _with_store_retry(lambda: _finish_failed(vault_root, claim, *outcome[1:]))
@@ -1604,26 +1601,39 @@ def invoke_in_background(principal: Any, descriptor: Any, command: Any, /, *args
         return writer_lease.invoke_command(command, *args, **kwargs)
 
 
-def _requeue(vault_root: Path, claim: _Claim, code: str, *, run_started: float = 0.0) -> bool:
+class _HeadWait:
+    """How long retryable refusals have held the head save in this run, on the monotonic clock.
+
+    The monotonic clock stops while the machine sleeps, and a restart builds a new drainer, so neither
+    a sleep nor downtime counts. Order is strict, so only the head save is ever held; one entry suffices.
+    """
+
+    def __init__(self) -> None:
+        self._held: tuple[tuple[str, int], float] | None = None
+
+    def held_for(self, claim: _Claim) -> float:
+        """Seconds since this run first saw this attempt generation of the save held; 0 the first time."""
+        key, now = (claim.id, claim.generation), time.monotonic()
+        if self._held is None or self._held[0] != key:
+            self._held = (key, now)
+        return now - self._held[1]
+
+
+def _requeue(vault_root: Path, claim: _Claim, code: str, *, head_wait: _HeadWait | None = None) -> bool:
     """Queue the claim again after a retryable refusal; False, leaving it applying, once the head wait has passed.
 
-    The head wait starts at the first retryable refusal. Order is strict, so only the head save requeues.
-    It counts only time this drainer ran with the save at the head: a stored start from before the
-    service last started counts from that start, so sleep or a stopped service never ends a save.
+    Only the drainer passes `head_wait`; a direct replay without one never gives up.
     """
+    if head_wait is not None and head_wait.held_for(claim) >= head_wait_seconds():
+        return False
     delay = min(MAX_BACKOFF_SECONDS, FIRST_BACKOFF_SECONDS * 2 ** max(0, claim.attempts - 1))
     now = time.time()
     with _write(vault_root) as conn:
-        _add_held_since(conn)
-        held = conn.execute("SELECT held_since FROM intake WHERE id = ? AND state = ? AND generation = ?",
-                            (claim.id, APPLYING, claim.generation)).fetchone()
-        if held is not None and held[0] is not None and now - max(held[0], run_started) >= head_wait_seconds():
-            return False
         conn.execute(
             "UPDATE intake SET state = ?, owner = NULL, updated_at = ?, next_attempt_at = ?, error_code = ?, "
-            "commit_reached = CASE WHEN ? THEN 1 ELSE commit_reached END, held_since = COALESCE(held_since, ?) "
+            "commit_reached = CASE WHEN ? THEN 1 ELSE commit_reached END "
             "WHERE id = ? AND state = ? AND generation = ?",
-            (QUEUED, now, now + delay, code, code in UNCERTAIN_REFUSALS, now, claim.id, APPLYING, claim.generation),
+            (QUEUED, now, now + delay, code, code in UNCERTAIN_REFUSALS, claim.id, APPLYING, claim.generation),
         )
     return True
 
@@ -1748,6 +1758,42 @@ class _RetainedClaim:
     id: str
     state: str
     checked_at: float
+
+
+def _requeue_at_tail(conn: sqlite3.Connection, intake_id: str, origin: str | None, now: float) -> bool:
+    """Queue a gave-up save with no effect again at the tail of the queue; False once it no longer qualifies.
+
+    At its old place it would become the head again and hold every save behind it for another head wait.
+    `seq` is both the queue order and the key that the scope projection, the stored title and the declaration
+    marker follow. An insert keeps each in step through triggers, so this move keeps each in step here.
+    """
+    row = conn.execute(
+        "SELECT seq FROM intake WHERE id = ? AND origin = ? AND state = ? AND commit_reached = 0 "
+        f"AND json_extract(error, '$.{_RESEND_QUEUES_AGAIN}') = 1", (intake_id, origin, FAILED),
+    ).fetchone()
+    if row is None:
+        return False
+    old = row[0]
+    # AUTOINCREMENT order: above every seq ever assigned, as a new acceptance would get.
+    new = conn.execute("SELECT MAX(COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'intake'), 0), "
+                       "(SELECT COALESCE(MAX(seq), 0) FROM intake)) + 1").fetchone()[0]
+    if _has_table(conn, "intake_scoped_receipts"):
+        # The projection trigger below adds the new seq's row; the old one would count the save twice.
+        conn.execute("DELETE FROM intake_scoped_receipts WHERE seq = ?", (old,))
+    # A fresh replay identity, as for any attempt that never reached its commit.
+    conn.execute(
+        "UPDATE intake SET seq = ?, state = ?, owner = NULL, error = NULL, finished_at = NULL, named_at = NULL, "
+        "attempts = 0, generation = generation + 1, updated_at = ?, next_attempt_at = ? WHERE seq = ?",
+        (new, QUEUED, now, now, old),
+    )
+    conn.execute("UPDATE sqlite_sequence SET seq = MAX(seq, ?) WHERE name = 'intake'", (new,))
+    if _has_table(conn, "intake_titles"):
+        conn.execute("UPDATE intake_titles SET seq = ? WHERE seq = ?", (new, old))
+    if _has_table(conn, "intake_declaration_state"):
+        # The insert trigger's rule: a save that may change a declaration moves the marker to its seq.
+        conn.execute("UPDATE intake_declaration_state SET last_seq = MAX(last_seq, ?) WHERE id = 1 "
+                     "AND (SELECT declaration_change FROM intake WHERE seq = ?) IS NOT 0", (new, new))
+    return True
 
 
 @dataclass(frozen=True)
@@ -2090,20 +2136,12 @@ class Admission:
         return None
 
     def _queue_again(self, intake_id: str) -> dict[str, Any]:
-        """Queue a gave-up save again for its matching resend, under the same reference and queue place."""
+        """Queue a gave-up save again for its matching resend, under the same reference, behind every save so far."""
         now = time.time()
 
         def reopen() -> tuple[sqlite3.Row | None, int | None, bool]:
             with _write(self.drainer.vault_root) as conn:
-                _add_held_since(conn)
-                # A fresh replay identity, as for any attempt that never reached its commit.
-                reopened = conn.execute(
-                    "UPDATE intake SET state = ?, owner = NULL, error = NULL, finished_at = NULL, named_at = NULL, "
-                    "held_since = NULL, attempts = 0, generation = generation + 1, updated_at = ?, next_attempt_at = ? "
-                    "WHERE id = ? AND origin = ? AND state = ? AND commit_reached = 0 "
-                    f"AND json_extract(error, '$.{_RESEND_QUEUES_AGAIN}') = 1 RETURNING seq",
-                    (QUEUED, now, now, intake_id, self.origin, FAILED),
-                ).fetchone() is not None
+                reopened = _requeue_at_tail(conn, intake_id, self.origin, now)
                 if reopened:
                     self._enforce_capacity(conn)
                 row = conn.execute(f"SELECT {_RETRY_BINDING_COLUMNS}, intake.outcome, intake.error FROM intake "
@@ -2915,8 +2953,7 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
                     drainer.note_settled(revision)
                 return None
             # Titles come from their own bounded table: a reply never opens a save's stored arguments.
-            titled = details and conn.execute(
-                "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'intake_titles'").fetchone() is not None
+            titled = details and _has_table(conn, "intake_titles")
             columns = (f"intake.id, intake.command, scope_row.state, scope_row.seq, "
                        f"{'title_row.title' if titled else 'NULL'} AS title")
             titles = " LEFT JOIN intake_titles AS title_row ON title_row.seq = scope_row.seq" if titled else ""
@@ -2986,7 +3023,8 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
         block["other_logins_failed"] = others
     if older_unresolved:
         block["unmatched_failed"] = older_unresolved
-    if others or older_unresolved:
+    # An older own failure is counted but not named; the owner's local list names it.
+    if others or older_unresolved or older_own:
         block["next_step"] = "evermatter intake list"
     return block
 
@@ -3157,8 +3195,9 @@ def declaration_mark(vault_root: Path, *, seconds: float, guard_sensitive: bool 
     """The lowest `seq` that a save open now, or accepted from now on, holds; None where that is unknown.
 
     A check that reads a declaration takes this mark before that read and, only once the read refuses, asks
-    `declaration_changed_since`. A save that has ended never reopens, AUTOINCREMENT never reuses a `seq`, and an
-    ended save stays a row until retention or dismissal removes it. So a change that commits between the two
+    `declaration_changed_since`. A save that has ended reopens only under a new `seq` above every assigned one
+    (`_requeue_at_tail`), AUTOINCREMENT never reuses a `seq`, and an ended save stays a row until retention or
+    dismissal removes it. So a change that commits between the two
     reads comes from a save that was open at the mark or was accepted after it, each at or above the mark.
 
     The mark is the first open save's `seq`, else one more than the last assigned `seq`. SQLite keeps that
