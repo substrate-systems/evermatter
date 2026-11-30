@@ -154,7 +154,7 @@ Before a save queues, the service checks what it can from the `read_served` snap
 
 - unknown fields;
 - required fields;
-- the binding of the named row (decision 10).
+- the binding of the named row and any version the call states (decision 10). A row that the snapshot does not hold refuses with `ITEM_NOT_FOUND`. A stated version that differs from the snapshot's refuses with `STALE_ITEM` and the current id, when no open save names the row. A version only moves forward, so a later commit cannot make a stale version current.
 
 A check refuses only when a snapshot is available and no open save could change the answer. Two kinds of open save could change it:
 
@@ -227,6 +227,12 @@ An inferred `applied` keeps the arguments, because a match does not prove that t
 1. A versioned row id keeps today's strict guard. A changed row refuses with `STALE_ITEM` and its current id (`collection_refs.py:152-160`).
 2. A record id, or a plan item's `plan_id`. A plan item's `plan_id` plays the role of a record id.
 3. A single-field natural key value. Natural-key twins are refused, and the refusal names both ids.
+
+**The object form.** `edit_record.record` also takes an object `{record_id, item_version}`, with `item_version` optional. The typed tool turns it into a string form before the leaf. With a version it becomes the versioned row id that the two name (`page_ids.part_id`), so the strict guard of form 1 applies. Without one it becomes the record id of form 2. A record id is the row's item key (`collection_refs.py:136-144`).
+
+The wire takes `record` as a strict string today (`public_tools.py:1040-1042`), so an object is refused at once with `INVALID_ARGUMENT` and a message that names no fix. So an object reaches a queued edit only as JSON text in the string, and today such text fails `ITEM_NOT_FOUND` at replay. The row binder therefore reads such text as the object, but only after the string named no row in forms 1-3. Real ids are tried first, so the reading never takes a row from them, and it uses a JSON parser. Any other `record` shape is refused at the wire, and the refusal names the accepted forms. Custody keeps that refusal (decision 1).
+
+Both shapes fail today after they queue: an object with `ITEM_NOT_FOUND`, and a record id string with `ITEM_ID_IS_KEY`. With this change each binds the current row at replay. When the snapshot can prove an identity error, the save fails before queueing and is kept (decision 7).
 
 For a record id or a natural key, the call carries the identity to the writer with no item-version or container-hash guard, instead of raising `ITEM_ID_IS_KEY` (`collection_refs.py:134-143`). The writer binds the row's current version inside its own commit, under the vault mutation boundary, with the lookup of the stale-ok path of `bound_row` (`collection_refs.py:144-161`). It applies the sent fields to that version. No retry loop exists: a concurrent edit commits wholly before or wholly after. Plan items do the same in place of `_bound_item` (`plan_memory.py:251`).
 
@@ -428,7 +434,7 @@ Against `records-query` (p95 under 100 ms): a reply adds one pragma on an open c
 
 ### 18. Tool surface
 
-Redeem adds one value to `manage_memory`'s listed operation enum. `settle` adds one value to the decision literal of `decide_review_item` (`public_tools.py:1154`), and the tool gains an optional `outcome` field. The `edit_record.record` and `edit_plan_item.plan_item` descriptions name the new identity forms. The listed tool surface has almost no room left in its byte budget (`src/exomem/tool_surface_contract.json`). The change trims other listed text by at least the bytes it adds, and the contract check proves it.
+Redeem adds one value to `manage_memory`'s listed operation enum. `settle` adds one value to the decision literal of `decide_review_item` (`public_tools.py:1154`), and the tool gains an optional `outcome` field. The `edit_record.record` and `edit_plan_item.plan_item` descriptions name the new identity forms, and `edit_record.record` takes a string or the `{record_id, item_version}` object. The listed tool surface has almost no room left in its byte budget (`src/exomem/tool_surface_contract.json`). The change trims other listed text by at least the bytes it adds, and the contract check proves it.
 
 ### 19. Cloud cells (ruling, open to challenge)
 
