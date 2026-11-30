@@ -461,7 +461,7 @@ def test_store_failure_keeps_offload_demand_retryable_through_the_worker(vault: 
                 raise OSError("store unavailable")
 
             outage.setattr(media_store.FilesystemStore, "upload", unavailable)
-        # A second discovery retries an outage but leaves a disabled store's demand parked.
+        # A second discovery arms an outage's demand again behind a wait and leaves a disabled store's demand parked.
         for _attempt in range(2):
             media_store.enqueue_offloads(vault)
             assert media_worker.run_child(vault, parent_pid=os.getpid(), idle_seconds=0.05) == 0
@@ -472,6 +472,9 @@ def test_store_failure_keeps_offload_demand_retryable_through_the_worker(vault: 
         assert captured.execute("SELECT count(*) FROM media_protections").fetchone()[0] == int(failure == "outage")
     config.write_text(json.dumps({"vaults": {str(vault): values}}))
     assert media_store.enqueue_offloads(vault) == 1
+    # A demand that a scan arms again waits before its claim; the store is back once the wait is over.
+    after_the_wait = time.time() + media_jobs.RETRY_LIMIT_SECONDS + 1
+    monkeypatch.setattr(media_jobs.time, "time", lambda: after_the_wait)
     assert media_worker.run_child(vault, parent_pid=os.getpid(), idle_seconds=0.05) == 0
     assert originals.original_state(vault, path).state == "cached"
     assert ledger.get_by_binary(path, media_type=media_jobs.OFFLOAD_MEDIA_TYPE) is None
