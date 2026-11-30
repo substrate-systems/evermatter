@@ -64,7 +64,10 @@ def refusal(name: str, error: Exception, *, tool: WireTool | None, tools: Mappin
     for first in list(others.values())[:_MAX_LISTED]:
         sentences.append(f"`{_path(first['loc']) or 'the call'}`: {first['msg']}.")
 
-    only_missing = bool(missing) and not (extras or others)
+    # A key missing inside an argument's value (an item of a list) makes that argument invalid; only a missing
+    # field of the tool itself is a missing argument.
+    only_missing = bool(missing) and not (extras or others) and all(
+        len(p["loc"]) == 1 for p in problems if p["type"] == _MISSING)
     code = "MISSING_ARGUMENT" if only_missing else "INVALID_ARGUMENT"
     details: dict[str, Any] = {}
     fields = _unique(field for pointer in pointers.values() for field in pointer.fields)
