@@ -55,11 +55,11 @@ The conversion SHALL apply only to the fields that an append or update writes. E
 
 `edit_record.record` SHALL stay a string. A `record` string that names no row and is JSON text of an object with exactly the Records profile's item id key and the `item_version` key SHALL bind as the versioned row id that the two name, under its strict guard. Text with the id key alone SHALL be read as that record id. JSON text with any other key, and a non-string `record`, SHALL be refused with `INVALID_ARGUMENT`, name the versioned row id as the accepted form and be kept.
 
-#### Scenario: A queued edit sent as JSON text with its version applies after the wait
+#### Scenario: A queued edit sent as JSON text with its version applies inside the answer budget
 
-- **WHEN** an `edit_record` whose `record` is the text `{"record_id": ..., "item_version": ...}` queued behind a store hold
+- **WHEN** an `edit_record` whose `record` is the text `{"record_id": ..., "item_version": ...}` queued behind a store hold that ends inside W
 - **AND** no other save changed the row before the replay
-- **THEN** the replay commits the edit on that version of the row
+- **THEN** the replay commits the edit on that version of the row, and the call answers applied
 - **AND** it is not refused with `ITEM_NOT_FOUND`
 
 #### Scenario: JSON text with a stated version keeps the strict guard

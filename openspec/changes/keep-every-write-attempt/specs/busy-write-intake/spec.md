@@ -51,11 +51,17 @@ The write-intake seam SHALL record every synchronous outcome of a covered save, 
 - **THEN** the save commits
 - **AND** the intake holds no row for it
 
-#### Scenario: A queued busy save leaves no kept row
+#### Scenario: A queued busy save that commits leaves no kept row
 
 - **WHEN** the store is busy and the owner sends an eligible keyed save while the drainer runs
-- **THEN** the intake queues the save
-- **AND** the intake holds no `kept` row for it
+- **AND** the save commits inside W
+- **THEN** the intake queued the save and holds no `kept` row for it
+
+#### Scenario: A withdrawn save is one kept row
+
+- **WHEN** a queued save is withdrawn at the end of W
+- **THEN** the intake holds one `kept` row for it, the queued row itself
+- **AND** no second row exists for the attempt
 
 #### Scenario: A failed replay keeps no second row
 
@@ -110,20 +116,20 @@ Identical refused calls from one caller scope SHALL share one row, which counts 
 - **THEN** the sending login's next replies name it in `unsettled_writes`
 - **AND** a row redeemed within the 600 s is never named
 
-#### Scenario: A refusal inside the wait waits out the grace
+#### Scenario: A refusal or busy answer inside the budget waits out the grace
 
-- **WHEN** a queued save's replay refuses it inside the commit-or-fail wait
-- **THEN** the reply names the refusal and the reference, and the row is marked told
+- **WHEN** a queued save's replay refuses it inside W, or the call answers busy
+- **THEN** the reply names the refusal or the busy answer, the reference is in the reply, and the row is marked told
 - **AND** the row counts in `unsettled_writes` and the notice only after 600 s
 
-#### Scenario: A row written after the wait has no grace
+#### Scenario: A row written after the caller stopped waiting has no grace
 
-- **WHEN** a save that answered "Not saved yet" then fails in the serving process's drainer
+- **WHEN** a save that answered "Not confirmed yet" then fails in the serving process's drainer
 - **THEN** the sending login's next reply carries the notice for it, because the drainer updates the counts on its own transition
 
 ### Requirement: A busy save that the intake cannot queue is kept
 
-A busy covered save that the intake does not queue SHALL be kept as a `kept` row: a save with no idempotency origin or with signed-link files, an operation that does not queue when busy, and a process with no drainer. The busy Records declared-value refusal SHALL be kept and SHALL hold no candidate. A busy save that the intake queues SHALL be queued as today.
+A busy covered save that the intake does not queue SHALL be kept as a `kept` row: a save with no idempotency origin or with signed-link files, an operation that does not queue when busy, and a process with no drainer. The busy Records declared-value refusal SHALL be kept and SHALL hold no candidate. A busy save that the intake queues SHALL stay queued only for the answer budget.
 
 #### Scenario: An unkeyed busy save is kept
 
@@ -137,36 +143,34 @@ A busy covered save that the intake does not queue SHALL be kept as a `kept` row
 - **THEN** the call returns that refusal with a kept reference
 - **AND** the save is not queued and no candidate is held
 
-### Requirement: A covered save answers with its own outcome within 8 s
+### Requirement: A covered save answers within the answer budget
 
-In the serving process, a covered save SHALL get its own outcome within 8 s of entry, except on a Cloud cell whose switch is off. After the inline absorb it SHALL queue and free its tool worker while the call awaits settlement. An outcome inside the wait SHALL be the reply; a success SHALL be rendered from the replay's full result under the caller's own request. Past the wait the reply SHALL lead with "Not saved yet." and give one reference and no position.
+In the serving process, a covered save SHALL answer with its own outcome within the answer budget W from entry: applied, refused with its reason, or busy. W SHALL be configuration, 1000 ms by default. After the inline absorb the save SHALL queue and free its tool worker while the call awaits settlement. A success SHALL be rendered from the replay's full result under the caller's own request.
 
-#### Scenario: An edit by row id commits inside the wait
+#### Scenario: An edit by row id commits inside the budget
 
-- **WHEN** no save is queued and the store frees within 8 s of entry
+- **WHEN** no save is queued and the store frees within W of entry
 - **AND** the owner sends `edit_record` naming the row by its versioned row id
-- **THEN** the reply is the edit's own success reply, within 8 s of entry
+- **THEN** the reply is the edit's own success reply, within W of entry
 - **AND** it names no reference to poll
 
-#### Scenario: A record added inside the wait gets the full reply
+#### Scenario: A record added inside the budget gets the full reply
 
 - **WHEN** the owner sends a busy `add_record` that queues
-- **AND** its replay commits within 8 s of entry
+- **AND** its replay commits within W of entry
 - **THEN** the reply is the full `add_record` reply, as a direct call gives
 - **AND** the caller's own egress filter, not the replay's, shapes it
 
-#### Scenario: A refusal inside the wait is the reply
+#### Scenario: A refusal inside the budget is the reply
 
-- **WHEN** a queued save's replay refuses it within 8 s of entry
+- **WHEN** a queued save's replay refuses it within W of entry
 - **THEN** the reply leads with "Not saved:", the reason and the kept reference
 
-#### Scenario: A long hold answers not saved yet and the next read carries the notice
+#### Scenario: The inline absorb never outlasts the budget
 
-- **WHEN** a store hold lasts longer than 8 s and saves are queued
-- **AND** the owner sends a covered save
-- **THEN** the reply leads with "Not saved yet. Evermatter will try again and tell you the outcome on your next call."
-- **AND** it names one reference and no position
-- **AND** when the serving process's drainer later fails that save, the owner's next read carries the notice
+- **WHEN** the intake wait is longer than W and a covered save meets a busy store
+- **THEN** the absorb ends no later than W
+- **AND** the save is answered within W of entry, applied, refused or busy
 
 #### Scenario: Stdio and the CLI do not wait
 
@@ -174,26 +178,172 @@ In the serving process, a covered save SHALL get its own outcome within 8 s of e
 - **THEN** it returns the busy refusal at once with its content kept
 - **AND** its reply carries no notice
 
-#### Scenario: Early receipts mode takes the wait
+#### Scenario: Early receipts mode takes the budget
 
 - **WHEN** early receipts mode is on
-- **THEN** every covered save queues before dispatch and takes the same wait
+- **THEN** every covered save queues before dispatch and takes the same budget and ceiling
 
-### Requirement: The wait is capped per client and in total
+### Requirement: A busy answer is a refusal that keeps the input
 
-Each client login SHALL hold at most 2 waits, and the process at most 64. A covered save past either cap SHALL queue and reply "Not saved yet" at once. A wait SHALL hold no tool worker, so waiting saves never stop reads.
+A save that cannot commit inside W SHALL answer with the existing MCP refusal envelope and no new field: `error.code` `COLLECTION_STORE_BUSY` and `error.message` "Not saved: Evermatter is busy. Your input is kept." The kept reference SHALL be in diagnostics. The producer SHALL state its wait as `retry_after_ms`, from 1000 to 30000 ms. The reply SHALL NOT call the save queued or accepted.
+
+#### Scenario: A hold longer than the budget answers busy
+
+- **WHEN** a store hold lasts longer than W
+- **AND** the owner sends a covered save through MCP
+- **THEN** within W plus the kept-write bound the reply is the refusal with `error.code` `COLLECTION_STORE_BUSY` and the message "Not saved: Evermatter is busy. Your input is kept."
+- **AND** the message names no wait, no queue and no reference
+- **AND** the intake holds one `kept` row with the save's full arguments, and the reference is in diagnostics
+
+#### Scenario: The refusal seam adds the retry and its hint
+
+- **WHEN** a busy answer carries `retry_after_ms` of 4200
+- **THEN** `agent_refusal.reply` sets `error.retry` to the same tool with `after_s` of 5 and no arguments
+- **AND** it appends "Try again in about 5 seconds." once, and the producer wrote no number into the message
+
+#### Scenario: A busy row is redeemable
+
+- **WHEN** a save answered busy and its row is `kept`
+- **THEN** `review.redeem_save` with the row's reference runs the save once, under the command's own guards
+- **AND** a busy refusal of that redeem returns the row to `kept` and queues nothing
+
+#### Scenario: A busy answer at a cap says the input was not kept
+
+- **WHEN** the scope holds as many kept rows as its cap allows
+- **AND** a covered save meets a hold longer than W
+- **THEN** the reply is the busy refusal with "Your input was not kept, because" and the cap
+- **AND** it carries the same retry, which the agent sends again with the same arguments
+
+### Requirement: An identical resend settles its kept row
+
+A covered save that commits SHALL close a `kept` row of its own caller scope with the same command and argument digest as applied, and clear that row's arguments, found by one point lookup on that key. A save to the same target with other arguments SHALL supersede the row instead. A resend that is refused again SHALL change only the row's attempt count.
+
+#### Scenario: A resend after a busy answer settles the row
+
+- **WHEN** a save answered busy and its row is `kept`
+- **AND** the owner sends the identical call and it commits
+- **THEN** the row closes as applied with its arguments cleared
+- **AND** the next reply names no unsettled save for it
+
+#### Scenario: The same target with other content supersedes
+
+- **WHEN** a save answered busy and its row is `kept`
+- **AND** a later save to the same target with other arguments commits
+- **THEN** the row is superseded and keeps its arguments
+
+### Requirement: A save answers busy at once when waiting cannot help
+
+Each client login SHALL hold at most 2 waits and the process at most 64. A covered save SHALL answer busy at once, without waiting, when the cap for its login or the process is full, or when the boundary has been held longer than W. It SHALL keep its input and queue nothing. A wait SHALL hold no tool worker, so waiting saves never stop reads.
 
 #### Scenario: A save past the cap answers at once and reads still answer
 
 - **WHEN** four client logins each have two covered saves waiting
 - **AND** one of them sends a third covered save
-- **THEN** the third save answers "Not saved yet" at once
+- **THEN** the third save answers busy at once and its row is `kept`
 - **AND** reads from every client still answer
 
-#### Scenario: A save past the cap still queues
+#### Scenario: A save past the cap is not queued
 
-- **WHEN** a covered save answered "Not saved yet" because of a cap
-- **THEN** the intake holds it queued, and it applies after the hold ends
+- **WHEN** a covered save answered busy because of a cap
+- **THEN** the intake holds it as a `kept` row and not as a queued one
+- **AND** the drainer applies nothing for it after the hold ends
+
+#### Scenario: A long-held boundary answers without waiting
+
+- **WHEN** the boundary has been held for longer than W
+- **AND** the owner sends a covered save
+- **THEN** the call answers busy without waiting
+
+#### Scenario: One login's excess does not take another's waits
+
+- **WHEN** one login sends covered saves faster than its cap lets it wait
+- **AND** another login sends one covered save
+- **THEN** the other login's save waits inside its own cap and answers applied when the store frees within W
+
+### Requirement: A queued save is withdrawn when its budget ends
+
+When W ends and a queued save's store request has not started, the seam SHALL withdraw its row under the drainer's condition by one conditional update on state and generation, from `queued` to `kept`, and every call that waits on the row SHALL answer busy. The drainer SHALL apply a row only from `queued`, so it never applies a withdrawn row.
+
+#### Scenario: A save still queued at the end of the budget is withdrawn
+
+- **WHEN** a hold keeps the boundary longer than W and a save is queued behind it
+- **THEN** the call answers busy within W plus the kept-write bound and its row is `kept`
+- **AND** after the hold ends the drainer applies nothing, and the vault holds no write for that save
+
+#### Scenario: A replayed row is withdrawn the same way
+
+- **WHEN** a replay was refused for contention and its row returned to `queued`
+- **AND** W ends before the next attempt starts
+- **THEN** the seam withdraws the row, and the call answers busy
+
+#### Scenario: Two calls on one row both answer busy
+
+- **WHEN** a resend with the same identity joins a waiting save's row
+- **AND** W ends with the row still queued
+- **THEN** both calls answer busy, and one `kept` row exists
+
+### Requirement: A started save is waited for up to a ceiling
+
+When W ends after a covered save's store request started, the call SHALL wait for that request's end until the ceiling C from entry, 3000 ms by default and configurable. An outcome inside C SHALL be the reply. Past C the reply SHALL lead with "Not confirmed yet" and name the open receipt, and its outcome SHALL reach the caller's next call. A started request SHALL NOT be withdrawn.
+
+#### Scenario: A request that ends between the budget and the ceiling is answered
+
+- **WHEN** a covered save's store request started before W ended
+- **AND** it commits after W and before C
+- **THEN** the reply is the save's own success reply
+
+#### Scenario: A request that outlives the ceiling answers not confirmed yet
+
+- **WHEN** a covered save's store request is still running at C
+- **THEN** the reply leads with "Not confirmed yet" and carries a `queued_write.ref`
+- **AND** the next call carries its outcome once it settles
+
+#### Scenario: A drainer claim that wins the race is waited for
+
+- **WHEN** the drainer claims a row as W ends
+- **THEN** the conditional update misses and the row is not withdrawn
+- **AND** the call waits for that request until C
+
+### Requirement: No covered save applies after its call answered refused or busy
+
+No covered save SHALL apply after its call answered anything other than applied, "Not confirmed yet", or the bare `MUTATION_ACKNOWLEDGEMENT_PENDING` refusal where no receipt exists. A call that ends with no answer, because its client left or its process died, SHALL leave its row queued for the drainer, and a resend with the same identity SHALL join that row.
+
+#### Scenario: A released hold applies nothing for a busy answer
+
+- **WHEN** a covered save answered busy while a hold lasted
+- **AND** the hold ends and the drainer runs
+- **THEN** the vault holds no write for that save
+
+#### Scenario: A client that leaves leaves its row to the drainer
+
+- **WHEN** a client's connection ends while its save waits
+- **THEN** the row stays queued and the drainer applies it
+- **AND** a resend with the same identity joins that row and runs nothing
+
+### Requirement: A row with a live waiter retries when the boundary frees
+
+The drainer SHALL retry a queued row that a call waits on as soon as the boundary frees, not on its exponential backoff, because the backoff's 1 s floor alone would spend W. A row with no waiter SHALL keep the backoff.
+
+#### Scenario: A hold that ends inside the budget lets the save commit inside it
+
+- **WHEN** the drainer's earlier attempt on a waiting save was refused for contention
+- **AND** the hold ends 300 ms into the save's budget
+- **THEN** the save commits inside W with no backoff wait
+
+#### Scenario: A row with no waiter keeps the backoff
+
+- **WHEN** a queued row has no waiting call and its attempt was refused for contention
+- **THEN** the drainer retries it on its exponential backoff
+
+### Requirement: Explicit heavy work keeps its progress receipts
+
+A fetched multi-file Source batch and a file upload SHALL keep their progress receipts and upload custody. The answer budget SHALL NOT apply to them. They are the explicit heavy work population of the ordinary warm write latency target.
+
+#### Scenario: A multi-file Source batch still answers with its receipt
+
+- **WHEN** the owner sends a fetched multi-file Source batch
+- **THEN** the reply is its progress receipt, as `unify-durable-write-receipts` defines
+- **AND** the answer budget neither withdraws nor refuses the batch
 
 ### Requirement: One settler settles each open receipt
 
@@ -201,7 +351,7 @@ The seam SHALL write an uncertain save's open receipt before it marks the store 
 
 #### Scenario: A late refusal leaves the receipt to the drainer's replay
 
-- **WHEN** a covered save answered "Not confirmed yet" past its wait
+- **WHEN** a covered save answered "Not confirmed yet" past its ceiling
 - **AND** the store later refuses it uncommitted
 - **THEN** the drainer replays the save under its original identity
 - **AND** the receipt ends applied, or `failed` with `committed: false` and the full arguments
@@ -218,7 +368,7 @@ The seam SHALL write an uncertain save's open receipt before it marks the store 
 - **WHEN** an open receipt's store request still runs in this process
 - **AND** saves are queued behind the receipt
 - **THEN** the drainer replays nothing until the request ends
-- **AND** a save behind it whose wait ends first answers "Not saved yet"
+- **AND** a save behind it is withdrawn when its W ends and answers busy
 
 #### Scenario: A late commit and the drainer settle the receipt once
 
@@ -230,19 +380,19 @@ The seam SHALL write an uncertain save's open receipt before it marks the store 
 
 Where a caller got `MUTATION_ACKNOWLEDGEMENT_PENDING` without a receipt, a later uncommitted refusal SHALL be kept. A keyed save's claim site SHALL write the `kept` row only when the store request is marked abandoned. A completion hook after the request finishes SHALL write it when abandonment races that site, and for unkeyed saves. Both SHALL write through the same upsert, so a second write changes nothing. A late commit SHALL keep nothing.
 
-#### Scenario: A keyed refusal after the wait ended is kept
+#### Scenario: A keyed refusal after the call answered pending is kept
 
 - **WHEN** a keyed covered save on the CLI returns `MUTATION_ACKNOWLEDGEMENT_PENDING`
 - **AND** the store worker later refuses it uncommitted
 - **THEN** the intake holds one `kept` row with the save's full arguments
 
-#### Scenario: An unkeyed refusal after the wait ended is kept
+#### Scenario: An unkeyed refusal after the call answered pending is kept
 
 - **WHEN** an unkeyed covered save on the CLI returns `MUTATION_ACKNOWLEDGEMENT_PENDING`
 - **AND** the store worker later refuses it uncommitted
 - **THEN** the completion hook writes a `kept` row with the save's full arguments
 
-#### Scenario: A commit after the wait ended keeps nothing
+#### Scenario: A commit after the call answered pending keeps nothing
 
 - **WHEN** a covered save returns `MUTATION_ACKNOWLEDGEMENT_PENDING` and later commits
 - **THEN** the intake holds no `kept` row for it
@@ -844,7 +994,7 @@ Every reply from the serving process to an owner caller, reads included, SHALL c
 
 #### Scenario: A read carries the notice
 
-- **WHEN** a login's save failed after its wait
+- **WHEN** a login's save failed after its call answered "Not confirmed yet"
 - **THEN** that login's next `search_memory` reply carries "1 save failed; see review."
 - **AND** the notice names no title, reference or argument
 
@@ -869,7 +1019,7 @@ The serving process SHALL keep the notice counts in memory and apply its own int
 
 #### Scenario: A failure in the serving process is on the next reply
 
-- **WHEN** the serving process's drainer settles a queued save as failed after its wait
+- **WHEN** the serving process's drainer settles an open receipt as failed after its call answered "Not confirmed yet"
 - **THEN** the sending login's next reply carries the notice for it
 - **AND** no recount ran for that change
 
@@ -918,7 +1068,7 @@ The serving process SHALL keep the notice counts in memory and apply its own int
 
 ### Requirement: A Cloud cell keeps inputs while the person's parts wait for the gateway
 
-A Cloud cell SHALL keep refused saves, redeem them through their reference and supersede them, within the scope and cell caps. One Cloud switch SHALL hold the notice, the 8 s wait, the snapshot checks before queueing, and preparing, settling and dismissing. It SHALL stay off until the gateway confirmation assertion exists. While it is off, those parts SHALL give today's replies, and no Cloud reply SHALL promise settlement in Cloud Home or name a local command.
+A Cloud cell SHALL keep refused saves, redeem them through their reference and supersede them, within the scope and cell caps. It SHALL give a busy save the answer budget and the busy refusal. One Cloud switch SHALL hold the notice, the snapshot checks before queueing, and preparing, settling and dismissing, off until the gateway confirmation assertion exists. While off, no Cloud reply SHALL promise settlement in Cloud Home or name a local command.
 
 #### Scenario: A refusal on a Cloud cell is kept and redeemable
 
@@ -945,15 +1095,16 @@ A Cloud cell SHALL keep refused saves, redeem them through their reference and s
 - **THEN** the reply says that the input was not kept and names the cell cap
 - **AND** the stranded rows stay until the switch is on and the owner dismisses them
 
-#### Scenario: A busy Cloud save gets today's queued reply
+#### Scenario: A busy Cloud save gets the busy refusal
 
-- **WHEN** the Cloud switch is off and the store is busy
+- **WHEN** the Cloud switch is off and a store hold lasts longer than W
 - **AND** a Cloud login sends an eligible keyed save
-- **THEN** the save is queued and the reply is today's queued reply, without the 8 s wait
+- **THEN** the reply is the busy refusal and the input is kept
+- **AND** the reply carries no queued receipt and no notice
 
 #### Scenario: A Cloud read carries no notice
 
-- **WHEN** the Cloud switch is off and a Cloud login has a failed queued save
+- **WHEN** the Cloud switch is off and a Cloud login has a failed save
 - **THEN** its reads carry no `save_notice`
 
 #### Scenario: A Cloud cell refuses a prepare while its switch is off
@@ -975,6 +1126,66 @@ A Cloud cell SHALL keep refused saves, redeem them through their reference and s
 - **AND** no other save changed the row after that version
 - **THEN** the edit commits on that version of the row
 
+### Requirement: A busy save is held durably while its call waits for an answer
+
+The serving HTTP process SHALL hold a save durably while the vault mutation boundary stays busy and its call waits, instead of returning `MUTATION_BUSY`. The hold SHALL survive a process kill and a power loss before the call waits on it. An eligible save SHALL wait for the boundary for at most the intake wait (2 s by default) or the time W leaves, whichever is less. The call SHALL answer applied, refused or busy within W, and SHALL NOT report the save as queued or accepted.
+
+#### Scenario: A save during a long hold comes back busy
+
+- **WHEN** a long writer holds the boundary for longer than W
+- **AND** the owner sends an `observe_memory` save through MCP
+- **THEN** within W plus the kept-write bound the call returns the busy refusal with `committed: false` and no `queued_write.ref`
+- **AND** the reply names no page title or id
+
+#### Scenario: A save that lands inside the budget answers with its outcome
+
+- **WHEN** a writer holds the boundary
+- **AND** the owner sends an `observe_memory` save that the drainer applies within W of entry
+- **THEN** the call returns the save's own success reply
+
+#### Scenario: A save during start-up waits inside its budget
+
+- **WHEN** the serving process has just started, or taken over after an upgrade, and still waits for retrieval to be ready
+- **AND** the owner sends an eligible save that meets a busy boundary
+- **THEN** the save is held and applied if the boundary frees within W, because the drainer starts before the start-up waits
+- **AND** otherwise the call answers busy with its input kept
+
+### Requirement: Queued saves land once, in arrival order, and answer their waiting calls
+
+One drainer in the serving process SHALL apply queued saves in acceptance order, through the ordinary dispatcher, as the principal that sent each save. A contention refusal during application SHALL leave the save queued and retried until the head wait ends it. A new eligible save that arrives while saves are queued SHALL be queued behind them at once, without waiting for the queue to empty. The one exception is a resent give-up with no effect: it SHALL queue at the tail.
+
+#### Scenario: Two clients' saves land after the hold ends
+
+- **WHEN** saves from two clients wait on a hold that ends inside W
+- **THEN** every waiting save commits exactly once, in the order it was queued
+
+#### Scenario: An edit sent after a queued create runs after it
+
+- **WHEN** a `remember` save is queued
+- **AND** an `edit_memory` of that page arrives while the create is still queued
+- **THEN** the edit is applied after the create
+- **AND** if the create gives up at the end of the head wait, the edit runs next and fails with its ordinary missing-page refusal, which is not queued again
+
+#### Scenario: A save whose prepared basis moved is retried
+
+- **WHEN** another write or a native edit changes a Records collection after a queued save prepared against it and before it commits
+- **THEN** the replay refuses with `COLLECTION_STORE_BASIS_MOVED` and `committed: false`, a contention refusal
+- **AND** the save stays queued and applies on a later attempt
+
+#### Scenario: A save whose request or store changed stays final
+
+- **WHEN** a queued save's replay finds that its request or the store instance it read changed
+- **THEN** the replay refuses with `COLLECTION_STORE_INPUT_CHANGED`
+- **AND** the save settles failed instead of being retried
+
+#### Scenario: A save behind queued saves queues at once
+
+- **WHEN** saves are queued and not yet applied
+- **AND** the owner sends another eligible save
+- **THEN** the save is queued behind them without waiting the intake wait
+- **AND** the call replies with its outcome within W of entry, or with the busy refusal
+- **AND** a save that commits inside W is applied after the earlier ones
+
 ## RENAMED Requirements
 
 - FROM: `### Requirement: The declared value refusal holds nothing and names the resend`
@@ -982,29 +1193,39 @@ A Cloud cell SHALL keep refused saves, redeem them through their reference and s
 
 ## MODIFIED Requirements
 
-### Requirement: A busy save is accepted durably instead of refused
+### Requirement: An accepted save has a durable receipt before dispatch
 
-The serving HTTP process SHALL accept a save durably when the vault mutation boundary stays busy, instead of returning `MUTATION_BUSY`. Acceptance SHALL persist the save to a machine-local store that survives a process kill and a power loss before the receipt is returned. An eligible save SHALL wait for the boundary for at most the intake wait (2 s by default) before it is accepted. The call SHALL then wait for the save's own outcome, up to 8 s from entry.
+The service SHALL persist a covered save and its resume inputs before it runs or is reported accepted. Outside explicit heavy work the call SHALL answer within the answer budget; explicit heavy work SHALL return one pollable reference. A Source batch file SHALL stay outside acceptance until the service can retain and resume it. Refusals that need only the request or its authorisation SHALL be immediate; others that read vault state SHALL come from the replay, except the declared value refusal.
 
-#### Scenario: A save during a long hold comes back queued
+#### Scenario: The store cannot take the write
 
-- **WHEN** a long writer holds the boundary for longer than 8 s
-- **AND** the owner sends an `observe_memory` save through MCP
-- **THEN** within about 8 s the call returns `state: "queued"`, `committed: false`, and a `queued_write.ref` of the form `exomem://queued-write/<id>`
-- **AND** `user_summary` starts with "Not saved yet"
-- **AND** the reply names no page title or id
+- **WHEN** the collection store is occupied and a covered save passes admission
+- **THEN** the service persists the save, and the call answers within the answer budget: applied, refused or busy
+- **AND** explicit heavy work returns its accepted reference without waiting for the store, and checking it reports the accepted state without claiming a canonical write
 
-#### Scenario: A save that lands inside the wait answers with its outcome
+#### Scenario: A write needs an original that the service cannot retain
 
-- **WHEN** a writer holds the boundary
-- **AND** the owner sends an `observe_memory` save that the drainer applies within 8 s of entry
-- **THEN** the call returns the save's own success reply
+- **WHEN** a save has no file that the service can retain and resume
+- **THEN** the service gives the specific input refusal and issues no receipt
 
-#### Scenario: A save during start-up comes back queued
+#### Scenario: The service can keep only part of an attached Source batch
 
-- **WHEN** the serving process has just started, or taken over after an upgrade, and still waits for retrieval to be ready
-- **AND** the owner sends an eligible save that meets a busy boundary
-- **THEN** the save is queued as during a long hold, because the drainer starts before the start-up waits
+- **WHEN** some attachments cannot be acquired and other attachments have durable custody
+- **THEN** the receipt covers the files in durable custody
+- **AND** the receipt keeps the other files' specific acquisition refusals
+
+#### Scenario: A save its arguments condemn is not accepted
+
+- **WHEN** a covered save carries an input that a check of the request alone refuses, such as a Source `custody_only` value that is not a boolean
+- **THEN** the service returns that refusal at once, with the same code and remediation that commit would give
+- **AND** it issues no receipt
+
+#### Scenario: A refusal that reads vault state comes from the replay
+
+- **WHEN** a covered Source save names a sensitivity class that the vault declares only after the save is persisted
+- **THEN** the service holds the save without reading the vault's classes
+- **AND** the replay applies the save with that class
+- **AND** a class that the vault still does not declare at the replay refuses the save with the command's own refusal
 
 ### Requirement: The intake stays off the uncontended path
 
@@ -1032,52 +1253,15 @@ After setup, an idle drainer SHALL preserve vault identities and check for saves
 - **THEN** the intake holds a `kept` row for it
 - **AND** no queued receipt exists for it
 
-### Requirement: Queued saves land once, in arrival order
-
-One drainer in the serving process SHALL apply queued saves in acceptance order, through the ordinary dispatcher, as the principal that sent each save. A contention refusal during application SHALL leave the save queued and retried until the head wait ends it. A new eligible save that arrives while saves are queued SHALL be queued behind them at once, without waiting for the queue to empty. The one exception is a resent give-up with no effect: it SHALL queue at the tail.
-
-#### Scenario: Two clients' saves land after the hold ends
-
-- **WHEN** saves from two clients come back queued during a long hold
-- **AND** the hold ends
-- **THEN** every queued save commits exactly once, in the order it was accepted
-
-#### Scenario: An edit sent after a queued create runs after it
-
-- **WHEN** a `remember` save is queued
-- **AND** an `edit_memory` of that page arrives while the create is still queued
-- **THEN** the edit is applied after the create
-- **AND** if the create gives up at the end of the head wait, the edit runs next and fails with its ordinary missing-page refusal, which is not queued again
-
-#### Scenario: A save whose prepared basis moved is retried
-
-- **WHEN** another write or a native edit changes a Records collection after a queued save prepared against it and before it commits
-- **THEN** the replay refuses with `COLLECTION_STORE_BASIS_MOVED` and `committed: false`, a contention refusal
-- **AND** the save stays queued and applies on a later attempt
-
-#### Scenario: A save whose request or store changed stays final
-
-- **WHEN** a queued save's replay finds that its request or the store instance it read changed
-- **THEN** the replay refuses with `COLLECTION_STORE_INPUT_CHANGED`
-- **AND** the save settles failed instead of being retried
-
-#### Scenario: A save behind queued saves gets its receipt at once
-
-- **WHEN** saves are queued and not yet applied
-- **AND** the owner sends another eligible save
-- **THEN** the save is queued with its receipt without waiting the intake wait
-- **AND** the call replies with its outcome within 8 s of entry, or with "Not saved yet" and the receipt's reference
-- **AND** the save is applied after the earlier ones
-
 ### Requirement: A resend of a queued save runs nothing
 
-While a save is queued or being applied, a resend with the same identity and payload SHALL wait on that save as the commit-or-fail wait defines, and return its outcome or its receipt without running. For a retained failure within the original retry window, this also applies when the store or loaded index can identify it. The same identity with a different payload SHALL be a different save.
+While a save is queued or being applied, a resend with the same identity and payload SHALL wait on that save within the answer budget, and return its outcome or the busy refusal without running. For a retained failure within the original retry window, this also applies when the store or loaded index can identify it. The same identity with a different payload SHALL be a different save.
 
 #### Scenario: A resend while queued runs nothing
 
 - **WHEN** a save is queued
 - **AND** the caller resends the same call with the same idempotency identity
-- **THEN** the call waits on the same save and replies with its outcome, or past the wait with the same reference
+- **THEN** the call waits on the same save and replies with its outcome, or with the busy refusal when W ends first
 - **AND** only one commit results
 
 #### Scenario: A reused identity with a different payload is a different save
@@ -1101,26 +1285,26 @@ While a save is queued or being applied, a resend with the same identity and pay
 
 ### Requirement: An acknowledgement-pending covered save names its receipt
 
-In the serving process, a covered save that meets `MUTATION_ACKNOWLEDGEMENT_PENDING` or `MUTATION_COMMITTED_ACKNOWLEDGEMENT_UNCERTAIN` SHALL get an open receipt that settles through the earlier claim, written before the reply. Inside the wait the reply SHALL be its outcome; past the wait it SHALL lead with "Not confirmed yet" and give the reference. Stdio, the CLI, REST calls without an idempotency key, Cloud cells and delegated sessions SHALL keep the bare refusal.
+In the serving process, a covered save that meets `MUTATION_ACKNOWLEDGEMENT_PENDING` or `MUTATION_COMMITTED_ACKNOWLEDGEMENT_UNCERTAIN` SHALL get an open receipt that settles through the earlier claim, written before the reply. Inside the ceiling the reply SHALL be its outcome; past the ceiling it SHALL lead with "Not confirmed yet" and give the reference. Stdio, the CLI, REST calls without an idempotency key, Cloud cells and delegated sessions SHALL keep the bare refusal.
 
 #### Scenario: An identical covered save is still executing
 
 - **WHEN** a covered save arrives while an earlier claim on the same identity is still executing
 - **AND** the service would refuse it as `MUTATION_ACKNOWLEDGEMENT_PENDING`
-- **THEN** the reply is the earlier claim's outcome when it settles within 8 s of entry
+- **THEN** the reply is the earlier claim's outcome when it settles within the ceiling C of entry
 - **AND** otherwise the reply leads with "Not confirmed yet" and carries a `queued_write.ref`
 - **AND** checking that reference reports the outcome once it settles, and the write runs again only when the earlier claim did not commit
 - **AND** the receipt of a fetched Source keeps none of the caller's signed download links
 
-#### Scenario: A committed save with an uncertain acknowledgement resolves in the wait
+#### Scenario: A committed save with an uncertain acknowledgement resolves inside the ceiling
 
 - **WHEN** a covered save meets `MUTATION_COMMITTED_ACKNOWLEDGEMENT_UNCERTAIN`
-- **AND** the commit's acknowledgement settles within 8 s of entry
+- **AND** the commit's acknowledgement settles within the ceiling C of entry
 - **THEN** the reply is the save's own success reply
 
 ### Requirement: Unsettled saves stay on every reply until their state settles
 
-Every recall reply, and every reply to a save the intake admits, to an owner caller with unsettled saves SHALL carry an `unsettled_writes` block, read within 100 ms. It SHALL list the caller's queued saves past the wait, failed saves and `kept` rows past their grace, each with its reference and title or sending tool, led by one sentence the agent can repeat to the user. A save SHALL leave it only when applied, superseded, settled or dismissed. The service SHALL record no delivery.
+Every recall reply, and every reply to a save the intake admits, to an owner caller with unsettled saves SHALL carry an `unsettled_writes` block, read within 100 ms. It SHALL list the caller's open receipts, queued saves that no call waits on, failed saves and `kept` rows past their grace, each with its reference and title or tool, led by one sentence the agent can repeat to the user. A save SHALL leave it only when applied, superseded, settled or dismissed. The service SHALL record no delivery.
 
 #### Scenario: A failed save stays on every reply until it is dismissed
 
@@ -1137,7 +1321,7 @@ Every recall reply, and every reply to a save the intake admits, to an owner cal
 
 #### Scenario: A queued save is named until it applies
 
-- **WHEN** a login's save is still queued after its reply said "Not saved yet"
+- **WHEN** a login's save is still open after its reply said "Not confirmed yet"
 - **THEN** that login's replies name it in `unsettled_writes`
 - **AND** once it is applied, the replies no longer name it
 
@@ -1334,3 +1518,17 @@ A declared Records refusal SHALL carry the refusal code, the field, the allowed 
 - **AND** a Cloud login sends an `add_record` with an undeclared value
 - **THEN** the refusal says that its input is kept and names the `review.redeem_save` call with a corrected value
 - **AND** it names no local command
+
+## REMOVED Requirements
+
+### Requirement: A busy save is accepted durably instead of refused
+
+**Reason**: A busy save is no longer accepted with a receipt to poll. Its call answers applied, refused or busy within the answer budget, and a busy answer keeps the input as a refused row. "A busy save is held durably while its call waits for an answer" and "A busy answer is a refusal that keeps the input" replace it.
+
+**Migration**: Read the busy refusal's `retry_after_ms` and send the same call again. An identical resend that commits settles the kept row.
+
+### Requirement: Queued saves land once, in arrival order
+
+**Reason**: A save behind queued saves no longer returns a queued receipt, and its call answers within the answer budget. "Queued saves land once, in arrival order, and answer their waiting calls" replaces it with the same rules for the drainer.
+
+**Migration**: Read the call's own reply, applied or busy, instead of a queued receipt.
