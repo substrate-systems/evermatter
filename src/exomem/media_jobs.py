@@ -1576,8 +1576,7 @@ class MediaJobStore:
         """Return a failed or blocked attempt's retained offload demand to the queue.
 
         The row waits before its next claim, from `RETRY_FIRST_SECONDS` doubling to `RETRY_LIMIT_SECONDS`,
-        so a scan that arms every failed offload again never lets them crowd out the other stages. The
-        row keeps its last error while it waits, as a row that `return_for_retry` queues does. A
+        so a scan that arms every failed offload again never lets them crowd out the other stages. A
         row that has failed `MAX_OFFLOAD_ATTEMPTS` times stays failed; `explicit` (a person's retry)
         arms it again from the first wait.
         """
@@ -1586,15 +1585,14 @@ class MediaJobStore:
             now = time.time()
             with conn:
                 return conn.execute(
-                    "UPDATE jobs SET state = 'pending', blocked_reason = NULL, "
+                    "UPDATE jobs SET state = 'pending', last_error = NULL, blocked_reason = NULL, "
                     "blocked_context = NULL, updated_at = ?, "
-                    "last_error = CASE WHEN ? THEN NULL ELSE last_error END, "
                     "attempts = CASE WHEN ? THEN 0 ELSE attempts END, returns = CASE WHEN ? THEN 0 ELSE returns + 1 END, "
                     f"retry_at = ? + CASE WHEN ? THEN 0 ELSE {_RETRY_WAIT_SQL} END "
                     "WHERE id = ? AND claim_revision = ? "
                     "AND do_offload = 1 AND state IN ('failed', 'blocked') AND (? OR attempts < ?) AND NOT EXISTS "
                     "(SELECT 1 FROM media_job_results WHERE media_job_results.job_id = jobs.id)",
-                    (now, int(explicit), int(explicit), int(explicit), now, int(explicit),
+                    (now, int(explicit), int(explicit), now, int(explicit),
                      job.id, job.claim_revision, int(explicit), MAX_OFFLOAD_ATTEMPTS),
                 ).rowcount == 1
         finally:
