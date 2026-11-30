@@ -121,18 +121,18 @@ a role ("recruiter", "source-author"), and history or context ("former",
   between the person's page and the owner's page (decision 4). A "former"
   value with known dates becomes a dated unit (decision 5). A "former" value
   with no date gets no edge; its words stay in the field.
-- Which words name which relation comes from one place: the relationship-roles
-  registry of `resolve-kinship-in-recall`, whose entries gain a typed relation
-  key (decision 7). Code holds no list of relation words.
-- A migration proposal lists, for each person page, the relation lines it would
-  add. The owner confirms the exact lines; an unconfirmed page gets no edge.
-- After the migration, a writer that sets the field on a person page gets the
-  proposed relation line back in the response, from the same registry. An
-  upkeep finding names a page whose edge and field disagree, such as a
-  `friend_of` edge beside "former friend".
+- The agent reads each value and drafts the relation lines it names, in a
+  migration proposal grouped by relation. This is the model's judgement of the
+  owner's words, not a code list of relation words. The owner confirms the
+  exact lines; an unconfirmed page gets no edge.
+- From then on, the skill teaches the agent to write both: the typed relation
+  and the owner's words.
+- An upkeep item names a person page whose field is set and which has no
+  relation to the owner's page. It reads no words. The owner's dismissal of an
+  item holds, so a role-only page is asked about once.
 
-Cost: one migration, two records of one relation, and an upkeep check that
-keeps them in step. Result: the graph follows "my friends", and the owner's
+Cost: one migration, two records of one relation, and one upkeep item per
+person page without an owner relation. Result: the graph follows "my friends", and the owner's
 words and the kinship resolution stay as they are.
 
 ### Option 2: keep the field as it is
@@ -205,8 +205,8 @@ Married in 2015; divorced in 2021.
 
 An edge from a rich unit takes the unit's `as_of` and `until`. A read treats an
 edge past its `until` date as history: it still shows on the page, and it is
-not reported as a current relation. The `find` relation filter leaves out such
-an edge unless the caller asks for history.
+not reported as a current relation. The `find` relation filter returns such an
+edge marked as history, so a caller sees both states.
 
 ### 6. Kin relations
 
@@ -218,15 +218,11 @@ with the detail ("maternal aunt") in the unit body.
 ### 7. How this meets `resolve-kinship-in-recall`
 
 That change keys owner-relative words on the owner audience and finds the
-holder of a role by a whole-value match on `relationship:` through its
-relationship-roles registry. This change adds one optional attribute to that
-registry's entries: the typed relation key that the word stands for, from the
-person's side (`mother` names `parent_of`). A role-only entry names none. The
-attribute is the only source that the migration and the writer response in
-option 1 use. This change adds the attribute itself if that change has not.
-
-Under options 1 and 2 the kinship resolution keeps reading the field and needs
-no change. Under option 3 it must move to edges, and that work has no owner yet.
+holder of a role by a whole-value match on `relationship:`. This change does
+not depend on it and asks nothing of its registry. Under options 1 and 2 the
+field stays, so the kinship resolution keeps working unchanged. Under option 3
+the field goes, so that resolution must move to edges, and that work has no
+owner yet.
 
 ### 8. Teaching and refusals
 
@@ -255,11 +251,12 @@ on a generated vault of production size.
 - **Migration size.** A vault with many person pages produces a long proposal.
   The proposal groups pages by proposed relation, so the owner confirms a group
   at once.
-- **A relation the evidence does not support.** The migration proposes a
-  relation only where a registry entry maps the value to one. A value that
-  names only a role proposes none, and never `knows` by default.
-- **Drift between edge and words (option 1).** The upkeep finding catches a
-  page whose edge and field disagree; the owner settles it.
+- **A relation the evidence does not support.** The agent proposes a relation
+  only where the value names one. A value that names only a role proposes
+  none, and never `knows` by default. The owner confirms every line.
+- **Drift between edge and words (option 1).** A later edit can change the
+  words and not the edge. The agent that edits the field also reads the page's
+  relations; no code compares them.
 
 ## Proof plan
 

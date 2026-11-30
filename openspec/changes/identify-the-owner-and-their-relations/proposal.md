@@ -47,8 +47,7 @@ Whatever the owner picks, these parts hold (design "Settled decisions"):
 - The core pack adds `parent_of`, `child_of` and `sibling_of`. `kin_of` stays
   for other relatives.
 - Resolving "my mother" in recall stays with `resolve-kinship-in-recall`, which
-  reads the field. Its registry entries gain the typed relation key they stand
-  for, the one source of which words name which relation.
+  reads the field. Options 1 and 2 keep the field, so it needs no change.
 - No page changes without the owner's confirmation of its exact lines.
 
 ## Capabilities
@@ -78,11 +77,11 @@ decisions 1 and 2 follow the owner's choice.
 - Vocabulary: `relations.yaml` and `entity-types.yaml` in the core pack, and
   `page-fields.yaml` under option A.
 - Graph: one rebuild per vault on upgrade, for the edge dates. The `find`
-  relation filter leaves out edges past their `until` date by default.
+  relation filter marks an edge past its `until` date as history.
 - Skill scaffold: the People section of `page-types.md` and the relation
   teaching in the shipped skill.
 - Existing vaults: an owner-confirmed migration of `relationship:` values under
   option 1 or 3. Nothing is rewritten without that confirmation.
 - Depends on `type-relations-between-entities` for the person relations and the
-  plain-link refusal. Meets `resolve-kinship-in-recall` at its registry
-  (design decision 7).
+  plain-link refusal. Option 3 would also need
+  `resolve-kinship-in-recall` rebuilt on edges (design decision 7).
