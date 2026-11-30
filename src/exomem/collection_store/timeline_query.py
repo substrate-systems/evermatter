@@ -254,12 +254,17 @@ def _decider(request: Request, readable, shown) -> Callable[[int, str], bool]:
     return decide
 
 
-def _within(deadline) -> None:
+_NARROW = ("This read checks access to every page its links name. Select fewer rows with filters, or narrow "
+           "from and to.")
+_FILTER_ELSEWHERE = ("These filters had to read every row's links to select rows. Filter on a field that is not a "
+                     "link, or ask again when the store is less busy.")
+
+
+def _within(deadline, remediation: str = _NARROW) -> None:
     """Stop a read that has spent its Records budget deciding links, naming what makes it cheaper."""
     if (expired := deadline.expired()) is not None:
         refusal = runtime.records_refusal(expired, deadline)
-        refusal.details["remediation"] = ("This read checks access to every page its links name. Select fewer rows "
-                                          "with filters, or narrow from and to.")
+        refusal.details["remediation"] = remediation
         raise refusal
 
 
@@ -417,7 +422,7 @@ def _selection(writer, manifest, filters, released: Callable[[int, str], bool], 
     kept = []
     for offset in range(0, len(rows), _SELECT_BATCH):
         # Reading a link value decides its page's access, so each batch spends the read's budget.
-        _within(deadline)
+        _within(deadline, _FILTER_ELSEWHERE)
         for item, values in _current(writer, manifest, [row for row, _ in rows[offset:offset + _SELECT_BATCH]],
                                      snapshot, links):
             if all(match(values, predicate, as_string=as_string) for predicate, as_string in checks):

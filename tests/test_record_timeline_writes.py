@@ -504,6 +504,27 @@ def test_history_shows_a_corrected_move_and_its_correction_each_naming_the_other
         "Effective: 2026-03-01", "Effective: 2026-03-03", "Effective: 2026-03-07", "Effective: 2026-03-07"]
 
 
+def test_the_history_page_keeps_the_stated_time_of_a_row_it_withholds(store):
+    """A page that hides a row of a bulk write but prints its date tells the reader when that row changed."""
+    from test_governance_egress import write_rule, write_scope
+
+    guards = store.inspect_collection(LAMPS)["lifecycle_guards"]
+    reply = store.bulk_upsert_records(
+        LAMPS, rows=[{"item": {"asset_tag": "L-30", "location": "Shelf A"}, "effective_at": "2026-02-11"},
+                     {"item": {"asset_tag": "L-31", "location": "Shelf B"}, "effective_at": "2025-07-14"}],
+        why="stock count", expected_container_hash=guards["expected_container_hash"], source=SOURCE)
+    hidden = reply["rows"][1]["item_key"]
+    manifest = store._projection_manifest(LAMPS)
+    shown = history.render_page(store.connection, store.root, manifest, history.main_path(manifest))[1]
+    assert "Effective: 2025-07-14, 2026-02-11" in shown
+
+    write_scope(store.root, paths=f"Records/**/{hidden}.md")
+    write_rule(store.root, ceiling=0)
+    page = history.render_page(store.connection, store.root, manifest, history.main_path(manifest))[1]
+    assert "bulk_upsert" in page and hidden not in page
+    assert "2025-07-14" not in page
+
+
 # --- 4.6 collections without a timeline ---------------------------------------------------------------------
 
 

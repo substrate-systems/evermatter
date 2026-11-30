@@ -805,7 +805,9 @@ class PageContext:
         return {"at": ("Imported " if txn["operation"] == "legacy_import" else "") + txn["committed_at"],
                 "operation": original["operation"] if original else txn["profile_operation"] or txn["operation"],
                 "actor": "agent", "why": None if omitted else original["rationale"] if original else txn["why"],
-                "paths": paths, "effective": [] if original else _stated_times(txn)}
+                "paths": paths,
+                # A row this page withholds keeps its stated time too, as it keeps its why.
+                "effective": [] if original or omitted else _stated_times(txn)}
 
     def events(self, readers, *, after=0, ids=None, newest=False):
         iterator = iter(transactions(self.conn, self.manifest.collection_id, newest=newest, after=after,
