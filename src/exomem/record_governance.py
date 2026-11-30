@@ -1489,8 +1489,8 @@ class _LinkProjector:
         """Resolve together the row refs that the link values of `rows` hold, before they are projected.
 
         Only a row labeller that resolves many refs at once (`row_labels.RowLabels`) has anything to do here;
-        projecting a primed row then looks up no row. Each site that projects a page of rows primes it first
-        (`query_data.project_rows`)."""
+        projecting a primed row then looks up no row. Each site that projects many rows primes them first
+        (`query_data.prime_rows`)."""
         prime = getattr(self.row_label, "prime", None)
         if prime is None or self.manifest is None:
             return

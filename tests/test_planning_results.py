@@ -11,8 +11,6 @@ from test_collection_link_values import (
     ALPHA,
     HIDDEN,
     K1,
-    K2,
-    K3,
     LOG,
     _ready,
     append,
@@ -136,10 +134,7 @@ def test_a_planning_query_links_a_restricted_reader_to_a_row_it_may_read(world):
 
 def test_a_planning_query_gives_a_restricted_reader_no_ref_to_a_row_withheld_from_them(world):
     """The row lookup must decide each row as a session does, or a guest would read refs to every row."""
-    write_scope(world.root, paths="Unrelated/**")
-    scope = world.root / "Knowledge Base/_Governance/scopes/patterns.yaml"
-    scope.write_text(scope.read_text() + f'refs: ["{ROW_REF}"]\n')
-    write_rule(world.root, ceiling=0)
+    withhold_row(world, ROW_REF)
     plan_item(world, results=["Alpha", ROW_REF])
     with request_scope(_external()), preview_store(world.root, world.handle):
         result = planning.query(world.root, PLAN)
@@ -147,13 +142,21 @@ def test_a_planning_query_gives_a_restricted_reader_no_ref_to_a_row_withheld_fro
     assert K1 not in json.dumps(result)
 
 
-def statements_of_a_planning_query(store):
+def withhold_row(store, ref):
+    """Withhold the row that `ref` names from `_external()` readers."""
+    write_scope(store.root, paths="Unrelated/**")
+    scope = store.root / "Knowledge Base/_Governance/scopes/patterns.yaml"
+    scope.write_text(scope.read_text() + f'refs: ["{ref}"]\n')
+    write_rule(store.root, ceiling=0)
+
+
+def statements_of_a_planning_query(store, who):
     """The statements of a second query in a row, so caches that the writes before it dropped are warm again."""
     statements = []
     for trace in (None, statements.append):
         store.handle.connection.set_trace_callback(trace)
         try:
-            with request_scope(owner_principal()), preview_store(store.root, store.handle):
+            with request_scope(who), preview_store(store.root, store.handle):
                 planning.query(store.root, PLAN)
         finally:
             store.handle.connection.set_trace_callback(None)
@@ -161,21 +164,20 @@ def statements_of_a_planning_query(store):
 
 
 def test_a_planning_query_looks_up_the_rows_its_results_name_together(world):
-    """A lookup per ref would make a page of outcomes cost a statement for each record they link."""
-    rows = [f"exomem://record/{LOG}/{key}" for key in (K1, K2, K3)]
-    for key in (K2, K3):
-        append(world, {}, key=key)
-    added = {KEY: plan_item(world, results=[rows[0]])}
+    """The columns were inferred one row at a time, so each ref that named no row the reader may read cost a lookup."""
+    withhold_row(world, ROW_REF)
+    missing = [f"exomem://record/{LOG}/00000000-0000-4000-8000-0000000000d{n}" for n in range(3)]
+    added = {KEY: plan_item(world, results=[ROW_REF, missing[0]])}
     for key in (OTHER, THIRD):
         added[key] = world.append_record(PLAN, item={"title": f"Ship {key[:2]}", "kind": "outcome"}, item_key=key,
                                          why="plan")
-    one = statements_of_a_planning_query(world)
-    for key in (KEY, OTHER, THIRD):
+    one = statements_of_a_planning_query(world, _external())
+    for key, ref in zip((OTHER, THIRD), missing[1:], strict=True):
         guards = world.inspect_collection(PLAN)["lifecycle_guards"]
-        world.update_record(PLAN, item_key=key, changes={"results": rows},
+        world.update_record(PLAN, item_key=key, changes={"results": [ROW_REF, ref]},
                             expected_item_version=added[key]["after_item_hash"],
                             expected_container_hash=guards["expected_container_hash"], why="link")
-    assert statements_of_a_planning_query(world) == one
+    assert statements_of_a_planning_query(world, _external()) == one
 
 
 def ancestors_of_a_child(store, who, **parent):

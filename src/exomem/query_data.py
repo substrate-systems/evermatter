@@ -32,7 +32,7 @@ import io
 import itertools
 import json
 import logging
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -180,16 +180,24 @@ def _locate_array(
 INFERENCE_ROWS = 500
 
 
-def project_rows(
-    project_values: Callable[[Mapping[str, Any]], dict[str, Any]], rows: list[Mapping[str, Any]],
-) -> list[dict[str, Any]]:
-    """`project_values` over `rows`, after a projector that resolves what many rows name at once has seen them all.
+def prime_rows(
+    project_values: Callable[[Mapping[str, Any]], dict[str, Any]], rows: Iterable[Mapping[str, Any]],
+) -> None:
+    """Let a projector that resolves what many rows name at once see `rows` before any of them is projected.
 
     Such a projector has a `prime` method (`record_governance._LinkProjector`); a timed wrapper keeps it as
-    `__wrapped__`. Without one, each row projects alone."""
+    `__wrapped__`. Every site that projects many rows primes them here first: a row projected unprimed looks
+    up the rows its links name by itself."""
     prime = getattr(inspect.unwrap(project_values), "prime", None)
     if prime is not None:
         prime(rows)
+
+
+def project_rows(
+    project_values: Callable[[Mapping[str, Any]], dict[str, Any]], rows: list[Mapping[str, Any]],
+) -> list[dict[str, Any]]:
+    """`project_values` over `rows`, after `prime_rows`."""
+    prime_rows(project_values, rows)
     return [project_values(row) for row in rows]
 
 
@@ -199,18 +207,21 @@ def _infer_columns(
 ) -> list[str]:
     cols: list[str] = []
     seen: set[str] = set()
-    for r in rows[:INFERENCE_ROWS]:
-        if isinstance(r, dict):
-            candidates = r
-            if project_values is not None:
-                candidates = {k: v for k, v in r.items() if k not in seen}
-                if not candidates:
-                    continue
-                candidates = project_values(candidates)
-            for k in candidates:
-                if k not in seen:
-                    seen.add(k)
-                    cols.append(k)
+    leading = [r for r in rows[:INFERENCE_ROWS] if isinstance(r, dict)]
+    if project_values is not None:
+        # A key that projection withholds is never seen, so each later row that holds it is projected again.
+        prime_rows(project_values, leading)
+    for r in leading:
+        candidates = r
+        if project_values is not None:
+            candidates = {k: v for k, v in r.items() if k not in seen}
+            if not candidates:
+                continue
+            candidates = project_values(candidates)
+        for k in candidates:
+            if k not in seen:
+                seen.add(k)
+                cols.append(k)
     return cols
 
 
