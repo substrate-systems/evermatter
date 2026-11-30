@@ -9,7 +9,8 @@ The operator's requirements (2026-11-30) are:
 - No save is ever lost. Every write attempt keeps its full content until it is applied, superseded or dismissed.
 - A save commits or fails before the tool returns. Normal use needs no queue positions, replay identities, row versions or polling.
 - A failure that the caller did not hear of in its reply shows on the caller's next reply, reads included.
-- A trivial mistake repairs itself: an exact scalar mismatch, and an edit that names a row by its stable id or natural key.
+- A trivial mistake repairs itself, such as an exact scalar mismatch.
+- An edit names its row by its versioned row id and keeps the stale-edit check. A key is refused before anything queues, and replies carry the versioned row id. Another change specifies the key refusal and the reply id.
 
 ## What Changes
 
@@ -18,7 +19,7 @@ The operator's requirements (2026-11-30) are:
 - In the serving process, wait up to 8 s from entry for the save's own outcome, holding no tool worker. The wait has a cap of 2 per client login and 64 in total. A success inside the wait is the save's full reply, rendered for the caller's own request. A save that cannot settle in time answers "Not saved yet", and its outcome reaches the caller on its next call.
 - Turn `MUTATION_ACKNOWLEDGEMENT_PENDING` and `MUTATION_COMMITTED_ACKNOWLEDGEMENT_UNCERTAIN` into an open receipt that the same wait resolves. The receipt is written first, and it has one settler: a late commit settles it, and an uncommitted refusal leaves it to the drainer's replay.
 - Check unknown fields, required fields and the named row against the served snapshot before a save queues, when no open save in any scope could change the answer.
-- Let `edit_record` and `edit_plan_item` name a row by its versioned id, its stable id or a single-field natural key. For the last two, the writer binds the current version inside its commit, and edits land field by field with the later write winning. `edit_record.record` and `edit_plan_item.plan_item` stay strings. When one names no row and is the JSON text of an object with the profile's item id key and an optional `item_version`, it binds like the item id, or under the strict guard when it states a version. Any other key, or an object at the wire, is refused with the accepted forms and kept. An identity error that the snapshot proves fails before queueing, and the save is kept. Add and edit replies carry the stable id and `id`.
+- Keep `edit_record.record` and `edit_plan_item.plan_item` as strings that name a row by its versioned id, under today's strict guard. When one names no row and is the JSON text of an object with the profile's item id key and `item_version`, it binds as that versioned id, under the same guard. Text with the id key alone reads as that key. Any other key, or an object at the wire, is refused with the accepted form and kept. An identity error that the snapshot proves fails before queueing, and the save is kept. A redeem never writes a version into a kept edit that named its row by a key alone.
 - Store a keyed save's arguments on its idempotency claim until the outcome is known. A dead-owner sweep settles an `executing` claim whose process died, by the commit evidence first and then by a target check that each operation's declared effect kind defines.
 - Add redeem as the operation `review.redeem_save` of `manage_memory`. It takes a reference and field overrides, validates the merged call with the tool's own rules and runs it once as the target command, under that command's own guards. It never queues. A redeemed edit applies only to the version that it was kept on, through the guard arguments that its operation entry declares; overrides cannot change a guard. When the target changed since, the redeem writes nothing and shows the current values that the caller may read.
 - Leave rows whose outcome is unknown to the owner. An agent prepares a settlement or a dismissal through `decide_review_item`. Only the person completes it, on the personal confirmation page or with the local command.
@@ -35,8 +36,8 @@ The operator's requirements (2026-11-30) are:
 ### Modified Capabilities
 
 - `busy-write-intake` owns kept rows, the commit-or-fail wait, open receipts for uncertain outcomes, snapshot checks before queueing, claim custody, the dead-owner sweep, redeem, the owner's settlement and dismissal, supersede by target, pinned holds, the notice and the caps.
-- `records` owns exact scalar coercion, edit identity for Records, the guard-free `record_memory` update and the ids in Records replies.
-- `planning` owns edit identity for plan items, the guard rule of Planning mutations and the ids in plan item replies.
+- `records` owns exact scalar coercion and the JSON-text reading of a Records edit reference.
+- `planning` owns the JSON-text reading of a plan item edit reference.
 - `command-surface` owns the typed refusal that names every failing field.
 
 ## Impact

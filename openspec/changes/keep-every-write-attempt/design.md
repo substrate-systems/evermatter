@@ -19,7 +19,7 @@ Goals:
 
 1. **Nothing lost.** Every knowledge save that Evermatter refuses, or whose outcome it cannot confirm, keeps its full arguments until it is applied, superseded or dismissed, on personal installs and Cloud cells alike (decision 14).
 2. **Commit or fail before the tool returns.** In the serving process, a covered save answers with its own outcome within 8 s of entry. A save that cannot settle in time says so plainly, and the outcome reaches the caller on its next call, reads included. Normal use needs no queue positions, replay identities, row versions or polling.
-3. **Trivial mistakes repair themselves.** An exact scalar mismatch is converted. An edit can name a row by its stable id or its natural key.
+3. **Trivial mistakes repair themselves.** An exact scalar mismatch is converted. An edit that spells its versioned row id as JSON text binds that row.
 
 Non-goals:
 
@@ -32,8 +32,8 @@ Non-goals:
 
 - **Retention.** A refused save's content is kept until the owner dismisses it in review. Identical attempts collapse into one entry. A per-login cap stops new entries, and the reply says "input not kept".
 - **Commit or fail.** The serving process waits up to 8 s from entry for the save's own outcome, holding no tool worker.
-- **Edit identity.** Field-level last-writer-wins. `edit_record` and `edit_plan_item` accept a versioned row id, a record id or a single-field natural key value. For the last two, the server binds the current version. Two edits of one field land in commit order and the later wins. A list or body field sent whole replaces the stored one.
-- **Tool surface.** Add and edit replies carry the stable id (`record_id`, or `plan_id` for a plan item) and `id`. Every owner reply carries a one-line failure notice: "1 save failed: <title>. See review." Redeem is an operation on `manage_memory`, and settling is a decision on `decide_review_item`. No listed tool is added.
+- **Edit identity (2026-11-30, replacing the plan-time decision).** An edit names its row by its versioned row id, and the stale-edit check stays: a changed row refuses with `STALE_ITEM` and the current id. A key (a record id, a `plan_id` or a natural key value) is refused before anything queues, and add and edit replies carry the versioned row id. No edit binds the current version of a row. The change that owns the agent tool surface specifies the key refusal and the reply id (Prerequisites).
+- **Tool surface.** Every owner reply carries a one-line failure notice: "1 save failed: <title>. See review." Redeem is an operation on `manage_memory`, and settling is a decision on `decide_review_item`. No listed tool is added.
 - **Real-model check.** Approved: about US$5-10, run on the built change before release (task 10.1).
 - **Cloud retention.** A Cloud cell keeps refused and failed save content until the owner dismisses it, within the per-scope and per-cell caps, as a personal install does. Nothing is deleted by age (decision 14).
 
@@ -59,7 +59,7 @@ A path names a nested argument, such as `operation.expected_hash` in the adverti
 
 The reading is one of four closed values that the intake implements:
 
-- `item_ref`: the version inside a versioned id of a row, plan item, review item or page. When the call named its target without a version, the row records the version that the call bound, or reads it once.
+- `item_ref`: the version inside a versioned id of a row, plan item, review item or page, as the call sent it or its binder read it from the id. A call that named its row by a key alone stated no version; its row records the version that one read finds at keep time, only to check the overrides (decision 11).
 - `content_hash`: a page's content hash. When the call sent none, the row records the hash that the call read, or reads it once.
 - `as_sent`: a guard that the stored call already holds, because the leaf requires it or the caller sent it. The row records the stored value.
 - `checked`: the leaf takes no guard argument. The redeem compares one read of the target with the recorded value just before dispatch (`replace_memory` only; Known gaps).
@@ -80,7 +80,7 @@ The covered `update` entries today:
 
 **Replacement sets.** A leaf refuses an id beside the arguments that it stands for. So each guard path also declares, as data, its replacement set: the arguments that the redeem removes from the merged call when it writes that path.
 
-- `record_memory` and `plan_memory` `update` (and `retract`, `triage`): writing the recorded versioned id into `item_id` removes `item_key` or `plan_id`, `expected_item_version` and `expected_container_hash` (`record_memory.py:207-209`, `plan_memory.py:257-258`). The redeem writes `item_id` only when the stored call holds no explicit guard. A stored call with `expected_item_version` or `expected_container_hash` keeps its own form, and the redeem writes the recorded values into those paths.
+- `record_memory` and `plan_memory` `update` (and `retract`, `triage`): writing the recorded versioned id into `item_id` removes `item_key` or `plan_id`, `expected_item_version` and `expected_container_hash` (`record_memory.py:207-209`, `plan_memory.py:257-258`). The redeem writes `item_id` only when the stored call named its row by a versioned id and holds no explicit guard. A stored call with `expected_item_version` or `expected_container_hash` keeps its own form, and the redeem writes the recorded values into those paths. A stored call that named its row by a key alone gets no `item_id` (decision 11).
 - `accept-relation`: the redeem writes the form that the leaf's own binding produces: `ref`, `path`, `expected_fingerprint` and the recorded `expected_hash` (`commands.py:12630-12633`). That removes `item_id` (`commands.py:12615-12619`). The id form cannot carry the recorded page hash, because the binder reads the page's current hash.
 
 Every other covered write declares `create` or `append`: `remember`, `episode_memory`, `preserve_evidence`, `save_evidence`, `capture_source` without `correction`, the `append` and `add` operations, and `observe_memory` `add`, `insert` and `embed`. `capture_source` splits into two entries on `correction`, as `observe_memory` `supersede` splits on `validate_only`. A `record_memory` `discard` carries no values to keep or revert, so it declares no custody. A registry check refuses a covered `update` entry with no `guard`; with the list above it passes on today's entries.
@@ -137,7 +137,7 @@ Each client login holds at most 2 waits, and the process at most 64. A save past
 | Refused | "Not saved: <reason>. Your input is kept as <ref>." with the redeem call. The row is marked told |
 | None yet | "Not saved yet. Evermatter will try again and tell you the outcome on your next call." One reference, no queue position |
 
-**The reply on success is the full reply.** `note_finished` hands each waiter the full result of the replay, held in memory, not the compact stored outcome, which is cut to 16 KiB (`write_intake.py:145`, `write_intake.py:1704-1740`). The async layer renders that result as the reply of the caller's own request: its surface, its envelope and its egress filter. The replay ran as the stored principal, and nothing it rendered is reused. So a successful `add_record` inside the wait carries `record_id` and `id`, as a direct call does. When no full result is in memory, the reply gives the stored compact outcome and its reference.
+**The reply on success is the full reply.** `note_finished` hands each waiter the full result of the replay, held in memory, not the compact stored outcome, which is cut to 16 KiB (`write_intake.py:145`, `write_intake.py:1704-1740`). The async layer renders that result as the reply of the caller's own request: its surface, its envelope and its egress filter. The replay ran as the stored principal, and nothing it rendered is reused. So a successful `add_record` inside the wait carries the same ids as a direct call does. When no full result is in memory, the reply gives the stored compact outcome and its reference.
 
 Stdio and the CLI run no drainer, so they get no wait and no notice: a busy save there gets the synchronous busy refusal, now with its content kept. A Cloud cell runs the drainer but gets no wait until its switch is on (decision 19); a busy save there gets today's queued reply. Early receipts mode (`EXOMEM_EARLY_WRITE_RECEIPTS`, off by default) queues every covered save before dispatch, so every such save takes the wait. The measurement covers that mode.
 
@@ -250,36 +250,20 @@ An inferred `applied` keeps the arguments, because a match does not prove that t
 
 ### 10. Edit identity
 
-`edit_record.record` and `edit_plan_item.plan_item` accept three forms. A string that matches several is read in this order:
+An edit names its row by its versioned row id, which keeps today's strict guard: a changed row refuses with `STALE_ITEM` and its current id (`collection_refs.py:152-160`). No edit binds the current version of a row. A key (a record id, a plan item's `plan_id` or a natural key value) is refused before anything queues, and add and edit replies carry the versioned row id. The change that owns the agent tool surface specifies both rules (Prerequisites); this change relies on them and does not specify them. Custody keeps a save that the key rule refuses, as it keeps every refusal of a covered save (decision 1).
 
-1. A versioned row id keeps today's strict guard. A changed row refuses with `STALE_ITEM` and its current id (`collection_refs.py:152-160`).
-2. A record id, or a plan item's `plan_id`. A plan item's `plan_id` plays the role of a record id.
-3. A single-field natural key value. Natural-key twins are refused, and the refusal names both ids.
-
-**JSON object text.** `edit_record.record` and `edit_plan_item.plan_item` stay strict strings (`public_tools.py:1040-1042`, `public_tools.py:1086-1088`); this change does not widen the public tool surface. So an object at the wire is refused at once with `INVALID_ARGUMENT` and never queues. Today that refusal names no fix. It will name the three accepted forms (a versioned row id, a record id or `plan_id`, a natural key value), and custody keeps the save (decision 1).
+**JSON object text.** `edit_record.record` and `edit_plan_item.plan_item` stay strict strings (`public_tools.py:1040-1042`, `public_tools.py:1086-1088`); this change does not widen the public tool surface. So an object at the wire is refused at once with `INVALID_ARGUMENT` and never queues. Today that refusal names no fix. It will name the accepted form, a versioned row id, and custody keeps the save (decision 1).
 
 A queued edit can carry its row's identity as JSON text inside the `record` string, such as `{"record_id": "rec-1", "item_version": "v1"}`. No row has that text as its id, so today the replay fails `ITEM_NOT_FOUND`. Today's intake stores the leaf form, where `edit_record` has filled `item_id` from `record`, so the binder reads the text in `item_id`, and the reading below serves the wire and leaf forms alike.
 
-The row binder reads such text as an object, but only after the string named no row in forms 1-3. Real ids are tried first, so the reading never takes a row from them, and it uses a JSON parser. The key names are data, not literals in the binder:
+The row binder reads such text as an object, but only after the string named no row. Real ids are tried first, so the reading never takes a row from them, and it uses a JSON parser. The key names are data, not literals in the binder:
 
 - The id key is the collection profile's `item_id_property` (`collection_profiles.py:29`): `record_id` for Records, `plan_id` for Planning. So `edit_plan_item` gets the same reading through its profile, with no Records-only branch.
 - The version key is the collection store's `item_version` system column, the column that the binder already reads for every profile (`collection_refs.py:180-186`). Profiles name no version property, so the binder takes the name from that one constant.
 
-With a version, the text binds as the versioned row id that the two name (`page_ids.part_id`), under the strict guard of form 1. Without one it binds as the record id or `plan_id` of form 2. An item id is the row's item key (`collection_refs.py:136-144`). JSON text with any other key, or with no id key, is refused with `INVALID_ARGUMENT`, names the three accepted forms and is kept. The binder never guesses a row from a partial match.
+Text with exactly the id key and the version key binds as the versioned row id that the two name (`page_ids.part_id`), under that id's strict guard. Text with the id key alone is read as that record id or `plan_id`, so the key rule refuses it before it queues. JSON text with any other key, or with no id key, is refused with `INVALID_ARGUMENT`, names the accepted form and is kept. The binder never guesses a row from a partial match.
 
-Both shapes fail today after they queue: object text with `ITEM_NOT_FOUND`, and a record id string with `ITEM_ID_IS_KEY`. With this change each binds the current row at replay. When the snapshot can prove an identity error, the save fails before queueing and is kept (decision 7).
-
-For a record id or a natural key, the call carries the identity to the writer with no item-version or container-hash guard, instead of raising `ITEM_ID_IS_KEY` (`collection_refs.py:134-143`). The writer binds the row's current version inside its own commit, under the vault mutation boundary, with the lookup of the stale-ok path of `bound_row` (`collection_refs.py:144-161`). It applies the sent fields to that version. No retry loop exists: a concurrent edit commits wholly before or wholly after. Plan items do the same in place of `_bound_item` (`plan_memory.py:251`).
-
-The writer keeps its own check between its read and its file replace (`target.source_guard`, `records.py:2066`). An edit from outside Evermatter that changes the file in that window makes the guarded replace refuse. The save is then refused uncommitted and kept, so an outside edit inside the writer's read-to-replace window is never overwritten unseen. An edit that lands earlier, after the agent read the row but before the writer's read, is a different case. A field that both edits set takes the guard-free edit's value: that is the operator's field-level last-writer-wins. A caller that must not overwrite unseen changes sends a versioned id or the guards.
-
-**Guards on the leaf.** `record_memory` and `plan_memory` update and triage honor exact drift guards whenever the caller sends a versioned item id or the guards themselves. The canonical Planning requirement keeps its body; only its guard clause changes, from "honor exact container/item drift guards" to "honor exact sent container/item guards". The guard-free rule is its own requirement in each capability. A leaf call that names its row by item key, `plan_id` or natural key with no guards takes the binding above. That guard-free path is open on every surface that reaches the leaf: MCP, REST and the CLI. The leaf is the one place the rule lives, so no surface adds its own restriction.
-
-A Planning status move is checked against the item it applies to. The transition rule runs inside the commit on the current item, so a move that the newer item no longer allows is refused, and the refused save is kept.
-
-A list or body field sent whole replaces the stored one. An edit that changes a row's natural key leaves an edit that named the old value with no row. That edit is refused as not found, and it is kept.
-
-The replies of `add_record` and `edit_record` carry `record_id` and `id`. The replies of `add_plan_item` and `edit_plan_item` carry `plan_id` and `id`.
+Object text with a version therefore binds that version at replay instead of failing `ITEM_NOT_FOUND`, and a changed row refuses with `STALE_ITEM` and the current id. A record id string fails today only after it queues, with `ITEM_ID_IS_KEY` (`collection_refs.py:134-143`); the key rule moves that refusal before queueing. When the snapshot can prove an identity error, the save fails before queueing and is kept (decision 7).
 
 ### 11. Redeem
 
@@ -296,9 +280,11 @@ Redeem is an operation of the review write command, so it renders as `manage_mem
 **An edit is redeemed only onto the version it was kept on.** The rule reads everything it needs from the operation entry's `guard` (decision 1), so no command has its own branch.
 
 1. **Record.** A row of `update` effect records its target's resolved item key and the value of each declared guard when it is kept or fails, as its reading says: the value that the refused call sent or bound, else one read of the target by its target key. An `as_sent` value is the stored one; a `checked` value is the predecessor's content hash. An `accept-relation` row records the bound `ref` and `path` with the fingerprint and the page hash, the values that the redeem writes (decision 1). When the refusal came after the leaf's own binding, those are the bound values. When it came before, as a wire or translate refusal of `decide_review_item` does, the seam binds the review item id once through the review queues (`review_ids.bind`) before the reply. It does not record them after the reply, because a page change in between would become the version the row is held to. The gate measures that bind (gate step 2).
-2. **Resolve.** The redeem resolves the merged call's target through the binder, as the leaf would: a versioned id, an item id, a natural key value or a page reference. It compares the resolved row with the recorded one, never the field text. Overrides that name the same row in another form, such as its natural key instead of its record id, are the same item.
-3. **Same item.** The redeem always uses the recorded guard values. It writes each into its declared path, and removes that path's replacement set, in the leaf call that it dispatches, after the wire model has validated the merged call and the typed tool has translated it. The leaf's own guard runs inside the commit, with no gap between the check and the write. A different guard value means a different stated version for the same resolved row: a versioned id, an `as_sent` guard or a content hash in the overrides that differs from the recorded value. Such overrides are refused with the reply below and write nothing: a guard says which version the save was meant for, and that is the version it was kept on. Overrides that name the same row another way, by item id, natural key or an id of the recorded version, keep the recorded guard. Overrides that name another row are a new edit (step 4). This covers coarse guards too. A kept `bulk_upsert` holds its `expected_container_hash`; when any row of that collection changed since, the redeem refuses, and a new save to that collection supersedes the row.
-4. **Another item.** When the resolved row differs, the redeem is a new edit of that row. It binds that row's current version, as any new edit does, and the kept row stays.
+2. **Resolve.** The redeem resolves the merged call's target through the binder, as the leaf would: a versioned id, its JSON text, a leaf call's item key or a page reference. It compares the resolved row with the recorded one, never the field text. Overrides that name the same row in another form, such as the JSON text of its id and recorded version instead of its versioned id, are the same item.
+3. **Same item.** The redeem always uses the recorded guard values. Except for a call that named its row by a key alone (below), it writes each into its declared path, and removes that path's replacement set, in the leaf call that it dispatches, after the wire model has validated the merged call and the typed tool has translated it. The leaf's own guard runs inside the commit, with no gap between the check and the write. A different guard value means a different stated version for the same resolved row: a versioned id, an `as_sent` guard or a content hash in the overrides that differs from the recorded value. Such overrides are refused with the reply below and write nothing: a guard says which version the save was meant for, and that is the version it was kept on. Overrides that name the same row another way, by the JSON text or an id of the recorded version, keep the recorded guard. Overrides that name another row are a new edit (step 4). This covers coarse guards too. A kept `bulk_upsert` holds its `expected_container_hash`; when any row of that collection changed since, the redeem refuses, and a new save to that collection supersedes the row.
+4. **Another item.** When the resolved row differs, the redeem is a new edit of that row, under the version or guards that the overrides state, as a direct call would run. The kept row stays.
+
+**A key is never turned into a version.** A kept call that named its row by a key alone, with no versioned id and no guard, stated no version. Its row records the version that the keep-time read found, only to check the overrides. The redeem writes no version into that call, so a key alone meets the key refusal again, and the row returns to `kept`. Overrides that name the row by its versioned id at the recorded version commit on it; another version is a different guard value.
 
 When the target changed after the row was kept, the guard refuses and the redeem writes nothing. Its reply reads "Not saved: <title> changed after this save was kept. Its current values are below; send a new edit with the values you still want." The redeem replaces the leaf's own stale refusal with this reply, so it never carries the leaf's remedy of retrying with the current id: a retry of the redeem with that id would be refused as a different guard value. It shows the current values of the fields that the row sets. Rows are owner-only, but an owner login can still be limited to some fields (`row_binding.py:72-84`), so owner scope does not make the read moot. The values pass the target's read decision, the read that `query_records`, `query_plan_items` or `read_page` runs for this caller, and then the caller's egress filter. A field that either withholds is named as withheld, with no value. The row stays as it was, and the new edit supersedes it (decision 15). So redeeming an old edit cannot revert newer values.
 
@@ -494,7 +480,7 @@ Against `records-query` (p95 under 100 ms): a reply adds one pragma on an open c
 
 ### 18. Tool surface
 
-Redeem adds one value to `manage_memory`'s listed operation enum. `settle` adds one value to the decision literal of `decide_review_item` (`public_tools.py:1154`), and the tool gains an optional `outcome` field. The `edit_record.record` and `edit_plan_item.plan_item` descriptions name the new identity forms. `edit_record.record` stays a strict string; a wider wire type would be a tool-surface change outside the approved list. The listed tool surface has almost no room left in its byte budget (`src/exomem/tool_surface_contract.json`). The change trims other listed text by at least the bytes it adds, and the contract check proves it.
+Redeem adds one value to `manage_memory`'s listed operation enum. `settle` adds one value to the decision literal of `decide_review_item` (`public_tools.py:1154`), and the tool gains an optional `outcome` field. `edit_record.record` stays a strict string; a wider wire type would be a tool-surface change outside the approved list. The listed tool surface has almost no room left in its byte budget (`src/exomem/tool_surface_contract.json`). The change trims other listed text by at least the bytes it adds, and the contract check proves it.
 
 ### 19. Cloud cells (ruling, open to challenge)
 
@@ -506,7 +492,7 @@ A Cloud cell runs the write intake: the serving runtime starts the drainer wheth
 - redeem through the reference that the reply gives;
 - supersede, which closes a kept row when a corrected save writes the same target;
 - the scope and cell caps; at a cap the reply says "input not kept", as on any cell;
-- edit identity (decision 10) and exact coercion (decision 16).
+- the JSON-text reading (decision 10) and exact coercion (decision 16).
 
 One Cloud switch holds the rest. The switch stays off until the gateway sets the confirmation assertion. It covers:
 
@@ -597,4 +583,4 @@ The gate is a measurement:
    - "A link value that names no page yet comes first".
 
    This change's MODIFIED blocks carry those scenarios unchanged.
-3. Co-own "Guarded Planning mutation and audit" with `move-structured-collections-to-sqlite`. That change also modifies the requirement: one store transaction, and no `plan_audit` manifest property or item audit comment. This change's MODIFIED block copies the canonical body word for word and changes only the guard clause. It also edits four scenarios: it limits "Stale update preserves direct edit" and "Same-vault writes serialize" to guarded updates, and it adds "A guard-free update by plan id lands on every surface" and "A guard-free update replaces a field changed after the read". Whichever change archives second rebases its block on the other's archived version and carries all five edits of this change, the clause and the four scenarios, with the other change's own edits and every scenario name of the version it rebases on. Neither order needs a design change.
+3. The key refusal and the versioned row id in add and edit replies belong to the change that owns the agent tool surface. This change relies on both and does not specify them. Until the key refusal lands, an edit by key queues and fails at replay with `ITEM_ID_IS_KEY`, as today, and custody keeps it.
