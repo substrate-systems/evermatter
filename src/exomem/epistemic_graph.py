@@ -10919,6 +10919,8 @@ class EpistemicGraphIndex:
                 return []
             keys = list(seed_rel_by_key)
             key_placeholders = ",".join("?" for _ in keys)
+            # This clause only spares the fetch. The check below holds for every row served, a row
+            # that the reader's view re-derived too.
             written = "" if derived else f" AND NOT {derived_edge_sql('e')}"
             batches = {
                 "outbound": conn.execute(
@@ -10961,7 +10963,9 @@ class EpistemicGraphIndex:
                     ):
                         continue
                     edge = view.edge(stored)
-                    if edge is None:
+                    if edge is None or (
+                        not derived and edge.get("origin") in relation_registry.DERIVED_ORIGINS
+                    ):
                         continue
                     relation_type = edge.get("relation_type")
                     authored = view.registry_for(str(edge.get("source_path") or ""))

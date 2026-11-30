@@ -4064,6 +4064,49 @@ def test_restricted_neighbours_keep_a_name_mention_beside_withheld_homonyms(vaul
         assert neighbours() == alone
 
 
+def test_written_edge_reads_get_no_name_mention_for_a_restricted_reader_beside_a_withheld_homonym(
+    vault: Path,
+) -> None:
+    """A withheld page named like a visible link target makes the reader's view re-derive the note.
+    That view must not carry the note's derived name mentions into the reads of written edges that
+    find ranking and referent corroboration make."""
+    from exomem import epistemic_graph
+    from exomem import vault as vault_module
+
+    entity = "Knowledge Base/Entities/Libraries/Flint Registry.md"
+    note = "Knowledge Base/Notes/Insights/registry-use.md"
+    kestrel = "Knowledge Base/Notes/Insights/kestrel.md"
+    for rel, text in {
+        entity: "---\ntitle: Flint Registry\ntype: entity\nentity_type: library\nstatus: active\n---\n",
+        note: "---\ntype: insight\n---\n\nFlint Registry recorded this. See [[kestrel]].\n",
+        kestrel: "---\ntype: insight\n---\n\nA falcon.\n",
+    }.items():
+        (vault / rel).parent.mkdir(parents=True, exist_ok=True)
+        (vault / rel).write_text(text, encoding="utf-8")
+    write_scope(vault)
+    write_rule(vault, ceiling=egress.LEVEL_NONE)
+    index = epistemic_graph.EpistemicGraphIndex(vault)
+
+    def reads() -> tuple[list[tuple[str, str | None, str | None]], tuple]:
+        _reset_caches()
+        index.rebuild_all()
+        with request_scope(_external()):
+            visible = egress.visible_page_filter(vault)
+            written = [(n.other_rel, n.relation_type, n.origin) for n in index.neighbors_for([note], keep=visible)]
+            facts = referent_runtime._edge_facts(
+                vault, anchors=[note], entity_paths=frozenset({entity}), graph=True, anchor_cap=10,
+                keep=visible, resolver=vault_module.WikilinkResolver(vault),
+            )
+        return written, facts
+
+    alone = reads()
+    assert alone == ([(kestrel, "links_to", "wikilink")], ())
+    (vault / "Knowledge Base/Notes/Patterns/kestrel.md").write_text(
+        "---\ntype: pattern\n---\n\nA withheld pattern.\n", encoding="utf-8",
+    )
+    assert reads() == alone
+
+
 @pytest.mark.parametrize("link", [
     "---\ntype: insight\n---\n\nFlint Registry recorded this. See [[Flint Registry]].\n",
     "---\ntype: insight\nrelated: ['[[Flint Registry]]']\n---\n\nFlint Registry recorded this.\n",
