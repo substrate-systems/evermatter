@@ -241,7 +241,26 @@ today stays safe. The two precision rows say how much of each date is known:
 An undated "former colleague" therefore becomes an edge: `until` is the date on
 which the owner said it was over, with `until_precision: on_or_before`. Nothing
 is invented, and the edge is history because its `until` is past. The closed set
-of precisions lives in a core vocabulary pack, and code implements each value.
+of precisions lives in a core vocabulary pack, and code implements each value;
+a vault overlay cannot add values to it.
+
+History follows the precision, through one shared rule that every reader of
+`until` applies (`working_set_currency.py`, `dreamer_families.py`, the graph
+reader and the `find` relation filter):
+
+| `until_precision` | History from |
+|---|---|
+| `day` | the day after `until` |
+| `month` or `year` | the first day of that month or year |
+| `on_or_before` | `until` itself, that day included |
+
+So "it ended this year", recorded today, is history at once, and so is a
+"former" relation recorded today.
+
+Every place that shows a unit's dates sends the precision with each date: the
+precision rows join the governed unit metadata keys, so working-set provenance
+carries them, and `find` unit results add them beside `as_of` and `until`. An
+agent therefore says "since 2019", not "since 1 January 2019".
 
 Doubt is its own unit. When the owner is unsure, a `## Belief` unit with
 `credence_holder`, `credence` and `assesses: [[#worked-together]]` assesses the
@@ -256,8 +275,8 @@ A relation that changes is two units, not one edited unit: "former colleague,
 now friend" is an ended `colleague_of` and a current `friend_of`. A unit that
 corrects an earlier one uses the existing unit-level `supersedes` row.
 
-A read treats an edge past its `until` date as history: it still shows on the
-page, and it is not reported as a current relation. The `find` relation filter
+A read treats an edge that the rule above makes history as history: it still
+shows on the page, and it is not reported as a current relation. The `find` relation filter
 returns such an edge marked as history, so a caller sees both states.
 
 ### 6. Kin relations

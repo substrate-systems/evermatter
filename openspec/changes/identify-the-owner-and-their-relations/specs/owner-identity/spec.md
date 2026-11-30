@@ -1,6 +1,6 @@
 ## ADDED Requirements
 
-### Requirement: Evermatter Reports The Owner's Person Page
+### Requirement: Evermatter Reports The Owner's Page
 Bootstrap and `recall_context` SHALL report `owner_page` to the owner audience: the title and stable reference of the one live page that carries the self mark, or else the state `unidentified`, `ambiguous` or `unknown`, never an empty value. A guest audience SHALL receive no `owner_page`.
 
 #### Scenario: One owner page
