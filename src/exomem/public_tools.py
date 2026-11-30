@@ -302,7 +302,8 @@ def _search(wire: dict[str, Any], ctx: Context) -> Translated:
 
 
 class ReadPage(Wire):
-    page: Annotated[str, Field(description="Page title or id, or the ref of your save.")]
+    # The tool description names what `page` takes; a second copy here would cost the ceiling twice.
+    page: str
     part: Literal["text", "history", "units", "brief"] | None = Field(
         default=None, description="Text by default. Get unit IDs or a topic brief.",
     )
@@ -1160,7 +1161,7 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
           SearchMemory, "read", _search,
           [Route("ask_memory", inverse={"continuation": "more"}, bag="options")], idempotent=True),
     _tool("read_page", "Read page",
-          "Read one page by title or id. part units lists observations with the ids the edit tools take; ids change on edit, so read again before a second edit.",
+          "Read one page by title, id or save ref. part units lists observations with the ids the edit tools take; ids change on edit, so read again before a second edit.",
           ReadPage, "read", _read_page,
           [Route("read_memory", reverse=_spell_read)], idempotent=True,
           claims=(("read_memory", "page"),)),

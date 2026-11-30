@@ -7425,17 +7425,16 @@ def op_activate_context(
         turn: The user's message, word for word; never a summary.
         max_chars: Text to return, 500 to 8,000 characters.
         purpose: Why you recall, when the user's sharing rules depend on it.
-        continuity: The continuity value of your last recall in this conversation, unchanged; omit in a new one.
+        continuity: Your last recall's continuity value, unchanged; omit in a new conversation.
         anchor: Ref of a subject already settled here, to keep recall on it.
-        client: Your application's name, lowercase. Optional.
-        session: Your conversation id, if any. Optional.
-        workspace: Your project, if any. Optional.
+        client: Your application's name, lowercase.
+        session: Your conversation id, if any.
+        workspace: Your project, if any.
         conversation: Excerpts that bear on this message, and refs already read; never the whole history.
         trigger: task_refresh when the subject changed without a new message: same turn, new subject in conversation.focus.
         initiator: Who started this call. It grants nothing.
         native_skills: Skills your application already loads.
-        response_detail: compact (default) returns what you need; full adds diagnostics for debugging.
-        pending_write_refs: Up to five refs from your earlier saves; shows whether each is saved yet.
+        response_detail: compact (default) fits most calls; full adds debugging diagnostics.
     """
     # `RequestBudget` is bound in exactly one place, the MCP dispatch
     # middleware: `request_budget.current()` is always None on the REST and
