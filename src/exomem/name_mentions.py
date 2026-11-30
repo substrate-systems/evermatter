@@ -223,8 +223,8 @@ def media_text_spans(text: str, frontmatter: Mapping[str, Any]) -> tuple[Span, .
     Screen fragments, labels and speech are no author's prose, so they name nothing. The page
     declares its kind in `media_type`, which `media_types` fixes, and the engine that reads the
     kind says whether a model ran. `preserve.machine_text_span` finds the extraction by the
-    sidecar's own boundaries, so the caption and the owner's notes still derive. Document kinds
-    read their text without a model and are not covered.
+    sidecar's own boundaries, so the caption and the owner's notes still derive. Document kinds,
+    including scanned PDFs that OCR reads, are not covered; design D7 names that risk.
     """
     kind = frontmatter.get("media_type")
     engine = media_engines.engine_for(kind) if isinstance(kind, str) else None
