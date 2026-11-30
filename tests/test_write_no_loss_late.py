@@ -59,8 +59,11 @@ def _leave_then_end(service, monkeypatch, outcome: str, **arguments) -> None:
 def _until_kept(root, count: int) -> None:
     pause = threading.Event()
     for _ in range(100):
-        if len(_kept_rows(root)) >= count:
-            return
+        try:
+            if len(_kept_rows(root)) >= count:
+                return
+        except sqlite3.OperationalError:  # the intake store does not exist until the first row is kept
+            pass
         pause.wait(0.1)
 
 
