@@ -38,14 +38,20 @@ One derivation batch SHALL re-derive at most 20 such pages. It SHALL keep the re
 
 ### Requirement: An Entity's inbound read reports mentions that are still pending
 
-While pending or failed name work exists for one of an Entity's current names, or for a name that the Entity's own change started, the Entity's inbound read SHALL report its mention list as pending, with an outcome that says so, and SHALL serve the mentions that exist.
-A restricted reader SHALL hear that state only for work that a page it may see started.
+While pending name work exists for one of an Entity's current names, or for a name that the Entity's own change started, the Entity's inbound read SHALL report its mention list as `pending`, with an outcome that says so, and SHALL serve the mentions that exist.
+Once such work has failed on a page, the read SHALL report the state `incomplete` instead, with an outcome that says some pages could not be checked yet and the list may be incomplete.
+A restricted reader SHALL hear either state only for work that an Entity it may see started or restarted.
 
 #### Scenario: The mention list says it is still being built
 
 - **WHEN** a new Entity's title appears in more pages than one derivation batch re-derives, and an agent reads the Entity's inbound links
 - **THEN** the derived mentions report the state `pending` and list the mentions that exist
 - **AND** once the pending work has run, the same read reports the state `available`
+
+#### Scenario: A walk that keeps failing says the list may be incomplete
+
+- **WHEN** the name work for an Entity's title fails on a page and waits for its retry, and an agent reads the Entity's inbound links
+- **THEN** the derived mentions report the state `incomplete`, say that some pages could not be checked yet, and list the mentions that exist
 
 ### Requirement: The connection derives with its page's other graph rows
 

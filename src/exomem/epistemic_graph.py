@@ -115,6 +115,11 @@ SCHEMA_VERSION = 18
 _ENTITY_MENTION_NAMES = "entity_mention_names"
 #: What an Entity's inbound read says while name walks for its names still run.
 NAME_MENTIONS_PENDING_OUTCOME = "The mention list is still being built; it shows the mentions found so far."
+#: What it says once such a walk has failed on a page: the walk retries, but the list may stay short.
+NAME_MENTIONS_INCOMPLETE_OUTCOME = (
+    "Some pages could not be checked yet, so the mention list may be incomplete; it shows the mentions found so far."
+)
+_NAME_MENTIONS_OUTCOMES = {"pending": NAME_MENTIONS_PENDING_OUTCOME, "incomplete": NAME_MENTIONS_INCOMPLETE_OUTCOME}
 _DEPENDENCY_FORMAT = 2
 UNIT_SEED_MAX_BATCHES = 4
 #: Page cache for a private whole-vault rebuild connection, in KiB (see `_connect_retained`).
@@ -10540,8 +10545,9 @@ class EpistemicGraphIndex:
         """Page the admitted sources of derived mentions to an Entity.
 
         The status is ``pending`` while a name walk for one of the Entity's names, or one that its
-        own change started, still runs or has failed: the mentions served are those found so far.
-        A restricted reader hears that only for walks that an Entity it may see started or restarted.
+        own change started, still runs, and ``incomplete`` once such a walk has failed on a page:
+        the mentions served are those found so far. A restricted reader hears either only for walks
+        that an Entity it may see started or restarted.
         """
         from . import request_budget
         from .vault_store import read as store_read
@@ -10565,8 +10571,9 @@ class EpistemicGraphIndex:
                 walks = self._entity_name_walks(conn, path)
                 if pinned:
                     view.admit(path for walk in walks for path in walk.paths)
-                if any(reader is None or any(map(view.allowed, walk.paths)) for walk in walks):
-                    status = "pending"
+                heard = [walk for walk in walks if reader is None or any(map(view.allowed, walk.paths))]
+                if heard:
+                    status = "incomplete" if any(walk.attempts for walk in heard) else "pending"
                 while True:
                     request_budget.checkpoint()
                     batch = conn.execute(
@@ -10589,7 +10596,7 @@ class EpistemicGraphIndex:
             return _name_mentions_page(status, mentions)
         except request_budget.ReadBudgetExhausted:
             # Resume after the last admitted row; a withheld path never becomes a cursor.
-            if status != "pending":
+            if status not in _NAME_MENTIONS_OUTCOMES:
                 status = "partial"
             return _name_mentions_page(status, mentions, mentions[-1]["path"] if mentions else None)
         finally:
@@ -16247,8 +16254,8 @@ def _file_key(rel_path: str) -> str:
 
 def _name_mentions_page(status: str, mentions: list[dict[str, Any]], continuation: str | None = None) -> dict[str, Any]:
     page: dict[str, Any] = {"status": status, "mentions": mentions}
-    if status == "pending":
-        page["outcome"] = NAME_MENTIONS_PENDING_OUTCOME
+    if status in _NAME_MENTIONS_OUTCOMES:
+        page["outcome"] = _NAME_MENTIONS_OUTCOMES[status]
     if continuation is not None:
         page["continuation"] = continuation
     return page

@@ -239,6 +239,30 @@ def test_an_entity_reports_its_mention_list_pending_until_its_name_walk_ends(sto
     assert "outcome" not in built
 
 
+def test_an_entity_whose_name_walk_fails_reports_its_mention_list_incomplete(stored, writer, monkeypatch):  # noqa: F811
+    """A walk stopped at a failing page read as `pending`, the state of a walk that is still making progress."""
+    name_amber_in_notes(writer, 21)
+    queue_amber(writer, monkeypatch)
+    with monkeypatch.context() as patch:
+        patch.setattr(derivation, "_walk_name_mentions", lambda *_args: False)
+        derivation.drain(stored, writer)
+    assert commands.op_list_inbound_links(stored, target=AMBER, limit=64)["derived_mentions"]["status"] == "pending"
+
+    real = derive._Derivation._graph_page
+
+    def graph_page(self, rel):
+        if rel.startswith("Knowledge Base/Notes/Name repair"):
+            raise RuntimeError("the page broke")
+        return real(self, rel)
+
+    monkeypatch.setattr(derive._Derivation, "_graph_page", graph_page)
+    derivation.drain(stored, writer)
+
+    failing = commands.op_list_inbound_links(stored, target=AMBER, limit=64)["derived_mentions"]
+    assert (failing["status"], len(failing["mentions"])) == ("incomplete", 20)
+    assert failing["outcome"] == epistemic_graph.NAME_MENTIONS_INCOMPLETE_OUTCOME
+
+
 def test_name_walk_survives_an_interrupted_step(stored, writer, monkeypatch):  # noqa: F811
     name_amber_in_notes(writer, 21)
     queue_amber(writer, monkeypatch)
