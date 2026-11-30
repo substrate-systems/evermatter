@@ -2922,6 +2922,14 @@ def _plural(count: int, one: str, many: str) -> str:
     return one if count == 1 else many
 
 
+def _untitled_name(command: str) -> str:
+    """An untitled save, named by the tool that the serving surface lists for it, never the internal command."""
+    from . import capabilities
+
+    tools = capabilities.active_tools(command, "write")
+    return f"untitled ({tools[0] if tools else capabilities.NO_LISTED_TOOL})"
+
+
 def _unsettled_sentence(names: list[str], own: int, own_failed: int, others: int, unmatched: int) -> str:
     sentences = []
     if own:
@@ -3041,8 +3049,8 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
                  else {"command": row["command"]})} for row in rows[:_UNSETTLED_LIMIT]]
     block: dict[str, Any] = {
         "state": "ready",
-        "summary": _unsettled_sentence([save.get("title") or save["command"] for save in saves], own, own_failed,
-                                       others, older_unresolved),
+        "summary": _unsettled_sentence([save.get("title") or _untitled_name(save["command"]) for save in saves], own,
+                                       own_failed, others, older_unresolved),
         "saves": saves,
         "queued": own_queued,
         "failed": own_failed,
