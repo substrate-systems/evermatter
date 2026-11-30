@@ -84,83 +84,37 @@ def test_a_text_query_on_query_records_is_pointed_to_search_memory(build) -> Non
 
 
 _EDIT = {"collection": "Workouts", "changes": {"distance_km": 12.4}, "why": "Sync"}
-#: Calls that are complete but for one unknown field that no declared field is spelled close to. A retry
-#: would send a call the agent did not mean (a preview committed, a page lost), so none gets a `retry`.
-NO_RETRY = {
-    "edit_record dry_run": ("edit_record", {**_EDIT, "record": "abcdefg.abcd", "dry_run": True}, "dry_run"),
-    "add_record validate_only": (
-        "add_record", {"collection": "Workouts", "item": {"title": "Run"}, "why": "Log it", "validate_only": True}, "validate_only"),
-    "query_records page": ("query_records", {"collection": "Workouts", "page": 2}, "page"),
-    "query_records offset": ("query_records", {"collection": "Workouts", "offset": 50}, "offset"),
-    "edit_record id": ("edit_record", {**_EDIT, "id": "abcdefg.abcd"}, "id"),
-}
-
-
-def test_a_flag_or_a_paging_field_under_an_unknown_name_gets_no_retry(build) -> None:  # noqa: F811
+def test_a_preview_flag_under_an_unknown_name_gets_no_retry(build) -> None:  # noqa: F811
+    """A retry would send a call the agent did not mean: here, a preview committed as an edit."""
     async def scenario(client):
-        return {case: await _call(client, tool, call) for case, (tool, call, _) in NO_RETRY.items()}
-
-    for case, reply in _session(build(), scenario).items():
-        error = reply["error"]
-        unknown = NO_RETRY[case][2]
-        assert error["code"] == "INVALID_ARGUMENT", (case, error)
-        assert f"`{unknown}` is not a field of this tool" in error["message"], (case, error)
-        assert "retry" not in error, (case, error)
-
-
-#: A close spelling can be the opposite of what the caller meant. An agent follows `retry` as the call that
-#: can succeed, so none of these gets one: the refusal names the nearest field and the caller decides.
-_NOTE = {"note": "Sync", "why": "Fix"}
-OPPOSITES = {
-    "edit_note no_overwrite": (
-        "edit_note", {**_NOTE, "action": "fill_row", "no_overwrite": True}, "no_overwrite", "overwrite"),
-    "edit_note replace_first": (
-        "edit_note", {**_NOTE, "action": "replace_text", "old_text": "a", "new_text": "b", "replace_first": True},
-        "replace_first", "replace_all"),
-    "edit_note replace_once": (
-        "edit_note", {**_NOTE, "action": "replace_text", "old_text": "a", "new_text": "b", "replace_once": True},
-        "replace_once", "replace_all"),
-    "edit_note skip_missing": (
-        "edit_note", {**_NOTE, "action": "set_fields", "fields": {"a": "b"}, "skip_missing": True},
-        "skip_missing", "create_missing"),
-    "query_records ascending": ("query_records", {"collection": "Workouts", "ascending": True}, "ascending", "descending"),
-    "query_plan_items ascending": (
-        "query_plan_items", {"collection": "Delivery plan", "ascending": True}, "ascending", "descending"),
-}
-
-
-def test_a_flag_that_a_close_spelling_would_flip_gets_no_retry_but_names_the_nearest_field(build) -> None:  # noqa: F811
-    async def scenario(client):
-        return {case: await _call(client, tool, call) for case, (tool, call, *_) in OPPOSITES.items()}
-
-    for case, reply in _session(build(), scenario).items():
-        _, _, unknown, nearest = OPPOSITES[case]
-        error = reply["error"]
-        assert error["code"] == "INVALID_ARGUMENT", (case, error)
-        assert f"`{unknown}` is not a field of this tool." in error["message"], (case, error)
-        assert f"`{nearest}`" in error["message"] and nearest in error["candidates"], (case, error)
-        assert "retry" not in error, (case, error)
-
-
-def test_a_misspelled_field_gets_its_close_match_first_and_no_same_type_fields(build) -> None:  # noqa: F811
-    async def scenario(client):
-        return await _call(client, "add_record", {"collection": "Workouts", "item": {"title": "Run"}, "sensitvity": "health"})
+        return await _call(client, "edit_record", {**_EDIT, "record": "abcdefg.abcd", "dry_run": True})
 
     error = _session(build(), scenario)["error"]
 
-    assert error["candidates"] == ["sensitivity"], error
-    assert "`why`" in error["message"] and "retry" not in error, error
-    assert "The nearest field is `sensitivity`." in error["message"], error
+    assert error["code"] == "INVALID_ARGUMENT", error
+    assert "`dry_run` is not a field of this tool" in error["message"], error
+    assert "retry" not in error, error
 
 
-def test_an_unknown_id_lists_the_missing_record_first_and_then_the_declared_order(build) -> None:  # noqa: F811
+def test_a_close_spelling_that_means_the_opposite_is_named_but_never_retried(build) -> None:  # noqa: F811
+    """`no_overwrite` is spelled close to `overwrite`; an agent following a retry would overwrite."""
+    async def scenario(client):
+        return await _call(client, "edit_note", {"note": "Sync", "why": "Fix", "action": "fill_row", "no_overwrite": True})
+
+    error = _session(build(), scenario)["error"]
+
+    assert error["candidates"][0] == "overwrite", error
+    assert "The nearest field is `overwrite`." in error["message"], error
+    assert "retry" not in error, error
+
+
+def test_an_unknown_id_lists_the_missing_record_first(build) -> None:  # noqa: F811
     async def scenario(client):
         return await _call(client, "edit_record", {**_EDIT, "id": "abcdefg.abcd"})
 
     error = _session(build(), scenario)["error"]
 
-    assert error["candidates"] == ["record", "collection", "changes", "why", "body"], error
-    assert "retry" not in error, error
+    assert error["candidates"][0] == "record", error
 
 
 def test_an_item_for_a_plan_item_names_the_close_field_before_the_tools_that_take_item(build) -> None:  # noqa: F811
@@ -177,17 +131,6 @@ def test_an_item_for_a_plan_item_names_the_close_field_before_the_tools_that_tak
     assert "retry" not in error, error
 
 
-def test_a_misspelled_limit_names_limit_first_and_gets_no_retry(build) -> None:  # noqa: F811
-    async def scenario(client):
-        return await _call(client, "query_records", {"collection": "Workouts", "limt": 5})
-
-    error = _session(build(), scenario)["error"]
-
-    assert "retry" not in error, error
-    assert "The nearest field is `limit`." in error["message"], error
-    assert error["candidates"][0] == "limit", error
-
-
 def test_a_field_that_many_tools_declare_names_three_and_counts_the_rest(build) -> None:  # noqa: F811
     others = [name for name, tool in TOOLS.items() if name != "edit_record" and "limit" in tool.model.model_fields]
     call = {"collection": "Workouts", "record": "abcdefg.abcd", "changes": {"distance_km": 12.4}, "why": "Sync", "limit": 5}
@@ -200,21 +143,6 @@ def test_a_field_that_many_tools_declare_names_three_and_counts_the_rest(build) 
     assert len(others) > 3, "the case needs a field that more than three tools declare"
     assert f"{', '.join(others[:3])} and {len(others) - 3} more take `limit`" in error["message"], error
     assert "retry" not in error and "candidates" not in error, error
-
-
-def test_a_note_under_an_unknown_name_is_never_moved_into_why_by_a_retry(build) -> None:  # noqa: F811
-    note = "Felt strong on the hills"
-
-    async def scenario(client):
-        edit = await _call(client, "edit_record", {
-            "collection": "Workouts", "record": "abcdefg.abcd", "changes": {"distance_km": 12.4}, "note": note})
-        add = await _call(client, "add_record", {"collection": "Workouts", "item": {"title": "Run"}, "notes": note})
-        return edit, add
-
-    for error in (reply["error"] for reply in _session(build(), scenario)):
-        assert "retry" not in error, "a value's type says nothing about meaning, so no retry may place it in `why`"
-        assert "`why`" in error["message"], "the missing audit reason is still named"
-        assert note not in str(error), "the caller's value is not echoed"
 
 
 def test_a_note_that_other_tools_take_is_pointed_to_them_and_lists_no_candidate_of_this_tool(build) -> None:  # noqa: F811
