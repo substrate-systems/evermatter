@@ -498,7 +498,7 @@ class GraphEdge:
 
 
 def edge_is_history(edge: Mapping[str, Any]) -> bool:
-    """Whether `GraphView.edge` marked this edge as ended: its authoring unit's `until` has passed."""
+    """Whether `GraphView.edge` marked this edge as ended: its authoring unit's `until` passed."""
     return (edge.get("metadata") or {}).get("history") is True
 
 
@@ -517,7 +517,7 @@ class GraphNeighbor:
     direction: str
     plain_link: bool
     relation_label: str | None = None
-    #: The authoring unit has ended: a reader marks the edge history and does not count it as current.
+    #: The authoring unit has ended: a reader marks the edge history, not current.
     history: bool = False
 
     @property
@@ -543,8 +543,8 @@ class RelationMatch:
     matched_via: str
     requested_relation: str | None = None
     resolved_relation: str | None = None
-    # The dates of the unit that authors the edge, as it states them, and whether their end makes the
-    # edge history. All empty for an edge that no dated unit authors.
+    # The dates of the unit that authors the edge, as it states them, and whether their end
+    # makes the edge history. All empty for an edge that no dated unit authors.
     as_of: str | None = None
     as_of_precision: str | None = None
     until: str | None = None
@@ -10873,8 +10873,8 @@ class EpistemicGraphIndex:
             facts = edge.get("metadata") or {}
             ended = edge_is_history(edge)
             held = provenance.get(page)
-            # The first admitted match owns page provenance. A current edge replaces an ended one, so
-            # a page with both is not described by the relation that has ended.
+            # The first admitted match owns page provenance. A current edge replaces an ended
+            # one, so a page with both is not described by the relation that has ended.
             if held is not None and not (held.history and not ended):
                 return
             requested_relation, resolved_relation = _query_identity(
@@ -17331,7 +17331,7 @@ class GraphView:
                     kind=unit.kind, category=unit.category,
                     **({"block_kind": unit.kind} if unit.form == "rich" else {}),
                 )
-                # A unit's relation takes the unit's dates; its end makes the edge history, by the shared rule.
+                # A unit's relation takes the unit's dates; its end makes the edge history.
                 metadata.update(date_precision.record(unit, date.today()))
             row = {
                 **row,

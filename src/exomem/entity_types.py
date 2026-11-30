@@ -54,7 +54,7 @@ _FACET_NAME_RE = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
 #: Frontmatter keys the entity writer, graph, recall or lifecycle already own.
 #: A facet can never shadow one, so a declared facet cannot change what an
 #: existing key means.
-# nosemgrep: ep-word-set -- The keys that code in this package owns, fixed by it; not a vault's vocabulary.
+# nosemgrep: ep-word-set -- Keys this package's code owns, fixed by it; not vault vocabulary.
 RESERVED_ENTITY_FRONTMATTER = frozenset(
     {
         "type",
@@ -92,7 +92,10 @@ RESERVED_ENTITY_FRONTMATTER = frozenset(
 
 
 def _reserved_facet_name(name: str) -> bool:
-    """Whether a facet cannot take `name`: a key above, the `exomem` prefix, or the shipped identity page field's key."""
+    """Whether a facet cannot take `name`.
+
+    A key above, the `exomem` prefix, or the shipped identity page field's key.
+    """
     # Imported late: the pack defines the key once, and this module loads without its registry.
     from . import page_fields
 
@@ -296,7 +299,7 @@ class EntityTypeRegistry:
         return False
 
     def carries_self_mark(self, value: str) -> bool:
-        """Whether a page of the entity type `value` (an id, alias or folder) may carry the owner's self mark."""
+        """Whether a page of the entity type `value` (id, alias or folder) may hold the mark."""
         definition = self.resolve(value)
         return definition is not None and definition.self_identity
 
@@ -1121,7 +1124,7 @@ class _Adapter:
 
 
 def _put_self_identity(row: dict[str, Any], entry: vocabulary_registry.Entry) -> None:
-    """Write the mark's allowance into an overlay row, and leave the key out when the type does not allow it."""
+    """Write the mark's allowance into an overlay row; omit the key when the type disallows it."""
     if entry.attributes.get("self_identity") is True:
         row["self_identity"] = True
     else:
@@ -1142,7 +1145,7 @@ SPEC = vocabulary_registry.RegistrySpec(
     fields=frozenset(
         {"label", "aliases", "status", "replaced_by", "parent", "attributes", "guidance"}
     ),
-    # nosemgrep: ep-word-set -- The closed attributes the entity-type registry schema declares and this module implements.
+    # nosemgrep: ep-word-set -- Closed attributes the registry schema declares; this module reads.
     attributes=frozenset({"folder", "cue_nouns", "optional_frontmatter", "self_identity"}),
     # A type's family and its folder are what its pages already rely on.
     immutable=frozenset({"parent", "attributes.folder"}),

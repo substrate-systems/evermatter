@@ -58,8 +58,9 @@ def test_kinship_and_affiliation_are_core_relations_in_families_of_their_own() -
 
 
 def test_parent_child_and_sibling_are_person_kin_relations_with_the_right_symmetry() -> None:
-    """Catches a kin relation that drifts out of the kinship family, loses its person endpoints, or
-    whose inverse stops pointing back: a parent could then no longer be found from the child's side."""
+    """Catches a kin relation that drifts out of the kinship family, loses its person endpoints,
+    or whose inverse stops pointing back: a parent could then no longer be found from the child's
+    side."""
     core = relation_registry.core_registry().core
 
     assert {core[key].family for key in KIN_RELATIONS} == {"kinship"}
@@ -67,7 +68,8 @@ def test_parent_child_and_sibling_are_person_kin_relations_with_the_right_symmet
     assert (core["child_of"].direction, core["child_of"].inverse) == ("directed", "parent_of")
     assert (core["sibling_of"].direction, core["sibling_of"].inverse) == ("symmetric", None)
     for key in KIN_RELATIONS:
-        assert core[key].endpoints.as_dict() == {"subject": ["entity:person"], "object": ["entity:person"]}
+        person = ["entity:person"]
+        assert core[key].endpoints.as_dict() == {"subject": person, "object": person}
 
 
 def test_extension_alias_parent_and_scope_resolution() -> None:
