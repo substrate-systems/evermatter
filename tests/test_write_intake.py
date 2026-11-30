@@ -1718,6 +1718,25 @@ def test_an_undeclared_record_append_is_refused_behind_an_ordinary_save(
     _wait_for_state(vault, first, "applied")
 
 
+def test_a_refusal_that_kept_its_input_does_not_make_the_next_one_queue(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Defect: a kept row looked like a save that may change a declaration, so the second refusal of the same
+    undeclared value queued instead of refusing."""
+    _writer, holder = managers
+    collection = _ledger_declaring_a_status(vault)
+    call = _status_call(collection, "append", "resolved")
+    first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
+    try:
+        for _ in range(2):
+            with pytest.raises(OpError) as refused:
+                _send(_command("record_memory"), vault, call, scope="principal:session-b")
+            assert refused.value.code == "SCHEMA_ENUM"
+    finally:
+        paused.set()
+    _wait_for_state(vault, first, "applied")
+
+
 _BATCH_SOURCE = "Knowledge Base/Sources/Books/2026-05-03-elimination-diet.md"
 
 
