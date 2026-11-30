@@ -282,6 +282,7 @@ One drainer in the serving process SHALL apply queued saves in acceptance order,
 - **WHEN** a `remember` save is queued
 - **AND** an `edit_memory` of that page arrives while the create is still queued
 - **THEN** the edit is applied after the create
+- **AND** if the create gives up at the end of the head wait, the edit runs next and fails with its ordinary missing-page refusal, which is not queued again
 
 #### Scenario: A save behind queued saves gets its receipt at once
 
