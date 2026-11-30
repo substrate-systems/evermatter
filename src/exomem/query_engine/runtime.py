@@ -345,7 +345,7 @@ class ReadSession:
         # Fields the projection can change; `project_with` is the only way to install one.
         self._projected_fields = frozenset()
         # The `record_governance.LinkText` that `route.run` shares among this session's link projectors,
-        # related rows' included, so the reply names every field shown as text and the reader is decided once.
+        # related rows' included, so the reply lists every value shown as text and the reader is decided once.
         self.link_text = None
         self._attached = False  # whether the derived-rows file is attached read-only as ``derived``
         self._sources = {}

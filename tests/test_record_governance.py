@@ -1913,7 +1913,21 @@ def test_the_owners_flat_query_returns_a_link_that_names_no_page_and_names_its_f
         )
 
     assert [(row["asset"], row["receipt"]) for row in result["rows"]] == [("[[Vehicle]]", "[[Missing Receipt]]")]
-    assert result["links_without_page"]["fields"] == ["receipt"]
+    assert result["links_without_page"]["values"] == ["[[Missing Receipt]]"]
+
+
+@pytest.mark.parametrize("aggregate", ["distinct:receipt", "group:receipt", "profile"])
+def test_the_owners_flat_aggregate_that_returns_a_link_text_lists_it(tmp_path: Path, aggregate: str) -> None:
+    """A distinct value, a group key or a profile's top value returns the saved text, so the reply must list it."""
+    manifest = _empty_columns_fixture(tmp_path)
+    (tmp_path / "Knowledge Base" / "Vehicle.md").write_text("# Vehicle\n", encoding="utf-8")
+
+    with request_scope(owner_principal(surface="mcp")):
+        result = record_memory.record_memory(tmp_path, "query", collection=manifest.path, aggregate=aggregate)
+
+    # The fixture's other rows link pages that do not exist either, so they are listed too.
+    assert "[[Missing Receipt]]" in json.dumps(result["aggregate"])
+    assert "[[Missing Receipt]]" in result["links_without_page"]["values"]
 
 
 def test_a_default_query_skips_rendering_only_where_the_surface_drops_it(tmp_path: Path) -> None:

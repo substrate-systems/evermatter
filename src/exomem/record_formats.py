@@ -2018,8 +2018,8 @@ class RecordQueryResult:
     # The returned link fields whose memory references and bare titles were left out unchecked,
     # because no published link index could be borrowed for this query.
     unresolved_links: tuple[str, ...] = ()
-    # The returned link fields that hold a value shown as its stored text because it names no page the
-    # reader can open yet; only a reader with unrestricted access gets such a value back.
+    # The saved link values that the reply shows as text because they name no page the reader can open,
+    # sorted; only a reader that nothing could be withheld from gets such a value back.
     links_without_page: tuple[str, ...] = ()
 
 

@@ -90,13 +90,13 @@ def run(writer, selector: str, raw, *, facade_profile: str,
     """Validate ``raw`` against the admitted collection and run it in its mode and profile.
 
     Link values pass the legacy query's own projector, so a link to a page the
-    caller cannot read is omitted. A caller with unrestricted access instead gets
-    a value that names no page back as stored, and the reply names its field in
-    ``links_without_page``. A link field may be
+    caller cannot read is omitted. A caller that nothing could be withheld from
+    instead gets a value that names no page back as saved, and the reply lists
+    it in ``links_without_page``. A link field may be
     selected, aggregated or grouped, which read projected values, but cannot
     filter, sort or join, which would evaluate the stored ones.
     """
-    from ..record_governance import LinkText, _LinkProjector, fields_shown_as_text, links_without_page
+    from ..record_governance import LinkText, _LinkProjector, links_without_page
 
     with writer.read_collection(selector, facade_profile=facade_profile) as manifest:
         collection_id = manifest.collection_id
@@ -198,9 +198,8 @@ def run(writer, selector: str, raw, *, facade_profile: str,
             reply = cursors.execute_page(session, query, as_of=query.as_of)
         else:
             reply = _admitted_rows(session, query, limits)
-        # The fields of the returned rows and groups, related rows included, that hold a value shown as text.
-        held = session.link_text.held if session.link_text is not None else {}
-        shown = fields_shown_as_text(reply, set(held), held)
+        # The saved texts that the reply returns anywhere: rows, groups, aggregates, paths and related rows.
+        shown = session.link_text.shown_in(reply)
         return {**view_meta, **reply,
                 **({"links_without_page": links_without_page(shown)} if shown else {})}
 

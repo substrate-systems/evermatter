@@ -60,9 +60,9 @@ Every query response SHALL contain exactly `collection_id`, `snapshot`, `rows`, 
 - **THEN** `unresolved_links` lists that field
 - **AND** `unresolved_links` is null when the query could check every link field that it returns
 
-#### Scenario: A query names the link fields it shows as text
-- **WHEN** a reader with unrestricted access queries items whose link field holds a value that names no page yet
-- **THEN** `links_without_page` names that field with a note an agent can repeat
+#### Scenario: A query lists the saved link values it shows as text
+- **WHEN** a reader that nothing could be withheld from queries items whose link field holds a value that names no page
+- **THEN** `links_without_page` lists that value, with its count and a note an agent can repeat
 - **AND** `links_without_page` is null when every returned link value names a page
 
 #### Scenario: Source change invalidates continuation

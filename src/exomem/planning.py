@@ -810,7 +810,7 @@ _QUERY_EGRESS_KEYS = frozenset(
         "agent_history",
         # The link fields whose values a query left out unchecked (`RecordQueryResult.unresolved_links`), else null.
         "unresolved_links",
-        # The link fields that hold a value shown as text because it names no page yet, with a note, else null.
+        # The saved link values the reply shows as text because they name no page, with a note, else null.
         "links_without_page",
     }
 )
@@ -850,8 +850,10 @@ def _valid_query_payload(
     as_text = payload["links_without_page"]
     if as_text is not None and (
         not isinstance(as_text, Mapping)
-        or not isinstance(as_text.get("fields"), list)
-        or not set(as_text["fields"]) <= set(record_governance._link_fields(manifest, payload["query"]))
+        or not isinstance(as_text.get("values"), list)
+        or not all(type(text) is str for text in as_text["values"])
+        or type(as_text.get("count")) is not int
+        or as_text["count"] < len(as_text["values"])
     ):
         return False
     if (

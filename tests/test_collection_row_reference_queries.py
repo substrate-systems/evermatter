@@ -4,6 +4,8 @@ The fixtures are the declaration tests': sites, skills and a diary whose fields 
 plus hours and leave fields for filtering and aggregates.
 """
 
+import json
+
 import pytest
 from test_collection_row_references import (
     DIARY,
@@ -96,7 +98,12 @@ def test_a_related_rows_link_shown_as_text_counts_toward_the_reply(store):
     row(store, DIARY, K1, {"title": "day one", "site": "North-Field", "hours": 3})
     result = run(store, {"select": ["title"], "related": ["site"]})
     assert result["rows"][0]["related"]["site"]["row"]["plan"] == "Site plan not written yet"
-    assert result["links_without_page"]["fields"] == ["plan"]
+    assert result["links_without_page"]["values"] == ["Site plan not written yet"]
+    for query in ({"select": ["title", "site.plan"]},
+                  {"group_by": [{"field": "site.plan"}], "aggregates": {"n": {"op": "count"}}}):
+        result = run(store, query)
+        assert "Site plan not written yet" in json.dumps(result, default=str)
+        assert result["links_without_page"]["values"] == ["Site plan not written yet"]
 
 
 def test_a_many_related_expands_bounded_without_multiplying_rows(world):

@@ -72,7 +72,16 @@ def test_a_planning_query_shows_the_owner_a_result_that_names_no_page_and_names_
     with request_scope(owner_principal()), preview_store(world.root, world.handle):
         result = planning.query(world.root, PLAN)
     assert result["rows"][0]["results"] == [ALPHA_REF, "Not written yet"]
-    assert result["links_without_page"]["fields"] == ["results"]
+    assert result["links_without_page"]["values"] == ["Not written yet"]
+
+
+def test_a_planning_query_leaves_out_a_row_ref_it_cannot_check_and_does_not_list_it_as_text(world):
+    """A flat query has no row lookup, so a readable row ref must not come back labelled as naming no page."""
+    plan_item(world, results=["Alpha", ROW_REF])
+    with request_scope(owner_principal()), preview_store(world.root, world.handle):
+        result = planning.query(world.root, PLAN)
+    assert result["rows"][0]["results"] == [ALPHA_REF]
+    assert result["links_without_page"] is None
 
 
 def test_results_are_stored_as_refs_and_the_outcome_lists_the_plan_item(world):

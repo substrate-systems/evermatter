@@ -1141,21 +1141,41 @@ ColdIndex = Literal["walk", "unless_corpus_coming", "never"]
 
 @dataclass(slots=True)
 class LinkText:
-    """The link values that a read showed as their saved text because they name no page the reader can open,
-    by the top-level field that held them, and whether this reader may be shown such text at all.
+    """The stripped link values that a read showed as their saved text because they name no page the reader
+    can open, and whether this reader may be shown such text at all.
 
     One read passes one to all its projectors, so related rows add to it and the reader is decided once.
     """
 
     root: Path
     shows: bool | None = None
-    held: dict[str, set[str]] = dataclass_field(default_factory=dict)
+    held: set[str] = dataclass_field(default_factory=set)
 
     def allowed(self) -> bool:
         """Whether nothing could be withheld from this reader, decided on the first value that names no page."""
         if self.shows is None:
             self.shows = not egress.caller_restricted(self.root, principal=effective_principal())
         return self.shows
+
+    def shown_in(self, reply: Any) -> tuple[str, ...]:
+        """The held texts that `reply` returns as a value at any depth, sorted: a row, a group, an aggregate
+        or a related row. A query reads more rows than it returns, so the reply alone decides what it names."""
+        found: set[str] = set()
+
+        def walk(value: Any) -> None:
+            if isinstance(value, str):
+                if value.strip() in self.held:
+                    found.add(value.strip())
+            elif isinstance(value, Mapping):
+                for item in value.values():
+                    walk(item)
+            elif isinstance(value, list | tuple):
+                for item in value:
+                    walk(item)
+
+        if self.held:
+            walk(reply)
+        return tuple(sorted(found))
 
 
 @dataclass(slots=True)
@@ -1494,11 +1514,13 @@ class _LinkProjector:
             if holder is not None and (self.corpus_coming or self.walk_stopped_short):
                 self.unchecked.add(holder)
             return None
-        # A child-table column (held by `id`) keeps its earlier projection: it shows no text.
-        if type(holder) is int or self.link_text is None or not self.link_text.allowed():
+        # A child-table column (held by `id`) keeps its earlier projection: it shows no text. So does a row ref
+        # that this projector has no row labeller to check, as a flat query's has none.
+        if (type(holder) is int or self.link_text is None
+                or (self.row_label is None and collections.parse_row_ref(value.strip()) is not None)
+                or not self.link_text.allowed()):
             return None
-        if holder is not None:
-            self.link_text.held.setdefault(holder, set()).add(value.strip())
+        self.link_text.held.add(value.strip())
         return value
 
     def _allowed(self, value: str) -> bool:
@@ -1597,7 +1619,9 @@ class _LinkProjector:
                 return False
             # A converted collection's retired item path names its stored row, which the reader may
             # see as far as that collection's governed rows release it (design §17).
-            return self._remember(f"forward:{relative}", self._retired_target(relative) is not None)
+            # Only a path names a retired item, which sits under its collection's folder; a bare title never
+            # does, so it costs no store lookup.
+            return self._remember(f"forward:{relative}", "/" in target and self._retired_target(relative) is not None)
         except (memory_refs.ReferenceError, vault.PathGuardError):
             return False
         if relative in self.verdicts:
@@ -1847,51 +1871,21 @@ def query_collection(
             returned = _returned_link_fields(result, readable)
             if unresolved := tuple(name for name in returned if name in unchecked):
                 result = replace(result, unresolved_links=unresolved)
-            held = links.link_text.held if links.link_text is not None else {}
-            shown = _link_fields(readable, result.query, held)
-            # Only a `latest` aggregate returns a row, and only then does it return link fields.
-            rows = result.rows if result.aggregate is None else [result.aggregate["row"]] if returned else []
-            if as_text := fields_shown_as_text(rows, [name for name in returned if name in shown], held):
-                result = replace(result, links_without_page=as_text)
+            if links.link_text is not None and (shown := links.link_text.shown_in((result.rows, result.aggregate))):
+                result = replace(result, links_without_page=shown)
         egress.emit_boundary_receipt(collector)
         return result
 
 
-def fields_shown_as_text(
-    reply: Any, names: Collection[str], held: Mapping[str, set[str]]
-) -> tuple[str, ...]:
-    """The `names` that key a value in `reply`, at any depth, that holds a link text a projector showed for want
-    of a page, sorted. A query reads more rows than it returns, so the reply alone decides what it names."""
-    texts = set().union(*held.values())
-    found: set[str] = set()
-
-    def holds(value: Any) -> bool:
-        if isinstance(value, str):
-            return value.strip() in texts
-        if isinstance(value, Mapping):
-            return any(holds(item) for item in value.values())
-        return isinstance(value, list | tuple) and any(holds(item) for item in value)
-
-    def walk(value: Any) -> None:
-        if isinstance(value, Mapping):
-            for key, item in value.items():
-                if key in names and key not in found and holds(item):
-                    found.add(key)
-                walk(item)
-        elif isinstance(value, list | tuple):
-            for item in value:
-                walk(item)
-
-    if texts and names:
-        walk(reply)
-    return tuple(sorted(found))
+#: Saved link texts one `links_without_page` note lists; `count` gives the total.
+_LISTED_TEXTS = 20
 
 
-def links_without_page(fields: Iterable[str]) -> dict[str, Any]:
-    """The reply note naming the returned link fields that hold a value shown as text because it names no page yet."""
-    return {"fields": list(fields),
-            "note": "Some values in these fields name no page you can open, so they show the text that was saved. "
-                    "A title or a path among them becomes a link by itself once exactly one page you can open "
+def links_without_page(values: Sequence[str]) -> dict[str, Any]:
+    """The reply note listing saved link values that the reply shows as text because they name no page."""
+    return {"values": list(values[:_LISTED_TEXTS]), "count": len(values),
+            "note": "These saved link values name no page you can open, so the reply shows the text that was "
+                    "saved. A title or a path becomes a link by itself once exactly one page you can open "
                     "matches it; a ref to a deleted page stays text."}
 
 
@@ -1901,7 +1895,7 @@ def _link_fields(
     """The fields of a reply to `query` whose link values projection can withhold, named as its columns name
     them, in manifest order: each top-level link field, the link columns of the child table it expands,
     and each other child table that carries links. With `held`, only those that a projector noted in it
-    (`_LinkProjector.unchecked` or `LinkText.held`).
+    (`_LinkProjector.unchecked`).
     """
     expanded = _expanded_child(manifest, query)
     tables = {table.field: table for table in manifest.child_tables}
@@ -2055,7 +2049,9 @@ def _authorize_saved_view(
         if _LinkProjector.carries_links(spec) and links.awaits_corpus():
             # The value is checked once the link index is published, so a retry then can answer.
             raise _link_index_warming((column,))
-        if not _saved_view_filter_links_are_authorized(raw["value"], spec, links):
+        # A child column's spec is built afresh, so `id` holds it and it follows the child-column rule.
+        holder = column if spec is manifest.schema.fields.get(column) else id(spec)
+        if not _saved_view_filter_links_are_authorized(raw["value"], spec, links, holder):
             raise collections.CollectionError(
                 "SAVED_VIEW_NOT_AVAILABLE", "saved view is not available"
             )
@@ -2125,19 +2121,19 @@ def _saved_view_query_fields(query: Mapping[str, Any]) -> set[str]:
 
 
 def _saved_view_filter_links_are_authorized(
-    value: Any, spec: collections.FieldSpec, links: _LinkProjector
+    value: Any, spec: collections.FieldSpec, links: _LinkProjector, holder: str | int
 ) -> bool:
-    """Check every link-shaped filter value against the field's element type."""
+    """Check every link-shaped filter value against the field's element type, as a read of `holder` projects it."""
     if spec.type == "link":
         if isinstance(value, list | tuple):
-            return all(_saved_view_filter_links_are_authorized(item, spec, links) for item in value)
-        return links._project_value(value, spec) == value
+            return all(_saved_view_filter_links_are_authorized(item, spec, links, holder) for item in value)
+        return links._project_value(value, spec, holder) == value
     if spec.type == "array" and spec.items is not None:
         if isinstance(value, list | tuple):
             return all(
-                _saved_view_filter_links_are_authorized(item, spec.items, links) for item in value
+                _saved_view_filter_links_are_authorized(item, spec.items, links, holder) for item in value
             )
-        return _saved_view_filter_links_are_authorized(value, spec.items, links)
+        return _saved_view_filter_links_are_authorized(value, spec.items, links, holder)
     return True
 
 
@@ -3156,7 +3152,7 @@ def project_query_result(
         or not isinstance(result.unresolved_links, tuple)
         or not set(result.unresolved_links) <= set(_link_fields(manifest, result.query))
         or not isinstance(result.links_without_page, tuple)
-        or not set(result.links_without_page) <= set(_link_fields(manifest, result.query))
+        or not all(type(text) is str for text in result.links_without_page)
         or (
             isinstance(result.continuation, str)
             and not record_formats.validate_continuation(

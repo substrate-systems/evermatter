@@ -98,7 +98,8 @@ class LinkValues:
                 authorize_path=self._operation.allows_file)
         projector = self._projector
         found = projector.resolve(raw)
-        # `resolve` already reads a bare title as a wikilink; this also tries a title that a read leaves as it is.
+        # A read takes a bare value as a wikilink only when it holds no wikilink or path syntax. A write also tries
+        # one with an alias or a backslash, so `Alpha|x` stores Alpha's ref and drops the alias.
         if found.kind == "none" and "/" not in raw and "[[" not in raw:
             found = projector.resolve(f"[[{raw}]]")
         if found.kind == "ambiguous":

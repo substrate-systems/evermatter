@@ -392,7 +392,8 @@ def test_the_owner_reads_a_value_that_names_no_page_back_as_saved_and_marked(wor
     reply = _reply_as(world, owner_principal())
     assert _by_label(reply)["c1"]["page"] == "Knowledge Base/Notes/Nope.md"
     assert _by_label(reply)["c1"]["pages"] == ["[[Nope]]", "Absent"]
-    assert reply["links_without_page"]["fields"] == ["page", "pages"]
+    assert reply["links_without_page"]["values"] == ["Absent", "Knowledge Base/Notes/Nope.md", "[[Nope]]"]
+    assert reply["links_without_page"]["count"] == 3
 
 
 def test_a_restricted_reader_gets_no_field_for_a_withheld_page_or_a_missing_one(world):
@@ -432,7 +433,7 @@ def test_a_title_saved_before_its_page_exists_links_once_the_page_exists(world):
     """A read that never resolved a bare title left it as text after its page appeared."""
     append(world, {"page": "Later"})
     assert stored(world)["page"] == "Later"
-    assert _reply_as(world, owner_principal())["links_without_page"]["fields"] == ["page"]
+    assert _reply_as(world, owner_principal())["links_without_page"]["values"] == ["Later"]
     page(world.root, "Notes/Later.md", "Later", BETA)
     reply = _reply_as(world, owner_principal())
     assert _by_label(reply)["c1"]["page"] == "Later"
@@ -443,8 +444,43 @@ def test_an_ambiguous_title_links_once_one_twin_is_removed(world):
     page(world.root, "Notes/One/Twin.md", "Twin", BETA)
     page(world.root, "Notes/Two/Twin.md", "Twin", HIDDEN)
     append(world, {"page": "Twin"})
-    assert _reply_as(world, owner_principal())["links_without_page"]["fields"] == ["page"]
+    assert _reply_as(world, owner_principal())["links_without_page"]["values"] == ["Twin"]
     (world.root / "Knowledge Base/Notes/Two/Twin.md").unlink()
     reply = _reply_as(world, owner_principal())
     assert _by_label(reply)["c1"]["page"] == "Twin"
     assert "links_without_page" not in reply
+
+
+def test_an_aggregate_under_an_alias_that_returns_a_saved_text_lists_it(world):
+    """An aggregate names its own key, so only the value it returns can tell the reply that it holds text."""
+    append(world, {"page": "Absent title"})
+    with request_scope(owner_principal()):
+        reply = route.run(world, LOG, {"version": 1, "aggregates": {"top": {"op": "max", "field": "page"}}},
+                          facade_profile="records")
+    assert "Absent title" in json.dumps(reply, default=str)
+    assert reply["links_without_page"]["values"] == ["Absent title"]
+
+
+def test_a_bare_value_with_an_alias_mark_is_not_read_as_a_wikilink(store):
+    """`Alpha|x` inside `[[...]]` would name Alpha with an alias, so a read would link a value that names no page."""
+    store.create_collection(path("Log"), log_text(), why="declare", scaffold=False)
+    append(store, {"page": "Alpha|x"})
+    page(store.root, "Notes/Alpha.md", "Alpha", ALPHA)
+    reply = _reply_as(store, owner_principal())
+    assert _by_label(reply)["c1"]["page"] == "Alpha|x"
+    assert reply["links_without_page"]["values"] == ["Alpha|x"]
+
+
+def test_a_read_of_many_bare_values_that_name_no_page_looks_up_no_retired_item(world, monkeypatch):
+    """A retired item has a path, so a bare title cannot name one; looking each up cost one store read per value."""
+    from exomem.collection_store import aliases
+
+    lookups = []
+    looked_up = aliases._link_target
+    monkeypatch.setattr(aliases, "_link_target", lambda *args: lookups.append(args[1]) or looked_up(*args))
+    for key, title in ((K1, "Gone one"), (K2, "Gone two"), (K3, "Gone three")):
+        append(world, {"page": title, "pages": [f"{title} again"]}, key=key)
+    lookups.clear()
+    reply = _reply_as(world, owner_principal())
+    assert reply["links_without_page"]["count"] == 6
+    assert lookups == []
