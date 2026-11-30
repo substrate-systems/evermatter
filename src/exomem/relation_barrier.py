@@ -87,7 +87,7 @@ class Refusal:
             "candidates": (
                 agent_refusal.ranked_with_link(self.options, self.link)
                 if self.plain_link
-                else [str(option["key"]) for option in self.options][: agent_refusal.MAX_CANDIDATES]
+                else agent_refusal.ranked_without_link(self.options, self.link)
             ),
         }
 

@@ -4,7 +4,7 @@
 
 The generic-relation refusal (archived change `2026-11-08-refuse-generic-relation-authoring`) made agents choose between a specific relation, a proposed relation and a plain link.
 It kept the plain link as the honest last resort for every pair of pages.
-Between two entities that last resort became the usual answer: agents write `links_to` between two people, where the relation has a name.
+Between two people that last resort can become the usual answer: an agent writes `links_to` where the relation has a name.
 A plain link between two entities says that two real things are connected and nothing about how.
 
 The vocabulary also has gaps that push agents to the plain link.
@@ -13,7 +13,7 @@ The core registry can say that two people are relatives (`kin_of`), but not that
 Relationships also live in free text: the `relationship` field on person entities, such as `relationship: friend`, and `[relationship]` observations.
 The graph does not see them. Moving them into typed relations needs an identity for the owner's own person page, which the product does not have yet, so a follow-up change handles that field.
 
-The owner asked for one relationship language: a relation between two entities names how they relate.
+The goal is one relationship language: a relation between two people names how they relate.
 
 ## What Changes
 

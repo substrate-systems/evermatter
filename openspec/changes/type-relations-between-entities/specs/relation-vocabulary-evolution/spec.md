@@ -114,7 +114,8 @@ The usage count SHALL be computed in memory on the refusal path from the corpus 
 A governed live write that adds a generic relation SHALL refuse before commit with `GENERIC_RELATION_REFUSED`, for every pair of pages.
 The barrier SHALL judge only added edges: an edge on the page before an edit, or carried by a successor, SHALL NOT trigger it.
 It SHALL cover create, replacement, edit, observe, overwrite and append, and SHALL skip pages that are not live and `adoption_compile`.
-It SHALL read genericity from the registry attribute, and no answer SHALL keep the generic relation.
+It SHALL read genericity from the registry attribute and SHALL NOT compare a relation key; no answer SHALL keep the generic relation.
+A target the writer cannot see SHALL read as one that does not exist.
 Identical bullets SHALL be refused once.
 
 #### Scenario: A note-to-note generic edge is refused with the menu and three routes

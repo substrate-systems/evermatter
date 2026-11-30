@@ -363,8 +363,8 @@ RELATION_CHOICE_REMEDIATION = (
 #: What the agent does with a candidate between two pages that take no plain link when the
 #: evidence does not state how they relate.
 UNSTATED_RELATION_ROUTE = (
-    "Choose a relation only when the evidence states it; two pages citing one source do not. "
-    "Otherwise dismiss the candidate."
+    "Choose a relation only when the evidence states it; a shared source or a bare link does "
+    "not. Otherwise dismiss the candidate."
 )
 #: The choice remediation for a pair that takes no plain link.
 ENTITY_RELATION_CHOICE_REMEDIATION = (
@@ -463,7 +463,7 @@ def require_relation_choice(
             details={
                 "options": options,
                 "plain_link": None,
-                "candidates": [option["key"] for option in options][: agent_refusal.MAX_CANDIDATES],
+                "candidates": agent_refusal.ranked_without_link(options, registry.link_key),
                 "mutated": False,
             },
         )
@@ -1522,7 +1522,7 @@ def _require_offered(
             details={
                 "options": options,
                 "plain_link": None,
-                "candidates": [option["key"] for option in options][: agent_refusal.MAX_CANDIDATES],
+                "candidates": agent_refusal.ranked_without_link(options, fit.registry(page).link_key),
                 "mutated": False,
             },
         )
