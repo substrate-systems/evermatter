@@ -156,7 +156,7 @@ When retryable refusals have held the save at the head of the queue for longer t
 
 ### Requirement: Unsettled saves stay on every reply until their state settles
 
-Every recall reply and write reply to an owner caller whose saves may queue SHALL carry an `unsettled_writes` block after its own outcome. The block SHALL list the caller's queued saves that have waited longer than the intake wait and its failed saves that are not dismissed, each with its title or command and its reference, led by one sentence the agent can repeat to the user. A save SHALL leave the block only when it is applied, or failed and dismissed. The service SHALL record no delivery.
+Every recall reply and write reply to an owner caller whose saves may queue SHALL carry an `unsettled_writes` block after its own outcome. The block SHALL list the caller's queued saves that have waited longer than the intake wait and its failed saves that are not dismissed, each with its title or command and its reference, led by one sentence the agent can repeat to the user. When the caller has failed saves, the block SHALL name how to clear one: the owner runs `evermatter intake dismiss <ref>` on the machine that hosts the vault, and a connector cannot dismiss it. A save SHALL leave the block only when it is applied, or failed and dismissed. The service SHALL record no delivery.
 
 #### Scenario: A failed save stays on every reply until it is dismissed
 
@@ -164,6 +164,7 @@ Every recall reply and write reply to an owner caller whose saves may queue SHAL
 - **AND** the login that sent it then recalls and saves twice
 - **THEN** each of those replies starts with its own outcome and names the failed edit with its reference in `unsettled_writes`
 - **AND** the block leads with a sentence such as "1 save from earlier is not confirmed: <title>. Check it with the queued-write review before you tell the user it is saved."
+- **AND** the block names `evermatter intake dismiss <ref>` on the machine that hosts the vault as the way to clear the failed edit
 - **AND** after the owner dismisses the failed edit, the next reply carries no `unsettled_writes` block
 
 #### Scenario: A reply that does not arrive loses nothing

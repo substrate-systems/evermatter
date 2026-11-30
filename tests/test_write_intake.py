@@ -944,6 +944,7 @@ def test_unsettled_saves_stay_on_every_reply_until_they_settle(vault: Path, mana
     assert later["unsettled_writes"]["failed"] == 1
     assert "1 save from earlier is not confirmed" in later["user_summary"]
     assert "before you tell the user it is saved." in later["user_summary"]
+    assert "`evermatter intake dismiss <ref>` on the machine that hosts the vault" in later["user_summary"]
     recalled = _send(_command("activate_context"), vault, {"turn": "What changed in the rollout plan?"}, scope=None)
     assert _unsettled_refs(recalled) == [ref]
 

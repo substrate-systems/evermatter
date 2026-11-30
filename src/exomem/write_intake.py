@@ -2829,7 +2829,7 @@ def _plural(count: int, one: str, many: str) -> str:
     return one if count == 1 else many
 
 
-def _unsettled_sentence(names: list[str], own: int, others: int) -> str:
+def _unsettled_sentence(names: list[str], own: int, own_failed: int, others: int) -> str:
     sentences = []
     if own:
         from . import capabilities
@@ -2843,6 +2843,9 @@ def _unsettled_sentence(names: list[str], own: int, others: int) -> str:
             f"{listed}. Check {_plural(own, 'it', 'them')} with {route} before you tell the user "
             f"{_plural(own, 'it is', 'they are')} saved."
         )
+    if own_failed:
+        sentences.append("The owner clears a failed save with `evermatter intake dismiss <ref>` on the machine "
+                         "that hosts the vault; connectors cannot dismiss it.")
     if others:
         sentences.append(
             f"{others} {_plural(others, 'save', 'saves')} from another login failed. Check "
@@ -2930,7 +2933,8 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
                  else {"command": row["command"]})} for row in rows[:_UNSETTLED_LIMIT]]
     block: dict[str, Any] = {
         "state": "ready",
-        "summary": _unsettled_sentence([save.get("title") or save["command"] for save in saves], own, others),
+        "summary": _unsettled_sentence([save.get("title") or save["command"] for save in saves], own, own_failed,
+                                       others),
         "saves": saves,
         "queued": own_queued,
         "failed": own_failed,
