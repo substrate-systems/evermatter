@@ -39,7 +39,7 @@ One derivation batch SHALL re-derive at most 20 such pages. It SHALL keep the re
 ### Requirement: An Entity's inbound read reports mentions that are still pending
 
 While name work runs for one of an Entity's current names, or for a name that its own change started, the Entity's inbound read SHALL report `pending` and serve the mentions that exist.
-Once that work has failed on a page, the read SHALL report `incomplete` instead. Each state SHALL carry an outcome that says so.
+In store mode, once that work has failed on a page, the read SHALL report `incomplete` instead, until a step gets past that page. Each state SHALL carry an outcome that says so.
 A restricted reader SHALL hear either state only for work that an Entity it may see started or restarted.
 
 #### Scenario: The mention list says it is still being built
@@ -50,7 +50,7 @@ A restricted reader SHALL hear either state only for work that an Entity it may 
 
 #### Scenario: A walk that keeps failing says the list may be incomplete
 
-- **WHEN** the name work for an Entity's title fails on a page and waits for its retry, and an agent reads the Entity's inbound links
+- **WHEN** in store mode the name work for an Entity's title fails on a page and waits for its retry, and an agent reads the Entity's inbound links
 - **THEN** the derived mentions report the state `incomplete`, say that some pages could not be checked yet, and list the mentions that exist
 
 ### Requirement: The connection derives with its page's other graph rows
@@ -104,9 +104,9 @@ A recall connections read SHALL fetch at most a bound of admitted derived edges 
 
 ### Requirement: A derived mention discloses no more than a shared name
 
-A restricted reader SHALL see a `name_mention` edge only when the existing edge admission admits both ends.
+A restricted reader SHALL see a `name_mention` edge only when edge admission admits both ends.
 A wikilink SHALL count as linking every page it can resolve to for some reader, so a withheld page that shares the Entity's name changes no stored row.
-A restricted reader who sees an Entity and a page that names it without an edge MAY infer that another Entity shares the name, and SHALL learn nothing more.
+A restricted reader MAY infer that another Entity shares the name from a page that names a visible Entity without an edge, and a lower bound on withheld mentions from a connections read cut short by its budget. It SHALL learn nothing more.
 
 #### Scenario: A withheld homonym changes no stored row
 
@@ -121,11 +121,11 @@ A restricted reader who sees an Entity and a page that names it without an edge 
 
 ### Requirement: Withheld mentions cost a restricted reader a bounded seek
 
-A recall connections read SHALL seek an Entity's derived edges until it has enough or its read budget runs out, and a read that stops SHALL serve the mentions it admitted. An owner read that stops SHALL mark the seed truncated. A restricted read that stops SHALL carry no mark, because a mark would disclose how many withheld mentions exist, so it MAY serve fewer mentions than the reader may see.
+A recall connections read SHALL seek an Entity's derived edges until it has enough or its read budget runs out, and a read that stops SHALL serve the mentions it admitted. A task-links read for an unrestricted caller that stops SHALL mark the seed truncated. A restricted read that stops SHALL carry no mark, because a mark would disclose how many withheld mentions exist, so it MAY serve fewer mentions than the reader may see.
 
-#### Scenario: An owner read that runs out of budget reads as truncated
+#### Scenario: A task-links read that runs out of budget reads as truncated
 
-- **WHEN** the owner's connections read runs out of its read budget while it seeks an Entity's derived edges
+- **WHEN** an unrestricted caller's task-links read runs out of its read budget while it seeks an Entity's derived edges
 - **THEN** the read serves the mentions it admitted
 - **AND** a task lead for the Entity carries `links_truncated: true` beside its omitted count
 
