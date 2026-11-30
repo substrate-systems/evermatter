@@ -487,7 +487,8 @@ def test_a_save_after_an_access_policy_change_rebuilds_the_corpus_before_it_hold
     probe = call(stored, "remember", **{**QUOKKA, "title": "Probe census"})["path"]
     earlier = call(stored, "remember", **{**QUOKKA, "title": "Earlier census"})["path"]
     # An earlier move, so the enrichment that a move reads is kept, as in a service that has run one.
-    call(stored, "manage_memory_file", operation="move", old_path=earlier, new_path=f"{earlier.rpartition('/')[0]}/Earlier moved.md")
+    folder = probe.rpartition("/")[0]
+    call(stored, "manage_memory_file", operation="move", old_path=earlier, new_path=f"{folder}/Earlier moved.md")
     pages = len(semantic_contract.build_corpus_context(stored).pages)
     census = semantic_contract._config_census(stored)
     policy = access.access_config_path(stored)
@@ -517,7 +518,7 @@ def test_a_save_after_an_access_policy_change_rebuilds_the_corpus_before_it_hold
     monkeypatch.setattr(semantic_contract, "_build_corpus_context_uncached", building)
     monkeypatch.setattr(semantic_contract, "enrich_page_state", enriching)
     if save == "move":
-        call(stored, "manage_memory_file", operation="move", old_path=probe, new_path=f"{probe.rpartition('/')[0]}/Moved census.md")
+        call(stored, "manage_memory_file", operation="move", old_path=probe, new_path=f"{folder}/Moved census.md")
     else:
         call(stored, "edit_memory", path=probe, why="a corrected count", operation={
             "kind": "replace_string", "old_string": "population grew", "new_string": "population shrank",
