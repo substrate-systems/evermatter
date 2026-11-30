@@ -9,7 +9,7 @@ from itertools import islice
 from sqlite3 import Connection
 from typing import TYPE_CHECKING
 
-from .. import find
+from .. import epistemic_graph, find
 from ..vocabulary import instances
 from . import (
     derivation,
@@ -157,6 +157,7 @@ class Runner:
         bindings: list[lineage_bindings.Binding] = []
         targets: dict[str, None] = {}
         selection = instances.DefinitionsSelection(writer.root, ("categories", "relations"), server_side=True)
+        type_basis = epistemic_graph.producer_type_basis(writer.root)
         identities = iter(members)
         while (batch := list(islice(identities, max(1, derivation.BATCH_PAGES // 2)))):
             with _pinned(writer) as conn:
@@ -170,7 +171,8 @@ class Runner:
                     bound.update(self._add_bindings(found, bindings, targets, members))
                     writer = yield
             with _pinned(writer) as conn:
-                pages.update(sensitivity_inputs.load_pages(conn, writer.root, batch, selection, bound=bound))
+                pages.update(sensitivity_inputs.load_pages(conn, writer.root, batch, selection, bound=bound,
+                                                           type_basis=type_basis))
             writer = yield
 
         boundary: dict[str, page_sensitivity.SourceProof] = {}

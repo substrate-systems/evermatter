@@ -301,7 +301,8 @@ def test_a_claim_without_a_target_adds_nothing_and_hides_no_page(tmp_path):
         assert known == {
             ("unverified.md", "unverified"): empty,
             ("citer.md", "citer"): empty,
-            ("safe.md", "safe"): empty,
+            # A page retired with no tombstone left while nothing drew on it, so its classes are unknown and
+            # "safe" stays unresolved rather than reading as unclassified.
             ("known.md", "known"): page_sensitivity.Current(page_sensitivity.Classes(classes, classes), intent),
         }
 

@@ -56,6 +56,7 @@ from exomem.collection_store import import_modes
 from exomem.collection_store.connection import CollectionStoreError
 from exomem.governance import egress, operations
 from exomem.governance.principal import request_scope
+from exomem.governance.transaction import GovernanceError
 from exomem.vault_store import mode, ownership, read
 from exomem.writer_lease import invoke_command
 
@@ -469,8 +470,9 @@ def answer(command, root, arguments, source_schema, *, store=False):
     injected = (root, source_schema) if command.needs_schema else (root,)
     try:
         value = invoke_command(command, *injected, **arguments)
-    # A store refusal carries a stable code, as a protocol error does.
-    except (ValueError, OpError, CollectionStoreError) as error:
+    # A store or governance refusal carries a stable code, as a protocol error does. Policy explain refuses a
+    # page withheld from the caller exactly as it refuses a missing one.
+    except (ValueError, OpError, CollectionStoreError, GovernanceError) as error:
         return {"refusal": type(error).__name__, "reason": str(error)}
     except Exception as error:
         if not store:

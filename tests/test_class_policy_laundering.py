@@ -11,7 +11,7 @@ import json
 
 import pytest
 from granted_writer import grant_writer
-from test_collection_store_writer import CID, KEY, manifest_path, manifest_text
+from test_collection_store_writer import CID, KEY, OTHER, manifest_path, manifest_text
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_migration import vault  # noqa: F401
 from test_vault_store_read_surface import answer
@@ -116,7 +116,7 @@ def test_a_restricted_writer_citing_a_shared_title_binds_the_page_it_can_read(
     assert "My plan notes" in json.dumps(_as(served, fenced, "read_memory", path=citing))
 
 
-def test_deleting_a_source_classified_after_a_row_cited_it_keeps_the_row_withheld(
+def test_deleting_cited_sources_keeps_each_rows_last_classes(
     served, writer, tmp_path, monkeypatch,  # noqa: F811
 ):
     _health_policy(served)
@@ -124,11 +124,18 @@ def test_deleting_a_source_classified_after_a_row_cited_it_keeps_the_row_withhel
     with library_scope():
         writer.create_collection(FINDINGS, manifest_text().replace(CID, FINDINGS_ID).replace("Work", "Findings"),
                                  why="create records", scaffold=False)
-    write.commit(writer, put(source, b"---\ntype: source\n---\n# Thyroid Panel\n\nTSH reading.\n"))
+    # A row binds only a Source with a stable id; a legacy Source would leave the row unresolved from the start.
+    write.commit(writer, put(source, b"---\ntype: source\nexomem_id: 5b0f3c1e-8d2a-4f6b-9c7e-1a2b3c4d5e6f\n---\n"
+                                     b"# Thyroid Panel\n\nTSH reading.\n"))
+    plain = "Knowledge Base/Sources/Visit Notes.md"
+    write.commit(writer, put(plain, b"---\ntype: source\nexomem_id: 0c9d8e7f-6a5b-4c3d-8e2f-1a0b9c8d7e6f\n---\n"
+                                    b"# Visit Notes\n\nParking was easy.\n"))
     _settle(served, writer)
     with library_scope():
         writer.append_record(FINDINGS_ID, item={"title": "Thyroid row tsh-marker"}, item_key=KEY, sources=(source,),
                              why="record finding")
+        writer.append_record(FINDINGS_ID, item={"title": "Control row ctl-marker"}, item_key=OTHER, sources=(plain,),
+                             why="record control")
     _settle(served, writer)
     fenced = _fenced(served, tmp_path, monkeypatch)
     assert "tsh-marker" in json.dumps(_as(served, fenced, "record_memory", action="query", collection=FINDINGS))
@@ -136,8 +143,11 @@ def test_deleting_a_source_classified_after_a_row_cited_it_keeps_the_row_withhel
         sensitivity=["health"], reason="a lab result")
     _settle(served, writer)
 
-    write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "test", deletes=(write.PageDelete(source),)))
+    write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "test",
+                                           deletes=(write.PageDelete(source), write.PageDelete(plain))))
     _settle(served, writer)
 
-    # The row's floor predates the class; only the Source's tombstone still carries `health` to it.
-    assert "tsh-marker" not in json.dumps(_as(served, fenced, "record_memory", action="query", collection=FINDINGS))
+    # The row's floor predates the class; only the Source's tombstone still carries `health` to it. The
+    # unclassified Source's tombstone keeps its row readable instead of leaving it unresolved.
+    after = json.dumps(_as(served, fenced, "record_memory", action="query", collection=FINDINGS))
+    assert "ctl-marker" in after and "tsh-marker" not in after, after
