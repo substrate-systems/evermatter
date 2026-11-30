@@ -879,8 +879,15 @@ def dispatch(
                     from .history import agent_history
 
                     result = record_governance.query_collection(vault_root, manifest, **args)
+                    output_format = args.get("output_format")
+                    if output_format is None:
+                        from .. import command_surface
+
+                        # The MCP query_records seam never serves `rendered`; every
+                        # other caller keeps the rendered default.
+                        output_format = None if command_surface.current_rendering() == "query_records" else "json"
                     projected = record_governance.project_query_result(
-                        result, manifest, output_format=args.get("output_format"),
+                        result, manifest, output_format=output_format,
                         agent_history=agent_history(writer, manifest) if include_history else None,
                     )
                     # The ids go on before the projection is sealed: a sealed payload that changes is refused.

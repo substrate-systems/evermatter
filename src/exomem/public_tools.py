@@ -495,7 +495,7 @@ class EditNote(Wire):
     position: Literal["append", "prepend", "replace"] | None = Field(default=None, description="append (default), prepend or replace.")
     create_missing: bool | None = None
     body: str | None = None
-    tags: list[str] | None = None
+    tags: list[str] | None = Field(default=None, description="set_tags, edit_observation: the full list.")
     fields: dict[str, Any] | None = None
     row: str | None = None
     take: str | None = None

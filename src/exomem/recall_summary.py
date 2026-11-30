@@ -113,6 +113,7 @@ TOP_LEVEL_KEEP = frozenset(
         "ambiguity",
         "anchors",
         "related",
+        "vocabulary_delta",
     }
 )
 

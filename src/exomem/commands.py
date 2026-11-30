@@ -7632,14 +7632,15 @@ def op_activate_context(
                             packet["request_budget"] = block
                     # Last, after every consumer above read the arrays.
                     context_views_module.drop_empty_anchors_mode_arrays(packet)
-                    if "map" in packet and isinstance(packet.get("budget"), dict):
-                        packet["budget"]["serialized_chars"] = context_views_module.serialized_chars(packet)
                     # `user_summary` and `limits` ride the final packet on every
                     # door; the MCP seam's compact projection keeps them and
-                    # moves the machinery under `diagnostics` for `full`.
+                    # moves the machinery under `diagnostics` for `full`. They land
+                    # before the length stamp so `serialized_chars` counts them.
                     from . import recall_summary
 
                     recall_summary.attach(packet, empty_turn=not str(turn or "").strip())
+                    if "map" in packet and isinstance(packet.get("budget"), dict):
+                        packet["budget"]["serialized_chars"] = context_views_module.serialized_chars(packet)
                     return packet
             finally:
                 egress_module.emit_boundary_receipt(collector)

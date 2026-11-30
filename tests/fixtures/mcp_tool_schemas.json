@@ -487,7 +487,8 @@
           "items": {
             "type": "string"
           },
-          "type": "array"
+          "type": "array",
+          "description": "set_tags, edit_observation: the full list."
         },
         "fields": {
           "type": "object"

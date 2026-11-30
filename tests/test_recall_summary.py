@@ -26,7 +26,6 @@ TOP_LEVEL_DIAGNOSTICS = frozenset(
         "trigger",
         "units",
         "upkeep",
-        "vocabulary_delta",
     }
 )
 
