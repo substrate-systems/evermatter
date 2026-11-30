@@ -877,7 +877,17 @@ def dispatch(
         collection = args.pop("collection")
         # A query that names one row answers that row and its body; Records names the key item_key, Planning plan_id.
         key = args.pop("item_key", args.pop("plan_id", None))
+        requested_timeline = args.pop("timeline", None)
         with writer.read_collection(collection, facade_profile=profile) as manifest:
+            if requested_timeline is not None:
+                from . import timeline, timeline_query
+
+                if manifest.derived:
+                    raise timeline.unavailable()
+                # The facade refused every argument a timeline cannot take, so any other one holds its default.
+                companions = {name: value for name, value in args.items() if name in timeline_query.COMPANIONS}
+                return True, timeline_query.read(writer, manifest, timeline_query.parse(requested_timeline),
+                                                 **companions)
             if manifest.derived:
                 # The store holds none of a derived collection's rows, so the legacy arguments read them as a typed query.
                 from . import derived_query

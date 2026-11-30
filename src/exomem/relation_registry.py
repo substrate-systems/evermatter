@@ -68,6 +68,9 @@ RELATION_BEHAVIOURS = frozenset(
         "names_assessed_claim",
         "earlier_than_target",
         "later_than_target",
+        # The weakest relation for its pages: a menu ranks it after every other option, however
+        # often the vault writes it (`relation_options.ranked_options`).
+        "fallback",
     )
 )
 

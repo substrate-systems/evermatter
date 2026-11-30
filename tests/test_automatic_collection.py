@@ -425,6 +425,14 @@ def served_inventory(service) -> dict[str, dict]:
     return {row["title"]: row for row in served_call(service.root, "record_memory", action="inspect")["collections"]}
 
 
+def test_a_stated_effective_time_reaches_the_first_row_of_a_new_collection(service):
+    """Dropped, the first point would read as the write time, and a later edit dated before it would land in the past."""
+    receipt = served_ledger(service, effective_at="2026-03-01")
+
+    assert receipt["timeline"]["effective_basis"] == "stated"
+    assert receipt["timeline"]["effective_at"].startswith("2026-03-01")
+
+
 def test_one_call_creates_the_collection_and_appends_the_row_on_a_served_store_vault(service):
     receipt = served_ledger(service)
 
@@ -447,6 +455,24 @@ def test_a_refused_creation_on_a_served_store_vault_creates_nothing_and_returns_
     assert error.value.code == "AUTOMATIC_CREATION_REFUSED"
     assert "title: Ledger" in error.value.details["retry_call"]["manifest_text"]
     assert "Ledger" not in served_inventory(service)
+
+
+def test_an_effective_time_the_append_would_refuse_creates_nothing_on_a_served_store_vault(service):
+    """Checked only by the append, after the create had committed, it left an empty collection and a saved reply."""
+    with pytest.raises(OpError) as error:
+        served_ledger(service, effective_at="not a date")
+
+    assert error.value.code == "EFFECTIVE_AT_INVALID"
+    assert "Ledger" not in served_inventory(service)
+
+
+def test_an_effective_time_on_a_file_vault_is_refused_before_anything_is_created(file_vault):
+    with pytest.raises(OpError) as refused:
+        commands.op_record_memory(file_vault, "append", collection="Ledger", item=ROW, why=WHY, new_collection=NEW,
+                                  effective_at="2026-03-01")
+
+    assert refused.value.code == "TIMELINE_UNAVAILABLE"
+    assert commands.op_record_memory(file_vault, "inspect")["collections"] == []
 
 
 def test_a_refused_automatic_creation_creates_nothing_and_returns_the_collection_it_would_have_created(build, vault):
@@ -551,9 +577,12 @@ def test_without_a_service_new_collection_still_appends_to_a_file_collection_and
     )
     with pytest.raises(OpError) as error:
         served_ledger(service)
+    # A stated time names nothing to drop here: the collection would keep a timeline once the store serves it.
+    with pytest.raises(OpError) as dated:
+        served_ledger(service, effective_at="2026-03-01")
 
     assert receipt["operation"] == "append" and "created_collection" not in receipt
-    assert error.value.code == "COLLECTION_STORE_UNAVAILABLE"
+    assert error.value.code == dated.value.code == "COLLECTION_STORE_UNAVAILABLE"
 
 
 def test_a_repeated_call_adds_no_second_collection_on_a_served_store_vault(service):

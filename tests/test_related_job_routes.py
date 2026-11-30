@@ -11,7 +11,7 @@ from exomem.command_surface import resolve_invocation
     "command,flat,tool,operation",
     [
         ("coordination_status", {}, "inspect_memory", "writer.status"),
-        ("configure_memory", {"action": "inspect"}, "inspect_memory", "settings.inspect"),
+        ("review_memory", {"mode": "dispositions"}, "inspect_memory", "review.dispositions"),
         ("viewer_map", {"max_nodes": 12}, "inspect_memory", "graph.map"),
         ("compile_source", {"sources": []}, "inspect_memory", "sources.compile"),
         ("process_media", {"operation": "status", "path": "Evidence/clip.mp4"}, "inspect_memory",

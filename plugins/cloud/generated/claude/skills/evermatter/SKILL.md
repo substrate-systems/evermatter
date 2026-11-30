@@ -2,7 +2,7 @@
 name: evermatter
 description: 'The user''s long-term memory (Evermatter, formerly Exomem). Use it whenever a turn touches the user''s own life or work: people they know, their health, home, equipment and purchases, accounts, money, travel, plans, projects and past decisions, including when such a subject comes up mid-conversation or is asked in general terms. Before you recommend, ask the user for a fact, or write about one of these, load the memory tools and call recall_context with the user''s message (or search_memory for a named thing); never write "unknown" for what memory may hold. The engagement level that read_instructions or a tool reports wins: at off, search memory only when the user asks. Also engage for KB, vault, Obsidian or notes, including save, log, compile, "interesting, save it" and "what did I conclude", and capture as the engagement level allows. A general question about nothing of the user''s own needs no recall. A practical question about a job, purchase or booking under way for them is their own case.'
 metadata:
-  skill_contract: ca29b1a6ca714b0047799c0db494d65468dc1b1f4e716c6847ceb7b130b23dd4
+  skill_contract: 64d713e827a7eb1097ad9d97e93c70693b6e1ec77eb5d7e75eef067c26200d86
   version: "0.32.0"
 ---
 
@@ -38,6 +38,8 @@ A degree of belief is a `## Belief` unit that records what its holder stated, wi
 field: see [page-types](references/page-types.md).
 Name a specific relation on every edge. When none fits, propose a new relation type;
 a plain link is the last resort, and a write that adds the generic relation is refused.
+Between any two entity pages, concepts included, a plain link is refused too: name how they
+relate, or leave the link out.
 Use product tools so validation, indexes, logs, and provenance stay governed.
 
 ## Loading the tools
@@ -107,9 +109,10 @@ cannot be read, obtain the portable compact contract; do not improvise a write.
 
 Do not invoke tools absent from `available_product_tools`; use the live capability list even when a bundled workflow mentions a withheld operation.
 
-Use `manage_memory` `settings.set` or `settings.clear` only for an explicit user request to change saved engagement.
-Recall, capture, installation and missing hooks use the existing preference;
-none authorizes changing it. Inspect first when the user requests a change.
+Use `memory_settings` only for an explicit user request to change saved engagement.
+Call it with nothing to show the settings and what Evermatter is doing now. Recall,
+capture, installation and missing hooks use the existing preference; none authorizes
+changing it.
 
 Sources/Evidence content is immutable; their pointers change only through governed
 moves and pointer corrections. Vault content outside the managed Knowledge Base is
@@ -383,12 +386,12 @@ either a refusal or a consent.
 
 When the user asks to stop hearing about a KIND of suggestion, that is a signal
 family rather than an envelope class: quiet the family through
-`manage_memory(operation="review.set_family", arguments={"ref": "exomem://review/family/<family>", "action": "quiet", "why": "<code>: ..."})` rather than lowering prominence, which silences everything.
+`memory_settings(change={"notices": {"<family>": "quiet"}}, why="<why>")` rather than lowering involvement, which silences everything.
 `inspect_memory(operation="review.dispositions")` lists the registered family vocabulary
 alongside the envelope block and what is currently quiet and why.
 
-Set or reset a served envelope class through the same triage surface:
-`manage_memory(operation="review.set_envelope", arguments={"ref": "exomem://envelope/<action-class>", "action": "<disposition>|reset"})`.
+Change whether Evermatter saves without asking through `memory_settings` as well:
+`memory_settings(change={"saving_without_asking": "<disposition>"})`, or `reset` to return it.
 
 ## Semantic authoring contract
 

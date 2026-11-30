@@ -169,6 +169,10 @@
         "held": {
           "type": "string"
         },
+        "effective_at": {
+          "type": "string",
+          "description": "When the values took effect: a date or a dated time, not after now. Omit for now."
+        },
         "sensitivity": {
           "items": {
             "type": "string"
@@ -680,9 +684,13 @@
           "type": "array",
           "description": "Source or Evidence pages this row uses; it keeps their classes."
         },
+        "effective_at": {
+          "type": "string",
+          "description": "When the values took effect: a date or a dated time, not after now. Omit for now."
+        },
         "options": {
           "type": "object",
-          "description": "Rare settings: new_fields."
+          "description": "Rare settings: new_fields; corrects, the transition id in the reply of a write to correct."
         },
         "detail": {
           "enum": [
@@ -719,7 +727,6 @@
             "plans.history",
             "writer.status",
             "maintenance.name_drift",
-            "settings.inspect",
             "graph.map",
             "files.overview",
             "files.folders",
@@ -861,8 +868,6 @@
             "plans.create",
             "plans.revise",
             "plans.rebaseline",
-            "settings.set",
-            "settings.clear",
             "imports.save_manifest",
             "imports.copy_as_sources",
             "imports.compile_selected",
@@ -882,8 +887,6 @@
             "media.replicate",
             "media.attach_speech",
             "media.rename_speakers",
-            "review.set_family",
-            "review.set_envelope",
             "review.decide_vocabulary",
             "review.question",
             "connections.create_entity",
@@ -969,6 +972,44 @@
       "required": [
         "operation"
       ]
+    }
+  },
+  "memory_settings": {
+    "description": "See and change how Evermatter works for the person, and what it is doing for them now. Call it with nothing to show the settings and the current state; change or reset a setting only when the person asks.",
+    "inputSchema": {
+      "properties": {
+        "change": {
+          "type": "object",
+          "description": "Settings to change, by name, such as {\"involvement\": \"light\"}. Only when the person asks."
+        },
+        "reset": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "description": "Settings to return to their defaults, by name."
+        },
+        "context": {
+          "enum": [
+            "coding",
+            "conversation"
+          ],
+          "type": "string",
+          "description": "conversation or coding: change only that context's involvement; without it the change applies everywhere."
+        },
+        "why": {
+          "type": "string",
+          "description": "Why the person wants it, in their words; kept with a notice change."
+        },
+        "detail": {
+          "enum": [
+            "compact",
+            "full"
+          ],
+          "type": "string"
+        }
+      },
+      "type": "object"
     }
   },
   "query_plan_items": {
@@ -1092,7 +1133,7 @@
             "type": "string"
           },
           "type": "array",
-          "description": "Columns to return."
+          "description": "Columns to return; rows keep their id."
         },
         "sort_by": {
           "type": "string"
@@ -1106,6 +1147,10 @@
         "more": {
           "type": "string",
           "description": "Continuation token."
+        },
+        "timeline": {
+          "type": "object",
+          "description": "One field's values over effective time: {field, value?, at? or from?/to?, changes?}."
         },
         "options": {
           "type": "object",
@@ -1302,11 +1347,12 @@
     }
   },
   "save_episode": {
-    "description": "Save a recap of this session: what was worked on, decided and left open. Call once at a stopping point when policy allows.",
+    "description": "Save a recap of this session: what was worked on, decided and left open. Give at least one of the three. Call once at a stopping point when policy allows.",
     "inputSchema": {
       "properties": {
         "summary": {
           "description": "One line, at most 180 characters.",
+          "maxLength": 180,
           "type": "string"
         },
         "episode": {
@@ -1314,31 +1360,43 @@
           "description": "The episode value from an earlier save in this conversation; omit the first time."
         },
         "subject": {
+          "description": "What this session was about, in a few words.",
+          "maxLength": 120,
           "type": "string"
         },
         "worked_on": {
           "items": {
+            "maxLength": 200,
             "type": "string"
           },
-          "type": "array"
+          "maxItems": 5,
+          "type": "array",
+          "description": "What was worked on, one item per line."
         },
         "decided": {
           "items": {
+            "maxLength": 200,
             "type": "string"
           },
-          "type": "array"
+          "maxItems": 5,
+          "type": "array",
+          "description": "What was decided, one item per line."
         },
         "open": {
           "items": {
+            "maxLength": 200,
             "type": "string"
           },
+          "maxItems": 5,
           "type": "array",
           "description": "What was left open."
         },
         "said": {
           "items": {
+            "maxLength": 300,
             "type": "string"
           },
+          "maxItems": 3,
           "type": "array",
           "description": "Up to three verbatim user statements."
         },
@@ -1346,8 +1404,9 @@
           "items": {
             "type": "string"
           },
+          "maxItems": 3,
           "type": "array",
-          "description": "Pages this concerns, by title."
+          "description": "Pages this concerns, by their exomem:// ref."
         },
         "client": {
           "type": "string"
@@ -1368,7 +1427,8 @@
         }
       },
       "required": [
-        "summary"
+        "summary",
+        "subject"
       ],
       "type": "object"
     }

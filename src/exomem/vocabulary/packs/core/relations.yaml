@@ -30,18 +30,42 @@ relations:
   recaps: {description: Recaps a session about, family: recap, direction: directed, origins: [semantic_relation], behaviours: [inherits_sensitivity], frontmatter_fields: {recap_of: forward}}
   cites: {description: Cites, family: citation, direction: directed, origins: [semantic_relation, collection_link], behaviours: [sources, associative, inherits_sensitivity]}
   tests: {description: Tests, family: testing, direction: directed, origins: [semantic_relation]}
-  # A refusal lists at most four fitting relations: those whose endpoints name both pages by type first, then those that need `entity:*`; each group keeps this order.
+  # A refusal menu ranks relations whose own endpoints name both pages by type first, then those that admit them through `entity:*`, then those that declare no endpoints; each group keeps this order (`relation_options.ranked_options`).
   member_of: {description: Is a member of, family: membership, direction: directed, origins: [semantic_relation], behaviours: [membership], endpoints: {subject: [entity:person, entity:organization], object: [entity:organization]}}
   kin_of: {description: Is a relative of, family: kinship, direction: symmetric, origins: [semantic_relation], endpoints: {subject: [entity:person], object: [entity:person]}}
+  # How two people relate. `knows` is the weakest: its `fallback` behaviour ranks it after every
+  # other option, so a refusal offers the named relations and `knows` only on the full list.
+  spouse_of: {description: Is married to or in a civil union with, family: marriage, direction: symmetric, origins: [semantic_relation], endpoints: {subject: [entity:person], object: [entity:person]}}
+  partner_of: {description: Is in a romantic partnership with; does not assert marriage, family: partnership, direction: symmetric, origins: [semantic_relation], endpoints: {subject: [entity:person], object: [entity:person]}}
+  friend_of: {description: Is a friend of, family: friendship, direction: symmetric, origins: [semantic_relation], endpoints: {subject: [entity:person], object: [entity:person]}}
+  colleague_of: {description: Works or has worked with, family: collegiality, direction: symmetric, origins: [semantic_relation], endpoints: {subject: [entity:person], object: [entity:person]}}
+  manages: {description: Manages at work, family: management, direction: directed, inverse: reports_to, origins: [semantic_relation], endpoints: {subject: [entity:person], object: [entity:person]}}
+  reports_to: {description: Reports to at work, family: management, direction: directed, inverse: manages, origins: [semantic_relation], endpoints: {subject: [entity:person], object: [entity:person]}}
+  knows: {description: "Knows personally; use only when the evidence shows that they know each other and states no more specific relation", family: acquaintance, direction: symmetric, origins: [semantic_relation], behaviours: [fallback], endpoints: {subject: [entity:person], object: [entity:person]}}
   affiliated_with: {description: Is affiliated with without being a member or owner, family: affiliation, direction: directed, origins: [semantic_relation], endpoints: {subject: [entity:person], object: [entity:organization]}}
-  owns: {description: Owns, family: ownership, direction: directed, origins: [semantic_relation], endpoints: {subject: [entity:person, entity:organization], object: [entity:*]}}
+  owns: {description: Owns, family: ownership, direction: directed, inverse: owned_by, origins: [semantic_relation], endpoints: {subject: [entity:person, entity:organization], object: [entity:*]}}
+  owned_by: {description: Is owned by, family: ownership, direction: directed, inverse: owns, origins: [semantic_relation], endpoints: {subject: [entity:*], object: [entity:person, entity:organization]}}
+  # How people, organizations and things relate, so a link between two entities always has an
+  # honest name (`type-relations-between-entities`).
+  works_at: {description: Works for or at, family: employment, direction: directed, inverse: employs, origins: [semantic_relation], endpoints: {subject: [entity:person], object: [entity:organization]}}
+  employs: {description: Employs, family: employment, direction: directed, inverse: works_at, origins: [semantic_relation], endpoints: {subject: [entity:organization], object: [entity:person]}}
+  founded: {description: Founded or co-founded, family: founding, direction: directed, inverse: founded_by, origins: [semantic_relation], endpoints: {subject: [entity:person, entity:organization], object: [entity:organization]}}
+  founded_by: {description: Was founded or co-founded by, family: founding, direction: directed, inverse: founded, origins: [semantic_relation], endpoints: {subject: [entity:organization], object: [entity:person, entity:organization]}}
+  subsidiary_of: {description: Is a subsidiary of, family: ownership, direction: directed, inverse: has_subsidiary, origins: [semantic_relation], endpoints: {subject: [entity:organization], object: [entity:organization]}}
+  has_subsidiary: {description: Has as a subsidiary, family: ownership, direction: directed, inverse: subsidiary_of, origins: [semantic_relation], endpoints: {subject: [entity:organization], object: [entity:organization]}}
+  uses: {description: Uses, family: use, direction: directed, inverse: used_by, origins: [semantic_relation], endpoints: {subject: [entity:person, entity:organization], object: [entity:*]}}
+  used_by: {description: Is used by, family: use, direction: directed, inverse: uses, origins: [semantic_relation], endpoints: {subject: [entity:*], object: [entity:person, entity:organization]}}
+  lives_in: {description: Lives in, family: residence, direction: directed, inverse: home_of, origins: [semantic_relation], endpoints: {subject: [entity:person], object: [entity:*]}}
+  home_of: {description: Is home to, family: residence, direction: directed, inverse: lives_in, origins: [semantic_relation], endpoints: {subject: [entity:*], object: [entity:person]}}
+  compatible_with: {description: "Works with or fits, for things such as equipment, parts or software; never for people", family: compatibility, direction: symmetric, origins: [semantic_relation], endpoints: {subject: [entity:*], object: [entity:*]}}
   part_of: {description: Is a part of, family: composition, direction: directed, inverse: contains, origins: [semantic_relation]}
   contains: {description: Contains as a part, family: composition, direction: directed, inverse: part_of, origins: [semantic_relation]}
   extends: {description: Extends or specializes, family: specialization, direction: directed, origins: [semantic_relation]}
   located_at: {description: Is physically located at, family: location, direction: directed, origins: [semantic_relation]}
   operates: {description: Operates or runs day to day, family: operation, direction: directed, origins: [semantic_relation], endpoints: {subject: [entity:person, entity:organization], object: [entity:organization]}}
   supplies: {description: Supplies goods or services to, family: supply, direction: directed, origins: [semantic_relation], endpoints: {subject: [entity:person, entity:organization], object: [entity:person, entity:organization]}}
-  produces: {description: Produces or makes, family: production, direction: directed, origins: [semantic_relation]}
+  produces: {description: Produces or makes, family: production, direction: directed, inverse: made_by, origins: [semantic_relation]}
+  made_by: {description: Is made by, family: production, direction: directed, inverse: produces, origins: [semantic_relation], endpoints: {subject: [entity:*], object: [entity:person, entity:organization]}}
   precedes: {description: Comes before in time, family: order, direction: directed, inverse: follows, origins: [semantic_relation], behaviours: [earlier_than_target]}
   follows: {description: Comes after in time, family: order, direction: directed, inverse: precedes, origins: [semantic_relation], behaviours: [later_than_target]}
   assesses: {description: Assesses how far a claim holds, family: assessment, direction: directed, origins: [semantic_relation], behaviours: [names_assessed_claim]}

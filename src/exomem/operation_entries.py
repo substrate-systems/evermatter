@@ -388,7 +388,7 @@ HISTORY_SELECTORS = ("item_key", "item_id", "natural_key")
 _RECORD_QUERY_FIELDS = (
     "collection", "view", "filters", "columns", "sort_by", "descending", "limit",
     "aggregate", "date_from", "date_to", "date_column", "expand_children", "expand_child",
-    "continuation", "include_agent_history", "output_format", "query", "item_key",
+    "continuation", "include_agent_history", "output_format", "query", "item_key", "timeline",
 )
 #: The field that carries a manifest's whole text. A save that sends it can change what a collection declares.
 MANIFEST_TEXT_FIELD = "manifest_text"
@@ -460,7 +460,7 @@ RECORDS = CommandOperations(
             "append", CHANGE_RECORDS,
             (
                 "collection", "item", "why", "item_key", "expected_container_hash", "body",
-                "delivery", "held", "hold", "new_collection", "new_fields", "sources",
+                "delivery", "held", "hold", "new_collection", "new_fields", "sources", "effective_at",
             ),
             ("collection", "why"), effect="write", outcome_verb="saved", accepted_before_dispatch=True,  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation; only its outcome verb changed.
         ),
@@ -469,6 +469,7 @@ RECORDS = CommandOperations(
             (
                 "collection", "item_id", "item_key", "changes", "expected_container_hash",
                 "expected_item_version", "why", "refresh_presentation", "held", "hold", "new_fields", "sources",
+                "effective_at", "corrects",
             ),
             # `item_id` stands for the key and both guards; the leaf asks for them when it is absent.
             ("collection", "why"),
@@ -484,7 +485,7 @@ RECORDS = CommandOperations(
         ),
         _entry(
             "bulk_upsert", CHANGE_RECORDS,
-            ("collection", "rows", "why", "expected_container_hash", "source", "on_reject"),
+            ("collection", "rows", "why", "expected_container_hash", "source", "on_reject", "effective_at"),
             ("collection", "rows", "why", "expected_container_hash"),
             effect="write", destructive=True, outcome_verb="saved",
         ),

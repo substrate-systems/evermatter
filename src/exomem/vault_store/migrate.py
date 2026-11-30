@@ -1,9 +1,9 @@
 """Move a file-mode vault into store mode (OpenSpec make-vault-store-canonical D8, tasks 1.1, 1.3 and 1.4).
 
 Migration runs offline, as the owner. It stages the vault's exact bytes, the lexical and reference
-sidecars' current rows and the graph rows that the owners derive from the files in a private
-database, proves that the staged rows equal what the owners derive, and only then installs
-everything in one writer transaction. A refusal or a kill leaves file mode as it was.
+sidecars' current rows and the graph, inbound-link and admission rows that the owners derive from the
+files in a private database, proves that the staged rows equal what the owners derive, and only then
+installs everything in one writer transaction. A refusal or a kill leaves file mode as it was.
 """
 
 from __future__ import annotations
@@ -100,8 +100,10 @@ class Staged:
     lexical_tables: list[str] = field(default_factory=list)
     graph_tables: list[str] = field(default_factory=list)
     refs_tables: list[str] = field(default_factory=list)
-    #: The tables that no sidecar holds, so staging derives their rows from the files.
+    #: The tables that no sidecar holds: the inbound-link, admission and block-name rows and the pass tables that start empty.
     link_tables: list[str] = field(default_factory=list)
+    #: The link tables that the one derivation of the files fills, so staging copies their rows from it.
+    derived_link_tables: list[str] = field(default_factory=list)
     #: How the graph sidecar's rows differed from the files' derivation, which staging took instead.
     graph_sidecar: tuple[verify.Difference, ...] = ()
     timings: dict[str, float] = field(default_factory=dict)
@@ -179,8 +181,8 @@ def stage(
     """Load the exact bytes of every owned file into ``conn``, a staged store, and fill its tables.
 
     The one derivation of the files goes to a new database at ``expected``, which `verify_staged`
-    compares with next. The graph tables are that derivation's rows; the lexical and reference
-    tables are the sidecars' rows, which `verify_staged` proves against it.
+    compares with next. The graph, inbound-link and admission tables are that derivation's rows; the
+    lexical and reference tables are the sidecars' rows, which `verify_staged` proves against it.
     """
     staged = Staged()
     started = time.perf_counter()
@@ -190,6 +192,9 @@ def stage(
     staged.graph_tables = [n for n, t in graph.items() if t in ("table", "virtual")]
     staged.refs_tables = [n for n, t in refs.items() if t in ("table", "virtual")]
     staged.link_tables = [n for n, t in links.items() if t in ("table", "virtual")]
+    staged.derived_link_tables = _tables_created_by(
+        vault.create_inbound_schema, page_admission.create_schema
+    )
     _load_files(vault_root, conn, staged, revision)
     staged.timings["load_files_s"] = time.perf_counter() - started
     started = time.perf_counter()
@@ -202,19 +207,25 @@ def stage(
     _copy_sidecars(vault_root, conn, staged, expected)
     staged.timings["copy_sidecars_s"] = time.perf_counter() - started
     started = time.perf_counter()
-    _derive_links(vault_root, conn)
+    _derive_block_names(vault_root, conn)
     if staged.projected_pages:
         _derive_without_projected_blocks(vault_root, conn, expected, sorted(staged.projected_pages))
     staged.timings["derive_links_s"] = time.perf_counter() - started
     return staged
 
 
-def _derive_links(vault_root: Path, conn: sqlite3.Connection) -> None:
-    """Derive the inbound-link rows from the files: no sidecar holds them to copy."""
+def _tables_created_by(*creators: Callable[[sqlite3.Connection], None]) -> list[str]:
+    """The tables and virtual tables that the owners' schema creators make, read from a scratch database."""
+    with closing(sqlite3.connect(":memory:")) as scratch:
+        for create in creators:
+            create(scratch)
+        return [n for n, t in schema_objects(scratch).items() if t in ("table", "virtual")]
+
+
+def _derive_block_names(vault_root: Path, conn: sqlite3.Connection) -> None:
+    """Derive the block-name rows from the staged catalogue, then seed each staged page's sensitivity proof."""
     conn.execute("BEGIN IMMEDIATE")
     try:
-        vault.derive_inbound_rows(vault_root, conn)
-        page_admission.derive_files(vault_root, conn)
         block_names.derive_catalogue(conn)
         from ..vocabulary import instances
 
@@ -335,11 +346,12 @@ def _copy_sidecars(
     The graph row tables come from the derivation, not the graph sidecar: the sidecar can keep an
     unchanged page's edges to a target that has since left the catalogue, when the path that removed
     the target did not derive its linkers again, and a copy would carry them into the store. The
-    derivation's row ids keep a page's edges in the order of one write.
+    derivation's row ids keep a page's edges in the order of one write. The inbound-link and
+    admission rows come from the same derivation, so staging reads the files for rows once.
     """
     sources = (
         (lexstore.lexical_path(vault_root), staged.lexical_tables),
-        (expected, _graph_row_tables(staged)),
+        (expected, [*_graph_row_tables(staged), *staged.derived_link_tables]),
         (
             epistemic_graph.sidecar_path(vault_root),
             [name for name in staged.graph_tables if name in epistemic_graph.BUILD_STAMP_TABLES],

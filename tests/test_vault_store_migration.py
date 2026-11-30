@@ -51,6 +51,7 @@ from exomem import (
 from exomem import vault as pages
 from exomem.collection_store import capability, connection, custody, replica, schema
 from exomem.collection_store.writer import CollectionWriter
+from exomem.governance import page_admission
 from exomem.governance.principal import library_scope
 from exomem.vault_store import (
     derivation,
@@ -256,6 +257,34 @@ def test_a_migration_stores_every_file_and_the_rows_equal_the_sidecars_and_no_va
             for table in schema.VAULT_STORE_TABLES
             if table in names
         )
+
+
+def test_a_migration_reads_the_files_once_for_link_and_admission_rows_and_stores_that_derivation(
+    vault, capsys, monkeypatch, tmp_path
+):
+    """A migration that derives the inbound-link and admission rows from the files a second time, which costs a second
+    walk of the vault and can store rows from files that moved between the two reads."""
+    reads = []
+    for owner, name in ((pages, "derive_inbound_rows"), (page_admission, "derive_files")):
+        original = getattr(owner, name)
+
+        def counted(*args, _original=original, _name=name, **kwargs):
+            reads.append(_name)
+            return _original(*args, **kwargs)
+
+        monkeypatch.setattr(owner, name, counted)
+
+    assert migrate_apply(vault) == 0, capsys.readouterr().err
+
+    assert sorted(reads) == ["derive_files", "derive_inbound_rows"]
+    expected = tmp_path / "expected.sqlite"
+    verify.derive_expected(vault, expected)
+    with closing(sqlite3.connect(expected)) as derived, closing(
+        connection.open_reader(connection.store_path(vault))
+    ) as store:
+        for table in ("inbound_links", "inbound_sources", "page_admission"):
+            assert table_rows(store, table) == table_rows(derived, table)
+            assert table_rows(store, table), f"{table} must hold rows for this check to mean anything"
 
 
 def test_a_sidecar_row_that_no_longer_matches_its_file_refuses_the_migration_and_names_the_page(

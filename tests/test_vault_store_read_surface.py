@@ -110,6 +110,7 @@ SAMPLES = {
     "query_data": {"path": DATA},
     "list_directory": {"path": "Knowledge Base/Notes", "recursive": True},
     "list_trash": {},
+    "memory_settings": {},
     "manage_faces:status": {"action": "status"},
     "list_inbound_links": {"target": CLAIM},
     "schema_memory:infer": {"operation": "infer", "subject": "categories"},

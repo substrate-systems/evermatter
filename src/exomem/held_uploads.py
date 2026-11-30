@@ -205,6 +205,18 @@ def _usage(store: Path, binding: str) -> tuple[int, int]:
     return count, size
 
 
+def pending_count(store: Path, binding: str) -> tuple[int, int]:
+    """One binding's live holds and held bytes, swept under the store lock.
+
+    The count every reader should take: `_usage` alone reports expired holds as
+    waiting until the next writer sweeps them, and reads can race a mid-write
+    record — so this takes the FileLock and sweeps first, as `hold`/`redeem` do.
+    """
+    with FileLock(store / ".lock"):
+        _sweep(store, _now())
+        return _usage(store, binding)
+
+
 def _quota() -> HeldUploadError:
     return HeldUploadError(
         "HELD_UPLOAD_QUOTA",
