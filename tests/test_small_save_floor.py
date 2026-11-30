@@ -37,10 +37,10 @@ def personal_vault_with_floor(vault, monkeypatch, *, free, policy=None):  # noqa
     monkeypatch.setattr(shutil, "disk_usage", lambda _path: SimpleNamespace(free=free, total=VOLUME))
 
 
-def save_evidence(vault, content):  # noqa: F811
+def save_evidence(vault, content, filename="recording.bin"):  # noqa: F811
     with library_scope():
         return preserve.preserve_stream(vault, scope="test", category="samples",
-                                        filename="recording.bin", stream=io.BytesIO(content))
+                                        filename=filename, stream=io.BytesIO(content))
 
 
 def test_a_small_evidence_save_is_refused_only_below_the_hard_floor(vault, monkeypatch):  # noqa: F811
@@ -102,7 +102,7 @@ def test_an_invalid_small_save_setting_falls_back_to_its_default_and_warns_once(
 
     with caplog.at_level(logging.WARNING, logger=media_capacity.log.name):
         first = save_evidence(vault, content)
-        second = save_evidence(vault, content + b"!")
+        second = save_evidence(vault, content + b"!", "second.bin")
 
     assert (vault / first.path).read_bytes() == content
     assert (vault / second.path).read_bytes() == content + b"!"
