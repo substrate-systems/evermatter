@@ -1278,6 +1278,31 @@ def test_a_save_held_at_the_head_past_the_head_wait_fails_with_its_input_kept_an
     assert len(_pages_titled(vault, "Queued save 41")) == 1
 
 
+def test_a_queued_save_whose_prepared_basis_moved_is_retried_and_applies(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Defect: another write that committed while a queued Records save prepared ended that save as failed, though the
+    refusal proved nothing was saved and the same call would run against the new state."""
+    _writer, holder = managers
+    collection = _ledger_declaring_a_status(vault)
+    real_invoke = write_intake.invoke_in_background
+    moved = []
+
+    def basis_moved_once(principal, descriptor, command, *args, **kwargs):
+        if command.name == "record_memory" and not moved:
+            moved.append(True)
+            raise OpError("COLLECTION_STORE_BASIS_MOVED", "record candidate basis changed", "Send the same call again.",
+                          details={"committed": False, "status": "retryable"})
+        return real_invoke(principal, descriptor, command, *args, **kwargs)
+
+    monkeypatch.setattr(write_intake, "invoke_in_background", basis_moved_once)
+    with _Hold(holder, vault):
+        receipt = _send(_command("record_memory"), vault, _status_call(collection, "append", "draft"))
+    assert receipt["state"] == "queued", receipt
+    _wait_for_state(vault, receipt["queued_write"]["ref"], "applied")
+    assert moved == [True]
+
+
 def _observation_that_gives_up_at_the_head(vault, holder, monkeypatch, refusal: str, committed: bool | None):
     """Queue an observation whose every attempt meets `refusal` until it gives up; return what the resend needs."""
     monkeypatch.setenv("EXOMEM_WRITE_INTAKE_HEAD_WAIT_SECONDS", "1")
@@ -1691,6 +1716,58 @@ def test_an_undeclared_record_append_is_refused_behind_an_ordinary_save(
     finally:
         paused.set()
     _wait_for_state(vault, first, "applied")
+
+
+_BATCH_SOURCE = "Knowledge Base/Sources/Books/2026-05-03-elimination-diet.md"
+
+
+def _queue_a_batch(vault: Path, holder, collection: str, rows: list[dict]) -> str:
+    """Queue one `bulk_upsert` of `rows` under `on_reject: skip` behind a held boundary; return its reference."""
+    record = _command("record_memory")
+    snapshot = _send(record, vault, {"action": "inspect", "collection": collection})["snapshot"]
+    with _Hold(holder, vault):
+        receipt = _send(record, vault, {
+            "action": "bulk_upsert", "collection": collection, "rows": rows, "on_reject": "skip",
+            "source": _BATCH_SOURCE, "why": "record a batch of entries", "expected_container_hash": snapshot,
+        })
+    assert receipt["state"] == "queued", receipt
+    return receipt["queued_write"]["ref"]
+
+
+def test_a_queued_batch_that_skips_a_refused_row_fails_naming_it_and_keeps_every_row(
+    vault: Path, managers, drainer,
+) -> None:
+    """Defect: the batch stored its accepted row and settled as applied with its arguments dropped, so the refused
+    row's content was gone and nothing named it to send again."""
+    _writer, holder = managers
+    collection = _ledger_declaring_a_status(vault)
+    rows = [{"item": ledger_item(slug="kept-note", status="draft")},
+            {"item": ledger_item(slug="refused-note", status="resolved")}]
+    ref = _queue_a_batch(vault, holder, collection, rows)
+    failed = _wait_for_state(vault, ref, "failed")
+    assert (failed["error"]["code"], failed["error"]["committed"]) == ("SAVE_INCOMPLETE", True)
+    assert failed["error"]["unapplied"] == {"count": 1, "positions": [1]}
+    assert failed["error"]["rows"][1]["outcome"] == "rejected"
+    assert failed["arguments"]["rows"] == rows
+    assert write_intake.read(vault, ref=ref)["user_summary"].startswith("Partly saved: 1 of 2 rows was not saved.")
+
+
+def test_a_queued_batch_whose_reply_outgrows_the_receipt_still_names_its_refused_rows(
+    vault: Path, managers, drainer,
+) -> None:
+    """Defect: past the receipt's outcome budget only the reply's top-level values stayed, so the per-row list that
+    named the refused rows vanished from the receipt."""
+    _writer, holder = managers
+    collection = _ledger_declaring_a_status(vault)
+    # Each refused row names every field the collection does not declare, so the reply outgrows the budget.
+    undeclared = {f"undeclared_{'x' * 100}_{number}": "value" for number in range(8)}
+    rows = [{"item": ledger_item(slug="kept-note")}] + [
+        {"item": ledger_item(slug=f"refused-note-{number}", **undeclared)} for number in range(30)]
+    ref = _queue_a_batch(vault, holder, collection, rows)
+    failed = _wait_for_state(vault, ref, "failed")
+    assert "rows" not in failed["error"]
+    assert failed["error"]["unapplied"] == {"count": 30, "positions": list(range(1, 31))}
+    assert len(failed["arguments"]["rows"]) == 31
 
 
 @pytest.mark.parametrize("stale", [False, True], ids=["current-guard", "stale-guard"])

@@ -3537,8 +3537,13 @@ def test_pending_create_cannot_publish_over_an_arriving_file_declaration(service
 
 
 @pytest.mark.parametrize("action", ["append", "bulk_upsert"])
-def test_original_download_allows_a_plain_write_and_refuses_its_changed_basis(original_service, monkeypatch, action):
-    """A real paused download leaves SQL available; the final unit cannot silently recompute its stale batch."""
+def test_original_download_allows_a_plain_write_and_asks_for_a_retry_when_its_basis_moved(
+        original_service, monkeypatch, action):
+    """A real paused download leaves SQL available; the final unit cannot silently recompute its stale batch.
+
+    Defect: the refusal was `COLLECTION_STORE_INPUT_CHANGED`, which the busy intake treats as final, so a queued save
+    that met another write's commit failed. The other write moved what this call prepared, so the call may run again.
+    """
     from exomem import media_jobs, media_store, provenance, runtime_resources, source_custody
     from exomem.collection_store import preview
 
@@ -3586,7 +3591,11 @@ def test_original_download_allows_a_plain_write_and_refuses_its_changed_basis(or
         release.set()
         caller.join(20)
     assert not caller.is_alive() and not results
-    assert len(failures) == 1 and failures[0].code == "COLLECTION_STORE_INPUT_CHANGED"
+    assert len(failures) == 1
+    moved = failures[0]
+    assert moved.code == "COLLECTION_STORE_BASIS_MOVED"
+    assert (moved.details["status"], moved.details["committed"]) == ("retryable", False)
+    assert moved.remediation
     assert original.read_bytes() == expected
     with service.manager.mutation_guard(root):
         manifest, _ = source_custody.read_manifest(root, reference)
