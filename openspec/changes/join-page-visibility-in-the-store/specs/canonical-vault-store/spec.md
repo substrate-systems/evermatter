@@ -1,0 +1,268 @@
+## ADDED Requirements
+
+### Requirement: A stored page has a scope-set row in its own derived table
+
+In store mode, the derivation of each stored page SHALL write that page's scope set in a derived table that is separate from the page admission facts. The row SHALL hold the path, the page hash, the membership epoch, a state of resolved or unresolved, a reference to a deduplicated set of scope ids, and the recall-exclusion flag. A part or a frame SHALL also hold its parent's path and hash.
+
+#### Scenario: A commit stores the scope set with the page
+
+- **WHEN** a governed write commits a plain page whose scope set under the current policy is non-empty
+- **THEN** the derivation stores the page's scope set in the same transaction
+- **AND** the scope set equals what the membership evaluation returns for that page's bytes
+
+### Requirement: The scope-set table leaves the page admission facts unchanged
+
+The scope-set tables SHALL be a new owner object. The page admission facts and their version SHALL NOT change. Store-mode rollback SHALL drop the tables with the other store-mode objects.
+
+#### Scenario: An older build ignores the table
+
+- **WHEN** a build from before this change opens a store that holds the table
+- **THEN** it treats the newer owner version as current and never reads the table
+- **AND** the page admission facts keep serving, so a git revert leaves an ignored table
+
+### Requirement: One membership evaluation computes the scope set
+
+The derivation SHALL compute the scope set with the unchanged membership evaluation: a plain page's row from its own subject, and a part's or frame's row from the evaluation that reads its parent. No copy of a scope's selectors SHALL exist outside that evaluation. Unresolved membership SHALL be stored as unresolved, never as an empty scope set. The derivation SHALL write no row under a blocked policy. It SHALL write rows under a conflicted policy that serves its last good compile.
+
+#### Scenario: A blocked policy writes no row
+
+- **WHEN** a page is derived while the policy is blocked
+- **THEN** the store holds no scope-set row for the page
+- **AND** no reader reads the missing row as an empty scope set
+
+#### Scenario: A conflicted policy keeps its rows
+
+- **WHEN** a synchronisation conflict copy is present and the last good compile serves
+- **THEN** the derivation writes rows under the unchanged epoch
+- **AND** filtering callers read as before
+
+#### Scenario: A selector change needs no second edit
+
+- **WHEN** a scope selector kind changes behaviour in the membership evaluation
+- **THEN** the stored scope sets follow that evaluation after the release's re-derivation pass
+- **AND** no SQL, view or reader holds its own copy of the selector
+
+### Requirement: A scope set answers only under its currency proof
+
+A row SHALL answer a request only while its path and hash match the page at the request's snapshot, its epoch equals the request's epoch, its parent hash matches the parent's current hash, and its path is not in the scope-set queue. Under a policy with a sensitivity selector, its sensitivity generation SHALL also equal the page's published generation, and the page SHALL lie outside the pending lineage set. A stale row SHALL never answer.
+
+#### Scenario: A sensitivity publication re-derives the row
+
+- **WHEN** a derivation publication changes a page's effective sensitivity under a policy that selects by sensitivity
+- **THEN** the same transaction re-derives that page's row with the new generation
+- **AND** no request reads the page's old scope set with its new sensitivity
+
+#### Scenario: A parent's class rises with no byte change
+
+- **WHEN** a derivation publication raises a parent's effective class under a sensitivity policy and the parent's bytes do not change
+- **THEN** the same transaction adds the parent's scope children to the scope-set queue
+- **AND** a filtering caller finds a part absent until the scope-set pass re-derives its row
+
+#### Scenario: A parent change re-derives its children
+
+- **WHEN** a commit changes the bytes of a parent that a part or frame inherits scope from
+- **THEN** the parent's derivation adds the children's paths to the scope-set queue and queues no derivation intent
+- **AND** a filtering caller finds the children absent until the scope-set pass re-derives their rows
+
+### Requirement: The stale route covers only a simple page whose epoch moved
+
+The stale route SHALL apply only to a simple page whose admission facts are current and whose row fails only the epoch check, under a policy with no sensitivity selector. It SHALL evaluate the stored subject through the membership evaluation, and recompute the recall-exclusion flag from the access configuration that the admitted view holds when a reader filters on it. It SHALL read no page and run no SQL.
+
+#### Scenario: A policy-document edit starts a background pass
+
+- **WHEN** an edit to a scopes, rules or grants document moves the membership epoch of a store-mode vault
+- **THEN** the store thread re-derives every page with no current resolved row in bounded batches, outside the warm-up
+- **AND** a simple page takes the stale route and gives the per-path chain's answer, and a part or frame is absent until the pass re-derives it
+
+#### Scenario: A part does not take the stale route
+
+- **WHEN** a part's row fails the epoch check
+- **THEN** the stale route does not evaluate the part from its own subject
+- **AND** the part is absent until the scope-set pass re-derives its row
+
+#### Scenario: A blocked or unresolved row is retried
+
+- **WHEN** a page was derived under a blocked policy, or holds an unresolved row, or was derived before its parent
+- **THEN** the scope-set pass derives it again, an unresolved row on a doubling delay that stops at ten minutes and resets on a queue entry or an epoch move
+- **AND** the page stays absent until a row resolves, and does not wait for an edit
+
+#### Scenario: A page with no row by design is visited once for each epoch
+
+- **WHEN** the scope-set pass visits a page that gets no row by design
+- **THEN** the pass records the page as visited under the watermark of that epoch
+- **AND** the pass does not visit it again until the epoch moves or the page changes
+
+#### Scenario: A page in pending lineage is absent on every route
+
+- **WHEN** a page is in the pending lineage set
+- **THEN** it is absent for a filtering caller
+- **AND** the stale route never evaluates it
+
+#### Scenario: A grant or tombstone applies without a rebuild
+
+- **WHEN** a caller uses a session grant bound to a path and a fingerprint, presents another purpose or audience, or reads after a tombstone
+- **THEN** the next request builds its admitted view with that change and the result follows it
+- **AND** no stored row changes and no pass starts
+
+### Requirement: A page without an answering row is a named exception or absent
+
+A page that the stale route does not cover SHALL be a named exception, decided by the per-path chain before the request's first governed statement, or absent for a filtering caller until the store derives its row.
+
+#### Scenario: Three cases are absent until derived
+
+- **WHEN** a filtering caller reads a page with a pending derivation intent, a page in the pending lineage set, or a part, frame or inheriting page whose row fails its proof
+- **THEN** the page is absent until the store derives its row
+- **AND** a RAW-marked page is absent for a caller that is not the owner, unless it has RAW authority or a release grant that names the path
+
+#### Scenario: The named exceptions are the per-path chain's pages
+
+- **WHEN** a filtering caller reads a page that is a named exception
+- **THEN** the per-path chain decides it
+- **AND** the named exceptions are bridges, paths that an active session grant names, RAW-marked paths for a caller with RAW authority or a release grant that names the path, container children, collection layers, payload trees, frontmatter disagreements, multi-level inheritance, any other page whose facts are not simple, and failed intents.
+
+#### Scenario: A page with a pending derivation is absent
+
+- **WHEN** a page's derivation intent is pending at the snapshot and a filtering caller reads
+- **THEN** the page is absent until it is derived
+- **AND** its absence depends on no other page's state
+
+#### Scenario: Multi-level inheritance is an exception
+
+- **WHEN** a child's parent itself inherits scope from another page
+- **THEN** the child has no answering row and is decided by the per-path chain
+- **AND** the chain evaluates the parent as it does today
+
+### Requirement: A request builds one admitted view and binds it to each connection
+
+The request SHALL build the admitted view once and hold it on the request scope. It SHALL hold whether a filter applies, a blocked state, a level for each distinct scope set, the named exceptions with their levels, the tombstone list and the sensitivity flag. A blocked policy, an unresolved principal or an unavailable connector boundary SHALL give a filtering caller no rows.
+
+#### Scenario: A blocked caller gets no rows
+
+- **WHEN** the policy is blocked, or the principal is unresolved, and a filtering caller reads through a governed view
+- **THEN** the view returns no rows
+- **AND** the egress sites refuse first, as they do today
+
+### Requirement: The snapshot binds the admitted view to each connection
+
+Every place that installs a request scope SHALL bind the admitted view. The snapshot SHALL bind it to every connection that it opens for the request, and unbind it on release. A connection with no binding SHALL get no rows from a governed view.
+
+#### Scenario: A detached Records command reads through the governed views
+
+- **WHEN** a detached Records command reads pages and links for a filtering caller
+- **THEN** it reads them through the governed views with the caller's admitted view bound
+- **AND** a connection that holds no binding sees no row
+
+#### Scenario: A worker thread sees the caller's admitted view
+
+- **WHEN** a reader runs a statement on an inherited-context worker connection of the request
+- **THEN** the statement reads the admitted view that the snapshot bound to that connection
+- **AND** a connection with no binding sees no row
+
+### Requirement: Governed views filter rows and expose no content
+
+Store-mode readers SHALL read pages, units, edges and links through governed views. One view SHALL exist for each disclosure threshold that a reader shows: identity, release, full content and notice. A governed view SHALL expose identity and metadata columns and never body or excerpt text. `named_pages` and `notice_pages` SHALL expose a page's path and level only. An edge SHALL be released only while both of its ends and the page that wrote it are released.
+
+#### Scenario: A hub's visible inbound count is one statement
+
+- **WHEN** a restricted caller counts the visible inbound links of a page that thousands of pages link to
+- **THEN** one statement returns the count through the governed views, with no per-link decision in the request's code
+- **AND** the count equals that of the vault without the caller's withheld pages
+
+#### Scenario: A title link does not count as inbound
+
+- **WHEN** a page links a target by its title or by a prior path, and a restricted caller counts inbound links
+- **THEN** that link does not count as inbound
+- **AND** a stem link counts only when the stem is unique among released pages
+
+#### Scenario: A container child follows its parent
+
+- **WHEN** a restricted caller reads a child of a container whose parent drops below full disclosure, or whose parent bytes change
+- **THEN** the per-path chain does not release the child
+- **AND** it is released again only while its bound parent has full disclosure and the bound hash
+
+#### Scenario: An edge needs its author
+
+- **WHEN** a restricted caller reads an edge between two released pages that a withheld page authored
+- **THEN** the edge is not released
+- **AND** it does not join the two pages in any graph read
+
+### Requirement: Link candidates resolve for each view
+
+The store SHALL record each link candidate with its rank, keyed by the link's name key. For each view, the released candidates with the lowest rank SHALL win. One winner SHALL mean a resolved link, several SHALL mean an ambiguous link, and none SHALL mean an unresolved link. The result SHALL equal the ordered steps of the wikilink resolver run with the view's visibility.
+
+#### Scenario: A withheld homonym changes the winner
+
+- **WHEN** a restricted caller reads a link whose lowest-rank candidate is withheld from that caller
+- **THEN** the link resolves to the released candidate with the lowest rank among the released ones, or is ambiguous or unresolved by the rule above
+- **AND** the result equals the resolver run on the vault without the withheld page
+
+#### Scenario: An unresolved link follows the reader's placeholder rule
+
+- **WHEN** no candidate of a link is released to the caller
+- **THEN** a reader that reads placeholders gets a placeholder
+- **AND** a reader that drops placeholders gets nothing
+
+#### Scenario: A new homonym adds one row
+
+- **WHEN** a new page shares a name with pages that other pages already link
+- **THEN** the store adds one candidate row for that name
+- **AND** it does not rewrite the rows of the pages that link the name
+
+### Requirement: The authorizer allows protected reads only through governed views
+
+On a request connection, the SQLite authorizer SHALL allow SELECT, READ, FUNCTION, RECURSIVE, TRANSACTION and a closed list of read-only PRAGMAs, and deny every other action. It SHALL allow a read of a protected table only from the connection's inner views. Its rules SHALL NOT depend on the request.
+
+#### Scenario: A cached statement stays valid across requests
+
+- **WHEN** a statement that reads a governed view runs in two requests with different callers
+- **THEN** the authorizer allows it in both without a new rule
+- **AND** each request's rows follow its own admitted view
+
+#### Scenario: A view name from a CTE is refused
+
+- **WHEN** a statement defines a CTE with the name of a public view and reads a protected table through it
+- **THEN** the authorizer refuses the read
+- **AND** a recursive walk over the real governed views still works
+
+### Requirement: The authorizer is introduced in stages
+
+CI SHALL run the authorizer in record mode and fail on a protected read outside a governed view. Production SHALL deny a table family only after its last reader has converted. The protected tables are `store_pages` and `page_admission` from batch 2, the page-bearing graph and inbound tables and `page_scope_set` from batch 4, and the lexical page rows and `semantic_units` from batch 5. The authorizer is not a security boundary and does not cover the full-text tables.
+
+#### Scenario: CI fails on a skipped view
+
+- **WHEN** a registered read reads a protected table outside a governed view
+- **THEN** the record-mode run fails and names the read
+- **AND** no production behaviour changes before the family is denied
+
+#### Scenario: Write-path existence checks see withheld pages
+
+- **WHEN** a filtering writer creates a case-variant sibling of a withheld page, or writes to a spelling that a withheld page holds
+- **THEN** the collision, spelling and folder-steering checks see the withheld page, as they do today
+- **AND** the write either lands at that spelling through folder steering, or is refused for a leaf collision
+- **AND** the change keeps this existence signal on purpose, because a store must not hold two case variants, and the refusal returns no withheld page's content
+
+#### Scenario: A denied family refuses an unconverted reader
+
+- **WHEN** production denies a table family and a reader of that family still reads it directly
+- **THEN** SQLite refuses the statement with an error
+- **AND** no row reaches the reader
+
+### Requirement: StoreSnapshot methods read by their use
+
+The `StoreSnapshot` methods that check existence or integrity (`children` and `page_paths`) and `page_bodies_before` SHALL read a trusted view and return no page content to a caller. The listings that return pages to a caller SHALL read governed views.
+
+#### Scenario: A listing reads governed views
+
+- **WHEN** a filtering caller lists pages or folder counts through `StoreSnapshot`
+- **THEN** the listing reads governed views
+- **AND** it returns no withheld page
+
+### Requirement: Limits and cuts depend on no withheld row
+
+A row limit on a governed view SHALL count released rows only. When a time deadline cuts a filtering caller's read, the read SHALL refuse with a retry outcome and serve no partial result. The refusal SHALL tell the caller to retry once, then to narrow the read. The terminal postfilter SHALL keep deciding each path that a result names, and its cost SHALL depend on the result size and not on stored scope sets.
+
+#### Scenario: A limit skips withheld rows
+
+- **WHEN** a restricted caller reads a governed view with a limit while withheld rows sort first
+- **THEN** the caller receives the first released rows up to the limit
+- **AND** no withheld row uses a place in the limit
