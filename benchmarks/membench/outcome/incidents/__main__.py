@@ -326,7 +326,7 @@ def validate_case(case: dict) -> None:
     """Refuse a case that could pass or fail on nothing, before any session starts."""
     # A misspelled or misplaced key (a top-level `judge` where `pass.judge` is meant) would sit unread.
     # `incident` (the file's line) and `seed_dirs` (the resolved `seed_dir`) are added before validation.
-    unknown_keys = set(case) - CASE_KEYS - {"incident", "seed_dirs"}
+    unknown_keys = set(case) - CASE_KEYS - {"incident", "seed_dirs", "digest"}
     if unknown_keys:
         raise SystemExit(
             f"case {case.get('id', '?')}: unknown keys {sorted(unknown_keys)}; a case carries {sorted(CASE_KEYS)}"

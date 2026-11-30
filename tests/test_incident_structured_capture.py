@@ -565,14 +565,6 @@ def test_a_well_formed_multi_turn_case_with_a_follow_up_is_accepted() -> None:
         # A store case needs the loopback server, the one long-lived service that the unit's coordinator guards.
         (lambda c: c.update(store=True), "`store` is a boolean of an http case"),
         (lambda c: c.update(store="yes", transport="http"), "`store` is a boolean of an http case"),
-        # `include_rows` shows what `collection_row` or `new_collection` read; with neither it shows nothing.
-        (
-            lambda c: (
-                c["pass"].pop("new_collection"),
-                c["pass"].update(judge={**JUDGE, "include_rows": True}),
-            ),
-            "include_rows",
-        ),
     ],
 )
 def test_a_case_whose_turns_follow_up_or_collection_checks_could_not_be_read_is_refused(

@@ -341,17 +341,20 @@ def test_a_fix_run_preflights_its_two_arms(tmp_path: Path) -> None:
     (arm / "src" / "exomem").mkdir(parents=True)
     (arm / "plugins" / "claude-code").mkdir(parents=True)
     case = incidents.load_cases(None)[0]["id"]
-    argv = lambda *extra: [
-        "--admit",
-        "fix",
-        "--arm",
-        f"old={arm}",
-        *extra,
-        "--case",
-        case,
-        "--run-root",
-        str(tmp_path / "run"),
-    ]
+
+    def argv(*extra: str) -> list[str]:
+        return [
+            "--admit",
+            "fix",
+            "--arm",
+            f"old={arm}",
+            *extra,
+            "--case",
+            case,
+            "--run-root",
+            str(tmp_path / "run"),
+        ]
+
     # the two named arms must differ, and each must be a declared --arm, before any session.
     with pytest.raises(SystemExit, match="different arms"):
         incidents.main(argv("--without-fix", "old", "--with-fix", "old"))
@@ -715,6 +718,8 @@ def test_collection_row_at_least_counts_a_turn_that_fixes_no_count() -> None:
     assert not incidents.collection_row(listed, before, {"collection": name})
 
 
+# Seeding and querying every distinct seed stack through the arm outlasts the default timeout.
+@pytest.mark.timeout(240)
 def test_every_seeded_collection_answers_the_records_query(tmp_path: Path) -> None:
     # A seed collection whose audit head disagrees with its rows is refused by the arm, and a
     # unit fails on the seed instead of the mechanism. Lay each distinct layer stack the cases

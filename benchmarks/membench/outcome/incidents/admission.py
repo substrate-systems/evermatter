@@ -144,8 +144,8 @@ def load_admissions(path: Path = ADMISSIONS_FILE, case_ids: set[str] | None = No
             continue
         try:
             line = json.loads(raw)
-        except ValueError:
-            raise SystemExit(f"{path.name}:{number}: not a JSON object")
+        except ValueError as error:
+            raise SystemExit(f"{path.name}:{number}: not a JSON object") from error
         _require(
             line,
             isinstance(line, dict)
