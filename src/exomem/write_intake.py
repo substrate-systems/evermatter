@@ -2958,7 +2958,7 @@ def _unsettled_sentence(names: list[str], own: int, own_failed: int, others: int
         )
     if own_failed:
         sentences.append("The owner clears a failed save with `evermatter intake dismiss <ref>` on the machine "
-                         "that hosts the vault; you cannot clear it from here.")
+                         "that hosts the vault. It can only be cleared there.")
     if others:
         sentences.append(
             f"{others} {_plural(others, 'save', 'saves')} from another login failed. Check "

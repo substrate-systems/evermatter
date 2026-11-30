@@ -7137,7 +7137,8 @@ def op_ask_memory(
         include_timings: Include retrieval timings.
         explain: Add retrieval-plan and ranking evidence.
         purpose: Declared purpose; governance may widen or narrow visibility.
-        pending_write_refs: Up to five refs from your earlier saves; shows whether each is saved yet, apart from the matches.
+        pending_write_refs: Up to five refs from your earlier saves. The reply lists only those still
+            waiting; a ref it leaves out may be saved or failed, so read that ref to check.
     """
     if result_level == "passage":
         from . import passage_evidence
@@ -8881,7 +8882,8 @@ def read_memory_stored(
         relationship_limit: With an exact unit reference, list up to 50 stored relationships.
         relationship_after: The next_after value from the previous unit relationship page.
         expand_embeds: Include the contents of up to 64 units embedded by this page.
-        pending_write_refs: Up to five refs from your earlier saves; shows whether each is saved yet, beside the page.
+        pending_write_refs: Up to five refs from your earlier saves. The reply lists only those still
+            waiting; a ref it leaves out may be saved or failed, so read that ref to check.
     """
     relationships_requested = relationship_limit is not None or relationship_after is not None
     if relationships_requested and unit_ref is None:
