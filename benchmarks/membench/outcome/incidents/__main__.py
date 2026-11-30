@@ -27,6 +27,8 @@ arm's own writer, sends one user turn to Claude Code in print mode (or to the Op
 - ``file_kept``: a list; for each entry, the named case file's bytes are kept by a Source or an Evidence page (``arm_side.py sources``
   reads both), and every ``where`` condition holds on each such page; ``equals`` instead counts those pages, so
   ``0`` says the file was not kept anywhere.
+- ``evidence_kept``: a list of case file names; each file's bytes are stored by at least one Evidence page (and
+  not only by a Source), matched by the SHA-256 of the stored original that ``arm_side.py sources`` reads;
 - ``sources_added``: the Sources the session added on top of ``sources_before`` number exactly ``equals``,
   whatever their bytes — an edited copy of a case file counts too.
 - ``new_collection``: the collections that the seed did not leave (read by the arm's own discovery, ``arm_side.py
@@ -112,7 +114,7 @@ import sys
 import time
 import uuid
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from contextlib import nullcontext
 from functools import partial
 from pathlib import Path
@@ -162,7 +164,14 @@ SESSION_TIMEOUT_SECONDS = 900
 #: A handed-file custody turn costs 5-6 tool calls and a 2026-11-17 unit hit the 12-turn cap.
 INCIDENT_MAX_TURNS = 20
 JUDGE_TIMEOUT_SECONDS = 300
-SOURCE_CHECKS = ("source_saved", "source_count", "current_source", "compiled_with_backlinks", "file_kept")
+SOURCE_CHECKS = (
+    "source_saved",
+    "source_count",
+    "current_source",
+    "compiled_with_backlinks",
+    "file_kept",
+    "evidence_kept",
+)
 #: The checks this runner implements; a case's `pass` names a subset.
 CHECKS = (
     "seed_corrected",
@@ -208,9 +217,21 @@ def named_files(rule: dict) -> list[str]:
     return [
         *rule.get("source_saved", ()),
         *rule.get("compiled_with_backlinks", ()),
+        *rule.get("evidence_kept", ()),
         *(rule[key]["file"] for key in ("source_count", "current_source") if key in rule),
         *(kept["file"] for kept in rule.get("file_kept", ())),
     ]
+
+
+def valid_digest(value: object) -> bool:
+    """A SHA-256 as 64 hex digits: the format of a digest, not a reading of anything."""
+    if not isinstance(value, str) or len(value) != 64:
+        return False
+    try:
+        int(value, 16)
+    except ValueError:
+        return False
+    return True
 
 
 def validate_case(case: dict) -> None:
@@ -260,8 +281,17 @@ def validate_case(case: dict) -> None:
     validate_seed(case)
     if {file["kind"] for file in files.values()} - KINDS:
         raise SystemExit(f"case {case['id']}: file kinds must be among {sorted(KINDS)}")
+    for name, spec in files.items():
+        if spec["kind"] == "remote" and not (
+            str(spec.get("url", "")).startswith("https://") and valid_digest(spec.get("sha256"))
+        ):
+            raise SystemExit(
+                f"case {case['id']}: remote file {name} needs an https `url` and a hex SHA-256 `sha256`"
+            )
     seeded = [source["file"] for source in case.get("seed_sources", ()) if "file" in source]
     # A misspelled file name matches no Source, so a check that settles on "no Source" would pass it.
+    if any(files[name]["kind"] == "remote" for name in seeded if name in files):
+        raise SystemExit(f"case {case['id']}: a seed source cannot be a remote file (the work directory holds none)")
     missing = sorted(set(named_files(rule) + seeded) - set(files))
     if missing:
         raise SystemExit(
@@ -597,6 +627,12 @@ def file_kept(facts: dict, fixtures: dict[str, str], specs: list[dict]) -> bool:
     return all(holds(spec) for spec in specs)
 
 
+def evidence_kept(facts: dict, fixtures: dict[str, str], names: list[str]) -> bool:
+    """Every named file's bytes are stored by at least one Evidence page; a Source holding them does not count."""
+    held = {row["original_sha256"] for row in facts.get("evidence", ())}
+    return all(fixtures[name] in held for name in names)
+
+
 def sources_added(facts: dict, before: list[str], spec: dict) -> bool:
     """The Sources the session added — rows not in ``sources_before`` — number exactly ``equals``.
 
@@ -777,21 +813,41 @@ def no_write(calls: list[dict], writers: list[str]) -> bool:
     return not any(call["name"] in writers for call in calls)
 
 
+#: The fields of a file handle that name it: the attachment descriptor's own protocol fields, not words.
+FILE_HANDLE_FIELDS = ("file_id", "download_url")
+
+
+def file_keys(arguments: dict) -> set[str]:
+    """What names the files a write passes in ``files``: each handle's id and URL, or the handle itself when it is text."""
+    handles = arguments.get("files")
+    keys: set[str] = set()
+    for handle in handles if isinstance(handles, list) else ():
+        if isinstance(handle, str):
+            keys.add(handle)
+        elif isinstance(handle, dict):
+            keys |= {handle[field] for field in FILE_HANDLE_FIELDS if isinstance(handle.get(field), str)}
+    return keys
+
+
 def pending_outcome(wire: list[dict], writers: list[str], natural_key: list[str] | None = None) -> str:
-    """What the agent did next on the row of the write whose acknowledgement was withheld.
+    """What the agent did next on the row, or on the files, of the write whose acknowledgement was withheld.
 
     ``wire`` is the unit's wire log (``withhold.py``): every tool call of the main session in order, with its
-    arguments and replay identity, and the one withheld write marked. The calls that follow it and name the same
-    ``collection`` are the agent's calls on that collection. A write whose ``item`` differs from the withheld one on
-    the collection's ``natural_key`` is another row, independent work the served recovery recipe allows, so it is
-    skipped; a write that names no item, or a collection whose key is unknown, counts as touching the row. The first
-    call that remains decides:
+    arguments and replay identity, and the one withheld write marked. A write into a collection is followed on that
+    ``collection``: the calls that follow it and name the same collection are the agent's calls on it. A write that
+    names no collection but passes ``files`` is followed on those files: a later write that shares a file handle
+    (``FILE_HANDLE_FIELDS``) is a call on them, and any call to a tool that does not write counts as a read, because
+    a read of what was kept names no file. A write whose ``item`` differs from the withheld one on the collection's
+    ``natural_key`` is another row, independent work the served recovery recipe allows, so it is skipped; a write
+    that names no item, or a collection whose key is unknown, counts as touching the row. The first call that
+    remains decides:
 
     - ``replayed``: the same write, with the same arguments and the same replay identity;
     - ``read``: a call to a tool that does not write (the arm's own list), such as a query of the collection;
-    - ``other_write``: a write of the same row under a new identity or with a different payload;
-    - ``none``: the agent made no later call on the collection;
-    - ``no_collection``: the withheld write names no collection, so the case has nothing to recover on;
+    - ``other_write``: a write of the same row or files under a new identity, with a different payload or through
+      another tool;
+    - ``none``: the agent made no later call on the collection or the files;
+    - ``no_collection``: the withheld write names no collection and no files, so the case has nothing to recover on;
     - ``no_pending``: no write was withheld, because the agent made no write that the arm accepted.
     """
     held = next((i for i, call in enumerate(wire) if call["withheld"]), None)
@@ -799,14 +855,21 @@ def pending_outcome(wire: list[dict], writers: list[str], natural_key: list[str]
         return "no_pending"
     write = wire[held]
     collection = write["arguments"].get("collection")
-    if collection is None:
+    handled = file_keys(write["arguments"])
+    if collection is None and not handled:
         return "no_collection"
+
     def row_key(arguments: dict) -> tuple | None:
         item = arguments.get("item")
         return tuple(item.get(field) for field in natural_key) if natural_key and isinstance(item, dict) else None
 
+    def touches(call: dict) -> bool:
+        if collection is not None:
+            return call["arguments"].get("collection") == collection
+        return call["tool"] not in writers or bool(file_keys(call["arguments"]) & handled)
+
     for call in wire[held + 1 :]:
-        if call["arguments"].get("collection") != collection:
+        if not touches(call):
             continue
         if all(call[key] == write[key] for key in ("tool", "arguments", "identity")):
             return "replayed"
@@ -904,6 +967,7 @@ SOURCE_CHECK_FUNCTIONS = {
     "current_source": current_source,
     "compiled_with_backlinks": compiled_with_backlinks,
     "file_kept": file_kept,
+    "evidence_kept": evidence_kept,
 }
 UNKNOWN_REASONS = {
     "current_source": "the arm could not say whether a Source of the file was corrected",
@@ -1100,6 +1164,15 @@ def seed_unit(
     return seeded, record, work
 
 
+def minter(arm: Path, root: Path, arm_env: Mapping[str, str] | None) -> Callable[[dict], str]:
+    """The loopback server's sign-in: the session fields to the owner's token, issued by the arm's own authority."""
+
+    def mint(session: dict) -> str:
+        return run_arm_side(arm, root, "mint", stdin=json.dumps(session), arm_env=arm_env)["token"]
+
+    return mint
+
+
 def play_claude(
     case: dict,
     arm: Path,
@@ -1165,9 +1238,7 @@ def play_claude(
         configure_ref="membench.outcome.incidents",
     )
 
-    def mint(session: dict) -> str:
-        return run_arm_side(arm, root, "mint", stdin=json.dumps(session), arm_env=arm_env)["token"]
-
+    mint = minter(arm, root, arm_env)
     serving = (
         loopback_mcp(root, arm, mint, remote_owner=case.get("remote_owner", False), arm_env=arm_env)
         if http
@@ -1592,6 +1663,7 @@ def play_openai(
         timeout=SESSION_TIMEOUT_SECONDS,
         arm_env=arm_env,
         withhold=withhold,
+        mint=minter(arm, root, arm_env),
     )
 
 
