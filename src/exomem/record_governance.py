@@ -1626,6 +1626,9 @@ class _LinkProjector:
             allowed = self.verdicts[relative]
         elif relative in self.admitted and not self.admitted[relative]:
             allowed = self._remember(relative, False)
+        elif relative in self.admitted and self.visible_path is None and self.authorize_path is not None:
+            # With no `visible_path`, `_visible` already asked `authorize_path` about this page.
+            allowed = self._remember(relative, True)
         else:
             with call_spans.span("records.link_authorize"):
                 allowed = self._remember(relative, (

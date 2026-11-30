@@ -15,11 +15,12 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from typing import Any
 
-from .. import collection_profiles, collection_refs, query_data, record_formats
+from .. import collection_profiles, collection_refs, query_data, record_formats, state_paths
 from .. import structured_collections as collections
 from ..governance import egress
 from ..query_compat import DEFAULT_OP, OPS, match
 from ..query_engine import ir, legacy, runtime, scalars, validation
+from ..vault_store import mode as store_mode
 from . import timeline, timeline_index
 
 #: The keys of a `timeline` argument: closed names that the tool schema fixes.
@@ -473,7 +474,9 @@ def read(writer, readable, request: Request, *, filters=None, columns=None, desc
     One Records deadline covers the whole read, so the query engine's selection and every link decision share it.
     """
     deadline = runtime.current_deadline() or runtime.Deadline(runtime.QueryLimits(profile="records").timeout_ms)
-    with runtime.deadline_scope(deadline):
+    # Every page decision reads the same host configuration and vault mode, each answered once for the read.
+    with runtime.deadline_scope(deadline), state_paths.resolution_scope(), \
+            store_mode.read_mode_scope(writer._operation.root):
         return _read(writer, readable, request, deadline, filters=filters, columns=columns, descending=descending,
                      limit=limit, continuation=continuation)
 
