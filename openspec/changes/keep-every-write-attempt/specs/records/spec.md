@@ -86,7 +86,7 @@ The conversion SHALL apply only to the fields that an append or update writes. E
 
 ### Requirement: A record reference sent as JSON object text binds as its record id
 
-`edit_record.record` SHALL stay a string. A `record` string that names no row as a versioned row id, record id or natural key value, and is the JSON text of `{record_id, item_version}` with `item_version` optional, SHALL be read as that object. Without a version it SHALL bind as the record id does. With one, it SHALL keep the strict guard of the versioned row id that the two name. A non-string `record` SHALL stay refused with `INVALID_ARGUMENT`, name the three accepted forms and be kept.
+`edit_record.record` SHALL stay a string. A `record` string that names no row in the three forms and is JSON text of an object with the Records profile's item id key and an optional `item_version` key SHALL be read as that object. Without a version it SHALL bind as the record id does; with one, it SHALL keep the versioned row id's strict guard. JSON text with any other key, and a non-string `record`, SHALL be refused with `INVALID_ARGUMENT`, name the three accepted forms and be kept.
 
 #### Scenario: JSON text without a version binds the current row
 
@@ -104,6 +104,13 @@ The conversion SHALL apply only to the fields that an append or update writes. E
 
 - **WHEN** a `record` string names a row as a versioned row id, record id or natural key value
 - **THEN** the edit binds that row, and the string is not read as JSON
+
+#### Scenario: JSON text with another key is refused with the accepted forms
+
+- **WHEN** the agent sends `edit_record` with `record` set to the text `{"record_id": ..., "collection": ...}`
+- **THEN** the call is refused with `INVALID_ARGUMENT`, and the binder does not guess a row from the known key
+- **AND** the refusal names a versioned row id, a record id and a natural key value as the accepted forms
+- **AND** the save is kept
 
 #### Scenario: An object at the wire is refused with the accepted forms
 

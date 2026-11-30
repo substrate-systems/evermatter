@@ -17,7 +17,7 @@ A busy save that the intake queues answers at once with a receipt. The caller th
 
 Goals:
 
-1. **Nothing lost.** Every knowledge save that Evermatter refuses, or whose outcome it cannot confirm, keeps its full arguments until it is applied, superseded or dismissed.
+1. **Nothing lost.** Every knowledge save that Evermatter refuses, or whose outcome it cannot confirm, keeps its full arguments until it is applied, superseded or dismissed. On a Cloud cell whose switch is off, the pending 30-day expiry is a fourth exit (decision 14).
 2. **Commit or fail before the tool returns.** In the serving process, a covered save answers with its own outcome within 8 s of entry. A save that cannot settle in time says so plainly, and the outcome reaches the caller on its next call, reads included. Normal use needs no queue positions, replay identities, row versions or polling.
 3. **Trivial mistakes repair themselves.** An exact scalar mismatch is converted. An edit can name a row by its stable id or its natural key.
 
@@ -41,11 +41,11 @@ Non-goals:
 These rulings change or extend an operator decision. Each is open to challenge.
 
 - **The notice carries counts only.** The approved wording was "1 save failed: <title>. See review." The notice now reads "1 save failed; see review." and names no title (decision 17). A title is stored display text. Showing it on a read needs today's login check and stored-detail disclosure check (`write_intake.py:3111-3123`, `write_intake.py:3143-3158`) on every read, and those checks do not fit the `records-query` budget. The titles stay in the full `unsettled_writes` block on save replies and recall, which runs both checks.
-- **Cloud cells keep inputs now; the person-facing parts wait** (decision 19). This keeps the operator's "no save is ever lost" on Cloud, while the parts that need the person wait for the gateway confirmation assertion.
+- **Cloud cells keep inputs now; the person-facing parts wait** (decision 19). Kept rows, redeem and supersede run on Cloud from the start, while the parts that need the person wait for the gateway confirmation assertion. Under the pending 30-day expiry this narrows the retention decision on Cloud; only the no-expiry alternative keeps "no save is ever lost" there.
 
 ## Pending operator decision
 
-- **Cloud retention.** The recommended option is written as the current text of decision 14: until the Cloud switch is on, a Cloud cell deletes kept content 30 days after it was kept, and the reply says "kept until <date>". Personal installs keep it until dismissed. Decision 14 also states the consequence of no expiry.
+- **Cloud retention.** The recommended option is written as the current text of decision 14: until the Cloud switch is on, a Cloud cell deletes kept content 30 days after it was kept, and the reply says "kept until <date>". This narrows the operator's retention decision on Cloud. The expiry deletes kept, superseded, failed and outcome-unknown rows, including today's failed queued saves, 30 days after the release first starts on the cell. Personal installs keep content until dismissed. Decision 14 also states the consequence of no expiry.
 
 ## Decisions
 
@@ -55,7 +55,8 @@ Custody covers the knowledge-save commands that the intake already serves, and `
 
 - `custody`: the save keeps its input;
 - `effect`: `create`, `append` or `update`;
-- `target`: the fields that name what the save writes.
+- `target`: the fields that name what the save writes;
+- `guard`, on an `update` entry: the argument that carries the exact version guard, and how the service reads and writes its value. The reading is one of two closed values that the intake implements. `item_ref` reads the version from a versioned item id: `record` on `edit_record`, `plan_item` on `edit_plan_item`, and the item guard argument of a leaf-form entry. `content_hash` reads a page's content hash from `expected_hash` on `edit_memory` and `replace_memory` (`edit_operations.py:40`, `edit_operations.py:52`). A registry check refuses a covered `update` entry with no `guard`, so redeem never needs a per-command branch (decision 11).
 
 No second command list exists in code. `_BUSY_INTAKE_COMMANDS` (`commands.py:16317`) is an existing hand-kept list that `custody` can replace. Other writes keep today's refusals.
 
@@ -228,9 +229,16 @@ An inferred `applied` keeps the arguments, because a match does not prove that t
 2. A record id, or a plan item's `plan_id`. A plan item's `plan_id` plays the role of a record id.
 3. A single-field natural key value. Natural-key twins are refused, and the refusal names both ids.
 
-**JSON object text.** `edit_record.record` stays a strict string (`public_tools.py:1040-1042`); this change does not widen the public tool surface. So an object at the wire is refused at once with `INVALID_ARGUMENT` and never queues. Today that refusal names no fix. It will name the three accepted forms (a versioned row id, a record id, a natural key value), and custody keeps the save (decision 1).
+**JSON object text.** `edit_record.record` and `edit_plan_item.plan_item` stay strict strings (`public_tools.py:1040-1042`, `public_tools.py:1086-1088`); this change does not widen the public tool surface. So an object at the wire is refused at once with `INVALID_ARGUMENT` and never queues. Today that refusal names no fix. It will name the three accepted forms (a versioned row id, a record id or `plan_id`, a natural key value), and custody keeps the save (decision 1).
 
-So an object reaches a queued edit only as JSON text in the string, and today such text fails `ITEM_NOT_FOUND` at replay. The row binder reads such text as an object `{record_id, item_version}`, with `item_version` optional, but only after the string named no row in forms 1-3. Real ids are tried first, so the reading never takes a row from them, and it uses a JSON parser. With a version, the text binds as the versioned row id that the two name (`page_ids.part_id`), under the strict guard of form 1. Without one it binds as the record id of form 2. A record id is the row's item key (`collection_refs.py:136-144`).
+A queued edit can carry its row's identity as JSON text inside the `record` string, such as `{"record_id": "rec-1", "item_version": "v1"}`. No row has that text as its id, so today the replay fails `ITEM_NOT_FOUND`.
+
+The row binder reads such text as an object, but only after the string named no row in forms 1-3. Real ids are tried first, so the reading never takes a row from them, and it uses a JSON parser. The key names are data, not literals in the binder:
+
+- The id key is the collection profile's `item_id_property` (`collection_profiles.py:29`): `record_id` for Records, `plan_id` for Planning. So `edit_plan_item` gets the same reading through its profile, with no Records-only branch.
+- The version key is the collection store's `item_version` system column, the column that the binder already reads for every profile (`collection_refs.py:180-186`). Profiles name no version property, so the binder takes the name from that one constant.
+
+With a version, the text binds as the versioned row id that the two name (`page_ids.part_id`), under the strict guard of form 1. Without one it binds as the record id or `plan_id` of form 2. An item id is the row's item key (`collection_refs.py:136-144`). JSON text with any other key, or with no id key, is refused with `INVALID_ARGUMENT`, names the three accepted forms and is kept. The binder never guesses a row from a partial match.
 
 Both shapes fail today after they queue: object text with `ITEM_NOT_FOUND`, and a record id string with `ITEM_ID_IS_KEY`. With this change each binds the current row at replay. When the snapshot can prove an identity error, the save fails before queueing and is kept (decision 7).
 
@@ -258,7 +266,16 @@ Redeem is an operation of the review write command, so it renders as `manage_mem
 
 **The merged call never queues.** It runs as a keyed save with queueing switched off. A busy refusal returns the row to `kept` with that refusal. So a redeem cannot leave a queued copy behind that later writes a second time.
 
-**An edit is redeemed only onto the version it was kept on.** A row of `update` effect records its target's version when it is kept or fails: the version that the refused call bound, else one read of the target by its target key. A redeem whose overrides leave the target fields unchanged sends that version as the merged call's exact item guard. So the leaf's own guard runs inside the commit, with no gap between the check and the write. When the target changed after the row was kept, the guard refuses and the redeem writes nothing. Its reply reads "Not saved: <title> changed after this save was kept. Its current values are below; send a new edit with the values you still want." It shows the current values of the fields that the row sets, through the caller's egress filter. The row stays as it was, and the new edit supersedes it (decision 15). So redeeming an old edit cannot revert newer values. A row with no recorded version, because the read failed, refuses in the same way while its target exists. A redeem whose overrides change the target fields names another item, so it binds that item's current version, as a new edit does.
+**An edit is redeemed only onto the version it was kept on.** The rule reads everything it needs from the operation entry's `guard` (decision 1), so no command has its own branch.
+
+1. **Record.** A row of `update` effect records its target's resolved item key and its guard value when it is kept or fails. The guard value is the one that the refused call sent or bound, else one read of the target by its target key: an item version for `item_ref`, a content hash for `content_hash`.
+2. **Resolve.** The redeem resolves the merged call's target through the binder, as the leaf would: a versioned id, an item id, a natural key value or a page reference. It compares the resolved row with the recorded one, never the field text. Overrides that name the same row in another form, such as its natural key instead of its record id, are the same item.
+3. **Same item.** The redeem writes the recorded guard value into the declared `guard` argument of the merged call. The leaf's own guard then runs inside the commit, with no gap between the check and the write. When the overrides send their own guard for that row, the sent guard is the caller's exact guard and wins.
+4. **Another item.** When the resolved row differs, the redeem is a new edit of that row. It binds that row's current version, as any new edit does, and the kept row stays.
+
+When the target changed after the row was kept, the guard refuses and the redeem writes nothing. Its reply reads "Not saved: <title> changed after this save was kept. Its current values are below; send a new edit with the values you still want." It shows the current values of the fields that the row sets. Rows are owner-only, but an owner login can still be limited to some fields (`row_binding.py:72-84`), so owner scope does not make the read moot. The values pass the target's read decision, the read that `query_records`, `query_plan_items` or `read_page` runs for this caller, and then the caller's egress filter. A field that either withholds is named as withheld, with no value. The row stays as it was, and the new edit supersedes it (decision 15). So redeeming an old edit cannot revert newer values.
+
+A row with no recorded guard value, because the read at keep time failed, has no version to hold the redeem to. Its redeem reads the target once on the refusal path: while the target exists, the redeem refuses with the same reply and current values, and writes nothing. The gate measures that read (gate step 8).
 
 **Once only.** One conditional update moves the row from `kept` or `failed` to `redeeming`. It records:
 
@@ -342,12 +359,21 @@ A held upload is spent when it is claimed (`held_uploads.py:467`), so a resend o
 | Per scope | 64 | 64 MiB | `EXOMEM_KEPT_WRITE_MAX_ROWS`, `EXOMEM_KEPT_WRITE_MAX_BYTES` |
 | Per cell, all scopes together | 256 | 256 MiB | `EXOMEM_KEPT_WRITE_CELL_MAX_ROWS`, `EXOMEM_KEPT_WRITE_CELL_MAX_BYTES` |
 
-A cell is one serving runtime with its intake store; a personal install is one cell. The cell total takes the numbers of the intake's existing admission caps, 256 open saves and 256 MiB retained, which apply in early receipts mode (`EXOMEM_WRITE_INTAKE_MAX_OPEN`, `EXOMEM_WRITE_INTAKE_MAX_BYTES`, `write_intake.py:173-174`). So kept rows can at most double the intake's bounded disk use. The scope cap is a quarter of the cell total, so at least four scopes can fill their caps. 64 MiB holds 16 saves at the 4 MiB argument limit (`write_intake.py:102`). The byte caps count stored arguments plus pinned file bytes. At either cap the reply says "input not kept" and names the cap, and the service counts the event.
+A cell is one serving runtime with its intake store; a personal install is one cell. The cell total reuses the numbers of the intake's admission caps, 256 open saves and 256 MiB of retained envelopes (`EXOMEM_WRITE_INTAKE_MAX_OPEN`, `EXOMEM_WRITE_INTAKE_MAX_BYTES`). The scope cap is a quarter of the cell total, so at least four scopes can fill their caps. 64 MiB holds 16 saves at the 4 MiB argument limit (`write_intake.py:102`).
+
+The byte caps count stored arguments plus pinned file bytes. A superseded row leaves the row caps at once, so a later save can take its place, but its bytes count until the owner dismisses it. At any cap the reply says "input not kept" and names the cap, and the service counts the event.
+
+**The real disk bound.** The admission caps apply only in early receipts mode: `_AdmissionLimits.configured` returns no limits unless `EXOMEM_EARLY_WRITE_RECEIPTS=1` (`write_intake.py:162-174`). Outside that mode the intake's open, failed and applied rows have no row or byte cap; each save is limited to 4 MiB of arguments, and applied rows are pruned after seven days (`write_intake.py:103`). So this change adds a bounded amount to a store that is not otherwise bounded: at most the cell byte cap, 256 MiB of kept arguments and pinned files by default, superseded rows included. Kept rows stay out of the admission totals (`write_intake_capacity.py`), so in early receipts mode a kept cap and the admission caps never block each other. Bounding the open and failed rows outside early receipts mode is outside this change (Known gaps).
+
+**A full store is visible.** A cap that fills on a personal install must not stop keeping in silence. While a scope or its cell is at a cap, the owner's count-only notice adds one line, "Kept saves are full; review them to keep new ones." The line also shows when no save is failed or unconfirmed, for example when superseded rows fill the byte cap. The reply that keeps nothing because of a cap names the owner review and `evermatter intake list`. A Cloud cell whose switch is off shows no notice (decision 19); its cap reply names no local command, and the expiry frees its rows.
 
 **Expiry (pending operator decision).** The text below is the recommended option.
 
 - A personal install keeps kept content until the owner dismisses it, on the confirmation page or with the CLI.
-- A Cloud cell has no person-facing review until its switch is on (decision 19). Until then, each row with kept content is deleted 30 days after it was kept, and its pinned files are released. The reply that keeps the row says "kept until <date>", and its `unsettled_writes` entry carries the same date. Both caps still apply. The sweep deletes expired rows in bounded batches, as the prune deletes applied rows after seven days (`write_intake.py:103`, `write_intake.py:1744`). The expiry covers kept, superseded and failed rows, counted from the time the row was kept or failed. So it also ends today's unlimited retention of failed queued saves on a Cloud cell. A row written before this release counts its 30 days from the release's first start on the cell, so no old row is deleted at once. When the switch turns on, the expiry stops and every Cloud row stays until dismissed.
+- A Cloud cell has no person-facing review until its switch is on (decision 19). Until then, each row with kept content is deleted 30 days after it was kept, and its pinned files are released. The reply that keeps the row says "kept until <date>", and its `unsettled_writes` entry carries the same date. Both caps still apply. The sweep deletes expired rows in bounded batches, as the prune deletes applied rows after seven days (`write_intake.py:103`, `write_intake.py:1744`). When the switch turns on, the expiry stops and every Cloud row stays until dismissed.
+- **What the expiry deletes.** It deletes every row that holds content and has not landed: `kept` rows, superseded rows, `failed` rows with `committed: false`, and outcome-unknown rows, whether or not their save landed. It also deletes today's failed queued saves: a Cloud cell keeps them without limit now, and after this release each one is deleted 30 days after the release first starts on the cell, unless the switch turns on first. No old row is deleted at once.
+- **Its clock.** A row's 30 days count from the time it was kept or failed. An identical resend that collapses into a row (decision 3) resets the row's date, because the resend is fresh intent, and the reply to it shows the new date.
+- **What it narrows.** The expiry narrows the operator's retention decision on Cloud. That decision keeps a refused save's content until the owner dismisses it. With the expiry, a Cloud cell whose switch is off deletes the content after 30 days whether or not anyone saw it. The no-expiry alternative keeps the decision whole and pays the cost in the next paragraph.
 
 Without the expiry, only a redeem or a supersede closes a Cloud row, and a stranded scope's rows never close. They hold their share of the cell total for good. Once such rows fill the cell total, the cell keeps nothing new for any scope, and every later refusal there loses its input.
 
@@ -392,35 +418,37 @@ Each reply leads with a sentence that the agent can repeat to the person as it s
 |---|---|
 | Kept | "Not saved: <reason>. Your input is kept as <ref>." The reply carries `kept: {ref, redeem}`, where `redeem` is the complete call |
 | Partly saved | "Partly saved: N of M files are saved. The other files are kept as <ref>." |
-| Not kept at a cap | "Not saved: <reason>. Your input was not kept, because <the cap>. Send the save again with the correction." |
+| Not kept at a cap | "Not saved: <reason>. Your input was not kept, because <the cap>. Send the save again with the correction." On a personal install it adds "Kept saves are full: the owner can review them, or run `evermatter intake list` on the vault's host." |
 | Keeping failed | "Not saved: <reason>. Evermatter could not keep your input this time. Send the save again with the correction." The reply carries `kept: unavailable` |
 | Not settled in the wait | "Not saved yet. Evermatter will try again and tell you the outcome on your next call." |
 | Uncertain past the wait | "Not confirmed yet: Evermatter is still finishing <title> and will tell you the outcome on your next call." |
 | Outcome unknown | "Not confirmed: Evermatter cannot tell whether <title> was saved. Check whether it is there, then ask the person to settle it with the link below." |
-| Kept, on a Cloud cell whose switch is off | "Not saved: <reason>. Your input is kept as <ref> until <date>." The date follows the expiry of decision 14 (pending operator decision) |
+| Kept, on a Cloud cell whose switch is off | "Not saved: <reason>. Your input is kept as <ref> until <date>." The date follows the expiry of decision 14 (pending operator decision). An identical resend that joins the row gets the same lead with the reset date |
 | Outcome unknown, on a Cloud cell whose switch is off | "Not confirmed: Evermatter cannot tell whether <title> was saved. Check once whether it is there and tell the person. Nothing more is needed from you; it stays listed as not confirmed." |
 
 None of these replies says saved or queued.
 
-**The notice.** Every owner reply from the serving process, reads included, carries `save_notice` while the caller has unresolved saves. It counts two groups:
+**The notice.** Every owner reply from the serving process, reads included, carries `save_notice` while the caller has unresolved saves or a full kept cap. It counts two groups:
 
 - failed saves: failed rows whose outcome is known, and `kept` rows past their grace;
 - saves not confirmed: outcome-unknown rows.
 
-Applied, superseded and dismissed rows are not counted. The line names a group only when its count is not zero:
+Applied, superseded, dismissed and expired rows are not counted. The line names a group only when its count is not zero:
 
 - "1 save failed; see review."
 - "N saves failed and are kept; see review."
 - "1 save not confirmed; see review." or "N saves not confirmed; see review."
 - Both groups: "N saves failed and are kept, 1 save not confirmed; see review."
 
+While the caller's scope or its cell is at a kept cap (decision 14), the notice adds a second line, "Kept saves are full; review them to keep new ones." It carries that line alone when neither group has a count.
+
 Rows that existed before this change count the same way, so they show until the owner dismisses them.
 
-The notice carries counts only: no title, reference, argument or time. This follows the count-only ruling above, which changes the approved wording. So a read needs no login check and no disclosure check to carry it. The notice goes to the same callers and scopes as the full block (`_unsettled_scopes`), and a delegated session gets neither. Titles stay in the full `unsettled_writes` block, which keeps today's login check (`write_intake.py:3111-3123`) and stored-detail disclosure check (`write_intake.py:3143-3158`). That block stays on save replies and recall, under its own 100 ms read bound (`write_intake.py:117`).
+The notice carries counts and the full-cap line only: no title, reference, argument or time. This follows the count-only ruling above, which changes the approved wording. So a read needs no login check and no disclosure check to carry it. The notice goes to the same callers and scopes as the full block (`_unsettled_scopes`), and a delegated session gets neither. Titles stay in the full `unsettled_writes` block, which keeps today's login check (`write_intake.py:3111-3123`) and stored-detail disclosure check (`write_intake.py:3143-3158`). That block stays on save replies and recall, under its own 100 ms read bound (`write_intake.py:117`).
 
 **Where the counts come from.** The notice is level-triggered and records no delivery: a notice given once would be lost with a reply that never arrived. The serving process keeps per-scope counts in memory, with the grace deadline of each `kept` row still in its grace. Two read connections on the intake store serve them. The change check connection reads `PRAGMA data_version` and the change sequence. The recount connection runs the grouped count. A recount never holds the change check connection, so it never delays a reply's change check.
 
-1. **Start.** The process loads the counts with one grouped count on the intake's state index, on the recount connection. The kept-row caps bound that read. The same read transaction reads the change sequence (step 3).
+1. **Start.** The process loads the counts with one grouped count on the intake's state index, on the recount connection. The same count gives each scope's kept rows and bytes and the cell totals, which decide the full-cap line. The kept caps bound that read. The same read transaction reads the change sequence (step 3).
 2. **This process's own changes.** The seam and the drainer, and redeem, supersede and the service's own settlement and dismissal, apply each intake transition to the counts after its transaction commits. So the next reply is exact for every change that this process makes, with no store read.
 3. **The change sequence.** Every intake transaction, in any process, increments a sequence in a one-row table of the intake store. The writing process records each value it wrote, with the count change it applied. This adds one row update to a transaction that already writes.
 4. **Other processes' changes.** Before each owner reply the counter reads `PRAGMA data_version` on the change check connection, under a short lock. The value moves after a commit by any other connection, this process's own included. When it moved, the counter reads the change sequence with one point read on the same connection. When the new values are all values that this process wrote, nothing more happens. Otherwise another process changed the intake, and the counter starts one recount off the reply path. Examples are `evermatter intake dismiss` and `evermatter intake settle`, which run in their own CLI process (`__main__.py:2914`). A move with no new sequence value, from a writer of an earlier release, also starts a recount.
@@ -438,7 +466,7 @@ Redeem adds one value to `manage_memory`'s listed operation enum. `settle` adds 
 
 ### 19. Cloud cells (ruling, open to challenge)
 
-This is a ruling, and it can be contested. It keeps the operator's "no save is ever lost" on Cloud, while the parts that need the person wait for the gateway confirmation assertion of decision 12.
+This is a ruling, and it can be contested. Cloud cells keep inputs from the start, while the parts that need the person wait for the gateway confirmation assertion of decision 12. With the recommended 30-day expiry, this narrows the operator's retention decision on Cloud: a row that nobody redeems is deleted after 30 days. Only the no-expiry alternative keeps "no save is ever lost" on Cloud, at the cost in decision 14.
 
 A Cloud cell runs the write intake: the serving runtime starts the drainer whether or not Cloud mode is on (`server_runtime.py:239-250`, `server_runtime.py:673-683`). So kept rows can live there. On a Cloud cell, these parts are on from the start:
 
@@ -462,7 +490,7 @@ The cost: until the switch is on, only a redeem, a supersede or the 30-day expir
 
 ### Vocabulary
 
-`custody`, `effect` and `target` live on operation entries, as data. Row states, effect kinds, refusal codes, argument forms and redeem phases are closed protocol values that the intake schema fixes. Coercion reads the declared field type from the collection schema. The change adds no word list, regex or keyed dict of vocabulary to code.
+`custody`, `effect`, `target` and `guard` live on operation entries, as data. The JSON-text reading takes its id key from the collection profile's `item_id_property`. Row states, effect kinds, guard readings (`item_ref`, `content_hash`), refusal codes, argument forms and redeem phases are closed protocol values that the intake schema fixes. Coercion reads the declared field type from the collection schema. The change adds no word list, regex or keyed dict of vocabulary to code.
 
 ## Load target, latency budgets and measurement gate
 
@@ -477,7 +505,8 @@ Added work per uncontended request:
 
 - A successful keyed save writes its arguments into a claim insert that already happens, and clears them in a terminal update that already happens. It makes one indexed point lookup when an intake store exists.
 - A refused covered save makes one intake upsert, bounded at 200 ms. Like every intake transaction, it also updates the change sequence row.
-- A reply reads the notice from memory, after one pragma, and after an intake commit one point read of the change sequence.
+- A reply reads the notice from memory, after one pragma, and after an intake commit one point read of the change sequence. The counts carry the cap state, so the full-cap line adds no read.
+- A redeem refused by its version guard reads the target's current values once, through the read decision and the egress filter. A row with no recorded guard value adds one target read first.
 - The sweep runs off the request path, in bounded batches.
 
 The intake gains indexes on (scope, command, argument digest), on (target collection, target item key, state, scope) and on the claim key. A reply never scans rows.
@@ -491,10 +520,11 @@ The gate is a measurement:
 5. Report the outcome metric for contended saves: the share that settle inside 8 s. Run it under a generated held-store profile: repeated holds longer than the wait and one much longer hold.
 6. Report the drainer backoff's share of the misses. A replay refused for contention waits `min(30 s, 1 s × 2^(attempts − 1))` before its next attempt (`write_intake.py:105-106`, `write_intake.py:1666`). So a save can miss the wait after the hold has ended. If the backoff causes most misses, retry a row with a live waiter when the boundary frees, and measure again.
 7. Under the same load, count kept-write misses. The ceiling is 0.1% of refused covered saves. Above it, fix the bound or the store before release.
-8. Keep the chosen shape (exit-time custody plus claim arguments plus the target lookup) when its p95 stays inside the budget.
-9. Switch to synced write-ahead (an intake row before every covered call) if that stays within the same p95 margin, because it also covers unkeyed saves.
-10. Drop the claim arguments or the target lookup if either moves p95 beyond the run's noise, and name the coverage that this loses.
-11. If crash rows turn out common, measure a durable commit-gate marker for inline keyed saves. The gate already marks replays (`writer_lease.py:8937-8939`). The marker would give crash rows `committed: false`, at the cost of one synced write per save.
+8. Measure the redeem's refusal path for `update` rows with no recorded guard value, on the same vault, against `ordinary-write-warm`. It covers the one target read and the current-values read through the target's read decision and the egress filter (decision 11), for Records, Planning and page edits.
+9. Keep the chosen shape (exit-time custody plus claim arguments plus the target lookup) when its p95 stays inside the budget.
+10. Switch to synced write-ahead (an intake row before every covered call) if that stays within the same p95 margin, because it also covers unkeyed saves.
+11. Drop the claim arguments or the target lookup if either moves p95 beyond the run's noise, and name the coverage that this loses.
+12. If crash rows turn out common, measure a durable commit-gate marker for inline keyed saves. The gate already marks replays (`writer_lease.py:8937-8939`). The marker would give crash rows `committed: false`, at the cost of one synced write per save.
 
 ## Known gaps
 
@@ -503,10 +533,11 @@ The gate is a measurement:
 - An unkeyed save that crashes mid-call has no claim to carry its arguments.
 - An unkeyed save's refusal is written by the seam on exit. A process death in between loses it, but the caller's connection dies too, so the caller keeps its copy.
 - Crash rows of appends and updates wait for the owner.
+- Outside early receipts mode the intake's open, failed and applied rows have no row or byte cap (`write_intake.py:162-174`). This change bounds only its kept content (decision 14).
 - A replaced connector strands the old scope's kept rows. Only the owner's dismissal, or the Cloud expiry, removes them (decision 14).
 - A file whose link was never fetched before a kept row's grace ends cannot be redeemed; the row asks for the file again.
 - On a local install, an agent with shell access as the owner's OS user can run the settlement and dismissal commands.
-- On a Cloud cell, the notice, the wait, the snapshot checks and the person's settlement and dismissal wait for the gateway's confirmation assertion (decision 19). Until then only a redeem, a supersede or the 30-day expiry (pending operator decision) closes a Cloud row, so a scope can reach its cap, and an expired row's content is gone.
+- On a Cloud cell, the notice, the wait, the snapshot checks and the person's settlement and dismissal wait for the gateway's confirmation assertion (decision 19). Until then only a redeem, a supersede or the 30-day expiry (pending operator decision) closes a Cloud row, so a scope can reach its cap, and an expired row's content is gone: kept, superseded, failed and outcome-unknown rows alike.
 - Under a store hold longer than 8 s, a save answers "Not saved yet".
 
 ## Alternatives rejected
@@ -534,4 +565,4 @@ The gate is a measurement:
    - "A link value that names no page yet comes first".
 
    This change's MODIFIED blocks carry those scenarios unchanged.
-3. Co-own "Guarded Planning mutation and audit" with `move-structured-collections-to-sqlite`. That change also modifies the requirement: one store transaction, and no `plan_audit` manifest property or item audit comment. This change's MODIFIED block copies the canonical body word for word and changes only the guard clause. Whichever change archives second rebases its block on the other's version and keeps its own clause change. Neither order needs a design change.
+3. Co-own "Guarded Planning mutation and audit" with `move-structured-collections-to-sqlite`. That change also modifies the requirement: one store transaction, and no `plan_audit` manifest property or item audit comment. This change's MODIFIED block copies the canonical body word for word and changes only the guard clause. It also edits four scenarios: it limits "Stale update preserves direct edit" and "Same-vault writes serialize" to guarded updates, and it adds "A guard-free update by plan id lands on every surface" and "A guard-free update replaces a field changed after the read". Whichever change archives second rebases its block on the other's archived version and carries all five edits of this change, the clause and the four scenarios, with the other change's own edits and every scenario name of the version it rebases on. Neither order needs a design change.
