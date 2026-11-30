@@ -38,6 +38,8 @@ A degree of belief is a `## Belief` unit that records what its holder stated, wi
 field: see [page-types](references/page-types.md).
 Name a specific relation on every edge. When none fits, propose a new relation type;
 a plain link is the last resort, and a write that adds the generic relation is refused.
+Between two entities that the registry has a relation for, such as two people, a plain link
+is refused too: name how they relate.
 Use product tools so validation, indexes, logs, and provenance stay governed.
 
 ## Loading the tools

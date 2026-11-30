@@ -422,11 +422,11 @@ class SemanticWriteError(ValueError):
                 **dict(self.details or {}),
                 "mutated": False,
             }
-        if self.code == relation_barrier.CODE:
+        if self.code in relation_barrier.REMEDIATIONS:
             return {
                 "code": self.code,
                 "message": self.reason,
-                "remediation": relation_barrier.REMEDIATION,
+                "remediation": relation_barrier.REMEDIATIONS[self.code],
                 **dict(self.details or {}),
                 "validation_state": "rejected",
                 "mutated": False,
@@ -2464,7 +2464,7 @@ def _preflight_existing(
         operation=operation,
     )
     if refusal is not None:
-        raise SemanticWriteError(relation_barrier.CODE, refusal.reason, details=refusal.details())
+        raise SemanticWriteError(refusal.code, refusal.reason, details=refusal.details())
 
     manifest = activation_manifest.load_manifest(root)
     boundary = activation_manifest.plan_activation_boundary(
@@ -5721,7 +5721,7 @@ def _refuse_generic_relations(
     writer: str,
     predecessor_path: str | None,
 ) -> None:
-    """Refuse a creation that adds a generic relation."""
+    """Refuse a creation that adds a generic relation, or a plain link between two entities."""
     refusal = relation_barrier.evaluate(
         state,
         after_corpus,
@@ -5731,7 +5731,7 @@ def _refuse_generic_relations(
         writer=writer,
     )
     if refusal is not None:
-        raise SemanticWriteError(relation_barrier.CODE, refusal.reason, details=refusal.details())
+        raise SemanticWriteError(refusal.code, refusal.reason, details=refusal.details())
 
 
 def _entry_commit_generation(root: Path):  # noqa: ANN201 - int | None

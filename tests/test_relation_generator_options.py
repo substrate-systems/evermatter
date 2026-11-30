@@ -127,12 +127,26 @@ def test_accepting_without_naming_a_relation_is_refused_and_writes_nothing(
     refused = _accept(call, group, item)
 
     assert refused["error"]["code"] == "RELATION_CHOICE_REQUIRED", refused
-    # The agent reads five names: the top four options, with the plain link in the last slot.
-    assert refused["error"]["candidates"] == [
-        *(o["key"] for o in item["options"][:4]),
-        item["plain_link"],
-    ]
+    # Relations name how a person and an organization relate, so the plain link is no answer: the
+    # agent reads the top five options and no plain link.
+    assert item["plain_link"] is None
+    assert refused["error"]["candidates"] == [o["key"] for o in item["options"][:5]]
     assert refused["error"]["message"].endswith("Nothing was saved.")
+    assert (vault / person).read_bytes() == before
+
+
+def test_accepting_a_candidate_between_a_person_and_an_organization_with_the_plain_link_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vault, call, person, organization = _person_and_organization(tmp_path, monkeypatch)
+    group, item = _shared_source_item(call, person, organization)
+    before = (vault / person).read_bytes()
+
+    refused = _accept_requesting(call, group, item, "links_to")
+
+    assert refused["error"]["code"] == "UNTYPED_ENTITY_RELATION_REFUSED", refused
+    assert "member_of" in refused["error"]["candidates"]
+    assert "links_to" not in refused["error"]["candidates"]
     assert (vault / person).read_bytes() == before
 
 

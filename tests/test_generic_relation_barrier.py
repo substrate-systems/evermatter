@@ -442,13 +442,14 @@ def test_create_entity_no_longer_takes_a_reason_for_a_generic_item(
 
 def test_bare_connections_render_as_plain_links(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     vault, call = _served(tmp_path, monkeypatch)
-    ben = _target(_entity(call, "person", "Ben Quay"))
+    # No relation's own endpoints name a person and a concept, so the plain link stays writable.
+    ledger = _target(_entity(call, "concept", "Tidal Ledger"))
 
-    committed = _entity(call, "person", "Cy Dock", connections=[f"[[{ben}]]"])
+    committed = _entity(call, "person", "Cy Dock", connections=[f"[[{ledger}]]"])
 
     assert "error" not in committed, committed
     page = _page(vault, _page_path(committed))
-    assert f"- links_to [[{ben}]]" in page
+    assert f"- links_to [[{ledger}]]" in page
     assert "relates_to" not in page
 
 
@@ -486,7 +487,9 @@ def test_relations_whose_endpoints_name_both_pages_come_before_those_that_name_n
     person_to_person = _offered(call, "person", ben)
 
     assert person_to_organization[:4] == ["member_of", "affiliated_with", "operates", "supplies"]
-    assert person_to_person[:2] == ["kin_of", "supplies"]
+    assert person_to_person == [
+        "kin_of", "spouse_of", "partner_of", "friend_of", "colleague_of", "manages", "reports_to", "knows",
+    ]
     assert "kin_of" not in person_to_organization
     assert len(person_to_organization) <= 8
 

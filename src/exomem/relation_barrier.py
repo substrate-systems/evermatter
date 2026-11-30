@@ -1,17 +1,21 @@
-"""The barrier that refuses a generic relation a write would add.
+"""The barrier that refuses an untyped relation a write would add.
 
-A generic relation says two pages are related and nothing more. Any write that adds
-one, between two notes as much as to an entity, stops before it commits. The refusal
-hands the writer a ranked menu of specific relations (`relation_options`) and the
-three routes that end it: retry with a specific relation, propose a new relation type,
-or, as a last resort, write a plain link. No answer keeps the generic edge.
+Two kinds of edge say too little to be authored. A generic relation says two pages are
+related and nothing more, between two notes as much as to an entity. A plain link between
+two entities says two real things are connected without saying how, though such a relation
+has a name. Any write that adds either stops before it commits. The refusal hands the writer
+a ranked menu of specific relations (`relation_options`) and the routes that end it: retry
+with a specific relation, propose a new relation type, or, as a last resort and only where
+one end is not an entity, write a plain link. No answer keeps the refused edge.
 
 The barrier judges only an edge this call adds (`relation_census.added_edges`), so a
-page that already holds a generic edge from before can still be edited, and an edge a
+page that already holds such an edge from before can still be edited, and an edge a
 successor carries from its predecessor is never asked about again. A page that is not
-live and a bulk operation pass without a word. The refusal fires on the registry's
-`generic` attribute of the relation, so it leaks nothing about the target: a withheld target reads as an absent one, and
-the menu is built from the writer's own page and the pages the writer may see.
+live and a bulk operation pass without a word. The refusal fires on registry attributes of
+the relation (`generic`, the `plain_link` behaviour) and on the note-type role of both
+pages, so it leaks nothing about a target the writer cannot see: the writer's view resolves
+no such target, a withheld target reads as an absent one, and the menu is built from the
+writer's own page and the pages the writer may see.
 """
 
 from __future__ import annotations
@@ -19,7 +23,14 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from . import agent_refusal, capabilities, relation_options, relation_registry, semantic_contract
+from . import (
+    agent_refusal,
+    capabilities,
+    relation_endpoints,
+    relation_options,
+    relation_registry,
+    semantic_contract,
+)
 
 CODE = "GENERIC_RELATION_REFUSED"
 REMEDIATION = (
@@ -27,11 +38,25 @@ REMEDIATION = (
     "one. Retry with one of the listed specific relations; when none fits, propose a new "
     "relation type; as a last resort, write a plain link."
 )
+ENTITY_CODE = "UNTYPED_ENTITY_RELATION_REFUSED"
+ENTITY_REMEDIATION = (
+    "A plain link between two entities says they are connected without saying how, so a write "
+    "cannot add one. Retry with one of the listed specific relations; when none fits, propose a "
+    "new relation type, or leave the edge out."
+)
+#: The generic-relation remediation for an edge that the plain link does not answer.
+GENERIC_ENTITY_REMEDIATION = (
+    "A generic relation says two pages are related and nothing more, so a write cannot add "
+    "one. Retry with one of the listed specific relations; when none fits, propose a new "
+    "relation type, or leave the edge out."
+)
+#: The remediation each refusal code carries when its refusal does not state its own.
+REMEDIATIONS = {CODE: REMEDIATION, ENTITY_CODE: ENTITY_REMEDIATION}
 
 
 @dataclass(frozen=True)
 class Refusal:
-    """The first generic edge the write adds, how many it adds, and the ways to answer."""
+    """The first refused edge the write adds, how many it adds, and the ways to answer."""
 
     options: list[dict[str, Any]]
     relation: str
@@ -41,6 +66,9 @@ class Refusal:
     link: str
     #: The writer that was called; the `link` writer takes an item, every other writer a bullet.
     writer: str | None = None
+    code: str = CODE
+    #: Whether the plain link answers this edge: false when both of its pages are entities.
+    plain_link: bool = True
 
     def details(self) -> dict[str, Any]:
         return {
@@ -50,13 +78,29 @@ class Refusal:
             ),
             "edge": {"relation": self.relation, "target": self.target},
             "refused_edges": self.count,
+            "remediation": self.remediation,
             "routes": self._routes(),
-            "candidates": agent_refusal.ranked_with_link(self.options, self.link),
+            "candidates": (
+                agent_refusal.ranked_with_link(self.options, self.link)
+                if self.plain_link
+                else [str(option["key"]) for option in self.options][: agent_refusal.MAX_CANDIDATES]
+            ),
         }
 
     @property
+    def remediation(self) -> str:
+        if self.code == CODE and not self.plain_link:
+            return GENERIC_ENTITY_REMEDIATION
+        return REMEDIATIONS[self.code]
+
+    @property
     def reason(self) -> str:
+        if self.code == ENTITY_CODE:
+            edges = "a plain link" if self.count == 1 else f"{self.count} plain links"
+            return f"the write adds {edges} between two entities; name a specific relation or propose one"
         edges = "a generic relation" if self.count == 1 else f"{self.count} generic relations"
+        if not self.plain_link:
+            return f"the write adds {edges} between two entities; name a specific relation or propose one"
         return f"the write adds {edges}; name a specific relation, propose one, or write a plain link"
 
     def _edge(self, key: str) -> str:
@@ -66,11 +110,14 @@ class Refusal:
         return f"`## Relations` bullet `- {key} [[{self.target}]]`"
 
     def _routes(self) -> dict[str, Any]:
-        best = self.options[0]["key"] if self.options else "<relation key>"
-        return {
+        best = (
+            self.options[0].get("write") or self.options[0]["key"] if self.options else "<relation key>"
+        )
+        routes: dict[str, Any] = {
             "specific": {
-                "do": f"Repeat this call with the edge written as {self._edge(best)}; "
-                "any key in `options` fits the same way.",
+                "do": f"Repeat this call with the edge written as {self._edge(best)} when that "
+                "relation is true; otherwise use the key of the listed relation that is true, "
+                "spelled as its `write` value when it has one.",
             },
             "propose": {
                 "do": "When no listed relation fits, propose the relation, save it with the reviewed "
@@ -99,10 +146,12 @@ class Refusal:
                     },
                 ),
             },
-            "plain_link": {
-                "do": f"As a last resort, repeat this call with the edge written as {self._edge(self.link)}.",
-            },
         }
+        if self.plain_link:
+            routes["plain_link"] = {
+                "do": f"As a last resort, repeat this call with the edge written as {self._edge(self.link)}.",
+            }
+        return routes
 
 
 def evaluate(
@@ -114,16 +163,23 @@ def evaluate(
     operation: str,
     writer: str | None = None,
 ) -> Refusal | None:
-    """The refusal for the generic relations this write adds; None when it adds none.
+    """The refusal for the untyped relations this write adds; None when it adds none.
 
     `prior` is the page this write replaces: the page before an edit, or the predecessor
     of a successor, in `prior_corpus`. An edge it already authored is not added by this call.
+    A generic relation is refused first; a plain link between two entities after it.
     """
     if operation in semantic_contract.BARRIER_EXEMPT_OPERATIONS or page.status_class != "live":
         return None
     registry = corpus.registry_for(page.path)
     current = semantic_contract.writer_authored_facts(page, corpus)
-    if not any(registry.is_generic(fact.canonical_relation or "") for fact in current):
+    has_generic = any(_generic(registry, fact) for fact in current)
+    if not has_generic and not any(_plain_relation(registry, fact) for fact in current):
+        return None
+    types = semantic_contract.entity_type_registry(corpus.vault_root)
+    # A plain link this page authors as a relation starts at the page itself, so only an
+    # entity page can add one between two entities; any other page stops here.
+    if not has_generic and not _is_entity(semantic_contract.endpoint_page_kind(page, types)):
         return None
     from . import relation_census
 
@@ -142,20 +198,67 @@ def evaluate(
     # anchor it can only judge by what was written, and returns apart as `unproven`.
     new_facts = [edge.fact for edge in added.edges] + list(added.unproven)
     # One answer settles every identical bullet, so the writer hears of each relation and target once.
-    refused: dict[tuple[str, str], semantic_contract.RelationFact] = {}
+    generic: dict[tuple[str, str], semantic_contract.RelationFact] = {}
+    untyped: dict[tuple[str, str], semantic_contract.RelationFact] = {}
     for fact in new_facts:
-        if registry.is_generic(fact.canonical_relation or ""):
-            refused.setdefault((fact.raw_relation, fact.raw_target), fact)
+        if _generic(registry, fact):
+            generic.setdefault((fact.raw_relation, fact.raw_target), fact)
+        elif _plain_relation(registry, fact) and not _plain_link_allowed(
+            page, corpus, registry, fact, types
+        ):
+            untyped.setdefault((fact.raw_relation, fact.raw_target), fact)
+    refused, code = (generic, CODE) if generic else (untyped, ENTITY_CODE)
     if not refused:
         return None
     fact = next(iter(refused.values()))
     return Refusal(
-        _menu(page, corpus, prior_corpus, registry, fact),
+        _menu(page, corpus, prior_corpus, registry, fact, types),
         fact.raw_relation,
         fact.raw_target,
         len(refused),
         registry.link_key,
         writer,
+        code=code,
+        plain_link=_plain_link_allowed(page, corpus, registry, fact, types),
+    )
+
+
+def _is_entity(kind: Any) -> bool:
+    return kind is not None and kind.role == relation_endpoints.ENTITY_ROLE
+
+
+def _generic(registry: relation_registry.RelationRegistry, fact: semantic_contract.RelationFact) -> bool:
+    return registry.is_generic(fact.canonical_relation or "")
+
+
+def _plain_relation(
+    registry: relation_registry.RelationRegistry, fact: semantic_contract.RelationFact
+) -> bool:
+    """A plain link the writer authored as a relation, never one a body wikilink or a link field mints."""
+    return (
+        fact.origin in relation_registry.AUTHORED_ORIGINS
+        and fact.target_status == "resolved"
+        and registry.has(fact.canonical_relation or "", "plain_link")
+    )
+
+
+def _plain_link_allowed(
+    page: semantic_contract.SemanticPageState,
+    corpus: semantic_contract.SemanticCorpusContext,
+    registry: relation_registry.RelationRegistry,
+    fact: semantic_contract.RelationFact,
+    types: Any,
+) -> bool:
+    """Whether the plain link answers the edge; a target the writer cannot resolve keeps it."""
+    if fact.target_status != "resolved":
+        return True
+    subject_state, target_state = semantic_contract.fact_endpoints(page, corpus, fact)
+    return relation_options.plain_link_allowed(
+        registry,
+        semantic_contract.endpoint_page_kind(subject_state, types),
+        semantic_contract.endpoint_page_kind(target_state, types),
+        types,
+        accepts=lambda key: semantic_contract.fits_scope(registry, key, page, fact),
     )
 
 
@@ -165,9 +268,9 @@ def _menu(
     prior_corpus: semantic_contract.SemanticCorpusContext,
     registry: relation_registry.RelationRegistry,
     fact: semantic_contract.RelationFact,
+    types: Any,
 ) -> list[dict[str, Any]]:
     """The ranked specific relations for the edge, from its pages and what the vault already authors."""
-    types = semantic_contract.entity_type_registry(corpus.vault_root)
     subject_state, target_state = semantic_contract.fact_endpoints(page, corpus, fact)
     subject_kind = semantic_contract.endpoint_page_kind(subject_state, types)
     target_kind = semantic_contract.endpoint_page_kind(target_state, types)

@@ -19,7 +19,7 @@ Admissible relations rank by four keys, so the same edge always gets the same me
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from typing import Any
 
 from . import relation_endpoints, relation_registry
@@ -47,9 +47,65 @@ def ranked_options(
     use it) never fits a declared endpoint, so a relation with endpoints is left out.
     `accepts` lets a caller drop a relation its scope does not allow for the page; `usage`
     counts, by key, how often the vault authors each relation between pages like these.
+    An option carries `write` when the page must spell the relation another way, because a
+    saved alias of the vault takes the bare key.
     """
     usage = usage or {}
-    fits: list[tuple[int, int, int, int, relation_registry.RelationDefinition]] = []
+    fits = sorted(
+        (tier, -usage.get(definition.key, 0), rank, order, definition)
+        for tier, rank, order, definition in _admissible(registry, subject, target, types, accepts)
+    )
+    options: list[dict[str, Any]] = []
+    for *_, definition in fits[:limit]:
+        option = {
+            "key": definition.key,
+            "label": relation_registry.display_label(registry, definition.key),
+            "description": definition.description,
+            "parent": definition.parent,
+        }
+        if definition.core and registry.resolve(definition.key).canonical != definition.key:
+            option["write"] = f"{relation_registry.CORE_PREFIX}{definition.key}"
+        options.append(option)
+    return options
+
+
+def plain_link_allowed(
+    registry: relation_registry.RelationRegistry,
+    subject: relation_endpoints.PageKind | None,
+    target: relation_endpoints.PageKind | None,
+    types: Any,
+    *,
+    accepts: Callable[[str], bool] | None = None,
+) -> bool:
+    """Whether the plain link is an honest answer for an edge between these two pages.
+
+    Between two entities for which the registry declares a relation whose own endpoints name
+    both pages, the relation has a name, so the plain link is no answer there. Every other pair,
+    an end whose kind is unknown, and a pair of entities the registry has no such relation for
+    keep it as the last resort: refusing it there would push the writer to a relation that only
+    claims more than the evidence holds.
+    """
+    if not (
+        subject is not None
+        and target is not None
+        and subject.role == relation_endpoints.ENTITY_ROLE
+        and target.role == relation_endpoints.ENTITY_ROLE
+    ):
+        return True
+    return not any(
+        tier == _NAMES_BOTH_PAGES
+        for tier, *_ in _admissible(registry, subject, target, types, accepts)
+    )
+
+
+def _admissible(
+    registry: relation_registry.RelationRegistry,
+    subject: relation_endpoints.PageKind | None,
+    target: relation_endpoints.PageKind | None,
+    types: Any,
+    accepts: Callable[[str], bool] | None,
+) -> Iterator[tuple[int, int, int, relation_registry.RelationDefinition]]:
+    """Each admissible relation with how firmly it names the pages, its tier and its registry order."""
     order = 0
     for rank, definitions in ((0, registry.extensions), (1, registry.core)):
         for definition in definitions.values():
@@ -68,17 +124,7 @@ def ranked_options(
                     continue
                 # Only endpoints the relation declares itself name the pages; a parent's do not.
                 tier = specificity if definition.endpoints is not None else _OTHERWISE
-            fits.append((tier, -usage.get(definition.key, 0), rank, order, definition))
-    fits.sort(key=lambda fit: fit[:4])
-    return [
-        {
-            "key": definition.key,
-            "label": relation_registry.display_label(registry, definition.key),
-            "description": definition.description,
-            "parent": definition.parent,
-        }
-        for *_, definition in fits[:limit]
-    ]
+            yield tier, rank, order, definition
 
 
 def page_class(source_kind: str | None, page_type: str | None) -> tuple[str, str] | None:

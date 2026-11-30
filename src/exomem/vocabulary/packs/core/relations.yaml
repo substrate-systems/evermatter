@@ -31,6 +31,14 @@ relations:
   # A refusal lists at most four fitting relations: those whose endpoints name both pages by type first, then those that need `entity:*`; each group keeps this order.
   member_of: {description: Is a member of, family: membership, direction: directed, origins: [semantic_relation], behaviours: [membership], endpoints: {subject: [entity:person, entity:organization], object: [entity:organization]}}
   kin_of: {description: Is a relative of, family: kinship, direction: symmetric, origins: [semantic_relation], endpoints: {subject: [entity:person], object: [entity:person]}}
+  # How two people relate. `knows` is the weakest and comes last, so a refusal offers the others first.
+  spouse_of: {description: Is married to or in a civil union with, family: marriage, direction: symmetric, origins: [semantic_relation], endpoints: {subject: [entity:person], object: [entity:person]}}
+  partner_of: {description: Is in a romantic partnership with; does not assert marriage, family: partnership, direction: symmetric, origins: [semantic_relation], endpoints: {subject: [entity:person], object: [entity:person]}}
+  friend_of: {description: Is a friend of, family: friendship, direction: symmetric, origins: [semantic_relation], endpoints: {subject: [entity:person], object: [entity:person]}}
+  colleague_of: {description: Works or has worked with, family: collegiality, direction: symmetric, origins: [semantic_relation], endpoints: {subject: [entity:person], object: [entity:person]}}
+  manages: {description: Manages at work, family: management, direction: directed, inverse: reports_to, origins: [semantic_relation], endpoints: {subject: [entity:person], object: [entity:person]}}
+  reports_to: {description: Reports to at work, family: management, direction: directed, inverse: manages, origins: [semantic_relation], endpoints: {subject: [entity:person], object: [entity:person]}}
+  knows: {description: Knows; use only when no more specific relation is known, family: acquaintance, direction: symmetric, origins: [semantic_relation], endpoints: {subject: [entity:person], object: [entity:person]}}
   affiliated_with: {description: Is affiliated with without being a member or owner, family: affiliation, direction: directed, origins: [semantic_relation], endpoints: {subject: [entity:person], object: [entity:organization]}}
   owns: {description: Owns, family: ownership, direction: directed, origins: [semantic_relation], endpoints: {subject: [entity:person, entity:organization], object: [entity:*]}}
   part_of: {description: Is a part of, family: composition, direction: directed, inverse: contains, origins: [semantic_relation]}

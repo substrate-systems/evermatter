@@ -1438,7 +1438,9 @@ def op_bootstrap(
         "generic": (
             "a write that adds a generic relation is refused with GENERIC_RELATION_REFUSED, "
             "a ranked list of up to eight specific relations and the exact routes: retry "
-            "with one, propose a new relation type, or as a last resort write a plain link"
+            "with one, propose a new relation type, or as a last resort write a plain link; "
+            "between two entities a plain link is refused too, with "
+            "UNTYPED_ENTITY_RELATION_REFUSED, and only the first two routes apply"
         ),
         "adoption_handoff": (
             f"{call_text('adopt_vault', {'mode': 'compile-selected'})} returns a proposal only; review "
@@ -2173,7 +2175,9 @@ def op_bootstrap(
                 "generic": (
                     "a write that adds a generic relation is refused with GENERIC_RELATION_REFUSED, "
                     "a ranked list of up to eight specific relations and the exact routes: retry "
-                    "with one, propose a new relation type, or as a last resort write a plain link"
+                    "with one, propose a new relation type, or as a last resort write a plain link; "
+                    "between two entities a plain link is refused too, with "
+                    "UNTYPED_ENTITY_RELATION_REFUSED, and only the first two routes apply"
                 ),
                 "adoption_handoff": (
                     f"{call_text('adopt_vault', {'mode': 'compile-selected'})} returns a proposal only; review "
