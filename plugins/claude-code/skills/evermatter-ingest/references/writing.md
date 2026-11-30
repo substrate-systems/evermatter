@@ -16,7 +16,10 @@ Resolve entity candidates against the active entity registry and the selected kn
    only when the identity is stable, and central or recurring, and useful beyond the current
    source. [Engagement](engagement.md) holds the eligibility rule.
 4. Pass known meaning as `relations=[{"kind": ..., "target": ...}]`. `connections` writes plain links
-   and states no meaning, so use a `relations` item to name a specific relation.
+   and states no meaning, so use a `relations` item to name a specific relation. Between two entities
+   that the registry has a relation for, such as two people, a plain link is refused. A relationship
+   between two people is a `relations` item; an observation may quote what was said, but it does not
+   replace the relation.
 5. If the reply says the entity type is unregistered, save the type through [vocabulary](vocabulary.md).
    Never edit frontmatter around the registry rule.
 
@@ -249,7 +252,7 @@ review. Raw capture stays valid without compilation.
    hypotheses and measurements distinct, keep coherent detail together, and cite the preserved originals in
    the first write. Handle durable entities through resolve-before-create and the vocabulary route.
 5. Review candidate relations against their meaning and evidence. Author a grounded specific relation, a
-   proposed new relation type, a plain link as the last resort, or no edge. Resolve registered meaning
+   proposed new relation type, a plain link as the last resort (not between two entities the registry has a relation for), or no edge. Resolve registered meaning
    before you author, and read the relation feedback after each write. Generic connectivity does not
    establish typed specificity, and a suggestion never establishes meaning by itself.
 6. Check the whole inventory once against the committed outputs, and report any unread, unavailable or
@@ -325,7 +328,8 @@ The vocabulary is extensible, not fixed.
 1. Resolve before you author: `inspect_memory(operation="connections.resolve_relation")`. Reuse a specific
    truthful registered relation when one fits.
 2. A write that adds the generic relation is refused. When no relation fits, propose a new relation type,
-   write a plain link as the last resort, or write no edge. No edge beats invented meaning.
+   write a plain link as the last resort (not between two entities the registry has a relation for), or write no edge. No edge beats
+   invented meaning.
 3. For a durable recurring distinction, propose it through [vocabulary](vocabulary.md). Meaning is immutable:
    a correction creates a new canonical key and deprecates the old one.
 

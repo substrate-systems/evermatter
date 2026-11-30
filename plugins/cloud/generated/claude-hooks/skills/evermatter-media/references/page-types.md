@@ -582,7 +582,9 @@ registry; [vocabulary](vocabulary.md) covers saving a new type.
 ### People
 
 Optional fields: `affiliation`, `relationship` (for example colleague, public-figure, source-author) and
-`aliases` for reviewed alternate spellings or names.
+`aliases` for reviewed alternate spellings or names. When the relationship joins this person to another
+person, also write it as a typed relation in `## Relations`, such as `- friend_of [[Other Person]]`, so the
+graph holds it.
 
 ```markdown
 # Jordan Lee
