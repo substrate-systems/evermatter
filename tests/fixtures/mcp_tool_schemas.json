@@ -1282,11 +1282,12 @@
     }
   },
   "save_episode": {
-    "description": "Save a recap of this session: what was worked on, decided and left open. Call once at a stopping point when policy allows.",
+    "description": "Save a recap of this session: what was worked on, decided and left open. Give at least one of the three. Call once at a stopping point when policy allows.",
     "inputSchema": {
       "properties": {
         "summary": {
           "description": "One line, at most 180 characters.",
+          "maxLength": 180,
           "type": "string"
         },
         "episode": {
@@ -1294,31 +1295,43 @@
           "description": "The episode value from an earlier save in this conversation; omit the first time."
         },
         "subject": {
+          "description": "What this session was about, in a few words.",
+          "maxLength": 120,
           "type": "string"
         },
         "worked_on": {
           "items": {
+            "maxLength": 200,
             "type": "string"
           },
-          "type": "array"
+          "maxItems": 5,
+          "type": "array",
+          "description": "What was worked on, one item per line."
         },
         "decided": {
           "items": {
+            "maxLength": 200,
             "type": "string"
           },
-          "type": "array"
+          "maxItems": 5,
+          "type": "array",
+          "description": "What was decided, one item per line."
         },
         "open": {
           "items": {
+            "maxLength": 200,
             "type": "string"
           },
+          "maxItems": 5,
           "type": "array",
           "description": "What was left open."
         },
         "said": {
           "items": {
+            "maxLength": 300,
             "type": "string"
           },
+          "maxItems": 3,
           "type": "array",
           "description": "Up to three verbatim user statements."
         },
@@ -1327,7 +1340,7 @@
             "type": "string"
           },
           "type": "array",
-          "description": "Pages this concerns, by title."
+          "description": "Pages this concerns, by their exomem:// ref."
         },
         "client": {
           "type": "string"
@@ -1348,7 +1361,8 @@
         }
       },
       "required": [
-        "summary"
+        "summary",
+        "subject"
       ],
       "type": "object"
     }

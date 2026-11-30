@@ -96,7 +96,10 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # `media.process` publishes, in 164 B each.
 # `response_detail` (compact|full) on recall_context added exactly 176 wire B on 2026-12-01
 # (speak-plainly-to-agents) — the only growth the design's budget decision allows.
-TOTAL_BUDGET = 33_400 + 176
+# Publishing the leaf's own save_episode contract (subject required, worked_on, decided, per-item
+# length and count bounds) grew the wire to 33,867 B on 2026-11-30 (speak-plainly follow-ups);
+# the total rounds the measurement up to 10.
+TOTAL_BUDGET = 33_870
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
@@ -128,7 +131,7 @@ TOOL_CEILINGS: dict[str, int] = {
     "read_instructions": 780,
     "read_page": 800,
     "recall_context": 2930,
-    "save_episode": 1220,
+    "save_episode": 1590,
     "save_evidence": 1650,
     "save_source": 1850,
     # `people`, the restriction to pictures of named people, took it to 1,401 B on 2026-11-27 (add-face-search).
