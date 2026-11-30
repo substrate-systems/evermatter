@@ -1,0 +1,409 @@
+"""An interactive covered save answers within one budget and never queues; a busy answer keeps the input.
+
+While `EXOMEM_SYNCHRONOUS_SAVE_ANSWER` is on, a covered save that cannot start inside the budget W answers
+`COLLECTION_STORE_BUSY` with its input kept as a `kept` row, and no write for it can apply afterwards. A request the
+collection store took is waited for until the ceiling C.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+import threading
+import time
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+import test_collection_store_service
+import test_write_intake
+from test_collection_store_service import CID, LATER, _store_thread_held_with_intake_on, call, titles
+from test_write_intake import _command, _Hold, _pages_titled, _remember_kwargs, _send
+from test_write_no_loss import _kept_rows, _refused_note
+
+from exomem import (
+    agent_refusal,
+    auth_sessions,
+    cli_ops,
+    request_budget,
+    write_intake,
+    writer_lease,
+)
+from exomem import write_intake_kept as kept
+from exomem.cli_ops import OpError
+from exomem.collection_store.writer import CollectionWriter
+from exomem.governance.principal import (
+    ClientBinding,
+    OriginSessionBinding,
+    local_owner_principal,
+)
+
+managers = test_write_intake.managers
+drainer = test_write_intake.drainer
+_short_intake_wait = test_write_intake._short_intake_wait  # noqa: SLF001
+# The store service fixture is the one real store in the suite; it needs its module's helpers.
+service = test_collection_store_service.service
+
+_W_SECONDS = 0.3
+
+
+@pytest.fixture(autouse=True)
+def _answer_budget(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("EXOMEM_SYNCHRONOUS_SAVE_ANSWER", "1")
+    monkeypatch.setenv("EXOMEM_SAVE_ANSWER_BUDGET_MS", str(int(_W_SECONDS * 1000)))
+    monkeypatch.setenv("EXOMEM_SAVE_ANSWER_CEILING_MS", "1500")
+
+
+def _reply(error: OpError, leaf: dict, command: str = "remember") -> dict:
+    """The block an MCP agent reads for `error`."""
+    return agent_refusal.reply(
+        cli_ops.public_refusal(error), error, command=command, called=leaf, parameters=(), write=True,
+        full=False, envelope={},
+    )["error"]
+
+
+def _intake_states(vault: Path) -> list[str]:
+    with sqlite3.connect(write_intake.store_path(vault)) as conn:
+        return [row[0] for row in conn.execute("SELECT state FROM intake ORDER BY seq")]
+
+
+# --------------------------------------------------------------------------- the busy answer
+
+
+def test_a_covered_save_that_cannot_start_inside_the_budget_answers_busy_keeps_its_input_and_never_applies(
+    vault: Path, managers, drainer,
+) -> None:
+    """Defect: a busy save came back as a queued receipt, so the agent could not tell its save from a lost one."""
+    _writer, holder = managers
+    kwargs = _remember_kwargs(vault, 50)
+    with _Hold(holder, vault):
+        started = time.monotonic()
+        with pytest.raises(OpError) as busy:
+            _send(_command("remember"), vault, kwargs)
+        elapsed = time.monotonic() - started
+
+    # The budget, the kept write's bound and room for a loaded machine.
+    assert elapsed < _W_SECONDS + kept.WRITE_BOUND_SECONDS + 1.0
+    reply = _reply(busy.value, kwargs)
+    after = reply["retry"]["after_s"]
+    assert reply["code"] == "COLLECTION_STORE_BUSY"
+    assert reply["message"] == f"Not saved: Evermatter is busy. Your input is kept. Try again in about {after} seconds."
+    assert 1 <= after <= 30 and reply["retry"] == {"tool": "remember", "after_s": after}
+    (row,) = _kept_rows(vault)
+    assert row["arguments"]["title"] == "Queued save 50"
+    assert reply["diagnostics"]["kept"]["ref"].startswith(write_intake.REF_PREFIX) and "kept" not in reply
+    # Nothing was queued, so the drainer has nothing to replay once the hold is gone.
+    assert _intake_states(vault) == ["kept"]
+    time.sleep(1.0)
+    assert _pages_titled(vault, "Queued save 50") == []
+
+
+def test_an_identical_resend_after_a_busy_answer_runs_and_closes_the_kept_row(
+    vault: Path, managers, drainer,
+) -> None:
+    """The busy answer leaves no retained refusal behind, and the resend that commits settles the row."""
+    _writer, holder = managers
+    kwargs = _remember_kwargs(vault, 51)
+    with _Hold(holder, vault), pytest.raises(OpError):
+        _send(_command("remember"), vault, kwargs)
+
+    resent = _send(_command("remember"), vault, kwargs)
+
+    assert "queued_write" not in resent and len(_pages_titled(vault, "Queued save 51")) == 1
+    with sqlite3.connect(write_intake.store_path(vault)) as conn:
+        assert conn.execute("SELECT state, arguments FROM intake").fetchall() == [("applied", None)]
+
+
+def test_a_resend_that_commits_closes_its_kept_row_whatever_the_switch(
+    vault: Path, managers, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Defect: a kept row stayed open after the same call landed, so the owner was asked to settle a saved note."""
+    _writer, holder = managers
+    monkeypatch.delenv("EXOMEM_SYNCHRONOUS_SAVE_ANSWER")
+    monkeypatch.setenv("EXOMEM_BUSY_INTAKE", "0")
+    monkeypatch.setenv("EXOMEM_CAPTURE_WAIT_SECONDS", "0")
+    kwargs = _remember_kwargs(vault, 52)
+    with _Hold(holder, vault), pytest.raises(OpError) as refused:
+        _send(_command("remember"), vault, kwargs)
+    assert refused.value.code == "MUTATION_BUSY" and len(_kept_rows(vault)) == 1
+
+    _send(_command("remember"), vault, kwargs)
+
+    assert _kept_rows(vault) == []
+    with sqlite3.connect(write_intake.store_path(vault)) as conn:
+        assert conn.execute("SELECT state, arguments FROM intake").fetchall() == [("applied", None)]
+
+
+def test_a_save_with_other_arguments_does_not_close_a_kept_row(
+    vault: Path, managers, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The settle matches one call exactly: another note that commits proves nothing about the kept one."""
+    _writer, holder = managers
+    monkeypatch.setenv("EXOMEM_BUSY_INTAKE", "0")
+    monkeypatch.setenv("EXOMEM_CAPTURE_WAIT_SECONDS", "0")
+    with _Hold(holder, vault), pytest.raises(OpError):
+        _send(_command("remember"), vault, _remember_kwargs(vault, 53))
+
+    _send(_command("remember"), vault, _remember_kwargs(vault, 54))
+
+    assert [row["arguments"]["title"] for row in _kept_rows(vault)] == ["Queued save 53"]
+
+
+def test_a_busy_answer_at_a_kept_cap_says_the_input_was_not_kept_and_still_asks_for_the_same_call(
+    vault: Path, managers, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _writer, holder = managers
+    monkeypatch.setenv("EXOMEM_KEPT_WRITE_MAX_ROWS", "1")
+    with pytest.raises(ValueError):
+        _send(_command("remember"), vault, _refused_note())
+    kwargs = _remember_kwargs(vault, 55)
+
+    with _Hold(holder, vault), pytest.raises(OpError) as busy:
+        _send(_command("remember"), vault, kwargs)
+
+    reply = _reply(busy.value, kwargs)
+    after = reply["retry"]["after_s"]
+    assert reply["message"] == (
+        "Not saved: Evermatter is busy. Your input was not kept, because this connection already holds as many "
+        f"kept saves as it may. Try again in about {after} seconds."
+    )
+    assert reply["diagnostics"]["not_kept"] == "scope_rows" and "kept" not in reply
+    assert [row["arguments"]["title"] for row in _kept_rows(vault)] == ["Field notes"]
+
+
+def test_a_busy_answer_whose_kept_write_missed_says_the_input_was_not_kept(
+    vault: Path, managers, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _writer, holder = managers
+    kept._prepare(vault)  # noqa: SLF001 - the store exists, so the hold below is a held write lock
+    keep = kept.keep
+    monkeypatch.setattr(kept, "keep", lambda root, attempt: keep(root, attempt, bound=0.3))
+    kwargs = _remember_kwargs(vault, 56)
+    locked, release = threading.Event(), threading.Event()
+
+    def hold_store() -> None:
+        with sqlite3.connect(write_intake.store_path(vault), timeout=0) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            locked.set()
+            release.wait(10)
+            conn.rollback()
+
+    thread = threading.Thread(target=hold_store)
+    thread.start()
+    try:
+        assert locked.wait(10)
+        with _Hold(holder, vault), pytest.raises(OpError) as busy:
+            _send(_command("remember"), vault, kwargs)
+    finally:
+        release.set()
+        thread.join(10)
+
+    reply = _reply(busy.value, kwargs)
+    after = reply["retry"]["after_s"]
+    assert reply["message"] == f"Not saved: Evermatter is busy. Your input was not kept. Try again in about {after} seconds."
+    assert reply["diagnostics"]["kept"] == "unavailable"
+
+
+# --------------------------------------------------------------------------- no queue, caps and refusal at once
+
+
+def test_a_queued_row_does_not_hold_an_interactive_save(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Defect: a save behind any queued row joined the queue, so one heavy row made every save wait for a receipt."""
+    _writer, holder = managers
+    with _Hold(holder, vault):
+        monkeypatch.delenv("EXOMEM_SYNCHRONOUS_SAVE_ANSWER")
+        queued = _send(_command("remember"), vault, _remember_kwargs(vault, 57), scope="principal:session-a")
+        assert queued["queued_write"]["status"] == "accepted"
+        monkeypatch.setenv("EXOMEM_SYNCHRONOUS_SAVE_ANSWER", "1")
+        started = time.monotonic()
+        with pytest.raises(OpError) as busy:
+            _send(_command("remember"), vault, _remember_kwargs(vault, 58), scope="principal:session-b")
+        elapsed = time.monotonic() - started
+
+    assert busy.value.code == "COLLECTION_STORE_BUSY" and elapsed < _W_SECONDS + 1.2
+    assert sorted(_intake_states(vault)) == ["kept", "queued"]
+
+
+def test_a_boundary_held_longer_than_the_budget_answers_busy_without_waiting(vault: Path, monkeypatch) -> None:
+    """The first take of the boundary is capped at W, and a hold already older than W is not waited for at all."""
+    config = writer_lease.LeaseConfig(state_dir=vault.parent / "state")
+    writer = writer_lease.LeaseManager(config, mutation_timeout_seconds=5)
+    holder = writer_lease.LeaseManager(config)
+    monkeypatch.setattr(writer_lease, "get_manager", lambda: writer)
+    monkeypatch.setenv("EXOMEM_SAVE_ANSWER_BUDGET_MS", "1000")
+    with _Hold(holder, vault):
+        time.sleep(1.3)
+        started = time.monotonic()
+        with pytest.raises(OpError) as busy:
+            _send(_command("remember"), vault, _remember_kwargs(vault, 59), scope=None)
+        elapsed = time.monotonic() - started
+
+    assert busy.value.code == "COLLECTION_STORE_BUSY"
+    assert elapsed < 0.5
+    assert len(_kept_rows(vault)) == 1
+
+
+def _login(name: str):
+    return replace(
+        local_owner_principal(surface="mcp"), client_binding=ClientBinding("https://issuer.invalid", f"client-{name}"),
+        origin_session=OriginSessionBinding(f"login-{name}", "1", "mcp"),
+    )
+
+
+def test_a_login_past_its_share_of_waiting_saves_answers_at_once_and_another_login_still_waits(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Defect: one client that sent saves faster than the vault took them could fill every worker with waiting saves."""
+    _writer, holder = managers
+    monkeypatch.setenv("EXOMEM_SAVE_ABSORB_PER_LOGIN", "1")
+    monkeypatch.setenv("EXOMEM_SAVE_ANSWER_BUDGET_MS", "3000")
+    monkeypatch.setattr(auth_sessions, "origin_login_state_sync", lambda _who, **_kwargs: auth_sessions.OriginLogin.VALID)
+    results: dict[str, object] = {}
+
+    def send(name: str, number: int) -> None:
+        try:
+            results[name] = _send(_command("remember"), vault, _remember_kwargs(vault, number),
+                                  scope=f"principal:{name}", principal=_login(name[0]))
+        except OpError as error:
+            results[name] = error
+
+    with _Hold(holder, vault) as hold:
+        first = threading.Thread(target=send, args=("a-first", 60))
+        first.start()
+        deadline = time.monotonic() + 5
+        while writer_lease._capture_waiters == 0 and time.monotonic() < deadline:  # noqa: SLF001
+            time.sleep(0.02)
+        assert writer_lease._capture_waiters == 1  # noqa: SLF001 - the first save of login a is waiting
+
+        started = time.monotonic()
+        send("a-second", 61)
+        second_elapsed = time.monotonic() - started
+        other = threading.Thread(target=send, args=("b-first", 62))
+        other.start()
+        time.sleep(0.4)
+        hold.release.set()
+        first.join(10)
+        other.join(10)
+
+    assert isinstance(results["a-second"], OpError) and results["a-second"].code == "COLLECTION_STORE_BUSY"
+    assert second_elapsed < 1.0
+    assert not isinstance(results["a-first"], OpError) and not isinstance(results["b-first"], OpError)
+    assert [len(_pages_titled(vault, f"Queued save {n}")) for n in (60, 61, 62)] == [1, 0, 1]
+    assert [row["arguments"]["title"] for row in _kept_rows(vault)] == ["Queued save 61"]
+
+
+# --------------------------------------------------------------------------- stdio and the CLI
+
+
+def test_stdio_and_the_cli_cap_their_absorb_at_the_budget_and_keep_the_input(
+    vault: Path, managers,
+) -> None:
+    _writer, holder = managers
+    kwargs = _remember_kwargs(vault, 63)
+    with _Hold(holder, vault):
+        started = time.monotonic()
+        with pytest.raises(OpError) as busy:
+            with _owner():
+                writer_lease.invoke_command(_command("remember"), vault, absorb_unkeyed=True, **kwargs)
+        elapsed = time.monotonic() - started
+
+    assert busy.value.code == "COLLECTION_STORE_BUSY" and elapsed < _W_SECONDS + 1.2
+    assert [row["arguments"]["title"] for row in _kept_rows(vault)] == ["Queued save 63"]
+
+
+def test_with_the_switch_off_stdio_and_the_cli_keep_absorbing_past_the_budget(
+    vault: Path, managers, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _writer, holder = managers
+    monkeypatch.delenv("EXOMEM_SYNCHRONOUS_SAVE_ANSWER")
+    hold = _Hold(holder, vault).__enter__()
+    threading.Timer(_W_SECONDS * 2, hold.__exit__).start()
+
+    with _owner():
+        writer_lease.invoke_command(_command("remember"), vault, absorb_unkeyed=True, **_remember_kwargs(vault, 64))
+
+    assert len(_pages_titled(vault, "Queued save 64")) == 1 and _kept_rows(vault) == []
+
+
+def _owner():
+    from exomem.governance.principal import request_scope
+
+    return request_scope(local_owner_principal(surface="mcp"))
+
+
+# --------------------------------------------------------------------------- the collection store
+
+
+_APPEND = dict(action="append", collection=CID, item={"title": "Budgeted row"}, item_key=LATER, why="budget")
+
+
+def test_a_save_the_store_has_not_taken_by_the_budget_answers_busy_and_writes_nothing_later(
+    service, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The store drops a request it has not taken at W, so nothing is left to apply when its thread frees."""
+    root = service.root
+    try:
+        with _store_thread_held_with_intake_on(service, monkeypatch, store_wait=5):
+            started = time.monotonic()
+            with pytest.raises(OpError) as busy:
+                call(root, "record_memory", idempotency_key="not-taken", **_APPEND)
+            elapsed = time.monotonic() - started
+        time.sleep(0.5)
+    finally:
+        write_intake.stop(root)
+
+    assert busy.value.code == "COLLECTION_STORE_BUSY" and elapsed < _W_SECONDS + 1.2
+    assert titles(root, CID) == ["Canonical"]
+    assert [row["arguments"]["item"] for row in _kept_rows(root)] == [{"title": "Budgeted row"}]
+    assert _intake_states(root) == ["kept"]
+
+
+def test_a_save_the_store_took_is_answered_with_its_own_reply_when_it_ends_before_the_ceiling(
+    service, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The budget bounds the wait to start, not the run: a taken request that outlasts W is not answered busy."""
+    append = CollectionWriter.append_record
+
+    def slow(writer, *args, **kwargs):
+        time.sleep(_W_SECONDS * 2)
+        return append(writer, *args, **kwargs)
+
+    monkeypatch.setattr(CollectionWriter, "append_record", slow)
+
+    reply = call(service.root, "record_memory", idempotency_key="taken-late", **_APPEND)
+
+    assert reply["outcome"] == "committed" and titles(service.root, CID) == ["Budgeted row", "Canonical"]
+
+
+def test_a_save_the_store_took_is_waited_for_until_the_ceiling_and_no_longer(
+    service, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Defect: the wait for a taken request ran to the request's whole budget, holding its tool worker."""
+    release = threading.Event()
+    append = CollectionWriter.append_record
+
+    def blocked(writer, *args, **kwargs):
+        assert release.wait(20)
+        return append(writer, *args, **kwargs)
+
+    monkeypatch.setattr(CollectionWriter, "append_record", blocked)
+    monkeypatch.setenv("EXOMEM_SAVE_ANSWER_CEILING_MS", "1000")
+    token = request_budget.set_current(request_budget.RequestBudget(
+        seconds=request_budget.DELIVERY_RESERVE_SECONDS + 4.0))
+    try:
+        started = time.monotonic()
+        with pytest.raises(OpError) as pending:
+            call(service.root, "record_memory", idempotency_key="taken-blocked", **_APPEND)
+        elapsed = time.monotonic() - started
+    finally:
+        request_budget.reset_current(token)
+        release.set()
+
+    assert pending.value.code == "MUTATION_ACKNOWLEDGEMENT_PENDING"
+    assert 0.9 <= elapsed < 2.5
+    # A taken request is never recalled: it commits once its work ends.
+    deadline = time.monotonic() + 10
+    while titles(service.root, CID) != ["Budgeted row", "Canonical"] and time.monotonic() < deadline:
+        time.sleep(0.1)
+    assert titles(service.root, CID) == ["Budgeted row", "Canonical"] and _kept_rows(service.root) == []
