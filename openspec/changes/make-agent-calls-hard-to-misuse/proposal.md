@@ -13,7 +13,7 @@ Agents calling the public tools get stuck in retry loops that a better reply wou
 The decision: **a refusal names every problem in one reply and points to where a misplaced value belongs, and every Records and Planning write reply returns the id the next edit takes.**
 
 - A typed tool's argument refusal names every missing field, every unknown field and the first other error of each field, in the tool's own field names. The error code stays `MISSING_ARGUMENT` when fields are only missing and `INVALID_ARGUMENT` otherwise.
-- An unknown field that another typed tool takes, or that this tool takes under another name for a value of that type, is named with where it belongs. A moved field rides in `retry_with` with the caller's own value. `retry` is the call that can succeed: it is absent unless the move supplies every missing required value.
+- An unknown field that another typed tool takes, or that this tool takes under another name for a value of that type, is named with where it belongs. A moved field rides in `retry` with the caller's own value only where its type alone decides: it fits exactly one free field of the tool. `retry` is the call that can succeed: it is absent unless the move supplies every missing required value.
 - `add_record`, `edit_record`, `add_plan_item` and `edit_plan_item` replies carry the row's `id` at its committed version. The stale-edit check on that id is unchanged.
 
 ## Capabilities

@@ -3,7 +3,7 @@
 ## 1. Refusals
 
 - [x] 1.1 Build the typed-tool refusal from every pydantic error, in the tool's own field names, and merge `_checked`'s unknown and missing lists.
-- [x] 1.2 Point a misplaced field to the field or tool that takes it, from declared names and value types, with `retry_with` carrying the caller's value.
+- [x] 1.2 Point a misplaced field to the field or tool that takes it, from declared names and value types, with `retry` carrying the caller's value only where the type fits exactly one free field.
 
 ## 2. Row identity
 
