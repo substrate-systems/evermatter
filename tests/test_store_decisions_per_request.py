@@ -450,6 +450,26 @@ def test_bounding_the_text_of_many_store_pages_asks_the_store_once(
 
 
 @pytest.mark.timeout(180)
+def test_task_context_decides_the_catalogues_store_pages_on_one_request(
+    service, store_requests: StoreRequests  # noqa: F811
+) -> None:
+    """Task context offers the catalogue pages the caller may see. Under a file policy each store page went to
+    the store on a request of its own, so a catalogue with a hundred record collections queued a hundred."""
+    from exomem import context_views, working_set
+
+    root = service.root
+    pages = _seed(root, "owner_with_policy")
+    catalogue = _built(root)
+    with request_scope(OWNER):
+        caller = context_views.CallerView.current(root)
+        store_requests.kwargs.clear()
+        entries = working_set._task_entries(root, catalogue, caller)
+
+    assert len(store_requests.kwargs) == 1, "a catalogue page asked the store on a request of its own"
+    assert set(pages) <= {entry.path for entry in entries}
+
+
+@pytest.mark.timeout(180)
 def test_pages_decided_before_the_deadline_keep_their_text_when_the_rest_are_withheld(
     service, monkeypatch: pytest.MonkeyPatch  # noqa: F811
 ) -> None:
