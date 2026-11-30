@@ -16,7 +16,13 @@ from pathlib import Path
 import pytest
 import test_collection_store_service
 import test_write_intake
-from test_collection_store_service import CID, LATER, _store_thread_held_with_intake_on, call, titles
+from test_collection_store_service import (
+    CID,
+    LATER,
+    _store_thread_held_with_intake_on,
+    call,
+    titles,
+)
 from test_write_intake import _command, _Hold, _pages_titled, _remember_kwargs, _send
 from test_write_no_loss import _kept_rows, _refused_note
 

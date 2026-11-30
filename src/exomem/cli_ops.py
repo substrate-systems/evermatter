@@ -585,7 +585,9 @@ def _with_kept(payload: dict[str, Any], exc: BaseException) -> dict[str, Any]:
         return payload
     lead = getattr(exc, "kept_lead", None)
     return {**payload, "kept": kept, "fate": exc.kept_fate,  # type: ignore[attr-defined]
-            "kept_diagnostics": exc.kept_diagnostics, **({"kept_lead": lead} if lead else {})}  # type: ignore[attr-defined]
+            "kept_diagnostics": exc.kept_diagnostics, **({"kept_lead": lead} if lead else {}),  # type: ignore[attr-defined]
+            # The answer budget ended this save (`save_answer.busy_answer`): the reply gives it the busy form.
+            **({"busy_answer": True} if getattr(exc, "busy_answer", False) else {})}
 
 
 def http_status_for(code: str) -> int:

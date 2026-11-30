@@ -1672,7 +1672,7 @@ class StoreServer:
             checkpoint()
 
     def _call(self, work, *, wake_maintenance, read_only, extend, on_refusal, initial, execution="store"):
-        from .. import write_intake
+        from .. import save_answer, write_intake
         from ..cli_ops import OpError
 
         # nosemgrep: ep-word-membership -- These execution modes form the internal request protocol, not caller values.
@@ -1693,6 +1693,9 @@ class StoreServer:
         take_before = None if read_only or accepted_unit else write_intake.busy_wait_cap(initial_attempt=True)
         if take_before is not None:
             deadline = min(deadline, take_before)
+            if (ceiling := save_answer.ceiling_deadline()) is not None:
+                # A save under the answer budget waits for the request it handed over until the ceiling, no longer.
+                completion_deadline = min(completion_deadline, ceiling)
         # The wait ends at the acceptance deadline, which the queue wait below shares.
         self._await_admission(deadline, waiting_check)
         def refuse(error):

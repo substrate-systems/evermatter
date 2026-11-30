@@ -42,6 +42,8 @@ _BUSY_CODE = "MUTATION_BUSY"
 _NOTHING_SAVED = "Nothing was saved."
 #: The lead of a refused save's reply once the seam has kept its input or said why not.
 _NOT_SAVED_LEAD = "Not saved:"
+#: What a save the answer budget ended says it was: busy, so the same call can run again.
+_BUSY_ANSWER = "Evermatter is busy."
 _SAVED = "The change was saved."
 _SAVE_UNKNOWN = "Whether it was saved is not known."
 _NOTHING_READ = "Nothing was read or changed."
@@ -379,7 +381,12 @@ def reply(
     if fate and fate.rstrip(".").casefold() in message.casefold():
         fate = None  # a message that already says what happened to the data is not said twice
     kept = refusal.get("kept") if write else None
-    if kept is not None:
+    busy_answer = kept is not None and refusal.get("busy_answer") is True
+    if busy_answer:
+        # The answer budget ended this save (`save_answer.busy_answer`): one sentence says busy and what became of
+        # the input, then the retry hint. The producer's wording stays in the diagnostics.
+        message, fate = f"{_NOT_SAVED_LEAD} {_BUSY_ANSWER} {refusal.get('fate')}", None
+    elif kept is not None:
         # The write-intake seam kept this refused save, or said why it could not (`write_intake_kept.mark`).
         message = f"{refusal.get('kept_lead') or _NOT_SAVED_LEAD} {message}"
     sentences = (message, _at_fault(message, refusal), fix, retry_hint, fate)
@@ -393,7 +400,8 @@ def reply(
             diagnostics["producer_remediation"] = producer_remediation
     if kept is not None:
         if isinstance(kept, Mapping) or kept == "unavailable":
-            body["kept"] = kept
+            # A busy answer's reply is the same envelope with no new field: what was kept rides in the diagnostics.
+            (diagnostics if busy_answer else body)["kept"] = kept
         diagnostics.update(_mapping(refusal.get("kept_diagnostics")) or {})
     if diagnostics:
         body["diagnostics"] = diagnostics

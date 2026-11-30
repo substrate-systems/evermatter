@@ -647,6 +647,49 @@ def _settle_unknown(vault_root: Any, command: Any, leaf: Mapping[str, Any], erro
     mark(error, keep(Path(vault_root), attempt), unconfirmed=captured.title or "the change", inferred=inferred)
 
 
+def settle_resend(vault_root: Any, command: Any, leaf: Mapping[str, Any]) -> None:
+    """A covered save committed: close the open `kept` row of the same call, scope and command as applied.
+
+    One point read on `intake_kept_attempt` finds it; only a hit takes the write. The row's arguments go, since the
+    save they would redeem has landed. Never raises: a miss leaves the row open for the owner to settle.
+    """
+    try:
+        _settle_resend(Path(vault_root), command, leaf)
+    except Exception:  # noqa: BLE001 - settling never changes the save that committed
+        log.debug("a resent save's kept row could not be settled", exc_info=True)
+
+
+def _settle_resend(vault_root: Path, command: Any, leaf: Mapping[str, Any]) -> None:
+    from . import write_intake
+
+    captured = capture(vault_root, command, leaf)
+    if captured is None:
+        return
+    argument_digest = digest(captured.arguments)
+    where = ("scope = ? AND command = ? AND argument_digest = ? AND state = ? AND superseded_at IS NULL "
+             "AND kept_custody = 1")
+    values = (captured.scope, captured.command, argument_digest, KEPT)
+    deadline = time.monotonic() + WRITE_BOUND_SECONDS
+    try:
+        with write_intake._store(vault_root, mode="read", deadline=deadline) as conn:  # noqa: SLF001
+            found = conn.execute(f"SELECT id FROM intake INDEXED BY intake_kept_attempt WHERE {where} LIMIT 1",
+                                 values).fetchone()
+    except FileNotFoundError:
+        return  # no store yet: nothing was ever kept here
+    if found is None:
+        return
+    with _transaction(vault_root, deadline) as conn:
+        now = time.time()
+        settled = conn.execute(
+            "UPDATE intake SET state = ?, arguments = NULL, error_code = NULL, outcome = ?, updated_at = ?, "
+            f"finished_at = ? WHERE id = ? AND {where}",
+            (write_intake.APPLIED, write_intake._json({"settled_by_resend": True}),  # noqa: SLF001
+             now, now, found["id"], *values),
+        ).rowcount
+        if settled:
+            bump_sequence(conn)
+
+
 def keep_abandoned(vault_root: Any, captured: Capture, error: BaseException, *, claim_key: str | None = None) -> None:
     """Keep the input of a request whose caller left on `MUTATION_ACKNOWLEDGEMENT_PENDING` and then saw it refused.
 
@@ -681,6 +724,9 @@ def mark(error: BaseException, keeping: Keeping, *, unconfirmed: str | None = No
     """
     from . import write_intake
 
+    if getattr(error, "busy_answer", False):
+        _mark_busy(error, keeping, fill)
+        return
     if unconfirmed is not None:
         error.kept_lead = _NOT_CONFIRMED_LEAD  # type: ignore[attr-defined]
     if keeping.intake_id is not None and unconfirmed is not None:
@@ -715,3 +761,25 @@ def mark(error: BaseException, keeping: Keeping, *, unconfirmed: str | None = No
             f"Your input was not kept, because {_NOT_KEPT_BECAUSE[keeping.not_kept]}. {resend}{full}"
         )
     error.kept_diagnostics = {"not_kept": keeping.not_kept}  # type: ignore[attr-defined]
+
+
+def _mark_busy(error: BaseException, keeping: Keeping, fill: str | None) -> None:
+    """Mark the busy answer (`save_answer.busy_answer`): the reply resends, so it names no redeem sentence.
+
+    `agent_refusal.reply` leads it with the busy sentence, and puts what was kept in the diagnostics.
+    """
+    from . import write_intake
+
+    if keeping.intake_id is not None:
+        ref = write_intake.ref_for(keeping.intake_id)
+        error.kept = {"ref": ref, "redeem": redeem_call(ref, fill)}  # type: ignore[attr-defined]
+        error.kept_fate = "Your input is kept."  # type: ignore[attr-defined]
+        error.kept_diagnostics = {"kept_state": KEPT, "attempts": keeping.attempts}  # type: ignore[attr-defined]
+    elif keeping.not_kept == "unavailable":
+        error.kept = "unavailable"  # type: ignore[attr-defined]
+        error.kept_fate = "Your input was not kept."  # type: ignore[attr-defined]
+        error.kept_diagnostics = {"not_kept": keeping.not_kept}  # type: ignore[attr-defined]
+    else:
+        error.kept = "not_kept"  # type: ignore[attr-defined]
+        error.kept_fate = f"Your input was not kept, because {_NOT_KEPT_BECAUSE[keeping.not_kept]}."  # type: ignore[attr-defined]
+        error.kept_diagnostics = {"not_kept": keeping.not_kept}  # type: ignore[attr-defined]

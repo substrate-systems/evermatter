@@ -31,7 +31,7 @@ import urllib.parse
 import urllib.request
 import uuid
 from collections import deque
-from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Hashable, Iterable, Iterator, Mapping, Sequence
 from contextlib import ExitStack, contextmanager, nullcontext
 from contextvars import ContextVar, Token
 from dataclasses import dataclass, field, replace
@@ -41,7 +41,14 @@ from typing import Any, get_args
 
 from filelock import ReadWriteLock, Timeout
 
-from . import call_spans, durable_write, mutation_journal, mutation_lock, request_budget
+from . import (
+    call_spans,
+    durable_write,
+    mutation_journal,
+    mutation_lock,
+    request_budget,
+    save_answer,
+)
 from . import capabilities as capabilities_module
 from . import curation as curation_module
 from .cli_ops import OpError, leaf_contract_code
@@ -5288,6 +5295,8 @@ def _dispatch_holder_kind() -> str:
 # historical: they now cover every keyed write.
 _CAPTURE_WAITERS_LOCK = threading.Lock()
 _capture_waiters = 0
+#: Slots held by saves under the answer budget, by the client login that sent each (`save_answer`).
+_capture_waiters_by_login: dict[Hashable, int] = {}
 
 
 def _capture_waiter_cap() -> int:
@@ -5296,19 +5305,31 @@ def _capture_waiter_cap() -> int:
     return max(1, runtime_resources.resolve_policy().sync_workers // 2)
 
 
-def _take_capture_waiter_slot() -> bool:
+def _take_capture_waiter_slot(login: Hashable | None = None) -> bool:
+    """Take a parked-writer slot. A save under the answer budget also spends its login's share, so one login's
+    excess saves answer busy at once and never take the slots of the others."""
     global _capture_waiters
     with _CAPTURE_WAITERS_LOCK:
         if _capture_waiters >= _capture_waiter_cap():
             return False
+        if login is not None:
+            if _capture_waiters_by_login.get(login, 0) >= save_answer.absorb_per_login():
+                return False
+            _capture_waiters_by_login[login] = _capture_waiters_by_login.get(login, 0) + 1
         _capture_waiters += 1
         return True
 
 
-def _release_capture_waiter_slot() -> None:
+def _release_capture_waiter_slot(login: Hashable | None = None) -> None:
     global _capture_waiters
     with _CAPTURE_WAITERS_LOCK:
         _capture_waiters = max(0, _capture_waiters - 1)
+        if login is not None:
+            held = _capture_waiters_by_login.get(login, 0) - 1
+            if held > 0:
+                _capture_waiters_by_login[login] = held
+            else:
+                _capture_waiters_by_login.pop(login, None)
 
 
 def _capture_wait_seconds(guard_seconds: float = 0.0) -> float:
@@ -5540,6 +5561,8 @@ class _ContentionWait:
         self.holds_slot = False
         # Whether the slot counts against the cap; a caller with no request worker holds one free.
         self.slot_counted = False
+        # The login whose share the held slot spends, when the call runs under the answer budget.
+        self.slot_login: Hashable | None = None
         self.absorbed = 0
         self.last_attempt_seconds = 0.0
         # `release_turn` can run on the store thread that took the boundary on
@@ -5548,10 +5571,13 @@ class _ContentionWait:
 
     def take_slot(self) -> bool:
         if not self.holds_slot:
-            if _CALLER_HOLDS_NO_REQUEST_WORKER.get():
+            if _CALLER_HOLDS_NO_REQUEST_WORKER.get() or save_answer.holds_entry_slot():
+                # The call's own slot, taken on entry and given back when it starts, already counts.
                 self.holds_slot = True
             else:
-                self.holds_slot = self.slot_counted = _take_capture_waiter_slot()
+                login = save_answer.current_login()
+                self.holds_slot = self.slot_counted = _take_capture_waiter_slot(login)
+                self.slot_login = login if self.slot_counted else None
         return self.holds_slot
 
     def join_line(self) -> None:
@@ -5597,8 +5623,9 @@ class _ContentionWait:
 
     def _release_locked(self) -> None:
         if self.slot_counted:
-            _release_capture_waiter_slot()
+            _release_capture_waiter_slot(self.slot_login)
         self.holds_slot = self.slot_counted = False
+        self.slot_login = None
         if self.ticket is not None:
             self.queue.leave(self.ticket)
             self.ticket = None
@@ -6015,15 +6042,20 @@ class LeaseManager:
         operation: str | None = None,
         holder_kind: str = "unknown",
         may_borrow: bool = False,
+        acquire_seconds: float | None = None,
     ) -> Iterator[VaultMutationCoordinator]:
         """Serialize hosted reads with mutations without requiring writer authority.
 
         `may_borrow` is for a brief derived hold that writes no canonical content: it may
         also take the boundary that a long mutation lends between its units (`lend_boundary`).
+        `acquire_seconds` shortens the wait for the boundary below the manager's own bound.
         """
         mutation = self._mutation_coordinator_for(vault_root)
         outermost = not mutation.current_thread_holds_boundary()
         with mutation.hold(
+            timeout_seconds=(
+                None if acquire_seconds is None else min(acquire_seconds, self._mutation_timeout_seconds)
+            ),
             request_id=request_id,
             operation=operation,
             holder_kind=holder_kind,
@@ -6291,8 +6323,11 @@ class LeaseManager:
             activation_admission=activation_admission,
             reuse_operation_grant=reuse_operation_grant,
             advance_generation=True,
+            # A save under the answer budget waits for its first take of the boundary no longer than W.
+            acquire_seconds=save_answer.acquire_seconds(),
         ) as mutation:
             request_budget.note_commit_started()
+            save_answer.note_started()
             yield mutation
 
     @contextmanager
@@ -6388,6 +6423,7 @@ class LeaseManager:
         activation_admission: bool = False,
         reuse_operation_grant: bool = False,
         advance_generation: bool,
+        acquire_seconds: float | None = None,
     ) -> Iterator[VaultMutationCoordinator]:
         """`mutation_guard`, which advances the commit generation, and `projection_guard`, which does not."""
         if self._mutation_coordinator_for(vault_root).current_thread_borrows_boundary():
@@ -6413,6 +6449,7 @@ class LeaseManager:
                 request_id=request_id,
                 operation=operation,
                 holder_kind=holder_kind,
+                acquire_seconds=acquire_seconds,
             ) as mutation:
                 try:
                     with self.writer_authority_guard(
@@ -8178,6 +8215,11 @@ class LeaseManager:
                         raise refuse(
                             error, "holder_overdue", _CAPTURE_HOLDER_OVERDUE_REMEDIATION
                         ) from None
+                    if save_answer.hold_outlasts_budget(holder):
+                        # Waiting for a hold older than the answer budget cannot end inside it.
+                        raise refuse(
+                            error, "hold_exceeds_answer_budget", _CAPTURE_WAIT_EXHAUSTED_REMEDIATION
+                        ) from None
                     remaining = wait.deadline - time.monotonic()
                     wait.last_attempt_seconds = time.monotonic() - attempt_started
                     if remaining <= 0 or not wait.fits_another_attempt():
@@ -9340,28 +9382,113 @@ def _busy_write_intake(
         from . import write_intake_kept
 
         try:
-            return _admitted(command, injected, kwargs)
+            return _serve(command, injected, kwargs)
         except Exception as error:
             # Every synchronous exit passes here once: a refused covered save keeps its input before the reply.
             if injected:
-                control = invoke_control_arguments()
-                leaf = {key: value for key, value in kwargs.items() if key not in control}
-                write_intake_kept.keep_exit(injected[0], command, leaf, error)
+                write_intake_kept.keep_exit(injected[0], command, _leaf_arguments(kwargs), error)
             raise
 
-    def _admitted(command: Any, injected: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
+    def _leaf_arguments(kwargs: dict[str, Any]) -> dict[str, Any]:
+        control = invoke_control_arguments()
+        return {key: value for key, value in kwargs.items() if key not in control}
+
+    def _serve(command: Any, injected: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
+        """Run one call, under the answer budget when it is an interactive covered save, and settle a kept resend.
+
+        The budget ends in the busy answer, built here while it is still current so the keeper above it keeps the
+        input once (`save_answer.busy_answer`). A committed covered save closes a kept row of the same call.
+        """
+        from . import save_answer, write_intake, write_intake_kept
+
+        admission = _answer_admission(command, injected, kwargs)
+        scope = _answering_scope(command, injected, kwargs, admission) if save_answer.enabled() else None
+        if scope is None:
+            result = _admitted(command, injected, kwargs, admission)
+        else:
+            with scope as budget:
+                try:
+                    result = _admitted(command, injected, kwargs, admission, budget=budget)
+                except OpError as error:
+                    answer = save_answer.busy_answer(error)
+                    if answer is None:
+                        raise
+                    raise answer from error
+        queued = result.get("queued_write") if isinstance(result, dict) else None
+        if injected and not (isinstance(queued, dict) and queued.get("status") == write_intake.ACCEPTED):
+            # A receipt that only accepted the save proves nothing applied; any other answer is a committed save.
+            write_intake_kept.settle_resend(injected[0], command, _leaf_arguments(kwargs))
+        return result
+
+    def _answer_admission(command: Any, injected: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
         from . import write_intake
 
         try:
-            admission = write_intake.admission(command, injected, kwargs)
+            return write_intake.admission(command, injected, kwargs)
         except write_intake._ScopedRetryUnavailable:
             raise
         except Exception:  # noqa: BLE001 - an intake fault runs the save as if the intake were off
             logger.warning("write intake admission failed for %s", getattr(command, "name", command), exc_info=True)
-            admission = None
-        if admission is None:
+            return None
+
+    def _answering_scope(command: Any, injected: tuple[Any, ...], kwargs: dict[str, Any], admission: Any) -> Any:
+        """The budget of an interactive covered save, or None for any other call.
+
+        Early receipts mode and a fetched Source batch keep their queued receipts outside the budget, a call inside
+        another one's budget belongs to it, and a call that is no covered save keeps today's waits.
+        """
+        from pydantic_core import to_jsonable_python
+
+        from . import save_answer, write_intake, write_intake_kept
+
+        if not injected or save_answer.active():
+            return None
+        if admission is not None and (admission.early_origin is not None or admission.source_mode != "off"):
+            return None
+        leaf = _leaf_arguments(kwargs)
+        captured = write_intake_kept.capture(injected[0], command, leaf)
+        if captured is None:
+            return None
+        try:
+            declares = write_intake.may_change_declaration(command, to_jsonable_python(leaf))
+        except Exception:  # noqa: BLE001 - a save whose arguments cannot be read may change a declaration
+            declares = True
+        return save_answer.answering(save_answer.InFlight(declares, captured.target), captured.scope)
+
+    def _busy_at_once(budget: Any) -> OpError | None:
+        """The busy refusal of a save that would wait for a held boundary where waiting cannot help, else None.
+
+        Only the boundary of this process is seen here; another process's hold is met by the first capped take.
+        """
+        snapshot = mutation_lock.active_mutation_snapshot()
+        if snapshot.get("state") != "held" or mutation_lock.current_thread_holds_boundary():
+            return None
+        if save_answer.hold_outlasts_budget(snapshot):
+            cause, remediation = "hold_exceeds_answer_budget", _CAPTURE_WAIT_EXHAUSTED_REMEDIATION
+        elif _take_capture_waiter_slot(budget.login):
+            login = budget.login
+            budget.park(lambda: _release_capture_waiter_slot(login))
+            return None
+        else:
+            cause, remediation = "capture_waiters_full", _CAPTURE_WAITERS_FULL_REMEDIATION
+        error = _mutation_busy(snapshot, wait_ms=0)
+        error.details["cause"] = cause
+        error.remediation = remediation
+        _count_busy_once(error)
+        return error
+
+    def _admitted(command: Any, injected: tuple[Any, ...], kwargs: dict[str, Any], admission: Any,
+                  *, budget: Any = None) -> Any:
+        from . import write_intake
+
+        def call() -> Any:
+            if budget is not None and (busy := _busy_at_once(budget)) is not None:
+                raise busy
             return function(command, *injected, **kwargs)
-        result = admission.run(lambda: function(command, *injected, **kwargs))
+
+        if admission is None:
+            return call()
+        result = admission.run(call)
         if admission.claim_only:
             return result
         try:

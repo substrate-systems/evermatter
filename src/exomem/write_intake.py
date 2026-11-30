@@ -50,6 +50,7 @@ from . import (
     cloud_cell,
     request_budget,
     reserved_paths,
+    save_answer,
     state_paths,
     write_intake_access,
 )
@@ -648,7 +649,13 @@ def queues_busy_refusal() -> bool:
 
 
 def busy_wait_cap(*, initial_attempt: bool = False) -> float | None:
-    """The deadline (monotonic) by which an eligible save stops waiting and is queued, if any."""
+    """The deadline (monotonic) by which an eligible save stops waiting and is queued, if any.
+
+    An interactive covered save under the answer budget stops waiting at W and answers busy, so W is its deadline.
+    """
+    answer = save_answer.wait_deadline()
+    if answer is not None:
+        return answer
     budget = _WAIT_CAP.get()
     if budget is None:
         return None
@@ -2284,7 +2291,9 @@ class Admission:
         return True
 
     def _run_in_flight(self, call: Callable[[], Any], started: float, deadline: float) -> Any:
-        if self.claim_only or not self.drainer.running:
+        if self.claim_only or not self.drainer.running or save_answer.active():
+            # An interactive covered save under the answer budget never queues: it runs, or answers busy with its
+            # input kept (`save_answer`).
             return call()
         try:
             backlog = self.drainer.has_backlog()

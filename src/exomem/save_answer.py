@@ -1,0 +1,219 @@
+"""The synchronous save answer: one budget bounds an interactive covered save, and a busy store ends it with the input kept.
+
+While `EXOMEM_SYNCHRONOUS_SAVE_ANSWER` is on, a covered save answers within the budget W from entry (applied, refused
+or busy) instead of queueing. The call's one deadline bounds its contention wait, its place in the capture line, the
+store's take of its request and the first take of the boundary. A request the store took is waited for up to the
+ceiling C. A save that cannot commit by W answers busy: `COLLECTION_STORE_BUSY`, with nothing queued, so nothing can
+apply later. This module holds the switch, the budget, the set of in-flight saves and the busy refusal; the seam in
+`writer_lease` opens the budget, and each wait reads its deadline from here.
+"""
+
+from __future__ import annotations
+
+import contextvars
+import math
+import os
+import threading
+import time
+from collections.abc import Callable, Hashable, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from typing import Any
+
+from . import mutation_lock
+from .cli_ops import OpError
+
+SWITCH = "EXOMEM_SYNCHRONOUS_SAVE_ANSWER"
+BUDGET_ENV = "EXOMEM_SAVE_ANSWER_BUDGET_MS"
+CEILING_ENV = "EXOMEM_SAVE_ANSWER_CEILING_MS"
+PER_LOGIN_ENV = "EXOMEM_SAVE_ABSORB_PER_LOGIN"
+
+BUSY_CODE = "COLLECTION_STORE_BUSY"
+_DEFAULT_BUDGET_MS = 1000.0
+_DEFAULT_CEILING_MS = 3000.0
+_DEFAULT_PER_LOGIN = 2
+#: The wait the busy refusal advises, in milliseconds: long enough that a resend meets a changed store.
+RETRY_AFTER_BOUNDS_MS = (1000, 30000)
+
+#: Refusals that prove nothing committed because the boundary or the store was busy. A closed set of the mutation
+#: protocol's codes. `COLLECTION_STORE_BASIS_MOVED` is not here: a resend runs at once, so no wait helps.
+_BUSY_SOURCES = frozenset({"MUTATION_BUSY", "MUTATION_WARMING", BUSY_CODE})  # nosemgrep: ep-word-set -- closed public error codes of the mutation protocol.
+
+
+def enabled() -> bool:
+    """Whether covered saves answer within the budget instead of queueing. Off by default."""
+    return os.environ.get(SWITCH, "").strip().lower() in {"1", "true", "on", "yes"}  # nosemgrep: ep-word-membership -- the env switch's closed on spellings.
+
+
+def _milliseconds(name: str, default: float) -> float:
+    try:
+        value = float(os.environ.get(name, default))
+    except ValueError:
+        return default
+    return value if math.isfinite(value) and value > 0 else default
+
+
+def budget_seconds() -> float:
+    """The answer budget W: how long an interactive covered save waits before it answers busy."""
+    return _milliseconds(BUDGET_ENV, _DEFAULT_BUDGET_MS) / 1000
+
+
+def ceiling_seconds() -> float:
+    """The ceiling C: how long a call waits for a request the store took. Never below W."""
+    return max(budget_seconds(), _milliseconds(CEILING_ENV, _DEFAULT_CEILING_MS) / 1000)
+
+
+def absorb_per_login() -> int:
+    """How many parked-writer slots one client login may hold."""
+    try:
+        value = int(os.environ.get(PER_LOGIN_ENV, _DEFAULT_PER_LOGIN))
+    except ValueError:
+        return _DEFAULT_PER_LOGIN
+    return value if value > 0 else _DEFAULT_PER_LOGIN
+
+
+@dataclass(eq=False)
+class InFlight:
+    """A covered save between its entry and its answer: what a check before a later save needs to know of it."""
+
+    #: Whether it may change a declaration (`write_intake.may_change_declaration`); True when that was not decided.
+    declares: bool
+    #: The target it names (collection, row), as the operation entry's custody reads it; empty when unknown.
+    row: tuple[Any, ...]
+
+
+@dataclass(eq=False)
+class Budget:
+    """One call's deadlines on the monotonic clock. Shared by the threads that serve the call."""
+
+    started: float
+    wait_deadline: float
+    ceiling_deadline: float
+    #: The caller's login, whose share of parked-writer slots this call spends.
+    login: Hashable | None
+    #: Set once the call's write holds the boundary: it has started and runs to its end, so no later wait is capped.
+    holding: bool = False
+    #: Gives back the parked-writer slot the call took on entry, when the boundary was held then.
+    _release_slot: Callable[[], None] | None = None
+    _slot_lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def park(self, release: Callable[[], None]) -> None:
+        """The call took a parked-writer slot before it waited for the boundary; `release` gives it back."""
+        self._release_slot = release
+
+    def holds_slot(self) -> bool:
+        return self._release_slot is not None
+
+    def end_wait(self) -> None:
+        """The call no longer waits for the boundary: give back its slot, once."""
+        with self._slot_lock:
+            release, self._release_slot = self._release_slot, None
+        if release is not None:
+            release()
+
+
+_BUDGET: contextvars.ContextVar[Budget | None] = contextvars.ContextVar("exomem_save_answer_budget", default=None)
+_IN_FLIGHT_LOCK = threading.Lock()
+_IN_FLIGHT: set[InFlight] = set()
+
+
+def active() -> bool:
+    """Whether this call runs under the answer budget, so it never queues."""
+    return _BUDGET.get() is not None
+
+
+def wait_deadline() -> float | None:
+    """When this call stops waiting to start, or None outside the budget."""
+    budget = _BUDGET.get()
+    return None if budget is None else budget.wait_deadline
+
+
+def ceiling_deadline() -> float | None:
+    """When this call stops waiting for a request the store took, or None outside the budget."""
+    budget = _BUDGET.get()
+    return None if budget is None else budget.ceiling_deadline
+
+
+def current_login() -> Hashable | None:
+    budget = _BUDGET.get()
+    return None if budget is None else budget.login
+
+
+def acquire_seconds() -> float | None:
+    """How long the call's first take of the boundary may wait; None when no budget caps it."""
+    budget = _BUDGET.get()
+    if budget is None or budget.holding:
+        return None
+    return max(0.0, budget.wait_deadline - time.monotonic())
+
+
+def note_started() -> None:
+    """The call's write holds the boundary: it runs to its end, whatever the budget says, and no longer waits."""
+    budget = _BUDGET.get()
+    if budget is not None:
+        budget.holding = True
+        budget.end_wait()
+
+
+def holds_entry_slot() -> bool:
+    """Whether this call took its parked-writer slot on entry, so its later wait in line takes no second one."""
+    budget = _BUDGET.get()
+    return budget is not None and budget.holds_slot()
+
+
+def in_flight() -> tuple[InFlight, ...]:
+    """The covered saves in this process that have entered and not yet answered."""
+    with _IN_FLIGHT_LOCK:
+        return tuple(_IN_FLIGHT)
+
+
+@contextmanager
+def answering(entry: InFlight, login: Hashable | None) -> Iterator[Budget]:
+    """Bound one interactive covered save by the budget, and list it as in flight until it answers."""
+    started = time.monotonic()
+    budget = Budget(started, started + budget_seconds(), started + ceiling_seconds(), login)
+    token = _BUDGET.set(budget)
+    with _IN_FLIGHT_LOCK:
+        _IN_FLIGHT.add(entry)
+    try:
+        yield budget
+    finally:
+        budget.end_wait()
+        with _IN_FLIGHT_LOCK:
+            _IN_FLIGHT.discard(entry)
+        _BUDGET.reset(token)
+
+
+def hold_outlasts_budget(holder: Any) -> bool:
+    """Whether the hold that `holder` describes is already older than W, so waiting for it cannot end inside the budget."""
+    budget = _BUDGET.get()
+    if budget is None or not isinstance(holder, dict) or holder.get("verified") is False:
+        return False
+    if holder.get("state", "held") != "held":
+        return False
+    age = holder.get("age_seconds")
+    return isinstance(age, (int, float)) and not isinstance(age, bool) and age > budget.wait_deadline - budget.started
+
+
+def busy_answer(error: BaseException) -> OpError | None:
+    """The busy refusal that ends an interactive save the boundary or the store would not take in time.
+
+    None for any other outcome: a committed one, one of unknown outcome, or a refusal of the save itself. The refusal
+    states its wait as `retry_after_ms`, from the hold's age where `error` carries one, bounded to what a resend can
+    use. `agent_refusal.reply` turns it into the agent's retry.
+    """
+    if _BUDGET.get() is None or not isinstance(error, OpError):
+        return None
+    if error.code not in _BUSY_SOURCES or error.details.get("committed") is not False:
+        return None
+    advised = error.details.get("retry_after_ms")
+    if not isinstance(advised, (int, float)) or isinstance(advised, bool) or not math.isfinite(advised):
+        # A store refusal names no hold: advise by the age of the one this process sees, if any.
+        advised = mutation_lock.dynamic_retry_after_ms(mutation_lock.active_mutation_snapshot())
+    low, high = RETRY_AFTER_BOUNDS_MS
+    details = {**error.details, "status": "retryable", "committed": False,
+               "retry_after_ms": int(min(high, max(low, advised)))}
+    answer = OpError(BUSY_CODE, error.message, error.remediation, details=details)
+    # The reply leads with the busy sentence only for an answer the budget ended (`agent_refusal.reply`).
+    answer.busy_answer = True  # type: ignore[attr-defined]
+    return answer
