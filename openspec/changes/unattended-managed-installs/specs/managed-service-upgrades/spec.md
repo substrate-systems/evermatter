@@ -2,24 +2,24 @@
 
 ### Requirement: Unattended installs refresh a drifted supervisor
 
-The upgrade script SHALL offer an unattended install, run as a transient user unit, that refreshes the launcher venv to the serving release when the supervisor needs it, waits for full warm, then stages and hands off the target. A refresh SHALL be due only when the supervisor reports `upgrade_blocker`, the serving release declares a newer supervisor revision than the launcher's release, or readiness reports original-storage lifecycle support missing.
+The upgrade script SHALL offer an unattended install, run as a transient user unit, that refreshes the launcher venv to the serving release when the supervisor needs it, waits for full warm, then stages and hands off the target. A refresh SHALL be due only when the supervisor's status reports `upgrade_blocker`, the serving release's supervisor modules differ from the launcher's, or the worker's readiness reports launcher support for original storage unproven.
 
 #### Scenario: The supervisor reports drift and every precondition passes
 
 - **WHEN** an unattended install starts while the supervisor reports `upgrade_blocker`
 - **THEN** the script backs up and verifies the vault under the active worker's interpreter, installs the serving release into the launcher and restarts the unit once
-- **AND** it waits for full warm before it stages the target and hands off
+- **AND** it waits until readiness reports the catalogue repair done and the embedding matrix warm no longer running before it stages the target and hands off
 - **AND** the supervisor then reports no `upgrade_blocker`
 - **AND** no step reads the vault's state through the launcher's own command-line tool
 
-#### Scenario: The serving release declares a newer supervisor
+#### Scenario: The serving release ships different supervisor code
 
-- **WHEN** the serving release declares a supervisor revision newer than the launcher's release and no blocker is reported
+- **WHEN** the digest of the supervisor modules installed for the serving release differs from the launcher's, and no blocker is reported
 - **THEN** the unattended install refreshes the launcher once before it stages the target
 
 #### Scenario: No refresh is due
 
-- **WHEN** the supervisor reports no blocker, no newer supervisor revision is declared and lifecycle support is present
+- **WHEN** the supervisor reports no blocker, the supervisor module digests match and lifecycle support is proven
 - **THEN** the unattended install stages and hands off the target without stopping the unit
 
 #### Scenario: A blocker appears after the handoff
@@ -34,7 +34,7 @@ The upgrade script SHALL offer an unattended install, run as a transient user un
 
 ### Requirement: An unattended launcher stop requires proven preconditions
 
-Before an unattended launcher refresh stops the unit, the script SHALL prove the opt-in, the supervisor's own trigger report, a ready supervisor with no transition, an active interpreter apart from the launcher with its release intact, the main process as sole listener, no full lexical repair, a resolving launcher install, a verified backup under the active interpreter, and idle ingress, proved under a pause when the supervisor supports one. A failed precondition SHALL stop nothing.
+Before a launcher refresh stops the unit, the script SHALL prove the opt-in, each trigger read from its named source, a ready supervisor with no transition, a distinct active interpreter with its release intact, the main process as sole listener, no full lexical repair, a resolving launcher install, a rollback install that resolves from the local cache, a verified backup under the active interpreter, and quiet ingress over a bounded window. A failed precondition SHALL stop nothing.
 
 #### Scenario: The install runs without the opt-in
 
@@ -46,21 +46,20 @@ Before an unattended launcher refresh stops the unit, the script SHALL prove the
 - **WHEN** a refresh is due and any precondition fails, such as an unconfigured or stale backup, a running full lexical repair, a second listener or a launcher install that does not resolve
 - **THEN** the unit keeps serving, the script names the failed check, and the owner-only report and doctor show it
 
-#### Scenario: A supervisor can pause on request
+#### Scenario: Ingress is quiet before the stop
 
-- **WHEN** a refresh is due and the supervisor offers the pause command
-- **THEN** the script pauses ingress and stops the unit only after active and queued requests reach zero within a bounded wait
-- **AND** on a timeout it resumes ingress and stops nothing
+- **WHEN** a refresh is due and every other precondition passes
+- **THEN** the script stops the unit only after consecutive status reads over a bounded window show no active and no queued requests
+- **AND** the supervisor's graceful shutdown lets in-flight requests finish within its grace, so only a request that starts after the last read and outlasts that grace is cut, and its client retries
 
-#### Scenario: A supervisor cannot pause on request
+#### Scenario: Ingress stays busy
 
-- **WHEN** a refresh is due and the supervisor predates the pause command
-- **THEN** the unattended install stops the unit only after consecutive status reads over a bounded window show no active and no queued requests
-- **AND** a request that arrives after the last read may be cut, and its client retries
+- **WHEN** active or queued requests remain throughout the bounded window
+- **THEN** nothing stops and the report names the busy ingress
 
 ### Requirement: A failed launcher refresh stops and reports
 
-A launcher refresh SHALL record a transition receipt before the stop. A failed launcher install SHALL reinstall the previous launcher version from the local cache without network access. A failed start or verification SHALL leave the unit stopped and SHALL NOT start an older worker. Each outcome that needs the operator SHALL write an owner-only report, fail the transient unit and appear in doctor. No transition SHALL resume automatically.
+A launcher refresh SHALL record a transition receipt before the stop. A failed launcher install SHALL reinstall the previous launcher version from the local cache without network access. A failed start or verification SHALL leave the unit stopped and SHALL NOT start an older worker. Each outcome that needs the operator SHALL write an owner-only report, fail the transient unit until the next run and appear in doctor. No transition SHALL resume automatically.
 
 #### Scenario: The launcher install fails
 
@@ -144,6 +143,7 @@ A failure after the previous worker stops and before promotion SHALL keep a live
 #### Scenario: A failure before promotion keeps the standby
 - **WHEN** the stop proof, cleanup, migrator or collections rerun fails after the old worker stopped while the standby is alive and has not been promoted
 - **THEN** the standby stays alive without state ownership and the handoff record shows it as retained
+- **AND** the transition record keeps the step that failed
 
 #### Scenario: A promotion fails
 - **WHEN** the promotion of the standby fails
