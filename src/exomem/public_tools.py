@@ -808,7 +808,7 @@ class SaveEpisode(Wire):
     decided: list[Annotated[str, Field(max_length=200)]] | None = Field(default=None, max_length=5, description="What was decided, one item per line.")
     open: list[Annotated[str, Field(max_length=200)]] | None = Field(default=None, max_length=5, description="What was left open.")
     said: list[Annotated[str, Field(max_length=300)]] | None = Field(default=None, max_length=3, description="Up to three verbatim user statements.")
-    about: list[str] | None = Field(default=None, description="Pages this concerns, by their exomem:// ref.")
+    about: list[str] | None = Field(default=None, max_length=3, description="Pages this concerns, by their exomem:// ref.")
     client: str | None = None
     sensitivity: list[str] | None = _SENSITIVITY
     detail: Detail | None = _DETAIL
@@ -1143,7 +1143,7 @@ class MemorySettings(Wire):
     reset: list[str] | None = Field(default=None, description="Settings to return to their defaults, by name.")
     context: Literal["conversation", "coding"] | None = Field(
         default=None,
-        description="conversation or coding: which context's involvement to change; the current one when left out.")
+        description="conversation or coding: change only that context's involvement; without it the change applies everywhere.")
     why: str | None = Field(default=None, description="Why the person wants it, in their words; kept with a notice change.")
     detail: Detail | None = _DETAIL
 

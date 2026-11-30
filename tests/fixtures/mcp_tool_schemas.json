@@ -972,7 +972,7 @@
             "coding"
           ],
           "type": "string",
-          "description": "conversation or coding: which context's involvement to change; the current one when left out."
+          "description": "conversation or coding: change only that context's involvement; without it the change applies everywhere."
         },
         "why": {
           "type": "string",
@@ -1372,6 +1372,7 @@
           "items": {
             "type": "string"
           },
+          "maxItems": 3,
           "type": "array",
           "description": "Pages this concerns, by their exomem:// ref."
         },

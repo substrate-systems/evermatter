@@ -284,8 +284,9 @@ class PublicSurface:
         """Refuse a settings operation that moved to `memory_settings`, with its mapped retry.
 
         The refusal is raised as the `memory_settings` command's own, so the retry is spelled
-        as a `memory_settings` call. A `settings.set` carrying a valid `expected_revision` seeds
-        the session guard with it, exactly as a show would have recorded it.
+        as a `memory_settings` call. A `settings.set` or `settings.clear` carrying a valid
+        `expected_revision` seeds the session guard with it, exactly as a show would have
+        recorded it.
         """
         from . import memory_settings as memory_settings_module
         from .cli_ops import OpError
@@ -299,7 +300,7 @@ class PublicSurface:
             refusal.writes = door == DOORS["write"]
             raise refusal
         retry_call = memory_settings_module.removed_op_retry(operation, arguments)
-        if operation == "settings.set":
+        if operation in ("settings.set", "settings.clear"):
             import json
 
             fields = arguments

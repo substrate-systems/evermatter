@@ -102,7 +102,10 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # `memory_settings` (add-plain-settings-tool) added 1,009 wire B and the five moved door
 # operation names left the door enums; the wire measures 34,783 B, the tool's ceiling is its
 # measured size rounded up to 10, and the total rounds the measurement up to 10.
-TOTAL_BUDGET = 34_790
+# `about`'s item bound on save_episode and the two envelope settings memory_settings gained
+# (link_suggestions, structure_suggestions) grew the wire to 34,808 B (PR #3477 review
+# follow-ups); each ceiling rounds the measurement up to 10, and so does the total.
+TOTAL_BUDGET = 34_810
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
@@ -127,7 +130,7 @@ TOOL_CEILINGS: dict[str, int] = {
     # faces.set, faces.name and faces.delete joined the write door on 2026-11-27 (add-face-search): 2,679 B.
     # `files.classify` joined the write door on 2026-11-25 (classify-sensitive-material-at-capture).
     "manage_memory": 2760,
-    "memory_settings": 1010,
+    "memory_settings": 1030,
     "query_plan_items": 1050,
     # `options` names `query`, the typed version-1 query that a derived collection also answers, added 32 B on
     # 2026-11-25 (legacy arguments on a derived collection).
@@ -135,7 +138,7 @@ TOOL_CEILINGS: dict[str, int] = {
     "read_instructions": 780,
     "read_page": 800,
     "recall_context": 2930,
-    "save_episode": 1590,
+    "save_episode": 1600,
     "save_evidence": 1650,
     "save_source": 1850,
     # `people`, the restriction to pictures of named people, took it to 1,401 B on 2026-11-27 (add-face-search).

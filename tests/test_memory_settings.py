@@ -61,7 +61,10 @@ def test_a_bare_call_shows_the_settings_and_the_state(principal, vault):
         show = _invoke(vault)
     assert show["user_summary"]
     names = [item["name"] for item in show["settings"]]
-    assert names == ["involvement", "notices", "saving_without_asking"]
+    assert names == [
+        "involvement", "notices", "saving_without_asking",
+        "link_suggestions", "structure_suggestions",
+    ]
     involvement = _setting(show, "involvement")
     assert involvement["value"] in memory_settings.INVOLVEMENT_MEANING
     assert involvement["meaning"] == memory_settings.INVOLVEMENT_MEANING[involvement["value"]]
@@ -70,6 +73,11 @@ def test_a_bare_call_shows_the_settings_and_the_state(principal, vault):
     assert _setting(show, "notices")["choices"] == memory_settings.NOTICE_MEANING
     saving = _setting(show, "saving_without_asking")
     assert saving["choices"] == memory_settings.SAVING_WITHOUT_ASKING_MEANING
+    assert _setting(show, "link_suggestions")["choices"] == memory_settings.LINK_SUGGESTIONS_MEANING
+    assert (
+        _setting(show, "structure_suggestions")["choices"]
+        == memory_settings.STRUCTURE_SUGGESTIONS_MEANING
+    )
     assert isinstance(show["state"], list)
     serialized = str(show)
     assert "revision" not in serialized and "receipt" not in serialized
@@ -189,6 +197,16 @@ def test_saving_without_asking_change_and_reset(principal, vault):
         ("manage_memory", "review.set_envelope",
          {"ref": "exomem://envelope/proactive_capture", "action": "reset"},
          {"reset": ["saving_without_asking"]}),
+        ("manage_memory", "review.set_envelope",
+         {"ref": "exomem://envelope/link_acceptance", "action": "advisory"},
+         {"change": {"link_suggestions": "advisory"}}),
+        ("manage_memory", "review.set_envelope",
+         {"ref": "exomem://envelope/structural_suggestions", "action": "reset"},
+         {"reset": ["structure_suggestions"]}),
+        # A class the tool does not carry retries as a bare memory_settings call.
+        ("manage_memory", "review.set_envelope",
+         {"ref": "exomem://envelope/disclosure", "action": "silent"},
+         {}),
     ],
 )
 def test_a_moved_operation_refuses_with_a_memory_settings_retry(
@@ -236,7 +254,7 @@ def test_a_retried_settings_set_seeds_the_guard_with_its_revision(vault, princip
                  "arguments": {"prominence": "light", "expected_revision": revision}},
                 commands.PRODUCT_COMMANDS, strict=True, passthrough=frozenset(),
             )
-    assert memory_settings.shown("session-d") == revision
+    assert memory_settings.shown("session-d") == f"rev:{revision}"
 
 
 def test_the_moved_refusal_changes_nothing(vault, principal):
@@ -250,3 +268,130 @@ def test_the_moved_refusal_changes_nothing(vault, principal):
                 commands.PRODUCT_COMMANDS, strict=True, passthrough=frozenset(),
             )
         assert prominence_preferences.inspect(vault)["revision"] == before
+
+
+def test_a_notice_change_with_no_why_records_the_person_asked(principal, vault):
+    import exomem.review_state as review_state
+
+    with request_scope(principal):
+        _invoke(vault, change={"notices": {"activation-naming": "off"}})
+    record = review_state.ReviewStateStore(vault).load()["dispositions"]["activation-naming"]
+    assert record["disposition"] == "off"
+    assert record["reason"] == "intentional"
+    assert record["why"] == "intentional: the person asked"
+
+
+def test_a_notice_change_keeps_an_existing_reason_code(principal, vault):
+    import exomem.review_state as review_state
+
+    with request_scope(principal):
+        _invoke(vault, change={"notices": {"activation-naming": "quiet"}}, why="handled: covered")
+    record = review_state.ReviewStateStore(vault).load()["dispositions"]["activation-naming"]
+    assert record["reason"] == "handled"
+    assert record["why"] == "handled: covered"
+
+
+def test_link_and_structure_suggestions_change_and_reset(principal, vault):
+    from exomem import envelope
+
+    with request_scope(principal):
+        reply = _invoke(
+            vault,
+            change={"link_suggestions": "advisory", "structure_suggestions": "off"},
+        )
+    assert _setting(reply, "link_suggestions")["value"] == "advisory"
+    assert _setting(reply, "structure_suggestions")["value"] == "off"
+    classes = envelope.resolved()["classes"]
+    assert classes["link_acceptance"]["disposition"] == "advisory"
+    assert classes["structural_suggestions"]["disposition"] == "off"
+    with request_scope(principal):
+        reply = _invoke(vault, reset=["link_suggestions", "structure_suggestions"])
+    classes = envelope.resolved()["classes"]
+    assert _setting(reply, "link_suggestions")["value"] == \
+        classes["link_acceptance"]["disposition"]
+    overrides = envelope.mode.read_config().get(envelope._CONFIG_KEY) or {}
+    assert "link_acceptance" not in overrides
+    assert "structural_suggestions" not in overrides
+    with request_scope(principal):
+        with pytest.raises(OpError) as error:
+            _invoke(vault, change={"link_suggestions": "silent"})
+    assert error.value.code == "INVALID_SETTINGS_ARGUMENTS"
+
+
+def test_a_reset_of_notices_removes_records_and_restores_shipped_defaults(principal, vault):
+    import exomem.review_state as review_state
+
+    store = review_state.ReviewStateStore(vault)
+    store.set_disposition("uncompiled_episode", "normal", why="intentional: raise it")
+    store.set_disposition("activation-naming", "quiet", why="intentional: too noisy")
+    with request_scope(principal):
+        reply = _invoke(vault, reset=["notices"])
+    payload = store.load()
+    assert payload["dispositions"] == {}
+    notices = _setting(reply, "notices")["value"]
+    # The shipped default comes back rather than an explicit `normal` record;
+    # a family at `normal` simply leaves the map.
+    assert notices["uncompiled_episode"] == "off"
+    assert "activation-naming" not in notices
+
+
+def test_a_mixed_change_validates_everything_before_writing_anything(principal, vault):
+    import exomem.review_state as review_state
+
+    with request_scope(principal):
+        with pytest.raises(OpError) as error:
+            _invoke(
+                vault,
+                change={"involvement": "light", "notices": {"no-such-family": "quiet"}},
+            )
+    assert error.value.code == "INVALID_SETTINGS_ARGUMENTS"
+    with request_scope(principal):
+        assert prominence_preferences.inspect(vault)["stored"] is None
+    assert review_state.ReviewStateStore(vault).load()["dispositions"] == {}
+
+
+def test_an_identity_change_over_a_context_override_says_so(principal, vault, monkeypatch):
+    monkeypatch.setattr("exomem.command_surface.mcp_session_id", lambda: "session-e")
+    monkeypatch.setattr("exomem.prominence._applied_context", lambda _v: "coding")
+    with request_scope(principal):
+        revision = prominence_preferences.inspect(vault)["revision"]
+        prominence_preferences.set_preference(vault, "maximal", revision, context="coding")
+        reply = _invoke(vault, change={"involvement": "light"})
+    assert reply["note"] == (
+        "Coding keeps its own setting, maximal; pass context to change it there."
+    )
+
+
+def test_a_non_involvement_change_is_stale_checked(principal, vault, monkeypatch):
+    from exomem import envelope
+
+    monkeypatch.setattr("exomem.command_surface.mcp_session_id", lambda: "session-f")
+    with request_scope(principal):
+        _invoke(vault)
+        envelope.set_disposition("link_acceptance", "off")
+        with pytest.raises(OpError) as error:
+            _invoke(vault, change={"saving_without_asking": "advisory"})
+    assert error.value.code == "SETTINGS_STALE"
+
+
+def test_a_retried_settings_clear_seeds_the_guard_with_its_revision(vault, principal, monkeypatch):
+    monkeypatch.setattr("exomem.command_surface.mcp_session_id", lambda: "session-g")
+    surface = public_surface.public_surface()
+    revision = "b" * 64
+    with request_scope(principal):
+        with pytest.raises(OpError):
+            surface.resolve(
+                "manage_memory",
+                {"operation": "settings.clear",
+                 "arguments": {"expected_revision": revision}},
+                commands.PRODUCT_COMMANDS, strict=True, passthrough=frozenset(),
+            )
+    assert memory_settings.shown("session-g") == f"rev:{revision}"
+
+
+def test_the_shown_guard_is_bounded():
+    for i in range(memory_settings._SHOWN_LIMIT + 20):
+        memory_settings.note_shown(f"s-{i}", f"fp-{i}")
+    assert len(memory_settings._SHOWN) == memory_settings._SHOWN_LIMIT
+    assert "s-0" not in memory_settings._SHOWN
+    assert "s-1030" in memory_settings._SHOWN

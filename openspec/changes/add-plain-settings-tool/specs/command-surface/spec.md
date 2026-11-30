@@ -6,7 +6,7 @@ The surface SHALL list `memory_settings`. With no arguments it SHALL return `use
 
 #### Scenario: Show
 - **WHEN** an agent calls `memory_settings` with no arguments
-- **THEN** the reply leads with `user_summary` and lists involvement, notices and saving without asking with their values and meanings
+- **THEN** the reply leads with `user_summary` and lists involvement, notices, saving without asking, link suggestions and structure suggestions with their values and meanings
 - **AND** it carries no revision hash, receipt id or protocol text
 
 #### Scenario: Change
