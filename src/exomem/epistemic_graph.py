@@ -18578,7 +18578,8 @@ def _derived_neighbour_pages(
     )
     # With planner statistics the page-key index can win and sort every mention of an Entity; this partial
     # index holds the rows of the one derived origin in neighbour order. Without it the same rows are read,
-    # only slower.
+    # only slower. The pin needs the equality form of `derived_edge_sql`: a second derived origin makes it
+    # an IN list, which the partial index does not serve, and the pinned statement fails with "no query solution".
     indexed = f" INDEXED BY {_NAME_MENTIONS_INDEX}" if direction == "inbound" and pin else ""
     seeks = [[key, *(("", 0) if row is None else row[:2])] for key, row in last.items()]
     pages: dict[str, list[tuple[Any, ...]]] = {}
