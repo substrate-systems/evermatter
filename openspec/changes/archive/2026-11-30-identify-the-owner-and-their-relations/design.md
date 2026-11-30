@@ -32,10 +32,8 @@ These facts in the current code shape this design.
   for the owner audience. It reads `relationship:` values through a
   relationship-roles registry with labels per language.
 
-The roster row that fits is "Context is wrong, bloated, stale, or missing", which
-starts with Anthropic's "Effective context engineering for AI agents" (roster
-section 2). Its point for this design: give the agent the smallest context that
-answers the turn. Here that is one identified page and its typed edges, read
+The design follows Anthropic's "Effective context engineering for AI agents":
+give the agent the smallest context that answers the turn. Here that is one identified page and its typed edges, read
 just in time, instead of free-text labels spread over every person page.
 
 ## Goals
