@@ -33,8 +33,9 @@ AGE_TAG_BYTES = 16
 AGE_HEADER_BYTES = 1024
 # The store policy's default volume fraction (D12, choice 3); cellctl may render another.
 DEFAULT_VOLUME_FRACTION = 0.25
-# A save of at most this many bytes meets the hard floor instead of the upload floor. The owner's policy
-# may set either value with `small_save_bytes` and `small_save_floor_bytes`.
+# An original of at most this many bytes meets the hard floor instead of the upload floor. The owner's policy
+# may set either value with `small_save_bytes` and `small_save_floor_bytes`. Offload writes one temporary file
+# of up to `max_temporary_bytes`, so the unset hard floor is never below that.
 DEFAULT_SMALL_SAVE_BYTES = 1024**2
 DEFAULT_SMALL_SAVE_FLOOR_BYTES = 1024**3
 UPLOAD_SPACE_BUSY = "MEDIA_SPACE_BUSY"
@@ -56,7 +57,11 @@ class UploadRoom:
         return -(-size // self.allocation_unit) * self.allocation_unit
 
     def floor_for(self, size: int) -> int:
-        """The floor that a save of ``size`` bytes meets: media keeps the upload floor, a small save never exceeds it."""
+        """The floor for an allocation whose largest original is ``size`` bytes.
+
+        Media keeps the upload floor; an original of at most ``small_save_bytes`` meets the hard floor,
+        never above the upload floor. The caller passes the largest single original, not the sum.
+        """
         return min(self.floor, self.small_save_floor) if size <= self.small_save_bytes else self.floor
 
     def require(self, needed: int, *, upload_size: int | None = None, offset: int = 0) -> None:
@@ -130,19 +135,28 @@ def _floor_policy(vault: Path) -> tuple[int, int, int] | None:
     from . import originals
 
     config = originals.configuration(vault)
-    floor = _policy_bytes(config, "upload_floor_bytes", None)
+    floor = config.get("upload_floor_bytes") if config is not None else None
     if floor is None:
         return None
-    return (floor, _policy_bytes(config, "small_save_bytes", DEFAULT_SMALL_SAVE_BYTES),
-            _policy_bytes(config, "small_save_floor_bytes", DEFAULT_SMALL_SAVE_FLOOR_BYTES))
+    if type(floor) is not int or floor < 0:
+        raise ValueError("upload_floor_bytes must be a nonnegative integer")
+    limits = hydration_limits(config)
+    hard_floor = max(DEFAULT_SMALL_SAVE_FLOOR_BYTES, 0 if limits is None else limits.temporary_bytes)
+    return (floor, _small_save_setting(config, "small_save_bytes", DEFAULT_SMALL_SAVE_BYTES),
+            _small_save_setting(config, "small_save_floor_bytes", hard_floor))
 
 
-def _policy_bytes(config: dict[str, object] | None, key: str, default: int | None) -> int | None:
-    value = config.get(key) if config is not None else None
+def _small_save_setting(config: dict[str, object], key: str, default: int) -> int:
+    """A small-save policy value, or its default when the policy sets none or an invalid one.
+
+    An invalid value never stops a save: the floor then stays at its default, and the log names the key once.
+    """
+    value = config.get(key)
     if value is None:
         return default
     if type(value) is not int or value < 0:
-        raise ValueError(f"{key} must be a nonnegative integer")
+        _warn_once(f"{key}={value!r} is not a nonnegative integer; the media floor uses {default:,}")
+        return default
     return value
 
 
@@ -428,7 +442,7 @@ def hydration_limits(config: dict[str, object]) -> HydrationLimits | None:
     """
     problem = hydration_policy_problem(config)
     if problem is not None:
-        _warn_once(problem)
+        _warn_once(f"media hydration capacity is off: {problem}")
         return None
     if config.get("max_temporary_bytes") is None:
         return None
@@ -444,9 +458,9 @@ def growth_threshold(config: dict[str, object]) -> float | None:
 
 
 @functools.cache
-def _warn_once(problem: str) -> None:
+def _warn_once(message: str) -> None:
     # Every claim reads the policy, so the cache keeps one warning per problem in each process.
-    log.warning("media hydration capacity is off: %s", problem)
+    log.warning("%s", message)
 
 
 def bounds_for(config: dict[str, object], vault: Path) -> Bounds | None:

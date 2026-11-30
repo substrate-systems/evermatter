@@ -2,7 +2,7 @@
 
 ### Requirement: Uploads keep a free-space floor on the vault disk
 
-The service SHALL apply the configured `upload_floor_bytes` to payload allocations on the vault volume. This includes multipart spools, resumable parts, final storage copies, signed-container extraction, archive members, direct preserve and hydration. Refusals SHALL report `MEDIA_SPACE_BUSY` with free space, the floor applied, the size and a retry hint. A vault without the key SHALL apply no floor. A small save meets the lower hard floor that its own requirement sets.
+The service SHALL apply the configured `upload_floor_bytes` to payload allocations on the vault volume. This includes multipart spools, resumable parts, final storage copies, signed-container extraction, archive members, direct preserve and hydration. Refusals SHALL report `MEDIA_SPACE_BUSY` with free space, the floor applied, the size and a retry hint. A vault without the key SHALL apply no floor. A small original meets the lower hard floor that its own requirement sets.
 
 #### Scenario: An upload that would cross the floor
 
@@ -18,9 +18,9 @@ The service SHALL apply the configured `upload_floor_bytes` to payload allocatio
 
 ## ADDED Requirements
 
-### Requirement: A small save meets a hard floor, not the upload floor
+### Requirement: A small original meets a hard floor, not the upload floor
 
-A save of at most `small_save_bytes` (default 1 MiB) SHALL meet only the lower of the upload floor and `small_save_floor_bytes` (default 1 GiB). Larger media SHALL keep the upload floor. A page move's own page bytes SHALL NOT count toward that size, and the move SHALL still meet the hard floor. The size is that of one original, or of the originals one commit writes. Both keys sit in the vault's media store policy.
+An allocation whose largest single original is at most `small_save_bytes` (default 1 MiB) SHALL meet only the lower of the upload floor and `small_save_floor_bytes` (default the larger of 1 GiB and `max_temporary_bytes`). A larger original SHALL keep the upload floor. This covers every metered allocation, including hydration, held uploads, client downloads and spools. An invalid value SHALL fall back to its default with one warning.
 
 #### Scenario: A small save between the two floors
 
@@ -37,7 +37,32 @@ A save of at most `small_save_bytes` (default 1 MiB) SHALL meet only the lower o
 - **WHEN** free space is below the hard floor and a 2 KB evidence original is saved
 - **THEN** it is refused with `MEDIA_SPACE_BUSY` that reports the hard floor
 
-#### Scenario: A page move between the two floors
+#### Scenario: Several small originals in one commit
 
-- **WHEN** free space is in the range between the floors and a page whose body exceeds 1 MiB is moved
-- **THEN** the move succeeds and its page bytes do not count as media
+- **WHEN** free space is between the floors and one commit writes four originals that are each under 1 MiB and together above it
+- **THEN** the commit succeeds, because the largest original chooses the floor, not the sum
+
+#### Scenario: One large original in the commit
+
+- **WHEN** free space is between the floors and a commit writes a small original and one above 1 MiB
+- **THEN** the commit is refused with `MEDIA_SPACE_BUSY` that reports the upload floor, and writes neither
+
+#### Scenario: A move of a large page
+
+- **WHEN** free space is between the floors and a page above 1 MiB is moved
+- **THEN** the move is refused with `MEDIA_SPACE_BUSY` and the page stays where it was
+
+#### Scenario: Later graph work for a large original
+
+- **WHEN** free space falls between the floors while the links to a moved original above 1 MiB resume
+- **THEN** that work waits with the reason `no_room` until the upload floor is met
+
+#### Scenario: A stream of unknown length
+
+- **WHEN** an upload of unknown length arrives with free space between the floors
+- **THEN** its first MiB meets the hard floor, and the write that passes 1 MiB meets the upload floor
+
+#### Scenario: A setting that is not a whole number
+
+- **WHEN** the policy sets `small_save_bytes` or `small_save_floor_bytes` to text, a negative number or a fraction
+- **THEN** saves use the default for that key and the log names the key once
