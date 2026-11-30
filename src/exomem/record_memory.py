@@ -288,7 +288,7 @@ def record_memory(
             return _append_creating(vault_root, values, new_collection)
         selected, result = preview.dispatch(vault_root, "records", action, values)
         if selected:
-            return structured_collections.note_assigned_id(result, action, assigned_id)
+            return _name_unapplied_rows(structured_collections.note_assigned_id(result, action, assigned_id))
         if action == "find_title":
             from .collection_store import title_lookup
 
@@ -433,7 +433,7 @@ def record_memory(
             manifest = record_governance.require_records_profile(
                 record_governance.resolve_collection_for_mutation(vault_root, collection)
             )
-            return records.bulk_upsert_records(
+            return _name_unapplied_rows(records.bulk_upsert_records(
                 vault_root,
                 manifest,
                 rows=rows,
@@ -441,7 +441,7 @@ def record_memory(
                 expected_container_hash=expected_container_hash,
                 source=source,
                 on_reject="abort" if on_reject is None else on_reject,
-            )
+            ))
         if action == "discard":
             assert collection is not None
             assert held is not None
@@ -511,6 +511,25 @@ def record_memory(
 
         refusal = route.details(error)
         raise OpError(error.code, error.message, refusal["repair"], details=refusal) from error
+
+
+def _name_unapplied_rows(result: Any) -> Any:
+    """Name the rows a bulk upsert did not apply: each rejected row, and every row of a batch that did not commit.
+
+    An unchanged row already holds its content, so it is never named.
+    """
+    from .mutation_terminal import unapplied_parts
+
+    if not isinstance(result, dict) or result.get("operation") != "bulk_upsert" or not isinstance(result.get("rows"), list):
+        return result
+    committed = result.get("committed") is True
+    # The bulk receipt protocol fixes the row outcome names compared here.
+    unapplied = unapplied_parts([
+        row["index"] for row in result["rows"]
+        if isinstance(row, Mapping) and type(row.get("index")) is int
+        and (row.get("outcome") == "rejected" or (not committed and row.get("outcome") != "unchanged"))
+    ])
+    return result if unapplied is None else {**result, "unapplied": unapplied}
 
 
 def _query_output_format(output_format: str | None) -> str | None:

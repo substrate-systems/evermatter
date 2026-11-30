@@ -96,6 +96,8 @@ RETRY_REFUSALS = ACCEPTED_REFUSALS | {  # nosemgrep: ep-word-set -- closed publi
 #: Retry outcomes whose work may still commit after the replay ends; their requeue marks the
 #: identity as reaching its commit, so a reclaim reuses it instead of replaying under a fresh one.
 UNCERTAIN_REFUSALS = frozenset(RETRY_REFUSALS - ACCEPTED_REFUSALS)
+#: An applied save whose reply names rows or files it did not apply: the save fails, with its arguments.
+INCOMPLETE_SAVE = "SAVE_INCOMPLETE"
 #: The login behind a save no longer vouches for it: the save fails, with its arguments.
 LOGIN_REVOKED = "INTAKE_LOGIN_REVOKED"
 #: The session store could not say whether the login still holds: the save waits and is retried.
@@ -1510,6 +1512,8 @@ def _apply_in_context(
         progress = _source_progress(outcome[1], busy, _RETRYING_FILE_REASON)
         if not _with_store_retry(lambda: _requeue_source_rest(vault_root, claim, progress, head_wait=head_wait)):
             _with_store_retry(lambda: _give_up_source_rest(vault_root, claim, outcome[1], busy))
+    elif outcome[0] == APPLIED and (incomplete := _incomplete_save(claim, outcome[1])) is not None:
+        _with_store_retry(lambda: _finish_failed(vault_root, claim, INCOMPLETE_SAVE, incomplete, effect_proved=True))
     elif outcome[0] == APPLIED:
         _with_store_retry(lambda: _finish_applied(vault_root, claim, outcome[1]))
         _prune_applied(vault_root)
@@ -1580,6 +1584,39 @@ def _requeue_source_rest(
     if moved and head_wait is not None:
         head_wait.follow(claim, claim.generation + 1)
     return True
+
+
+def _incomplete_save(claim: _Claim, result: Any) -> dict[str, Any] | None:
+    """The failure of an applied save whose reply names rows or files it did not apply, else None.
+
+    Such a save fails with its arguments kept; settling it `applied` would drop the content it did not save.
+    The reply's `unapplied` stays in the failure when the rest of the reply outgrows the receipt budget.
+    """
+    from .mutation_terminal import unapplied_projection
+
+    unapplied = unapplied_projection(result.get("unapplied")) if isinstance(result, Mapping) else None
+    if unapplied is None:
+        return None
+    outcome = _bounded_outcome(result, attached_source=claim.inputs is not None)
+    lost = unapplied["count"]
+    if (files := _stored_files(result)) is not None:
+        stored, total = files
+        kept = " Dismiss this receipt to free the copies it keeps." if claim.inputs is not None else ""
+        return {**outcome, "code": INCOMPLETE_SAVE,
+                "message": f"the service stored {stored} of {total} files; {lost} failed",
+                "remediation": f"Fix what each failed file's refusal names and send only those files again.{kept}",
+                "committed": stored > 0, "unapplied": unapplied}
+    rows = claim.arguments.get("rows")
+    total = len(rows) if isinstance(rows, list) else lost
+    left_out = f"{lost} of {total} rows {'was' if lost == 1 else 'were'} not saved"
+    if result.get("committed") is True:
+        return {**outcome, "code": INCOMPLETE_SAVE, "message": left_out,
+                "remediation": "Fix the rows that `unapplied` names, using each row's outcome, and send only those again.",
+                "committed": True, "unapplied": unapplied}
+    return {**outcome, "code": INCOMPLETE_SAVE, "message": f"nothing was saved; {left_out}",
+            "remediation": "Fix the rejected rows that `unapplied` names, using each row's outcome, and send the save again.",
+            "committed": result.get("committed") if type(result.get("committed")) is bool else None,
+            "unapplied": unapplied}
 
 
 def _all_source_files_failed(claim: _Claim, result: Any) -> bool:
@@ -1857,6 +1894,8 @@ def _failed_with_progress(
                        "again, and dismiss this receipt to free the copies it keeps.").strip()
     else:
         progress = _source_progress(earlier, busy, _UNCONFIRMED_FILE_REASON, write_intake_access.UNKNOWN_EFFECT)
+        # The earlier pass's `unapplied` named these files as not stored; this pass may have stored them.
+        progress.pop("unapplied", None)
         rest = "it could not confirm the rest"
         remediation = "Check the files that the service could not confirm before sending them again."
     stored, total = _stored_files(progress) or (0, 0)
@@ -1879,12 +1918,17 @@ def _bounded_outcome(result: Any, *, attached_source: bool = False) -> dict[str,
         from .write_intake_inputs import compact_source_outcome
 
         return compact_source_outcome(result)
-    # A large reply keeps its top-level scalars: the summary, state, title and ids.
-    return {
+    from .mutation_terminal import unapplied_projection
+
+    # A large reply keeps its top-level scalars (the summary, state, title and ids) and the parts it did not apply.
+    bounded = {
         key: value
         for key, value in result.items()
         if isinstance(value, (str, int, float, bool)) or value is None
     }
+    if (unapplied := unapplied_projection(result.get("unapplied"))) is not None:
+        bounded["unapplied"] = unapplied
+    return bounded
 
 
 def _finish_applied(vault_root: Path, claim: _Claim, result: Any) -> None:
@@ -3934,6 +3978,11 @@ def read(
                         else " Check the page before sending it again.")
         elif view["state"] == FAILED and row["error_code"] == write_intake_access.CONFIRMED_CLEANUP:
             summary = "Saved: the queued save was applied. Its follow-up failed."
+        elif view["state"] == FAILED and row["error_code"] == INCOMPLETE_SAVE and progress is None and details:
+            error = view.get("error") or {}
+            summary = (f"Partly saved: {error.get('message')}. Fix the rows that the refusal below names and send "
+                       "only those again." if error.get("committed") is True else
+                       "Nothing was saved. Fix the rejected rows that the refusal below names and send the save again.")
         elif view["state"] == FAILED and not details:
             summary = "The queued save failed. Its details are unavailable under the current access policy."
         if verified_at_transport:

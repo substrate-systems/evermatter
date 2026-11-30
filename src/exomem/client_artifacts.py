@@ -17,7 +17,7 @@ import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
-from functools import partial
+from functools import partial, wraps
 from pathlib import Path, PurePosixPath
 from queue import Empty, Queue
 from typing import Any
@@ -32,7 +32,7 @@ from . import (
     source_result_attribution,
 )
 from .cli_ops import OpError
-from .mutation_terminal import as_reused
+from .mutation_terminal import as_reused, unapplied_parts
 from .preserve import (
     _ADOPTION_RECEIPT_FIELD,
     _ADOPTION_RECEIPT_FIELDS,
@@ -1767,6 +1767,24 @@ def _preserve_evidence_adoption(
             _release_staged(vault_root, {selected_index: artifact}, outcomes)
 
 
+def _names_unapplied_files(batch: Callable[..., dict]) -> Callable[..., dict]:
+    """Name the files a batch reply did not apply: each failed file. A stored, replayed or unselected one is not named."""
+
+    @wraps(batch)
+    def call(*args: Any, **kwargs: Any) -> dict:
+        result = batch(*args, **kwargs)
+        files = result.get("files") if isinstance(result, dict) else None
+        if not isinstance(files, list):
+            return result
+        # The artifact receipt protocol fixes the file outcome names compared here.
+        unapplied = unapplied_parts(
+            [index for index, file in enumerate(files) if isinstance(file, Mapping) and file.get("outcome") == "failed"])
+        return result if unapplied is None else {**result, "unapplied": unapplied}
+
+    return call
+
+
+@_names_unapplied_files
 def capture_source_artifacts(
     vault_root: Path,
     *,
@@ -2216,6 +2234,7 @@ def capture_source_correction(
     )
 
 
+@_names_unapplied_files
 def preserve_artifacts(
     vault_root: Path,
     *,

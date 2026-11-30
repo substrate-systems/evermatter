@@ -36,7 +36,7 @@ The service SHALL persist a covered save and all inputs needed to resume it befo
 
 ### Requirement: The same receipt resolves to one terminal outcome
 
-The service SHALL settle each accepted reference as committed or failed with a reason. It SHALL treat unsettled commit evidence as unknown and never replay it automatically. A matching resend within the retry window SHALL return the same reference, including when it failed. The service SHALL verify current authority at receipt lookup and before application.
+The service SHALL settle each accepted reference as committed or failed with a reason. It SHALL treat unsettled commit evidence as unknown and never replay it automatically. A matching resend within the retry window SHALL return the same reference, including when it failed. The service SHALL verify current authority at receipt lookup and before application. A save whose reply names rows or files that it did not apply SHALL settle failed with its arguments kept, never applied.
 
 #### Scenario: The serving process exits before it responds
 
@@ -61,6 +61,13 @@ The service SHALL settle each accepted reference as committed or failed with a r
 
 - **WHEN** a matching save already has an outcome or an active claim under the previous version
 - **THEN** the new version returns that outcome or claim state without accepting the same save again
+
+#### Scenario: A save that applies only part of its content settles failed
+
+- **WHEN** a queued `bulk_upsert` skips a rejected row, or stops at one under the default `abort`, or a queued file batch stores some files and fails others
+- **THEN** its reply carries `unapplied` with the count and request positions of each row or file it did not apply, and the inline reply carries the same key
+- **AND** the receipt settles failed with `SAVE_INCOMPLETE`, says whether the rest was saved, and keeps the save's arguments
+- **AND** the failure keeps `unapplied` when the rest of the reply exceeds the receipt's outcome budget
 
 #### Scenario: An earlier dispatcher can still execute the original write
 
@@ -305,6 +312,18 @@ One drainer in the serving process SHALL apply queued saves in acceptance order,
 - **THEN** the edit is applied after the create
 - **AND** if the create gives up at the end of the head wait, the edit runs next and fails with its ordinary missing-page refusal, which is not queued again
 
+#### Scenario: A save whose prepared basis moved is retried
+
+- **WHEN** another write or a native edit changes a Records collection after a queued save prepared against it and before it commits
+- **THEN** the replay refuses with `COLLECTION_STORE_BASIS_MOVED` and `committed: false`, a contention refusal
+- **AND** the save stays queued and applies on a later attempt
+
+#### Scenario: A save whose request or store changed stays final
+
+- **WHEN** a queued save's replay finds that its request or the store instance it read changed
+- **THEN** the replay refuses with `COLLECTION_STORE_INPUT_CHANGED`
+- **AND** the save settles failed instead of being retried
+
 #### Scenario: A save behind queued saves gets its receipt at once
 
 - **WHEN** saves are queued and not yet applied
@@ -314,7 +333,7 @@ One drainer in the serving process SHALL apply queued saves in acceptance order,
 
 ### Requirement: Only eligible saves are accepted
 
-A save SHALL be accepted only when the intake is enabled, its drainer runs in the same process, the registry marks the command and operation as queueable, the caller is the owner without a delegated session, the request has a key, and its arguments fit within 4 MiB. The contention path requires `MUTATION_BUSY`, `MUTATION_WARMING` or `COLLECTION_STORE_BUSY` with `committed: false`. Ineligible saves SHALL keep the existing `MUTATION_BUSY` contract.
+A save SHALL be accepted only when the intake is enabled, its drainer runs in the same process, the registry marks the command and operation as queueable, the caller is the owner without a delegated session, the request has a key, and its arguments fit within 4 MiB. The contention path requires `MUTATION_BUSY`, `MUTATION_WARMING`, `COLLECTION_STORE_BUSY` or `COLLECTION_STORE_BASIS_MOVED` with `committed: false`. Ineligible saves SHALL keep the existing `MUTATION_BUSY` contract.
 
 #### Scenario: An ineligible write keeps the busy refusal
 
