@@ -114,6 +114,8 @@ def metadata(packet: dict[str, Any]) -> dict[str, Any]:
                                   for link in item["links"]]
             if item.get("links_omitted"):
                 route["links_omitted"] = item["links_omitted"]
+            if item.get("links_truncated"):
+                route["links_truncated"] = True
         return recorded
 
     return {

@@ -4084,7 +4084,7 @@ def test_restricted_neighbours_keep_a_name_mention_beside_withheld_homonyms(vaul
             visible = egress.visible_page_filter(vault)
             return [
                 (n.other_rel, n.relation_type, n.direction)
-                for n in index.neighbors_for([note], keep=visible, derived=True)
+                for n in index.neighbors_for([note], keep=visible, derived_per_seed=4)
             ]
 
     alone = neighbours()
@@ -4174,7 +4174,7 @@ def test_a_link_to_an_entity_keeps_its_name_unmentioned_beside_a_withheld_homony
             visible = egress.visible_page_filter(vault)
             neighbours = sorted(
                 (n.other_rel, n.relation_type, n.direction)
-                for n in index.neighbors_for([note], keep=visible, derived=True)
+                for n in index.neighbors_for([note], keep=visible, derived_per_seed=4)
             )
         return neighbours, _inbound(vault, entity, _external())
 

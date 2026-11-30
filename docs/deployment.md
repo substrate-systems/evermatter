@@ -1513,7 +1513,8 @@ neighborhoods. These leads require source reads before the client uses them as
 facts or ongoing intentions. A lead for an unrestricted caller also lists up to
 five outbound links (relation, the edge's origin, target ref and title), typed
 relations first, with `links_omitted` counting the rest; the client chooses which
-to read. The origin `name_mention` marks a connection derived from an Entity's
+to read. `links_truncated: true` says the lead has more connections derived from
+Entity names than the graph read, so `links_omitted` is a floor. The origin `name_mention` marks a connection derived from an Entity's
 name, not one that a page wrote. The retrieve hook renders each lead's links on
 one line under the lead, with titles quoted, and drops those lines before any lead
 or method line when its cap is tight. An incomplete

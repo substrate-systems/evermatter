@@ -10850,7 +10850,8 @@ class EpistemicGraphIndex:
         resolver: vault_module.WikilinkResolver | None = None,
         refuse_unavailable: bool = False,
         unread: set[str] | None = None,
-        derived: bool = False,
+        derived_per_seed: int = 0,
+        truncated: set[str] | None = None,
     ) -> list[GraphNeighbor]:
         """Typed edges touching `seeds` in both directions, batched over SQL.
 
@@ -10886,9 +10887,14 @@ class EpistemicGraphIndex:
         therefore be missing from the neighbours returned.
 
         Edges derived from the Entity names (`relation_registry.DERIVED_ORIGINS`)
-        join only when `derived` is set. Find ranking, find's graph hits and
-        referent corroboration read only what pages wrote, so they keep the
-        default; a reader that serves each edge with its origin sets it.
+        join only when `derived_per_seed` is positive, and then at most that many
+        per seed and direction, the first in the order above. An Entity named in
+        many pages has a mention fan-in that grows with the vault, so the read
+        fetches only that many and serves no more. `truncated`, when given,
+        receives each seed whose derived edges went past the bound. Find ranking,
+        find's graph hits and referent corroboration read only what pages wrote,
+        so they keep the default; a reader that serves each edge with its origin
+        asks for as many as it can serve.
         """
         if not seeds:
             return []
@@ -10926,9 +10932,9 @@ class EpistemicGraphIndex:
                 return []
             keys = list(seed_rel_by_key)
             key_placeholders = ",".join("?" for _ in keys)
-            # This clause only spares the fetch. The check below holds for every row served, a row
+            # These reads only bound the fetch. The checks below hold for every row served, a row
             # that the reader's view re-derived too.
-            written = "" if derived else f" AND NOT {derived_edge_sql('e')}"
+            written = f" AND NOT {derived_edge_sql('e')}"
             batches = {
                 "outbound": conn.execute(
                     f"SELECT e.source_path, e.rowid, e.src_key, n.path, {EDGE_COLUMNS} "
@@ -10943,6 +10949,38 @@ class EpistemicGraphIndex:
                     keys,
                 ).fetchall(),
             }
+            if derived_per_seed > 0:
+                pages = sorted(set(seed_rel_by_key.values()))
+                # One more than the bound tells a seed that went past it. A page derives its own
+                # outbound edges, and an inbound one lands on the seed's page key, so each read
+                # seeks one index range per seed in neighbour order and stops at the bound.
+                outbound = conn.execute(
+                    f"SELECT e.source_path, e.rowid, e.src_key, n.path, {EDGE_COLUMNS} "
+                    "FROM json_each(?) seed JOIN graph_edges e ON e.rowid IN ("
+                    f"SELECT d.rowid FROM graph_edges d WHERE d.source_path = seed.value AND {derived_edge_sql('d')} "
+                    "ORDER BY d.rowid LIMIT ?) "
+                    "JOIN graph_nodes n ON n.node_key = e.dst_key",
+                    (json.dumps(pages), derived_per_seed + 1),
+                ).fetchall()
+                inbound = conn.execute(
+                    f"SELECT e.source_path, e.rowid, e.dst_key, n.path, {EDGE_COLUMNS} "
+                    "FROM json_each(?) seed JOIN graph_edges e ON e.rowid IN ("
+                    f"SELECT d.rowid FROM graph_edges d WHERE d.dst_page_key = seed.value AND {derived_edge_sql('d')} "
+                    "ORDER BY d.source_path, d.rowid LIMIT ?) "
+                    "JOIN graph_nodes n ON n.node_key = e.src_key",
+                    (json.dumps([_file_key(page) for page in pages]), derived_per_seed + 1),
+                ).fetchall()
+                if truncated is not None:
+                    for reached in (
+                        Counter(row[0] for row in outbound),
+                        Counter(seed_rel_by_key.get(row[2]) for row in inbound),
+                    ):
+                        truncated.update(
+                            str(page) for page, count in reached.items()
+                            if page is not None and count > derived_per_seed
+                        )
+                batches["outbound"].extend(outbound)
+                batches["inbound"].extend(inbound)
             # `reads_placeholders=False` is safe only because every caller
             # drops a neighbour outside the reader's view before using it:
             # `find_candidates` drops each row whose other end is outside
@@ -10957,10 +10995,12 @@ class EpistemicGraphIndex:
             positioned = _neighbor_rows(
                 None if keep is None else view, seed_rel_by_key, batches
             )
+            derived_served: Counter[tuple[str, str]] = Counter()
             # Each edge takes its authoring page's selected meaning before its
             # behaviours are read; a candidate no page emits is no neighbour.
             for direction, batch in positioned.items():
-                for position, seed_key, other_path, stored in batch:
+                # In neighbour order, so the derived bound keeps the first edges.
+                for position, seed_key, other_path, stored in sorted(batch, key=lambda row: row[0]):
                     seed_rel = seed_rel_by_key.get(seed_key)
                     if (
                         seed_rel is None
@@ -10970,10 +11010,14 @@ class EpistemicGraphIndex:
                     ):
                         continue
                     edge = view.edge(stored)
-                    if edge is None or (
-                        not derived and edge.get("origin") in relation_registry.DERIVED_ORIGINS
-                    ):
+                    if edge is None:
                         continue
+                    if edge.get("origin") in relation_registry.DERIVED_ORIGINS:
+                        derived_served[seed_rel, direction] += 1
+                        if derived_served[seed_rel, direction] > derived_per_seed:
+                            if derived_per_seed > 0 and truncated is not None:
+                                truncated.add(seed_rel)
+                            continue
                     relation_type = edge.get("relation_type")
                     authored = view.registry_for(str(edge.get("source_path") or ""))
                     definition = authored.definition(str(relation_type or ""))
@@ -12794,8 +12838,11 @@ EDGE_COLUMNS = edge_columns()
 def derived_edge_sql(alias: str = "e") -> str:
     """SQL that is true for an edge derived from the vault's Entity names, not written in its page."""
     # The derived origins are closed, schema-checked identifiers, so they can be quoted inline.
-    origins = ", ".join(f"'{origin}'" for origin in sorted(relation_registry.DERIVED_ORIGINS))
-    return f"{alias}.origin IN ({origins})"
+    origins = sorted(relation_registry.DERIVED_ORIGINS)
+    if len(origins) == 1:
+        # SQLite uses the partial index `idx_graph_name_mentions` for an equality, never for an IN list.
+        return f"{alias}.origin = '{origins[0]}'"
+    return f"{alias}.origin IN ({', '.join(f'{origin!r}' for origin in origins)})"
 
 
 def _relation_meaning(

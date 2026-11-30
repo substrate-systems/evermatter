@@ -2559,8 +2559,12 @@ def _task_link_line(item: dict, carried_ref: str) -> str:
         + (f": {link['why']}" if link.get("why") else "")
         for link in links
     )
-    omitted = item.get("links_omitted")
-    more = f" (+{omitted} more)" if type(omitted) is int and omitted > 0 else ""
+    omitted = item.get("links_omitted") if type(item.get("links_omitted")) is int else 0
+    # A truncated lead has more connections than the graph read, so its count is a floor.
+    if item.get("links_truncated") is True:
+        more = f" (+{omitted} or more)" if omitted > 0 else " (more not read)"
+    else:
+        more = f" (+{omitted} more)" if omitted > 0 else ""
     origin = f" from [{carried_ref}]" if carried_ref else ""
     # Collapsed like `_packet_line`: no field can end this line early and start another.
     return "  " + " ".join(f"links{origin}: {listed}{more}".split())

@@ -84,11 +84,18 @@ The `orphan_entity` audit SHALL count only body and frontmatter wikilinks as inb
 ### Requirement: Deriving mentions stays cheap
 
 The derivation SHALL read the Entity names as one input built once per pass or commit, with no model call. Deriving a page SHALL read no other page; a name walk step SHALL read only the candidate pages it checks, within its bound.
+A recall connections read SHALL fetch at most a bound of derived edges per seed and direction that follows from the connections it serves, the first in neighbour order. A task lead whose derived edges pass that bound SHALL say that its omitted count is a floor.
 
 #### Scenario: A page derives from its own bytes and the name index
 
 - **WHEN** a page's graph rows derive
 - **THEN** the derivation reads that page and the shared Entity name index, and no other page
+
+#### Scenario: An Entity named in many pages costs its connections read a bounded share
+
+- **WHEN** an Entity that thousands of pages name is a seed of a recall connections read
+- **THEN** the read fetches no more of its derived edges than the bound, and serves from those
+- **AND** a task lead that went past the bound carries `links_truncated: true` beside its omitted count
 
 ### Requirement: A derived mention discloses no more than a shared name
 

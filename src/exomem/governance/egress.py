@@ -4579,7 +4579,7 @@ def guard_working_set(
             )
 
     task_connections = any(
-        item.get("links") or item.get("links_omitted")
+        item.get("links") or item.get("links_omitted") or item.get("links_truncated")
         for item in (guarded.get("task_context") or {}).get("candidates", ())
     )
     if profile_order_requires_full_source or task_connections or working_set.packet_has_graph_quotes(guarded):

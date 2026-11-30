@@ -288,6 +288,42 @@ def test_a_served_connection_names_the_origin_of_its_edge(vault: Path) -> None:
     }
 
 
+def test_an_entity_named_in_many_pages_reads_a_bounded_share_of_its_mentions(
+    vault: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each page that names an Entity derives a mention, so an Entity's fan-in grows with the vault.
+    Its connections read fetched every mention to serve one, and counted the rest as if it had read them all."""
+    entity = "Knowledge Base/Entities/Libraries/Harbour Crane Registry.md"
+    _write(vault, entity, (
+        "---\ntitle: Harbour Crane Registry\ntype: entity\nentity_type: library\nstatus: active\n---\n\n"
+        "The registry of harbour cranes.\n"
+    ))
+    for number in range(30):
+        _page(vault, f"crane-log-{number:02}", body="The Harbour Crane Registry lists the heavy lifts.\n")
+    catalogue = _built(vault)
+    by_path = {entry.path: entry for entry in catalogue.task_entries() if entry.path}
+    catalogue.close()
+    epistemic_graph.EpistemicGraphIndex(vault).rebuild_all()
+    read: list[int] = []
+    neighbors_for = epistemic_graph.EpistemicGraphIndex.neighbors_for
+
+    def counted(self, *args, **kwargs):
+        neighbours = neighbors_for(self, *args, **kwargs)
+        read.append(len(neighbours))
+        return neighbours
+
+    monkeypatch.setattr(epistemic_graph.EpistemicGraphIndex, "neighbors_for", counted)
+
+    with request_scope(owner_principal(surface="library")):
+        served = working_set.read_connections(vault, [entity], by_path=by_path, visible=None, per_seed=1)
+        assert read == [epistemic_graph.EDGE_INSPECTION_MULTIPLIER]
+        listed, omitted = served[entity]
+        assert (len(listed), omitted) == (1, epistemic_graph.EDGE_INSPECTION_MULTIPLIER - 1)
+        truncated: set[str] = set()
+        working_set.read_connections(vault, [entity], by_path=by_path, visible=None, per_seed=1, truncated=truncated)
+    assert truncated == {entity}
+
+
 def test_recall_profile_neighbourhood_includes_plain_links(vault: Path) -> None:
     """Under `recall` an anchor's `links_to` neighbour joins the graph neighbourhood the unit lanes read."""
     anchor = _page(vault, "Harbour Crane", body=(

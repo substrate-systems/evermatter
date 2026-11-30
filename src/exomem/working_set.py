@@ -1781,12 +1781,13 @@ def attach_task_links(
     if budget_exhausted("working_set.task_context_links"):
         return ["budget"]
     unread: set[str] = set()
+    truncated: set[str] = set()
     try:
         with find_types.timing_span(timings, "working_set.task_context_links"):
             links = read_connections(
                 vault_root, [c["source_ref"] for c in candidates],
                 by_path=link_targets, visible=caller.visible, per_seed=TASK_LINKS_PER_CANDIDATE,
-                defer_why=True, purpose=caller.purpose, unread=unread,
+                defer_why=True, purpose=caller.purpose, unread=unread, truncated=truncated,
             )
     except Exception:  # noqa: BLE001 - an unavailable graph does not discard independent recall
         log.debug("task-context links unavailable", exc_info=True)
@@ -1809,6 +1810,9 @@ def attach_task_links(
             ]
         if omitted:
             candidate["links_omitted"] = omitted
+        if candidate["source_ref"] in truncated:
+            # More connections exist than the graph read, so the count above is a floor.
+            candidate["links_truncated"] = True
     # The links read stand; a page the graph could not interpret may author one more, so the lane is not the whole.
     return ["lane_failed"] if unread else []
 
@@ -2048,11 +2052,14 @@ def read_connections(
     purpose: str | None = None,
     quote_prose: bool | None = None,
     unread: set[str] | None = None,
+    truncated: set[str] | None = None,
 ) -> dict[str, tuple[list[Connection], int]] | None:
     """Each seed's ranked connections, `{seed: (served[:per_seed], omitted count)}`; None while the graph cannot answer.
 
     `unread`, when given, receives the admitted pages whose selected interpretation the graph could not read for
     this lookup: an edge such a page authors may be missing from the connections served.
+    `truncated`, when given, receives the seeds whose connections derived from Entity names went past the read's
+    bound: their omitted count covers only the connections read, and more exist.
 
     One batched read of the graph owner's neighbour API in BOTH directions, so the
     edge store stays its own. A connection lists the relation, the direction, the
@@ -2090,8 +2097,11 @@ def read_connections(
     ranked: dict[str, dict[str, tuple[int, int, int, Connection]]] = {}
     try:
         # Recall serves the edges derived from Entity names too; ranking reads only closed registry attributes.
+        # An Entity's mention fan-in grows with the vault, so the read takes a bounded share of it, with room
+        # for the edges that the caller's view or catalogue then drops.
         neighbors = index.neighbors_for(
-            list(seeds), keep=visible, refuse_unavailable=True, unread=unread, derived=True,
+            list(seeds), keep=visible, refuse_unavailable=True, unread=unread,
+            derived_per_seed=per_seed * epistemic_graph.EDGE_INSPECTION_MULTIPLIER, truncated=truncated,
         )
     except epistemic_graph.GraphSnapshotUnavailable:
         # The availability check passed, then the snapshot refused: the graph cannot answer, as when it is unavailable.
