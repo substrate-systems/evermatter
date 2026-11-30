@@ -938,6 +938,25 @@ def test_a_move_of_a_markdown_page_to_a_name_the_store_holds_as_a_binary_refuses
     assert read.page_exists(served, "Knowledge Base/Notes/Gamma Text.md")
 
 
+def test_a_folder_trash_of_a_reserved_folder_refuses_as_file_mode_does(served, writer):
+    """A folder trash that moves a subsystem's pages to the trash because every one of them is
+    Markdown, where file mode refuses the folder as reserved."""
+    page = "Knowledge Base/_compiled/Summary.md"
+    write.commit(
+        writer, write.StoreChange(write.Origin.GOVERNED, "reserved", puts=(write.PagePut(page, b"# S\n"),))
+    )
+    before, start = tree(served), revision(served)
+
+    with pytest.raises(delete_directory.DeleteDirectoryError) as refused:
+        delete_directory.delete_directory(
+            served, path="Knowledge Base/_compiled", confirm=True, recursive=True
+        )
+
+    assert refused.value.code == "RESERVED_PATH"
+    assert revision(served) == start and tree(served) == before
+    assert read.page_exists(served, page)
+
+
 def test_a_folder_trash_that_holds_an_overlay_file_refuses_before_its_commit_and_works_after_the_file_goes(
     served, writer
 ):

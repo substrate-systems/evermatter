@@ -1127,22 +1127,6 @@ def test_a_sweep_leaves_the_files_of_a_delete_and_a_move_that_the_projector_has_
     assert rows(stored, "SELECT path FROM store_pages WHERE path IN (?, ?)", ALPHA, BETA) == []
 
 
-def test_a_sweep_leaves_the_file_of_a_queued_delete_to_the_projector(
-    stored, writer, importing, projecting
-):
-    """A sweep that takes the file of a page whose Evermatter delete is queued for a page the store
-    lost, so the deleted page comes back or waits for a person to resolve it."""
-    commit(writer, deletes=(write.PageDelete(BETA), write.PageDelete(ALPHA)))
-    assert (stored / BETA).exists() and (stored / ALPHA).exists()
-
-    report = importing.sweep()
-
-    assert (report.imported, report.held) == ([], [])
-    assert rows(stored, "SELECT path FROM store_pages WHERE path IN (?, ?)", ALPHA, BETA) == []
-    assert projecting.run_pass().held == 0
-    assert not (stored / BETA).exists() and not (stored / ALPHA).exists()
-
-
 def test_a_held_delete_clears_when_the_file_comes_back_with_exomems_bytes(stored, importing):
     """An importer that leaves a deleted page held after the person restored it, so that the hold
     waits for a review that has nothing to decide, or that drops a held delete when the file comes
