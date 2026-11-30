@@ -225,6 +225,8 @@ _COMPAT_NEXT_ACTION = {'ambiguous': 'These candidates need a choice. Call `recal
  'method_selected': 'A saved skill or collection fits this turn: follow the contract in the '
                     'methods the recall returned where it fits, within existing authority. Use '
                     '`read_page` on its read ref first when the contract is cut.',
+ 'refresh_cut': 'Recall ran out of time again. Use `search_memory` for what you need instead of '
+                'recalling again.',
  'related': 'Related pages (not loaded). Use `read_page` to read a relevant ref before relying on '
             'it.',
  'review_due': 'Apply the served stance with its review caveat; its check date has passed, so '
@@ -237,7 +239,9 @@ _COMPAT_NEXT_ACTION = {'ambiguous': 'These candidates need a choice. Call `recal
  'slice_empty': 'Map and slice cover compiled material only. Use `search_memory` for captured '
                 'Sources; an empty slice is not proof of absence.',
  'task_read': 'Use `read_page` to open a read ref from the task context before relying on it. Read '
-              'its scope and exclusions before applying it within existing authority.'}
+              'its scope and exclusions before applying it within existing authority.',
+ 'task_refresh': 'Recall ran out of time before it finished its context. Call `recall_context` '
+                 'again with the same turn and `trigger` set to `task_refresh`.'}
 KIND_SKILL = 'skill'
 
 

@@ -1250,7 +1250,7 @@
         },
         "trigger": {
           "default": "user_turn",
-          "description": "task_refresh when the subject changed without a new message: same turn, new subject in conversation.focus.",
+          "description": "task_refresh when the subject changed without a new message, or when next_action asks for it: same turn, the subject in conversation.focus.",
           "enum": [
             "user_turn",
             "task_refresh"
