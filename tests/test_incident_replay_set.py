@@ -231,6 +231,12 @@ def test_admission_line_rules() -> None:
     # open: two failures admit a known-open incident.
     assert admission.check_line(_line("open", arms={"main": {"failed": 2}}), ids, {}) is None
     assert admission.check_line(_line("open", arms={"main": {"failed": 1}}), ids, {})
+    # with more repeats both kinds can reach two: the majority decides, and a tie admits nothing.
+    split = {"main": {"passed": 2, "failed": 3}}
+    assert admission.check_line(_line("regression", repeats=5, arms=split), ids, {})
+    assert admission.check_line(_line("open", repeats=5, arms=split), ids, {}) is None
+    tie = {"main": {"passed": 2, "failed": 2}}
+    assert admission.check_line(_line("open", repeats=4, arms=tie), ids, {})
     # a state line counts exactly one arm, and no counted arm may be dirty.
     assert admission.check_line(
         _line("regression", arms={"a": {"passed": 3}, "b": {"passed": 3}}), ids, {}
@@ -334,6 +340,23 @@ def test_a_fix_run_on_a_different_model_is_refused_before_sessions(
                 str(tmp_path / "run"),
             ]
         )
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [["--surface", "mcp"], ["--max-turns", "99"], ["--arm-env", "main=EXOMEM_DISABLE_GRAPH_INDEX=1"], ["--repeats", "2"]],
+)
+def test_an_admission_run_refuses_conditions_its_line_cannot_record(tmp_path: Path, extra: list[str]) -> None:
+    # The line records only client and model, so a changed surface, setting or turn cap would
+    # admit evidence under conditions the record hides. Each refusal comes before any session.
+    arm = tmp_path / "arm"
+    (arm / "src" / "exomem").mkdir(parents=True)
+    (arm / "plugins" / "claude-code").mkdir(parents=True)
+    case = incidents.load_cases(None)[0]["id"]
+    argv = ["--admit", "state", "--arm", f"main={arm}", "--case", case, "--run-root", str(tmp_path / "run"), *extra]
+    with pytest.raises(SystemExit, match="admission run"):
+        incidents.main(argv)
+    assert not (tmp_path / "run").exists()
 
 
 def test_a_fix_run_preflights_its_two_arms(tmp_path: Path) -> None:

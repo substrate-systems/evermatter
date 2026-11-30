@@ -325,7 +325,8 @@ CASE_KEYS = {
 def validate_case(case: dict) -> None:
     """Refuse a case that could pass or fail on nothing, before any session starts."""
     # A misspelled or misplaced key (a top-level `judge` where `pass.judge` is meant) would sit unread.
-    # `incident` (the file's line) and `seed_dirs` (the resolved `seed_dir`) are added before validation.
+    # `incident` (the file's line) and `seed_dirs` (the resolved `seed_dir`) are added before validation; `digest`
+    # is added after it, and is accepted so that a loaded case validates again.
     unknown_keys = set(case) - CASE_KEYS - {"incident", "seed_dirs", "digest"}
     if unknown_keys:
         raise SystemExit(
@@ -2506,8 +2507,6 @@ def main(argv: list[str] | None = None) -> None:
         help=f"default: {INCIDENT_MAX_TURNS} (claude), {openai_actor.MAX_TURNS} (openai)",
     )
     parser.add_argument("--run-root", type=Path, required=True)
-    # A held-out set lives outside the repository, so no prompt, fixture or iterating session sees it.
-    parser.add_argument("--cases-dir", type=Path, default=None, help="directory of case files")
     parser.add_argument(
         "--admit",
         choices=("state", "fix"),
@@ -2525,10 +2524,10 @@ def main(argv: list[str] | None = None) -> None:
         ):
             raise SystemExit(f"--arm {name}: {path} holds no src/exomem and plugins/claude-code")
     arm_envs = parse_arm_env(args.arm_env, arms)
-    cases = load_cases(args.case, args.cases_dir)
+    cases = load_cases(args.case)
     case_ids = {case["id"] for case in cases}
     admitted_lines = admission.load_admissions(
-        case_ids={case["id"] for case in load_cases(None, args.cases_dir)}
+        case_ids={case["id"] for case in load_cases(None)}
     )
     admitted = admission.admitted_digests(admitted_lines)
     admitted_models = {
@@ -2536,6 +2535,13 @@ def main(argv: list[str] | None = None) -> None:
         for line in admitted_lines
         if line["run"] == "admission"
     }
+    if args.surface != "full":
+        # The skills-only and OpenAI actors serve their own fixed surface: refuse rather than skip.
+        other = sorted(
+            {args.actor or case.get("client", "claude") for case in cases} - set(SURFACE_ACTORS)
+        )
+        if other:
+            raise SystemExit(f"--surface {args.surface} reaches only {SURFACE_ACTORS}, not {other}")
     if not args.admit:
         # The replay set is its admission record: a case whose digest no line admits has never run.
         unadmitted = [case["id"] for case in cases if case["digest"] not in admitted]
@@ -2544,6 +2550,14 @@ def main(argv: list[str] | None = None) -> None:
                 f"cases {unadmitted} are not in the admission record; "
                 "rerun with --admit and commit the line it prints"
             )
+    elif args.surface != "full" or args.arm_env or args.max_turns:
+        # An admission line records the client and model only, so its evidence must come from
+        # the shipped client with its default settings and turn limit.
+        raise SystemExit(
+            "an admission run plays the shipped client: drop --surface, --arm-env and --max-turns"
+        )
+    elif args.repeats < 3:
+        raise SystemExit(f"--repeats {args.repeats}: an admission run needs at least three")
     elif args.admit == "state" and len(arms) != 1:
         # A state line is admitted on the current product: one arm, the checkout under test.
         raise SystemExit("--admit state runs on the one arm that is the current product")
@@ -2670,9 +2684,9 @@ def main(argv: list[str] | None = None) -> None:
                 counts = tally.get((case["id"], arm_name), Counter())
                 if counts[None] >= 2:
                     kind = None
-                elif counts[True] >= 2:
+                elif counts[True] >= 2 and counts[True] > counts[False]:
                     kind = "regression"
-                elif counts[False] >= 2:
+                elif counts[False] >= 2 and counts[False] > counts[True]:
                     kind = "open"
                 else:
                     kind = None

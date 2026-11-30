@@ -102,22 +102,17 @@ A change replays the cases it can reach, under the eval-loop's selection, failur
 
 The targeted cases need three repeats on both arms, because the admission line shows at least two of three failing without the fix and at least two of three passing with it. A case that differs between the arms on one repeat is rerun with more repeats before the merge. The release run plays the whole set once on the release candidate, and reruns its failures.
 
-Session cost comes from two samples:
+A run's size is its session count, and its cost follows from the model and the client class. These are the typical sizes:
 
-- The session-close engine, which played the external cases: 88 sessions on 2026-11-27 cost a median of $0.18 of notional subscription usage each, with a maximum of $0.32 (`cost_usd` in `/var/tmp/exomem-skills-proof/**/runs.jsonl`).
-- The incident runner, which plays the 35 existing cases: 209 sessions cost a median of $0.075, with a maximum of $0.37 (`notional_usd` in `/var/tmp/exomem-outcome-evals/runs/incidents-*/results.jsonl`).
+| Run | Sessions |
+|---|---|
+| A fix with three targeted cases and no text change | 18 |
+| A change to the shipped skills, which nearly every case loads, plus three targeted cases | about 126 |
+| A change to one workflow skill that only some client classes load, plus three targeted cases | about 68 |
+| A model or judge change, every case on two arms | 108 |
+| The release run | 54 |
 
-Nothing was billed in either sample. At the higher median, these are the typical costs:
-
-| Run | Sessions | Notional cost |
-|---|---|---|
-| A fix with three targeted cases and no text change | 18 | about $3 |
-| A change to the shipped skills, which nearly every case loads, plus three targeted cases | about 126 | about $23 |
-| A change to one workflow skill that only some client classes load, plus three targeted cases | about 68 | about $12 |
-| A model or judge change, every case on two arms | 108 | about $20 |
-| The release run | 54 | about $10 |
-
-Runs with the `openai` actor are metered and need agreement before they run.
+The author states a run's cost before starting it, as the runner's README asks. Runs with the `openai` actor are metered and need agreement before they run.
 
 ## Risks
 

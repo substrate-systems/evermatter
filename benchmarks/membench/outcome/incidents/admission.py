@@ -99,13 +99,14 @@ def check_line(line: dict, case_ids: set[str], admitted: dict[str, str | None]) 
         (name,) = arms
         if repeats < 3:
             return f"repeats {repeats}: a {kind} case needs at least three"
-        wanted = "passed" if kind == "regression" else "failed"
+        wanted, other = ("passed", "failed") if kind == "regression" else ("failed", "passed")
         got = count(name, wanted)
-        return (
-            None
-            if got >= 2
-            else f"only {got} {wanted} on {name!r}: a {kind} case needs two of three"
-        )
+        if got < 2:
+            return f"only {got} {wanted} on {name!r}: a {kind} case needs two of three"
+        # With more than three repeats both kinds could reach two: the majority decides.
+        if got <= count(name, other):
+            return f"{got} {wanted} against {count(name, other)} {other} on {name!r}: too close, rerun"
+        return None
     if kind == "fix":
         if repeats < 3:
             return f"repeats {repeats}: a fix line needs at least three"
