@@ -3908,6 +3908,14 @@ def read(
             summary = (f"Partly saved: {progress[0]} of {progress[1]} files are stored. "
                        "Send the failed files again; dismiss this receipt to free the copies it keeps.")
         outcome = view.get("outcome")
+        if view["state"] == APPLIED and isinstance(outcome, dict) and outcome.get("warnings"):
+            from .collection_store.link_values import unresolved_fields
+
+            # The agent repeats the lead to the user, so a link value that reads will not show comes first.
+            if unresolved := unresolved_fields(outcome["warnings"]):
+                summary = f"Saved. {unresolved[0]} names no page yet, so reads will not show it until that page exists."
+                if len(unresolved) > 1:
+                    summary += " Its outcome lists the other link values like it."
         if view["state"] == APPLIED and isinstance(outcome, dict) and outcome.get("mutated") is False:
             summary = "The queued save completed without making a new change. Check its result below."
             if outcome.get("capture_outcome") == "reused":

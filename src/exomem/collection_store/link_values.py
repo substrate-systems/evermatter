@@ -13,6 +13,7 @@ builds one; with none to borrow it walks the vault within its own bounds, as a r
 
 from __future__ import annotations
 
+import ast
 from collections.abc import Mapping
 from itertools import islice
 from typing import Any
@@ -135,6 +136,29 @@ def with_notes(result: dict[str, Any], *requests: Mapping[str, Any]) -> dict[str
         if notes.get("warnings"):
             merged["warnings"] = [*merged.get("warnings", ()), *notes["warnings"]]
     return merged
+
+
+def unresolved_fields(warnings: object) -> list[str]:
+    """The field of each value that `_warning` reported as naming no page, in the order of a reply's warnings.
+
+    Such a value is stored as written, but a read does not show it until a page with that name exists.
+    """
+    prefix = f"{UNRESOLVED}: field "
+    fields: list[str] = []
+    for warning in warnings if isinstance(warnings, (list, tuple)) else ():
+        if not isinstance(warning, str) or not warning.startswith(prefix):
+            continue
+        rest = warning[len(prefix):]
+        # `_warning` writes the field as its repr, which may itself contain " value ": take the split that reads back.
+        for end in (index for index in range(len(rest)) if rest.startswith(" value ", index)):
+            try:
+                field = ast.literal_eval(rest[:end])
+            except (ValueError, SyntaxError):
+                continue
+            if isinstance(field, str) and repr(field) == rest[:end]:
+                fields.append(field)
+                break
+    return fields
 
 
 def _warning(name: str, value: str, code: str, candidates: tuple[str, ...]) -> str:

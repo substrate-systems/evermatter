@@ -372,6 +372,12 @@ After setup, an idle drainer SHALL preserve vault identities and check for saves
 - **AND** a later session reads its `ref` after the save landed
 - **THEN** the read reports `applied` with the compact outcome of the commit
 
+#### Scenario: A link value that names no page yet comes first
+
+- **WHEN** a queued Records save is applied
+- **AND** its commit warns that a link value names no page the caller can read, so the value was stored as written
+- **THEN** the read of its `ref` leads with "Saved. <field> names no page yet, so reads will not show it until that page exists."
+
 #### Scenario: An unreadable store is not reported as empty
 
 - **WHEN** the intake store cannot be read
