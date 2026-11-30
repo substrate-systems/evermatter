@@ -348,14 +348,14 @@ Before a Records or store-owned Planning save queues, the service SHALL check un
 #### Scenario: An edit of a row that does not exist is refused at once
 
 - **WHEN** earlier saves are queued and no open save in any scope could create the named row
-- **AND** the owner sends `edit_record` naming, by record id, natural key value or `{record_id}` object, a row that the snapshot does not hold
+- **AND** the owner sends `edit_record` naming, by record id, natural key value or `{record_id}` JSON text, a row that the snapshot does not hold
 - **THEN** the call returns `ITEM_NOT_FOUND` with a kept reference
 - **AND** the save is not queued
 
 #### Scenario: A stated stale version is refused at once
 
 - **WHEN** earlier saves are queued and none of them names the row
-- **AND** the owner sends `edit_record` with a `{record_id, item_version}` object or a versioned row id whose version the snapshot shows changed
+- **AND** the owner sends `edit_record` with a versioned row id, or `{record_id, item_version}` JSON text, whose version the snapshot shows changed
 - **THEN** the call returns `STALE_ITEM` with the current id and a kept reference
 - **AND** the save is not queued
 
