@@ -1422,6 +1422,12 @@ def _read_page(
     except memory_refs.ReferenceError as error:
         raise _error(error.code, error.reason) from error
     path = normalize_target_path(path, field="work_item.path")
+    from .governance import egress
+
+    # A page the caller may not see is answered as a missing one and never loaded, as `edit` answers it
+    # (`egress.write_target_withheld`): the refusal below is the one a missing page gets from the guarded read.
+    if egress.write_target_withheld(Path(vault_root), path):
+        raise _error("CURATION_TARGET_UNREADABLE", f"target {path!r} is unavailable")
     source, _digest_value = _guarded_text(Path(vault_root), path, stale=False)
     return path, source
 
