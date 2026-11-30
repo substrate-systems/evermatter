@@ -6646,6 +6646,12 @@ def entity_type_registry(vault_root: Path) -> Any:
         return entity_types.core_registry()
 
 
+def page_role(state: SemanticPageState) -> str | None:
+    """The note-type role of a page; None when its note type cannot say. Reads no entity types."""
+    note_type = _type_basis(state).resolve(normalized_compiled_type(state.page_type)).note_type
+    return note_type.role if note_type is not None else None
+
+
 def endpoint_page_kind(
     state: SemanticPageState | None, types: Any
 ) -> relation_endpoints.PageKind | None:

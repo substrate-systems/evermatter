@@ -441,14 +441,15 @@ def test_create_entity_no_longer_takes_a_reason_for_a_generic_item(
 
 
 def test_bare_connections_render_as_plain_links(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    vault, call = _served(tmp_path, monkeypatch)
-    ben = _target(_entity(call, "person", "Ben Quay"))
+    vault, call, anchor = _anchored(tmp_path, monkeypatch)
+    # A note is not an entity, so a bare connection from a person to it stays a plain link.
+    ledger = anchor
 
-    committed = _entity(call, "person", "Cy Dock", connections=[f"[[{ben}]]"])
+    committed = _entity(call, "person", "Cy Dock", connections=[f"[[{ledger}]]"])
 
     assert "error" not in committed, committed
     page = _page(vault, _page_path(committed))
-    assert f"- links_to [[{ben}]]" in page
+    assert f"- links_to [[{ledger}]]" in page
     assert "relates_to" not in page
 
 
@@ -485,8 +486,13 @@ def test_relations_whose_endpoints_name_both_pages_come_before_those_that_name_n
     person_to_organization = _offered(call, "person", works)
     person_to_person = _offered(call, "person", ben)
 
-    assert person_to_organization[:4] == ["member_of", "affiliated_with", "operates", "supplies"]
-    assert person_to_person[:2] == ["kin_of", "supplies"]
+    assert person_to_organization[:6] == [
+        "member_of", "affiliated_with", "works_at", "founded", "operates", "supplies",
+    ]
+    # `knows` is a fallback, so the eight slots hold the named person relations and `supplies`.
+    assert person_to_person == [
+        "kin_of", "spouse_of", "partner_of", "friend_of", "colleague_of", "manages", "reports_to", "supplies",
+    ]
     assert "kin_of" not in person_to_organization
     assert len(person_to_organization) <= 8
 
@@ -516,4 +522,6 @@ def test_a_promoted_relation_that_only_inherits_its_parents_endpoints_ranks_behi
 
     offered = _offered(call, "person", works)
 
-    assert offered[:5] == ["member_of", "affiliated_with", "operates", "supplies", "vault.works_with"]
+    assert offered[:7] == [
+        "member_of", "affiliated_with", "works_at", "founded", "operates", "supplies", "vault.works_with",
+    ]
