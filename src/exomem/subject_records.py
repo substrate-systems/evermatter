@@ -115,12 +115,15 @@ _declares_lock = threading.Lock()
 
 
 def for_packet(vault_root: Path, packet: dict[str, Any], turn: str | None,
-               leads: Sequence[Mapping[str, Any]]) -> dict[str, set[tuple[str, str]]]:
+               leads: Sequence[Mapping[str, Any]],
+               reads: runtime.SharedSnapshot | None = None) -> dict[str, set[tuple[str, str]]]:
     """Attach `subject_records` to a served packet, counted inside its `limit_chars`. Never raises.
 
     ``leads`` are the packet's page leads in turn-slice order; only those the turn names (`_NAMED`) are asked.
     The answer maps each anchor whose `ready` entry the packet carries with its `newest` rows to the
     (collection, link field) those rows cite it through: the entry stands for the anchor's citations from there.
+    ``reads`` is the request's shared snapshot (`runtime.SharedSnapshot`): the block then follows its reader slot
+    and deadline, and reads from the one snapshot the request's other blocks read. Without it the block opens its own.
     """
     try:
         if packet.get("abstained") or not str(turn or "").strip():
@@ -130,7 +133,7 @@ def for_packet(vault_root: Path, packet: dict[str, Any], turn: str | None,
                    and reference_index.link_match(lead["ref"]) is not None]
         if not anchors or not page_citations.applies(vault_root):
             return {}
-        block = summaries(Path(vault_root), anchors, turn)
+        block = summaries(Path(vault_root), anchors, turn, reads)
         return _attach(packet, block) if block is not None else {}
     except Exception:  # noqa: BLE001 - a ledger summary never breaks an activation
         log.debug("subject records: unavailable for this packet", exc_info=True)
@@ -194,7 +197,8 @@ def _size(entry: Mapping[str, Any]) -> int:
     return len(_compact(entry)) + 1
 
 
-def summaries(root: Path, anchors: Sequence[tuple[str, str]], turn: str) -> Block | None:
+def summaries(root: Path, anchors: Sequence[tuple[str, str]], turn: str,
+              reads: runtime.SharedSnapshot | None = None) -> Block | None:
     """The block for ``anchors`` (memory ref, title), from one read session; None when no ledger applies.
 
     The first `MAX_ENTRIES` pairs carry their numbers or the state that says why there are none; each later pair
@@ -209,9 +213,12 @@ def summaries(root: Path, anchors: Sequence[tuple[str, str]], turn: str) -> Bloc
     terms = collection_claims.normalize_terms(working_set_index.terms_of(turn))
     if not terms:
         return None
-    reader = None
+    reader, own = None, None
+    if reads is None:
+        limits = runtime.QueryLimits(profile="records")
+        reads = own = runtime.SharedSnapshot(store, limits=limits, deadline=runtime.Deadline(limits.timeout_ms), leave_free=0)
     try:
-        with runtime.read_session(root, store, limits=runtime.QueryLimits(profile="records")) as session:
+        with reads.session(root) as session:
             reader = _Reader(session, root, terms)
             return reader.block(anchors)
     except Exception:  # noqa: BLE001 - once a ledger applies, whatever fails is the block's state
@@ -219,6 +226,9 @@ def summaries(root: Path, anchors: Sequence[tuple[str, str]], turn: str) -> Bloc
             raise
         log.debug("subject records: the block could not be read", exc_info=True)
         return _UNREADABLE_BLOCK
+    finally:
+        if own is not None:
+            own.close()
 
 
 class _Reader:
