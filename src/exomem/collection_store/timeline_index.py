@@ -421,19 +421,17 @@ def page(conn, field_key: int, *, lo: int | None, hi: int | None, changes: bool,
     # For a caller whose hidden links merge, a span that began before the window sorts at the window's start, by
     # row, so a merged span's place says nothing of a hidden change inside it (`Request.order`); a continuing
     # entry that answers stands for a run that began before the window. The two groups page apart, the first
-    # in by-row order and the second in by-start order, so neither page sorts the window.
+    # by row and the second by start, so a page sorts at most the spans that began before the window. The
+    # planner picks the first group's index: the by-row index covers neither its window nor its prior values.
     began = f"(start_at<? OR (start_at=? AND {continues}))" if continues else "(start_at<?)"
     marks = [lo, lo] if continues else [lo]
     total, before = conn.execute(
         f"{prefix}SELECT count(*),coalesce(sum({began}),0) FROM {entries} WHERE {condition}",  # noqa: S608
         [*head, *marks, *parameters]).fetchone()
-    by_row = entries.replace("field_spans", "field_spans INDEXED BY field_spans_by_row") \
-        if entries == "field_spans" else entries
-    groups = [(by_row, began, ("row_id",), before),
-              (entries, f"NOT {began}", ("start_at", "start_seq", "row_id"), total - before)]
+    groups = [(began, ("row_id",), before), (f"NOT {began}", ("start_at", "start_seq", "row_id"), total - before)]
     found: list = []
     skip = offset
-    for source, clause, order, size in reversed(groups) if descending else groups:
+    for clause, order, size in reversed(groups) if descending else groups:
         if len(found) >= limit:
             break
         if skip >= size:
@@ -441,7 +439,7 @@ def page(conn, field_key: int, *, lo: int | None, hi: int | None, changes: bool,
             continue
         ordered = ",".join(f"{column}{direction}" for column in order)
         found += conn.execute(
-            f"{prefix}SELECT {columns} FROM {source} WHERE {condition} AND {clause} "  # noqa: S608 - fixed text
+            f"{prefix}SELECT {columns} FROM {entries} WHERE {condition} AND {clause} "  # noqa: S608 - fixed text
             f"ORDER BY {ordered} LIMIT ? OFFSET ?", [*head, *parameters, *marks, limit - len(found), skip]).fetchall()
         skip = 0
     return total, found
