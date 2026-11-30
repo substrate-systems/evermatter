@@ -6,7 +6,7 @@
 - [ ] 1.2 Accept, persist and build `fold` keys with their Unicode version in native plans, outside the declared-index budget.
 - [ ] 1.3 Compile the internal `folded_eq` filter against folded keys only, and fold the literal.
 - [ ] 1.4 Accept a `title_lookup` declaration without a declared title index, counted as not set up by the exact lookup.
-- [ ] 1.5 Add the add-only targeted build trigger, which skips building or failed plans, and record build failure causes in `store_meta`.
+- [ ] 1.5 Add the add-only targeted build trigger, which skips building or failed plans, and record build failure causes in `store_meta`, outside the store head hash and the published-replica evidence.
 - [ ] 1.6 Prove that a store with folded plans opens, writes and passes `integrity_check`, and that collections without `title_lookup` keep their plans on a store from an earlier release.
 
 ## 2. Release N+1: switch-over
