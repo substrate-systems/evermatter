@@ -3852,6 +3852,24 @@ def test_a_write_takes_the_boundary_while_an_offload_counts_the_owner_references
     assert media_store.offload(vault, path, batch=batch) is not None
 
 
+def test_a_batch_counts_again_at_once_when_a_write_landed_after_a_census_that_no_hold_confirmed(
+        vault: Path, selected_store, monkeypatch):
+    """Catches a batch that keeps a census whose generation moved before any hold confirmed it, so that its next
+    member returns to the queue with a backoff instead of counting again at once."""
+    from exomem import media_jobs, media_store
+    from exomem.writer_lease import get_manager
+
+    (path,) = _filed(vault, 1)
+    reads = _count_censuses(monkeypatch)
+    batch = media_store.OffloadBatch(vault)
+    batch.prepare(media_jobs.MediaJobStore(vault))
+    with get_manager().mutation_guard(vault, operation="test_write_after_census"):
+        pass
+
+    assert media_store.offload(vault, path, batch=batch) is not None
+    assert len(reads) == 2
+
+
 def test_a_batch_charges_each_version_it_publishes_to_its_census(vault: Path, selected_store, monkeypatch):
     """Catches a batch census that forgets its own earlier members, so the batch fills the allowance and passes it."""
     from exomem import media_store

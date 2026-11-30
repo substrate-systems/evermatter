@@ -1437,7 +1437,10 @@ class OffloadBatch:
 
         replacements = _readable_replacements(ledger)
         if self._usage is not None and replacements is not None and replacements == self._replacements:
-            return
+            # A census that no hold has confirmed yet stays only while the generation that it began at stands.
+            if self._confirmed or (self._generation is not None
+                                   and read_commit_generation(self._vault) == self._generation):
+                return
         # Both read before the walk, so that a change during the walk is seen when `usage` confirms it.
         self._generation = read_commit_generation(self._vault)
         self._replacements = replacements
@@ -1448,19 +1451,25 @@ class OffloadBatch:
         """The prepared census, confirmed under the caller's hold. It never walks the vault under that hold."""
         from .writer_lease import read_commit_generation
 
+        reason = "the media census is no longer current; offload tries again"
         if self._usage is not None and not self._confirmed:
-            # Every pointer publication commits under the boundary, so an unchanged generation also rules them out.
-            if self._generation is not None and read_commit_generation(self._vault) == self._generation:
+            generation = read_commit_generation(self._vault)
+            if self._generation is None or generation is None:
+                reason = "the vault's commit counter could not be read, so the media census is not confirmed; offload tries again"
+            elif generation == self._generation:
+                # Every pointer publication commits under the boundary, so an unchanged generation also rules them out.
                 self._confirmed = True
                 if self._record_status:
                     _record_census(ledger, self._usage)
                 return self._usage
+            else:
+                reason = "the vault changed while the media census counted it; offload tries again"
         elif self._usage is not None:
             replacements = _readable_replacements(ledger)
             if replacements is not None and replacements == self._replacements:
                 return self._usage
         self.end()
-        raise MediaStoreError(STORE_BUSY_CODE, "the vault changed while the media census counted it; offload tries again")
+        raise MediaStoreError(STORE_BUSY_CODE, reason)
 
     def recount(self, ledger: MediaJobStore) -> None:
         """Read the census again under the caller's hold, for a direct offload, which no batch census covers."""

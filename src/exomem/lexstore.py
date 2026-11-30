@@ -13976,7 +13976,8 @@ class LexicalStore:
         """Apply the pages that an earlier `record_payload_commit` missed; True when none is still missing.
 
         A page whose file is still not on disk leaves the set: the file catalogue holds only pages on disk,
-        which is what a whole reconcile would also leave, so the lookup answers without it.
+        which is what a whole reconcile would also leave, so the lookup answers without it. A page that is on
+        disk but cannot be read stays in the set, so the lookup answers None and never an empty match.
         """
         with self._payload_lock:
             pending = sorted(self._payload_pending)
@@ -13990,7 +13991,8 @@ class LexicalStore:
     def _apply_payload_commits(self, rel_paths: list[str], *, absent_is_settled: bool = False) -> list[str]:
         """Probe and upsert the payload rows of `rel_paths` alone; the paths whose hash may still be missing.
 
-        A page that cannot be read yet stays missing unless `absent_is_settled`.
+        A page whose file is absent stays missing unless `absent_is_settled`; a page that cannot be read for
+        any other reason always stays missing.
         """
         from . import duplicates
 
@@ -14001,6 +14003,7 @@ class LexicalStore:
         if self._failed:
             return list(rel_paths)
         stale: dict[str, Path] = {}
+        absent: list[str] = []
         unread: list[str] = []
         try:
             with self._query_connection() as conn:
@@ -14010,6 +14013,9 @@ class LexicalStore:
                     path = self.vault_root.joinpath(*rel.split("/"))
                     try:
                         data = path.read_bytes()
+                    except FileNotFoundError:
+                        absent.append(rel)
+                        continue
                     except OSError as error:
                         log.info("lexical payload commit probe failed (%s)", error)
                         unread.append(rel)
@@ -14023,7 +14029,7 @@ class LexicalStore:
         except (sqlite3.Error, OSError) as error:
             log.info("lexical payload commit probe failed (%s)", error)
             return list(rel_paths)
-        missing = [] if absent_is_settled else unread
+        missing = unread if absent_is_settled else unread + absent
         if stale and not self.upsert_paths(list(stale.values()), timeout=_PUBLICATION_TIMEOUT_BACKGROUND):
             missing += list(stale)
         return missing

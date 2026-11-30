@@ -363,7 +363,11 @@ def reference_usage(vault_root: Path) -> ReferenceUsage:
 
 
 def advisory_reference_usage(vault_root: Path) -> ReferenceUsage:
-    """Read an estimate for queueing candidates. Publication requires a separate guarded census."""
+    """Read the owner references with no boundary held: an estimate that a caller confirms before it relies on it.
+
+    Queueing candidates takes it as is. An offload batch confirms it under its own short hold by the commit
+    generation that it read before the walk (`media_store.OffloadBatch`).
+    """
     return _reference_usage(vault_root, hold_boundary=False)
 
 
