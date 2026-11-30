@@ -606,10 +606,13 @@ def page_path(manifest, number):
 
 
 def page_subject(path):
-    """Generated history has this canonical metadata, independent of editable file bytes."""
+    """Generated history has this canonical metadata, independent of editable file bytes.
+
+    The page holds no class of its own: each entry is decided by its row's classes before it is rendered.
+    """
     from ..governance.membership import MetadataSubject
 
-    return MetadataSubject(path, (path,), (), (), (), ())
+    return MetadataSubject(path, (path,), (), (), (), (), sensitivity=frozenset())
 
 
 @dataclass(frozen=True, slots=True)
@@ -687,6 +690,7 @@ class PageContext:
         self.epoch = (self.path, self.source, self.layout, self.view_mode, version, digest,
                       basis.type_name, basis.type_version, basis.declaration_hash, basis.default_audience, found.key)
         self.subjects, self.windows, self.reader_sets = OrderedDict(), OrderedDict(), OrderedDict()
+        self.row_classes = {}  # this projection's row class proofs
         self.unresolved = False
         if cache is not None:
             cache.check()
@@ -700,13 +704,13 @@ class PageContext:
             if not governance.content_available(path, None, self.access, self.access_blocked, self.tombstones):
                 return ()
             page = page_subject(path)
+            manifest = replace(self.manifest_subject.basis.subject,
+                               sensitivity=self.manifest_subject.declared_sensitivity)
             try:
                 scopes = tuple(sorted(set(self.membership.evaluate_metadata(page, self.policy))
-                                      | set(self.membership.evaluate_metadata(self.manifest_subject.basis.subject,
-                                                                              self.policy))))
+                                      | set(self.membership.evaluate_metadata(manifest, self.policy))))
             except self.membership.MembershipUnresolved:
-                # Generated history has no class proof, so a class policy projects it to no reader.
-                return ()
+                return ()  # Membership that cannot be decided projects the page to no reader.
             self.reader_sets[path] = tuple(projections.page_reader_states(self.policy, scopes))
         self.reader_sets.move_to_end(path)
         readers = self.reader_sets[path]
@@ -732,8 +736,21 @@ class PageContext:
             self.subjects.popitem(last=False)
         return subject
 
+    def _prove_classes(self, subjects):
+        """Read the class proofs of one projection's rows in one query."""
+        from ..vault_store import row_sensitivity
+
+        self.row_classes = {}
+        if not self.policy.sensitivity_scopes:
+            return
+        keys = [(subject.row_id, subject.basis.version) for subject in subjects
+                if subject.basis.domain == "row" and isinstance(subject.row_id, int)]
+        found = row_sensitivity.current(self.conn, keys)
+        self.row_classes = {key: found.get(key) for key in keys}
+
     def _allows(self, subject, readers, historical=None):
         from ..governance.decisions import decide
+        from ..vault_store import row_sensitivity
         from . import governance
 
         if subject.basis.quarantined:
@@ -744,6 +761,16 @@ class PageContext:
         if not governance.content_available(metadata.path, subject.basis.identity,
                                             self.access, self.access_blocked, self.tombstones):
             return False
+        if self.policy.sensitivity_scopes:
+            classes = subject.declared_sensitivity
+            if subject.basis.domain == "row" and isinstance(subject.row_id, int):
+                key = subject.row_id, subject.basis.version
+                proof = (self.row_classes[key] if key in self.row_classes
+                         else row_sensitivity.current(self.conn, (key,)).get(key))
+                if proof is None:
+                    return False  # A row whose classes are unproven is withheld, as on every other read.
+                classes = classes | proof.classes
+            metadata = replace(metadata, sensitivity=classes)
         try:
             scopes = self.membership.evaluate_metadata(metadata, self.policy)
         except self.membership.MembershipUnresolved:
@@ -758,11 +785,13 @@ class PageContext:
             return None
         historical_paths = event_paths(txn)
         paths, omitted = [], False
-        for row in effects:
+        subjects = {index: self._subject(row) for index, row in enumerate(effects) if row[0] is not None}
+        self._prove_classes(subjects.values())
+        for index, row in enumerate(effects):
             if row[0] is None:
                 omitted = True
                 continue
-            subject = self._subject(row)
+            subject = subjects[index]
             if (not self._allows(subject, readers)
                     or any(not self._allows(subject, readers, path) for path in historical_paths)):
                 omitted = True

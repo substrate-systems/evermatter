@@ -93,6 +93,15 @@ def test_a_note_citing_a_title_two_pages_share_stays_withheld(served, writer, tm
     assert _effective(served, citing) is None
     assert "Ferritin follow-up text" not in json.dumps(_as(served, fenced, "read_memory", path=citing))
 
+    # Once the title names one page, the next authored write binds the citation to it.
+    write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "test",
+                                           deletes=(write.PageDelete("Knowledge Base/Notes/Blood Panel.md"),)))
+    with library_scope():
+        write.commit(writer, put(citing, b"---\ntype: note\nsources: ['[[Blood Panel]]']\n---\n# Follow-up\n\n"
+                                         b"Ferritin follow-up text, revised.\n"))
+    _settle(served, writer)
+    assert _effective(served, citing) == frozenset({"health"})
+
 
 def test_the_owner_edits_a_note_while_a_policy_selects_by_class(served, writer):  # noqa: F811
     _health_policy(served)
@@ -106,6 +115,21 @@ def test_the_owner_edits_a_note_while_a_policy_selects_by_class(served, writer):
     assert "exception" not in edited and "refusal" not in edited, edited
     with read.request_snapshot(served), read.snapshot(served) as view:
         assert "45 minutes" in view.page(note).body.decode()
+
+
+def test_the_owner_reads_collection_history_while_a_policy_selects_by_class(served, writer):  # noqa: F811
+    _health_policy(served)
+    with library_scope():
+        writer.create_collection(FINDINGS, manifest_text().replace(CID, FINDINGS_ID).replace("Work", "Findings"),
+                                 why="create records", scaffold=False)
+        writer.append_record(FINDINGS_ID, item={"title": "Plain row"}, item_key=KEY, why="record history-marker")
+    _settle(served, writer)
+    with library_scope():
+        writer.reconcile_views()
+    _settle(served, writer)
+
+    history = FINDINGS.rsplit("/", 1)[0] + "/_history.md"
+    assert "history-marker" in json.dumps(_as(served, owner_principal(surface="mcp"), "read_memory", path=history))
 
 
 def test_an_ambiguous_citation_beside_a_resolved_one_keeps_the_note_withheld(

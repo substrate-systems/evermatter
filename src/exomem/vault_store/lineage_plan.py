@@ -226,10 +226,12 @@ def plan(
                     if old is not None and target is not None:
                         rekeys.append(lineage_bindings.Change(lineage_bindings.Binding(identity, old, target), True))
                         rekeys.append(lineage_bindings.Change(lineage_bindings.Binding(identity, claim, target)))
-                targets = {target for target in bound.values() if target}
+                targets = {target for target in bound.values() if target and target != lineage_bindings.AMBIGUOUS}
             else:
                 for claim in after_claims:
-                    target = bound.get(claim) if bound.get(claim) is not None else target_of(claim)
+                    # A claim with no target yet, or one that was ambiguous, resolves again on each authored write.
+                    kept = bound.get(claim)
+                    target = kept if kept not in (None, lineage_bindings.AMBIGUOUS) else target_of(claim)
                     if claim not in bound or bound[claim] != target:
                         changes.append(lineage_bindings.Change(lineage_bindings.Binding(identity, claim, target)))
                     if target is not None and target != lineage_bindings.AMBIGUOUS:

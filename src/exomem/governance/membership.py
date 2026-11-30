@@ -1065,7 +1065,9 @@ def evaluate_snapshot(
     response must instead bind to the exact representation captured by its
     open file descriptor.  The content hash is that representation identity.
     A part or a scene frame also takes membership from its parent page, read
-    live, so neither is memoized under its own bytes.
+    live, so neither is memoized under its own bytes. `proposed` names bytes
+    no class proof can exist for, uncommitted or rendered by the store, so
+    their own fields give their classes.
     """
     if policy.empty or not policy.scopes:
         return frozenset()

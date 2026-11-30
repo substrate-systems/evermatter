@@ -2919,8 +2919,10 @@ class OperationAuthorization:
             parsed = find_corpus.parse_page(self.root / path, 0, self.root, content=content)
             if parsed is None:
                 return Decision(0), keepable
+            # A projection is the store's own render, so no class proof exists for its bytes: they carry their
+            # own fields, and each row's classes reached `decision` through its subject above.
             extra = set(membership.evaluate_snapshot(
-                parsed, self.policy, content_hash=digest.hexdigest(),
+                parsed, self.policy, content_hash=digest.hexdigest(), proposed=True,
             )) - set(decision.scope_ids)
             if extra:
                 try:
