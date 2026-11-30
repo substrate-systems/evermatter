@@ -59,17 +59,16 @@ def test_an_unknown_field_and_the_missing_ones_come_back_in_one_refusal(build) -
     assert "`collection`" not in error["message"]
 
 
-def test_a_single_file_is_pointed_to_files_and_the_retry_carries_the_handle(build) -> None:  # noqa: F811
+def test_a_single_file_is_pointed_to_files_by_name_and_gets_no_retry(build) -> None:  # noqa: F811
     async def scenario(client):
-        alone = await _call(client, "save_evidence", {"file": HANDLE})
-        whole = await _call(client, "save_evidence", {"scope": "Case-1", "category": "contracts", "file": HANDLE})
-        return alone, whole
+        return await _call(client, "save_evidence", {"scope": "Case-1", "category": "contracts", "file": HANDLE})
 
-    alone, whole = _session(build(), scenario)
+    error = _session(build(), scenario)["error"]
 
-    assert "`files`" in alone["error"]["message"] and "`scope`" in alone["error"]["message"]
-    assert "retry" not in alone["error"], "a required value is missing, so no call can succeed yet"
-    assert whole["error"]["retry"] == {"tool": "save_evidence", "arguments": {"files": [HANDLE], "file": None}}
+    assert "retry" not in error, "a refusal never offers a call for the agent to follow"
+    assert "The nearest field is `files`." in error["message"], error
+    assert error["candidates"][0] == "files", error
+    assert str(HANDLE) not in str(error), "the caller's value is not echoed"
 
 
 def test_a_text_query_on_query_records_is_pointed_to_search_memory(build) -> None:  # noqa: F811
@@ -109,24 +108,84 @@ def test_a_flag_or_a_paging_field_under_an_unknown_name_gets_no_retry(build) -> 
         assert "retry" not in error, (case, error)
 
 
+#: A close spelling can be the opposite of what the caller meant. An agent follows `retry` as the call that
+#: can succeed, so none of these gets one: the refusal names the nearest field and the caller decides.
+_NOTE = {"note": "Sync", "why": "Fix"}
+OPPOSITES = {
+    "edit_note no_overwrite": (
+        "edit_note", {**_NOTE, "action": "fill_row", "no_overwrite": True}, "no_overwrite", "overwrite"),
+    "edit_note replace_first": (
+        "edit_note", {**_NOTE, "action": "replace_text", "old_text": "a", "new_text": "b", "replace_first": True},
+        "replace_first", "replace_all"),
+    "edit_note replace_once": (
+        "edit_note", {**_NOTE, "action": "replace_text", "old_text": "a", "new_text": "b", "replace_once": True},
+        "replace_once", "replace_all"),
+    "edit_note skip_missing": (
+        "edit_note", {**_NOTE, "action": "set_fields", "fields": {"a": "b"}, "skip_missing": True},
+        "skip_missing", "create_missing"),
+    "query_records ascending": ("query_records", {"collection": "Workouts", "ascending": True}, "ascending", "descending"),
+    "query_plan_items ascending": (
+        "query_plan_items", {"collection": "Delivery plan", "ascending": True}, "ascending", "descending"),
+}
+
+
+def test_a_flag_that_a_close_spelling_would_flip_gets_no_retry_but_names_the_nearest_field(build) -> None:  # noqa: F811
+    async def scenario(client):
+        return {case: await _call(client, tool, call) for case, (tool, call, *_) in OPPOSITES.items()}
+
+    for case, reply in _session(build(), scenario).items():
+        _, _, unknown, nearest = OPPOSITES[case]
+        error = reply["error"]
+        assert error["code"] == "INVALID_ARGUMENT", (case, error)
+        assert f"`{unknown}` is not a field of this tool." in error["message"], (case, error)
+        assert f"`{nearest}`" in error["message"] and nearest in error["candidates"], (case, error)
+        assert "retry" not in error, (case, error)
+
+
 def test_a_misspelled_field_gets_its_close_match_first_and_no_same_type_fields(build) -> None:  # noqa: F811
     async def scenario(client):
-        # `why` is missing too, so the refusal has no retry and `candidates` is the whole pointer.
         return await _call(client, "add_record", {"collection": "Workouts", "item": {"title": "Run"}, "sensitvity": "health"})
 
     error = _session(build(), scenario)["error"]
 
     assert error["candidates"] == ["sensitivity"], error
-    assert "`sensitivity`" in error["message"] and "`why`" in error["message"], error
+    assert "`why`" in error["message"] and "retry" not in error, error
+    assert "The nearest field is `sensitivity`." in error["message"], error
 
 
-def test_a_misspelled_field_with_one_close_match_keeps_its_retry(build) -> None:  # noqa: F811
+def test_an_unknown_id_lists_the_missing_record_first_and_then_the_declared_order(build) -> None:  # noqa: F811
+    async def scenario(client):
+        return await _call(client, "edit_record", {**_EDIT, "id": "abcdefg.abcd"})
+
+    error = _session(build(), scenario)["error"]
+
+    assert error["candidates"] == ["record", "collection", "changes", "why", "body"], error
+    assert "retry" not in error, error
+
+
+def test_an_item_for_a_plan_item_names_the_close_field_before_the_tools_that_take_item(build) -> None:  # noqa: F811
+    async def scenario(client):
+        return await _call(client, "edit_plan_item", {
+            "collection": "Delivery plan", "item": "abcdefg.abcd", "why": "Done", "status": "done"})
+
+    error = _session(build(), scenario)["error"]
+    message = error["message"]
+
+    assert error["candidates"][0] == "plan_item", error
+    nearest, takers = message.index("The nearest field is `plan_item`."), message.index("take `item`.")
+    assert nearest < takers and "add_record" in message[nearest:takers] and "add_plan_item" in message[nearest:takers], error
+    assert "retry" not in error, error
+
+
+def test_a_misspelled_limit_names_limit_first_and_gets_no_retry(build) -> None:  # noqa: F811
     async def scenario(client):
         return await _call(client, "query_records", {"collection": "Workouts", "limt": 5})
 
     error = _session(build(), scenario)["error"]
 
-    assert error["retry"] == {"tool": "query_records", "arguments": {"limit": 5, "limt": None}}, error
+    assert "retry" not in error, error
+    assert "The nearest field is `limit`." in error["message"], error
+    assert error["candidates"][0] == "limit", error
 
 
 def test_a_field_that_many_tools_declare_names_three_and_counts_the_rest(build) -> None:  # noqa: F811

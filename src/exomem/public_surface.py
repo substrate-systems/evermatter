@@ -242,7 +242,7 @@ class PublicSurface:
             try:
                 wire = tool.model.model_validate(body).model_dump(exclude_none=True)
             except Exception as error:  # noqa: BLE001 - pydantic's ValidationError; its input is withheld below
-                raise wire_refusal.refusal(name, error, tool=tool, tools=self.tools, body=body) from None
+                raise wire_refusal.refusal(name, error, tool=tool, tools=self.tools) from None
             try:
                 command_name, leaf = tool.translate(wire, _CONTEXT)
             except Refusal as refusal:
