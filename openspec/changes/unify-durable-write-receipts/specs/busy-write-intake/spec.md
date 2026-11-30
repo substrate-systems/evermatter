@@ -158,12 +158,12 @@ The head wait SHALL count only time the service ran with the save at the head, o
 
 ### Requirement: A resend of a save that gave up with no effect queues it again
 
-A matching resend within the retry window of a save that gave up at the head of the queue, with no attempt reaching its commit, SHALL queue a fresh attempt under the same reference at the tail of the queue, behind every save accepted before the resend. A resend of a gave-up save whose commit is unknown SHALL return its failed receipt and run no write.
+A matching resend of a save that gave up at the head of the queue, with no attempt reaching its commit, SHALL queue a fresh attempt under the same reference at the tail of the queue, behind every save accepted before the resend, until the owner dismisses the failed save. A resend of a gave-up save whose commit is unknown SHALL return its failed receipt and run no write.
 
 #### Scenario: A resend after a give-up queues the same save again
 
 - **WHEN** a save gave up at the head of the queue and no attempt reached its commit
-- **AND** the caller sends the same save again within its retry window
+- **AND** the caller sends the same save again, even after its retry window has passed
 - **THEN** the resend returns the same reference as queued
 - **AND** the save is applied once the dependency is available again
 - **AND** a resend of a gave-up save whose commit is unknown returns its failed receipt and runs no write
