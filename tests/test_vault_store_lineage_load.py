@@ -60,6 +60,16 @@ def _settle(root, writer):  # noqa: F811
         derivation.drain(root, writer, deadline=time.monotonic() + derivation.SLICE_SECONDS)
 
 
+def _commit_retrying(root, writer, change):  # noqa: F811
+    """Commit as a writer does: on the retry outcome, let the store thread drain one slice and try again."""
+    for _ in range(500):
+        try:
+            return write.commit(writer, change)
+        except lineage_carry.LineagePending:
+            derivation.drain(root, writer, deadline=time.monotonic() + derivation.SLICE_SECONDS)
+    raise AssertionError("a build write never sealed its lineage preparation")
+
+
 def _quantiles(values):
     ordered = sorted(values)
     if not ordered:
@@ -100,7 +110,7 @@ def test_class_inheritance_at_the_load_target(served, writer, monkeypatch):  # n
             for index in range(start, min(PAGES, start + CHUNK)):
                 cites = "Hub" if index < HUB_CITERS else ("Assay" if index < HUB_CITERS + RENAME_CITERS else None)
                 puts.append(write.PagePut(f"Knowledge Base/Notes/Filler {index}.md", _note(index, cites, rng)))
-            write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "build", puts=tuple(puts)))
+            _commit_retrying(served, writer, write.StoreChange(write.Origin.GOVERNED, "build", puts=tuple(puts)))
             _settle(served, writer)
     results["build_seconds"] = time.monotonic() - build_started
     staging.clear()
