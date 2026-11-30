@@ -5288,7 +5288,7 @@ def _resolve_relation_filter(
     snapshot: FreshnessSnapshot,
     keep: Callable[[str], bool] | None = None,
     anchor_visible: Callable[[str], bool] | None = None,
-) -> tuple[frozenset[str] | None, dict[str, Any], tuple[dict[str, str], ...]]:
+) -> tuple[frozenset[str] | None, Mapping[str, Any], tuple[dict[str, str], ...]]:
     """Resolve the relation filter to a participant path set (None when inactive),
     plus per-path provenance and advisory findings. `keep` is the request's content
     admission (`None` for the owner); the edges resolve in the view that adds the
@@ -5349,7 +5349,7 @@ def _resolve_relation_filter(
         # Debt (make-epistemic-language-dynamic design): the outcome advises a retry, though after a
         # direct file edit only a reconcile ends this state.
         raise RetrievalIndexWarming(site="relation_graph_rebuilding", status="warming")
-    return result.paths, dict(result.provenance), plan.findings
+    return result.paths, result.provenance, plan.findings
 
 
 def _request_resolver(
