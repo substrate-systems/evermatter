@@ -5421,6 +5421,11 @@ def test_a_row_edit_whose_collection_another_write_moves_while_it_reads_its_sour
                     "expected_item_version": row["item_version"]}
     else:
         selected = {"item_id": row["id"]}
+    # A held candidate sends the edit through the path that reads its sources off the store thread.
+    with pytest.raises(OpError) as invalid:
+        call(root, "record_memory", action="update", collection=CID, changes={"count": "invalid"},
+             why="count the observation", **selected)
+    held = invalid.value.details["held"]["held_id"]
     acquire, entered, release, failures, results = record_inputs.acquire, threading.Event(), threading.Event(), [], []
 
     def paused_acquire(*args, **kwargs):
@@ -5430,9 +5435,8 @@ def test_a_row_edit_whose_collection_another_write_moves_while_it_reads_its_sour
 
     def edit():
         try:
-            # A body that cites the original sends the edit through the path that reads its sources off the store.
             results.append(call(root, "record_memory", action="update", collection=CID, changes={"count": 2},
-                                body=body, why="count the observation", **selected))
+                                held=held, why="count the observation", **selected))
         except BaseException as error:  # noqa: BLE001 - report the caller's failure on the test thread
             failures.append(error)
 
