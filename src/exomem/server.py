@@ -684,7 +684,10 @@ class CallTraceMiddleware(Middleware):
             arguments=_extract_tool_args(context.message),
         ) as call_token:
             guard_started = time.perf_counter()
-            if tool_name == "edit_memory":
+            from .command_surface import pending_rendering_refusal
+
+            # A refused typed save is answered by `RenderedRefusalMiddleware`, with arguments that carry no operation to translate.
+            if tool_name == "edit_memory" and pending_rendering_refusal() is None:
                 try:
                     context = _translated_edit_context(context)
                 except Exception as translation_error:

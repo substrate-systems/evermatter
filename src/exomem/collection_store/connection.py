@@ -98,6 +98,9 @@ def busy(message: str):
                    details={"status": "retryable", "committed": False})
 
 
+BASIS_MOVED = "COLLECTION_STORE_BASIS_MOVED"
+
+
 def basis_moved(message: str):
     """Another write or a native edit moved what this call prepared: retryable, nothing committed.
 
@@ -105,7 +108,7 @@ def basis_moved(message: str):
     """
     from ..cli_ops import OpError
 
-    return OpError("COLLECTION_STORE_BASIS_MOVED", message, details={"status": "retryable", "committed": False})
+    return OpError(BASIS_MOVED, message, details={"status": "retryable", "committed": False})
 
 
 def refuse_locked_release(error: BaseException) -> None:

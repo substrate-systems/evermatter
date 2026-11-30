@@ -58,6 +58,7 @@ _COMPOSED_REFUSALS = {
     "MUTATION_BUSY": ("Memory is busy with another change right now.", 5),
     "MUTATION_WARMING": ("Memory is still starting up.", 10),
     _PENDING_CODE: ("The change was sent, but memory has not confirmed it yet.", None),
+    "MUTATION_OUTCOME_UNKNOWN": ("Evermatter cannot tell whether this change was saved.", None),
     "INVALID_RECORD_AUDIT": (
         "This collection's change history failed its integrity check, so it cannot be used until it is repaired.",
         None,
@@ -380,7 +381,7 @@ def reply(
     kept = refusal.get("kept") if write else None
     if kept is not None:
         # The write-intake seam kept this refused save, or said why it could not (`write_intake_kept.mark`).
-        message = f"{_NOT_SAVED_LEAD} {message}"
+        message = f"{refusal.get('kept_lead') or _NOT_SAVED_LEAD} {message}"
     sentences = (message, _at_fault(message, refusal), fix, retry_hint, fate)
     body: dict[str, Any] = {"code": code, "message": " ".join(filter(None, sentences))}
     diagnostics = {}

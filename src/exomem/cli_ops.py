@@ -583,8 +583,9 @@ def _with_kept(payload: dict[str, Any], exc: BaseException) -> dict[str, Any]:
     kept = getattr(exc, "kept", None)
     if kept is None:
         return payload
+    lead = getattr(exc, "kept_lead", None)
     return {**payload, "kept": kept, "fate": exc.kept_fate,  # type: ignore[attr-defined]
-            "kept_diagnostics": exc.kept_diagnostics}  # type: ignore[attr-defined]
+            "kept_diagnostics": exc.kept_diagnostics, **({"kept_lead": lead} if lead else {})}  # type: ignore[attr-defined]
 
 
 def http_status_for(code: str) -> int:

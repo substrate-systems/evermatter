@@ -17,6 +17,7 @@ renderings these entries declare. A rendering is then an internal routing record
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from itertools import combinations
@@ -87,6 +88,11 @@ class Custody:
     target: tuple[tuple[str, ...], ...]
     #: On an `update`, every argument that carries an exact version guard.
     guard: tuple[GuardPath, ...] = ()
+    #: The collection profile (`collection_profiles`) when the target is a row of a collection: its target check reads
+    #: the row by the profile's key column. None where the check has no reader, so an unknown outcome stays unknown.
+    profile: str | None = None
+    #: The argument that holds the field values the save sets, for the target check of a row.
+    values: str | None = None
 
     def __post_init__(self) -> None:
         if not self.target:
@@ -97,6 +103,35 @@ class Custody:
     def target_values(self, arguments: Mapping[str, Any]) -> tuple[Any, ...]:
         """The values of the target paths in `arguments`, None where a path is absent."""
         return tuple(_value_at(arguments, path) for path in self.target)
+
+    def names_row_by_key_alone(self, arguments: Mapping[str, Any]) -> bool:
+        """Whether an edit of a row stated no version of it: a key, with no versioned id and no `as_sent` guard.
+
+        A call like that stated no version, so its redeem can write none: the agent names the row's current id.
+        """
+        if not any(guard.reading == "item_ref" for guard in self.guard):
+            return False
+        for guard in self.guard:
+            value = _value_at(arguments, guard.path)
+            if guard.reading == "as_sent" and value is not None:
+                return False
+            if guard.reading == "item_ref" and _states_version(value):
+                return False
+        return True
+
+
+def _states_version(value: Any) -> bool:
+    """A versioned row id, or the JSON object text of one row's id and version, states a version."""
+    from . import page_ids
+
+    if not isinstance(value, str):
+        return False
+    if page_ids.is_page_id(value):
+        return True
+    try:
+        return isinstance(json.loads(value), dict)
+    except ValueError:
+        return False
 
 
 def _value_at(arguments: Mapping[str, Any], path: tuple[str, ...]) -> Any:
@@ -115,8 +150,9 @@ def custody_problems(label: str, custody: Custody | None) -> list[str]:
     return []
 
 
-def _custody(effect: EffectKind, *target: str, guard: tuple[GuardPath, ...] = ()) -> Custody:
-    return Custody(effect, tuple(_path(field) for field in target), guard)
+def _custody(effect: EffectKind, *target: str, guard: tuple[GuardPath, ...] = (), profile: str | None = None,
+             values: str | None = None) -> Custody:
+    return Custody(effect, tuple(_path(field) for field in target), guard, profile, values)
 
 
 def _guard(path: str, reading: GuardReading, *, replaces: tuple[str, ...] = (), required: bool = False,
@@ -581,7 +617,7 @@ RECORDS = CommandOperations(
                 "delivery", "held", "hold", "new_collection", "new_fields",
             ),
             ("collection", "why"), effect="write", outcome_verb="saved", accepted_before_dispatch=True,  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation; only its outcome verb changed.
-            custody=_custody("append", "collection", "item_key"),
+            custody=_custody("append", "collection", "item_key", profile="records", values="item"),
         ),
         _entry(
             "update", CHANGE_RECORDS,
@@ -592,7 +628,8 @@ RECORDS = CommandOperations(
             # `item_id` stands for the key and both guards; the leaf asks for them when it is absent.
             ("collection", "why"),
             effect="write", destructive=True, outcome_verb="updated",
-            custody=_custody("update", "collection", "item_id", "item_key", guard=_ITEM_GUARD),
+            custody=_custody("update", "collection", "item_id", "item_key", guard=_ITEM_GUARD,
+                             profile="records", values="changes"),
         ),
         # A retraction takes the row out of current state and keeps its history; the page it names stays.
         _entry(
@@ -704,13 +741,14 @@ PLANS = CommandOperations(
             "add", CHANGE_PLANS,
             ("collection", "item", "plan_id", "expected_container_hash", "body", "why"),
             ("collection", "item", "why"), effect="write", outcome_verb="saved",  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation; only its outcome verb changed.
-            custody=_custody("append", "collection", "plan_id"),
+            custody=_custody("append", "collection", "plan_id", profile="planning", values="item"),
         ),
         _entry(
             "update", CHANGE_PLANS,
             (*_PLAN_ITEM_FIELDS, "changes", "body"), _PLAN_ITEM_REQUIRED,
             effect="write", destructive=True, outcome_verb="updated",
-            custody=_custody("update", "collection", "item_id", "plan_id", guard=_PLAN_ITEM_GUARD),
+            custody=_custody("update", "collection", "item_id", "plan_id", guard=_PLAN_ITEM_GUARD,
+                             profile="planning", values="changes"),
         ),
         _entry(
             "triage", CHANGE_PLANS, (*_PLAN_ITEM_FIELDS, "transition"),

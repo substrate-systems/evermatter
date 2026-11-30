@@ -34,6 +34,7 @@ from typing import Literal
 
 from .. import held_fs, memory_refs, planning, record_formats, records, vault
 from .. import structured_collections as collections
+from ..cli_ops import OpError
 from . import connection, log_view, views
 
 logger = logging.getLogger(__name__)
@@ -960,7 +961,9 @@ class EditBack:
                 continue
             try:
                 acted = self._act(writer, observation, seen, now, mutate)
-            except (collections.CollectionError, connection.CollectionStoreError):
+            except (collections.CollectionError, connection.CollectionStoreError, OpError) as error:
+                if isinstance(error, OpError) and error.code != connection.BASIS_MOVED:
+                    raise  # only a moved basis is this pass's to retry; any other OpError keeps its route
                 logger.warning("a collection view edit could not be applied; retrying later", exc_info=True)
                 seen.retry = now + FULL_PASS_SECONDS
                 acted = False

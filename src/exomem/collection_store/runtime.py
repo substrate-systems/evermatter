@@ -1488,7 +1488,12 @@ class _Call:
                  take_before=None):
         import contextvars
 
+        from ..writer_lease import active_store_attempt
+
         self.context = contextvars.copy_context()
+        #: The caller's store attempt, which a caller that leaves on `MUTATION_ACKNOWLEDGEMENT_PENDING` marks
+        #: abandoned, so a later refusal of this request keeps its input.
+        self.attempt = active_store_attempt()
         self.work = work
         self.wake_maintenance = wake_maintenance
         self.read_only = read_only
@@ -1778,6 +1783,14 @@ class StoreServer:
             if checkpoint is not None:
                 checkpoint.result_ready()
             raise self.missed_read()
+        if not completed:
+            # Under the store's condition, so the request's `done` and this mark cannot both be missed: a request
+            # that ended after the wait but before this check is this caller's own outcome, and one that ends
+            # after the mark reaches the completion hook, which keeps its input if it is refused.
+            with self._condition:
+                completed = request.done.is_set()
+                if not completed and request.attempt is not None:
+                    request.attempt.abandoned = True
         if not completed:
             # Accepted work survives the wait deadline so its outcome and replay remain owned.
             raise refuse(OpError(
@@ -2270,6 +2283,14 @@ class StoreServer:
             logger.info("the vault store's WAL is back under its frame limit")
         self._wal_recorded = now if over else None
 
+    @staticmethod
+    def _after_request(request):
+        """The completion hook: a request refused after its caller left keeps its input (once, with the claim site)."""
+        from ..writer_lease import keep_abandoned_request
+
+        if request.attempt is not None and request.attempt.abandoned:
+            keep_abandoned_request(request.attempt, request.error)
+
     def _start_record_request(self, request):
         """Accepted execution owns its slot and inputs after a caller's acknowledgement deadline."""
         from .source_dependencies import request_execution
@@ -2301,6 +2322,7 @@ class StoreServer:
                         self._views_after, self._views_passes, self._views_owed = None, 0, True
                     request.done.set()
                     self._condition.notify_all()
+                self._after_request(request)
 
         worker = threading.Thread(target=execute, name="exomem-record-acquisition", daemon=True)
         with self._condition:
@@ -2573,6 +2595,7 @@ class StoreServer:
             with self._condition:
                 self._request_active = False
                 request.done.set()
+            self._after_request(request)
 
     @contextmanager
     def lent(self):

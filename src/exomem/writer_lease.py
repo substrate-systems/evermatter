@@ -3520,6 +3520,14 @@ class IdempotencyStore:
                         conn.execute("ALTER TABLE mutations ADD COLUMN arguments TEXT")
                     if "receipt_root" not in columns:
                         conn.execute("ALTER TABLE mutations ADD COLUMN receipt_root TEXT")
+                    # The terminal update clears the input, however it is written: an older release's update also
+                    # leaves a completed claim holding no arguments.
+                    conn.execute(
+                        "CREATE TRIGGER IF NOT EXISTS mutations_clear_input AFTER UPDATE OF state ON mutations "
+                        "WHEN NEW.state IN ('completed', 'canonically_committed') "
+                        "AND (NEW.arguments IS NOT NULL OR NEW.receipt_root IS NOT NULL) "
+                        "BEGIN UPDATE mutations SET arguments = NULL, receipt_root = NULL WHERE key = NEW.key; END"
+                    )
                 if not path.exists():  # pragma: no cover - sqlite always creates the database
                     raise RuntimeError("idempotency runtime database was not created")
                 if os.name != "nt":
@@ -3878,7 +3886,15 @@ class IdempotencyStore:
         reconcile_abandoned: bool = False,
         existing_only: Callable[[], bool] | None = None,
         on_rollback: Callable[[Exception], None] | None = None,
+        claim_input: tuple[str, str | None] | None = None,
+        on_unsettled_refusal: Callable[[Exception], None] | None = None,
     ) -> Any:
+        """Run `operation` once under the idempotency claim for `key`.
+
+        `claim_input` is the covered save's input (its capture text and receipt vault root), stored on the claim for
+        a dead owner's sweep; the terminal update clears it. `on_unsettled_refusal` hears an uncommitted refusal at
+        the claim's delete site, where an abandoned request keeps its input.
+        """
         from . import source_result_custody
 
         if not key:
@@ -3906,6 +3922,7 @@ class IdempotencyStore:
                     legacy_graph_pending_proof=legacy_graph_pending_proof,
                     reconcile_abandoned=reconcile_abandoned,
                     existing_only=existing_only,
+                    claim_input=claim_input,
                 )
             if disposition == "owner":
                 break
@@ -3918,6 +3935,7 @@ class IdempotencyStore:
                     legacy_graph_pending_proof=legacy_graph_pending_proof,
                     reconcile_abandoned=reconcile_abandoned,
                     existing_only=existing_only,
+                    claim_input=claim_input,
                 )
                 if waited is _RETRY_IDEMPOTENCY_CLAIM:
                     # The waiter already acquired the new attempt under the SQLite transaction.
@@ -4154,10 +4172,13 @@ class IdempotencyStore:
                 and isinstance(error, Exception)
                 and (commit_observed is None or not commit_observed())
             ):
+                self._keep_unsettled_refusal(on_unsettled_refusal, error)
                 self._delete_executing(key, digest, attempt)
                 if commit_observed is not None and on_rollback is not None:
                     on_rollback(error)
             elif not leaf_started and not attempt.reconciling:
+                if isinstance(error, Exception):
+                    self._keep_unsettled_refusal(on_unsettled_refusal, error)
                 self._delete_executing(key, digest, attempt)
             elif not canonical_persisted:
                 # A returned leaf without a durable exact receipt is the
@@ -4178,8 +4199,10 @@ class IdempotencyStore:
         legacy_graph_pending_proof=None,
         reconcile_abandoned: bool = False,
         existing_only: Callable[[], bool] | None = None,
+        claim_input: tuple[str, str | None] | None = None,
     ) -> tuple[str, Any]:
         now = self.clock()
+        stored_input, stored_root = claim_input or (None, None)
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             self._prune_expired(conn, now, expires_after, key)
@@ -4240,19 +4263,20 @@ class IdempotencyStore:
                     # A command-specific reconciler, never generic replay, owns this exact unknown identity.
                     cursor = conn.execute(
                         "UPDATE mutations SET state = 'reserved', result = NULL, updated_at = ?, "
-                        "owner = ?, attempt_id = ?, commit_token = ?, commit_secret = ? "
+                        "owner = ?, attempt_id = ?, commit_token = ?, commit_secret = ?, "
+                        "arguments = ?, receipt_root = ? "
                         "WHERE key = ? AND digest = ? AND state = ?",
                         (now, attempt.attempt_id, attempt.attempt_id, attempt.commit_token,
-                         stored_commit_secret, key, digest, row[1]),
+                         stored_commit_secret, stored_input, stored_root, key, digest, row[1]),
                     )
                     if cursor.rowcount != 1:
                         raise self._reconciliation_error("abandoned mutation claim")
                 else:
                     conn.execute(
-                        "INSERT INTO mutations(key, digest, state, updated_at, owner, attempt_id, commit_token, commit_secret) "
-                        "VALUES (?, ?, 'reserved', ?, ?, ?, ?, ?)",
+                        "INSERT INTO mutations(key, digest, state, updated_at, owner, attempt_id, commit_token, "
+                        "commit_secret, arguments, receipt_root) VALUES (?, ?, 'reserved', ?, ?, ?, ?, ?, ?, ?)",
                         (key, digest, now, attempt.attempt_id, attempt.attempt_id,
-                         attempt.commit_token, stored_commit_secret),
+                         attempt.commit_token, stored_commit_secret, stored_input, stored_root),
                     )
                 cursor = conn.execute(
                     "UPDATE mutations SET state = 'executing' WHERE key = ? AND state = 'reserved' "
@@ -4611,6 +4635,7 @@ class IdempotencyStore:
         legacy_graph_pending_proof=None,  # noqa: ANN001
         reconcile_abandoned: bool = False,
         existing_only: Callable[[], bool] | None = None,
+        claim_input: tuple[str, str | None] | None = None,
     ) -> Any:
         _log_mutation_event("pending", receipt=_receipt_tag(key))
         deadline = self.monotonic() + self.wait_seconds
@@ -4625,6 +4650,7 @@ class IdempotencyStore:
                 legacy_graph_pending_proof=legacy_graph_pending_proof,
                 reconcile_abandoned=reconcile_abandoned,
                 existing_only=existing_only,
+                claim_input=claim_input,
             )
             if disposition == "owner":
                 return _RETRY_IDEMPOTENCY_CLAIM
@@ -4828,6 +4854,12 @@ class IdempotencyStore:
                     "pending idempotency marker changed before committed failure update"
                 )
         _log_mutation_event("terminal", receipt=_receipt_tag(key))
+
+    @staticmethod
+    def _keep_unsettled_refusal(hear: Callable[[Exception], None] | None, error: Exception) -> None:
+        """Hand an uncommitted refusal to the keeper before its claim is deleted; the keeper never raises."""
+        if hear is not None:
+            hear(error)
 
     def _delete_pending(self, key: str, digest: str) -> None:
         with self._connect() as conn:
@@ -5405,6 +5437,26 @@ class _StoreAttempt:
     preparation_retry_wanted: bool = False
     handed_off: OpError | None = None
     deferred_refusal: Callable[[], None] | None = None
+    #: The caller left on `MUTATION_ACKNOWLEDGEMENT_PENDING` without an open receipt, so a later uncommitted refusal
+    #: of this request keeps its input. Set under the store's condition, after it checks that the request is not done.
+    abandoned: bool = False
+    #: The covered save's input, set where the request runs: the claim site and the completion hook keep it.
+    kept: Any = None
+
+
+def active_store_attempt() -> _StoreAttempt | None:
+    """The store attempt of the call on this thread, for the collection store's queue to mark abandoned."""
+    return _ACTIVE_STORE_ATTEMPT.get()
+
+
+def keep_abandoned_request(attempt: _StoreAttempt | None, error: BaseException | None) -> None:
+    """After an abandoned store request ends refused, keep its input once (the claim site may have kept it)."""
+    if attempt is None or not attempt.abandoned or attempt.kept is None or error is None:
+        return
+    from . import write_intake_kept
+
+    root, captured = attempt.kept
+    write_intake_kept.keep_abandoned(root, captured, error)
 
 
 _ACTIVE_STORE_ATTEMPT: ContextVar[_StoreAttempt | None] = ContextVar(
@@ -6543,6 +6595,7 @@ class LeaseManager:
         # the two bounds are comparable without converting between them, and
         # the earlier of the lease's own budget and the connector's.
         acknowledgement_deadline = acknowledgement_budget_deadline()
+        received_kwargs = kwargs
         route = _replay_route(command, kwargs)
         kwargs, response_detail = route.kwargs, route.response_detail
         if public_idempotency_key is _PUBLIC_IDEMPOTENCY_KEY_UNSET:
@@ -6694,6 +6747,28 @@ class LeaseManager:
             )
         if store_attempt is not None:
             store_attempt.received = True
+        kept_capture = None
+        if intake_replay is None and not bypass_generic_replay and (key is not None or store_attempt is not None):
+            from . import write_intake_kept
+
+            kept_capture = write_intake_kept.capture(receipt_vault_root, command, received_kwargs)
+        if store_attempt is not None and kept_capture is not None:
+            store_attempt.kept = (receipt_vault_root, kept_capture)
+        claim_input = None
+        if key is not None and kept_capture is not None:
+            encoded_capture = kept_capture.encode()
+            if encoded_capture is not None:
+                # Only an explicit receipt root (`_is_receipt_vault_root`) names the vault a sweep reads the commit from.
+                claim_input = (
+                    encoded_capture,
+                    str(receipt_vault_root) if receipt_vault_root is not None and _is_receipt_vault_root(receipt_vault_root) else None,
+                )
+
+        def keep_unsettled_refusal(error: Exception) -> None:
+            if store_attempt is not None and store_attempt.abandoned and kept_capture is not None:
+                from . import write_intake_kept
+
+                write_intake_kept.keep_abandoned(receipt_vault_root, kept_capture, error)
         # The graph handoff joins this gate for the reason the corpus is on it:
         # a write admitted before its delta origin exists does not merely run
         # slower, it registers a whole-vault rebuild for a lineage it could
@@ -7700,6 +7775,8 @@ class LeaseManager:
                         reconcile_abandoned=command.name == "adoption_studio" and kwargs.get("action") in ("apply", "file"),
                         existing_only=(lambda: intake_replay.commit_reached) if intake_replay is not None else None,
                         on_rollback=record_definite_validation_refusal if intake_replay is not None else None,
+                        claim_input=claim_input,
+                        on_unsettled_refusal=keep_unsettled_refusal,
                 )
 
             try:
