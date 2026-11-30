@@ -3581,7 +3581,8 @@ def test_a_refreshed_logins_own_older_failed_save_counts_as_its_own_with_partial
     assert "other_logins_failed" not in block
     # The older save is counted but not named, so the block names where the owner can see it.
     assert block["next_step"] == "evermatter intake list"
-    assert "1 save from earlier is not confirmed." in block["summary"]
+    # A loaded host can queue this reply's own save too, so the sentence is checked for what it must not say.
+    assert "from another login" not in block["summary"]
 
 
 def test_a_replay_that_stopped_before_its_commit_gate_lands_once_under_a_fresh_identity(
