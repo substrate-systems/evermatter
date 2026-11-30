@@ -2,10 +2,9 @@
 
 A ``link`` field holds a page by title, path or ref, and only the ref survives a rename. A write stores
 ``exomem://memory/<id>`` when the value names exactly one page the writer may read and that page has an
-identity, and the reply reports each such value as supplied and as stored. A bare title that names no such
-page is stored as a wikilink, which a read resolves once that page exists, and is reported the same way. A
-value that names several pages, or a heading or a block of a page, is stored as written. A write warns on
-each of these and never fails on a link. A page the writer may not read answers exactly as a missing one.
+identity, and the reply reports each such value as supplied and as stored. A value that names no such
+page, or several, or a heading or a block of a page, is stored as written and the write warns, so a write
+never fails on a link. A page the writer may not read answers exactly as a missing one.
 
 The writer resolves through the projector that reads use, with the writer's own visibility, so a stored
 ref and a later read cannot disagree. The projector borrows the published corpus generation and never
@@ -27,8 +26,6 @@ from ..record_governance import _LinkProjector
 UNRESOLVED = "LINK_UNRESOLVED"
 AMBIGUOUS = "LINK_AMBIGUOUS"
 ANCHORED = "LINK_ANCHORED"
-#: The internal problem of a value that names a readable page with no stable ref; it warns as UNRESOLVED.
-_NO_REF = "no_ref"
 #: Visible candidate pages one ambiguity warning names.
 _CANDIDATES = 3
 #: Warnings one request carries; a bulk request with many unresolved values reports the first ones and a total.
@@ -62,12 +59,11 @@ class LinkValues:
         """The warnings of the values that did not resolve, in the order met, bounded."""
         found = list(self._warned.values())
         if len(found) > _WARNED:
-            found[_WARNED:] = [f"{UNRESOLVED}: {len(found) - _WARNED} more link values were not stored as page refs"]
+            found[_WARNED:] = [f"{UNRESOLVED}: {len(found) - _WARNED} more link values were stored as written"]
         return found
 
     def notes(self) -> dict[str, Any]:
-        """What the write reply adds: ``warnings`` for values not stored as page refs, ``canonical_links`` for values
-        stored in another form."""
+        """What the write reply adds: ``warnings`` for values stored as written, ``canonical_links`` for values stored as refs."""
         notes: dict[str, Any] = {}
         if self._warned:
             notes["warnings"] = self.warnings()
@@ -102,11 +98,9 @@ class LinkValues:
                 authorize_path=self._operation.allows_file)
         projector = self._projector
         found = projector.resolve(raw)
-        # A read never resolves a bare title, only a wikilink; a path or a URI needs no brackets. A bracket in the title
-        # would end the wikilink early, so such a title stays as written.
-        wikilink = f"[[{raw}]]" if "/" not in raw and "[" not in raw and "]" not in raw else None
-        if found.kind == "none" and wikilink is not None:
-            found = projector.resolve(wikilink)
+        # `resolve` already reads a bare title as a wikilink; this also tries a title that a read leaves as it is.
+        if found.kind == "none" and "/" not in raw and "[[" not in raw:
+            found = projector.resolve(f"[[{raw}]]")
         if found.kind == "ambiguous":
             return value, AMBIGUOUS, found.candidates[:_CANDIDATES]
         if found.kind == "page":
@@ -118,10 +112,7 @@ class LinkValues:
             # The identity must read back as this page for this writer: a duplicate identity names no page.
             if identity is not None and projector.page_with_identity(identity) == found.path:
                 return memory_refs.memory_ref(identity), None, ()
-            # The page has no stable ref, so the value links by title; written as a wikilink, a read can follow it.
-            return wikilink or value, _NO_REF, ()
-        # Written as a wikilink, a bare title links by itself once a page by that title exists.
-        return wikilink or value, UNRESOLVED, ()
+        return value, UNRESOLVED, ()
 
 
 def for_write(writer, manifest) -> LinkValues | None:
@@ -153,8 +144,5 @@ def _warning(name: str, value: str, code: str, candidates: tuple[str, ...]) -> s
     if code == ANCHORED:
         return (f"{ANCHORED}: field {name!r} value {value!r} names a heading or a block of a page; it was stored as "
                 "written, as a page ref would drop the anchor. Write the page alone to store its ref.")
-    if code == _NO_REF:
-        return (f"{UNRESOLVED}: field {name!r} value {value!r} names a page that has no stable ref, so it links by "
-                "its title or path, and renaming that page breaks the link.")
-    return (f"{UNRESOLVED}: field {name!r} value {value!r} names no page you can read yet. "
-            "Reads show it as text until that page exists.")
+    return (f"{UNRESOLVED}: field {name!r} value {value!r} names no page you can read that has a stable ref; "
+            "it was stored as written.")

@@ -20,6 +20,7 @@ from test_records_bulk_upsert import EVIDENCE, _evidence
 
 from exomem import structured_collections as collections
 from exomem.collection_store import connection, reference_index
+from exomem.governance import policy
 from exomem.governance.principal import owner_principal, request_scope
 from exomem.query_engine import reference_resolution, route, runtime
 from exomem.record_governance import LinkResolution, _LinkProjector
@@ -112,7 +113,7 @@ def test_a_withheld_page_warns_exactly_like_a_missing_one(world):
     missing = append(world, {"page": "Absent"}, key=K2)
     assert [w.replace("Secret", "X") for w in link_warnings(hidden)] == [
         w.replace("Absent", "X") for w in link_warnings(missing)] != []
-    assert stored(world)["page"] == "[[Secret]]", "a withheld title is stored as a wikilink, never as its ref"
+    assert stored(world)["page"] == "Secret", "a withheld title is stored as written, never as its ref"
 
 
 @pytest.mark.parametrize("path_", ["append", "update", "bulk"])
@@ -137,14 +138,11 @@ def test_every_write_path_stores_the_ref_and_reports_it_as_supplied_and_stored(w
         assert [w for w in link_warnings(result) if "Nowhere" in w]
         keys = [row["item_key"] for row in result["rows"]]
         assert json.loads(world._item(LOG, keys[0])["values_json"])["page"] == ref
-        assert json.loads(world._item(LOG, keys[1])["values_json"])["page"] == "[[Nowhere]]"
+        assert json.loads(world._item(LOG, keys[1])["values_json"])["page"] == "Nowhere"
     if path_ != "bulk":
         assert stored(world)["page"] == ref
-    changed = [{"field": "page", "supplied": "Alpha", "stored": ref}]
-    if path_ == "bulk":
-        # A title that names no page yet is stored as a wikilink, and reported like a ref.
-        changed.append({"field": "page", "supplied": "Nowhere", "stored": "[[Nowhere]]"})
-    assert result["canonical_links"] == {"count": len(changed), "items": changed}
+    # A value stored as written is warned about, not reported as changed.
+    assert result["canonical_links"] == {"count": 1, "items": [{"field": "page", "supplied": "Alpha", "stored": ref}]}
 
 
 def test_link_notes_join_the_reference_warnings_instead_of_replacing_them(store):
@@ -282,7 +280,7 @@ def test_an_import_stores_refs_and_reports_the_values_it_stored_as_written(store
     keys = [key for (key,) in store.handle.connection.execute(
         "SELECT item_key FROM items WHERE collection_id=?", (CID,)).fetchall()]
     pages = sorted(json.loads(store._item(CID, key)["values_json"])["page"] for key in keys)
-    assert pages == ["[[gone]]", "exomem://memory/" + ALPHA]
+    assert pages == ["exomem://memory/" + ALPHA, "gone"]
     assert [entry["not_indexed"] for entry in result["link_check"]] == [1]
     assert any(text.startswith("LINK_UNRESOLVED") and "'page'" in text for text in result["warnings"])
 
@@ -393,7 +391,7 @@ def test_the_owner_reads_a_value_that_names_no_page_back_as_saved_and_marked(wor
     append(world, {"page": "Knowledge Base/Notes/Nope.md", "pages": ["[[Nope]]", "Absent"]})
     reply = _reply_as(world, owner_principal())
     assert _by_label(reply)["c1"]["page"] == "Knowledge Base/Notes/Nope.md"
-    assert _by_label(reply)["c1"]["pages"] == ["[[Nope]]", "[[Absent]]"]
+    assert _by_label(reply)["c1"]["pages"] == ["[[Nope]]", "Absent"]
     assert reply["links_without_page"]["fields"] == ["page", "pages"]
 
 
@@ -414,13 +412,39 @@ def test_a_restricted_reader_gets_no_field_for_a_withheld_page_or_a_missing_one(
     assert rows["c3"]["page"] == f"exomem://memory/{ALPHA}", "a page the reader may see still links"
 
 
-def test_a_title_that_names_no_page_yet_is_stored_as_a_wikilink_that_links_once_the_page_exists(world):
-    """A read never resolves a bare title, so one stored as written would stay text after its page appears."""
-    result = append(world, {"page": "Later"})
-    assert stored(world)["page"] == "[[Later]]"
-    assert result["canonical_links"]["items"] == [{"field": "page", "supplied": "Later", "stored": "[[Later]]"}]
+def test_a_restricted_owner_connection_gets_no_field_for_a_page_its_boundary_hides(world, tmp_path, monkeypatch):
+    """The owner on a connection that the connector boundary limits must not read a hidden page's ref as text."""
+    page(world.root, "Private/Secret.md", "Secret", HIDDEN)
+    append(world, {"page": "Secret"}, key=K1)
+    append(world, {"page": "Absent"}, key=K2)
+    write_scope(world.root, paths="Private/**")
+    config = tmp_path / "host-boundary.json"
+    config.write_text(json.dumps({"version": 1, "clients": [],
+                                  "default_denied_scope_ids": list(policy.load(world.root).scopes)}))
+    monkeypatch.setenv("EXOMEM_CONNECTOR_BOUNDARY_CONFIG", str(config))
+    rows = _by_label(reply := _reply_as(world, owner_principal(surface="rest")))
+    assert stored(world, K1)["page"] == f"exomem://memory/{HIDDEN}"
+    assert "page" not in rows["c1"] and rows["c1"].keys() == rows["c2"].keys()
+    assert "links_without_page" not in reply
+
+
+def test_a_title_saved_before_its_page_exists_links_once_the_page_exists(world):
+    """A read that never resolved a bare title left it as text after its page appeared."""
+    append(world, {"page": "Later"})
+    assert stored(world)["page"] == "Later"
     assert _reply_as(world, owner_principal())["links_without_page"]["fields"] == ["page"]
     page(world.root, "Notes/Later.md", "Later", BETA)
     reply = _reply_as(world, owner_principal())
-    assert _by_label(reply)["c1"]["page"] == "[[Later]]"
+    assert _by_label(reply)["c1"]["page"] == "Later"
+    assert "links_without_page" not in reply
+
+
+def test_an_ambiguous_title_links_once_one_twin_is_removed(world):
+    page(world.root, "Notes/One/Twin.md", "Twin", BETA)
+    page(world.root, "Notes/Two/Twin.md", "Twin", HIDDEN)
+    append(world, {"page": "Twin"})
+    assert _reply_as(world, owner_principal())["links_without_page"]["fields"] == ["page"]
+    (world.root / "Knowledge Base/Notes/Two/Twin.md").unlink()
+    reply = _reply_as(world, owner_principal())
+    assert _by_label(reply)["c1"]["page"] == "Twin"
     assert "links_without_page" not in reply

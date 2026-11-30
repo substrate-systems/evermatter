@@ -292,7 +292,7 @@ class BoundReference:
                 self._links = _LinkProjector.create(self.session._root, self.manifest, policy=operation.policy,
                                                     authorize_path=operation.allows_file,
                                                     row_label=row_labeller(self.session),
-                                                    without_page=self.session.links_without_page)
+                                                    link_text=self.session.link_text)
             values = self._links(values)
         return values
 
@@ -419,6 +419,6 @@ class BoundInverse:
                 self._links = _LinkProjector.create(self.session._root, self.manifest, policy=operation.policy,
                                                     authorize_path=operation.allows_file,
                                                     row_label=row_labeller(self.session),
-                                                    without_page=self.session.links_without_page)
+                                                    link_text=self.session.link_text)
             values = self._links(values)
         return values

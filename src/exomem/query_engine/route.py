@@ -96,12 +96,13 @@ def run(writer, selector: str, raw, *, facade_profile: str,
     selected, aggregated or grouped, which read projected values, but cannot
     filter, sort or join, which would evaluate the stored ones.
     """
-    from ..record_governance import _LinkProjector, fields_shown_as_text, links_without_page
+    from ..record_governance import LinkText, _LinkProjector, fields_shown_as_text, links_without_page
 
     with writer.read_collection(selector, facade_profile=facade_profile) as manifest:
         collection_id = manifest.collection_id
     limits = QueryLimits(profile=_profile(raw))
     with runtime.read_session(writer.root, writer.handle.path, limits=limits) as session:
+        session.link_text = LinkText(writer.root)
         # The session's own authorization snapshot decides links, as it decides rows.
         operation = session._authorization
         with session._manifest(collection_id) as (manifest, basis, _, uniform):
@@ -115,7 +116,7 @@ def run(writer, selector: str, raw, *, facade_profile: str,
             session.project_with(_LinkProjector.create(
                 writer.root, manifest, policy=operation.policy, authorize_path=operation.allows_file,
                 row_label=reference_resolution.row_labeller(session),
-                without_page=session.links_without_page), fields=links)
+                link_text=session.link_text), fields=links)
         bound_refs: dict = {}
         bound_inverses: dict = {}
 
@@ -198,8 +199,8 @@ def run(writer, selector: str, raw, *, facade_profile: str,
         else:
             reply = _admitted_rows(session, query, limits)
         # The fields of the returned rows and groups, related rows included, that hold a value shown as text.
-        shown = fields_shown_as_text(reply, {name for name in session.links_without_page if type(name) is str},
-                                     session.links_without_page)
+        held = session.link_text.held if session.link_text is not None else {}
+        shown = fields_shown_as_text(reply, set(held), held)
         return {**view_meta, **reply,
                 **({"links_without_page": links_without_page(shown)} if shown else {})}
 

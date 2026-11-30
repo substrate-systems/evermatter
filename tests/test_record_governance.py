@@ -1590,7 +1590,8 @@ def test_schema_link_projection_supports_exact_paths_and_caches_normalized_targe
 
     assert projected == {}
     secret_calls = [receipt for relative, receipt in calls if relative == "Knowledge Base/Evidence/Secret.md"]
-    assert secret_calls == [True]
+    # "not a path" reads as a bare title, whose index walk asks visibility without a receipt.
+    assert secret_calls.count(True) == 1
 
 
 def test_schema_link_projection_ignores_withheld_colliding_wikilink_titles(tmp_path: Path) -> None:

@@ -13,7 +13,7 @@ A create, append, update, bulk upsert or import that stores a `link` value SHALL
 
 ### Requirement: An unresolved link value commits with a warning
 
-A link value that names no visible page, or more than one, SHALL be stored, and the write SHALL commit with a warning naming the field, the value and at most three visible candidates. A withheld page SHALL produce the same result as a missing one. A value that names a heading or a block of a page SHALL be stored unchanged with a warning, because a page ref names the whole page.
+A link value that names no visible page, or more than one, SHALL be stored unchanged, and the write SHALL commit with a warning naming the field, the value and at most three visible candidates. A withheld page SHALL produce the same result as a missing one. A value that names a heading or a block of a page SHALL also be stored unchanged with a warning, because a page ref names the whole page.
 
 #### Scenario: An ambiguous title is kept and warned
 
@@ -25,28 +25,32 @@ A link value that names no visible page, or more than one, SHALL be stored, and 
 - **WHEN** an agent appends a row whose `page` link names a heading of a visible page
 - **THEN** the row stores the value as written, the write warns, and the citation index holds no entry for it
 
-### Requirement: A bare title that names no page is stored as a wikilink
+### Requirement: A read resolves a bare link value as a wikilink
 
-A bare title that names no visible page with a stable ref SHALL be stored as the wikilink `[[title]]`, because a read resolves a wikilink and never a bare title. The write SHALL warn, and its reply SHALL report the value as supplied and as stored, as it reports a ref. Every other value that names no single visible page SHALL be stored unchanged.
+A Records or Planning read SHALL resolve a link value that is neither a ref, a path nor a wikilink as the wikilink `[[value]]`, as a write resolves it, under the same visibility. A title saved before its page existed, or while two visible pages shared it, SHALL then link once exactly one page the reader may see matches it.
 
-#### Scenario: A title of a page not written yet links once the page exists
+#### Scenario: A title saved before its page exists links once the page exists
 
-- **WHEN** an agent appends a row whose `page` link is a title that names no page
-- **THEN** the row commits with `[[title]]`, the write warns and reports the value as supplied and as stored
-- **AND** once a page with that title exists, a read returns the value as a working link
+- **WHEN** the owner saves a row whose `page` link is a title that names no page, and a page with that title is written later
+- **THEN** a read returns the saved title as a working link
 
-### Requirement: A reader with unrestricted access sees a link value that names no page
+#### Scenario: An ambiguous title links once one twin is removed
 
-A Records or Planning read SHALL return to a reader with unrestricted access a link value that names no page that reader can open, such as a missing, ambiguous or heading-anchored target, as it is stored, so a committed value never reads as lost. The value SHALL stay the stored string, so filters, sorts and types do not change. A value left out because the link index is missing SHALL stay left out. The reader's access SHALL be decided once per read, never once per value.
+- **WHEN** a row's `page` link is a title that two visible pages share, and one of them is deleted
+- **THEN** a read returns the saved title as a working link
+
+### Requirement: An unrestricted reader sees a link value that names no page
+
+A Records or Planning read SHALL return a top-level link value that names no page the reader can open as saved when `egress.caller_restricted` is false for that reader. An `_access.yaml` exclusion SHALL NOT make the owner restricted. A filter on that field SHALL match the saved text, and a saved view whose link filter value names no page SHALL be admitted. A value left out for want of the link index SHALL stay left out. The read SHALL decide the reader once.
 
 #### Scenario: The owner reads a saved value that names no page
 
 - **WHEN** the owner reads a row whose `page` link names a page that does not exist
-- **THEN** the row returns the value as stored
+- **THEN** the row returns the value as saved
 
 ### Requirement: The reply names the link fields it shows as text
 
-A read that returns such a value SHALL name each returned field that holds one in `links_without_page`, with a note that an agent can repeat to the user. A related row's fields SHALL count in the reply that returns it.
+A read that returns such a value SHALL name each returned field that holds one in `links_without_page`, with a note that an agent can repeat. The note SHALL say that a title or a path links once exactly one page the reader can open matches it, and that a ref to a deleted page stays text. A related row's fields SHALL count in the reply that returns it.
 
 #### Scenario: The owner is told which fields hold text
 
@@ -55,11 +59,11 @@ A read that returns such a value SHALL name each returned field that holds one i
 
 ### Requirement: A restricted reader sees no link value that names no page
 
-A reader without unrestricted access SHALL get no link value that names no page it can open, so a page withheld from it reads exactly like a missing one.
+A reader for whom `egress.caller_restricted` is true, including the owner on a connection that the connector boundary limits, SHALL get no link value that names no page it can open. A child-table link column SHALL show no such value to any reader. A page withheld from a reader SHALL read exactly like a missing one.
 
 #### Scenario: A restricted reader cannot tell a withheld page from a missing one
 
-- **WHEN** a reader without unrestricted access reads one row that links a page withheld from that reader and one that links a missing page
+- **WHEN** a restricted reader reads one row that links a page withheld from that reader and one that links a missing page
 - **THEN** both rows leave out the field alike, and the reply carries no `links_without_page`
 
 ### Requirement: Collection creation suggests extending an overlapping collection

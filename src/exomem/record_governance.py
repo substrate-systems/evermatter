@@ -43,7 +43,7 @@ from .collection_store.preview import (
     require_file_collection,
     selected_writer,
 )
-from .governance import egress, raw_protection
+from .governance import egress
 from .governance.principal import OWNER_AUDIENCE, effective_principal
 from .kbdir import managed_split
 
@@ -1140,6 +1140,25 @@ ColdIndex = Literal["walk", "unless_corpus_coming", "never"]
 
 
 @dataclass(slots=True)
+class LinkText:
+    """The link values that a read showed as their saved text because they name no page the reader can open,
+    by the top-level field that held them, and whether this reader may be shown such text at all.
+
+    One read passes one to all its projectors, so related rows add to it and the reader is decided once.
+    """
+
+    root: Path
+    shows: bool | None = None
+    held: dict[str, set[str]] = dataclass_field(default_factory=dict)
+
+    def allowed(self) -> bool:
+        """Whether nothing could be withheld from this reader, decided on the first value that names no page."""
+        if self.shows is None:
+            self.shows = not egress.caller_restricted(self.root, principal=effective_principal())
+        return self.shows
+
+
+@dataclass(slots=True)
 class _LinkProjector:
     root: Path
     # None for a projector that only resolves pages (`page_with_identity`) and projects no row.
@@ -1170,12 +1189,8 @@ class _LinkProjector:
     # by `id`, because two child tables may declare equal columns (`_link_fields` reads both).
     unchecked_values: set[str] = dataclass_field(default_factory=set)
     unchecked: set[str | int] = dataclass_field(default_factory=set)
-    # The stripped link values that a reader with unrestricted access got back as stored text because they
-    # name no page that reader can open, by what held them, named as `unchecked` names them. A read may pass
-    # one map to all its projectors, so related rows add to it too.
-    without_page: dict[str | int, set[str]] = dataclass_field(default_factory=dict)
-    # Whether this reader has unrestricted access, decided once, on the first value that names no page.
-    shows_text: bool | None = None
+    # The values shown as saved text because they name no page; `create` always sets it.
+    link_text: LinkText | None = None
     # The published corpus generation lent for this projector's life, when the index came
     # from it instead of a walk, and its per-identity owner lookup.
     borrowed: Any | None = None
@@ -1204,7 +1219,7 @@ class _LinkProjector:
         authorize_path: Callable[[str], bool] | None = None,
         visible_path: Callable[[str], bool] | None = None,
         row_label: Callable[[tuple[str, str, str]], str | None] | None = None,
-        without_page: dict[str | int, set[str]] | None = None,
+        link_text: LinkText | None = None,
     ) -> _LinkProjector:
         # Keep the common numeric/event query path independent of vault-wide
         # link lookup. Even link-bearing collections defer that lookup until a
@@ -1224,7 +1239,7 @@ class _LinkProjector:
         empty = vault.WikilinkResolver.from_entries(root, ())
         return cls(root, manifest, empty, {}, {}, None, {}, {}, policy, authorize_path,
                    visible_path, cold_index, row_label=row_label,
-                   without_page={} if without_page is None else without_page)
+                   link_text=LinkText(root) if link_text is None else link_text)
 
     def _borrow_index(self) -> None:
         """Borrow the published generation, once. Without one, settle the index unless this projector walks for it."""
@@ -1458,10 +1473,10 @@ class _LinkProjector:
         """`value` as this reader may see it; `holder`, the field or column that holds it, is noted when
         a value is withheld unchecked or shown as text that names no page.
 
-        A reader with unrestricted access gets a value that names no page it can open back as stored, so a
-        saved value never reads as lost; when that page exists the same value links. Every other reader
-        gets nothing, so a withheld page reads exactly like a missing one. A value withheld for want of the
-        index stays withheld for every reader.
+        A reader that nothing could be withheld from gets a top-level value that names no page it can open
+        back as saved, so a saved value never reads as lost. Every other reader, and every child-table
+        column, gets nothing, so a withheld page reads exactly like a missing one. A value withheld for want
+        of the index stays withheld for every reader.
         """
         if not self.carries_links(spec):
             return value
@@ -1479,12 +1494,11 @@ class _LinkProjector:
             if holder is not None and (self.corpus_coming or self.walk_stopped_short):
                 self.unchecked.add(holder)
             return None
-        if self.shows_text is None:
-            self.shows_text = raw_protection.has_unrestricted_access(self.root, effective_principal())
-        if not self.shows_text:
+        # A child-table column (held by `id`) keeps its earlier projection: it shows no text.
+        if type(holder) is int or self.link_text is None or not self.link_text.allowed():
             return None
         if holder is not None:
-            self.without_page.setdefault(holder, set()).add(value.strip())
+            self.link_text.held.setdefault(holder, set()).add(value.strip())
         return value
 
     def _allowed(self, value: str) -> bool:
@@ -1563,7 +1577,7 @@ class _LinkProjector:
                     return False
                 target = canonical + ".md"
             else:
-                return False
+                return self._as_wikilink(raw)
             with call_spans.span("records.link_path_validation"):
                 _path, relative = cast(
                     tuple[Path, str],
@@ -1597,6 +1611,21 @@ class _LinkProjector:
                     else _authorize(self.root, relative, receipt=True, policy=self.policy)))
         if allowed:
             self.named_pages[raw] = relative
+        return allowed
+
+    def _as_wikilink(self, raw: str) -> bool:
+        """Decide a bare value as the wikilink `[[raw]]`, as a write does, so a title saved before its page
+        existed, or while two pages shared it, links once exactly one page this reader may see matches it."""
+        # These marks are wikilink and path syntax: inside `[[...]]` they would change what the value names.
+        if not raw or any(mark in raw for mark in "[]/\\"):
+            return False
+        wikilink = f"[[{raw}]]"
+        allowed = self._allowed(wikilink)
+        for named in (self.named_pages, self.ambiguous_pages):
+            if wikilink in named:
+                named[raw] = named[wikilink]
+        if wikilink in self.unchecked_values:
+            self.unchecked_values.add(raw)
         return allowed
 
     def _unchecked(self, raw: str) -> bool:
@@ -1817,21 +1846,22 @@ def query_collection(
             returned = _returned_link_fields(result, readable)
             if unresolved := tuple(name for name in returned if name in unchecked):
                 result = replace(result, unresolved_links=unresolved)
-            shown = _link_fields(readable, result.query, links.without_page)
+            held = links.link_text.held if links.link_text is not None else {}
+            shown = _link_fields(readable, result.query, held)
             # Only a `latest` aggregate returns a row, and only then does it return link fields.
             rows = result.rows if result.aggregate is None else [result.aggregate["row"]] if returned else []
-            if as_text := fields_shown_as_text(rows, [name for name in returned if name in shown], links.without_page):
+            if as_text := fields_shown_as_text(rows, [name for name in returned if name in shown], held):
                 result = replace(result, links_without_page=as_text)
         egress.emit_boundary_receipt(collector)
         return result
 
 
 def fields_shown_as_text(
-    reply: Any, names: Collection[str], without_page: Mapping[str | int, set[str]]
+    reply: Any, names: Collection[str], held: Mapping[str, set[str]]
 ) -> tuple[str, ...]:
     """The `names` that key a value in `reply`, at any depth, that holds a link text a projector showed for want
     of a page, sorted. A query reads more rows than it returns, so the reply alone decides what it names."""
-    texts = set().union(*without_page.values())
+    texts = set().union(*held.values())
     found: set[str] = set()
 
     def holds(value: Any) -> bool:
@@ -1859,8 +1889,9 @@ def fields_shown_as_text(
 def links_without_page(fields: Iterable[str]) -> dict[str, Any]:
     """The reply note naming the returned link fields that hold a value shown as text because it names no page yet."""
     return {"fields": list(fields),
-            "note": "Some values in these fields name no single page yet, so they show the text that was saved. "
-                    "Each one becomes a link by itself once exactly one page matches it."}
+            "note": "Some values in these fields name no page you can open, so they show the text that was saved. "
+                    "A title or a path among them becomes a link by itself once exactly one page you can open "
+                    "matches it; a ref to a deleted page stays text."}
 
 
 def _link_fields(
@@ -1869,7 +1900,7 @@ def _link_fields(
     """The fields of a reply to `query` whose link values projection can withhold, named as its columns name
     them, in manifest order: each top-level link field, the link columns of the child table it expands,
     and each other child table that carries links. With `held`, only those that a projector noted in it
-    (`_LinkProjector.unchecked` or `_LinkProjector.without_page`).
+    (`_LinkProjector.unchecked` or `LinkText.held`).
     """
     expanded = _expanded_child(manifest, query)
     tables = {table.field: table for table in manifest.child_tables}

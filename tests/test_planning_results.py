@@ -14,9 +14,10 @@ from test_collection_store_writer import KEY, manifest_path, manifest_text
 from test_collection_store_writer import store as store  # noqa: F401
 from test_page_citations import publish
 
-from exomem import page_citations
+from exomem import page_citations, planning
 from exomem import structured_collections as collections
 from exomem.collection_store import connection
+from exomem.collection_store.preview import preview_store
 from exomem.governance.principal import owner_principal, request_scope
 
 ALPHA_REF = f"exomem://memory/{ALPHA}"
@@ -63,6 +64,15 @@ def stored_results(store):
 def citations_of(store, ref):
     with request_scope(owner_principal()):
         return page_citations.inbound_citations(ref, store.root)
+
+
+def test_a_planning_query_shows_the_owner_a_result_that_names_no_page_and_names_its_field(world):
+    """A Planning reply has an exact key set, so a dropped or unvalidated mark would fail its egress check."""
+    plan_item(world, results=["Alpha", "Not written yet"])
+    with request_scope(owner_principal()), preview_store(world.root, world.handle):
+        result = planning.query(world.root, PLAN)
+    assert result["rows"][0]["results"] == [ALPHA_REF, "Not written yet"]
+    assert result["links_without_page"]["fields"] == ["results"]
 
 
 def test_results_are_stored_as_refs_and_the_outcome_lists_the_plan_item(world):

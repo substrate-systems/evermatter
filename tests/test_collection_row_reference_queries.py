@@ -86,6 +86,19 @@ def test_related_and_path_fields_report_each_reference_state(world):
     assert result["combined"]["unresolved_rows"] == 1
 
 
+def test_a_related_rows_link_shown_as_text_counts_toward_the_reply(store):
+    """A related row's own projector must report to the same reply, or its saved text goes unmarked."""
+    create(store, SITES, collection_text(SITES, "Sites", "code", "    code: {type: string, required: true}\n"
+                                         "    plan: {type: link}\n"), "Sites")
+    create(store, SKILLS, skills_text(), "Skills")
+    create(store, DIARY, diary_text(FIELDS), "Diary")
+    row(store, SITES, NORTH, {"code": "North-Field", "plan": "Site plan not written yet"})
+    row(store, DIARY, K1, {"title": "day one", "site": "North-Field", "hours": 3})
+    result = run(store, {"select": ["title"], "related": ["site"]})
+    assert result["rows"][0]["related"]["site"]["row"]["plan"] == "Site plan not written yet"
+    assert result["links_without_page"]["fields"] == ["plan"]
+
+
 def test_a_many_related_expands_bounded_without_multiplying_rows(world):
     """A repeated, a present and a missing skill must count once each and honour the limit."""
     row(world, SKILLS, "00000000-0000-4000-8000-0000000000b2", {"slug": "rigging"})
