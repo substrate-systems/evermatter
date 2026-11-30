@@ -84,32 +84,32 @@ The conversion SHALL apply only to the fields that an append or update writes. E
 - **WHEN** a string is one row's record id and another row's natural key value
 - **THEN** `edit_record` with that string edits the row whose record id it is
 
-### Requirement: An edit can name its row by an object that carries its record id
+### Requirement: A record reference sent as JSON object text binds as its record id
 
-`edit_record.record` SHALL also take an object `{record_id, item_version}` whose `item_version` is optional. Without a version it SHALL bind as the record id does. With one, it SHALL keep the strict guard of the versioned row id that the two name: a stale version is refused with `STALE_ITEM` and the current id. A `record` string that names no row and holds such an object as JSON text SHALL be read as that object. A wire refusal of any other shape SHALL name the accepted forms.
+`edit_record.record` SHALL stay a string. A `record` string that names no row as a versioned row id, record id or natural key value, and is the JSON text of `{record_id, item_version}` with `item_version` optional, SHALL be read as that object. Without a version it SHALL bind as the record id does. With one, it SHALL keep the strict guard of the versioned row id that the two name. A non-string `record` SHALL stay refused with `INVALID_ARGUMENT`, name the three accepted forms and be kept.
 
-#### Scenario: An object without a version binds the current row
+#### Scenario: JSON text without a version binds the current row
 
 - **WHEN** another save changed a row after the agent read it
-- **AND** the agent sends `edit_record` with `record` set to `{"record_id": "<the row's record id>"}`
+- **AND** the agent sends `edit_record` with `record` set to the text `{"record_id": "<the row's record id>"}`
 - **THEN** the edit commits on the current version of the row
 
-#### Scenario: An object with a stated version keeps the strict guard
+#### Scenario: JSON text with a stated version keeps the strict guard
 
-- **WHEN** the agent sends `edit_record` with `record` set to `{"record_id": ..., "item_version": ...}`
+- **WHEN** the agent sends `edit_record` with `record` set to the text `{"record_id": ..., "item_version": ...}`
 - **AND** another save changed the row after that version
 - **THEN** the call is refused with `STALE_ITEM` and the row's current id, and the save is kept
 
-#### Scenario: An object sent as JSON text is read as the object
+#### Scenario: A real id wins over the JSON reading
 
-- **WHEN** the agent sends `edit_record` with `record` set to the JSON text of `{"record_id": ..., "item_version": ...}`
-- **AND** that text names no row as a row id, record id or natural key value
-- **THEN** the call binds as the object form does
+- **WHEN** a `record` string names a row as a versioned row id, record id or natural key value
+- **THEN** the edit binds that row, and the string is not read as JSON
 
-#### Scenario: Another record shape is refused with the accepted forms
+#### Scenario: An object at the wire is refused with the accepted forms
 
-- **WHEN** the agent sends `edit_record` with `record` set to a list, or to an object without `record_id`
-- **THEN** the call is refused at once, and the refusal names a row id, a record id, a natural key value and `{record_id, item_version}` as the accepted forms
+- **WHEN** the agent sends `edit_record` with `record` set to an object instead of a string
+- **THEN** the call is refused at once with `INVALID_ARGUMENT`
+- **AND** the refusal names a versioned row id, a record id and a natural key value as the accepted forms
 - **AND** the save is kept
 
 ### Requirement: Edits bound by a stable identity land field by field
@@ -133,9 +133,9 @@ An edit that names its row by record id or natural key SHALL carry no item-versi
 - **THEN** the replay applies the edit's fields to the current row
 - **AND** it is not refused with `ITEM_ID_IS_KEY` or `STALE_ITEM`
 
-#### Scenario: A queued edit that names its row by an object applies after the wait
+#### Scenario: A queued edit that names its row by JSON text applies after the wait
 
-- **WHEN** an `edit_record` whose `record` is `{"record_id": ...}` queued behind a store hold
+- **WHEN** an `edit_record` whose `record` is the text `{"record_id": ...}` queued behind a store hold
 - **AND** another save changed the row before the replay
 - **THEN** the replay applies the edit's fields to the current row
 - **AND** it is not refused with `ITEM_NOT_FOUND`
