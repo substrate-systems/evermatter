@@ -174,6 +174,15 @@ SHALL go on from the kept steps, and SHALL seal the plan that one uninterrupted
 relocation would seal. The seal SHALL check every kept step's binding against
 the vault.
 
+The relocation SHALL check the same budget before its first step: after it
+chooses and sizes its batch, and after it derives its plan. A call that finds the
+budget spent there SHALL keep the batch it chose and answer `preparing`. The same
+relocation made again SHALL go on from the kept batch without choosing it again,
+and SHALL prepare at least one step. When such a call is acknowledged as pending
+(`MUTATION_ACKNOWLEDGEMENT_PENDING`), its outcome text SHALL tell the caller that
+the same call made again goes on from the progress kept, and SHALL NOT ask for a
+replay identity the caller cannot present.
+
 #### Scenario: A long preparation seals over several calls
 
 - **WHEN** preparing a relocation's steps takes longer than one request budget
@@ -181,6 +190,20 @@ the vault.
   a kept step again
 - **AND** a later call seals the plan with the fingerprint that one uninterrupted
   relocation gives
+
+#### Scenario: A batch chosen by a scan that spent the budget is chosen once
+
+- **WHEN** a relocation by a review item's `review_ref` finds the budget spent
+  after the scan that chooses its batch
+- **THEN** the call keeps the batch and answers `preparing` with its progress
+- **AND** each later identical call goes on from the kept batch without scanning
+  the corpus again, until the plan seals
+
+#### Scenario: A pending call says that the same call goes on
+
+- **WHEN** a `relocate` or `resume` call is acknowledged as pending
+- **THEN** its outcome text says that the same call made again goes on from the
+  progress kept
 
 #### Scenario: A page that changes between calls refuses the seal
 
