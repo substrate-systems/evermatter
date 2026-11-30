@@ -7,10 +7,10 @@
 
 ## 2. The full record of a relation (decision 5)
 
-- [ ] 2.1 Add the core date-precision pack and the `as_of_precision` and `until_precision` unit rows; keep `as_of` and `until` strict ISO dates; add the rows to the governed unit metadata keys and the precision to `find` unit results.
-- [ ] 2.1a Apply one history rule by precision in every reader of `until` (working-set currency, dreamer families, graph reader, `find` filter).
+- [x] 2.1 Add the core date-precision pack and the `as_of_precision` and `until_precision` unit rows; keep `as_of` and `until` strict ISO dates; add the rows to the governed unit metadata keys and the precision to `find` unit results.
+- [x] 2.1a Apply one history rule by precision in every reader of `until` (working-set currency, dreamer families, graph reader, `find` filter).
 - [ ] 2.2 Store the unit's dates and their precision on each edge that a rich unit authors; bump the graph sidecar schema version.
-- [ ] 2.3 Mark ended edges as history in reads and in the `find` relation filter.
+- [x] 2.3 Mark ended edges as history in reads and in the `find` relation filter.
 - [ ] 2.4 Measure the one-time graph rebuild on a generated vault of production size, before and after.
 
 ## 3. Kin relations (decision 6)
