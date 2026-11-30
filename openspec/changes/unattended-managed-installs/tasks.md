@@ -1,7 +1,7 @@
 ## 1. Correct the runbook and the failure message
 
-- [ ] 1.1 In `docs/managed-service-upgrades.md` under "Budgets", state that a candidate that misses its warm budget is discarded while the existing worker keeps serving, as the code and the scenario "Standby misses its warm budget" say. Only `"standby": "unsupported"` takes the one-worker path. Proof: the runbook text matches `service_manager.py` and the spec scenario; strict OpenSpec gate and privacy gate pass.
-- [ ] 1.2 In the rehearsal steps, build the copy's launcher at the live launcher's version. Proof: the runbook's step 2 names the live launcher version.
+- [x] 1.1 In `docs/managed-service-upgrades.md` under "Budgets", state that a candidate that misses its warm budget is discarded while the existing worker keeps serving, as the code and the scenario "Standby misses its warm budget" say. Only `"standby": "unsupported"` takes the one-worker path. Proof: the runbook text matches `service_manager.py` and the spec scenario; strict OpenSpec gate and privacy gate pass.
+- [x] 1.2 In the rehearsal steps, build the copy's launcher at the live launcher's version. Proof: the runbook's step 2 names the live launcher version.
 - [ ] 1.3 After a failed managed upgrade, make `scripts/upgrade.sh` read `--status`: on `phase: ready` print "still serving; retry" with the drain holder, and on `recovery-required` point at `upgrade.sh --resume`. Proof: a `tests/test_platform_upgrade.py` case for each phase.
 
 ## 2. Retain the standby after a failure before promotion (D10)

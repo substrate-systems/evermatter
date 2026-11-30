@@ -218,9 +218,10 @@ Write a separate assessment against the revised criterion. Reuse evidence only
 while its relevant artifact, runtime, workload and conditions match; refresh
 the affected proof when they change.
 
-The copy needs disk for the vault and the state directory, plus one release
-environment. The throwaway service needs memory for two workers during the
-standby warm. Set its `MemoryMax` from the serving worker's resident size.
+The copy needs disk for the vault and the state directory, plus the launcher,
+the worker and one staged release environment. The throwaway service needs
+memory for two workers during the standby warm. Set its `MemoryMax` from the
+serving worker's resident size.
 
 The first start on a copy always repairs the catalog once. The freshness
 checkpoint covers each page's absolute path and change time, and a copy keeps
@@ -232,33 +233,39 @@ a transient user unit. Keep its paths short: the control sockets under the
 runtime directory have a 104-byte limit.
 
 1. Create the scratch root: `install -d -m 700 /tmp/xr /tmp/xr/{managed,home,logs,lease,cwd,state}`.
-2. Create the launcher with `uv venv /tmp/xr/launcher` and the serving version's package and profile extras.
-3. When no import or bulk apply is running, copy the vault to `/tmp/xr/vault`.
-4. Compute the copy's state key with the key command below.
-5. Create the state leaf: `install -d -m 700 /tmp/xr/state/KEY`.
-6. Copy the live vault state directory into the state leaf with the state copy command below.
-7. Set `vault_identity` in `/tmp/xr/state/KEY/.state-migration.json` to `KEY` with a JSON editor.
-8. Write `/tmp/xr/rehearsal.env` with mode 600 from the template below.
-9. Pick two free loopback ports as `PORT` and `LOCAL_PORT`.
-10. Unless `/tmp/xr/home/local-token` exists from this `rehearsal.env`, issue a local session with the issue command below.
-11. Start the transient unit with the `systemd-run` command below.
-12. Wait until `curl http://127.0.0.1:PORT/health/ready` answers 200 and the latest repair event is `lexical_repair_finished`.
-13. Run `/tmp/xr/launcher/bin/python -m exomem.service_upgrade --runtime-dir /tmp/xr/managed --status` and confirm `phase: ready` with no pending transition.
-14. In a second terminal, start the probe loop below.
-15. Note the log-selection time, then switch with the `service_upgrade` command below.
-16. Read `last_transition.handoff` in the printed result; expect the completed handoff record.
-17. After handoff completes and target readiness returns 200, record the observation start; expect both conditions to hold.
-18. Poll `/health/ready` and read subsequent repair events for 2700 seconds from that start; expect all four checks to pass.
-19. Create `/tmp/xr/stop-probes` and let the current pair finish; expect the caller loop to stop after the window.
-20. Count failed reads and writes with the check command below; expect 0 and 0.
-21. Stop the unit: `systemctl --user stop exomem-rehearsal.service`.
-22. To rehearse the next release from this one, keep `/tmp/xr`. Otherwise remove it: `rm -rf /tmp/xr`.
+2. Create the launcher with `uv venv /tmp/xr/launcher`, then install the live launcher's version with the profile extras.
+3. Create the worker with `uv venv /tmp/xr/worker`, then install the serving version with the profile extras.
+4. When no import or bulk apply is running, copy the vault to `/tmp/xr/vault`.
+5. Compute the copy's state key with the key command below.
+6. Create the state leaf: `install -d -m 700 /tmp/xr/state/KEY`.
+7. Copy the live vault state directory into the state leaf with the state copy command below.
+8. Set `vault_identity` in `/tmp/xr/state/KEY/.state-migration.json` to `KEY` with a JSON editor.
+9. Write `/tmp/xr/rehearsal.env` with mode 600 from the template below.
+10. Pick two free loopback ports as `PORT` and `LOCAL_PORT`.
+11. Unless `/tmp/xr/home/local-token` exists from this `rehearsal.env`, issue a local session with the issue command below.
+12. Start the transient unit with the `systemd-run` command below.
+13. Wait until `curl http://127.0.0.1:PORT/health/ready` answers 200 and the latest repair event is `lexical_repair_finished`.
+14. Run `/tmp/xr/launcher/bin/python -m exomem.service_upgrade --runtime-dir /tmp/xr/managed --status` and confirm `phase: ready` with no pending transition.
+15. In a second terminal, start the probe loop below.
+16. Note the log-selection time, then switch with the `service_upgrade` command below.
+17. Read `last_transition.handoff` in the printed result; expect the completed handoff record.
+18. After handoff completes and target readiness returns 200, record the observation start; expect both conditions to hold.
+19. Poll `/health/ready` and read subsequent repair events for 2700 seconds from that start; expect all four checks to pass.
+20. Create `/tmp/xr/stop-probes` and let the current pair finish; expect the caller loop to stop after the window.
+21. Count failed reads and writes with the check command below; expect 0 and 0.
+22. Stop the unit: `systemctl --user stop exomem-rehearsal.service`.
+23. To rehearse the next release from this one, keep `/tmp/xr`. Otherwise remove it: `rm -rf /tmp/xr`.
+
+Read the live launcher's version for step 2 with `<launcher-python> -m exomem --version`,
+and the serving version for step 3 from `active.version` in the private status.
+The copy's launcher runs the supervisor, so a launcher at the serving version
+would hide a supervisor change that the live launcher does not have.
 
 Use the pre-switch time only to select handoff logs. The fixed 45-minute
 observation window starts after the completed handoff and target readiness.
 
 ```sh
-/tmp/xr/launcher/bin/python -c 'from pathlib import Path; from exomem.state_paths import vault_state_key; print(vault_state_key(Path("/tmp/xr/vault")))'
+/tmp/xr/worker/bin/python -c 'from pathlib import Path; from exomem.state_paths import vault_state_key; print(vault_state_key(Path("/tmp/xr/vault")))'
 ```
 
 The service writes its state while you copy it. The state copy command copies
@@ -343,7 +350,7 @@ The issue command runs in a subshell from the empty working directory, so a
 `.env` file elsewhere cannot override the copy's signing key or storage:
 
 ```sh
-( cd /tmp/xr/cwd && set -a && . /tmp/xr/rehearsal.env && /tmp/xr/launcher/bin/exomem auth issue-local --client rehearsal --output /tmp/xr/home/local-token )
+( cd /tmp/xr/cwd && set -a && . /tmp/xr/rehearsal.env && /tmp/xr/worker/bin/exomem auth issue-local --client rehearsal --output /tmp/xr/home/local-token )
 ```
 
 The probe loop sends one MCP read and one MCP write, then waits 30 seconds.
@@ -388,7 +395,7 @@ show-environment` first, and add `-p UnsetEnvironment=NAME` to the unit for each
 variable there that reaches a live or external system.
 
 ```sh
-systemd-run --user --collect --unit=exomem-rehearsal.service -p Type=simple -p MemoryMax=MEMORY_LIMIT -p KillMode=control-group -p SendSIGKILL=yes -p TimeoutStopSec=30 -p EnvironmentFile=/tmp/xr/rehearsal.env -p WorkingDirectory=/tmp/xr/cwd /tmp/xr/launcher/bin/python -m exomem.service_manager serve --runtime-dir /tmp/xr/managed --worker-python /tmp/xr/launcher/bin/python --host 127.0.0.1 --port PORT --unit-name exomem-rehearsal.service
+systemd-run --user --collect --unit=exomem-rehearsal.service -p Type=simple -p MemoryMax=MEMORY_LIMIT -p KillMode=control-group -p SendSIGKILL=yes -p TimeoutStopSec=30 -p EnvironmentFile=/tmp/xr/rehearsal.env -p WorkingDirectory=/tmp/xr/cwd /tmp/xr/launcher/bin/python -m exomem.service_manager serve --runtime-dir /tmp/xr/managed --worker-python /tmp/xr/worker/bin/python --host 127.0.0.1 --port PORT --unit-name exomem-rehearsal.service
 ```
 
 ```sh
@@ -634,10 +641,12 @@ request that outlasts its own 45-second queue budget is answered explicitly as
 undispatched rather than held. It is never left queued without a bound.
 
 A candidate that does not reach cutover readiness inside the warm budget is
-stopped, the handoff record names the component it was waiting on, and the
-existing worker keeps serving. The upgrade then falls back to the one-worker
-sequence — reported in the handoff record, never silent. A release that predates
-standby mode reports `"standby": "unsupported"` and takes the same path.
+discarded, and the existing worker keeps serving. The handoff record shows
+`"standby": "discarded"` and names the component the candidate was waiting on.
+The upgrade then ends without a stop: it reports that the current worker is
+still serving, and nothing falls back to a cold start. Only a release that
+predates standby mode, reported as `"standby": "unsupported"`, takes the
+one-worker sequence: stop, migrate, then start the replacement cold.
 
 ### Polling a transition
 
