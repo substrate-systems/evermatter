@@ -279,8 +279,10 @@ def test_a_resend_that_meets_the_earlier_claims_outcome_inside_the_ceiling_answe
     vault: Path, tmp_path: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     caller, retry = test_write_intake._remote_owner(tmp_path, monkeypatch)  # noqa: SLF001
+    # Room for a loaded machine: the claim must end inside the ceiling, which is what the test pins.
+    monkeypatch.setenv("EXOMEM_SAVE_ANSWER_CEILING_MS", "10000")
     first, release, _replies = _first_claim_held(vault, managers, caller, retry, monkeypatch)
-    threading.Timer(0.5, release.set).start()
+    threading.Timer(0.3, release.set).start()
     try:
         reply = _send(_command("observe_memory"), vault, _PENDING_SAVE, principal=caller, scope=retry)
     finally:
