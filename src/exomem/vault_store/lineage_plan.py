@@ -14,7 +14,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from sqlite3 import Connection
 
-from .. import epistemic_graph, page_fields, pointer_write, semantic_index, sensitivity_classes
+from .. import (
+    epistemic_graph,
+    page_fields,
+    pointer_write,
+    semantic_index,
+    sensitivity_classes,
+    vault,
+)
 from ..vocabulary import instances
 from . import lineage_bindings, lineage_claims, lineage_pending, page_lifetimes, page_sensitivity
 
@@ -92,7 +99,7 @@ class LineagePlan:
 class Visibility:
     """How the writer resolves a reference: to a path it may read, or to nothing."""
 
-    locate: Callable[[str], str | None]
+    locate: Callable[[str], str | None]  # raises `vault.AmbiguousWikilinkError` when two readable pages answer
     readable: Callable[[str], bool]
 
 
@@ -133,7 +140,13 @@ def plan(
     def target_of(claim: str) -> str | None:
         if claim not in resolved:
             # The snapshot predates the batch's moves: a page is still held at the path it moves from.
-            path = _held_path(visibility, moves, spelled.get(claim, claim))
+            try:
+                path = _held_path(visibility, moves, spelled.get(claim, claim))
+            except vault.AmbiguousWikilinkError:
+                # The writer could mean either page, so the claim stays unbound: derivation leaves the page
+                # unresolved, and a class policy withholds it until a write names one page.
+                resolved[claim] = _AMBIGUOUS
+                return _AMBIGUOUS
             resolved[claim] = None
             if path is not None and visibility.readable(path):
                 page = page_lifetimes.by_path(tx, [path]).get(path)
@@ -174,6 +187,11 @@ def plan(
             else:
                 for claim in after_claims:
                     target = bound.get(claim) if bound.get(claim) is not None else target_of(claim)
+                    if target is _AMBIGUOUS:
+                        if claim in bound:
+                            changes.append(lineage_bindings.Change(
+                                lineage_bindings.Binding(identity, claim, bound[claim]), True))
+                        continue
                     if claim not in bound or bound[claim] != target:
                         changes.append(lineage_bindings.Change(lineage_bindings.Binding(identity, claim, target)))
                     if target is not None:
@@ -181,7 +199,8 @@ def plan(
                 for claim in set(bound) - after_claims:
                     changes.append(lineage_bindings.Change(lineage_bindings.Binding(identity, claim, bound[claim]), True))
         else:
-            bindings = tuple((claim, target_of(claim)) for claim in sorted(after_claims))
+            bindings = tuple((claim, target) for claim in sorted(after_claims)
+                             if (target := target_of(claim)) is not _AMBIGUOUS)
             targets = {target for _claim, target in bindings if target is not None}
             changes = list(bindings)
         drafts.append((write, identity, after_claims, mechanical, floor_before, floor_after, class_change,
@@ -252,6 +271,7 @@ class _Absent:
 
 
 _NONE = _Absent()
+_AMBIGUOUS = "\x00ambiguous"  # a claim two readable pages answer to; never a stored identity
 
 
 def _claims(state: semantic_index.SemanticParentIndexState, selection: instances.DefinitionsSelection,
@@ -323,7 +343,10 @@ def _held_path(visibility: Visibility, moves: Mapping[str, str], reference: str)
 
 def _identity_for(tx: Connection, visibility: Visibility, moves: Mapping[str, str], reference: str) -> str | None:
     """The store identity a reference names at this snapshot, following the batch's moves."""
-    held = _held_path(visibility, moves, reference)
+    try:
+        held = _held_path(visibility, moves, reference)
+    except vault.AmbiguousWikilinkError:
+        return None
     if held is None:
         return None
     page = page_lifetimes.by_path(tx, [held]).get(held)

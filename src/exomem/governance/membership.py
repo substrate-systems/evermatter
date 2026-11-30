@@ -658,7 +658,9 @@ def evaluate_path_only(
     if missing_metadata:
         return MembershipOutcome("unresolved", frozenset(matched), "metadata_required")
     proof = None
-    if class_policy:
+    # Registry storage (`assigned` is not None) holds vocabulary definitions, not content: it takes its
+    # scopes from its binding, and no class reaches it, so it needs no Evidence proof.
+    if class_policy and assigned is None:
         if not resolve_bytes:
             return MembershipOutcome("unresolved", frozenset(matched) | class_assignment, "class_proof_required")
         try:

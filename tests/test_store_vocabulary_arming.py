@@ -37,3 +37,29 @@ def test_the_owner_reads_a_page_of_a_store_vault_armed_with_a_vocabulary(served,
                            store=True)
 
     assert "Shared anchor text." in str(read_back), read_back
+
+
+def test_a_class_policy_leaves_the_class_registry_readable_to_the_owner_and_the_store_thread(
+    served, writer, tmp_path, monkeypatch,  # noqa: F811
+):
+    scopes = served / "Knowledge Base/_Governance/scopes"
+    scopes.mkdir(parents=True, exist_ok=True)
+    (scopes / "health.yaml").write_text(
+        "governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FC1\nsensitivity: [health]\ndefault_deny: true\n")
+    source = "Knowledge Base/Sources/Lab.md"
+    write.commit(writer, put(source, b"---\ntype: source\n---\n# Lab\n\nA lab result.\n"))
+    with library_scope():
+        derivation.drain(served, writer)
+    grant_writer(served, tmp_path, monkeypatch, writable_paths=["Notes/Inbox/writer/**"],
+                 capture_paths=["Knowledge Base/Notes/Inbox/writer"], protected=["01ARZ3NDEKTSV4RRFFQ69G5FC1"],
+                 vocabulary=True)
+
+    # The registry overlays hold no content and no Evidence page proves them, so a class proof never releases them.
+    with request_scope(owner_principal(surface="mcp")):
+        classified = answer(_COMMANDS["manage_memory_file"], served,
+                            {"operation": "classify", "path": source, "sensitivity": ["health"], "reason": "a lab"},
+                            schema.load_source_schema(served), store=True)
+    with library_scope():
+        derivation.drain(served, writer)
+
+    assert "health" in str(classified) and "REGISTRY" not in str(classified), classified

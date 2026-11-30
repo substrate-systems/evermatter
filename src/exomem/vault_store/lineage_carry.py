@@ -192,9 +192,11 @@ def _visibility(root: Path) -> lineage_plan.Visibility:
     from .. import find, record_governance, source_closure
 
     resolver = find.writer_resolver_snapshot(root)
+    readable = record_governance.full_release_filter(root)
     return lineage_plan.Visibility(
-        locate=lambda reference: source_closure.locate(root, reference, resolver=resolver),
-        readable=record_governance.full_release_filter(root),
+        locate=lambda reference: source_closure.locate(root, reference, resolver=resolver, visible=readable,
+                                                       raise_ambiguous=True),
+        readable=readable,
     )
 
 

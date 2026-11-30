@@ -64,11 +64,26 @@ def check_page_writes(root: Path, writes: Sequence[tuple[str, str]]) -> None:
     from ..epistemic_graph import _is_graph_page
 
     untracked = [(rel, text) for rel, text in writes if not _is_graph_page(rel) and _declared(text)]
-    guarded = class_policy_active(root) and not unrestricted_owner(root)
-    checked = writes if guarded else untracked
+    masking = [(rel, text) for rel, text in writes if _masked(text)]
+    policy_active = class_policy_active(root)
+    restricted = (policy_active or bool(masking)) and not unrestricted_owner(root)
+    guarded = restricted and policy_active
+    mask_checked = masking if restricted else []
+    checked = writes if guarded else [*untracked, *mask_checked]
     if not checked:
         return
     held = _committed(root, [rel for rel, _text in checked])
+    for rel, text in mask_checked:
+        # A mask drops an inherited class from the page, so it is checked with or without a class policy:
+        # one planted before the owner adds a policy would take effect the moment the policy loads.
+        before = held.get(rel)
+        added = _masked(text) - (_masked(before.decode("utf-8", "replace")) if before is not None else set())
+        if added:
+            raise SensitivityWriteRefused(
+                f"{OWNER_REQUIRED}: masking {', '.join(sorted(added))} on {rel} can release it to more readers, "
+                f"so only the owner can do it. Leave `{sensitivity_classes.MASK_FIELD}` as it was, "
+                "or ask the owner to make the change."
+            )
     for rel, text in untracked:
         before = held.get(rel)
         gained = _declared(text) - (_declared(before.decode("utf-8", "replace")) if before is not None else set())
@@ -86,6 +101,12 @@ def check_page_writes(root: Path, writes: Sequence[tuple[str, str]]) -> None:
             old = sensitivity_classes.classes_of(parse_frontmatter(before.decode("utf-8", "replace"))[0])
             new = sensitivity_classes.classes_of(parse_frontmatter(text)[0])
             require_owner_for_removal(root, rel, set(old) - set(new))
+
+
+def _masked(text: str) -> set[str]:
+    """The classes a page's frontmatter masks."""
+    masked = parse_frontmatter(text)[0].get(sensitivity_classes.MASK_FIELD)
+    return {str(item) for item in masked} if isinstance(masked, (list, tuple)) else set()
 
 
 def _declared(text: str) -> set[str]:

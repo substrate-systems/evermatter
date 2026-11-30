@@ -1,0 +1,143 @@
+"""No write drops a class that a page or row inherits (propagate-sensitivity-through-derivation, task 5.2).
+
+Each case is a way the blind re-attack found to launder a class away from content a class policy withholds:
+a mask that a restricted writer plants, a citation to a title that two pages share, and the delete of a
+Source that a Records row cites after the Source was classified.
+"""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+from granted_writer import grant_writer
+from test_collection_store_writer import CID, KEY, manifest_path, manifest_text
+from test_managed_collections_migration import coordinator_url  # noqa: F401
+from test_vault_store_migration import vault  # noqa: F401
+from test_vault_store_read_surface import answer
+from test_vault_store_read_write import put, stored, writer  # noqa: F401
+from test_vault_store_rederive import settle_to_the_end
+from test_vault_store_write_path import served  # noqa: F401
+
+from exomem import commands, schema
+from exomem.governance import egress, membership
+from exomem.governance.principal import library_scope, owner_principal, request_scope
+from exomem.vault_store import derivation, page_lifetimes, page_sensitivity, read, write
+
+pytestmark = pytest.mark.timeout(900)
+
+CLASS_SCOPE = "01ARZ3NDEKTSV4RRFFQ69G5FC1"
+INBOX = "Knowledge Base/Notes/Inbox/writer"
+FINDINGS = manifest_path().replace("/Work/", "/Findings/")
+FINDINGS_ID = "e8494be0-04b0-4fd8-8bdd-9b7daa2bc366"
+_COMMANDS = {command.name: command for command in commands.PRODUCT_COMMANDS}
+
+
+def _health_policy(root):
+    scopes = root / "Knowledge Base/_Governance/scopes"
+    scopes.mkdir(parents=True, exist_ok=True)
+    (scopes / "health.yaml").write_text(
+        f"governance_version: 1\nid: {CLASS_SCOPE}\nsensitivity: [health]\ndefault_deny: true\n")
+
+
+def _fenced(root, tmp_path, monkeypatch):
+    return grant_writer(root, tmp_path, monkeypatch, writable_paths=["Notes/Inbox/writer/**"],
+                        capture_paths=[INBOX], protected=[CLASS_SCOPE], vocabulary=True)("external")
+
+
+def _as(root, who, command, **arguments):
+    egress.clear_decision_memo()
+    membership.clear_memo()
+    with request_scope(who):
+        return answer(_COMMANDS[command], root, arguments, schema.load_source_schema(root), store=True)
+
+
+def _settle(root, writer):  # noqa: F811
+    with library_scope():
+        settle_to_the_end(root, writer)
+        derivation.drain(root, writer)
+
+
+def _effective(root, path):
+    with read.request_snapshot(root), read.snapshot(root) as view:
+        identity = page_lifetimes.by_path(view.connection, [path])[path].identity
+        proof = page_sensitivity.current(view.connection, [(path, identity)]).get((path, identity))
+    return None if proof is None else proof.classes.effective
+
+
+def test_a_restricted_writer_cannot_mask_a_class_on_its_own_page(served, writer, tmp_path, monkeypatch):  # noqa: F811
+    _health_policy(served)
+    fenced = _fenced(served, tmp_path, monkeypatch)
+
+    planted = _as(served, fenced, "manage_memory_file", operation="create", path=INBOX + "/planted.md",
+                  content="---\ntype: note\nsensitivity_mask: [health]\n---\n# Planted\n\nA shared page.\n")
+
+    # A planted mask would strip `health` from the page once the owner cites a health Source on it.
+    assert "SENSITIVITY_OWNER_REQUIRED" in json.dumps(planted), planted
+
+
+def test_a_note_citing_a_title_two_pages_share_stays_withheld(served, writer, tmp_path, monkeypatch):  # noqa: F811
+    _health_policy(served)
+    write.commit(writer, put("Knowledge Base/Sources/Blood Panel.md",
+                             b"---\ntype: source\nsensitivity: [health]\n---\n# Blood Panel\n\nLow ferritin.\n"))
+    write.commit(writer, put("Knowledge Base/Notes/Blood Panel.md", b"---\ntype: note\n---\n# Blood Panel\n\nA plan.\n"))
+    _settle(served, writer)
+    citing = "Knowledge Base/Notes/Ferritin follow-up.md"
+    with library_scope():
+        write.commit(writer, put(citing, b"---\ntype: note\nsources: ['[[Blood Panel]]']\n---\n# Follow-up\n\n"
+                                         b"Ferritin follow-up text.\n"))
+    _settle(served, writer)
+    fenced = _fenced(served, tmp_path, monkeypatch)
+
+    # The owner can read both pages, so the citation may mean the health one: the note stays unproven.
+    assert _effective(served, citing) is None
+    assert "Ferritin follow-up text" not in json.dumps(_as(served, fenced, "read_memory", path=citing))
+
+
+def test_a_restricted_writer_citing_a_shared_title_binds_the_page_it_can_read(
+    served, writer, tmp_path, monkeypatch,  # noqa: F811
+):
+    _health_policy(served)
+    write.commit(writer, put("Knowledge Base/Sources/Blood Panel.md",
+                             b"---\ntype: source\nsensitivity: [health]\n---\n# Blood Panel\n\nLow ferritin.\n"))
+    write.commit(writer, put("Knowledge Base/Notes/Blood Panel.md", b"---\ntype: note\n---\n# Blood Panel\n\nA plan.\n"))
+    _settle(served, writer)
+    fenced = _fenced(served, tmp_path, monkeypatch)
+    _as(served, fenced, "manage_memory_file", operation="create", path=INBOX + "/control.md",
+        content="# Control\n\nTakes the session's one-time capture prompt.\n")
+    citing = INBOX + "/plan notes.md"
+
+    _as(served, fenced, "manage_memory_file", operation="create", path=citing,
+        content="---\ntype: note\nsources: ['[[Blood Panel]]']\n---\n# Plan notes\n\nMy plan notes.\n")
+    _settle(served, writer)
+
+    # The writer cannot read the health page, so the title names one page for it, and its note stays its own.
+    assert _effective(served, citing) == frozenset()
+    assert "My plan notes" in json.dumps(_as(served, fenced, "read_memory", path=citing))
+
+
+def test_deleting_a_source_classified_after_a_row_cited_it_keeps_the_row_withheld(
+    served, writer, tmp_path, monkeypatch,  # noqa: F811
+):
+    _health_policy(served)
+    source = "Knowledge Base/Sources/Thyroid Panel.md"
+    with library_scope():
+        writer.create_collection(FINDINGS, manifest_text().replace(CID, FINDINGS_ID).replace("Work", "Findings"),
+                                 why="create records", scaffold=False)
+    write.commit(writer, put(source, b"---\ntype: source\n---\n# Thyroid Panel\n\nTSH reading.\n"))
+    _settle(served, writer)
+    with library_scope():
+        writer.append_record(FINDINGS_ID, item={"title": "Thyroid row tsh-marker"}, item_key=KEY, sources=(source,),
+                             why="record finding")
+    _settle(served, writer)
+    fenced = _fenced(served, tmp_path, monkeypatch)
+    assert "tsh-marker" in json.dumps(_as(served, fenced, "record_memory", action="query", collection=FINDINGS))
+    _as(served, owner_principal(surface="mcp"), "manage_memory_file", operation="classify", path=source,
+        sensitivity=["health"], reason="a lab result")
+    _settle(served, writer)
+
+    write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "test", deletes=(write.PageDelete(source),)))
+    _settle(served, writer)
+
+    # The row's floor predates the class; only the Source's tombstone still carries `health` to it.
+    assert "tsh-marker" not in json.dumps(_as(served, fenced, "record_memory", action="query", collection=FINDINGS))

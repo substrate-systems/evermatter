@@ -267,7 +267,8 @@ def source_proofs(conn: Connection, identities: Sequence[str]) -> dict[str, Sour
 
 
 def record_tombstones(tx: Connection, identities: Sequence[str]) -> None:
-    """Keep the last classes of pages leaving the graph, for the pages bound to them; call before retiring.
+    """Keep the last classes of pages leaving the graph, for the pages and rows bound to them; call before
+    retiring.
 
     A page without a current proof leaves an unresolved tombstone. A page nothing draws on leaves none.
     """
@@ -282,22 +283,38 @@ def record_tombstones(tx: Connection, identities: Sequence[str]) -> None:
         "WHERE pending.identity = wanted.value AND pending.generation <= head.generation) "
         "THEN held.effective END "
         "FROM json_each(?) AS wanted LEFT JOIN page_sensitivity AS held ON held.identity = wanted.value "
-        "WHERE EXISTS (SELECT 1 FROM lineage_bindings AS edge INDEXED BY lineage_binding_dependents "
-        "WHERE edge.target = wanted.value AND edge.retired IS NULL) "
+        "WHERE (EXISTS (SELECT 1 FROM lineage_bindings AS edge INDEXED BY lineage_binding_dependents "
+        f"WHERE edge.target = wanted.value AND edge.retired IS NULL){_row_bound(tx, 'wanted.value')}) "
         "ON CONFLICT(identity) DO UPDATE SET effective = excluded.effective",
         (json.dumps(list(identities)),),
     )
 
 
 def drop_unbound_tombstones(tx: Connection, identities: Sequence[str]) -> None:
-    """Drop the tombstones that no live binding names any more: a keyed check over the named pages only."""
+    """Drop the tombstones that no live page binding and no row binding names any more: a keyed check over
+    the named pages only."""
     if identities:
         tx.execute(
             "DELETE FROM page_sensitivity_tombstones WHERE identity IN (SELECT value FROM json_each(?)) "
-            "AND NOT EXISTS (SELECT 1 FROM lineage_bindings AS edge INDEXED BY lineage_binding_dependents "
-            "WHERE edge.target = page_sensitivity_tombstones.identity AND edge.retired IS NULL)",
+            "AND NOT (EXISTS (SELECT 1 FROM lineage_bindings AS edge INDEXED BY lineage_binding_dependents "
+            "WHERE edge.target = page_sensitivity_tombstones.identity AND edge.retired IS NULL)"
+            f"{_row_bound(tx, 'page_sensitivity_tombstones.identity')})",
             (json.dumps(list(identities)),),
         )
+
+
+def _row_bound(tx: Connection, identity: str) -> str:
+    """The SQL that also counts a Records row bound to `identity`, once the row binding table exists.
+
+    A row version keeps its Source binding after the row moves on, so any version counts: a tombstone then
+    outlives the last current citer, which only keeps a class that a reader could still be denied.
+    """
+    from . import row_sensitivity
+
+    if tx.execute("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?", (row_sensitivity.TABLE,)).fetchone() is None:
+        return ""
+    return (f" OR EXISTS (SELECT 1 FROM {row_sensitivity.TABLE} AS row_source "
+            f"INDEXED BY row_sensitivity_sources_by_identity WHERE row_source.source_identity = {identity})")
 
 
 def _tombstones(conn: Connection, identities: Sequence[str]) -> dict[str, frozenset[str] | None]:
@@ -319,7 +336,8 @@ def _proved_sources(conn: Connection, versions: Sequence[page_lifetimes.Stamp]) 
             # A page that left the graph keeps passing on what it held when it left.
             proofs[page.identity] = SourceProof(page, tombstones[page.identity], None)
         elif page.path is None:
-            proofs[page.identity] = SourceProof(page, frozenset(), None)
+            # A retired page with no tombstone left while nothing was bound to it, so its classes are unknown.
+            proofs[page.identity] = SourceProof(page, None, None)
         elif (seen := rows.get((page.path, page.identity))) is not None:
             classes, generation = seen
             proofs[page.identity] = SourceProof(page, classes.effective if classes is not None else None, generation)
