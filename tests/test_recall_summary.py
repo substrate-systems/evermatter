@@ -542,6 +542,15 @@ def test_classification_pins_ambiguity_anchors_related_and_recent_context():
     assert "recent_context" not in compact
 
 
+def test_the_compact_reply_keeps_the_records_blocks():
+    """The compact reply drops a top-level key no list names, so an unlisted block never reaches an MCP agent."""
+    block = {"state": "ready", "entries": [], "omitted": 0}
+    packet = _packet(records=block, subject_records=block)
+    recall_summary.attach(packet)
+    compact = recall_summary.project(packet)
+    assert compact["records"] == block and compact["subject_records"] == block
+
+
 def test_expand_round_trips_scalar_and_none_blocks():
     packet = _packet(positions=None, stance="paused")
     recall_summary.attach(packet)

@@ -153,7 +153,9 @@ class WallDeadline(Deadline):
 
     def expired(self) -> QueryError | None:
         found = super().expired()
-        if found is None and time.monotonic() >= self._until:
+        if found is not None:
+            return found
+        if time.monotonic() >= self._until:
             return QueryError("QUERY_TIMEOUT", "the read passed its wall-clock bound")
         return None
 

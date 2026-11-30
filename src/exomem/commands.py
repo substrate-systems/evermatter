@@ -7600,9 +7600,17 @@ def op_activate_context(
                         with principal_module.declared_purpose_scope(purpose):
                             # A named page's ledger rides its lead, so a starved task context cannot drop it,
                             # and it is charged before the leads' citations, so a full packet cannot either.
-                            from . import subject_records
+                            from . import records_digest, subject_records
 
-                            listed = subject_records.for_packet(vault_root, packet, turn, _packet_leads(packet))
+                            # The two blocks read the store through one shared reader slot and wall-clock bound.
+                            with records_digest.open_reads(vault_root) as store_reads:
+                                listed = subject_records.for_packet(
+                                    vault_root, packet, turn, _packet_leads(packet), store_reads,
+                                )
+                                # After the ledger entry, which serves a collection's sums: the rows then
+                                # take what room is left, before the leads' citations.
+                                with call_spans_module.span(records_digest.SPAN):
+                                    records_digest.for_packet(vault_root, packet, store_reads)
                             _cite_packet_leads(vault_root, packet, listed)
                         from . import due_state as due_state_module
 
