@@ -30,7 +30,14 @@ from test_vault_store_migration import (  # noqa: F401
     vault,
 )
 
-from exomem import commands, epistemic_graph, reserved_paths, semantic_contract, state_migration, working_set
+from exomem import (
+    commands,
+    epistemic_graph,
+    reserved_paths,
+    semantic_contract,
+    state_migration,
+    working_set,
+)
 from exomem import vault as vault_module
 from exomem.cli_ops import OpError
 from exomem.collection_store import connection
