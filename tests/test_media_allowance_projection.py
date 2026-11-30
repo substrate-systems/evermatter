@@ -777,6 +777,7 @@ def test_an_offload_that_meets_a_projection_needing_a_rebuild_returns_its_job_an
                                     (job.id,)).fetchone()
     assert since is not None and waits == 1
     assert media_bindings.recover(stored)
+    caplog.clear()  # Count only the publication's log; a shard already logging INFO also captured the return.
     with caplog.at_level("INFO"):
         assert media_store.offload(stored, path, job=job) is not None
     with closing(ledger._connect(readonly=True)) as conn:
