@@ -1190,15 +1190,15 @@
         },
         "client": {
           "type": "string",
-          "description": "Your application's name, lowercase."
+          "description": "Your app's name, lowercase."
         },
         "session": {
           "type": "string",
-          "description": "Your conversation id, if any."
+          "description": "Conversation id, if any."
         },
         "workspace": {
           "type": "string",
-          "description": "Your project, if any."
+          "description": "Project, if any."
         },
         "conversation": {
           "additionalProperties": false,

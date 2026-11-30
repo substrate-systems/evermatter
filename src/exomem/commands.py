@@ -7428,9 +7428,9 @@ def op_activate_context(
         purpose: Why you recall, when the user's sharing rules depend on it.
         continuity: Your last recall's continuity value, unchanged; omit in a new conversation.
         anchor: Ref of a subject already settled here, to keep recall on it.
-        client: Your application's name, lowercase.
-        session: Your conversation id, if any.
-        workspace: Your project, if any.
+        client: Your app's name, lowercase.
+        session: Conversation id, if any.
+        workspace: Project, if any.
         conversation: Excerpts that bear on this message, and refs already read; never the whole history.
         trigger: task_refresh when the subject changed without a new message: same turn, new subject in conversation.focus.
         initiator: Who started this call. It grants nothing.
