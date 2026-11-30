@@ -100,7 +100,7 @@ A recall connections read SHALL fetch at most a bound of admitted derived edges 
 #### Scenario: Withheld mentions leave a restricted reader's share unchanged
 
 - **WHEN** pages that a restricted reader may not see name an Entity, and they come first in neighbour order
-- **THEN** the reader's connections read serves the same mentions of the Entity as before those pages existed, while the read finishes within its budget and its cap on rows examined
+- **THEN** the reader's connections read serves the same mentions of the Entity as before those pages existed, while the read finishes within its budget
 
 ### Requirement: A derived mention discloses no more than a shared name
 
@@ -121,10 +121,15 @@ A restricted reader who sees an Entity and a page that names it without an edge 
 
 ### Requirement: Withheld mentions cost a restricted reader a bounded seek
 
-A recall connections read SHALL stop seeking an Entity's derived edges at its read budget or at a fixed cap on the rows it examines per seed and direction, whichever comes first. A read that stops SHALL serve the mentions it admitted and mark the seed truncated. A restricted reader MAY therefore miss a visible mention that more than the cap's worth of withheld mentions precede in neighbour order, as with a budget stop.
+A recall connections read SHALL seek an Entity's derived edges until it has enough or its read budget runs out, and a read that stops SHALL serve the mentions it admitted. An owner read that stops SHALL mark the seed truncated. A restricted read that stops SHALL carry no mark, because a mark would disclose how many withheld mentions exist, so it MAY serve fewer mentions than the reader may see.
 
-#### Scenario: A seek that reaches its cap reads as truncated
+#### Scenario: An owner read that runs out of budget reads as truncated
 
-- **WHEN** more withheld mentions than the cap come first in neighbour order, and a visible mention follows them
-- **THEN** the restricted reader's connections read serves the mentions it admitted before the cap
+- **WHEN** the owner's connections read runs out of its read budget while it seeks an Entity's derived edges
+- **THEN** the read serves the mentions it admitted
 - **AND** a task lead for the Entity carries `links_truncated: true` beside its omitted count
+
+#### Scenario: A restricted read that runs out of budget carries no mark
+
+- **WHEN** a restricted reader's connections read runs out of its read budget while it seeks past withheld mentions
+- **THEN** the read serves the mentions it admitted, with no mark that more exist
