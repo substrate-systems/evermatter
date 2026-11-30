@@ -33,7 +33,7 @@ Non-goals:
 - **Retention.** A refused save's content is kept until the owner dismisses it in review. Identical attempts collapse into one entry. A per-login cap stops new entries, and the reply says "input not kept".
 - **Commit or fail.** The serving process waits up to 8 s from entry for the save's own outcome, holding no tool worker.
 - **Edit identity.** Field-level last-writer-wins. `edit_record` and `edit_plan_item` accept a versioned row id, a record id or a single-field natural key value. For the last two, the server binds the current version. Two edits of one field land in commit order and the later wins. A list or body field sent whole replaces the stored one.
-- **Tool surface.** Add and edit replies carry `record_id` and `id`. Every owner reply carries a one-line failure notice. Redeem is an operation on `manage_memory`, and settling is a decision on `decide_review_item`. No listed tool is added.
+- **Tool surface.** Add and edit replies carry the stable id (`record_id`, or `plan_id` for a plan item) and `id`. Every owner reply carries a one-line failure notice. Redeem is an operation on `manage_memory`, and settling is a decision on `decide_review_item`. No listed tool is added.
 - **Real-model check.** Approved: about US$5-10, run on the built change before release (task 9.1).
 
 ## Decisions
@@ -194,12 +194,12 @@ An inferred `applied` keeps the arguments, because a match does not prove that t
 `edit_record.record` and `edit_plan_item.plan_item` accept three forms. A string that matches several is read in this order:
 
 1. A versioned row id keeps today's strict guard. A changed row refuses with `STALE_ITEM` and its current id (`collection_refs.py:152-160`).
-2. A record id.
+2. A record id, or a plan item's `plan_id`. A plan item's `plan_id` plays the role of a record id.
 3. A single-field natural key value. Natural-key twins are refused, and the refusal names both ids.
 
 For a record id or a natural key, the server binds the current version through the stale-ok path of `bound_row` (`collection_refs.py:144-161`), instead of raising `ITEM_ID_IS_KEY`. Plan items do the same through `_bound_item` (`plan_memory.py:251`). If the row moves between the bind and the commit, the writer binds once more and applies the sent fields over the newer row. A list or body field sent whole replaces the stored one.
 
-The replies of `add_record`, `edit_record`, `add_plan_item` and `edit_plan_item` carry `record_id` and `id`.
+The replies of `add_record` and `edit_record` carry `record_id` and `id`. The replies of `add_plan_item` and `edit_plan_item` carry `plan_id` and `id`.
 
 ### 11. Redeem
 
@@ -353,7 +353,7 @@ The notice is level-triggered. It comes from per-scope counts and the latest tit
 
 ### 18. Tool surface
 
-Redeem adds one value to `manage_memory`'s listed operation enum. `settle` adds one value to the decision literal of `decide_review_item` (`public_tools.py:1154`). The `edit_record.record` and `edit_plan_item.plan_item` descriptions name the new identity forms. The listed tool surface has almost no room left in its byte budget (`src/exomem/tool_surface_contract.json`). The change trims other listed text by at least the bytes it adds, and the contract check proves it.
+Redeem adds one value to `manage_memory`'s listed operation enum. `settle` adds one value to the decision literal of `decide_review_item` (`public_tools.py:1154`), and the tool gains an optional `outcome` field. The `edit_record.record` and `edit_plan_item.plan_item` descriptions name the new identity forms. The listed tool surface has almost no room left in its byte budget (`src/exomem/tool_surface_contract.json`). The change trims other listed text by at least the bytes it adds, and the contract check proves it.
 
 ### Vocabulary
 
