@@ -1046,6 +1046,7 @@ _FULL_ONLY_PROJECTORS: frozenset[str] = frozenset(
         "record_template",
         "record_mutation",
         "record_history",
+        "record_timeline",
         "planning_query",
         "planning_inspection",
         "planning_mutation",
@@ -7358,6 +7359,7 @@ _METADATA_ONLY_COMMANDS: frozenset[str] = frozenset(
         # Server/lease/health state — no vault items named.
         "coordination_status",
         "configure_memory",
+        "memory_settings",
         "bootstrap",
         "connect_memory",
         # Governance inspection returns policy ids/counts only; authoring

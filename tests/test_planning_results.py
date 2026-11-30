@@ -12,11 +12,13 @@ from test_collection_row_references import path
 from test_collection_store_writer import CID as PLAN
 from test_collection_store_writer import KEY, manifest_path, manifest_text
 from test_collection_store_writer import store as store  # noqa: F401
+from test_governance_egress import _external
 from test_page_citations import publish
 
-from exomem import page_citations
+from exomem import page_citations, planning
 from exomem import structured_collections as collections
 from exomem.collection_store import connection
+from exomem.collection_store.preview import preview_store
 from exomem.governance.principal import owner_principal, request_scope
 
 ALPHA_REF = f"exomem://memory/{ALPHA}"
@@ -63,6 +65,44 @@ def stored_results(store):
 def citations_of(store, ref):
     with request_scope(owner_principal()):
         return page_citations.inbound_citations(ref, store.root)
+
+
+def test_a_planning_query_shows_the_owner_a_result_that_names_no_page_and_names_its_field(world):
+    """A Planning reply has an exact key set, so a dropped or unvalidated mark would fail its egress check."""
+    plan_item(world, results=["Alpha", "Not written yet"])
+    with request_scope(owner_principal()), preview_store(world.root, world.handle):
+        result = planning.query(world.root, PLAN)
+    assert result["rows"][0]["results"] == [ALPHA_REF, "Not written yet"]
+    assert result["links_without_page"]["values"] == ["Not written yet"]
+
+
+def test_a_long_saved_text_keeps_the_planning_reply_within_its_bound_and_is_listed_cut(world):
+    """The note is added after the page is sized, so listing a long value in full pushed the reply past its bound."""
+    long_text = "Outcome notes not written yet " * 800
+    plan_item(world, results=[long_text])
+    with request_scope(owner_principal()), preview_store(world.root, world.handle):
+        result = planning.query(world.root, PLAN)
+    assert result["rows"][0]["results"] == [long_text]
+    listed = result["links_without_page"]
+    assert listed["count"] == 1
+    assert listed["values"] == [long_text[:120] + "…"]
+
+
+def test_a_planning_query_returns_a_row_ref_it_cannot_label_to_the_owner_as_listed_text(world):
+    """A completed outcome links its record; a flat query has no row lookup, but the owner must still get the ref."""
+    plan_item(world, results=["Alpha", ROW_REF])
+    with request_scope(owner_principal()), preview_store(world.root, world.handle):
+        result = planning.query(world.root, PLAN)
+    assert result["rows"][0]["results"] == [ALPHA_REF, ROW_REF]
+    assert result["links_without_page"]["values"] == [ROW_REF]
+
+
+def test_a_planning_query_gives_a_restricted_reader_no_row_ref_it_cannot_check(world):
+    plan_item(world, results=["Alpha", ROW_REF])
+    with request_scope(_external()), preview_store(world.root, world.handle):
+        result = planning.query(world.root, PLAN)
+    assert result["rows"][0]["results"] == [ALPHA_REF]
+    assert result["links_without_page"] is None
 
 
 def test_results_are_stored_as_refs_and_the_outcome_lists_the_plan_item(world):

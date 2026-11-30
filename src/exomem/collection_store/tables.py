@@ -24,7 +24,14 @@ txns = Table("txns", metadata,
     Column("actor", Text), Column("why", Text), Column("request_id", Text),
     Column("request_hash", Text), Column("receipt_json", Text), Column("committed_at", Text),
     Column("prev_event_hash", Text), Column("event_hash", Text), Column("commit_seq", Integer),
-    Column("store_head_hash", Text), Column("legacy_event_json", Text), Column("event_version", Integer))
+    Column("store_head_hash", Text), Column("legacy_event_json", Text), Column("event_version", Integer),
+    Column("timeline_version", Integer))
+version_effective = Table("version_effective", metadata,
+    Column("row_id", Integer), Column("row_version", Integer), Column("effective_at", Text))
+timeline_points = Table("timeline_points", metadata,
+    Column("row_id", Integer), Column("field_path", Text), Column("txn_id", Integer), Column("row_version", Integer),
+    Column("placement", Text), Column("effective_at", Text), Column("value_json", Text),
+    Column("corrects_txn", Integer))
 item_versions = Table("item_versions", metadata,
     Column("row_id", Integer), Column("row_version", Integer), Column("values_json", Text),
     Column("body", Text), Column("payload_hash", Text), Column("txn_id", Integer))

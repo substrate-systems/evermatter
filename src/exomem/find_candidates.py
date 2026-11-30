@@ -14,14 +14,14 @@ if TYPE_CHECKING:
     from .embedding_index import ChunkRef
 
 from . import find_policy, find_results, find_types
-from .find_types import FindTimings, GraphProvenance, ParsedPage, RankingPage
+from .find_types import FindTimings, GraphProvenance, ParsedPage, RankingInputs
 from .ranking_config import LANE_ORDER, RankingConfig
 
 log = logging.getLogger(__name__)
 _span = find_types.timing_span
 _mark_source = find_types.timing_mark_source
 
-PageOf = Callable[[str], ParsedPage | RankingPage | None]
+PageOf = Callable[[str], ParsedPage | RankingInputs | None]
 
 
 @dataclass(frozen=True)
@@ -183,7 +183,7 @@ class CandidateBundle:
     #: are the ones fusion used, so they no longer hold these pages.
     lexical_votes_withheld: dict[str, dict[str, int]] = field(default_factory=dict)
     frame_sources: dict[str, str] = field(default_factory=dict)
-    ranking_pages: dict[str, RankingPage | None] = field(default_factory=dict)
+    ranking_pages: dict[str, RankingInputs | None] = field(default_factory=dict)
     neutral_prefix: tuple[str, ...] = ()
 
 
@@ -354,7 +354,7 @@ def collect_candidates(
     shadow: Callable[[list[str]], list[str]] | None = None,
     status_basis: Any = None,
     type_basis: Any = None,
-    ranking_metadata: Callable[[set[str]], Mapping[str, RankingPage | None]] | None = None,
+    ranking_metadata: Callable[[set[str]], Mapping[str, RankingInputs | None]] | None = None,
 ) -> CandidateBundle:
     """Collect vector/BM25/keyword/CLIP/graph/temporal lanes and fuse them.
 
@@ -831,7 +831,7 @@ def collect_candidates(
         if hint_result.readiness.complete:
             parent_hints = hint_result.value
 
-    ranking_pages: dict[str, RankingPage | None] = {}
+    ranking_pages: dict[str, RankingInputs | None] = {}
     ranking_of = page_of
     if ranking_metadata is not None:
         if admitted_raw_paths:
