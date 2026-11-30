@@ -33,7 +33,7 @@ A keyed write's place in the arrival-order queue SHALL end when its attempt hold
 - **THEN** the write acquires the boundary within the batch hold bound
 - **AND** an offload whose count spans a commit returns to its queue without admitting, and its next try counts again
 - **AND** a duplicate lookup under a door's boundary applies again only the pages whose payload commit failed, and never rebuilds the whole lexical index
-- **AND** a save after a change to the access policy rebuilds the corpus context before it takes the boundary, and under the boundary enriches only the pages it changes
+- **AND** a save or a curation step after a change to the access policy rebuilds the corpus context before it takes the boundary, and under the boundary enriches only the pages it changes
 
 ### Requirement: Media publication lands in whole bounded batches
 
