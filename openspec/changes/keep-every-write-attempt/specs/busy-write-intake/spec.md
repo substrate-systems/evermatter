@@ -96,7 +96,7 @@ The reply to a refused covered save SHALL lead with "Not saved: <reason>. Your i
 
 ### Requirement: Identical refusals share one row and a told row waits out a grace
 
-Identical refused calls from one caller scope SHALL share one row, which counts the attempts and keeps the latest refusal. A row whose reference a reply gave SHALL stay out of `unsettled_writes` and the notice for 600 s after its latest refusal. A row written after the caller stopped waiting SHALL get no grace. A row SHALL then appear in both until it is applied, superseded, dismissed or expired on a Cloud cell whose switch is off.
+Identical refused calls from one caller scope SHALL share one row, which counts the attempts and keeps the latest refusal. A row whose reference a reply gave SHALL stay out of `unsettled_writes` and the notice for 600 s after its latest refusal. A row written after the caller stopped waiting SHALL get no grace. A row SHALL then appear in both until it is applied, superseded or dismissed.
 
 #### Scenario: Identical refusals share one row
 
@@ -807,7 +807,7 @@ The kept write SHALL have its own wait bound within the write budget. A write th
 
 ### Requirement: Kept content lasts until the owner dismisses it
 
-A `kept` row, a superseded row and a `failed` row SHALL keep their arguments until they are applied or the owner dismisses them, with no time limit except the Cloud expiry. Dismissal SHALL delete the row and release its pinned files. On a Cloud cell, dismissal SHALL wait for the Cloud switch. Owner lists SHALL show `kept` and superseded rows with the failed saves.
+A `kept` row, a superseded row and a `failed` row SHALL keep their arguments until they are applied or the owner dismisses them, with no time limit, on Cloud cells as on personal installs. Dismissal SHALL delete the row and release its pinned files. On a Cloud cell, dismissal SHALL wait for the Cloud switch. Owner lists SHALL show `kept` and superseded rows with the failed saves.
 
 #### Scenario: An unanswered kept row stays
 
@@ -819,42 +819,15 @@ A `kept` row, a superseded row and a `failed` row SHALL keep their arguments unt
 - **WHEN** a scope has a kept row and a superseded row
 - **THEN** `evermatter intake list` and the queued-write review list both with their references
 
-### Requirement: A Cloud cell deletes kept content after 30 days while its switch is off
+#### Scenario: A Cloud row stays while the switch is off
 
-Pending an operator decision, a Cloud cell whose switch is off SHALL delete each `kept`, superseded and `failed` row, outcome-unknown ones included, and its pinned files 30 days after it was kept, failed or last resent. Rows older than the release SHALL count from its first start. An identical resend that joins a row SHALL reset its date. Each reply that names the row SHALL say "kept until <date>". When the switch turns on, the expiry SHALL stop and every Cloud row SHALL stay until dismissed.
+- **WHEN** the Cloud switch is off and a Cloud kept row is neither redeemed nor superseded for a month
+- **THEN** it still holds its full arguments and its pinned files
 
-#### Scenario: A Cloud kept reply names its end date
+#### Scenario: No kept reply names an end date
 
-- **WHEN** the Cloud switch is off and a Cloud cell keeps a refused save
-- **THEN** the reply says "Your input is kept as <ref> until <date>", 30 days after the row was kept
-
-#### Scenario: A Cloud row is deleted after 30 days
-
-- **WHEN** the Cloud switch is off and 30 days pass after a Cloud row was kept
-- **THEN** the row and its pinned files are deleted
-- **AND** its reference gets the not-found answer
-
-#### Scenario: An outcome-unknown Cloud row expires as well
-
-- **WHEN** the Cloud switch is off and 30 days pass after a Cloud save failed with an unknown outcome
-- **THEN** the row and its pinned files are deleted, whether or not the save landed
-
-#### Scenario: A failed save from before the release expires after the release's first 30 days
-
-- **WHEN** a Cloud cell holds a failed queued save from before the release
-- **AND** the switch stays off for 30 days after the release first starts on that cell
-- **THEN** the row and its pinned files are deleted
-
-#### Scenario: An identical resend resets the end date
-
-- **WHEN** the Cloud switch is off and an identical resend joins a row 10 days after it was kept
-- **THEN** the row's end date moves to 30 days after the resend
-- **AND** the reply names the new date
-
-#### Scenario: A personal install keeps rows without an end date
-
-- **WHEN** a personal install keeps a refused save
-- **THEN** the reply names no end date and the row stays until it is applied or dismissed
+- **WHEN** a personal install or a Cloud cell keeps a refused save
+- **THEN** the reply names no end date and the row stays until it is applied, superseded or dismissed
 
 ### Requirement: Every owner reply carries a count-only save notice
 
@@ -955,6 +928,13 @@ A Cloud cell SHALL keep refused saves, redeem them through their reference and s
 - **WHEN** a Cloud scope holds as many kept rows as its row cap allows
 - **AND** the cell refuses another covered save of that scope
 - **THEN** the reply says that the input was not kept, and why
+
+#### Scenario: Stranded Cloud rows can fill the cell
+
+- **WHEN** the Cloud switch is off and the rows of stranded scopes fill the cell total
+- **AND** the cell refuses a covered save of any scope
+- **THEN** the reply says that the input was not kept and names the cell cap
+- **AND** the stranded rows stay until the switch is on and the owner dismisses them
 
 #### Scenario: A busy Cloud save gets today's queued reply
 
@@ -1130,7 +1110,7 @@ In the serving process, a covered save that meets `MUTATION_ACKNOWLEDGEMENT_PEND
 
 ### Requirement: Unsettled saves stay on every reply until their state settles
 
-Every recall reply, and every reply to a save the intake admits, to an owner caller with unsettled saves SHALL carry an `unsettled_writes` block, read within 100 ms. It SHALL list the caller's queued saves past the wait, failed saves and `kept` rows past their grace, each with its reference and title or sending tool, led by one sentence the agent can repeat to the user. A save SHALL leave it only when applied, superseded, settled, dismissed or expired. The service SHALL record no delivery.
+Every recall reply, and every reply to a save the intake admits, to an owner caller with unsettled saves SHALL carry an `unsettled_writes` block, read within 100 ms. It SHALL list the caller's queued saves past the wait, failed saves and `kept` rows past their grace, each with its reference and title or sending tool, led by one sentence the agent can repeat to the user. A save SHALL leave it only when applied, superseded, settled or dismissed. The service SHALL record no delivery.
 
 #### Scenario: A failed save stays on every reply until it is dismissed
 
