@@ -159,10 +159,14 @@ _INSERT = ("INSERT INTO field_spans(field_key,value_tag,value_key,start_at,start
 
 def _entry(field_key: int, kind: str, row_id: int, span: timeline.Span, tag: int, key: str,
            prior_start: int | None) -> tuple:
-    """One span's index entry, with the value and start (`prior_start`) of the span before it."""
+    """One span's index entry, with the value and start (`prior_start`) of the span before it for a link field.
+
+    Only a link can read as absent for want of access, so only a link field's merged reads use the prior span, and
+    every other field leaves those columns NULL rather than carry them in the table and the by-start index.
+    """
+    prior = (None, None, None) if span.first or kind != "link" else (*keyed(span.previous, kind), prior_start)
     return (field_key, tag, key, span.start.order[0], span.start.order[1],
-            None if span.end is None else span.end.order[0], row_id,
-            *((None, None, None) if span.first else (*keyed(span.previous, kind), prior_start)))
+            None if span.end is None else span.end.order[0], row_id, *prior)
 
 
 def _prior_starts(spans: Iterable[tuple]) -> Iterator[tuple]:

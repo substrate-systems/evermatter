@@ -277,8 +277,8 @@ class _Shown:
             return value
         if (expired := self.deadline.expired()) is not None:
             refusal = runtime.records_refusal(expired, self.deadline)
-            refusal.details["remediation"] = ("This read checks access to every page its links name. Narrow the "
-                                              "window with at, from or to, or select fewer rows with filters.")
+            refusal.details["remediation"] = ("This read checks access to every page its links name. Select fewer "
+                                              "rows with filters, or ask for a shorter period.")
             raise refusal
         return value if self.links({self.field: value}).get(self.field) is not None else timeline.MISSING
 

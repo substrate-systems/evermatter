@@ -641,7 +641,7 @@ def test_a_restricted_link_timeline_stops_at_the_records_budget_on_every_route(m
     found += refusals(functools.partial(from_index, monkeypatch))
 
     assert [refused.code for refused in found] == ["QUERY_TIMEOUT"] * 4
-    assert all("Narrow the window" in refused.details["remediation"] for refused in found)
+    assert all("Select fewer rows" in refused.details["remediation"] for refused in found)
 
 
 def test_a_link_timeline_is_refused_while_the_link_index_is_coming(manual_lamps, monkeypatch):
