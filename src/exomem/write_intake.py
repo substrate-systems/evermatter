@@ -152,6 +152,8 @@ _SCOPE_INDEX_LOCK_SECONDS = 0.05
 _SCOPE_INDEX_RETRY_SECONDS = 30.0
 #: How often a drainer looks again at a row that another live process is applying.
 _OTHER_OWNER_POLL_SECONDS = 5.0
+#: How long the drainer waits before it looks again at a head receipt whose store request still runs in this process.
+_RUNNING_RECEIPT_POLL_SECONDS = 0.2
 #: An idle drainer waits for an acceptance; this read-only re-check only covers a missed one.
 _IDLE_RECHECK_SECONDS = 300.0
 _OUTCOME_LIMIT_BYTES = 16 * 1024
@@ -1449,6 +1451,10 @@ def _claim_head(vault_root: Path) -> _Claim | float | None:
                 if row["state"] == APPLYING and row["owner"] != mine and _owner_alive(row["owner"], mine, state_dir):
                     claimed = _OTHER_OWNER_POLL_SECONDS
                     break
+                if _receipt_request_runs(row["id"]):
+                    # The request that this receipt answers for still runs here and settles it (`OpenReceipt`).
+                    claimed = _RUNNING_RECEIPT_POLL_SECONDS
+                    break
                 if row["state"] == QUEUED and row["next_attempt_at"] > now:
                     claimed = max(0.05, row["next_attempt_at"] - now)
                     break
@@ -2104,6 +2110,75 @@ class _QueueAgain:
     id: str
 
 
+#: Open receipts whose store request still runs in this process: the receipt holds the head of the queue, so the
+#: drainer never replays a save that its own request is about to settle.
+_RUNNING_RECEIPTS: set[str] = set()
+_RUNNING_RECEIPTS_LOCK = threading.Lock()
+#: Writes the open receipt of the call on this thread, for the store's queue to call before it marks a request abandoned.
+_OPEN_RECEIPT: contextvars.ContextVar[Callable[[], OpenReceipt | None] | None] = contextvars.ContextVar(
+    "exomem_open_receipt", default=None)
+
+
+def _receipt_request_runs(intake_id: str) -> bool:
+    with _RUNNING_RECEIPTS_LOCK:
+        return intake_id in _RUNNING_RECEIPTS
+
+
+def receipt_before_abandon() -> OpenReceipt | None:
+    """Write the open receipt of an uncertain save, before its store request is marked abandoned. None: no receipt."""
+    write = _OPEN_RECEIPT.get()
+    return None if write is None else write()
+
+
+@dataclass(eq=False)
+class OpenReceipt:
+    """The open receipt of a save whose store request outlived its caller's wait, settled by that request.
+
+    One settler per receipt: the request settles it while it runs here, and the drainer waits meanwhile. Each
+    settlement is a conditional update on the row's state and generation, so the first one wins.
+    """
+
+    id: str
+    vault_root: Path
+    origin: str
+    origin_ttl: float
+    generation: int = 0
+
+    def settle_applied(self, result: Any) -> bool:
+        """The request committed after its caller left: end the receipt as applied. False when another settler won."""
+        now = time.time()
+        try:
+            with _write(self.vault_root) as conn:
+                settled = conn.execute(
+                    "UPDATE intake SET state = ?, owner = NULL, arguments = NULL, outcome = ?, error_code = NULL, "
+                    "updated_at = ?, finished_at = ? WHERE id = ? AND state = ? AND generation = ?",
+                    (APPLIED, _report_json(_bounded_outcome(result)), now, now, self.id, QUEUED, self.generation),
+                ).rowcount
+        except Exception:  # noqa: BLE001 - the drainer's replay reads the commit from the claim and settles it
+            log.warning("write intake could not settle receipt %s as applied", self.id, exc_info=True)
+            return False
+        if settled:
+            _note_finished(self.vault_root, self.origin, self.id, now + self.origin_ttl, state=APPLIED)
+        return bool(settled)
+
+    def withdraw(self) -> None:
+        """The request was refused before the receipt left: the caller's own refusal is the answer, so no row stays."""
+        try:
+            with _write(self.vault_root) as conn:
+                _add_retry_indexes(conn)
+                conn.execute("DELETE FROM intake WHERE id = ? AND state = ? AND generation = ?",
+                             (self.id, QUEUED, self.generation))
+        except Exception:  # noqa: BLE001 - a row left behind is replayed by the drainer, which reads the claim
+            log.warning("write intake could not withdraw receipt %s", self.id, exc_info=True)
+            return
+        _note_finished(self.vault_root, self.origin, self.id, None, state=FAILED)
+
+    def release(self) -> None:
+        """The request ended: the drainer may take the receipt's row."""
+        with _RUNNING_RECEIPTS_LOCK:
+            _RUNNING_RECEIPTS.discard(self.id)
+
+
 @dataclass
 class Admission:
     """One eligible save on its way through the dispatcher."""
@@ -2129,6 +2204,8 @@ class Admission:
     #: A verified authorization session can share the execution identity, but never receives custody or a receipt.
     claim_only: bool = False
     early_origin: ReplayOrigin | None = None
+    #: The call's idempotency identity, which an open receipt settles through.
+    identity: ReplayOrigin | None = None
     source_schema: Any = None
     source_mode: SourceIntakeMode = "off"
     _released: bool = field(default=False, init=False, repr=False)
@@ -2291,10 +2368,12 @@ class Admission:
         return True
 
     def _run_in_flight(self, call: Callable[[], Any], started: float, deadline: float) -> Any:
-        if self.claim_only or not self.drainer.running or save_answer.active():
+        if self.claim_only or not self.drainer.running:
+            return call()
+        if save_answer.active():
             # An interactive covered save under the answer budget never queues: it runs, or answers busy with its
             # input kept (`save_answer`).
-            return call()
+            return self._with_open_receipt(call, started)
         try:
             backlog = self.drainer.has_backlog()
         except Exception:  # noqa: BLE001 - an intake fault must not stop an ordinary save
@@ -2316,7 +2395,7 @@ class Admission:
         token = _WAIT_CAP.set((started, deadline))
         queueable = _QUEUEABLE.set(self.refusal is None)
         try:
-            return call()
+            return self._with_open_receipt(call, started)
         except OpError as error:
             if error.code not in ACCEPTED_REFUSALS or error.details.get("committed") is not False:
                 raise
@@ -2334,6 +2413,57 @@ class Admission:
         finally:
             _QUEUEABLE.reset(queueable)
             _WAIT_CAP.reset(token)
+
+    def _with_open_receipt(self, call: Callable[[], Any], started: float) -> Any:
+        """Run the save; an uncertain outcome answers "Not confirmed yet" with an open receipt that settles it.
+
+        The collection store writes the receipt through `receipt_before_abandon`, before it marks its request
+        abandoned. An uncertain outcome that no store request here caused (a resend of a claim that still executes,
+        a commit whose acknowledgement could not be stored) gets its receipt once the refusal reaches this seam.
+        """
+        if self.identity is None:
+            return call()
+        written: list[dict[str, Any]] = []
+        token = _OPEN_RECEIPT.set(lambda: self._write_open_receipt(written, started))
+        try:
+            return call()
+        except OpError as error:
+            if error.code not in UNCERTAIN_REFUSALS:
+                raise
+            try:
+                return written[0] if written else self._open_receipt_reply(started, error.code)[0]
+            except (_ReceiptUnavailable, _ScopedRetryUnavailable, _IntakeCapacityRefusal):
+                raise error from None
+            except Exception:  # noqa: BLE001 - without a receipt the caller keeps the bare refusal
+                log.warning("write intake could not write the open receipt of a %s save", self.command.name,
+                            exc_info=True)
+                raise error from None
+        finally:
+            _OPEN_RECEIPT.reset(token)
+
+    def _write_open_receipt(self, written: list[dict[str, Any]], started: float) -> OpenReceipt | None:
+        """Write the receipt for the store request of this call; None when none could be written or one already exists."""
+        try:
+            reply, receipt = self._open_receipt_reply(started, "MUTATION_ACKNOWLEDGEMENT_PENDING", hold=True)
+        except Exception:  # noqa: BLE001 - the request is marked abandoned instead, and its input is kept if it fails
+            log.warning("write intake could not write the open receipt of a %s save", self.command.name, exc_info=True)
+            return None
+        written[:] = [reply]
+        return receipt
+
+    def _open_receipt_reply(self, started: float, reason: str, *, hold: bool = False) -> tuple[dict[str, Any], OpenReceipt | None]:
+        """The reply of an uncertain save, and its receipt when this call wrote one that its request settles."""
+        assert self.identity is not None
+        reply = self._accept(reason=reason, started=started, settles_through=self.identity, hold_head=hold)
+        intake_id = str(reply["queued_write"]["ref"]).removeprefix(REF_PREFIX)
+        receipt = None
+        if hold and _receipt_request_runs(intake_id):
+            receipt = OpenReceipt(intake_id, self.drainer.vault_root, self.origin, self.origin_ttl)
+        title = _stored_title(self.arguments) or "this save"
+        reply = {**reply, "committed": None, "user_summary": (
+            f"Not confirmed yet: Evermatter is still finishing {title} and will tell you the outcome on your next call."
+        )}
+        return reply, receipt
 
     def _known_answer(
         self, intake_id: str, state: str, *, checked_at: float, observed_open: str | None = None,
@@ -2482,13 +2612,16 @@ class Admission:
             return _index_answer(intake_id, APPLIED)
         return {**result, "queued_write": {"ref": ref_for(intake_id), "state": APPLIED, "status": COMMITTED}}
 
-    def _accept(self, *, reason: str, started: float, settles_through: ReplayOrigin | None = None) -> dict[str, Any]:
+    def _accept(self, *, reason: str, started: float, settles_through: ReplayOrigin | None = None,
+                hold_head: bool = False) -> dict[str, Any]:
+        """Write the receipt. `hold_head` starts it with its commit unconfirmed no more: its own request settles it."""
         from .governance.principal import effective_principal
 
         principal = effective_principal()
         _check_admission_authority(principal, accepted=False)
         receipt = _with_store_retry(lambda: self._accept_once(reason=reason, started=started,
-                                                                     settles_through=settles_through))
+                                                                     settles_through=settles_through,
+                                                                     hold_head=hold_head))
         _release_admission(principal)
         return receipt
 
@@ -2627,16 +2760,19 @@ class Admission:
             _journal_queued(self, intake_id, "before_dispatch", started)
         return self._source_receipt(winner, accepted=inserted)
 
-    def _accept_once(self, *, reason: str, started: float, settles_through: ReplayOrigin | None = None) -> dict[str, Any]:
+    def _accept_once(self, *, reason: str, started: float, settles_through: ReplayOrigin | None = None,
+                     hold_head: bool = False) -> dict[str, Any]:
         # `run` holds this send in flight, so no resend runs between the insert and the index entry;
         # the insert count keeps a later save behind it in the same gap.
         self.drainer.begin_insert()
         try:
             try:
-                receipt, inserted = self._insert(reason, create=False, settles_through=settles_through)
+                receipt, inserted = self._insert(reason, create=False, settles_through=settles_through,
+                                                 hold_head=hold_head)
             except FileNotFoundError:
                 # The first acceptance on this vault creates the store.
-                receipt, inserted = self._insert(reason, create=True, settles_through=settles_through)
+                receipt, inserted = self._insert(reason, create=True, settles_through=settles_through,
+                                                 hold_head=hold_head)
             if inserted is not None:
                 self.drainer.note_accepted(
                     self.origin, inserted, legacy_alias=write_intake_access.may_need_alias(self.principal),
@@ -2660,9 +2796,19 @@ class Admission:
         return receipt
 
     def _insert(
-        self, reason: str, *, create: bool, settles_through: ReplayOrigin | None = None,
+        self, reason: str, *, create: bool, settles_through: ReplayOrigin | None = None, hold_head: bool = False,
     ) -> tuple[dict[str, Any] | _RetainedClaim, str | None]:
         intake_id = uuid.uuid4().hex
+        try:
+            return self._insert_held(intake_id, reason, create, settles_through, hold_head)
+        except BaseException:
+            with _RUNNING_RECEIPTS_LOCK:
+                _RUNNING_RECEIPTS.discard(intake_id)
+            raise
+
+    def _insert_held(
+        self, intake_id: str, reason: str, create: bool, settles_through: ReplayOrigin | None, hold_head: bool,
+    ) -> tuple[dict[str, Any] | _RetainedClaim, str | None]:
         now = time.time()
         with ExitStack() as transaction:
             conn = transaction.enter_context(_write(self.drainer.vault_root, create=create))
@@ -2690,9 +2836,14 @@ class Admission:
             self._enforce_capacity(conn)
             if settles_through is not None:
                 _add_replay_key(conn)
-                # The identical claim may already have written, so the receipt starts as commit unconfirmed.
-                conn.execute("UPDATE intake SET replay_key = ?, replay_digest = ?, commit_reached = 1 WHERE id = ?",
-                             (settles_through.key, settles_through.digest, intake_id))
+                # The identical claim may already have written, so the receipt starts as commit unconfirmed. One
+                # whose own request still runs here starts open: a request refused before its commit is replayed.
+                conn.execute("UPDATE intake SET replay_key = ?, replay_digest = ?, commit_reached = ? WHERE id = ?",
+                             (settles_through.key, settles_through.digest, 0 if hold_head else 1, intake_id))
+            if hold_head:
+                # Before the commit, so the drainer cannot claim the row between its insert and this mark.
+                with _RUNNING_RECEIPTS_LOCK:
+                    _RUNNING_RECEIPTS.add(intake_id)
             row = conn.execute("SELECT * FROM intake WHERE id = ?", (intake_id,)).fetchone()
             position = _position(conn, row["seq"], self.receipt_scopes) if self.early_origin is None else None
             return _receipt(row, position=position), intake_id
@@ -3120,6 +3271,7 @@ def admission(command: Any, injected: tuple[Any, ...], kwargs: Mapping[str, Any]
         arguments=jsonable,
         claim_only=claim_only,
         early_origin=origin if eligible else None,
+        identity=origin,
         source_schema=injected[1] if source_mode != "off" and eligible else None,
         source_mode=source_mode if eligible else "off",
     )

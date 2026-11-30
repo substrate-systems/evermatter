@@ -1506,6 +1506,8 @@ class _Call:
         self.taken = False
         self.done = threading.Event()
         self.result = self.error = None
+        #: The open receipt that settles this request after its caller left (`write_intake.OpenReceipt`).
+        self.receipt = None
 
 
 class StoreServer:
@@ -1787,13 +1789,26 @@ class StoreServer:
                 checkpoint.result_ready()
             raise self.missed_read()
         if not completed:
-            # Under the store's condition, so the request's `done` and this mark cannot both be missed: a request
-            # that ended after the wait but before this check is this caller's own outcome, and one that ends
-            # after the mark reaches the completion hook, which keeps its input if it is refused.
+            # Receipt first: the open receipt is written before the request is marked abandoned. Then, under the
+            # store's condition, `done` and this mark cannot both be missed: a request that ended after the wait but
+            # before this check is this caller's own outcome, and one that ends after the mark reaches the completion
+            # hook, which settles the receipt, or keeps the input if there is none and the request is refused.
+            receipt = write_intake.receipt_before_abandon()
             with self._condition:
                 completed = request.done.is_set()
-                if not completed and request.attempt is not None:
+                if not completed and receipt is not None:
+                    request.receipt = receipt
+                elif not completed and request.attempt is not None:
                     request.attempt.abandoned = True
+            if completed and receipt is not None:
+                # The request ended while the receipt was written: this caller settles it with that outcome.
+                try:
+                    if request.error is None:
+                        receipt.settle_applied(request.result)
+                    else:
+                        receipt.withdraw()
+                finally:
+                    receipt.release()
         if not completed:
             # Accepted work survives the wait deadline so its outcome and replay remain owned.
             raise refuse(OpError(
@@ -2291,7 +2306,15 @@ class StoreServer:
         """The completion hook: a request refused after its caller left keeps its input (once, with the claim site)."""
         from ..writer_lease import keep_abandoned_request
 
-        if request.attempt is not None and request.attempt.abandoned:
+        if request.receipt is not None:
+            # A commit settles the receipt as applied. A refusal settles nothing and keeps nothing: the drainer's
+            # replay under the original identity runs the save again, which is safe because nothing committed.
+            try:
+                if request.error is None:
+                    request.receipt.settle_applied(request.result)
+            finally:
+                request.receipt.release()
+        elif request.attempt is not None and request.attempt.abandoned:
             keep_abandoned_request(request.attempt, request.error)
 
     def _start_record_request(self, request):
@@ -2468,6 +2491,12 @@ class StoreServer:
                     self._condition.notify_all()
                     continue
                 request.taken = True
+                if not request.read_only:
+                    # A save under the answer budget has started once the store took it: it runs to its end, and
+                    # the budget caps no later wait of its own (`save_answer.note_started`).
+                    from .. import save_answer
+
+                    request.context.run(save_answer.note_started)
                 if request.checkpoint is not None:
                     request.checkpoint.take()
                 self._request_active = request.execution != "record"
