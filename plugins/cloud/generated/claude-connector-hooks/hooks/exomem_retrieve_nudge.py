@@ -863,7 +863,7 @@ def _stale_steps(entry: dict, running: str) -> str:
     package, extras, withs = (
         _stale_text(route.get("package")), _stale_list(route.get("extras") or []), _stale_list(route.get("with") or [])
     )
-    # nosemgrep: ep-word-set -- the install routes `hook_stamp.detect_route` writes, a closed set this code defines
+    # nosemgrep: ep-word-membership -- the install routes `hook_stamp.detect_route` writes, a closed set this code defines
     if package and extras is not None and withs is not None and kind in {"uv-tool", "pipx", "pip"}:
         pinned = _shell_quote(f"{package}[{','.join(extras)}]=={running}" if extras else f"{package}=={running}")
         if kind == "uv-tool":

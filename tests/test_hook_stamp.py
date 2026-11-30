@@ -230,6 +230,17 @@ def test_an_install_route_that_cannot_be_told_gets_the_refresh_and_the_install_d
     )
 
 
+def test_a_uv_tool_with_a_pinned_python_or_index_gets_no_command_that_would_drop_them(tmp_path):
+    """`uv tool install --force` without them would move the tool to another interpreter or index."""
+    prefix = Path(sys.prefix)
+    receipt = prefix / "uv-receipt.toml"
+    for extra in ('python = "3.11"\n', '[tool.options]\nindex-url = "https://mirror.example/simple"\n'):
+        receipt.write_text(
+            '[tool]\nrequirements = [{ name = "exomem", specifier = "==0.1.0" }]\n' + extra, encoding="utf-8"
+        )
+        assert hook_stamp.detect_route()["kind"] == "unknown", extra
+
+
 @pytest.mark.parametrize(
     ("in_venv", "has_pip", "kind"),
     [(True, True, "pip"), (False, True, "unknown"), (True, False, "unknown")],

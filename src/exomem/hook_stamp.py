@@ -77,13 +77,15 @@ def _is_this_package(name: object) -> bool:
 def _uv_tool_route(prefix: Path) -> dict:
     """A uv tool's route, from its receipt: the tool, its extras and every `--with` requirement.
 
-    A requirement that names a source (git, URL, path) cannot be restated as a pinned install,
-    so such a receipt gives `unknown` rather than a command that would drop it.
+    A requirement that names a source (git, URL, path), a pinned interpreter (`python`) or install
+    options (`[tool.options]`, such as an index URL) cannot be restated by a plain pinned install,
+    so such a receipt gives `unknown` rather than a command that would drop them.
     """
     try:
-        requirements = tomllib.loads(
-            (prefix / "uv-receipt.toml").read_text(encoding="utf-8")
-        )["tool"]["requirements"]
+        tool = tomllib.loads((prefix / "uv-receipt.toml").read_text(encoding="utf-8"))["tool"]
+        if tool.get("python") or tool.get("options"):
+            return {"kind": "unknown"}
+        requirements = tool["requirements"]
         package, extras, extra_requirements = None, [], []
         for requirement in requirements:
             # nosemgrep: ep-word-set -- the requirement keys uv's receipt format fixes that this can restate
