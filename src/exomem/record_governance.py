@@ -32,7 +32,7 @@ from . import (
     vault,
 )
 from . import structured_collections as collections
-from .collection_store import capability, ownership
+from .collection_store import capability, connection, ownership
 from .collection_store.preview import (
     QUERY_RECEIPT_BOUNDARY,
     UNSERVED,
@@ -1220,6 +1220,10 @@ class _LinkProjector:
         """Borrow the published generation, once. Without one, settle the index unless this projector walks for it."""
         if self.borrow_settled:
             return
+        writer = bound_writer(self.root)
+        if writer is not None and getattr(writer.handle, "query_snapshot", None) is not None:
+            # Global link candidates can come from a later publication or a live disk walk.
+            raise connection.RecordsSnapshotIneligible
         self.borrow_settled = True
         # Lazy: `semantic_contract` imports a module that imports this one.
         from . import semantic_contract
@@ -1726,6 +1730,9 @@ def query_collection(
                     # A page only consulted to resolve a link is not released by it.
                     return _authorize(root, path, policy=policy)
             else:
+                if (getattr(writer.handle, "query_snapshot", None) is not None
+                        and not writer._operation.permits_records_snapshot()):
+                    raise connection.RecordsSnapshotIneligible
                 manifest = writer._collection(collection, facade_profile=semantic_profile)[1]
                 policy = writer._operation.policy
                 authorize_path = writer._operation.allows_file
@@ -2357,6 +2364,19 @@ def visible_collection_titles(
     unserved = sum(1 for row in unreadable
                    if row.message == UNSERVED and row.semantic_profile in (None, semantic_profile))
     return titles, unserved
+
+
+def visible_file_collections(vault_root: Path, proof, *, semantic_profile: str) -> tuple[tuple[str, str, str], ...]:
+    """The `(title, manifest_path, collection_id)` of each visible file collection of this profile.
+
+    It is the file half of `visible_collection_titles`, for a caller that already holds the ownership
+    proof and has read the store's own collections: no store collection is read again.
+    """
+    root = Path(vault_root)
+    with authorization_pass(root):
+        manifests = collections.discover_file_manifests(root, proof, lambda path: _authorize(root, path), [])
+    return tuple((manifest.title, manifest.path, manifest.collection_id) for manifest in manifests
+                 if manifest.semantic_profile == semantic_profile)
 
 
 @canonical_read(receipt_boundary="record_inspection")

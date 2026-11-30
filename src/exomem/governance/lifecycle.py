@@ -18,7 +18,7 @@ import time
 import uuid
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
-from contextvars import Context
+from contextvars import Context, ContextVar
 from dataclasses import dataclass, field
 from functools import lru_cache, partial
 from pathlib import Path
@@ -1987,17 +1987,23 @@ def _receipt_directory_signatures(
     return tuple(signatures)
 
 
+def _receipt_marker_ancestry(vault_root: Path) -> list[Path]:
+    root = vault_root.resolve(strict=True)
+    recovery = _validated_operational_directory(root, _recovery_root(root), create=False)
+    ancestry = [root]
+    for part in recovery.relative_to(root).parts:
+        ancestry.append(ancestry[-1] / part)
+    return ancestry
+
+
 def _receipt_marker_generation(
     vault_root: Path, checkpoint: request_budget.ReadCheckpoint | None,
     *, marker_digests: dict[Path, bytes] | None = None,
 ) -> _ReceiptMarkerGeneration:
     if checkpoint is not None:
         checkpoint()
-    root = vault_root.resolve(strict=True)
-    recovery = _validated_operational_directory(root, _recovery_root(root), create=False)
-    ancestry = [root]
-    for part in recovery.relative_to(root).parts:
-        ancestry.append(ancestry[-1] / part)
+    ancestry = _receipt_marker_ancestry(vault_root)
+    root = ancestry[0]
     directories = _receipt_directory_signatures(ancestry, checkpoint)
     markers = []
     for directory, stamp in zip(ancestry[-2:], directories[-2:], strict=True):
@@ -2024,6 +2030,43 @@ def _receipt_marker_generation(
     if checkpoint is not None:
         checkpoint()
     return _ReceiptMarkerGeneration(directories, tuple(markers))
+
+
+def receipt_markers_absent(vault_root: Path, checkpoint: Callable[[], None]) -> bool:
+    """Prove an empty lifecycle namespace without opening marker bytes or receipt history."""
+    try:
+        ancestry = _receipt_marker_ancestry(vault_root)
+        before = _receipt_directory_signatures(ancestry, None)
+        for directory, stamp in zip(ancestry[-2:], before[-2:], strict=True):
+            checkpoint()
+            if stamp == (str(directory), "missing"):
+                continue
+            with os.scandir(directory) as entries:
+                for position, entry in enumerate(entries):
+                    checkpoint()
+                    name = entry.name.casefold() if os.name == "nt" else entry.name
+                    # A large directory needs ordinary lifecycle validation even if its first names are unrelated.
+                    if position >= 256 or name.endswith(".json"):
+                        return False
+        return before == _receipt_directory_signatures(ancestry, None)
+    except (LifecycleError, OSError, ValueError, request_budget.ReadBudgetExhausted):
+        return False
+
+
+_MARKER_FREE_RECORDS: ContextVar[Path | None] = ContextVar("marker_free_records", default=None)
+
+
+@contextmanager
+def marker_free_records(vault_root: Path, checkpoint: Callable[[], None]) -> Iterator[bool]:
+    """Keep a checked empty deny set for one Records body, which rechecks it before release."""
+    if not receipt_markers_absent(vault_root, checkpoint):
+        yield False
+        return
+    token = _MARKER_FREE_RECORDS.set(vault_root.resolve())
+    try:
+        yield True
+    finally:
+        _MARKER_FREE_RECORDS.reset(token)
 
 
 @dataclass(frozen=True, slots=True)
@@ -2106,6 +2149,8 @@ def tombstone_snapshot(vault_root: Path) -> TombstoneSnapshot:
     from .. import state_paths
 
     root = state_paths.resolved_vault_path(vault_root, expanduser=False)
+    if root == _MARKER_FREE_RECORDS.get():
+        return TombstoneSnapshot(frozenset(), _digest([]))
     return _cached_tombstone_snapshot(str(root), _tombstone_generation(root))
 
 

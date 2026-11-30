@@ -141,7 +141,7 @@ def _compile_legacy(query, projection, *, instant, after):
         dependencies[field.path] = None
         if field.source != query.source:
             raise QueryError("QUERY_UNSUPPORTED", "cross-source fields are unavailable")
-        if field.path == "item_key":
+        if field.path == ir.ITEM_KEY_FIELD:
             return "0", None, "p.item_key", "string"
         scalar = scalars.get(field.path)
         if scalar is None:

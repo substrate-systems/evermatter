@@ -761,6 +761,12 @@ def dispatch(
         if server is not None and server.root == Path(vault_root).resolve():
             return source_dependencies.dispatch_request(server, profile, action, values)
         return False, None
+    if action == "find_title" and profile == "records":
+        from . import title_lookup
+
+        writer = binding[1]
+        writer._require_operation_context()
+        return True, title_lookup.lookup(writer, values, private=not binding[2])
     # nosemgrep: ep-word-membership -- These are the facade actions bound to the two row writer methods.
     if action in {"append", "add", "update", "triage"}:
         save = _prepare_row_save(vault_root, binding, profile, action, values)

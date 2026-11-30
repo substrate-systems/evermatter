@@ -152,6 +152,7 @@ SAMPLES = {
     },
     "record_memory:inspect": {"action": "inspect", "collection": DATASET},
     "record_memory:query": {"action": "query", "collection": DATASET},
+    "record_memory:find_title": {"action": "find_title", "collection": DATASET, "title": "Harbour"},
     "record_memory:import:preview": {
         "action": "import", "collection": DATASET, "import_request": {"mode": "preview"},
     },
@@ -261,6 +262,8 @@ SAMPLES = {
     },
     "query_dataset": {"path": DATA},
     "read_media": {"path": "Knowledge Base/Notes/diagram.bin"},
+    # A test process holds no private signing authority, so each page names its refusal in the reply.
+    "transfer_artifact:download": {"operation": "download", "artifacts": ["Knowledge Base/Notes/diagram.bin"]},
     "observe_transfer": {},
     "govern_memory:list": {"operation": "list"},
     "govern_memory:explain": {"operation": "explain", "audience": "external", "path": SECRET},

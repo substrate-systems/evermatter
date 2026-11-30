@@ -5,8 +5,9 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
-from collections.abc import Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import replace
+from typing import TYPE_CHECKING
 
 from .. import vault
 from ..query_engine.indexes import (
@@ -17,6 +18,10 @@ from ..query_engine.indexes import (
 from ..query_engine.scalars import ScalarValueError
 from . import native_metadata, query_freshness, rollups, typed_storage, types
 from .query_indexes import ProjectionPlan, build_projection_plan
+
+if TYPE_CHECKING:
+    from .native_layout import NativeLayout
+    from .native_projections import NativeProjectionPlan
 
 _MAX_CELL_BYTES = 256 * 1024
 _MAX_BATCH_BYTES = 4 * 1024 * 1024
@@ -64,7 +69,7 @@ def _hash(plan):
     return hashlib.sha256(_encoded(plan).encode()).hexdigest()
 
 
-def _plan(cid, generation, encoded, *, connection=None, published=False):
+def _plan(cid, generation, encoded, *, connection=None, published=False, payloads=None):
     raw = json.loads(encoded)
     version = raw.get("version") if isinstance(raw, dict) else None
     keys = {"version", "fields", "paths", "indexes"}  # nosemgrep: ep-word-set -- The persisted projection wire fixes these keys.
@@ -75,10 +80,15 @@ def _plan(cid, generation, encoded, *, connection=None, published=False):
     payload = None
     if version == 2:
         payload_generation = raw["payload_generation"]
-        if connection is None or type(payload_generation) is not int or payload_generation < 1:
+        if type(payload_generation) is not int or payload_generation < 1:
             raise ValueError("native query projection requires its payload binding")
-        row = connection.execute("SELECT layout_json,layout_hash,state FROM typed_encoding_mappings "
-                                 "WHERE collection_id=? AND generation=?", (cid, payload_generation)).fetchone()
+        if payloads is not None:
+            row = payloads.get(payload_generation)
+        elif connection is not None:
+            row = connection.execute("SELECT layout_json,layout_hash,state FROM typed_encoding_mappings "
+                                     "WHERE collection_id=? AND generation=?", (cid, payload_generation)).fetchone()
+        else:
+            raise ValueError("native query projection requires its payload binding")
         if row is None or hashlib.sha256(row[0].encode()).hexdigest() != row[1]:
             raise typed_storage.TypedStorageError("native query payload descriptor is absent or changed")
         if published and row[2] != "ready":
@@ -102,12 +112,40 @@ def ready_plan(conn: sqlite3.Connection, collection_id: str) -> ProjectionPlan |
     return _ready_plan(conn, collection_id, row)
 
 
-def _ready_plan(conn, collection_id, row):
+def _ready_plan(conn, collection_id, row, *, payloads=None):
     if row is None:
         return None
     if hashlib.sha256(row[1].encode()).hexdigest() != row[2]:
         raise ValueError("query projection descriptor changed")
-    return _plan(collection_id, row[0], row[1], connection=conn, published=True)
+    return _plan(collection_id, row[0], row[1], connection=conn, published=True, payloads=payloads)
+
+
+def ready_native_layouts(
+    conn: sqlite3.Connection, collection_ids: Iterable[str], *, check: Callable[[], None],
+) -> dict[str, tuple[NativeProjectionPlan, NativeLayout]]:
+    """Read ready native projections and their current payload layouts in one bounded query."""
+    from .native_projections import NativeProjectionPlan
+
+    rows = conn.execute(
+        "SELECT c.collection_id,p.generation,p.plan_json,p.plan_hash,t.generation,t.layout_json,t.layout_hash,t.state "
+        "FROM collections c "
+        "LEFT JOIN query_projection_mappings p ON p.collection_id=c.collection_id AND p.state='ready' "
+        "LEFT JOIN typed_encoding_mappings t ON t.collection_id=c.collection_id AND t.state='ready' "
+        "WHERE c.collection_id IN (SELECT value FROM json_each(?)) AND c.encoding=?",
+        (json.dumps(list(collection_ids)), typed_storage.TYPED_V2),
+    )
+    layouts = {}
+    for cid, generation, encoded, digest, payload_generation, layout_json, layout_hash, state in rows:
+        check()
+        if generation is None and payload_generation is None:
+            continue
+        projection = (generation, encoded, digest) if generation is not None else None
+        payloads = {payload_generation: (layout_json, layout_hash, state)} if payload_generation is not None else {}
+        plan = _ready_plan(conn, cid, projection, payloads=payloads)
+        if not isinstance(plan, NativeProjectionPlan):
+            raise typed_storage.TypedStorageError("native payload has no matching published query relation")
+        layouts[cid] = plan, replace(plan.layout, current=plan.table_name)
+    return layouts
 
 
 def begin_build(conn: sqlite3.Connection, plan: ProjectionPlan) -> None:
