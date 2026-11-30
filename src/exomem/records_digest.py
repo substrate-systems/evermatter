@@ -304,7 +304,8 @@ def _read_all(root: Path, jobs: Sequence[Reach], reads: runtime.SharedSnapshot |
     """Each job's read; None leaves a collection the caller may not read out of the block.
 
     One session classifies every job (a store-held collection is read through it, a file collection is not) and reads
-    the store-held ones, then closes, so no reader slot is held while a file is read. A session that cannot open
+    the store-held ones, then closes. The shared reader slot stays held until the request's reads end, so file reads
+    run while it is held; that costs one slot for the length of the bounded block. A session that cannot open
     makes every job unavailable: without it a job cannot be told apart.
     """
     started = time.monotonic()

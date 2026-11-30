@@ -2,7 +2,7 @@
 
 ## Why
 
-Recall never serves the rows of a Records collection. It sends a map and leads, and its only row reader returns one field of one row. In a store-held vault, which is the default, it returns nothing at all. A collection is reached only when the turn shares a word with its title, field names or claims. So a turn about someone's security setup can miss a collection that records exactly that state, and the agent then calls the state unknown or repeats older notes. People keep structured, current state in Records precisely so that it can be answered from. This change gives recall a row path. Reaching a collection from a turn that only describes it is a separate change, so this one alone does not fix a turn that never reaches the collection.
+Recall never serves the rows of a Records collection. It sends a map and leads, and its only row reader returns one field of one row. In a store-held vault, which is the default, it returns nothing at all. A collection is reached only when the turn shares a word with its title, field names or claims. So a turn asking how the garden's seed stock stands can miss a collection that records exactly that state, and the agent then calls the state unknown or repeats older notes. People keep structured, current state in Records precisely so that it can be answered from. This change gives recall a row path. Reaching a collection from a turn that only describes it is a separate change, so this one alone does not fix a turn that never reaches the collection.
 
 ## What Changes
 
