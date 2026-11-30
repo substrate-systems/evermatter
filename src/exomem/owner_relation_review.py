@@ -105,8 +105,13 @@ def check(vault_root: Path, pages: Sequence[ParsedPage]) -> tuple[list[AuditFind
     registry = index.relation_query_registry(anchor=owner_page.path)
     if registry is None:
         return [], "unknown"
-    # The registry's own marking says which relation is the plain link; every other one states how two pages relate.
-    specific = [key for key in (*registry.core, *registry.extensions) if registry.is_specific(key)]
+    # The registry's own marking names the generic relation and the plain link, as the relation barrier reads it;
+    # every other relation states how two pages relate.
+    specific = [
+        key
+        for key in (*registry.core, *registry.extensions)
+        if registry.is_specific(key) and key != registry.link_key
+    ]
     linked = index.relation_participants(specific, anchor=owner_page.path, direction="any")
     if linked.status != "available":
         # A graph that is still building or cannot be read says nothing about a page, so no item is listed.
