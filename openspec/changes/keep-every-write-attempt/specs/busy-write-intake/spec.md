@@ -616,13 +616,13 @@ No MCP tool, REST command or bearer credential SHALL complete a decision. A pers
 
 ### Requirement: A settlement keeps the row's custody
 
-A settlement SHALL keep the row's kept-custody mark, setting and clearing none. For a row written without arguments, the confirmation page SHALL say that the input was not kept where it shows stored arguments, and `not_landed` SHALL leave a `failed` row that says "input not kept; send the save again". `review.redeem_save` on that row SHALL write nothing and say the same.
+A settlement SHALL keep the row's kept-custody mark, setting and clearing none. For a row written without arguments, the confirmation page SHALL say that the input was not kept, and `not_landed` SHALL leave a `failed` row that says "Input not kept. Send the save again once; this entry closes when it lands." or, with no target key, "Input not kept. Send the save again once; this entry stays until the owner removes it." A redeem of that row SHALL write nothing and say the same.
 
 #### Scenario: A row without arguments settles as not landed
 
 - **WHEN** an outcome-unknown row was written without arguments at a full cap
 - **AND** the person confirms `not_landed` on a confirmation page that says the input was not kept and shows no stored arguments
-- **THEN** the row is `failed` with `committed: false` and says "input not kept; send the save again"
+- **THEN** the row is `failed` with `committed: false` and says "Input not kept. Send the save again once; this entry closes when it lands."
 - **AND** `review.redeem_save` on its reference writes nothing and says the same
 
 #### Scenario: A settled row counts in the kept caps as before
@@ -634,6 +634,21 @@ A settlement SHALL keep the row's kept-custody mark, setting and clearing none. 
 
 - **WHEN** the owner runs `evermatter intake settle <ref> --landed` on the machine that hosts the vault
 - **THEN** the row closes as applied and holds no arguments
+
+### Requirement: A resend closes a settled row without arguments
+
+A crash or outcome-unknown row written without arguments SHALL take its target key from those arguments before they are dropped. The target lookup of a successful covered save SHALL also match a row without arguments that a `not_landed` settlement left, and SHALL supersede it.
+
+#### Scenario: A resend that lands closes a row without arguments
+
+- **WHEN** a `not_landed` row without arguments has a target key
+- **AND** the agent sends the save again and it commits
+- **THEN** the row is superseded and leaves `unsettled_writes` and the notice
+
+#### Scenario: A row without arguments or target key waits for the owner
+
+- **WHEN** a `not_landed` row without arguments has no target key
+- **THEN** it says "Input not kept. Send the save again once; this entry stays until the owner removes it."
 
 ### Requirement: A later save to the same target supersedes a kept row
 
@@ -1160,7 +1175,7 @@ Every recall reply, and every reply to a save the intake admits, to an owner cal
 
 ### Requirement: The unsettled block names how to clear a failed save
 
-The `unsettled_writes` block SHALL say how each row clears. `kept` rows and `failed` rows with `committed: false` SHALL name the full `review.redeem_save` call or, holding no arguments, ask for the save again. An outcome-unknown row SHALL ask for a check that the save landed, then the settlement. A personal install SHALL name `evermatter intake dismiss <ref>` on the vault host. A Cloud cell SHALL name no local command; while its switch is off, outcome-unknown rows SHALL ask for the check alone.
+The `unsettled_writes` block SHALL say how each row clears. `kept` rows and `failed` rows with `committed: false` SHALL name the full `review.redeem_save` call or, holding no arguments, ask for one resend. An outcome-unknown row SHALL ask for a check that the save landed, then the settlement. A personal install SHALL name `evermatter intake dismiss <ref>` on the vault host. A Cloud cell SHALL name no local command; while its switch is off, outcome-unknown rows SHALL ask for the check alone.
 
 #### Scenario: A login with a failed save learns how it is cleared
 
@@ -1171,7 +1186,7 @@ The `unsettled_writes` block SHALL say how each row clears. `kept` rows and `fai
 #### Scenario: A row stored without arguments asks for the save again
 
 - **WHEN** a login's outcome-unknown row was written without arguments at a full cap, and the owner settled it as `not_landed`
-- **THEN** that login's replies say that the input was not kept and ask the agent to send the save again
+- **THEN** that login's replies say that the input was not kept, ask the agent to send the save again once and say that the entry closes when it lands
 - **AND** they name no `review.redeem_save` call for it
 
 #### Scenario: A row with an unknown outcome names the owner's settlement
