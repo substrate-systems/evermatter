@@ -102,6 +102,14 @@ def source_replay(arguments: Mapping[str, Any], manifest: Mapping[str, Any]) -> 
     return SourceReplay({**arguments, "files": replay_files}, {**arguments, "files": identity_files})
 
 
+def without_download_links(arguments: Mapping[str, Any]) -> dict[str, Any]:
+    """The arguments with each file kept by its id alone, as `source_replay` keeps them; no signed link stays."""
+    files = arguments.get("files")
+    if not isinstance(files, list):
+        return dict(arguments)
+    return {**arguments, "files": [{"file_id": file.get("file_id")} if isinstance(file, Mapping) else {} for file in files]}
+
+
 def compact_source_outcome(result: Mapping[str, Any]) -> dict[str, Any]:
     """Keep the outcome for each supplied file when optional Source details exceed the receipt budget."""
     files = []

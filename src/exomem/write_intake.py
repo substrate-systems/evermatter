@@ -393,9 +393,12 @@ def may_change_declaration(command: Any, arguments: Any) -> bool:
 #: NULL counts as may change: only a 0 that an acceptance wrote says that a save cannot.
 _DECLARATION_COLUMN = "declaration_change INTEGER"
 def _add_replay_key(conn: sqlite3.Connection) -> None:
-    """Add the column only an acknowledgement-pending acceptance writes; other stores never gain it."""
-    if "replay_key" not in {row[1] for row in conn.execute("PRAGMA table_info(intake)")}:
+    """Add the columns only an acknowledgement-pending acceptance writes; other stores never gain them."""
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(intake)")}
+    if "replay_key" not in columns:
         conn.execute("ALTER TABLE intake ADD COLUMN replay_key TEXT")
+    if "replay_digest" not in columns:
+        conn.execute("ALTER TABLE intake ADD COLUMN replay_digest TEXT")
 
 
 #: A save's stored title is display text for the `unsettled_writes` block; it never needs more.
@@ -595,6 +598,9 @@ class _Claim:
     #: The dispatcher identity of an identical claim that was still executing when this save was accepted.
     #: The replay settles through it, so it returns that claim's terminal and never writes a second time.
     replay_key: str | None = None
+    #: That claim's argument digest. The receipt keeps a fetched Source without its signed links, so the replay
+    #: names the claim by this digest instead of one computed from the arguments it kept.
+    replay_digest: str | None = None
     #: The reply of an earlier replay of this attached Source batch that stored some files while the boundary
     #: refused others. The next replay commits only the refused files and carries the stored outcomes.
     progress: dict[str, Any] | None = None
@@ -1464,6 +1470,7 @@ def _claim_head(vault_root: Path) -> _Claim | float | None:
                     commit_reached=bool(row["commit_reached"]) and generation == row["generation"],
                     inputs=inputs,
                     replay_key=row["replay_key"] if "replay_key" in row.keys() else None,
+                    replay_digest=row["replay_digest"] if "replay_digest" in row.keys() else None,
                     progress=_progress(row) if inputs is not None else None,
                 )
                 break
@@ -1559,7 +1566,7 @@ def _requeue_source_rest(
     now = time.time()
     with _write(vault_root) as conn:
         # A replay key named the identity that just settled; the rest replays under the row's own next identity.
-        settled_key = ", replay_key = NULL" if claim.replay_key is not None else ""
+        settled_key = ", replay_key = NULL, replay_digest = NULL" if claim.replay_key is not None else ""
         moved = conn.execute(
             "UPDATE intake SET state = ?, owner = NULL, updated_at = ?, next_attempt_at = ?, error_code = ?, "
             f"outcome = ?, generation = generation + 1, commit_reached = 0{settled_key} "
@@ -2105,7 +2112,7 @@ class Admission:
                         if error.code != "MUTATION_ACKNOWLEDGEMENT_PENDING" or not self.drainer.running:
                             raise
                         # The identical claim may still commit: the receipt settles through it, never a second write.
-                        return self._accept(reason=error.code, started=started, replay_key=self.early_origin.key)
+                        return self._accept(reason=error.code, started=started, settles_through=self.early_origin)
                 if not self.drainer.running:
                     raise _scoped_retry_unavailable()
                 refusal = self.certain_refusal()
@@ -2371,12 +2378,13 @@ class Admission:
             return _index_answer(intake_id, APPLIED)
         return {**result, "queued_write": {"ref": ref_for(intake_id), "state": APPLIED, "status": COMMITTED}}
 
-    def _accept(self, *, reason: str, started: float, replay_key: str | None = None) -> dict[str, Any]:
+    def _accept(self, *, reason: str, started: float, settles_through: ReplayOrigin | None = None) -> dict[str, Any]:
         from .governance.principal import effective_principal
 
         principal = effective_principal()
         _check_admission_authority(principal, accepted=False)
-        receipt = _with_store_retry(lambda: self._accept_once(reason=reason, started=started, replay_key=replay_key))
+        receipt = _with_store_retry(lambda: self._accept_once(reason=reason, started=started,
+                                                                     settles_through=settles_through))
         _release_admission(principal)
         return receipt
 
@@ -2515,16 +2523,16 @@ class Admission:
             _journal_queued(self, intake_id, "before_dispatch", started)
         return self._source_receipt(winner, accepted=inserted)
 
-    def _accept_once(self, *, reason: str, started: float, replay_key: str | None = None) -> dict[str, Any]:
+    def _accept_once(self, *, reason: str, started: float, settles_through: ReplayOrigin | None = None) -> dict[str, Any]:
         # `run` holds this send in flight, so no resend runs between the insert and the index entry;
         # the insert count keeps a later save behind it in the same gap.
         self.drainer.begin_insert()
         try:
             try:
-                receipt, inserted = self._insert(reason, create=False, replay_key=replay_key)
+                receipt, inserted = self._insert(reason, create=False, settles_through=settles_through)
             except FileNotFoundError:
                 # The first acceptance on this vault creates the store.
-                receipt, inserted = self._insert(reason, create=True, replay_key=replay_key)
+                receipt, inserted = self._insert(reason, create=True, settles_through=settles_through)
             if inserted is not None:
                 self.drainer.note_accepted(
                     self.origin, inserted, legacy_alias=write_intake_access.may_need_alias(self.principal),
@@ -2548,7 +2556,7 @@ class Admission:
         return receipt
 
     def _insert(
-        self, reason: str, *, create: bool, replay_key: str | None = None,
+        self, reason: str, *, create: bool, settles_through: ReplayOrigin | None = None,
     ) -> tuple[dict[str, Any] | _RetainedClaim, str | None]:
         intake_id = uuid.uuid4().hex
         now = time.time()
@@ -2562,7 +2570,7 @@ class Admission:
                 if not write_intake_access.row_matches(row, self.receipt_scopes):
                     raise _receipt_unavailable()
                 return _receipt(row, position=_position(conn, row["seq"], self.receipt_scopes)), None
-            claimed = self._insert_row(conn, intake_id, now, reason, encoded=self.encoded,
+            claimed = self._insert_row(conn, intake_id, now, reason, encoded=self._stored_arguments(settles_through),
                                        title=_stored_title(self.arguments))
             if claimed is not None:
                 try:
@@ -2576,13 +2584,26 @@ class Admission:
                     raise _scoped_retry_unavailable()
                 return _RetainedClaim(retained["id"], retained["state"], now), None
             self._enforce_capacity(conn)
-            if replay_key is not None:
+            if settles_through is not None:
                 _add_replay_key(conn)
                 # The identical claim may already have written, so the receipt starts as commit unconfirmed.
-                conn.execute("UPDATE intake SET replay_key = ?, commit_reached = 1 WHERE id = ?", (replay_key, intake_id))
+                conn.execute("UPDATE intake SET replay_key = ?, replay_digest = ?, commit_reached = 1 WHERE id = ?",
+                             (settles_through.key, settles_through.digest, intake_id))
             row = conn.execute("SELECT * FROM intake WHERE id = ?", (intake_id,)).fetchone()
             position = _position(conn, row["seq"], self.receipt_scopes) if self.early_origin is None else None
             return _receipt(row, position=position), intake_id
+
+    def _stored_arguments(self, settles_through: ReplayOrigin | None) -> str:
+        """The arguments the receipt keeps; a fetched Source that settles through its identical claim drops its links.
+
+        Its replay names that claim by the claim's own digest, and the commit-unconfirmed start lets it only read
+        the claim's outcome, so it never runs the capture or fetches a link.
+        """
+        if settles_through is None or self.source_schema is None:
+            return self.encoded
+        from .write_intake_inputs import without_download_links
+
+        return _json(without_download_links(self.arguments))
 
     def _enforce_capacity(self, conn: sqlite3.Connection) -> None:
         from . import write_intake_capacity

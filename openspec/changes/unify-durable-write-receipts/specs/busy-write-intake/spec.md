@@ -78,6 +78,7 @@ A covered save that meets `MUTATION_ACKNOWLEDGEMENT_PENDING` SHALL get, in place
 - **AND** the service would refuse it as `MUTATION_ACKNOWLEDGEMENT_PENDING`
 - **THEN** the reply is a receipt whose commit is unconfirmed, with a `queued_write.ref`
 - **AND** checking that reference reports the outcome of the earlier claim once it settles, without running the write again
+- **AND** the receipt of a fetched Source keeps none of the caller's signed download links
 
 ### Requirement: An accepted Source batch retries its busy files on its receipt
 
