@@ -6,19 +6,45 @@ set, the target check and the redeem guard read one registry.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import sqlite3
+import threading
+import time
 from pathlib import Path
 
+import pytest
+import test_write_intake
+from fastmcp.exceptions import ToolError
+from record_fixtures import LEDGER_COLLECTION_PATH, ledger_item, setup_ledger_collection
+from test_write_intake import (
+    _Hold,
+    _ledger_declaring_a_status,
+    _planning_collection,
+    _queue_one_save_and_hold_the_replay,
+    _remember_kwargs,
+    _send,
+    _status_call,
+    _wait_for_state,
+)
+
 from exomem import (
+    cli_ops,
     commands,
     operation_entries,
     write_intake,
     write_intake_access,
     write_intake_capacity,
 )
+from exomem import server as server_module
 from exomem import write_intake_kept as kept
-from exomem.governance.principal import local_owner_principal
+from exomem.cli_ops import OpError
+from exomem.governance.authorization_session_lifecycle import AuthorizationSessionContext
+from exomem.governance.principal import local_owner_principal, request_scope
+
+drainer = test_write_intake.drainer
+managers = test_write_intake.managers
+_short_intake_wait = test_write_intake._short_intake_wait  # noqa: SLF001
 
 
 def _command(name: str):
@@ -189,3 +215,187 @@ def test_the_readers_of_the_previous_release_ignore_a_kept_row(vault: Path) -> N
     assert kept.keep(vault, _owner_attempt()).intake_id is not None
     status = write_intake.status(vault)
     assert (status["state"], status["queued"], status["applying"], status["failed"]) == ("ready", 0, 0, 0)
+
+
+# --------------------------------------------------------------------------- 2.1 the seam keeps every refused save
+
+
+def _kept_rows(vault: Path) -> list[dict]:
+    """Each kept row: its command, stored form and arguments, attempts, and the tool its caller used."""
+    if not write_intake.store_path(vault).exists():
+        return []
+    with sqlite3.connect(write_intake.store_path(vault)) as conn:
+        rows = conn.execute(
+            "SELECT command, argument_form, arguments, attempt_count, surface FROM intake WHERE state = 'kept' "
+            "ORDER BY seq"
+        ).fetchall()
+    return [{"command": command, "form": form, "arguments": json.loads(arguments), "attempts": attempts,
+             "tool": json.loads(surface or "{}").get("tool")} for command, form, arguments, attempts, surface in rows]
+
+
+def _mcp(monkeypatch):
+    monkeypatch.setattr(server_module, "load_dotenv", lambda *a, **k: None)
+    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EXOMEM_DISABLE_FILE_WATCHER", "1")
+    return server_module.build_server(require_auth=False)
+
+
+def _mcp_call(mcp, tool: str, arguments: dict) -> dict:
+    with request_scope(local_owner_principal(surface="mcp")):
+        result = asyncio.run(mcp.call_tool(tool, arguments, run_middleware=True))
+    return result.structured_content or json.loads(result.content[0].text)
+
+
+def _refused_note() -> dict:
+    """A page save that its leaf refuses before any write: the type names no note type."""
+    return {"title": "Field notes", "content": "# Field notes\n\nThe north meadow floods in spring.",
+            "note_type": "no-such-type"}
+
+
+def test_a_plan_item_its_tool_refuses_replies_not_saved_and_keeps_the_call_as_sent(vault: Path, monkeypatch) -> None:
+    """Defect: a typed save refused for a wrong type kept nothing, so its content lived only in the agent's context."""
+    sent = {"collection": "Planning/Roadmap", "item": "Ship the beta", "why": "agreed at the planning review"}
+
+    error = _mcp_call(_mcp(monkeypatch), "add_plan_item", sent)["error"]
+
+    ref = error["kept"]["ref"]
+    assert error["message"].startswith("Not saved: add_plan_item: item ")
+    assert error["message"].endswith(f"Your input is kept as {ref}.")
+    assert error["kept"]["redeem"] == {
+        "tool": "manage_memory", "arguments": {"operation": "review.redeem_save", "arguments": {"ref": ref}},
+    }
+    assert error["diagnostics"] == {"kept_state": "kept", "attempts": 1}
+    assert _kept_rows(vault) == [
+        {"command": "plan_memory", "form": "wire", "arguments": sent, "attempts": 1, "tool": "add_plan_item"}
+    ]
+
+
+def test_an_owner_translate_refusal_is_kept_and_the_call_with_a_rejected_credential_keeps_nothing(
+    vault: Path, monkeypatch,
+) -> None:
+    """Custody starts after authorization: a call whose credential fails is refused on authority and keeps nothing."""
+    mcp = _mcp(monkeypatch)
+    sent = {"collection": "Records/Repairs", "item": {"bike": "Green tourer"}, "why": "reported by the rider",
+            "options": {"colour": "green"}}
+
+    error = _mcp_call(mcp, "add_record", sent)["error"]
+    with pytest.raises(ToolError):
+        _mcp_call(mcp, "add_record", {**sent, "authorization_session_credential": "not-a-credential"})
+
+    assert error["message"].startswith("Not saved: add_record: `options` has no field colour.")
+    assert [(row["arguments"], row["attempts"]) for row in _kept_rows(vault)] == [(sent, 1)]
+
+
+def test_a_delegated_session_keeps_nothing_where_the_owner_keeps_the_save(vault: Path) -> None:
+    """A delegated session has no stored principal, so the intake could never redeem its row as its caller."""
+    owner = local_owner_principal(surface="mcp")
+    context = AuthorizationSessionContext(
+        session_id="authorization-session:0123456789abcdef0123456789abcdef",
+        principal_id=owner.audience_id, issuer_family=owner.issuer_family,
+        cell_id="fixture-cell", logical_vault_id="fixture-vault", keyring_id="fixture-keyring",
+        credential_generation=1, expires_at=int(time.time()) + 600,
+    )
+    delegated = owner.with_verified_authorization_session(context, issuer_family=context.issuer_family)
+    remember = _command("remember")
+
+    with pytest.raises(ValueError):
+        _send(remember, vault, _refused_note(), principal=delegated, scope=None)
+    assert _kept_rows(vault) == []
+    with pytest.raises(ValueError):
+        _send(remember, vault, _refused_note(), principal=owner, scope=None)
+    assert [row["command"] for row in _kept_rows(vault)] == ["remember"]
+
+
+def test_a_kept_row_never_stores_the_session_credential(vault: Path) -> None:
+    error = OpError("INVALID_ARGUMENT", "title names no note type")
+    leaf = {"title": "Field notes", "content": "# Field notes", "authorization_session_credential": "credential-value"}
+    with request_scope(local_owner_principal(surface="mcp")):
+        kept.keep_exit(vault, _command("remember"), leaf, error)
+    assert error.kept["ref"].startswith(write_intake.REF_PREFIX)
+    assert _kept_rows(vault)[0]["arguments"] == {"title": "Field notes", "content": "# Field notes"}
+
+
+def test_a_record_refusal_that_holds_its_candidate_keeps_no_row(vault: Path) -> None:
+    """The held candidate already keeps the refused content; a second copy would be redeemed twice."""
+    setup_ledger_collection(vault)
+    call = {"action": "append", "collection": LEDGER_COLLECTION_PATH, "item": ledger_item(unlisted_channel="digest"),
+            "why": "record a published entry"}
+    with pytest.raises(Exception) as refused:  # noqa: PT011 - the Records error class is the leaf's own
+        _send(_command("record_memory"), vault, call, scope=None)
+    assert cli_ops.public_refusal(refused.value)["held"]["held_id"]
+    assert _kept_rows(vault) == []
+
+
+def test_an_absorbed_retry_a_queued_save_and_a_refused_replay_keep_no_row(
+    vault: Path, managers, drainer, monkeypatch,
+) -> None:
+    """Each of these exits already has its outcome or its own intake row; a kept row would be a second entry."""
+    _writer, holder = managers
+    remember = _command("remember")
+    monkeypatch.setenv("EXOMEM_BUSY_INTAKE_AFTER_SECONDS", "30")
+    hold = _Hold(holder, vault).__enter__()
+    threading.Timer(0.3, hold.__exit__).start()
+    absorbed = _send(remember, vault, _remember_kwargs(vault, 41), scope="principal:session-a")
+    assert "queued_write" not in absorbed
+
+    monkeypatch.setenv("EXOMEM_BUSY_INTAKE_AFTER_SECONDS", "0.3")
+    with _Hold(holder, vault):
+        queued = _send(remember, vault, _remember_kwargs(vault, 42), scope="principal:session-b")
+    _wait_for_state(vault, queued["queued_write"]["ref"], "applied")
+
+    collection = _planning_collection(vault)
+    undeclared = {"action": "add", "collection": collection, "why": "plan the release",
+                  "item": {"title": "Ship the release", "kind": "outcome", "status": "active",
+                           "commitment": "committed", "horizon": "week", "effort": "medium"}}
+    first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
+    replayed = _send(_command("plan_memory"), vault, undeclared, scope="principal:session-c")
+    paused.set()
+    _wait_for_state(vault, first, "applied")
+    _wait_for_state(vault, replayed["queued_write"]["ref"], "failed")
+
+    assert _kept_rows(vault) == []
+
+
+def test_the_same_refused_save_sent_twice_keeps_one_row_that_both_replies_name(vault: Path) -> None:
+    remember = _command("remember")
+    refs = []
+    for _ in range(2):
+        with pytest.raises(ValueError) as refused:
+            _send(remember, vault, _refused_note())
+        refs.append(refused.value.kept["ref"])
+    assert refs[0] == refs[1]
+    assert [row["attempts"] for row in _kept_rows(vault)] == [2]
+
+
+# --------------------------------------------------------------------------- 2.2 busy exits
+
+
+def test_a_busy_save_the_intake_cannot_take_is_kept_and_never_queued(vault: Path, managers) -> None:
+    """Defect: with no intake to queue it, a busy save was refused and its content kept nowhere."""
+    _writer, holder = managers
+    with _Hold(holder, vault), pytest.raises(OpError) as refused:
+        _send(_command("remember"), vault, _remember_kwargs(vault, 43))
+    assert refused.value.code == "MUTATION_BUSY"
+    assert refused.value.kept["ref"].startswith(write_intake.REF_PREFIX)
+    assert [row["command"] for row in _kept_rows(vault)] == ["remember"]
+    with sqlite3.connect(write_intake.store_path(vault)) as conn:
+        assert conn.execute("SELECT count(*) FROM intake WHERE state != 'kept'").fetchone() == (0,)
+
+
+def test_a_busy_undeclared_record_value_is_kept_without_a_candidate_and_never_queued(
+    vault: Path, managers, drainer, monkeypatch,
+) -> None:
+    _writer, holder = managers
+    collection = _ledger_declaring_a_status(vault)
+    call = _status_call(collection, "append", "resolved")
+    first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
+    try:
+        with pytest.raises(OpError) as refused:
+            _send(_command("record_memory"), vault, call, scope="principal:session-b")
+        assert [item["ref"] for item in write_intake.read(vault)["items"]] == [first]
+    finally:
+        paused.set()
+    _wait_for_state(vault, first, "applied")
+    assert (refused.value.code, "held" in refused.value.details) == ("SCHEMA_ENUM", False)
+    assert "nothing is held" not in refused.value.remediation
+    assert [(row["command"], row["arguments"]) for row in _kept_rows(vault)] == [("record_memory", call)]
