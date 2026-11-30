@@ -13,7 +13,6 @@ builds one; with none to borrow it walks the vault within its own bounds, as a r
 
 from __future__ import annotations
 
-import ast
 from collections.abc import Mapping
 from itertools import islice
 from typing import Any
@@ -45,6 +44,8 @@ class LinkValues:
         # value -> (what is stored, the warning's code or None, the candidate pages a warning names)
         self._memo: dict[str, tuple[str, str | None, tuple[str, ...]]] = {}
         self._warned: dict[tuple[str, str], str] = {}
+        # The field of each value that names no page, in the order met
+        self._unresolved: list[str] = []
         # (field, supplied value) -> the stable ref stored in its place
         self._changed: dict[tuple[str, str], str] = {}
 
@@ -64,10 +65,14 @@ class LinkValues:
         return found
 
     def notes(self) -> dict[str, Any]:
-        """What the write reply adds: ``warnings`` for values stored as written, ``canonical_links`` for values stored as refs."""
+        """What the write reply adds: ``warnings`` for values stored as written, ``unresolved_links`` for the field of
+        each value that names no page, and ``canonical_links`` for values stored as refs."""
         notes: dict[str, Any] = {}
         if self._warned:
             notes["warnings"] = self.warnings()
+        if self._unresolved:
+            # A read does not show such a value until a page with that name exists, so a reply's lead says so.
+            notes["unresolved_links"] = self._unresolved[:_WARNED]
         if self._changed:
             shown = [{"field": field, "supplied": supplied, "stored": stored}
                      for (field, supplied), stored in islice(self._changed.items(), _WARNED)]
@@ -84,6 +89,8 @@ class LinkValues:
         stored, problem, candidates = self._memo[value]
         if problem is not None and (name, value) not in self._warned:
             self._warned[(name, value)] = _warning(name, value, problem, candidates)
+            if problem == UNRESOLVED:
+                self._unresolved.append(name)
         if stored != value:
             self._changed.setdefault((name, value), stored)
         return stored
@@ -136,29 +143,6 @@ def with_notes(result: dict[str, Any], *requests: Mapping[str, Any]) -> dict[str
         if notes.get("warnings"):
             merged["warnings"] = [*merged.get("warnings", ()), *notes["warnings"]]
     return merged
-
-
-def unresolved_fields(warnings: object) -> list[str]:
-    """The field of each value that `_warning` reported as naming no page, in the order of a reply's warnings.
-
-    Such a value is stored as written, but a read does not show it until a page with that name exists.
-    """
-    prefix = f"{UNRESOLVED}: field "
-    fields: list[str] = []
-    for warning in warnings if isinstance(warnings, (list, tuple)) else ():
-        if not isinstance(warning, str) or not warning.startswith(prefix):
-            continue
-        rest = warning[len(prefix):]
-        # `_warning` writes the field as its repr, which may itself contain " value ": take the split that reads back.
-        for end in (index for index in range(len(rest)) if rest.startswith(" value ", index)):
-            try:
-                field = ast.literal_eval(rest[:end])
-            except (ValueError, SyntaxError):
-                continue
-            if isinstance(field, str) and repr(field) == rest[:end]:
-                fields.append(field)
-                break
-    return fields
 
 
 def _warning(name: str, value: str, code: str, candidates: tuple[str, ...]) -> str:

@@ -2989,6 +2989,10 @@ def project_terminal(
     related_pages = _related_pages_projection(leaf)
     if related_pages is not None:
         compact["related_pages"] = related_pages
+    unresolved_links = leaf.get("unresolved_links") if isinstance(leaf, Mapping) else None
+    if isinstance(unresolved_links, list) and unresolved_links and all(isinstance(name, str) for name in unresolved_links):
+        # The writer bounds the list; a queued save's read-back leads with it, as reads will not show such a value.
+        compact["unresolved_links"] = unresolved_links
     entity_candidate = _entity_candidate_projection(leaf)
     if entity_candidate is not None:
         compact["entity_candidate"] = entity_candidate
