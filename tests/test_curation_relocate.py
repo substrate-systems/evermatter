@@ -701,17 +701,23 @@ def test_a_kept_preparation_goes_on_only_for_a_caller_under_the_same_ceiling(
 
 
 @pytest.mark.parametrize(
-    ("action", "kept", "goes_on"),
-    [("relocate", True, True), ("relocate", False, False), ("resume", True, True), ("propose", True, False)],
+    ("action", "reader", "goes_on"),
+    [
+        ("relocate", "readable", True),
+        ("relocate", "none", False),
+        ("relocate", "fails", False),
+        ("resume", "readable", True),
+        ("propose", "readable", False),
+    ],
 )
 def test_an_unconfirmed_call_says_the_same_call_goes_on_only_where_something_is_kept(
-    vault: Path, monkeypatch: pytest.MonkeyPatch, action: str, kept: bool, goes_on: bool
+    vault: Path, monkeypatch: pytest.MonkeyPatch, action: str, reader: str, goes_on: bool
 ) -> None:
     """Failure caught: a caller whose answer was lost at the acknowledgement deadline is told to
     retry only with the original replay identity, which a `relocate` or `resume` call cannot
     present because each carries its own request id. A `relocate` caller whose ceiling cannot be
-    read keeps nothing, so it is not promised that the same call goes on. A call that continues
-    nothing keeps the identity advice."""
+    read keeps nothing, so it is not promised that the same call goes on, and a failure to read it
+    never replaces the pending outcome. A call that continues nothing keeps the identity advice."""
     from exomem import command_surface
 
     def unconfirmed(*_arguments: object, **_keywords: object) -> None:
@@ -720,8 +726,13 @@ def test_an_unconfirmed_call_says_the_same_call_goes_on_only_where_something_is_
             "the accepted operation is still executing and may still commit",
         )
 
-    if not kept:
+    def unreadable(_root: Path) -> str:
+        raise RuntimeError("the connector ceiling could not be read")
+
+    if reader == "none":
         monkeypatch.setattr(relocate, "reader_key", lambda _root: None)
+    elif reader == "fails":
+        monkeypatch.setattr(relocate, "reader_key", unreadable)
     arguments = {"mode": "curation", "curation_action": action}
 
     with pytest.raises(OpError) as pending:
@@ -736,6 +747,7 @@ def test_an_unconfirmed_call_says_the_same_call_goes_on_only_where_something_is_
         public, pending.value, "maintain_memory", arguments, (), write=True
     )["error"]
 
+    assert pending.value.code == "MUTATION_ACKNOWLEDGEMENT_PENDING"
     assert public["committed"] is None
     assert ("same call made again" in reply["message"]) is goes_on
     assert ("retry" in reply) is goes_on

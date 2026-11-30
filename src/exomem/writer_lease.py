@@ -9578,11 +9578,17 @@ def _continuing_call_outcome(func):
                 error.code == "MUTATION_ACKNOWLEDGEMENT_PENDING"
                 and injected
                 and isinstance(injected[0], (str, os.PathLike))
-                and curation_module.progress_is_kept(Path(injected[0]), command.name, kwargs)
             ):
-                # Its caller holds no replay identity (each call has its own request id).
-                error.remediation = curation_module.CONTINUES_WHEN_REPEATED_REMEDIATION
-                error.details.update(fate=curation_module.CONTINUES_WHEN_REPEATED_FATE, retryable=True)
+                try:
+                    kept = curation_module.progress_is_kept(Path(injected[0]), command.name, kwargs)
+                except Exception:  # noqa: BLE001 - this text never replaces the pending outcome it annotates
+                    kept = False
+                if kept:
+                    # Its caller holds no replay identity (each call has its own request id).
+                    error.remediation = curation_module.CONTINUES_WHEN_REPEATED_REMEDIATION
+                    error.details.update(
+                        fate=curation_module.CONTINUES_WHEN_REPEATED_FATE, retryable=True
+                    )
             raise
 
     return wrapped

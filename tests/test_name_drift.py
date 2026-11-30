@@ -529,11 +529,17 @@ def test_a_batch_too_large_to_seal_shrinks_and_names_the_pages_left_for_the_next
     assert len(prepared) == proposed["steps"], "a step was prepared for a plan that did not seal"
 
 
-def _pier_batch(vault: Path, monkeypatch: pytest.MonkeyPatch, pages: int) -> tuple[str, list[list[str]]]:
+def _pier_batch(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, pages: int
+) -> tuple[str, list[list[str]]]:
     """A review item of `pages` pages whose names drift, and the list that records each corpus scan
     that a call makes to choose the item's batch."""
     for number in range(1, pages + 1):
-        _put(vault, f"{AREA}/pier-note-{number}.md", _page(f"Pier note {number}", number=60 + number))
+        _put(
+            vault,
+            f"{AREA}/pier-note-{number}.md",
+            _page(f"Pier note {number}", number=60 + number),
+        )
     due_state.reconcile(vault)
     scans: list[list[str]] = []
     pages_for_review = name_drift.pages_for_review
@@ -567,12 +573,12 @@ def test_a_rename_batch_that_outlives_every_request_scans_the_corpus_once_and_se
     assert len(scans) == 1, "a repeat of the call scanned the corpus again"
 
 
-def test_a_repeat_of_a_call_that_sealed_after_its_caller_stopped_waiting_returns_that_seal(
+def test_a_late_seal_that_its_caller_received_is_not_handed_back_once_it_was_applied(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Failure caught: a call whose seal outlasted its caller's wait kept nothing, so the caller's
-    repeat scanned the corpus, prepared every step and sealed again, and could outlast the wait too
-    without its answer ever arriving. The repeat returns the seal once, and a later call derives afresh."""
+    """Failure caught: a seal that ended after the store's wait was kept on every route, so a caller
+    that received it, applied it to completion and made the same call for the next batch was handed
+    the completed run back as a fresh proposal, and its next batch was never proposed."""
     ref, scans = _pier_batch(vault, monkeypatch, 3)
     window = _StepWindow(monkeypatch)
     seal = curation.seal_proposal
@@ -584,37 +590,49 @@ def test_a_repeat_of_a_call_that_sealed_after_its_caller_stopped_waiting_returns
     monkeypatch.setattr(curation, "seal_proposal", late_seal)
     first = _maintain(vault, "relocate", review_ref=ref)
     window.next_call()
-    repeat = _maintain(vault, "relocate", review_ref=ref)
-    again = _maintain(vault, "relocate", review_ref=ref)
+    run = {"run_id": first["run_id"], "plan_id": first["plan_id"]}
+    applied = _maintain(
+        vault, "apply", **run, expected_plan_fingerprint=first["plan_fingerprint"], why="Approved."
+    )
+    while applied["phase"] == "executing":
+        applied = _maintain(vault, "resume", **run)
+    assert applied["phase"] == "completed"
 
-    assert first["sealed"] is True
-    assert (repeat["run_id"], repeat["plan_fingerprint"]) == (first["run_id"], first["plan_fingerprint"])
-    assert len(scans) == 2, "the repeat prepared the batch again, or a later call reused the kept seal"
-    assert again["sealed"] is True
+    with pytest.raises(curation.CurationError) as nothing_left:
+        _maintain(vault, "relocate", review_ref=ref)
+
+    assert nothing_left.value.code == "RELOCATE_REVIEW_ITEM_EMPTY"
+    assert len(scans) == 2, "the repeat did not derive afresh"
 
 
-def test_a_repeat_of_a_call_that_was_refused_after_its_caller_stopped_waiting_returns_the_refusal(
+def test_a_refusal_that_its_caller_received_late_is_derived_afresh_once_its_cause_is_fixed(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Failure caught: a refusal that reached no caller was prepared and refused again on every
-    repeat, from a scan of the corpus, so a call that outlasted the wait each time never told its
-    caller why it was refused."""
+    """Failure caught: a refusal that ended after the store's wait was kept on every route, so a
+    caller that received it, fixed its cause and made the same call again was refused again by the
+    kept answer, without the plan being derived from the vault as it now is."""
     ref, scans = _pier_batch(vault, monkeypatch, 3)
     window = _StepWindow(monkeypatch)
+    seal = curation.seal_proposal
+    cause_fixed = []
 
-    def refused_late(*_arguments: object, **_keywords: object) -> dict:
+    def refused_until_fixed(*arguments: object, **keywords: object) -> dict:
         window.shut()
-        raise curation.CurationError("CURATION_PLAN_COLLISION", "the plan was refused at its seal")
+        if not cause_fixed:
+            raise curation.CurationError(
+                "CURATION_BINDING_STALE", "a page changed while it was prepared"
+            )
+        return seal(*arguments, **keywords)
 
-    monkeypatch.setattr(curation, "seal_proposal", refused_late)
-    with pytest.raises(curation.CurationError) as first:
+    monkeypatch.setattr(curation, "seal_proposal", refused_until_fixed)
+    with pytest.raises(curation.CurationError):
         _maintain(vault, "relocate", review_ref=ref)
+    cause_fixed.append(True)
     window.next_call()
-    with pytest.raises(curation.CurationError) as repeat:
-        _maintain(vault, "relocate", review_ref=ref)
+    repeat = _maintain(vault, "relocate", review_ref=ref)
 
-    assert (repeat.value.code, repeat.value.reason) == (first.value.code, first.value.reason)
-    assert len(scans) == 1, "the repeat scanned the corpus again for a call that was refused"
+    assert repeat["sealed"] is True and repeat["next_action"] == "apply"
+    assert len(scans) == 2, "the repeat did not derive afresh"
 
 
 @pytest.mark.parametrize(

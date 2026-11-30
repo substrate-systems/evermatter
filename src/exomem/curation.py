@@ -67,8 +67,8 @@ CONTINUING_ACTIONS: Final[frozenset[str]] = frozenset({"resume", "relocate"})
 #: What a caller is told when the outcome of such a call is not confirmed
 #: (`MUTATION_ACKNOWLEDGEMENT_PENDING`). The caller cannot present a replay identity, because each
 #: call carries its own request id, and the same call made again is what goes on from what the
-#: call kept: the steps it prepared or applied, or the result it reached after its caller stopped
-#: waiting (`progress_is_kept`).
+#: call kept: the steps it prepared or applied, or the seal it reached just before its caller
+#: stopped waiting (`progress_is_kept`).
 CONTINUES_WHEN_REPEATED_FATE: Final[str] = (
     "What this call finished is kept, so the same call made again goes on from it."
 )
@@ -570,6 +570,19 @@ def progress_is_kept(vault_root: Path, command_name: str, arguments: Mapping[str
     from . import relocate
 
     return relocate.reader_key(Path(vault_root)) is not None
+
+
+def is_still_proposed(vault_root: Path, run_id: str, plan_fingerprint: str) -> bool:
+    """Whether this run still waits for its approval, sealed as ``plan_fingerprint``.
+
+    A run that was approved, started or applied is not proposed, and nor is one that cannot be
+    read. A caller hands back a seal that it kept only while this holds.
+    """
+    try:
+        state = CurationStore(Path(vault_root)).reconstruct(run_id)
+    except (CurationError, OSError):
+        return False
+    return state.get("phase") == "proposed" and state.get("plan_fingerprint") == plan_fingerprint
 
 
 def guards_own_boundary(kwargs: Mapping[str, Any]) -> bool:
@@ -7103,6 +7116,7 @@ __all__ = [
     "CONTINUES_WHEN_REPEATED_REMEDIATION",
     "continues_when_repeated",
     "progress_is_kept",
+    "is_still_proposed",
     "STEP_KINDS",
     "MAX_PLAN_BYTES",
     "MAX_SEALED_BYTES",
