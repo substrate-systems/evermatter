@@ -639,6 +639,15 @@ def help_for(topic: str | None, commands: Sequence[Any]) -> dict[str, Any]:
         return {"tool": topic, "arguments": tool_schema(tool)["properties"],
                 **({"example": dict(tool.example)} if tool.example else {}),
                 **({"guide": _GUIDES[topic]} if topic in _GUIDES else {})}
+    passthrough = next((command for command in commands
+                        if PASSTHROUGH_COMMANDS.get(command.name) == topic and topic in listed), None)
+    if passthrough is not None:
+        # A passthrough tool keeps its grouped command's own arguments, so its table is the command's.
+        return {"tool": topic,
+                "arguments": {param.name: {**({"description": param.help} if param.help else {}),
+                                           **({"enum": list(param.choices)} if param.choices else {})}
+                              for param in passthrough.params},
+                "required": [param.name for param in passthrough.params if param.required]}
     if topic in DOORS.values() and topic in listed:
         ops = surface.door_operations(topic, commands, listed=True)
         areas: dict[str, list[str]] = {}
