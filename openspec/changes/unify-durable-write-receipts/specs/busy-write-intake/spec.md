@@ -79,29 +79,28 @@ A covered save that meets `MUTATION_ACKNOWLEDGEMENT_PENDING` SHALL get, in place
 - **THEN** the reply is a receipt whose commit is unconfirmed, with a `queued_write.ref`
 - **AND** checking that reference reports the outcome of the earlier claim once it settles, without running the write again
 
-### Requirement: A covered Source batch that answers pending finishes as its receipt
+### Requirement: An accepted Source batch retries its busy files on its receipt
 
-After a covered `save_source` batch answers `MUTATION_ACKNOWLEDGEMENT_PENDING` with its reference, its remaining files SHALL run as that receipt's work. The receipt SHALL keep each file's outcome, and the original bytes of each file that fails, until it settles.
-
-#### Scenario: The rest of a batch runs after the caller has gone
-
-- **WHEN** a covered batch of eight files answers `MUTATION_ACKNOWLEDGEMENT_PENDING` after storing some of them
-- **AND** the caller's request budget is spent
-- **THEN** each remaining file waits for the vault boundary under the receipt's own allowance
-- **AND** no file is recorded failed only because the caller's budget ran out
+When the drainer applies an accepted `save_source` batch with kept originals, and the vault boundary refuses some files after others are stored, the receipt SHALL keep each file's outcome and SHALL stay open while the drainer applies the refused files from their kept originals. The retry SHALL NOT store a file that an earlier attempt of the receipt stored. The head wait SHALL end the retries.
 
 #### Scenario: A partly stored batch keeps its per-file outcome
 
-- **WHEN** three files of such a batch are stored and five fail because the boundary stays busy
-- **THEN** checking the reference reports each file's outcome, with the stored files' references
-- **AND** the receipt stays in `unsettled_writes` and the owner lists until each failed file is applied or the receipt is dismissed
+- **WHEN** the drainer stores three files of an accepted eight-file batch and the boundary refuses the other five
+- **THEN** checking the reference reports the receipt as accepted, with each file's outcome and the stored files' references
 - **AND** it still reports the same outcomes after the implicit-key replay record has expired
+- **AND** the kept originals of the five refused files still count against the admission byte cap
 
-#### Scenario: Failed files keep their bytes within the cap
+#### Scenario: The busy files land once the boundary frees
 
-- **WHEN** a file fails after the pending reply
-- **THEN** the receipt keeps its original bytes, so applying it later needs neither the caller nor its download URL
-- **AND** a file whose bytes would exceed the admission byte cap is recorded failed with that reason, and the other files keep theirs
+- **WHEN** the boundary frees while such a receipt is open
+- **THEN** the drainer stores the five refused files from their kept originals, without the caller or its download URLs
+- **AND** the receipt settles as committed with all eight files stored, and the vault holds one Source for each file
+
+#### Scenario: The head wait ends a batch that stays busy
+
+- **WHEN** the boundary still refuses the remaining files after the head wait
+- **THEN** the receipt settles failed, with each file's outcome, and reports that the stored files committed
+- **AND** dismissing the receipt releases its kept originals without an effect check
 
 ### Requirement: Admission remains bounded under backlog
 
