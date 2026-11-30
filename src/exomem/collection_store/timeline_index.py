@@ -407,6 +407,16 @@ def page(conn, field_key: int, *, lo: int | None, hi: int | None, changes: bool,
         answers = "" if changes or lo is None else " AND (start_at>? OR prior_start_at>=?)"
         where.append(f"NOT ({continues}{answers})")
         parameters += [] if changes or lo is None else [lo, lo]
+        if lo is not None and not changes:
+            # A continuing entry that stays answers for its run, which must itself answer. One at the window's
+            # start whose run ends there, because a visible value follows at the same instant, does not; one
+            # seek of the by-row index, which covers the values, finds that value for this rare entry.
+            later = ("SELECT 1 FROM field_spans AS n INDEXED BY field_spans_by_row WHERE n.row_id=field_spans.row_id "
+                     "AND n.field_key=field_spans.field_key AND n.start_at=field_spans.start_at "
+                     "AND n.start_seq>field_spans.start_seq "
+                     f"AND NOT {_reads_absent('n.value_tag', 'n.value_key')}")
+            where.append(f"NOT (start_at=? AND {continues} AND EXISTS ({later}))")
+            parameters.append(lo)
     condition = " AND ".join(where)
     direction = " DESC" if descending else ""
     columns = "start_at,start_seq,row_id,end_at,value_tag,value_key"

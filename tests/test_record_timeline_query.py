@@ -533,6 +533,41 @@ def test_two_hidden_links_set_on_one_date_read_as_one_span_at_that_date(manual_l
         assert {**indexed[name], "timeline": direct[name]["timeline"]} == direct[name], name
 
 
+def test_a_hidden_run_that_ends_at_a_window_start_does_not_answer_it(manual_lamps, monkeypatch):
+    """A zero-length hidden span at the window's start answered for its whole run, though the run ended there,
+    so L-20 showed an absent span that L-21, the same history without the hidden step, did not."""
+    writer = manual_lamps
+    withheld_second_manual(writer)
+    twenty = add(writer, {"asset_tag": "L-20", "manual": "Restricted Guide"}, "2026-03-02")
+    edit(writer, twenty, {"manual": "Second Guide"}, effective_at="2026-03-05")
+    edit(writer, twenty, {"manual": "Open Guide"}, effective_at="2026-03-05")
+    twenty_one = add(writer, {"asset_tag": "L-21", "manual": "Restricted Guide"}, "2026-03-02")
+    edit(writer, twenty_one, {"manual": "Open Guide"}, effective_at="2026-03-05")
+    write_scope(writer.root, paths="Manuals/Withheld/**")
+    write_rule(writer.root, ceiling=0)
+    guest = _external()
+
+    def per_lamp(window, read, **arguments):
+        reply = read(writer, who=guest, timeline={"field": "manual", **window}, **arguments)
+        found = {"L-20": [], "L-21": []}
+        for tag, value, start, end in spans(writer, reply, guest):
+            if tag in found:
+                found[tag].append((value, start, end))
+        return found
+
+    windows = [{"from": "2026-03-05"}, {"at": "2026-03-05"}]
+    replies = [per_lamp(window, query) for window in windows]
+    pytest.raises(OpError, from_index, monkeypatch, writer, who=guest, timeline={"field": "manual"})
+    build(writer)
+    whole = functools.partial(from_index, monkeypatch)
+    pair = [{"column": "asset_tag", "op": "in", "value": ["L-20", "L-21"]}]
+    replies += [per_lamp(window, whole) for window in windows]
+    replies += [per_lamp(window, query, filters=pair) for window in windows]
+
+    for found in replies:
+        assert found["L-20"] == found["L-21"] == [(f"exomem://memory/{PUBLIC_MANUAL}", "2026-03-05", None)]
+
+
 def test_a_merged_hidden_span_keeps_its_place_whatever_hidden_change_the_window_passes(manual_lamps, monkeypatch):
     """Sorted by the span that answered, L-20 moved past lamps that began later once the window passed its hidden
     change, which told the guest when that change happened."""

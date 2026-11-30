@@ -304,6 +304,26 @@ def _runs(spans: list[tuple[int, timeline.Span]], shown: _Shown) -> dict[tuple[i
     return found
 
 
+def _hidden_keys(seen: list[tuple[int, str]], shown: _Shown) -> list[str]:
+    """The link keys among `seen` that the caller reads as absent; only a link does, for want of access.
+
+    Each decision may check a page's access, and a window can hold a link per row, so the decisions spend the
+    Records CPU budget and stop past it with a remediation that narrows the read.
+    """
+    from ..query_engine import runtime
+
+    deadline, hidden = runtime.Deadline(runtime.QueryLimits(profile="records").timeout_ms), []
+    for count, (tag, key) in enumerate(seen):
+        if count % 64 == 0 and (expired := deadline.expired()) is not None:
+            raise collections.CollectionError(
+                "QUERY_TIMEOUT", expired.message,
+                {"remediation": "This read checks access to every page its links name. Narrow the window with at, "
+                                "from or to, or select fewer rows with filters."})
+        if tag == scalars.LINK_TAG and shown.key(tag, key)[0] == scalars.MISSING_TAG:
+            hidden.append(key)
+    return hidden
+
+
 def _links(writer, manifest, field: str, filters, columns):
     """The caller's link projector, when the field, a filter or a column can read a link, and those link fields."""
     from .. import record_governance
@@ -490,8 +510,13 @@ def read(writer, readable, request: Request, *, filters=None, columns=None, desc
             start_at, start_seq = span.start.order
             details[(row_id, start_at, start_seq)] = span
             prior = folded[index - 1][1] if index and folded[index - 1][0] == row_id else None
-            if (runs.get((row_id, start_at, start_seq), (False,))[0]
-                    and request.absorbs(prior.start.order[0], start_at)):
+            continues, merged = runs.get((row_id, start_at, start_seq), (False, span))
+            if continues and request.absorbs(prior.start.order[0], start_at):
+                continue
+            # A continuing span that stays answers for its run, so the run itself must answer: a zero-length span
+            # at the window's start answers by its start alone though its run ended there.
+            if continues and not request.holds(merged.start.order[0], None if merged.end is None
+                                               else merged.end.order[0]):
                 continue
             entries.append((start_at, start_seq, row_id, None if span.end is None else span.end.order[0], tag, key))
         kept = sorted((entry for entry in entries if request.holds(entry[0], entry[3]) and decide(entry[4], entry[5])),
@@ -514,9 +539,7 @@ def read(writer, readable, request: Request, *, filters=None, columns=None, desc
             # window read also lists a span that ends at the window's start.
             seen = timeline_index.values(conn, field_key, **{**window, "lo": None}) if request.changes else \
                 timeline_index.values(conn, field_key, **window, touching=True)
-            # Only a link reads as absent for want of access (`_Shown.key`).
-            hidden = [key for tag, key in seen
-                      if tag == scalars.LINK_TAG and shown.key(tag, key)[0] == scalars.MISSING_TAG]
+            hidden = _hidden_keys(seen, shown)
         total, page = timeline_index.page(conn, field_key, **window, held=held, hidden=hidden,
                                           descending=bool(descending), offset=offset, limit=limit)
     page_rows = sorted({entry[2] for entry in page})
