@@ -17,12 +17,24 @@
 
 ### Requirement: Plan item edits bound by a stable identity land field by field
 
-When an item bound by `plan_id` or natural key changes between the bind and the commit, the writer SHALL bind it once more and apply the sent fields, status included, over the newer item. Fields that the edit does not send SHALL keep the newer item's values. Two edits of one field SHALL land in commit order, and the later SHALL win. A list or body field sent whole SHALL replace the stored one.
+An edit by `plan_id` or natural key SHALL carry no item-version or container-hash guard. The writer SHALL bind the current item inside its commit, under the vault mutation boundary, and apply the sent fields, with no retry. A status move SHALL pass the transition rule against that item. Unsent fields SHALL keep their values. Two edits of one field SHALL land in commit order, the later winning. A list sent whole SHALL replace the stored one.
 
 #### Scenario: A status move and a field edit both land
 
 - **WHEN** one agent moves a plan item's status while another edits its `health`, both by its `plan_id`
 - **THEN** the item holds the new status and the new health
+
+#### Scenario: A status move is checked against the newer item
+
+- **WHEN** an agent sends `edit_plan_item` by `plan_id` to move an item's status
+- **AND** another save moved the item first to a status from which that move is not allowed
+- **THEN** the edit is refused by the transition rule
+- **AND** the item keeps the other save's status, and the refused edit is kept
+
+#### Scenario: A whole list replaces the stored list
+
+- **WHEN** an edit by `plan_id` sends a list field
+- **THEN** the item holds exactly the sent list
 
 ### Requirement: Plan item replies carry the plan id and the item id
 
