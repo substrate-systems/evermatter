@@ -1048,6 +1048,25 @@ _ISO_DATE_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _BRIDGE_SCOPE_PATTERN = re.compile(r"^[a-z][a-z0-9-]{0,63}$")
 
 
+def _note_type_refusal(note_type: Any) -> _Err | None:
+    if note_type in NOTE_TYPES:
+        return None
+    return _Err(
+        code="INVALID_NOTE",
+        missing=["note_type"],
+        reason=(f"note_type {note_type!r} is not supported. Valid: {list(NOTE_TYPES)}."),
+    )
+
+
+def note_type_refusal(note_type: Any) -> NoteError | None:
+    """The refusal of a note type that this release cannot write; it reads only the request.
+
+    The busy intake raises it instead of queueing a note that its replay would refuse.
+    """
+    unsupported = _note_type_refusal(note_type)
+    return None if unsupported is None else NoteError(unsupported.code, unsupported.missing, unsupported.reason)
+
+
 def _validate(
     *,
     note_type: str,
@@ -1078,12 +1097,8 @@ def _validate(
     missing: list[str] = []
     reasons: list[str] = []
 
-    if note_type not in NOTE_TYPES:
-        return _Err(
-            code="INVALID_NOTE",
-            missing=["note_type"],
-            reason=(f"note_type {note_type!r} is not supported. Valid: {list(NOTE_TYPES)}."),
-        )
+    if (unsupported := _note_type_refusal(note_type)) is not None:
+        return unsupported
     if not content or not content.strip():
         missing.append("content")
         reasons.append("content is empty")
