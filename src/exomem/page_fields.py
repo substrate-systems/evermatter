@@ -11,6 +11,10 @@ A `provenance` field records where an imported file came from. Filing writes it 
 Source of a stage whose series file states an origin; `source` says where the value comes
 from, and the filing code branches on that and never on the field's key. `item-time` is the time that an
 item of an app export states for itself, so only a Source derived from such an item carries it.
+
+An `identity` field marks the one page that is the owner's own. Which entity types may carry it is the
+`self_identity` attribute of the `entity-types` registry, and `owner_identity` resolves the page; this
+module only names the field, so no code reads its key.
 """
 
 from __future__ import annotations
@@ -26,11 +30,13 @@ from .vocabulary import registry
 
 #: The closed `role` values this registry declares and the pointer write implements.
 # nosemgrep: ep-word-set -- A closed attribute value that the registry schema fixes, not vocabulary.
-ROLES = frozenset({"pointer", "provenance"})
+ROLES = frozenset({"pointer", "provenance", "identity"})
 #: The role whose fields the governed pointer write may change.
 POINTER_ROLE = "pointer"
 #: The role of a field that filing writes to say where an imported file came from.
 PROVENANCE_ROLE = "provenance"
+#: The role of a field that marks the owner's own page: a boolean on the page, never a pointer or a record of origin.
+IDENTITY_ROLE = "identity"
 #: The closed `source` values of a provenance field: a key of the series file's origin envelope, the
 #: modification time of the staged member, or the created time that an item of an app export states for
 #: itself. An `envelope` entry names its key in `envelope`.
@@ -109,8 +115,12 @@ def _check(entry: registry.Entry, entries: Mapping[str, registry.Entry]) -> None
 
 
 def _check_role_attributes(attributes: Mapping[str, Any]) -> None:
-    """Each role takes its own attributes: a pointer has no `source`, and a provenance field has no pointer attribute."""
-    if attributes["role"] == PROVENANCE_ROLE:
+    """Each role takes its own attributes: a pointer has no `source`, a provenance field has no pointer attribute, and an identity field has neither."""
+    if attributes["role"] == IDENTITY_ROLE:
+        extra = sorted(attributes.keys() - _COMMON_ATTRIBUTES)
+        if extra:
+            raise registry.RegistryError(f"INVALID_PAGE_FIELD: an identity field takes no {extra[0]}")
+    elif attributes["role"] == PROVENANCE_ROLE:
         pointer_only = sorted(_POINTER_ONLY_ATTRIBUTES & attributes.keys())
         if pointer_only:
             raise registry.RegistryError(
@@ -202,6 +212,11 @@ def fields_with_role(vault_root: Path | None, role: str) -> frozenset[str]:
         for entry in snapshot.active
         if entry.attributes.get("role") == role
     )
+
+
+def identity_fields(vault_root: Path | None) -> frozenset[str]:
+    """The frontmatter keys that mark a page as the owner's own: empty when a vault retired the shipped one."""
+    return fields_with_role(vault_root, IDENTITY_ROLE)
 
 
 def pointer_fields(vault_root: Path | None) -> frozenset[str]:

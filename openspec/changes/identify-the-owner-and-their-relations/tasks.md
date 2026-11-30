@@ -1,9 +1,9 @@
 ## 1. Owner identity (decision 1, option A)
 
-- [ ] 1.1 Add the `self` page field with the closed role `identity` to the core `page-fields` pack, and the `self_identity` attribute to `person` and `organization` in `entity-types.yaml`.
-- [ ] 1.2 Index `self: true` in the context catalogue beside `stance`, and resolve `owner_page` with the states `unidentified`, `ambiguous` and `unknown`.
-- [ ] 1.3 Refuse a second live mark and a mark on a type without `self_identity`, at write and in validation; raise the upkeep finding for two marks.
-- [ ] 1.4 Report `owner_page` in bootstrap and `recall_context` to the owner audience only.
+- [x] 1.1 Add the `self` page field with the closed role `identity` to the core `page-fields` pack, and the `self_identity` attribute to `person` and `organization` in `entity-types.yaml`.
+- [x] 1.2 Index `self: true` in the context catalogue beside `stance`, and resolve `owner_page` with the states `unidentified`, `ambiguous` and `unknown`.
+- [x] 1.3 Refuse a second live mark and a mark on a type without `self_identity`, at write and in validation; raise the upkeep finding for two marks.
+- [x] 1.4 Report `owner_page` in bootstrap and `recall_context` to the owner audience only.
 
 ## 2. The full record of a relation (decision 5)
 

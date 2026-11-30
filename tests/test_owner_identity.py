@@ -1,0 +1,259 @@
+"""The owner's own page: one live page carries the `self` mark, and an agent reads it from bootstrap."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+import yaml
+from conftest import _drain_background_threads
+
+from exomem import commands, context_catalogue, epistemic_graph, workflow_skills, working_set_index
+from exomem.governance import principal
+from exomem.vault import content_hash
+
+PEOPLE = "Knowledge Base/Entities/People"
+ORGANIZATIONS = "Knowledge Base/Entities/Organizations"
+ADA = f"{PEOPLE}/Ada Lovelace.md"
+GRACE = f"{PEOPLE}/Grace Hopper.md"
+ACME = f"{ORGANIZATIONS}/Acme Freight.md"
+ADA_ID = "5b0f4a6e-3d41-4f6f-9a52-0c1f3b7d2e10"
+
+
+def _mark(vault: Path, rel: str, value: bool = True) -> dict:
+    page = vault / rel
+    return commands.op_edit_memory(
+        vault,
+        path=rel,
+        why="mark the owner's page",
+        operation={
+            "kind": "patch_frontmatter",
+            "field": "self",
+            "value": value,
+            "expected_hash": content_hash(page.read_text(encoding="utf-8")),
+        },
+    )
+
+
+def _page(vault: Path, rel: str, *, entity_type: str, frontmatter: str = "") -> str:
+    path = vault / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    name = path.stem
+    path.write_text(
+        f"---\ntype: entity\nentity_type: {entity_type}\nstatus: active\n{frontmatter}---\n\n# {name}\n\n## Summary\n\n{name}.\n",
+        encoding="utf-8",
+    )
+    return rel
+
+
+def _built(vault: Path) -> None:
+    """Fold the vault into the context catalogue, as the background upkeep does after a write."""
+    _drain_background_threads()
+    epistemic_graph.EpistemicGraphIndex(vault).rebuild_all()
+    working_set_index.WorkingSetIndex(vault).rebuild()
+    context_catalogue.ContextCatalogue(vault).rebuild()
+
+
+def _session_bootstrap(vault: Path) -> dict:
+    """The profile that carries the owner's page whole: the default compact core is full to its ceiling."""
+    return commands.op_bootstrap(vault, profile="session", skill_contract=workflow_skills.skill_contract())
+
+
+def _owner_page(vault: Path) -> dict | None:
+    return _session_bootstrap(vault).get("owner_page")
+
+
+def _mark_by_hand(vault: Path, *rels: str) -> None:
+    """Give pages the mark the way an editor outside Evermatter can, bypassing the writer's checks."""
+    for rel in rels:
+        page = vault / rel
+        page.write_text(page.read_text(encoding="utf-8").replace("status: active\n", "status: active\nself: true\n", 1), encoding="utf-8")
+
+
+def _guest() -> principal.RequestPrincipal:
+    return principal.RequestPrincipal(audience_id="external", surface="mcp")
+
+
+def test_bootstrap_names_the_one_marked_page(vault: Path) -> None:
+    _page(vault, ADA, entity_type="person", frontmatter=f"exomem_id: {ADA_ID}\n")
+
+    _mark(vault, ADA)
+    _built(vault)
+
+    owner = _owner_page(vault)
+    assert owner["state"] == "identified"
+    assert owner["title"] == "Ada Lovelace"
+    assert owner["ref"] == f"exomem://memory/{ADA_ID}"
+    assert "Ada Lovelace" in owner["summary"]
+
+
+def test_bootstrap_says_no_page_is_marked_and_gives_the_route_that_marks_one(vault: Path) -> None:
+    _built(vault)
+
+    owner = _owner_page(vault)
+    assert owner["state"] == "unidentified"
+    assert "edit_memory" in owner["set_with"]
+    assert "'field': 'self'" in owner["set_with"]
+    assert "pages" not in owner
+
+
+def test_two_marked_pages_are_ambiguous_and_neither_is_named_the_owner(vault: Path) -> None:
+    _mark_by_hand(vault, ADA, GRACE)
+    _built(vault)
+
+    owner = _owner_page(vault)
+    assert owner["state"] == "ambiguous"
+    assert {page["title"] for page in owner["pages"]} == {"Ada Lovelace", "Grace Hopper"}
+    assert "title" not in owner and "ref" not in owner
+
+
+def test_the_audit_names_both_pages_that_claim_the_mark(vault: Path) -> None:
+    _mark_by_hand(vault, ADA, GRACE)
+    _built(vault)
+
+    report = commands.op_audit(vault, categories=["owner_identity"])
+
+    (finding,) = report["findings"]
+    assert finding["category"] == "owner_identity"
+    assert set(finding["paths"]) == {ADA, GRACE}
+    assert "Ada Lovelace" in finding["detail"] and "Grace Hopper" in finding["detail"]
+
+
+def test_a_catalogue_that_is_not_loaded_is_unknown_and_asks_the_agent_for_nothing(vault: Path) -> None:
+    _mark_by_hand(vault, ADA)
+
+    owner = _owner_page(vault)
+
+    assert owner["state"] == "unknown"
+    assert set(owner) == {"summary", "state"}
+    assert commands.op_audit(vault, categories=["owner_identity"])["meta"]["coverage"]["owner_identity"] == "unknown"
+
+
+def test_a_guest_gets_no_owner_page(vault: Path) -> None:
+    _mark_by_hand(vault, ADA)
+    _built(vault)
+    assert _owner_page(vault)["state"] == "identified"
+
+    with principal.request_scope(_guest()):
+        assert "owner_page" not in _session_bootstrap(vault)
+        assert "owner_page" not in commands.op_activate_context(vault, turn="Who is the owner of this vault?")
+
+
+def test_recall_carries_only_the_title_and_ref_of_the_owner_page(vault: Path) -> None:
+    _page(vault, ADA, entity_type="person", frontmatter=f"exomem_id: {ADA_ID}\n")
+    _mark(vault, ADA)
+    _built(vault)
+
+    packet = commands.op_activate_context(vault, turn="Who is the owner of this vault?")
+
+    assert packet["owner_page"] == {"state": "identified", "title": "Ada Lovelace", "ref": f"exomem://memory/{ADA_ID}"}
+
+
+def test_recall_carries_only_the_state_when_no_page_is_marked(vault: Path) -> None:
+    _built(vault)
+
+    packet = commands.op_activate_context(vault, turn="Who is the owner of this vault?")
+
+    assert packet["owner_page"] == {"state": "unidentified"}
+
+
+def test_recall_names_the_pages_that_claim_the_mark(vault: Path) -> None:
+    _mark_by_hand(vault, ADA, GRACE)
+    _built(vault)
+
+    packet = commands.op_activate_context(vault, turn="Who is the owner of this vault?")
+
+    assert packet["owner_page"]["state"] == "ambiguous"
+    assert {page["title"] for page in packet["owner_page"]["pages"]} == {"Ada Lovelace", "Grace Hopper"}
+    assert "summary" not in packet["owner_page"]
+
+
+def test_a_second_mark_is_refused_and_the_refusal_names_the_holder(vault: Path) -> None:
+    _mark(vault, ADA)
+
+    with pytest.raises(ValueError) as refused:
+        _mark(vault, GRACE)
+
+    assert "SELF_MARK_HELD" in str(refused.value)
+    assert ADA in str(refused.value)
+    assert "self" not in (vault / GRACE).read_text(encoding="utf-8").split("---")[1]
+
+
+def test_a_mark_on_a_type_that_cannot_be_the_owner_is_refused_with_the_types_that_can(vault: Path) -> None:
+    with pytest.raises(ValueError) as refused:
+        _mark(vault, "Knowledge Base/Entities/Concepts/Envelope.md")
+
+    assert "SELF_MARK_TYPE" in str(refused.value)
+    assert "one of: organization, person" in str(refused.value)
+
+
+def test_a_company_marks_its_organization_page(vault: Path) -> None:
+    _page(vault, ACME, entity_type="organization")
+
+    _mark(vault, ACME)
+    _built(vault)
+
+    owner = _owner_page(vault)
+    assert owner["state"] == "identified"
+    assert owner["title"] == "Acme Freight"
+
+
+def test_a_vault_type_that_sets_self_identity_may_carry_the_mark(vault: Path) -> None:
+    registry = vault / "Knowledge Base" / "_Schema" / "entity-types.yaml"
+    registry.parent.mkdir(parents=True, exist_ok=True)
+    registry.write_text(
+        yaml.safe_dump(
+            {
+                "schema_version": 1,
+                "entity_types": {
+                    "crew": {
+                        "folder": "Crew",
+                        "label": "Crew",
+                        "aliases": [],
+                        "capture_guidance": "A member of a ship's crew.",
+                        "status": "active",
+                        "parent": "concept",
+                        "self_identity": True,
+                    }
+                },
+            },
+            sort_keys=False,
+        ),
+        encoding="utf-8",
+    )
+    _page(vault, f"Knowledge Base/Entities/Crew/Mara Quill.md", entity_type="crew")
+
+    _mark(vault, "Knowledge Base/Entities/Crew/Mara Quill.md")
+    _built(vault)
+
+    assert _owner_page(vault)["title"] == "Mara Quill"
+
+
+def test_an_unrelated_edit_is_not_blocked_by_marks_already_on_two_pages(vault: Path) -> None:
+    _mark_by_hand(vault, ADA, GRACE)
+
+    result = commands.op_edit_memory(
+        vault,
+        path=GRACE,
+        why="fix the affiliation",
+        operation={
+            "kind": "patch_frontmatter",
+            "field": "affiliation",
+            "value": "Navy",
+            "expected_hash": content_hash((vault / GRACE).read_text(encoding="utf-8")),
+        },
+    )
+
+    assert result["new_value"] == "Navy"
+
+
+def test_an_ambiguous_report_names_a_bounded_number_of_pages_and_counts_the_rest(vault: Path) -> None:
+    rels = [_page(vault, f"{PEOPLE}/Person {number}.md", entity_type="person") for number in range(7)]
+    _mark_by_hand(vault, *rels)
+    _built(vault)
+
+    owner = _owner_page(vault)
+
+    assert owner["state"] == "ambiguous"
+    assert len(owner["pages"]) == 5
+    assert owner["pages_total"] == 7

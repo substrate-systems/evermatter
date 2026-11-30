@@ -54,6 +54,7 @@ _FACET_NAME_RE = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
 #: Frontmatter keys the entity writer, graph, recall or lifecycle already own.
 #: A facet can never shadow one, so a declared facet cannot change what an
 #: existing key means.
+# nosemgrep: ep-word-set -- The keys that code in this package owns, fixed by it; not a vault's vocabulary.
 RESERVED_ENTITY_FRONTMATTER = frozenset(
     {
         "type",
@@ -85,6 +86,8 @@ RESERVED_ENTITY_FRONTMATTER = frozenset(
         "kind",
         "note_type",
         "facets",
+        # The owner's self mark, a page field with the identity role (`page_fields.IDENTITY_ROLE`).
+        "self",
         *ENTITY_WRITER_OPTIONAL_FRONTMATTER,
     }
 )
@@ -111,6 +114,8 @@ class EntityTypeDefinition:
     status: str = "active"
     replaced_by: str | None = None
     core: bool = True
+    #: A page of this type may carry the owner's self mark (`page_fields.IDENTITY_ROLE`).
+    self_identity: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -139,6 +144,7 @@ def _pack_definitions() -> tuple[EntityTypeDefinition, ...]:
                 capture_guidance=entry.guidance,
                 optional_frontmatter=tuple(attributes.get("optional_frontmatter") or ()),
                 cue_nouns=tuple(attributes.get("cue_nouns") or ()),
+                self_identity=attributes.get("self_identity") is True,
             )
         )
     return tuple(out)
@@ -324,6 +330,7 @@ def _registry(
             "cue_nouns": list(item.cue_nouns),
             "parent": item.parent,
             "status": item.status,
+            "self_identity": item.self_identity,
         }
         for item in sorted([*core.values(), *extension_map.values()], key=lambda row: row.id)
     ]
@@ -532,6 +539,7 @@ def _parse_extension_data(
         )
         raw_types = {}
 
+    # nosemgrep: ep-word-set -- The fields of the entity-type entry schema, which this module fixes.
     allowed_fields = {
         "folder",
         "label",
@@ -542,6 +550,7 @@ def _parse_extension_data(
         "parent",
         "status",
         "replaced_by",
+        "self_identity",
     }
     core_token_owners: dict[str, str] = {}
     for definition in core.core.values():
@@ -705,6 +714,16 @@ def _parse_extension_data(
                 )
             )
         replaced_by = _optional(raw_value.get("replaced_by"))
+        self_identity = raw_value.get("self_identity", False)
+        if not isinstance(self_identity, bool):
+            local.append(
+                _finding(
+                    "invalid_self_identity",
+                    f"{span}.self_identity",
+                    "must be true or false",
+                    entity_type=type_id,
+                )
+            )
 
         if local:
             findings.extend(local)
@@ -721,6 +740,7 @@ def _parse_extension_data(
             status=status,
             replaced_by=replaced_by,
             core=False,
+            self_identity=self_identity,
         )
         extensions[type_id] = definition
         folder_owners[folder.casefold()] = type_id
@@ -980,6 +1000,8 @@ class _Adapter:
             # Cue nouns default to the aliases; only a declared list is an attribute.
             if definition.cue_nouns and definition.cue_nouns != definition.aliases:
                 attributes["cue_nouns"] = list(definition.cue_nouns)
+            if definition.self_identity:
+                attributes["self_identity"] = True
             out[definition.id] = vocabulary_registry.Entry(
                 key=definition.id,
                 label=definition.label,
@@ -1042,6 +1064,7 @@ class _Adapter:
             raw["status"] = entry.status
             if entry.replaced_by:
                 raw["replaced_by"] = entry.replaced_by
+            _put_self_identity(raw, entry)
             return
         row: dict[str, Any] = {
             "folder": entry.attributes.get("folder"),
@@ -1057,6 +1080,7 @@ class _Adapter:
         row["status"] = entry.status
         if entry.replaced_by:
             row["replaced_by"] = entry.replaced_by
+        _put_self_identity(row, entry)
         rows[key] = row
 
     def remove(self, document: dict[str, Any], key: str) -> None:
@@ -1074,6 +1098,14 @@ class _Adapter:
         return key
 
 
+def _put_self_identity(row: dict[str, Any], entry: vocabulary_registry.Entry) -> None:
+    """Write the mark's allowance into an overlay row, and leave the key out when the type does not allow it."""
+    if entry.attributes.get("self_identity") is True:
+        row["self_identity"] = True
+    else:
+        row.pop("self_identity", None)
+
+
 def _usage(vault_root: Path, snapshot: vocabulary_registry.Snapshot) -> Any:
     from .vocabulary import usage
 
@@ -1088,7 +1120,8 @@ SPEC = vocabulary_registry.RegistrySpec(
     fields=frozenset(
         {"label", "aliases", "status", "replaced_by", "parent", "attributes", "guidance"}
     ),
-    attributes=frozenset({"folder", "cue_nouns", "optional_frontmatter"}),
+    # nosemgrep: ep-word-set -- The closed attributes the entity-type registry schema declares and this module implements.
+    attributes=frozenset({"folder", "cue_nouns", "optional_frontmatter", "self_identity"}),
     # A type's family and its folder are what its pages already rely on.
     immutable=frozenset({"parent", "attributes.folder"}),
     family="entity-type/v1",

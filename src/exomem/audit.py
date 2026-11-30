@@ -27,6 +27,9 @@ Checks (all read-only; no writes ever):
   `tenant:` set on a page of a project the registry does not declare
   `tenant_scoped`, patterns using `project:` (singular)
   instead of `projects:` (plural list)
+- `owner_identity`: two or more live pages that carry the owner's self mark. Reported at `warn`, naming every
+  page, as one finding for the vault; the check reads the stored context catalogue and reports coverage
+  `unknown` when it cannot say yet
 - `stale_review`: active compiled conclusion that is old AND rarely surfaced in
   `find` AND low inbound-link degree — a measurement-only review candidate.
   Surfaces it for the reader to judge (keep / supersede / archive); never
@@ -222,6 +225,8 @@ ALL_CATEGORIES: tuple[str, ...] = (
     "source_identity_conflict",
     # A folder split blocks a whole-vault export, and nothing else tells the owner it is there.
     "path_variants",
+    # Two pages that claim to be the owner's own leave every agent without one to read.
+    "owner_identity",
 )
 # The two exact-duplicate checks (`duplicate_audit`). Selectable through `audit` and `attention`, and out of the default union.
 DUPLICATE_CATEGORIES: tuple[str, ...] = ("duplicate_content", "duplicate_source_url")
@@ -604,7 +609,7 @@ def audit(
     kb = kb_root(vault_root)
     # These read the catalogue's columns and re-read their own members, so none parses the corpus first.
     projection_checks = _SEMANTIC_AUDIT_CATEGORIES | {
-        RELATION_GENERIC_SHARE_CATEGORY, RELATIONSHIP_ORPHAN,
+        RELATION_GENERIC_SHARE_CATEGORY, RELATIONSHIP_ORPHAN, "owner_identity",
     } | set(DUPLICATE_CATEGORIES)
     sense_scope = None
     release = _AUDIT_RELEASE_DEFAULT
@@ -865,6 +870,11 @@ def audit(
     with stage('path_variants') as run:
         if run:
             findings.extend(_check_path_variants(vault_root))
+    with stage('owner_identity') as run:
+        if run:
+            owner_findings, owner_coverage = _check_owner_identity(vault_root)
+            findings.extend(owner_findings)
+            metadata.setdefault("coverage", {})["owner_identity"] = owner_coverage
     duplicate_categories = selected & set(DUPLICATE_CATEGORIES)
     with stage(duplicate_categories) as run:
         if run:
@@ -1223,6 +1233,38 @@ def _check_path_variants(vault_root: Path) -> list[AuditFinding]:
                     )
                 )
     return findings
+
+
+@call_spans.timed("audit.owner_identity")
+def _check_owner_identity(vault_root: Path) -> tuple[list[AuditFinding], str]:
+    """Report two or more live pages that carry the owner's self mark, and the coverage of the read.
+
+    Neither page is the owner's until the owner says which one is. The rows are the context catalogue's
+    stored ones, so a catalogue that cannot say yet leaves the check `unknown`, never clean.
+    """
+    from . import owner_identity
+
+    resolved = owner_identity.resolve(vault_root)
+    if resolved.state == owner_identity.UNKNOWN:
+        return [], "unknown"
+    if resolved.state != owner_identity.AMBIGUOUS:
+        return [], "complete"
+    pages = resolved.pages
+    named = ", ".join(f'{page.path} ("{page.title}")' for page in pages)
+    fix = "; ".join(owner_identity.mark_call(vault_root, page.path, False) for page in pages[1:])
+    return [
+        AuditFinding(
+            category="owner_identity",
+            severity="warn",
+            path=pages[0].path,
+            detail=f"{len(pages)} live pages carry the owner's self mark, so none is the owner's page: {named}",
+            proposed_fix=(
+                "Ask the owner which page is theirs, then clear the mark on the others, for example with "
+                f"`{fix}`"
+            ),
+            paths=[page.path for page in pages],
+        )
+    ], "complete"
 
 
 @call_spans.timed("audit.duplicated_sidecars")

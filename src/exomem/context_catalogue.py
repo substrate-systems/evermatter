@@ -42,6 +42,7 @@ from . import (
     freshness,
     lifecycle_statuses,
     note_types,
+    page_fields,
     recap_folder,
     sidecar_store,
     source_taxonomy,
@@ -64,7 +65,8 @@ log = logging.getLogger(__name__)
 #: 3: the raw boolean stance mark narrows global-unit reads without a corpus walk.
 #: 4: a skill page stores its frontmatter name and its authored description, so skill rows rebuild.
 #: 5: a page of a profile note type carries a marker, so profile serving reads no corpus walk.
-SCHEMA_VERSION = 5
+#: 6: the owner's self mark (a page field with the identity role) is indexed, so the owner's page is read without a scan.
+SCHEMA_VERSION = 6
 SIDECAR_NAME = ".context-catalogue.sqlite"
 
 # The catalogue's entry kinds. A closed set the schema declares; topics are the
@@ -149,6 +151,9 @@ class Entry:
     #: The page's frontmatter tags in carrier form (`topic_carriers.tag_form`).
     tags: tuple[str, ...] = ()
     stance: bool = False
+    #: Whether the page carries the raw boolean mark of an identity-role page field (the owner's `self: true`).
+    #: Whether its type may carry it is judged when the owner's page is resolved, never here.
+    self_mark: bool = False
     #: The frontmatter `name` of an Agent Skills page (`vault_skills.recognise`), empty for any other page.
     skill: str = ""
     #: Whether the page's note type is a profile type. Which domain it covers is read from `topics` when served.
@@ -162,6 +167,7 @@ class Entry:
                 self.description_origin, self.status, self.lifecycle_class, self.activity,
                 self.thread_key, self.thread_order, self.source_signature,
                 self.topics, self.projects, self.sources, self.tags, self.stance, self.skill, self.profile,
+                self.self_mark,
             ],
             separators=(",", ":"),
         )
@@ -287,6 +293,7 @@ class ContextCatalogue:
                 stance INTEGER NOT NULL DEFAULT 0,
                 skill TEXT NOT NULL DEFAULT '',
                 profile INTEGER NOT NULL DEFAULT 0,
+                self_mark INTEGER NOT NULL DEFAULT 0,
                 entry_digest TEXT NOT NULL
             )
             """
@@ -298,10 +305,13 @@ class ContextCatalogue:
             conn.execute("ALTER TABLE entries ADD COLUMN skill TEXT NOT NULL DEFAULT ''")
         if "profile" not in columns:
             conn.execute("ALTER TABLE entries ADD COLUMN profile INTEGER NOT NULL DEFAULT 0")
+        if "self_mark" not in columns:
+            conn.execute("ALTER TABLE entries ADD COLUMN self_mark INTEGER NOT NULL DEFAULT 0")
         conn.execute("CREATE INDEX IF NOT EXISTS entries_thread ON entries(thread_key)")
         conn.execute("CREATE INDEX IF NOT EXISTS entries_stance ON entries(stance) WHERE stance = 1")
         conn.execute("CREATE INDEX IF NOT EXISTS entries_skill ON entries(skill) WHERE skill != ''")
         conn.execute("CREATE INDEX IF NOT EXISTS entries_profile ON entries(profile) WHERE profile = 1")
+        conn.execute("CREATE INDEX IF NOT EXISTS entries_self_mark ON entries(self_mark) WHERE self_mark = 1")
         for table, column in (
             ("declared_topics_raw", "raw"),
             ("entry_projects", "project_key"),
@@ -411,6 +421,11 @@ class ContextCatalogue:
         """Only entries with the schema boolean mark, without loading declarations."""
         conn = self._connect()
         return [] if conn is None else [row[0] for row in conn.execute("SELECT entry_id FROM entries WHERE stance = 1")]
+
+    def self_mark_ids(self) -> list[str]:
+        """Only entries that carry the owner's self mark, without loading declarations."""
+        conn = self._connect()
+        return [] if conn is None else [row[0] for row in conn.execute("SELECT entry_id FROM entries WHERE self_mark = 1")]
 
     def skill_ids(self) -> list[str]:
         """Only the entries recognised as skill pages, without loading declarations."""
@@ -755,7 +770,7 @@ class ContextCatalogue:
 _ENTRY_COLUMNS = (
     "entry_id", "kind", "anchor_kind", "path", "ref", "title", "description", "description_origin",
     "status", "lifecycle_class", "activity", "thread_key", "thread_order", "source_signature", "stance", "skill",
-    "profile",
+    "profile", "self_mark",
 )
 
 
@@ -813,6 +828,7 @@ def _load(
         values = dict(zip(columns, row, strict=True))
         values["stance"] = bool(values["stance"])
         values["profile"] = bool(values["profile"])
+        values["self_mark"] = bool(values["self_mark"])
         entry_id = values["entry_id"]
         out.append(
             Entry(
@@ -838,6 +854,8 @@ class _Fold:
         from . import activation_conventions
 
         self.root = vault_root
+        # The frontmatter keys of the identity role, read once: a fold judges every page by them.
+        self.identity_fields = page_fields.identity_fields(vault_root)
         self.prove = prove
         self.registry = activation_conventions.load_conventions(vault_root)
         self.skip_folders = self.registry.conventions.skip_folders
@@ -1173,6 +1191,7 @@ class _Fold:
             sources=_sorted_values(frontmatter.get("sources")),
             tags=_tags(frontmatter.get("tags")),
             stance=frontmatter.get("stance") is True,
+            self_mark=any(frontmatter.get(name) is True for name in self.identity_fields),
             skill=skill.name if skill else "",
             profile=self.types.selects(activation.normalized_page_type(frontmatter.get("type")), note_types.profile),
         )
