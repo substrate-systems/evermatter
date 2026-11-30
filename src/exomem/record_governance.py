@@ -20,6 +20,7 @@ from . import (
     call_spans,
     capabilities,
     collection_claims,
+    find_corpus,
     freshness,
     memory_refs,
     mutation_terminal,
@@ -1350,7 +1351,10 @@ class _LinkProjector:
         raw_limit, authorized_limit, byte_limit = _link_index_limits()
         raw_count = authorized_count = authorized_bytes = 0
         complete = True
-        for candidate in vault.walk_vault_md(self.root):
+        # The store's pages in a store-mode vault, which list with no stat of a projected file.
+        for candidate in find_corpus.corpus_paths(
+            self.root, "vault", lambda **walk: vault.walk_vault_md(self.root, **walk)
+        ):
             raw_count += 1
             if raw_count > raw_limit:
                 complete = False
