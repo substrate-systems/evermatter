@@ -40,7 +40,16 @@ def _command():
 
 
 def _invoke(vault, **kwargs):
-    return writer_lease.invoke_command(_command(), vault, **kwargs)
+    """Dispatch like the MCP seam: the implicit retry scope reaches writes only."""
+    command = _command()
+    implicit = (
+        "test-session"
+        if not commands.invocation_is_read_only(command, kwargs)
+        else None
+    )
+    return writer_lease.invoke_command(
+        command, vault, implicit_idempotency_scope=implicit, **kwargs
+    )
 
 
 def _setting(show, name):
@@ -138,6 +147,51 @@ def test_a_stale_change_is_refused_with_the_current_values_and_a_retry(principal
         assert prominence_preferences.inspect(vault)["stored"] == "balanced"
         reply = _invoke(vault, change={"involvement": "maximal"})
     assert _setting(reply, "involvement")["value"] == "maximal"
+
+
+def test_a_show_after_a_change_inside_the_retry_window_runs_live(principal, vault, monkeypatch):
+    """Show, change, show in one second: the second show reports the new value."""
+    monkeypatch.setattr("exomem.command_surface.mcp_session_id", lambda: "session-r")
+    with request_scope(principal):
+        _invoke(vault)
+        _invoke(vault, change={"involvement": "light"})
+        second = _invoke(vault)
+    assert _setting(second, "involvement")["value"] == "light"
+
+
+def test_two_identical_shows_both_run_the_leaf(principal, vault, monkeypatch):
+    """A show is a read: no implicit retry scope, so nothing replays the first reply."""
+    monkeypatch.setattr("exomem.command_surface.mcp_session_id", lambda: "session-s")
+    fingerprints = []
+    real = memory_settings._fingerprint
+
+    def counted(vault_root):
+        fingerprints.append(real(vault_root))
+        return fingerprints[-1]
+
+    monkeypatch.setattr(memory_settings, "_fingerprint", counted)
+    with request_scope(principal):
+        _invoke(vault)
+        _invoke(vault)
+    assert len(fingerprints) == 2
+
+
+def test_an_identical_change_inside_the_retry_window_applies_once(principal, vault, monkeypatch):
+    """A change stays a write: its identical retry replays the stored terminal."""
+    monkeypatch.setattr("exomem.command_surface.mcp_session_id", lambda: "session-t")
+    writes = []
+    real = prominence_preferences.set_preference
+
+    def counted(*args, **kwargs):
+        writes.append(1)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(prominence_preferences, "set_preference", counted)
+    with request_scope(principal):
+        first = _invoke(vault, change={"involvement": "light"})
+        second = _invoke(vault, change={"involvement": "light"})
+    assert len(writes) == 1
+    assert second == {**first, "replayed": True}
 
 
 def test_a_change_without_an_earlier_show_applies_and_reports_what_it_replaced(principal, vault, monkeypatch):

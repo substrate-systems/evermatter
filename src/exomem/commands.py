@@ -16077,6 +16077,11 @@ def invocation_is_read_only(command: Command, kwargs: dict[str, Any]) -> bool:
         # inconsistency from reading beside a concurrent write is caught by
         # the fresh under-lock re-validation at commit time.
         return kwargs.get("validate_only") is True
+    if command.name == "memory_settings":
+        # A show carries neither field. Classifying it a write would hand it the
+        # implicit retry scope, and a second identical show would then replay the
+        # first terminal and serve stale settings; a change or reset stays a write.
+        return not kwargs.get("change") and not kwargs.get("reset")
     return False
 
 

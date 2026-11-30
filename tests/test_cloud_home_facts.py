@@ -96,8 +96,7 @@ def test_home_sets_the_chat_apps_level_that_a_chat_app_then_gets(cell):
     The chat app behind the gateway must then actually get what Home set."""
 
     async def scenario(client):
-        # Two byte-identical `{}` calls in one window replay the first terminal:
-        # the only bare show here is the chat app's own.
+        shown = await _call(client, "memory_settings", {})
         set_ = await _call(client, "memory_settings", {
             "change": {"involvement": "light"}, "context": "conversation",
         })
@@ -112,14 +111,15 @@ def test_home_sets_the_chat_apps_level_that_a_chat_app_then_gets(cell):
         cleared = await _call(client, "memory_settings", {
             "reset": ["involvement"], "context": "conversation",
         })
-        return set_, chat_app, stale, cleared
+        return shown, set_, chat_app, stale, cleared
 
-    set_, chat_app, stale, cleared = cell(scenario)
+    shown, set_, chat_app, stale, cleared = cell(scenario)
 
     def levels(reply):
         item = next(s for s in reply["settings"] if s["name"] == "involvement")
         return {item["applies"]: item["value"], **item["other_context"]}
 
+    assert levels(shown) == {"conversation": "maximal", "coding": "balanced"}
     assert "error" not in set_
     assert levels(set_)["conversation"] == "light"
     assert "error" not in chat_app
