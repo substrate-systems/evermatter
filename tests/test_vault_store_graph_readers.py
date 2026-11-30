@@ -2662,6 +2662,115 @@ def test_a_store_hub_find_gives_every_caller_the_hits_that_ranking_its_whole_poo
         assert {hit.path for hit in bounded} <= set(insights) | {twin}, caller
 
 
+@pytest.mark.timeout(500)
+def test_a_store_hub_find_gives_every_caller_the_hits_that_reading_the_whole_catalogue_gives(
+    stored, writer,  # noqa: F811
+):
+    """Store-mode find reads its lexical lanes for the hub's pool alone, from the page rows that the
+    store keeps between requests. Every caller must get the hits, in the order, that the statements
+    over the whole catalogue give: after each policy change, and after a commit that rewrites,
+    removes and adds pool pages. No answer holds a withheld page or a page outside the pool, and at
+    a limit above the pool each caller gets every matching page that it may read. A scene frame
+    still answers as its video, which the kept rows name as its parent."""
+    from exomem.ranking_config import DEFAULT_RANKING
+
+    hub, strays = "Knowledge Base/Notes/Hub", "Knowledge Base/Notes/Stray"
+    link = "as [[Lantern Claim]] says."
+    pages, tags = {}, {}
+
+    def page(rel, tag, day, body):
+        stem = PurePosixPath(rel).stem
+        pages[rel] = (
+            f"---\ntitle: {stem}\ntype: note\nupdated: {day}\ntags: [{tag}]\n---\n# {stem}\n\n{body}\n"
+        ).encode()
+        tags[rel] = tag
+
+    for n in range(60):
+        # One to three mentions, so the BM25 lane and the newest-first keyword lane order them apart.
+        page(f"{hub}/Log-{n:03d}.md", f"cohort-{n % 6}", f"2026-03-{28 - n % 28:02d}",
+             "The harbour light burns. " * (1 + n % 3) + f"The keeper agrees, {link}")
+    for n in range(24):
+        # The word inside a longer one: the keyword lane alone finds these.
+        page(f"{hub}/Side-{n:03d}.md", f"cohort-{n % 6}", f"2026-04-{28 - n:02d}", f"A harbourside walk, {link}")
+    for n in range(12):
+        page(f"{hub}/Quiet-{n:03d}.md", f"cohort-{n % 6}", f"2026-05-{28 - n:02d}", f"The tide turns, {link}")
+    # Newer and more on topic than every pool page, with no link to the hub. They outnumber the
+    # deepest lane window of the caller with the smallest pool (the keyword lane reads three times
+    # the candidate floor), so a lane that ranked them would leave that caller's pages no place.
+    for n in range(3 * DEFAULT_RANKING.candidate_floor + 10):
+        page(f"{strays}/Stray-{n:03d}.md", f"cohort-{n % 6}", "2026-06-01", "The harbour, the harbour, the harbour keeper.")
+    # Only the frame holds the word. It answers as its video, which every caller may read.
+    media = f"{hub}/media/walk.mp4"
+    video, frame = f"{media}.md", f"{media}.frames/scene.jpg.md"
+    footage = {
+        video: f"---\ntitle: Walk video\ntype: source\nmedia_type: video\n---\n# Walk\n\nA transcript, {link}\n",
+        frame: (
+            f"---\ntitle: Scene\ntype: source\nparent_media: {media}\nmedia_type: video\nframe_ts: 0.1\n"
+            f"evidence_file: {media}.frames/scene.jpg\nupdated: 2026-01-01\n---\n# Scene\n\n"
+            f"The harbour light at dusk, {link}\n"
+        ),
+    }
+    write.commit(writer, put(CLAIM, PAGES[CLAIM].encode()))
+    write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "hub", puts=(
+        *(write.PagePut(rel, body) for rel, body in pages.items()),
+        *(write.PagePut(rel, body.encode()) for rel, body in footage.items()),
+    )))
+    restrict_external(stored, 'tags: ["cohort-0"]')
+    scope = stored / "Knowledge Base/_Governance/scopes/secret.yaml"
+    catalogue_reads = []
+
+    def answer(caller, query, limit, whole_catalogue):
+        find.reset_result_cache()
+        with pytest.MonkeyPatch.context() as patch:
+            if whole_catalogue:
+                # Without its kept page rows, each lane runs its statement over the whole catalogue.
+                patch.setattr(lexstore.LexicalStore, "_stored_page_rows", lambda *_: catalogue_reads.append(1))
+            with library_scope(), request_scope(EXTERNAL) if caller != "owner" else contextlib.nullcontext():
+                return find.find(stored, query=query, relation_of=CLAIM, limit=limit)
+
+    def check(caller, withheld):
+        scope.write_text(scope.read_text().split("tags:")[0] + f"tags: {json.dumps(sorted(withheld))}\n")
+        readable = {rel for rel, tag in tags.items() if caller == "owner" or tag not in withheld}
+        # A window below the pool, the whole pool, and two words that the lanes combine differently.
+        for query, limit in (("harbour", 5), ("harbour", 100), ("harbour keeper", 100)):
+            pooled, reads = answer(caller, query, limit, whole_catalogue=False), len(catalogue_reads)
+            whole = answer(caller, query, limit, whole_catalogue=True)
+            assert len(catalogue_reads) > reads, "the comparison read ran, or this test compares an answer with itself"
+
+            assert [hit.path for hit in pooled] == [hit.path for hit in whole], (caller, query, limit)
+            assert pooled == whole, (caller, query, limit)
+            assert {hit.path for hit in pooled} <= {rel for rel in readable if rel.startswith(hub)} | {video}, (caller, query)
+            assert {hit.relation_match["counterpart"] for hit in pooled} == {CLAIM}, (caller, query)
+            if (query, limit) == ("harbour", 100):
+                # Every page of the pool that holds the word and that this caller may read, and no other.
+                assert {hit.path for hit in pooled} == {
+                    rel for rel in readable if rel.startswith(hub) and b"harbour" in pages[rel]
+                } | {video}, caller
+
+    check("owner", set())
+    check("few withheld", {"cohort-0"})
+    # Four of the six cohorts: a caller whose pool is a small part of the hub's.
+    check("most withheld", {f"cohort-{index}" for index in range(4)})
+    # A withheld namesake of an answer page, in the pool, newer and more on topic than that page.
+    twin = f"{hub}/Hidden/Log-001.md"
+    page(twin, "cohort-0", "2026-07-01", f"The harbour light, the harbour light, the harbour keeper, {link}")
+    write.commit(writer, put(twin, pages[twin]))
+    check("homonym", {"cohort-0"})
+
+    # One commit moves pages into and out of the answer: the kept rows must follow each of them.
+    leaves, joins, removed, added = f"{hub}/Log-002.md", f"{hub}/Quiet-002.md", f"{hub}/Log-003.md", f"{hub}/New-000.md"
+    page(leaves, "cohort-2", "2026-07-02", f"The tide turns, {link}")
+    page(joins, "cohort-2", "2026-07-02", f"The harbour light burns for the keeper, {link}")
+    page(added, "cohort-3", "2026-07-03", f"The harbour keeper lights the harbour, {link}")
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "rewrite", deletes=(write.PageDelete(removed),),
+        puts=tuple(write.PagePut(rel, pages[rel]) for rel in (leaves, joins, added)),
+    ))
+    del pages[removed], tags[removed]
+    check("owner", set())
+    check("few withheld", {"cohort-0"})
+
+
 def test_a_stores_ordering_rows_equal_its_full_ranking_rows_field_for_field(stored, writer):  # noqa: F811
     """Find orders its whole candidate pool from slim rows; each field they hold or decode on demand
     must be the full ranking row's, including a status that is not a plain string."""
