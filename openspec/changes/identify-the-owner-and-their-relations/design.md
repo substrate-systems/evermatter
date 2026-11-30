@@ -110,23 +110,30 @@ A value holds up to three things: a relation to the owner ("friend", "mother"),
 a role ("recruiter", "source-author"), and history or context ("former",
 "current", "via a friend"). The options differ in where each part goes.
 
-### Option 1: split it (recommended)
+### Option 1: add typed links, keep the owner's words (recommended)
 
-- The relation part becomes a typed relation between the person's page and the
-  owner's page (decision 4). "Former" becomes a dated unit (decision 5).
-- The role and context part stays in the field, which the scaffold then
-  describes as "the person's role or context in the owner's life, in the
-  owner's words". It holds no relation word that a typed relation covers.
+- The field stays, in the owner's own words. It keeps the detail that a
+  relation key cannot hold: "mother" and "father" are both `parent_of`, and
+  "former colleague" with no date is not a current relation. The approved
+  `resolve-kinship-in-recall` keeps reading it, so "my mother" goes on
+  resolving.
+- Where the value names a relation, Evermatter also writes a typed relation
+  between the person's page and the owner's page (decision 4). A "former"
+  value with known dates becomes a dated unit (decision 5). A "former" value
+  with no date gets no edge; its words stay in the field.
+- Which words name which relation comes from one place: the relationship-roles
+  registry of `resolve-kinship-in-recall`, whose entries gain a typed relation
+  key (decision 7). Code holds no list of relation words.
 - A migration proposal lists, for each person page, the relation lines it would
-  add and the text that would stay. The owner confirms the exact lines; an
-  unconfirmed page keeps its value.
-- When a writer puts a relation word in the field, the writer response points
-  to the relation instead. It does not refuse the write, because a role and a
-  relation can share a word.
+  add. The owner confirms the exact lines; an unconfirmed page gets no edge.
+- After the migration, a writer that sets the field on a person page gets the
+  proposed relation line back in the response, from the same registry. An
+  upkeep finding names a page whose edge and field disagree, such as a
+  `friend_of` edge beside "former friend".
 
-Cost: one migration; a relation word can still slip into the field and needs
-the writer's pointer. Result: the graph sees every relation, and the owner's
-own words for a role stay.
+Cost: one migration, two records of one relation, and an upkeep check that
+keeps them in step. Result: the graph follows "my friends", and the owner's
+words and the kinship resolution stay as they are.
 
 ### Option 2: keep the field as it is
 
@@ -142,8 +149,11 @@ The relation part becomes a typed relation, the role part becomes tags, and the
 writer refuses new `relationship:` values.
 
 Cost: the owner's own phrasing of a role ("sounding board", "launch tenant")
-becomes a bare tag, and the context words are lost unless they move into a
-unit body by hand.
+becomes a bare tag. Kin detail is lost: "mother" and "father" both become
+`parent_of`, and "grandmother", "aunt" and "cousin" all become `kin_of`.
+"Former" with no date has nowhere to go. The approved kinship resolution reads
+only the field, so "my mother" stops resolving until someone rebuilds it on
+edges and finds a way to keep the specific kin word.
 
 ## Settled decisions
 
@@ -178,7 +188,7 @@ example `- friend_of [[Owner name]]`.
 - A directed relation names the person's end: the mother's page carries
   `parent_of [[Owner name]]`, and a manager's page carries
   `manages [[Owner name]]`. The graph stores one row per edge and no inverse
-  row; a read from the owner's side asks for the inverse.
+  row, so a read from the owner's side asks for the relation inbound.
 
 ### 5. Former relationships and kin detail
 
@@ -195,7 +205,8 @@ Married in 2015; divorced in 2021.
 
 An edge from a rich unit takes the unit's `as_of` and `until`. A read treats an
 edge past its `until` date as history: it still shows on the page, and it is
-not reported as a current relation.
+not reported as a current relation. The `find` relation filter leaves out such
+an edge unless the caller asks for history.
 
 ### 6. Kin relations
 
@@ -206,20 +217,23 @@ with the detail ("maternal aunt") in the unit body.
 
 ### 7. How this meets `resolve-kinship-in-recall`
 
-That change keys owner-relative words on the owner audience and reads
-`relationship:` values through its relationship-roles registry. This change
-asks one thing of that registry: each entry that names a relation also names
-its typed relation key, from the person's side (`mother` names `parent_of`).
-A role-only entry names none. Under option 1 or 3 the resolver then reads the
-owner page's edges through the same entries, and no second vocabulary exists.
-Under option 2 nothing changes for it.
+That change keys owner-relative words on the owner audience and finds the
+holder of a role by a whole-value match on `relationship:` through its
+relationship-roles registry. This change adds one optional attribute to that
+registry's entries: the typed relation key that the word stands for, from the
+person's side (`mother` names `parent_of`). A role-only entry names none. The
+attribute is the only source that the migration and the writer response in
+option 1 use. This change adds the attribute itself if that change has not.
+
+Under options 1 and 2 the kinship resolution keeps reading the field and needs
+no change. Under option 3 it must move to edges, and that work has no owner yet.
 
 ### 8. Teaching and refusals
 
-Under option 1 or 3, the People section of the scaffold and the untyped-relation
-refusal in `relation_barrier.py` change from "record it in the `relationship`
-field" to "write a typed relation to the owner's page". The exact text follows
-decision 2.
+Under option 1, the People section of the scaffold and the untyped-relation
+refusal in `relation_barrier.py` say: write a typed relation to the owner's
+page, and keep the owner's words in the `relationship` field. Under option 3
+they say only the first part. The exact text follows decision 2.
 
 ## Scale
 
@@ -242,8 +256,10 @@ on a generated vault of production size.
   The proposal groups pages by proposed relation, so the owner confirms a group
   at once.
 - **A relation the evidence does not support.** The migration proposes a
-  relation only where the value names one. A value that names only a role
-  proposes none, and never `knows` by default.
+  relation only where a registry entry maps the value to one. A value that
+  names only a role proposes none, and never `knows` by default.
+- **Drift between edge and words (option 1).** The upkeep finding catches a
+  page whose edge and field disagree; the owner settles it.
 
 ## Proof plan
 
@@ -253,7 +269,9 @@ colleague", and "save that my sister Noor lives in Oslo". It passes when the
 answers follow the typed edges, and the saves write `colleague_of` on Sam's page
 and `sibling_of` on Noor's. Unit tests cover the uniqueness refusal, the
 `ambiguous` and `unknown` states, a directed kin relation read from the owner's
-side, and an edge past `until`.
+side, and an edge past `until`. Under option 1 the run also asks "how is my
+mother?" after the migration and passes when the kinship resolution still
+finds her.
 
 ## After the choice
 

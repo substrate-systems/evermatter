@@ -30,9 +30,9 @@ and gives a recommendation for each.
   in a vault identity file under `_Schema/`, which can later name a page for
   each audience.
 - **What happens to the `relationship:` field (decision 2).** A value holds a
-  relation, a role and context. Option 1 splits it: the relation becomes a
-  typed relation to the owner's page, and the role and context stay in the
-  field. Option 2 keeps the field as it is. Option 3 moves everything out and
+  relation, a role and context in the owner's words. Option 1 keeps the words
+  and adds a typed relation to the owner's page where they name one. Option 2
+  keeps the field as it is, with no links. Option 3 moves everything out and
   retires the field.
 
 Whatever the owner picks, these parts hold (design "Settled decisions"):
@@ -46,9 +46,9 @@ Whatever the owner picks, these parts hold (design "Settled decisions"):
   history, not a current relation.
 - The core pack adds `parent_of`, `child_of` and `sibling_of`. `kin_of` stays
   for other relatives.
-- Resolving "my mother" in recall stays with `resolve-kinship-in-recall`. Its
-  registry entries name the typed relation they stand for, so the resolver can
-  read edges later without a second vocabulary.
+- Resolving "my mother" in recall stays with `resolve-kinship-in-recall`, which
+  reads the field. Its registry entries gain the typed relation key they stand
+  for, the one source of which words name which relation.
 - No page changes without the owner's confirmation of its exact lines.
 
 ## Capabilities
@@ -77,7 +77,8 @@ decisions 1 and 2 follow the owner's choice.
   `relation_barrier.py`.
 - Vocabulary: `relations.yaml` and `entity-types.yaml` in the core pack, and
   `page-fields.yaml` under option A.
-- Graph: one rebuild per vault on upgrade, for the edge dates.
+- Graph: one rebuild per vault on upgrade, for the edge dates. The `find`
+  relation filter leaves out edges past their `until` date by default.
 - Skill scaffold: the People section of `page-types.md` and the relation
   teaching in the shipped skill.
 - Existing vaults: an owner-confirmed migration of `relationship:` values under

@@ -5,4 +5,4 @@ The core pack SHALL declare `parent_of` and `child_of` as directed inverses and 
 
 #### Scenario: A parent found from the child's side
 - **WHEN** a page records `parent_of` to another person page
-- **THEN** a relation query from the other page for `child_of` returns the first page
+- **THEN** a relation query from the other page for `parent_of` inbound returns the first page
