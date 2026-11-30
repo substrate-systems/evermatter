@@ -7,5 +7,5 @@
 
 ## 2. Delivery
 
-- [ ] 2.1 Add the user note and run the scoped suites on Python 3.13 and 3.14.
-- [ ] 2.2 Run the strict OpenSpec gate, the privacy validator, ruff and the capabilities check.
+- [x] 2.1 Add the user note and run the scoped suites on Python 3.13 and 3.14.
+- [x] 2.2 Run the strict OpenSpec gate, the privacy validator, ruff and the capabilities check.
