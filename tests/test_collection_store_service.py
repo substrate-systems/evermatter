@@ -5447,6 +5447,7 @@ def test_a_row_edit_whose_collection_another_write_moves_while_it_reads_its_sour
         caller.join(20)
     assert not caller.is_alive() and not results, results
     (refused,) = failures
+    assert isinstance(refused, OpError), repr(refused)
     assert refused.code == ("STALE_RECORD" if selector == "guards" else "COLLECTION_STORE_BASIS_MOVED"), refused
     assert sorted(titles(root, CID)) == ["Independent", "Observation"]
 
