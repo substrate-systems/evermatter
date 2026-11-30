@@ -278,6 +278,7 @@ def derive_paths(
     relationship_moves: frozenset[str] = frozenset(),
     dependency_revisions: Mapping[str, int] | None = None,
     dependency_limit: int = 32,
+    name_walk_step: bool = True,
 ) -> ResolverDelta:
     """Derive the rows of the paths that a drain batch names into ``tx``, and return its resolver delta.
 
@@ -293,6 +294,10 @@ def derive_paths(
 
     The derived catalogue tells a new page from an edited one: no path counts as held before, so a
     page that the catalogue does not hold re-resolves every link that may name it.
+
+    ``name_walk_step`` runs the first step of the name walks that the batch's Entities started. A
+    retried intent leaves it to the store thread, where a page that keeps failing holds back only
+    its own walk and never the Entity's own rows.
     """
     return _Derivation(
         tx,
@@ -308,6 +313,7 @@ def derive_paths(
         relationship_moves=relationship_moves,
         dependency_revisions=dependency_revisions,
         dependency_limit=dependency_limit,
+        name_walk_step=name_walk_step,
     ).run()
 
 
@@ -361,6 +367,7 @@ class _Derivation:
         dependency_revisions: Mapping[str, int] | None = None,
         dependency_limit: int = 32,
         include_relationships: bool = True,
+        name_walk_step: bool = True,
     ) -> None:
         self.tx, self.root, self.existing = tx, root, existing
         self.before_triple = before
@@ -371,6 +378,7 @@ class _Derivation:
         self.written, self.removed, self.refreshed = written, removed, refreshed
         self.dependency_revisions = dependency_revisions or {}
         self.dependency_limit = dependency_limit
+        self.name_walk_step = name_walk_step
         self.pending_dependencies: set[str] = set()
         self.name_lookup_work = False
         # A store that an older build set up has no link tables until the registry pass creates
@@ -591,7 +599,7 @@ class _Derivation:
         """The first step of the name walks that this batch's Entities started, and the pages of it
         that draw on a metered Entity's room. The rest of each walk runs after every due intent."""
         entities = [rel for rel in (*self.written, *self.removed) if rel in self.dependency_revisions]
-        walks = name_mention_pass.for_paths(self.tx, entities) if entities else []
+        walks = name_mention_pass.for_paths(self.tx, entities) if entities and self.name_walk_step else []
         if not walks:
             return set(), set()
         self.name_lookup_work = True

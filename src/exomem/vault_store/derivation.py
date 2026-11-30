@@ -796,6 +796,8 @@ def _derive(root: Path, writer: CollectionWriter, batch: list[_Intent], result: 
                 metered=frozenset(metered), relationship_moves=frozenset(relationship_moves),
                 dependency_revisions={intent.path: intent.revision for intent in batch},
                 dependency_limit=BATCH_PAGES,
+                # An intent that failed before runs alone; its walks step on the store thread instead.
+                name_walk_step=not any(intent.attempts for intent in batch),
             )
             settle()
             completed = [intent.path for intent in batch if intent.path not in delta.pending_dependencies]

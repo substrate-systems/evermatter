@@ -364,6 +364,31 @@ def test_a_name_walk_whose_page_keeps_failing_holds_back_no_other_walk(stored, w
     assert [key for key, _phase, _after in store_rows(stored, WALKS)] == ["cobalt registry"]
 
 
+def test_an_entity_whose_name_candidate_always_fails_lands_its_own_rows_on_its_retry(stored, writer, monkeypatch):  # noqa: F811
+    failing = "Knowledge Base/Notes/Name repair 00.md"
+    name_amber_in_notes(writer, 3)
+    queue_amber(writer, monkeypatch)
+    real = derive._Derivation._graph_page
+
+    def graph_page(self, rel):
+        if rel == failing:
+            raise RuntimeError("the page broke")
+        return real(self, rel)
+
+    monkeypatch.setattr(derive._Derivation, "_graph_page", graph_page)
+    derivation.drain(stored, writer)
+    assert store_rows(stored, "SELECT attempts FROM store_derivation_queue WHERE path = ?", AMBER) == [(1,)]
+
+    later = derivation._now() + timedelta(seconds=derivation.RETRY_SECONDS * 4)
+    monkeypatch.setattr(derivation, "_now", lambda: later)
+    derivation.drain(stored, writer)
+
+    assert store_rows(stored, "SELECT path FROM store_derivation_queue") == []
+    assert store_rows(stored, "SELECT COUNT(*) FROM graph_nodes WHERE path = ?", AMBER) == [(1,)]
+    # The walk stops at the failing page and retries alone, as a failed intent does.
+    assert store_rows(stored, "SELECT name_key, attempts > 0 FROM graph_name_mention_pass") == [("amber registry", 1)]
+
+
 @pytest.mark.parametrize("rename_title", [False, True])
 def test_a_hub_edit_resumes_both_fragment_projections_after_an_interrupted_batch(
     served, writer, monkeypatch, tmp_path, rename_title,  # noqa: F811
