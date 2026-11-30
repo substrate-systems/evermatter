@@ -2168,6 +2168,7 @@ class Admission:
         from .governance.principal import effective_principal
 
         # Queueing a save again admits it, so the caller's login passes the same check as a new acceptance.
+        # A wrong refusal costs the owner a retryable answer while the failed save stays in view.
         principal = effective_principal()
         _check_admission_authority(principal, accepted=False)
         now = time.time()
