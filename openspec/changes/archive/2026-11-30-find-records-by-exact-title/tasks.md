@@ -13,5 +13,5 @@
 ## 3. Delivery
 
 - [x] 3.1 Document the tool and declaration, and add the user note.
-- [ ] 3.2 Complete independent review and required CI, then publish through the ordinary release.
-- [ ] 3.3 Verify the published wheel and sync and archive the completed change.
+- [x] 3.2 Complete independent review and required CI, then publish through the ordinary release.
+- [x] 3.3 Verify the published wheel and sync and archive the completed change.
