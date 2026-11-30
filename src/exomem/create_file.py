@@ -422,7 +422,7 @@ def create_file(
             relation_review.RelationReviewError,
         ) as error:
             raise CreateFileError(error.code, error.reason, list(error.missing)) from error
-        warnings.extend(committed.review_field_warnings())
+        warnings.extend(committed.receipt_warnings())
         creation = committed.as_dict()
     elif existing_file and overwrite and is_markdown:
         try:
@@ -456,7 +456,7 @@ def create_file(
             )
         except semantic_writes.SemanticWriteError as error:
             raise CreateFileError(error.code, error.reason) from error
-        warnings.extend(committed.review_field_warnings())
+        warnings.extend(committed.receipt_warnings())
         semantic = committed.as_dict()
     else:
         writes = list(log_plan.writes)
