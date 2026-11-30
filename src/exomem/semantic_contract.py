@@ -2599,12 +2599,22 @@ def borrow_link_snapshot(
         if declined is not None:
             declined[f"declined_{reason}"] = 1
 
+    root = Path(vault_root)
+    if _store_census_owns(root) is not None:
+        # A store-mode vault keeps no freshness registry live and drops the corpus event caption at
+        # each commit on purpose, so the file-mode proof below can never hold. The store-mode proof
+        # is the configuration census (it holds the store revision) and needs no walk or lock.
+        published = borrow_published_corpus(root)
+        if published is None:
+            decline(CORPUS_ABSENT)
+            return None, CORPUS_ABSENT
+        return _link_snapshot(published._corpus, published._corpus.identity_census._reference_owners), None
     if not _CORPUS_CONTEXT_UPDATE_LOCK.acquire(blocking=False):
         decline(LOCK_BUSY)
         return None, LOCK_BUSY
     try:
         snapshot = current_reference_identity_snapshot(
-            Path(vault_root), on_decline=decline, tolerate_external_pending=True
+            root, on_decline=decline, tolerate_external_pending=True
         )
     finally:
         _CORPUS_CONTEXT_UPDATE_LOCK.release()
@@ -2614,6 +2624,12 @@ def borrow_link_snapshot(
     if not isinstance(context, SemanticCorpusContext):
         decline("context_unusable")
         return None, reasons[0]
+    return _link_snapshot(context, snapshot.reference_owners), None
+
+
+def _link_snapshot(
+    context: SemanticCorpusContext, reference_owners: Mapping[str, tuple[str, ...]]
+) -> LinkSnapshot:
     return LinkSnapshot(
         _WikilinkResolverView(
             full_paths=context.resolver_full_paths,
@@ -2622,8 +2638,8 @@ def borrow_link_snapshot(
             titles=context.resolver_titles,
             candidates_by_key=context.resolver_candidates_by_key,
         ),
-        snapshot.reference_owners,
-    ), None
+        reference_owners,
+    )
 
 
 def link_corpus_coming(vault_root: Path, declined: str | None) -> bool:
