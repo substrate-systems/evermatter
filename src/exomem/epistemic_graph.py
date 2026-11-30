@@ -10100,9 +10100,7 @@ class EpistemicGraphIndex:
                         entity_names, changed_names, name_witnesses = _refresh_entity_name_spellings(
                             self.vault_root, probe, widened, resolver,
                         )
-                        walks = name_mention_pass.restarted(
-                            name_mention_pass.for_paths(probe, sorted(widened)), changed_names,
-                        )
+                        walks = name_mention_pass.continuing(probe, sorted(widened), changed_names)
                         if walks:
                             named, remaining, ended = name_mention_pass.advance(
                                 probe, walks, names=entity_names, covered=widened | affected | later,

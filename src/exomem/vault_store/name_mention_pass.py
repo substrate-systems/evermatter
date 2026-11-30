@@ -172,6 +172,17 @@ def restart(conn: Connection, changed: Mapping[str, Mapping[str, Collection[str]
     store(conn, restarted(for_keys(conn, changed_keys(changed)), changed), ())
 
 
+def continuing(
+    conn: Connection, paths: Sequence[str], changed: Mapping[str, Mapping[str, Collection[str]]],
+) -> list[Walk]:
+    """The walks of the Entities at ``paths`` and of each changed key, every changed key started again.
+
+    A changed key's walk is looked up by key, whichever Entity started it, so it keeps that walk's spellings.
+    """
+    held = {walk.name_key: walk for walk in (*for_paths(conn, paths), *for_keys(conn, changed_keys(changed)))}
+    return restarted(list(held.values()), changed)
+
+
 def store(conn: Connection, remaining: Sequence[Walk], ended: Sequence[Walk]) -> None:
     """Record the walks that continue, and drop the ones that ended, in the caller's transaction."""
     conn.executemany(

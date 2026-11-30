@@ -1268,6 +1268,42 @@ def test_an_entity_name_change_keeps_the_graph_readable_while_its_walk_runs(vaul
     assert any(edge["origin"] == "name_mention" for edge in graph.edges(source_path=PAGE_B))
 
 
+def test_a_name_that_another_entity_takes_keeps_the_spellings_of_its_running_walk(
+    vault: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    mercury = "Knowledge Base/Entities/Libraries/Mercury.md"
+    probe = "Knowledge Base/Entities/Libraries/Probe.md"
+    (vault / mercury).parent.mkdir(parents=True)
+    entity = "---\ntitle: {title}\ntype: entity\nentity_type: library\nstatus: active\n---\n"
+    for i in range(21):
+        (vault / f"Knowledge Base/Notes/Insights/reading-{i:02}.md").write_text(
+            _page("Reading", "Mercury rose."), encoding="utf-8",
+        )
+    (vault / mercury).write_text(entity.format(title="Mercury"), encoding="utf-8")
+    _seed_live_freshness(vault)
+    graph = EpistemicGraphIndex(vault)
+    graph.rebuild_all()
+
+    def walks() -> dict[str, tuple[str, list[str]]]:
+        with closing(sqlite3.connect(graph.path)) as conn:
+            return {key: (path, json.loads(spellings)) for key, path, spellings in conn.execute(
+                "SELECT name_key, path, spellings FROM graph_name_mention_pass"
+            )}
+
+    _write_without_graph_repair(vault, monkeypatch, {mercury: entity.format(title="Quicksilver")})
+    index_sync.drain_graph_work(vault)
+    assert walks()["mercury"] == (mercury, ["Mercury"])
+
+    # The new Entity drains alone while the renamed one's walk still runs.
+    _write_without_graph_repair(vault, monkeypatch, {
+        probe: entity.format(title="Probe").replace("status:", "aliases: [MERCURY]\nstatus:"),
+    })
+    graph.drain_paths([vault / probe])
+
+    # Store mode restarts a key the same way: pages after the earlier position may still hold its spellings.
+    assert walks().get("mercury") == (probe, ["MERCURY", "Mercury"])
+
+
 def test_a_new_name_rederives_no_page_that_only_holds_it_in_another_case(
     vault: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
