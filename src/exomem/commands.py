@@ -10975,9 +10975,16 @@ def _process_media(
         selected = _selected_media_paths(vault_root, path=None, paths=[path]) if path is not None else None
         if selected is not None:
             from . import deferred_index
+            from .vault_store import read as store_read
 
             row = media_jobs.tool_status(vault_root, path=selected[0][1])
             row["index_refresh"] = deferred_index.exact_full_status(vault_root, row["sidecar_path"])
+            # Terminal governance withholds the row of a page that the caller may not see, so for a
+            # restricted caller a path that no page or file holds gets no row either.
+            if egress_module.caller_restricted(vault_root) and not any(
+                store_read.holds_file(vault_root, held) for held in (selected[0][1], row["sidecar_path"])
+            ):
+                return {"operation": operation, "results": []}
             # All exact-path facts stay in the row that terminal governance can withhold.
             return {"operation": operation, "results": [row]}
         return {
