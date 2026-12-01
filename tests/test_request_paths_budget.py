@@ -57,14 +57,16 @@ def _ask(
     return result, budget, time.monotonic() - started
 
 
-def _refused(vault: Path, seconds: float) -> tuple[find_module.SearchDeadlineReached, request_budget.RequestBudget, float]:
+def _refused(
+    vault: Path, seconds: float, **arguments
+) -> tuple[find_module.SearchDeadlineReached, request_budget.RequestBudget, float]:
     """The refusal of an ask_memory call on a `seconds` budget, as `_ask` runs it."""
     budget = request_budget.RequestBudget(seconds=seconds)
     token = request_budget.set_current(budget)
     started = time.monotonic()
     try:
         with pytest.raises(find_module.SearchDeadlineReached) as refused:
-            writer_lease.invoke_command(ASK, vault, query=QUERY)
+            writer_lease.invoke_command(ASK, vault, **{"query": QUERY, **arguments})
     finally:
         request_budget.reset_current(token)
     return refused.value, budget, time.monotonic() - started
@@ -135,6 +137,37 @@ def test_a_cold_catalogue_row_fill_stops_at_the_deadline(
     _ends_within(budget, elapsed)
     assert refusal.code == "SEARCH_DEADLINE_REACHED"
     assert "recall_projection" in budget.truncated
+
+
+def test_a_unit_search_whose_statistics_fill_meets_the_deadline_is_refused(
+    managed_vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A unit search's lexical read takes its admitted statistics through the catalogue row fill. A
+    deadline there ended the call with an internal catalogue error and no advice; it now ends with the
+    deadline refusal, and the budget names the unit lane."""
+    _ask(managed_vault, None, result_level="unit")
+    statistics = lexstore.LexicalStore._admitted_unit_statistics
+    serve = lexstore.LexicalStore._serve_synced_live_catalog
+    served = []
+
+    def at_the_deadline(self, *args, **kwargs):  # noqa: ANN001, ANN202
+        request_budget.current().deadline = time.monotonic() - 1.0  # the deadline passes as it starts
+        self._catalogue_row_states.clear()
+        self._admitted_statistics.clear()
+        return statistics(self, *args, **kwargs)
+
+    def counted(self, *args, **kwargs):  # noqa: ANN001, ANN202
+        served.append(True)
+        return serve(self, *args, **kwargs)
+
+    monkeypatch.setattr(lexstore.LexicalStore, "_admitted_unit_statistics", at_the_deadline)
+    monkeypatch.setattr(lexstore.LexicalStore, "_serve_synced_live_catalog", counted)
+
+    refusal, budget, _elapsed = _refused(managed_vault, 3600.0, result_level="unit")
+
+    assert served, "the unit search took another path"
+    assert refusal.code == "SEARCH_DEADLINE_REACHED"
+    assert "semantic_units" in budget.truncated
 
 
 def test_a_request_waiting_for_another_requests_catalogue_fill_stops_at_its_deadline(

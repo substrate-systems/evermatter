@@ -751,9 +751,12 @@ def test_a_budgeted_row_records_what_the_budget_did(
 ) -> None:
     from exomem import commands, embeddings, request_budget
 
-    # A cold reranker needs its larger reserve: a budget between the two skips it and the search answers.
+    # A cold reranker needs its larger reserve: a budget between the two skips it, and the search
+    # still answers.
     monkeypatch.setattr(embeddings, "_RERANKER", None, raising=False)
-    seconds = (request_budget.RERANK_RESERVE_SECONDS + request_budget.RERANK_COLD_RESERVE_SECONDS) / 2.0
+    seconds = (
+        request_budget.RERANK_RESERVE_SECONDS + request_budget.RERANK_COLD_RESERVE_SECONDS
+    ) / 2.0
     monkeypatch.setenv(request_budget.BUDGET_ENV_VAR, str(seconds))
     request_budget.reset_resolution_cache()
 

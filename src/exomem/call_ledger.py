@@ -695,7 +695,8 @@ def _clip_budget(budget: Mapping[str, Any] | None) -> dict[str, Any] | None:
             :_MAX_BUDGET_STAGES
         ]
 
-    # `truncated` names the stages the deadline stopped part-way, such as the read a refused search was in.
+    # `truncated` names the stages the deadline stopped part-way, such as the read that a refused
+    # search was in.
     return {
         "seconds": seconds,
         "remaining_ms": remaining_ms,
