@@ -314,3 +314,38 @@ def test_a_budget_refusal_from_a_page_decision_names_what_to_change(linked_lamps
                                 **arguments).value
         assert refused.code == "QUERY_TIMEOUT", arguments
         assert refused.details["remediation"], arguments
+
+
+PLAIN = "Knowledge Base/Notes/Plain.md"
+PUBLIC_NOTE = "Knowledge Base/Notes/Public.md"
+NAMED = "Knowledge Base/Elsewhere/Named.md"
+NAMED_ID = "00000000-0000-4000-8000-0000000000a1"
+
+
+@pytest.mark.timeout(300)
+def test_a_scope_that_a_path_alone_cannot_decide_gets_the_same_answer_both_ways(vault):  # noqa: F811
+    """Defect: a single-page decision places a Markdown page by its path alone, so a path scope's tag exclusion
+    or a scope that names a page by memory ref is skipped, and the batch and the single page disagree: one of
+    them shows a link that a page read withholds, or hides one it releases."""
+    pages = {
+        PLAIN: "---\ntitle: Plain\ntype: note\n---\n\nA plain note.\n",
+        PUBLIC_NOTE: "---\ntitle: Public\ntype: note\ntags: [public]\n---\n\nA public note.\n",
+        NAMED: f"---\ntitle: Named\ntype: note\nexomem_id: {NAMED_ID}\n---\n\nA named note.\n",
+    }
+    for rel, text in pages.items():
+        (vault / rel).parent.mkdir(parents=True, exist_ok=True)
+        (vault / rel).write_text(text)
+    write_rule(vault, ceiling=0)
+    build_indexes(vault)
+    assert migrate_apply(vault) == 0
+    target = _gov_dir(vault) / "scopes" / "patterns.yaml"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    cases = (
+        # (the only scope, which the external reader may not see; each page's expected answer)
+        ('paths: ["Notes/**"]\nexclude:\n  tags: [public]', {PLAIN: False, PUBLIC_NOTE: True, NAMED: True}),
+        (f'refs: ["exomem://memory/{NAMED_ID}"]', {PLAIN: True, PUBLIC_NOTE: True, NAMED: False}),
+    )
+    for selector, expected in cases:
+        target.write_text(f"governance_version: 1\nid: {SCOPE_ID}\nname: Withheld\n{selector}\n")
+        assert batch_answers(vault, EXTERNAL, list(pages)) == expected, selector
+        assert scalar_answers(vault, EXTERNAL, list(pages)) == expected, selector

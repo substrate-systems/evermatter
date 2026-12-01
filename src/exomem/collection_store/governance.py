@@ -3069,7 +3069,11 @@ class OperationAuthorization:
             if metadata is not None:
                 scope_ids = membership.evaluate_metadata(metadata, self.policy)
             else:
-                outcome = membership.evaluate_path_only(self.root, path, self.policy)
+                # A Markdown page's tags, type and identity are in its bytes, so only a selector that needs none
+                # of them places it by path; the rest leave it unresolved and its bytes decide below, as a page
+                # read does. A path match alone would skip a scope's tag exclusion or memory-ref selector.
+                outcome = membership.evaluate_path_only(self.root, path, self.policy,
+                                                        resolve_bytes=not egress._is_markdown_path(path))
                 if outcome.state == "classified":
                     scope_ids = outcome.require_classified()
                 else:

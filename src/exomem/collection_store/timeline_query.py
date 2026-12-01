@@ -278,7 +278,7 @@ def _remedied(remediation: str):
     try:
         yield
     except collections.CollectionError as refusal:
-        if "timeout_ms" in refusal.details and not refusal.details.get("remediation"):
+        if refusal.code == "QUERY_TIMEOUT" and not refusal.details.get("remediation"):
             refusal.details["remediation"] = remediation
         raise
 
@@ -513,7 +513,7 @@ def _warming(writer, manifest, field: str) -> collections.CollectionError:
             "TIMELINE_INDEX_LIMIT",
             f"this collection already keeps its maximum of {timeline_index.FIELD_LIMIT} timeline indexes",
             {"limit": timeline_index.FIELD_LIMIT,
-             "remediation": "Ask the collection's owner to read this timeline or to index this field. A "
+             "remediation": "Ask the collection's owner to read this timeline; the owner's read starts its index. A "
                             f"selection whose rows hold up to {DIRECT_BOUND} versions is read without an index, "
                             "but your filters read every row you may read, so on a large collection they can "
                             "run out of the Records budget too."})
