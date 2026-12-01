@@ -538,18 +538,31 @@ class CollectionWriter:
             return StoreAdapter(self, manifest, None)._snapshot(manifest, items, self._container(row))
 
     def _allows_item(self, selector, key):
+        return key in self._allowed_item_keys(selector, (key,))
+
+    def _allowed_item_keys(self, selector, keys):
+        """Which of these item keys of one collection this operation may read.
+
+        One collection resolve and one catalog pass for the whole set, so a caller that asks about every
+        item of a collection pays for the collection once, not once per item.
+        """
         with self.read_snapshot():
             try:
                 _, manifest, declared = self._collection(selector)
             except collections.CollectionError:
-                return False
-            identity = f"exomem://{declared.item_type}/{manifest.collection_id}/{key}"
+                return frozenset()
+            prefix = f"exomem://{declared.item_type}/{manifest.collection_id}/"
             if manifest.view_mode == summary.SUMMARY:
-                found = governance.subjects(self.connection, manifest.collection_id,
-                                            self._operation.logical_vault_id, identity=identity)
-                return bool(found) and self._operation.decision(found[0]).level >= 6
-            return any(subject.basis.identity == identity and self._operation.decision(subject).level >= 6
-                       for subject in self._operation.catalog(manifest.collection_id)[1:])
+                return frozenset(
+                    subject.basis.identity.removeprefix(prefix)
+                    for subject in governance.iter_subjects(self.connection, manifest.collection_id,
+                                                            self._operation.logical_vault_id, item_keys=keys)
+                    if self._operation.decision(subject).level >= 6
+                )
+            wanted = {prefix + key for key in keys}
+            readable = {subject.basis.identity for subject in self._operation.catalog(manifest.collection_id)[1:]
+                        if subject.basis.identity in wanted and self._operation.decision(subject).level >= 6}
+            return frozenset(key for key in keys if prefix + key in readable)
 
     def admitted_item_metadata(self, cid, key, path):
         """Admit one complete current item from canonical metadata, without reading its payload."""
@@ -2227,12 +2240,12 @@ class CollectionWriter:
             return
         with self._mutation():
             accounted = index_migrations.AccountedWriter(self.connection, self._execute)
-            for collection_id, field in requested:
+            for collection_id, field, past_limit in requested:
                 try:
                     manifest = self._collection_manifest(self._collection_row(collection_id))[0]
                 except collections.CollectionError:
                     continue  # the collection went away; nothing to build
-                timeline_index.seed(accounted, manifest, field)
+                timeline_index.seed(accounted, manifest, field, past_limit=past_limit)
 
     def begin_folded_build(self, collection) -> bool:
         """Start the targeted build of a derived folded key that the collection's ready plan lacks; True when one began."""

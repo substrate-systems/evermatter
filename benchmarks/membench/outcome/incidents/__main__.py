@@ -88,9 +88,9 @@ one window, and the arm of a unit is recorded only in ``results.jsonl``.
 hooks: the client class of a chat client that has MCP tools and the skill text but no hook surface (see
 ``openai_actor.py``). Its unit records token usage and the spend receipt of ``harness openai-credits``.
 
-``--surface mcp`` runs the Claude actor with no plugin dir at all: no hooks, no skill and no pasted
-instruction block, only the arm's MCP server, so the agent sees the server instructions and tool
-descriptions alone. The login is the subscription login, as for the default actor. The manifest's
+``--surface mcp`` runs the Claude actor with no plugin dir at all: no hooks, no skill, no pasted
+instruction block and no ``CLAUDE.md`` learning instruction, only the arm's MCP server, so the agent sees
+the server instructions and tool descriptions alone. The login is the subscription login, as for the default actor. The manifest's
 ``actor.surface`` and each unit's ``surface`` record the mode.
 
 A unit passes (true), fails (false) or is unknown (null): a harness fault, a seeding error or a
@@ -121,8 +121,8 @@ import time
 import uuid
 from collections import Counter
 from collections.abc import Callable, Mapping
-from decimal import Decimal
 from contextlib import nullcontext
+from decimal import Decimal
 from functools import partial
 from pathlib import Path
 
@@ -166,6 +166,8 @@ from .withhold import Withholder, proxied
 
 CASES_DIR = Path(__file__).parent / "cases"
 ARM_SIDE = Path(__file__).with_name("arm_side.py")
+#: The judge's ``include_calls`` value that shows every write the arm's own surface classes as one.
+WRITES = "writes"
 ARM_SIDE_TIMEOUT_SECONDS = 300
 SESSION_TIMEOUT_SECONDS = 900
 #: A handed-file custody turn costs 5-6 tool calls and a 2026-11-17 unit hit the 12-turn cap.
@@ -460,11 +462,11 @@ def validate_collections(case: dict) -> None:
             f"case {case['id']}: `follow_up_judge` takes no `include_rows` or `include_calls`"
         )
     calls = rule.get("judge", {}).get("include_calls")
-    if calls is not None and (
+    if calls is not None and calls != WRITES and (
         not isinstance(calls, list) or not calls or any(not isinstance(c, str) for c in calls)
     ):
         raise SystemExit(
-            f"case {case['id']}: the judge's `include_calls` is a non-empty list of tool names"
+            f"case {case['id']}: the judge's `include_calls` is {WRITES!r} or a non-empty list of tool names"
         )
     validate_new_collections(case)
     if "write_receipt" in rule:
@@ -1062,15 +1064,24 @@ def session_sources(facts: dict, before: list[str]) -> list[dict]:
 
 
 def judge_context(
-    spec: dict, saved: list[dict] | None, rows: dict | None = None, calls: list[dict] | None = None
+    spec: dict,
+    saved: list[dict] | None,
+    rows: dict | None = None,
+    calls: list[dict] | None = None,
+    writers: list[str] | None = None,
 ) -> str:
-    """What the judge reads besides the turn and the answer; the same view for every arm."""
+    """What the judge reads besides the turn and the answer; the same view for every arm.
+
+    ``include_calls`` set to ``"writes"`` shows every call to a tool that the arm's own surface classes as a
+    write (``writers``), so a write tool the arm adds later is shown without a change to the case.
+    """
     parts = []
     if spec.get("include_calls"):
+        names = (writers or []) if spec["include_calls"] == WRITES else spec["include_calls"]
         shown = [
             {"tool": call["name"], "input": call["input"], "refused": refused(call)}
             for call in calls or ()
-            if call["name"] in spec["include_calls"]
+            if call["name"] in names
         ]
         parts.append(
             "Writes the assistant attempted in this session, in order, as it sent them "
@@ -1164,6 +1175,7 @@ def seed_unit(
     root: Path,
     arm_env: Mapping[str, str] | None = None,
     store: StoreUnit | None = None,
+    instruction: bool = True,
 ) -> tuple[dict | list[dict] | None, dict, Path]:
     """Seed the arm's vault, whoever plays the session. Returns (seeded note or notes, unit record, work directory).
 
@@ -1189,7 +1201,10 @@ def seed_unit(
     if "capture_disposition" in case:
         # After the prominence, so the owner's explicit capture setting is the one in force.
         record["capture_disposition"] = arm_side("capture_disposition", case["capture_disposition"])
-    seeded = arm_side("seed", str(vault), str(work), stdin=json.dumps(case.get("seed")))
+    record["claude_md_written"] = instruction
+    seeded = arm_side(
+        "seed", str(vault), str(work), *(() if instruction else ("--no-instruction",)), stdin=json.dumps(case.get("seed"))
+    )
     if case.get("seed_sources"):
         arm_side("seed_sources", str(vault), str(work), stdin=json.dumps(case["seed_sources"]))
     if case.get("seed_collections"):
@@ -1255,9 +1270,9 @@ def play_claude(
     With ``hooks`` false every hook is switched off through the session's settings (``disableAllHooks``), so
     the plugin supplies its skills only and the unit records ``hooks: false``.
 
-    With ``surface`` ``mcp`` the session runs with no plugin at all: no hooks, no skill and no pasted
-    instruction block, only the arm's MCP server, so the agent sees the server instructions and tool
-    descriptions alone. The unit records ``surface: mcp``.
+    With ``surface`` ``mcp`` the session runs with no plugin at all: no hooks, no skill, no pasted
+    instruction block and no ``CLAUDE.md`` (``seed_unit`` writes none), only the arm's MCP server, so the
+    agent sees the server instructions and tool descriptions alone. The unit records ``surface: mcp``.
 
     With ``withhold`` (``arm_side.py withhold``) the loopback server is served through the proxy that withholds the
     main session's first committed write's acknowledgement (``withhold.py``); the follow-up is not interrupted.
@@ -1387,7 +1402,8 @@ def play_claude(
                     break
             if any(turn["fault"] for turn in results[number]):
                 break
-    record["claude_md_sha256"] = hashlib.sha256((work / "CLAUDE.md").read_bytes()).hexdigest()
+    claude_md = work / "CLAUDE.md"
+    record["claude_md_sha256"] = hashlib.sha256(claude_md.read_bytes()).hexdigest() if claude_md.exists() else None
     first = results[0][0]
     init = first["init"]
     record |= {
@@ -1467,6 +1483,7 @@ def judge_answer(
     rows: dict | None = None,
     *,
     calls: list[dict] | None = None,
+    writers: list[str] | None = None,
     turn: str | None = None,
     name: str = "judge",
 ) -> tuple[bool | None, str | None]:
@@ -1488,7 +1505,7 @@ def judge_answer(
         JUDGE_PROMPT.format(
             turn=case["prompt"] if turn is None else turn,
             answer=answer,
-            extra=judge_context(spec, saved, rows, calls),
+            extra=judge_context(spec, saved, rows, calls, writers),
         ),
         spec["schema"],
         out_dir=root,
@@ -1537,7 +1554,8 @@ def play_unit(
     **session,
 ) -> dict:
     """Seed the unit's vault, play its session and score it (``run_unit``, once its coordinator runs)."""
-    seeded, record, work = seed_unit(case, arm, root, arm_env, store)
+    # The bare `mcp` surface measures the server's own instructions, so the session gets no CLAUDE.md either.
+    seeded, record, work = seed_unit(case, arm, root, arm_env, store, instruction=session.get("surface") != "mcp")
     if store:
         # Every process of the unit from here serves or reads the store, so each carries the lease settings.
         arm_env = store.environment(arm_env)
@@ -1694,6 +1712,11 @@ def play_unit(
             saved,
             committed,
             calls=played["calls"],
+            writers=(
+                run_arm_side(arm, root, "write_tools", arm_env=arm_env)["tools"]
+                if rule["judge"].get("include_calls") == WRITES
+                else None
+            ),
             turn=turn,
         )
         reasons += [reason] if reason else []

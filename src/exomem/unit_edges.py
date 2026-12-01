@@ -324,7 +324,8 @@ def _preflight_relationships(root: Path) -> Iterator[tuple[read.StoreSnapshot, s
         "Retry the write after the store finishes its current work.",
     )
     with (
-        request_budget.bound_to(derivation.READ_WAIT_SECONDS) as budget,
+        # The proof's own window: the corpus build before it may already have spent the call's deadline.
+        request_budget.window(derivation.READ_WAIT_SECONDS) as budget,
         egress.release_decision_context(root),
         read.request_snapshot(root),
     ):

@@ -11,5 +11,5 @@
 
 ## 3. Release
 
-- [ ] 3.1 Independent review, merge and release.
-- [ ] 3.2 Archive this change with `openspec archive` after the release.
+- [x] 3.1 Independent review, merge and release. Evidence: PR #3342 carries an automated APPROVE review note and merged 2026-11-27 as commit 373f086c8; `git tag --contains 373f086c8` lists v0.209.0 as the first release, and its CHANGELOG entry is dated 2026-11-28.
+- [x] 3.2 Archive this change with `openspec archive` after the release. Archived in the `report-stale-hooks` pull request, through the pinned `openspec archive`.

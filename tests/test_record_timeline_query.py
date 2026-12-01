@@ -673,6 +673,7 @@ def test_filters_that_read_every_row_name_their_cause_when_the_budget_runs_out(m
     assert [guest.code, owner.code] == ["QUERY_TIMEOUT"] * 2
     assert "without filters" in guest.details["remediation"]
     assert "manual" in owner.details["remediation"] and "without filters" not in owner.details["remediation"]
+    assert "ask the collection's owner" in guest.details["remediation"] and "owner" not in owner.details["remediation"]
 
 
 def test_filters_on_a_link_name_the_cause_that_reads_every_row_first(tmp_path, monkeypatch):
@@ -686,6 +687,7 @@ def test_filters_on_a_link_name_the_cause_that_reads_every_row_first(tmp_path, m
 
     assert refused.code == "QUERY_TIMEOUT"
     assert "manual" not in refused.details["remediation"] and "without filters" in refused.details["remediation"]
+    assert "owner" not in refused.details["remediation"]
 
 
 def test_a_link_timeline_is_refused_while_the_link_index_is_coming(manual_lamps, monkeypatch):
@@ -887,6 +889,77 @@ def test_a_large_selection_before_the_build_is_refused_never_answered_short(lamp
     assert from_index_refusal.code == building.code == "TIMELINE_WARMING"
     assert 0 < building.details["progress"]["percent_built"] < 100
     assert building.details["retry_after_ms"] > 0
+
+
+def indexed_fields(writer):
+    return [field for (field,) in writer.connection.execute("SELECT field_path FROM field_span_state ORDER BY 1")]
+
+
+def test_a_guest_starts_a_fields_index_while_the_collection_has_room(typed_lamps, monkeypatch):
+    """A limit counted wrongly would stop a guest's first index, and its large timeline would never answer."""
+    monkeypatch.setattr(timeline_index, "FIELD_LIMIT", 2)
+    pytest.raises(OpError, from_index, monkeypatch, typed_lamps, timeline={"field": "location"})
+    build(typed_lamps)
+
+    warming = pytest.raises(OpError, from_index, monkeypatch, typed_lamps, who=GUEST,
+                            timeline={"field": "status"}).value
+    build(typed_lamps)
+
+    assert warming.code == "TIMELINE_WARMING"
+    assert from_index(monkeypatch, typed_lamps, who=GUEST, timeline={"field": "status"})["timeline"]["source"] == \
+        "index"
+
+
+def test_a_guest_is_told_what_still_answers_once_the_collection_holds_its_most_indexes(typed_lamps, monkeypatch):
+    """Without a limit any reader could make the store keep an index of every field current on every write."""
+    monkeypatch.setattr(timeline_index, "FIELD_LIMIT", 1)
+    pytest.raises(OpError, from_index, monkeypatch, typed_lamps, timeline={"field": "location"})
+    build(typed_lamps)
+
+    refused = pytest.raises(OpError, from_index, monkeypatch, typed_lamps, who=GUEST,
+                            timeline={"field": "status"}).value
+    build(typed_lamps)
+
+    assert refused.code == "TIMELINE_INDEX_LIMIT"
+    assert refused.details["limit"] == 1
+    assert "filters" in refused.details["remediation"] and "owner" in refused.details["remediation"]
+    assert indexed_fields(typed_lamps) == ["location"]
+
+
+def test_a_guest_request_that_finds_the_collection_full_when_seeded_starts_nothing(typed_lamps, monkeypatch):
+    """Two guests who each found room before either index was seeded would both take the last place."""
+    monkeypatch.setattr(timeline_index, "FIELD_LIMIT", 1)
+    pytest.raises(OpError, from_index, monkeypatch, typed_lamps, who=GUEST, timeline={"field": "status"})
+    pytest.raises(OpError, from_index, monkeypatch, typed_lamps, who=_external(), timeline={"field": "location"})
+
+    build(typed_lamps)
+    retried = pytest.raises(OpError, from_index, monkeypatch, typed_lamps, who=GUEST, timeline={"field": "status"})
+
+    assert indexed_fields(typed_lamps) == ["location"]
+    assert retried.value.code == "TIMELINE_INDEX_LIMIT"
+
+
+def test_the_owner_starts_an_index_past_the_limit(typed_lamps, monkeypatch):
+    """The owner reads the whole collection, and the limit exists to bound what other readers make it keep."""
+    monkeypatch.setattr(timeline_index, "FIELD_LIMIT", 1)
+    pytest.raises(OpError, from_index, monkeypatch, typed_lamps, who=GUEST, timeline={"field": "location"})
+    build(typed_lamps)
+
+    warming = pytest.raises(OpError, from_index, monkeypatch, typed_lamps, timeline={"field": "status"}).value
+    build(typed_lamps)
+
+    assert warming.code == "TIMELINE_WARMING"
+    assert indexed_fields(typed_lamps) == ["location", "status"]
+
+
+def test_a_small_selection_answers_directly_whatever_the_limit(typed_lamps, monkeypatch):
+    """A small collection needs no index, so a full one must not refuse a timeline it reads from the versions."""
+    monkeypatch.setattr(timeline_index, "FIELD_LIMIT", 0)
+
+    reply = query(typed_lamps, who=GUEST, timeline={"field": "status"})
+
+    assert reply["timeline"]["source"] == "versions" and reply["total_matched"] > 0
+    assert indexed_fields(typed_lamps) == []
 
 
 def test_writes_keep_a_built_index_current(typed_lamps, monkeypatch):

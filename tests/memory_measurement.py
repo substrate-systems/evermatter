@@ -8,6 +8,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import pytest
+import pytest_timeout
 
 # This marker identifies the exact pytest node that the child must measure.
 _CHILD_NODE = "EXOMEM_TEST_FRESH_INTERPRETER"
@@ -50,21 +51,44 @@ def run_in_fresh_process(request, directory: Path) -> bool:
     if os.environ.get(_CHILD_NODE) == request.node.nodeid:
         return False
     report = directory / "memory-measurement.xml"
-    # Preserve parent settings; the inherited environment keeps its timeout precedence.
-    timeout_args = ["-o", f"timeout={request.config.getini('timeout')}"]
-    if (cli_timeout := request.config.getoption("timeout")) is not None:
-        timeout_args.append(f"--timeout={cli_timeout}")
+    # The parent's thread-mode timeout ends the whole worker process, so the child must end inside
+    # the parent's budget: it runs without the timeout plugin, dumps its stacks 30 s before that
+    # budget, and the parent stops it 10 s before, failing this test instead of the worker.
+    # pytest-timeout's own resolver applies its marker, option, environment and ini precedence.
+    budget = pytest_timeout._get_item_settings(request.node).timeout or None
+    stack_dump = ["-o", f"faulthandler_timeout={max(budget - 30, 1)}"] if budget else []
     # Earlier tests can make an intern-table resize contaminate the traced peak.
-    completed = subprocess.run(
-        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", *timeout_args, "--junitxml", str(report),
-         f"{request.node.path}::{request.node.name}"],
-        capture_output=True,
-        text=True,
-        timeout=240,
-        env={**os.environ, _CHILD_NODE: request.node.nodeid},
-        cwd=directory,
-        check=False,
-    )
+    try:
+        completed = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "pytest",
+                "-q",
+                "-p",
+                "no:cacheprovider",
+                "-p",
+                "no:timeout",
+                *stack_dump,
+                "--junitxml",
+                str(report),
+                f"{request.node.path}::{request.node.name}",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=max(budget - 10, 1) if budget else None,
+            env={**os.environ, _CHILD_NODE: request.node.nodeid},
+            cwd=directory,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as expired:
+        output = [
+            part.decode(errors="replace") if isinstance(part, bytes) else part or ""
+            for part in (expired.stdout, expired.stderr)
+        ]
+        pytest.fail(
+            f"The fresh child did not finish within this test's {budget} s timeout.\n{output[0][-4000:]}{output[1][-4000:]}"
+        )
     assert completed.returncode == 0, completed.stdout[-4000:] + completed.stderr[-2000:]
     # Exit zero also covers skips; the report must identify the one measured case.
     cases = list(ET.parse(report).iter("testcase"))
