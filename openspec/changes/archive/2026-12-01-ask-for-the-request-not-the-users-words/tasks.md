@@ -10,12 +10,12 @@
 - [x] 2.1 Let the episode recap parser read a listed Said section. Evidence: `tests/test_episode_capture.py::test_a_recap_that_lists_what_the_person_stated_still_parses`.
 - [x] 2.2 Run design D6's cases on both arms, with and without the plugin skills, and score the full call. Evidence: run on 2026-12-01; the record is kept outside the repository.
 - [x] 2.3 Run design D6's `said` check on the shipped wording. Evidence: run on 2026-12-01; the record is kept outside the repository.
-- [ ] 2.4 Record the run in the eval-runs collection.
+- [x] 2.4 Record the run in the eval-runs collection. Evidence: recorded on 2026-12-01; the record is kept outside the repository.
 
 ## 3. Delivery
 
-- [ ] 3.1 Independent review of the finished batch.
-- [ ] 3.2 Merge, and let the ordinary release carry it.
-- [ ] 3.3 Tell the directory-plugin programme the release tag and the discovery fingerprint that the hosted server must serve before it resubmits.
-- [ ] 3.4 In the first release after this one, switch the recap's Said section from blockquotes to a list.
-- [ ] 3.5 Archive this change with `openspec archive` in the same delivery as 3.4.
+- [x] 3.1 Independent review of the finished batch. Evidence: blind review on PR #3530 approved with no blocking finding.
+- [x] 3.2 Merge, and let the ordinary release carry it. Evidence: PR #3530 merged as dc3911168; release v0.216.0 carries it.
+- [x] 3.3 Tell the directory-plugin programme the release tag and the discovery fingerprint that the hosted server must serve before it resubmits. Evidence: sent on 2026-12-01 with v0.216.0 and the fingerprint in `src/exomem/tool_surface_contract.json`.
+- [x] 3.4 In the first release after this one, switch the recap's Said section from blockquotes to a list. Evidence: `tests/test_episode_capture.py::test_a_recap_renders_its_sections_and_frontmatter`, `test_a_recap_stored_with_quoted_statements_still_parses`.
+- [x] 3.5 Archive this change with `openspec archive` in the same delivery as 3.4. Evidence: this archive.

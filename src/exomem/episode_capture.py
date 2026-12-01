@@ -303,7 +303,7 @@ def _render(sections: dict[str, tuple[str, ...]], said: Sequence[str]) -> str:
         if items:
             blocks.append(f"### {heading}\n\n" + "\n".join(f"- {item}" for item in items))
     if said:
-        blocks.append(f"### {_SAID_HEADING}\n\n" + "\n\n".join(f"> {statement}" for statement in said))
+        blocks.append(f"### {_SAID_HEADING}\n\n" + "\n".join(f"- {statement}" for statement in said))
     return "\n\n".join(blocks)
 
 
@@ -344,14 +344,14 @@ def parse(body: str) -> ParsedRecap | None:
         statements = _lines(said, "said", count=MAX_SAID, maximum=MAX_SAID_CHARS)
     except EpisodeError:
         return None
-    # A later release lists `said` items instead of quoting them, because agents restate them.
-    # This release reads the list form already, so a rollback to it still reads those recaps.
-    quoted = _render(sections, statements)
-    listed = quoted.replace(
-        f"### {_SAID_HEADING}\n\n" + "\n\n".join(f"> {statement}" for statement in statements),
+    # Recaps written before the Said section became a list quote each item. They stay on disk
+    # unchanged, so the quoted form still parses.
+    listed = _render(sections, statements)
+    quoted = listed.replace(
         f"### {_SAID_HEADING}\n\n" + "\n".join(f"- {statement}" for statement in statements),
+        f"### {_SAID_HEADING}\n\n" + "\n\n".join(f"> {statement}" for statement in statements),
     )
-    if not any(sections.values()) or body not in (quoted, listed):
+    if not any(sections.values()) or body not in (listed, quoted):
         return None
     return ParsedRecap(sections, statements)
 
