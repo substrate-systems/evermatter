@@ -361,7 +361,7 @@ class _NotesOwner:
     token: str
     #: The section titles that name the folder, preferred first.
     titles: tuple[str, ...]
-    #: Set for a home, whose section this module writes when it is missing.
+    #: Set for a home or a promoted type, whose section this module writes when it is missing.
     description: str | None = None
     active: bool = True
 
@@ -394,6 +394,8 @@ def _notes_owners(
                     PurePosixPath(resolved.folder).parts[1:],
                     resolved.index_row or key,
                     (PurePosixPath(resolved.folder).name,),
+                    # A promoted type's folder gets its own section, as a home does.
+                    description=resolved.description,
                 )
             )
     for home in home_set.homes if home_set is not None else ():

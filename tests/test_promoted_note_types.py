@@ -87,6 +87,8 @@ def test_a_promoted_type_writes_counts_and_restores(
             vault_root=vault,
         )
         assert counts["meeting-note"] == 1
+        notes_index = (vault / "Knowledge Base" / "Notes" / "index.md").read_text(encoding="utf-8")
+        assert "### Meetings — The agreed outcome of one meeting. (1)" in notes_index
         assert MEETING_PAGE not in _debt(vault)
         original = page.read_bytes()
 
