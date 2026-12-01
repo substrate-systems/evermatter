@@ -822,8 +822,18 @@ class ClusterClient:
         # is relocated: those the operator confirmed stopped, and any a
         # local volume names that the API no longer has. Task 1.7: each
         # node's swap and core dump labels, for the cell whose pod runs there.
-        nodes = self._core.list_node().items
-        node_presence = _node_presence(nodes) if self._storage_config.local is not None else None
+        # Without local storage the list serves only the custody report, so a failed read leaves
+        # every cell's node evidence unknown instead of dropping the whole pass.
+        if self._storage_config.local is not None:
+            nodes = self._core.list_node().items
+            node_presence = _node_presence(nodes)
+        else:
+            node_presence = None
+            try:
+                nodes = self._core.list_node().items
+            except Exception as error:  # noqa: BLE001 -- custody evidence only; unknown is its honest value
+                logger.warning("cellctl: node custody labels are unknown this pass: %s", error)
+                nodes = []
         node_custody = {node.metadata.name: _node_custody(node) for node in nodes}
 
         family_secret_references: frozenset[tuple[str, str]] | None = frozenset()

@@ -781,17 +781,17 @@ Steps, with `CELL_ID` set to the cell's ID:
    kubectl -n "$NS" get pod cell-0 --output wide
    ```
 
-8. Test the cell's own passphrase against the new volume. Pipe the passphrase through standard input, so that no file holds it. `NODE_LOGIN` is your administrator login on that node, and Hetzner names the device `/dev/disk/by-id/scsi-0HC_Volume_<volume ID>`:
+8. Confirm that the cell's own passphrase opens the new volume. The CSI driver opened the volume with the passphrase in the cell's `cell-credentials` Secret, so a cell that reached `ready` in step 5 proves it. Do not read that passphrase yourself.
+9. Test the shared passphrase against the same volume. Run this step from the admin tier: it reads a Secret in `exomem-platform`, which the routine tier cannot read. `NODE_LOGIN` is your administrator login on the node that runs the cell. First find the volume's device on that node, and stop if it is missing:
 
    ```bash
-   kubectl -n "$NS" get secret cell-credentials -o jsonpath='{.data.encryption-passphrase}' | base64 -d | ssh "$NODE_LOGIN" sudo -n cryptsetup open --test-passphrase --key-file=- "/dev/disk/by-id/scsi-0HC_Volume_$NEW_VOLUME"
+   ssh "$NODE_LOGIN" ls -l /dev/disk/by-id/ | grep "$NEW_VOLUME"
    ```
 
-   Expect exit status 0 and no output.
-9. Test the shared passphrase against the same volume:
+   Then pipe the shared passphrase through standard input, so that no file holds it. Set `DEVICE` to the path that the listing showed:
 
    ```bash
-   kubectl -n exomem-platform get secret exomem-cloud-volume-encryption -o jsonpath='{.data.encryption-passphrase}' | base64 -d | ssh "$NODE_LOGIN" sudo -n cryptsetup open --test-passphrase --key-file=- "/dev/disk/by-id/scsi-0HC_Volume_$NEW_VOLUME"
+   kubectl -n exomem-platform get secret exomem-cloud-volume-encryption -o jsonpath='{.data.encryption-passphrase}' | base64 -d | ssh "$NODE_LOGIN" sudo -n cryptsetup open --test-passphrase --key-file=- "$DEVICE"
    ```
 
    Expect cryptsetup to refuse it with a non-zero exit status. If it accepts the passphrase, stop: the volume is not under the cell's own key. Roll the cell back, below, and find why before another move.

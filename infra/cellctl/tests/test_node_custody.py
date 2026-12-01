@@ -89,6 +89,19 @@ def test_every_cell_is_attributed_from_one_node_read_per_pass() -> None:
     assert observed[CELL_ID].pod_node_custody.swap == observed[other_id].pod_node_custody.swap == NODE_SWAP_ACTIVE
 
 
+def test_a_failed_node_read_without_local_storage_leaves_custody_unknown_and_the_pass_running() -> None:
+    # Defect: without local storage the node list feeds only the custody report, so its failure
+    # must not leave every cell unobserved for the pass.
+    client = _client(hold_started_at=None, jobs={}, pods=[_ready_cell_pod()])
+    client._core = _Core([_ready_cell_pod()], nodes=[])
+    client._core.list_node = Mock(side_effect=RuntimeError("nodes unavailable"))
+
+    observation = client.observe(CELL_ID, NAMESPACE)
+
+    assert observation.pod_node_custody == UNKNOWN
+    assert observation.pod_ready
+
+
 @pytest.mark.parametrize(("node", "swap", "core", "compliance"), [
     (NodeCustody(NODE_SWAP_ACTIVE, NODE_CORE_CONTROLLED), NODE_SWAP_ACTIVE, NODE_CORE_CONTROLLED, "unmet"),
     (NodeCustody(NODE_SWAP_INACTIVE, NODE_CORE_ABSENT), NODE_SWAP_INACTIVE, NODE_CORE_ABSENT, "unmet"),
