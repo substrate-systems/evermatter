@@ -169,10 +169,12 @@ def copy_records_store(records_db: Path, vault: Path) -> dict[str, str]:
     """Copy a Records store into the arm's state, and return each collection's manifest path by id.
 
     The source opens read-only and the copy uses the SQLite backup API, so a store a live service holds
-    open is read consistently and never written.
+    open is read consistently and never written. The copy then opens its writer once, which migrates it to
+    this code's schema: a store one schema behind refuses every Records read, and a capture on it would
+    measure recall with no Records at all.
     """
     from exomem import state_paths
-    from exomem.collection_store import connection
+    from exomem.collection_store import connection, schema
 
     state_paths.ensure_vault_state_dir(vault)
     target = connection.store_path(vault)
@@ -188,6 +190,17 @@ def copy_records_store(records_db: Path, vault: Path) -> dict[str, str]:
     finally:
         copy.close()
         source.close()
+    # The arm owns this copy alone, so its writer needs no lease.
+    with connection.open_writer(target, lease_check=lambda: True):
+        pass
+    check = sqlite3.connect(f"file:{quote(str(target))}?mode=ro", uri=True)
+    try:
+        version = check.execute("SELECT value FROM store_meta WHERE key = 'schema_version'").fetchone()
+    finally:
+        check.close()
+    if version is None or int(version[0]) != schema.SCHEMA_VERSION:
+        raise ReachError(f"the Records store copy is at schema {version and version[0]}, "
+                         f"not {schema.SCHEMA_VERSION}; its reads would all refuse")
     return {str(collection_id): str(path) for collection_id, path in rows}
 
 
