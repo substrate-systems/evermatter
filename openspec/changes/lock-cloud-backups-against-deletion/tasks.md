@@ -16,7 +16,8 @@
 
 - [ ] 2.1 Add the locked backup bucket and its noncurrent-only lifecycle rule in Terraform, in the cell-data member account (`contain-cloud-controller-compromise` task 1.1).
 - [ ] 2.2 Scope new per-cell keys to the locked bucket, and point new cells' repositories at it. Alert on each cell's storage growth, because a key that writes the locked bucket adds objects that no one can remove for 30 days.
-- [ ] 2.3 Add the lock-extension CronJob in its own namespace, with its own extend-only key and service account, the 31-day guard checked against the provider's time, and an alert on a missed run.
+- [ ] 2.3 Add the lock-extension CronJob in its own namespace, with its own extend-only key and service account, the threshold of D2 (margin plus one day plus the run window), a run deadline at the run window after the scheduled time, the 31-day guard checked against the provider's time, and a log line at the end of each complete run. After its first complete run, turn on the key watcher's backup lock watch (task 2.4).
+- [x] 2.4 Add the backup lock watch to the key watcher: `BACKUP_LOCK_SHORT` for a current version without a compliance-mode lock or with a lock that ends inside the margin, `BACKUP_LOCK_LONG` for a lock beyond the retention period plus one day, and `BACKUP_LOCK_UNKNOWN` when the listing fails. It stays off until the pinned set names the margin. Evidence: `tests/test_hosted_b2_key_watcher.py`.
 
 ## 3. Migration and recovery
 

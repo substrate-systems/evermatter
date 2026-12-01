@@ -21,7 +21,7 @@ Each credential has one holder.
 | `exomem-cell-data-key-custodian` | cell-data | None. B2 allows key creation only on an account-level key. | `listKeys`, `writeKeys`, `deleteKeys` | The key custodian, in Secret `exomem-key-custodian-b2` |
 | `exomem-cell-data-cellctl-staging` | cell-data | The staging bucket | `listBuckets`, `listFiles`, `readFiles`, `writeFiles`, `deleteFiles` | `cellctl`, for exports, imports and the staging sweep of a deletion |
 | `exomem-cell-data-cellctl-backup-list` | cell-data | The locked backup bucket | `listBuckets`, `listFiles` | `cellctl`, to count backup versions for the log and to relay deletion grants |
-| `exomem-cell-data-key-watcher-backup-list` | cell-data | The locked backup bucket | `listFiles` | The key watcher, to list each deleted cell's backup prefix, in secrets `B2_WATCHER_BACKUP_LIST_KEY_ID` and `B2_WATCHER_BACKUP_LIST_KEY` of environment `key-watcher` |
+| `exomem-cell-data-key-watcher-backup-list` | cell-data | The locked backup bucket | `listFiles`, `readFileRetentions` | The key watcher, to list each deleted cell's backup prefix and to read the lock end of each current backup version, in secrets `B2_WATCHER_BACKUP_LIST_KEY_ID` and `B2_WATCHER_BACKUP_LIST_KEY` of environment `key-watcher` |
 | `<prefix>-media-edge` | founder | The media bucket | `readFiles`, `writeFiles` | The media edge, in Secret `exomem-media-edge-b2` |
 | `<prefix>-media-edge-list` | founder | The media bucket | `listFiles` | The media edge, to find a deleted cell's names for its purge, in Secret `exomem-media-edge-list` |
 | `<prefix>-cellctl-media-list` | founder | The media bucket | `listBuckets`, `listFiles` | `cellctl`, to meter each cell's stored bytes and to relay deletion grants. Source: `infra/terraform/durability/media.tf` |
@@ -129,6 +129,82 @@ grace from the media bucket's pinned lifecycle rule. It refuses a `purge_capabil
 shape. Until step 14, the watcher reports the new keys as unpinned. Until Substrate serves the deletion set,
 expect `deletions: unknown (DELETIONS_UNKNOWN)` and that alert. A pinned set without `deletions` still
 parses, and its watcher watches no deletion.
+
+## Turn on the backup lock watch
+
+The backup lock watch alerts when a current version in the locked backup bucket has its lock end sooner than
+the margin allows, or later than the retention period plus a day (`lock-cloud-backups-against-deletion` D2).
+A short lock shows that the lock extender missed a run, failed or skipped a version. A long lock shows a runaway
+extension. The watcher lists the current version of every name under `cells/` in the backup bucket on each run.
+It uses the deletion watch's backup list key, and it needs the capability `readFileRetentions` on that key.
+Do this after "Pin the deletion watch". Agree the change with the owner of `contain-cloud-controller-compromise`
+first, because that change owns the pinned set.
+
+### Replace the watcher's backup list key
+
+Adding a capability replaces the key, and the provider restores no deleted key. The old key stops working at step 3.
+Until step 6, the deletion watch cannot list a backup prefix. Until step 10, the watcher reports the old key as
+missing and the new key as unpinned. Those alerts are expected for that window. The apply keeps the new key ID
+and key in sensitive outputs, so steps 4 and 5 read them from Terraform.
+
+1. Use the HCP Terraform credentials, as [Cloud Terraform backend](cloud-terraform-backend.md) says.
+   Map the BWS entries `EXOMEM_CELL_DATA_B2_MASTER_KEY_ID` and `EXOMEM_CELL_DATA_B2_MASTER_KEY` to `TF_VAR_cell_data_b2_application_key_id` and `TF_VAR_cell_data_b2_application_key`, through `bwsx-run`.
+2. Plan the cell-data root: `infra/scripts/plan.sh cell-data <plan file>`
+   Expect `1 to add, 0 to change, 1 to destroy`, the replacement of `key_watcher_backup_list`. If the plan holds any other change, stop.
+3. With the operator's approval, apply the saved plan: `infra/scripts/apply_saved_plan.sh cell-data <plan file> --allow-destructive 'b2_application_key.key_watcher_backup_list'`
+4. Store the new key ID in BWS prod, in place of the old value:
+   `terraform -chdir=infra/terraform/cell-data output -raw key_watcher_backup_list_application_key_id | bwsx-secret set --project prod EXOMEM_KEY_WATCHER_BACKUP_LIST_B2_KEY_ID --format opaque-line`
+5. Store the new key the same way: output `key_watcher_backup_list_application_key`, BWS name `EXOMEM_KEY_WATCHER_BACKUP_LIST_B2_KEY`.
+6. Pipe each value from BWS into its GitHub secret, in place of the old value:
+   `bwsx-run EXOMEM_KEY_WATCHER_BACKUP_LIST_B2_KEY_ID -- sh -c 'printf "%s" "$EXOMEM_KEY_WATCHER_BACKUP_LIST_B2_KEY_ID"' | gh secret set B2_WATCHER_BACKUP_LIST_KEY_ID --env key-watcher`
+   Do the same for `EXOMEM_KEY_WATCHER_BACKUP_LIST_B2_KEY` into `B2_WATCHER_BACKUP_LIST_KEY`.
+7. Open your copy of the current pinned set. Never write it from a template: it is live state.
+8. In the `cell-data` account, replace the old key ID in `pinned_key_ids` with the ID from step 4.
+9. Parse the file with the watcher before you write it. Run this in `infra/scripts`:
+   `python3 -c 'import sys, b2_key_watcher as w; w.parse_pinned_set(open(sys.argv[1]).read())' <your file>`
+   Expect no output.
+10. Write the value back: `gh secret set KEY_WATCHER_PINNED_SET --env key-watcher < <your file>`
+11. Keep the written file as your current copy, and the copy before it for undo.
+    Keep both private, outside any scratch folder.
+12. Run the watcher once: `gh workflow run b2-key-watcher.yml`.
+
+Expected result: the run ends with `0 active` for both accounts and a line `deletions: <n> in the set, <w> watched: ...`.
+The new key lists the backup bucket and reads each version's lock end, and no check uses that yet.
+
+### Turn on the check
+
+Do this only after the lock extender has finished its first complete run. Before that run, every pack older
+than 7 days is short, and the alert stays on.
+
+1. Open your copy of the current pinned set.
+2. In the `deletions` object, add `backup_lock` with the extender's margin in days:
+   `"backup_lock": {"margin_days": 23}`
+3. Parse the file with the watcher before you write it: run the command of step 9 above. Expect no output.
+4. Write the value back: `gh secret set KEY_WATCHER_PINNED_SET --env key-watcher < <your file>`
+5. Keep the written file as your current copy, and the copy before it for undo.
+6. Run the watcher once: `gh workflow run b2-key-watcher.yml`. Read the run's duration.
+   Expect `0 active` for both accounts and a line `backup lock: 0 short, 0 long`.
+7. If the run takes more than 15 minutes, raise `timeout-minutes` in `.github/workflows/b2-key-watcher.yml`, which stops a run at 20.
+   A run that the timeout stops sends no heartbeat.
+
+Expected result: the receiver holds `BACKUP_LOCK_SHORT`, `BACKUP_LOCK_LONG` and `BACKUP_LOCK_UNKNOWN` inactive.
+The log shows the counts of short and long versions, and never the number of current versions.
+
+`margin_days` must equal the margin in the lock extender's chart. Raise one without the other and the check
+runs under the extender's margin: the watcher stays quiet about a lock that the extender would extend later.
+The set takes no other field, because the extender's own threshold absorbs its run window.
+The watcher reports a version as short when it has no compliance-mode lock, or when its lock ends before the margin.
+A governance-mode lock counts as short, because a key with the bypass capability can lift it.
+It reports a version as long when its compliance lock ends more than the retention period plus one day ahead.
+A name whose newest version is a hide marker has no current version, so the watcher skips it.
+A pinned set without `backup_lock` still parses, and its watcher lists no locks. To undo, remove `backup_lock`
+and write the set back. The receiver keeps the last state of each token until you resolve it there.
+
+| Alert | Meaning | Action |
+| --- | --- | --- |
+| `BACKUP_LOCK_SHORT` | At least one current version has no compliance-mode lock, or its lock ends sooner than the margin | Check the lock extender's last run. |
+| `BACKUP_LOCK_LONG` | At least one current version has a compliance lock that ends more than the retention period plus one day ahead | Stop the lock extender and read its log. A lock cannot be shortened. |
+| `BACKUP_LOCK_UNKNOWN` | The watcher could not read every current version's lock. The listing failed or reached the page cap, the provider refused the key, or it withheld a lock. The run sends no `BACKUP_LOCK_SHORT` and no `BACKUP_LOCK_LONG`. | Check the secrets `B2_WATCHER_BACKUP_LIST_KEY_ID` and `B2_WATCHER_BACKUP_LIST_KEY`, and that the key holds `readFileRetentions`. |
 
 ## Clean up after a cell deletion
 
