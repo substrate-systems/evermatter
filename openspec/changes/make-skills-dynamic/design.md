@@ -38,7 +38,7 @@ Non-goals:
 - No new skill store, frontmatter field, reference list or selector.
 - No runtime model that grades adherence.
 - No change to the use readout in this change (see D5).
-- No change to how shipped skills are owned until the owner answers the proposal's first question.
+- No change to how shipped skills are owned (D7).
 
 ## Decisions
 
@@ -114,7 +114,7 @@ Rejected:
 
 ### D4. Status switches a skill off
 
-A skill whose `lifecycle_class` is a registry-declared class other than `live` is switched off. It is not a visible skill page for the catalogue, and task discovery does not admit it as a candidate, so the catalogue's skill entries, the method-fit candidates and `_with_skill` all leave it out. Wording the switch as a narrowing of "visible" and "admitted" keeps the `deliver-session-context-and-skills` requirements "Skill items SHALL list visible skill pages" and "When task discovery admits a skill page as a candidate, the response SHALL project it as a method item" true as written.
+A skill whose `lifecycle_class` is a registry-declared class other than `live` is switched off. It is not a visible skill page for the catalogue, and task discovery does not admit it as a candidate, so the catalogue's skill entries, the task-context candidates, the method-fit candidates and `_with_skill` all leave it out. A page that discovery reaches is not served as a plain lead either, because a lead would offer the page to the turn and the switch says no turn offers it. Wording the switch as a narrowing of "visible" and "admitted" keeps the `deliver-session-context-and-skills` requirements "Skill items SHALL list visible skill pages" and "When task discovery admits a skill page as a candidate, the response SHALL project it as a method item" true as written.
 
 A switched-off skill that a live skill links is left out of the live skill's `skills` list, and inspection reports the link. A switched-off skill read by its path carries a `skill` block that says it is switched off, in place of the follow text. A skill with no status, or with a class that cannot be read, stays live. Records collections keep today's filter. Code branches only on the registry-declared class, never on a status key.
 
@@ -139,18 +139,19 @@ Inspection reports, for the owner only:
 - a wiki link in a skill's text whose last path segment is `SKILL` or `SKILL.md` and that names no file the owner can see or names a switched-off skill, through `page_names.resolve_page`. `SKILL` is the file name that the Agent Skills format fixes, so this test checks a format token, not meaning;
 - two skills with the same `name`;
 - a `SKILL.md` in the Knowledge Base, outside Sources and Evidence, without a string `name` and `description`;
-- the skills that D4 hides, with their count.
+- the skills that D4 switches off, with their count and paths, under the audit's `metadata.switched_off_skills`, as information beside the findings. A status is usually the owner's choice, so they add no finding and no work; the list lets the owner spot a skill that an imported status switched off. The list names at most five paths and says when it is cut.
 
-A write that leaves a skill page without its fields succeeds and says so on its receipt. None of these blocks a write, a turn or the catalogue. Inspection reads skills from the catalogue's indexed skill rows and pages its findings, so its cost grows with the number of skills, not with the vault.
+A write that leaves a skill page without its fields succeeds and says so on its receipt. None of these blocks a write, a turn or the catalogue. Inspection lists the skill pages in one native filter over the catalogue's stored paths, which reads no page and scans the catalogue's rows once, then opens only the live skills' pages and pages its findings, so its page reads grow with the number of skills, not with the vault. No index is added for that filter until a measured need appears.
 
-### D7. Shipped skills stay the base until the owner chooses
+### D7. Shipped skills stay the base
 
-Shipped skills are a starter set, and stay product-owned. An owner skill names the shipped skill it builds on and adds steps. Every owner skill, whether a person or an agent wrote it, is equally dynamic. The owner chose this option on 2026-11-27, tentatively. Shadowing or seeded copies would need a revision of this design before task 3.
+Shipped skills are a starter set, and stay product-owned. An owner skill names the shipped skill it builds on and adds steps. Every owner skill, whether a person or an agent wrote it, is equally dynamic. The owner chose this option on 2026-11-27 and confirmed it on 2026-11-30, after the development cases ran.
 
 ## Risks and trade-offs
 
 - **The step report is self-reported.** A model can report a step as run when it was not. The bench measures how often the report matches the judged steps.
-- **The status filter can hide a skill that was meant to be live,** for example one whose imported status reads `archived`. Inspection reports every hidden skill.
+- **The status filter can hide a skill that was meant to be live,** for example one whose imported status reads `archived`. Inspection lists switched-off skills under `metadata.switched_off_skills`, so the owner sees them when inspecting, but no turn warns about them. This gap is accepted: a status is the owner's to set.
+- **A switched-off skill is no lead, even for a task about that skill,** such as reviving it; the agent reaches it by its path. Discovery drops switched-off pages after it ranks and caps its candidates, so one can take a slot that a live lead would have filled.
 - **Smaller, linked skills fill the catalogue sooner.** The catalogue's overflow to names exists, but its installed proof is still open in `deliver-session-context-and-skills`.
 - **Paths that bypass the server get no block** (D1).
 
