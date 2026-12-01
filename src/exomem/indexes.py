@@ -366,8 +366,10 @@ class _NotesOwner:
     active: bool = True
 
 
-def _notes_owners(home_set: homes.HomeSet | None) -> tuple[_NotesOwner, ...]:
-    """The shipped compiled types' folders, then the vault's homes."""
+def _notes_owners(
+    home_set: homes.HomeSet | None, vault_root: Path | None = None
+) -> tuple[_NotesOwner, ...]:
+    """The shipped and promoted compiled types' folders, then the vault's homes."""
     owners = [
         _NotesOwner(
             PurePosixPath(str(note_type.folder)).parts[1:],
@@ -376,6 +378,24 @@ def _notes_owners(home_set: homes.HomeSet | None) -> tuple[_NotesOwner, ...]:
         )
         for note_type in note_types.shipped(note_types.compiled)
     ]
+    shipped_keys = {note_type.key for note_type in note_types.shipped(note_types.compiled)}
+    if vault_root is not None:
+        # The index is owner-produced shared state, so the owner's admitted overlay adds
+        # each promoted compiled type's folder as its own row and section.
+        basis = note_types.Basis(vault_root, owner_local=True)
+        for key in basis.keys(note_types.compiled):
+            if key in shipped_keys:
+                continue
+            resolved = basis.resolve(key).note_type
+            if resolved is None or not isinstance(resolved.folder, str):
+                continue
+            owners.append(
+                _NotesOwner(
+                    PurePosixPath(resolved.folder).parts[1:],
+                    resolved.index_row or key,
+                    (PurePosixPath(resolved.folder).name,),
+                )
+            )
     for home in home_set.homes if home_set is not None else ():
         owners.append(
             # Count identities separate home keys from the shipped type-row protocol.
@@ -401,6 +421,7 @@ def _owner_of(owners: tuple[_NotesOwner, ...], parts: tuple[str, ...]) -> _Notes
 def _count_notes(
     notes_dir: Path, *, home_set: homes.HomeSet | None = None,
     stored_folders: Mapping[str, int] | None = None,
+    vault_root: Path | None = None,
 ) -> dict[str, int]:
     """Per-folder compiled-note count, recursing into project/domain/medium subfolders.
 
@@ -413,7 +434,7 @@ def _count_notes(
         stored_folders = stored[notes_dir]
     if stored_folders is not None:
         owners = tuple(
-            owner for owner in _notes_owners(home_set)
+            owner for owner in _notes_owners(home_set, vault_root)
             if "/".join(owner.parts) in stored_folders
         )
         out = {owner.token: 0 for owner in owners}
@@ -424,7 +445,7 @@ def _count_notes(
     out: dict[str, int] = {}
     if not notes_dir.is_dir():
         return out
-    owners = _notes_owners(home_set)
+    owners = _notes_owners(home_set, vault_root)
     inclusive = [
         (owner, _count_markdown_pages(notes_dir.joinpath(*owner.parts)))
         for owner in owners
@@ -1091,9 +1112,11 @@ def compute_subindex_writes(
     else:
         sources_counts = dict(sources_counts)
     home_set = homes.load(vault_root)
-    notes_owners = _notes_owners(home_set)
+    notes_owners = _notes_owners(home_set, vault_root)
     notes_folders = stored_folders.get(notes_dir)
-    notes_counts = _count_notes(notes_dir, home_set=home_set, stored_folders=notes_folders)
+    notes_counts = _count_notes(
+        notes_dir, home_set=home_set, stored_folders=notes_folders, vault_root=vault_root
+    )
     entities_counts = _count_entities(
         entities_dir, registry=entity_registry, stored_folders=stored_folders.get(entities_dir)
     )
