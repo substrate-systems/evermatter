@@ -48,6 +48,10 @@
 - [x] 7.5 Proof: on a disposable vault with its own state root, a note save started while a 512 MiB resumable upload commits returns without waiting for it and with no `MUTATION_BUSY`, the bytes read and written under the hold grow by at most 8 MiB from 16 MiB to 512 MiB, and the `upload_preserve` hold at 512 MiB is at most 2.5 times the hold at 16 MiB (a wall-clock bound loose enough for fsync noise). Guard tests: a stage edited after staging publishes nothing; a destination that appears before the commit keeps its existing file; a stage left by a killed process is swept at the next start while another process's live stage stays.
 - [ ] 7.6 After the release is live, the personal service's log shows `upload_preserve` holds with a p95 of at most 2 s and no growth with file size, and the refusal journal shows no `MUTATION_BUSY` caused by an upload commit.
 
-## 8. Closure
+## 8. A duplicate lookup and an offload batch's census hold the boundary only briefly
 
-- [ ] 8.1 Archive this change with `openspec archive` once tasks 1–7 are merged and 5.5, 6.7 and 7.6 hold on the live service, and run `openspec validate --all --strict` before and after.
+- [x] 8.1 A duplicate lookup under a door's boundary applies again, by path, only the pages whose payload commit failed, and does not reconcile or rebuild the whole lexical index; a page whose file has still not landed leaves the retry set, while a page that is on disk but cannot be read, or a commit probe that fails on a filesystem error, keeps its pages in the set and the lookup answers unavailable, never an empty match. An offload batch counts the vault's owner references with no boundary held and confirms the count under its short hold by the commit generation read before the walk; a changed or unreadable generation, or a pointer another batch published, returns the member to its queue (`MEDIA_STORE_BUSY`, no attempt spent). A direct offload still counts under its own hold. Proof: a lookup after a failed payload commit finds that page with the whole reconcile forbidden; a write that arrives while an offload batch counts takes the boundary within `BATCH_HOLD_SECONDS`, the overlapped member returns to the queue with nothing published, and its next try publishes.
+
+## 9. Closure
+
+- [ ] 9.1 Archive this change with `openspec archive` once tasks 1–8 are merged and 5.5, 6.7 and 7.6 hold on the live service, and run `openspec validate --all --strict` before and after.
