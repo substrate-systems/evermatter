@@ -10,7 +10,9 @@ A decisive reference is a vault-relative page path (or an ``exomem://memory/<uui
 carries page content holds it: a task-context lead, a position or stance item, a turn-slice item, or a
 working-set anchor, unit, current-state or recent-context item. "Linked" (tier B) means it is a link
 target of a served lead, a pointer or a related page: the packet names it but serves none of its text. For a record key, tier A is any served row of the collection, and tier B is the collection's
-manifest page, served as a lead or linked from one. "Found" means search's top 10 holds the page (for a
+manifest page, served as a lead or linked from one. A record key written as ``{"ref": ..., "collection_id": ...,
+"item_key": ...}`` names its row: tier A is then that row served, and a served sibling row is tier B, because a
+packet that shows a collection's newest rows has not served the row the answer needs. "Found" means search's top 10 holds the page (for a
 record key, the manifest page or a row of the collection).
 
 Isolation. The capture sets the vault, state, log and config locations under the private directory
@@ -693,6 +695,7 @@ class Served:
     stances: set[str] = field(default_factory=set)  # items of the other content blocks
     linked: set[str] = field(default_factory=set)  # link targets of served leads, pointers, related pages
     rows: set[str] = field(default_factory=set)  # collections with a served row, in any block
+    row_keys: set[tuple[str, str]] = field(default_factory=set)  # (collection id, item key) of each served row
     linked_rows: set[str] = field(default_factory=set)
 
     @property
@@ -710,21 +713,24 @@ def _first_page(item: Mapping[str, Any], resolver: Resolver) -> str | None:
     return None
 
 
-def _rows_in(value: Any, resolver: Resolver, found: set[str]) -> None:
-    """Collections of every row reference in a block, except those a lead merely links to."""
+def _rows_in(value: Any, served: Served) -> None:
+    """Every row reference in a block, except those a lead merely links to: its collection and its item key."""
+    from exomem import structured_collections
+
     if isinstance(value, dict):
         for key, item in value.items():
             if key == "links":
                 continue
             if isinstance(item, str):
-                collection = resolver.row(item)
-                if collection is not None:
-                    found.add(collection)
+                parsed = structured_collections.parse_row_ref(item)
+                if parsed is not None:
+                    served.rows.add(parsed[1])
+                    served.row_keys.add((parsed[1], parsed[2]))
             else:
-                _rows_in(item, resolver, found)
+                _rows_in(item, served)
     elif isinstance(value, list):
         for item in value:
-            _rows_in(item, resolver, found)
+            _rows_in(item, served)
 
 
 def _block_items(block: Any) -> list[Mapping[str, Any]]:
@@ -759,7 +765,7 @@ def served_by(packet: Any, resolver: Resolver) -> Served:
                 page = _first_page(item, resolver)
                 if page is not None:
                     into.add(page)
-    _rows_in(packet, resolver, served.rows)
+    _rows_in(packet, served)
     return served
 
 
@@ -772,6 +778,7 @@ class Reference:
     collections: tuple[str, ...] = ()
     unmapped: bool = False
     record_key: bool = False
+    item_key: str | None = None  # the decisive row, when the case names it
 
 
 def decisive(case: Mapping[str, Any], resolver: Resolver) -> list[Reference]:
@@ -786,7 +793,11 @@ def decisive(case: Mapping[str, Any], resolver: Resolver) -> list[Reference]:
             ids = resolver.titles.get(
                 vault_module.title_key(unicodedata.normalize("NFC", title)), ()
             )
-            out.append(Reference(text, collections=ids, unmapped=not ids, record_key=True))
+            row = raw.get("item_key") if isinstance(raw, Mapping) else None
+            if isinstance(row, str) and isinstance(raw.get("collection_id"), str):
+                ids = (raw["collection_id"],)
+            out.append(Reference(text, collections=ids, unmapped=not ids, record_key=True,
+                                 item_key=row if isinstance(row, str) else None))
         else:
             page = resolver.page(text)
             out.append(Reference(text, page=page, unmapped=page is None))
@@ -798,11 +809,15 @@ def tiers(reference: Reference, served: Served, resolver: Resolver) -> tuple[boo
     if reference.page is not None:
         a = reference.page in served.served
         return a, a or reference.page in served.linked
-    a = any(cid in served.rows for cid in reference.collections)
+    sibling = any(cid in served.rows for cid in reference.collections)
+    if reference.item_key is None:
+        a, sibling = sibling, False
+    else:
+        a = any((cid, reference.item_key) in served.row_keys for cid in reference.collections)
     manifests = {
         resolver.manifests[cid] for cid in reference.collections if cid in resolver.manifests
     }
-    b = bool(manifests & (served.linked | set(served.leads)))
+    b = sibling or bool(manifests & (served.linked | set(served.leads)))
     return a, a or b
 
 
