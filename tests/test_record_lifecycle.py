@@ -487,7 +487,7 @@ def test_lifecycle_hidden_manifest_matches_missing_without_reading_bytes(
     monkeypatch.setattr(
         records.record_governance,
         "full_release_filter",
-        lambda _root: lambda path: path != denied,
+        lambda _root, **_: lambda path: path != denied,
     )
 
     def deny_hidden_read(root: Path, path: str):
@@ -520,7 +520,7 @@ def test_lifecycle_refuses_mixed_release_and_hidden_proposed_reference_content_s
     monkeypatch.setattr(
         records.record_governance,
         "full_release_filter",
-        lambda root: lambda path: original_filter(root)(path) and path != hidden_path,
+        lambda root, **kw: lambda path: original_filter(root, **kw)(path) and path != hidden_path,
     )
 
     with pytest.raises(collections.CollectionError) as mixed:

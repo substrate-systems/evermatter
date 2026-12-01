@@ -55,12 +55,6 @@ class MembershipUnresolved(Exception):
     """
 
 
-class PageUnparseable(MembershipUnresolved):
-    """A page whose own bytes a reader refuses: they cannot be read, do not decode, or fail the strict
-    frontmatter parse. Nothing in them can place the page, and a reader releases nothing from them.
-    """
-
-
 @dataclass(frozen=True)
 class MembershipOutcome:
     """Non-Markdown membership with the proven scopes retained on an unresolved read."""
@@ -544,9 +538,6 @@ def evaluate_path_only(
                 identity = None
             if identity is not None and identity.kind == "directory":
                 return MembershipOutcome("classified", frozenset(matched))  # a directory never takes the residual scope
-        elif proposed_companion is None and _is_directory(vault_root, rel_path):
-            # A directory holds no metadata that a semantic selector could match, so its path alone places it.
-            return MembershipOutcome("classified", frozenset(matched))
         try:
             companion = proposed_companion if proposed_companion is not None else companions.classify(vault_root, rel_path, artifact_copy=artifact_copy)
         except companions.CompanionClassificationError as error:
