@@ -139,14 +139,17 @@ HOLD_BUDGET_SECONDS = 0.25
 
 
 @contextmanager
-def _holding_boundary(root: Path, operation: str) -> Iterator[None]:
+def _holding_boundary(
+    root: Path, operation: str, *, holder_kind: str = "background", request_id: str | None = None
+) -> Iterator[mutation_lock.VaultMutationCoordinator]:
     """Hold the vault mutation guard on the store thread for one unit of bookkeeping, or raise
-    ``BoundaryBusy`` having waited for nothing.
+    ``BoundaryBusy`` having waited for nothing. Yields the boundary.
 
     Bookkeeping is background work. It never waits here, because a wait on the store thread holds
     back every store request queued behind it, and it goes after an interactive writer that waits
     (``waiter_count``). The guard re-enters the zero-wait hold, so it adds writer authority and the
-    commit generation bump that every store mutation takes.
+    commit generation bump that every store mutation takes. A maintenance job's hold names the job
+    as its holder (``holder_kind`` and ``request_id``, see ``maintenance_jobs.in_hold``).
     """
     from ..writer_lease import active_manager
 
@@ -154,11 +157,13 @@ def _holding_boundary(root: Path, operation: str) -> Iterator[None]:
     mutation = manager._mutation_coordinator_for(root)
     if mutation.waiter_count():
         raise BoundaryBusy(f"{operation}: a writer waits for the vault boundary")
-    with mutation.try_hold(operation=operation, holder_kind="background") as held:
+    with mutation.try_hold(request_id=request_id, operation=operation, holder_kind=holder_kind) as held:
         if not held:
             raise BoundaryBusy(f"{operation}: another holder has the vault boundary")
-        with manager.mutation_guard(root, operation=operation, holder_kind="background"):
-            yield
+        with manager.mutation_guard(
+            root, request_id=request_id, operation=operation, holder_kind=holder_kind
+        ) as boundary:
+            yield boundary
 
 
 @dataclass(frozen=True, slots=True)

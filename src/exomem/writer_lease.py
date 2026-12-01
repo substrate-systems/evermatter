@@ -7495,13 +7495,11 @@ class LeaseManager:
         # A maintenance job's start only claims a row and launches a thread, and its
         # cancel only flags one; neither touches the vault. A job's own dispatch
         # (`plan_id` and `dry_run=False`) holds the boundary in short holds in its leaf
-        # (`maintenance_jobs.chunk_hold`), so a job can start while another writer holds
+        # (`maintenance_jobs.in_hold`), so a job can start while another writer holds
         # the boundary. `EXOMEM_WIDE_MUTATION_BOUNDARY` widens a job start and dispatch like
         # every other narrow row. It never widens a cancel: that must stay able to stop a
         # job that holds the wide boundary, so it needs no switch to be safe.
-        narrow_maintenance_job_cancel = (
-            command.name == "maintain_memory" and kwargs.get("mode") == maintenance_jobs.MODE_CANCEL
-        )
+        narrow_maintenance_job_cancel = command.name == "maintain_memory" and maintenance_jobs.is_job_cancel(kwargs)
         narrow_maintenance_job = (
             command.name == "maintain_memory"
             and maintenance_jobs.is_job_write(kwargs)
@@ -9536,6 +9534,12 @@ def _collection_store_thread(func):
 
             current = request_server()
             if current is not None and current.root == Path(injected[0]).resolve():
+                return func(command, *injected, **kwargs)
+            from . import maintenance_jobs
+
+            if command.name == "maintain_memory" and maintenance_jobs.is_job_cancel(kwargs):
+                # A cancel flags the job's row and its stop signal, and writes no page. On the store
+                # thread it would wait behind a hold of the job that it stops.
                 return func(command, *injected, **kwargs)
 
             import_request = kwargs.get("import_request")

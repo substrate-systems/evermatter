@@ -9217,6 +9217,8 @@ def owner_only_aggregate(
     refused as under a policy. For the owner and for a call no surface bound,
     this is `None` and the aggregate is served as before. A bound preview must
     prove every owned artifact current and fully released before aggregating.
+    A maintenance job's committing leaf runs beside the store thread, with no
+    writer bound: it asks that thread for the same proof.
 
     What it prevents: counts, findings and denominators that move with pages
     the caller may not see. When it fires wrongly a restricted caller,
@@ -9226,6 +9228,14 @@ def owner_only_aggregate(
         checkpoint()
     who = principal if principal is not None else current_principal()
     writer = bound_writer(vault_root)
+    if writer is None:
+        from .. import maintenance_jobs
+
+        beside = maintenance_jobs.leaf_beside_store_thread(vault_root)
+        if beside is not None:
+            # Only the store thread's bound writer proves the views below: the check visits that thread as one request.
+            return maintenance_jobs.on_store_thread(beside, lambda: owner_only_aggregate(
+                vault_root, principal=principal, raw_admitted=raw_admitted, checkpoint=checkpoint))
     if writer is not None and (who is None or (raw_protection.is_owner(who) and unrestricted_content_access(vault_root, who))):
         from ..collection_store import authority, ownership
 

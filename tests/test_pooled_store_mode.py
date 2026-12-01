@@ -204,11 +204,14 @@ def test_an_original_evicted_in_trash_before_pooling_recovers_by_its_trash_path_
     assert not original_pool.object_path(vault, hashlib.sha256(ORIGINAL_BYTES).hexdigest()).exists()
 
 
+@pytest.mark.parametrize("beside", [False, True], ids=["on the store thread", "beside the store thread"])
 def test_a_store_mode_conversion_drops_the_binary_record_of_the_file_it_retires(
-    vault, stored_original, original_thread, monkeypatch  # noqa: F811 - the store-mode suite's fixtures
+    vault, stored_original, original_thread, monkeypatch, beside  # noqa: F811 - the store-mode suite's fixtures
 ):
     """A conversion that keeps the record of a file it retired leaves a shape no pooled capture has: a store rollback
-    reads that original as deleted. One that rewrites the page breaks the grants bound to its bytes."""
+    reads that original as deleted. One that rewrites the page breaks the grants bound to its bytes. A maintenance
+    job runs the conversion beside the store thread and sends each hold to it: a hold that retires the file on the
+    job's thread cannot drop the record, which only the store thread writes."""
     rel = stored_original
     page = originals.original_state(vault, rel).sidecar_path.relative_to(vault).as_posix()
     page_before = read.owned_bytes(vault, page)
@@ -219,7 +222,7 @@ def test_a_store_mode_conversion_drops_the_binary_record_of_the_file_it_retires(
         with library_scope():
             return original_conversion.convert(vault, dry_run=False)
 
-    report = on_store_thread(original_thread, convert)
+    report = convert() if beside else on_store_thread(original_thread, convert)
 
     assert report["converted"] == 1
     assert media_state(vault, rel)["binary"] == []

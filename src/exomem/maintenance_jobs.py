@@ -6,9 +6,12 @@ thread claims one job row, starts a daemon thread and returns a handle at once.
 The thread dispatches the real leaf through ``invoke_command`` as the starting
 principal on the internal ``maintenance-job`` surface, so every ordinary check
 still applies. The leaf holds the mutation boundary only in short holds of its
-own (``chunk_hold``): ``commit_pages`` holds it per chunk of pages, and
-``reconcile`` per phase. It reports through ``checkpoint``, ``note`` and
-``record_paths``. A request thread never holds the boundary for a job's work.
+own (``in_hold``): ``commit_pages`` holds it per chunk of pages, and
+``reconcile`` per phase. In a store-mode vault the leaf stays on the job's
+thread and each hold visits the store thread as one request, so the job never
+keeps that thread from other requests. It reports through ``checkpoint``,
+``note`` and ``record_paths``. A request thread never holds the boundary for a
+job's work.
 
 State lives in ``.maintenance-jobs.sqlite`` in the vault's state directory. A
 job belongs to the process that runs it (the idempotency owner identity). A row
@@ -30,16 +33,17 @@ from __future__ import annotations
 import contextvars
 import hashlib
 import json
+import os
 import sqlite3
 import threading
 import time
 import uuid
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
-from contextlib import ExitStack, contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 from . import foreground_priority, request_budget, reserved_paths, state_paths
 from .cli_ops import OpError
@@ -469,6 +473,11 @@ def is_job_write(kwargs: Mapping[str, Any]) -> bool:
         and kwargs.get("plan_id") is not None
         and kwargs.get("dry_run") is False
     )
+
+
+def is_job_cancel(kwargs: Mapping[str, Any]) -> bool:
+    """Whether these arguments ask a job to stop. A cancel flags the job's row and its stop signal; it writes no page."""
+    return kwargs.get("mode") == MODE_CANCEL
 
 
 def is_job_preview(kwargs: Mapping[str, Any]) -> bool:
@@ -1091,6 +1100,36 @@ def _source_preview_error_code(code: str | None) -> str:
     return code if code is not None and code in _SOURCE_PREVIEW_PUBLIC_ERRORS else _SOURCE_PREVIEW_FAILED
 
 
+@contextmanager
+def _beside_store_thread(live: _Live, command: Any, kwargs: Mapping[str, Any]) -> Iterator[None]:
+    """Keep a job's committing dispatch on the job's own thread in a store-mode vault.
+
+    The dispatcher sends a store-mode write to the store thread as one request
+    (``writer_lease._collection_store_thread``). A job's leaf would keep that thread for its whole
+    run: every other request would be refused as busy, and a cancel would wait behind the job that
+    it stops. Under ``request_execution`` the dispatcher runs the leaf on this thread, and each
+    hold of the leaf visits the store thread as one request (``in_hold``). A preview writes
+    nothing and keeps its route. Under ``EXOMEM_WIDE_MUTATION_BOUNDARY`` the dispatch holds the
+    boundary for its whole run, which a hold on another thread could not take, so it keeps its
+    route too.
+    """
+    from .collection_store import runtime as store_runtime
+    from .collection_store.source_dependencies import request_execution
+    from .vault_store import mode as store_mode
+
+    root = Path(live.vault_root).resolve()
+    if (
+        not is_job_write(kwargs)
+        or os.environ.get("EXOMEM_WIDE_MUTATION_BOUNDARY")
+        or not store_mode.store_mode_active(root)
+    ):
+        yield
+        return
+    # Without a service this refuses, as the dispatcher's own route does.
+    with request_execution(store_runtime.route(command.name, root, kwargs, write=True)):
+        yield
+
+
 def _run(
     live: _Live,
     command: Any,
@@ -1115,6 +1154,7 @@ def _run(
             principal_module.invocation_scope(),
             foreground_priority.background_job(),
             foreground_priority.bulk(stop=live.stop),
+            _beside_store_thread(live, command, kwargs),
         ):
             _JOB.set(live)
             # `graph_sync` is an operational field: a job that asks for the compact reply reads it from the
@@ -1141,9 +1181,17 @@ def _run(
         state, error_code = _stopped(live)
         outcome = {}
     except Exception as error:  # noqa: BLE001 - every leaf failure becomes the job's recorded terminal
-        state, error_code, outcome = FAILED, _error_code(error), {"error": _error_record(error)}
+        # Work whose outcome is not known did not fail: it may still run, or it may have committed.
+        state = INTERRUPTED if _outcome_unknown(error) else FAILED
+        error_code, outcome = _error_code(error), {"error": _error_record(error)}
     finally:
         _finish(live, state, error_code, outcome)
+
+
+def _outcome_unknown(error: BaseException) -> bool:
+    """Whether ``error`` says that its work may still run or may have committed (``status: uncertain``)."""
+    details = getattr(error, "details", None)
+    return isinstance(details, Mapping) and details.get("status") == "uncertain"
 
 
 def _error_code(error: BaseException) -> str:
@@ -1412,16 +1460,141 @@ def chunk_hold(vault_root: Path, operation: str, *, stoppable: bool = True) -> I
     boundary.hand_over()
 
 
+_Held = TypeVar("_Held")
+
+
+def in_hold(
+    vault_root: Path, operation: str, body: Callable[[Any], _Held], *, stoppable: bool = True
+) -> _Held:
+    """Run ``body(boundary)`` in one hold of the mutation boundary (``chunk_hold``); return its result.
+
+    Only the store thread writes a store-mode vault's pages, and it serves one request at a time.
+    A job's leaf runs on the job's own thread (``_beside_store_thread``), so in such a vault each
+    hold visits the store thread as one request: every other request waits for one hold at most,
+    never for the job. The store thread takes the boundary for the hold and never waits for it
+    (``projector._holding_boundary``). A busy boundary, a writer that waits for it, or a store
+    thread that did not take the hold in time is another request's turn: nothing of ``body`` ran,
+    and this thread asks again for up to ``BUSY_BUDGET_SECONDS``, with a check for a stop each
+    time. ``body`` opens the connections that it uses, because a connection belongs to the thread
+    that opened it.
+    """
+    from .collection_store import runtime as store_runtime
+    from .vault_store import media as store_media
+
+    root = Path(vault_root).resolve()
+    server = store_runtime._server(root) if store_media.off_store_thread(root) else None
+    if server is None:
+        # File mode, the store thread itself, or a vault that no service serves: the hold is this thread's.
+        with chunk_hold(vault_root, operation, stoppable=stoppable) as boundary:
+            return body(boundary)
+    from . import mutation_lock, writer_lease
+    from .vault_store import projector
+
+    if mutation_lock.current_thread_holds_boundary():
+        raise projector.HopUnderBoundary(
+            f"{operation}: this thread holds a mutation boundary, which the store thread would wait for"
+        )
+    request_id = current_run_id() or writer_lease.active_mutation_request_id()
+    kind = holder_kind()
+    entered = False
+
+    def unit() -> tuple[Any, _Held]:
+        nonlocal entered
+        with projector._holding_boundary(root, operation, holder_kind=kind, request_id=request_id) as boundary:
+            entered = True
+            # The hold may have waited for its turn: a stop that arrived then ends the job unwritten.
+            if stoppable:
+                raise_if_stopped()
+            return boundary, body(boundary)
+
+    boundary, result = _visit_store_thread(server, unit, started=lambda: entered, stoppable=stoppable)
+    # Released on the store thread. A writer that still waits takes the boundary before the next hold.
+    boundary.hand_over()
+    return result
+
+
+def _visit_store_thread(
+    server: Any, unit: Callable[[], _Held], *, started: Callable[[], bool], stoppable: bool,
+    wake_maintenance: bool = True,
+) -> _Held:
+    """Run ``unit`` on the store thread as one request; return its result.
+
+    A busy boundary or a store thread that did not take ``unit`` in time is another request's
+    turn: this thread asks again for up to ``BUSY_BUDGET_SECONDS``, with a check for a stop each
+    time. Once ``started()`` says that ``unit`` began, its failure is its own and is never retried.
+    """
+    from . import mutation_lock
+    from .collection_store.source_dependencies import request_execution, store_unit
+    from .vault_store import media as store_media
+    from .vault_store import projector
+
+    deadline = time.monotonic() + BUSY_BUDGET_SECONDS
+    while True:
+        if stoppable:
+            raise_if_stopped()
+        try:
+            # An accepted unit: the store thread takes it within the mutation timeout or refuses it
+            # unrun, and once taken it runs to its end, however long this thread then waits.
+            with request_execution(server):
+                return store_unit(server, unit, wake_maintenance=wake_maintenance)
+        except (projector.BoundaryBusy, OpError) as busy:
+            if started() or (isinstance(busy, OpError) and busy.code != "COLLECTION_STORE_BUSY"):
+                raise
+            if time.monotonic() >= deadline:
+                raise OpError(
+                    "MUTATION_BUSY",
+                    "other requests kept this vault's store busy for as long as the job could wait",
+                    "Start the job again when the vault is less busy.",
+                    details={
+                        "status": "retryable",
+                        "committed": False,
+                        "retry_after_ms": mutation_lock.dynamic_retry_after_ms(None),
+                    },
+                ) from busy
+        if stoppable:
+            # Returns as BulkCancelled the moment the job is told to stop.
+            foreground_priority.wait_for_retry(store_media.BUSY_POLL_SECONDS)
+        else:
+            time.sleep(store_media.BUSY_POLL_SECONDS)
+
+
+def leaf_beside_store_thread(vault_root: Path) -> Any | None:
+    """The store server beside whose thread this job's committing leaf runs, else ``None``.
+
+    That leaf has no store writer bound (``_beside_store_thread``); a hold of it, on the store
+    thread, has one.
+    """
+    from .collection_store.source_dependencies import request_server
+
+    server = request_server()
+    if _JOB.get() is None or server is None or server.thread is threading.current_thread():
+        return None
+    return server if server.root == Path(vault_root).resolve() else None
+
+
+def on_store_thread(server: Any, check: Callable[[], _Held]) -> _Held:
+    """Run ``check()`` on the store thread as one request of the leaf that runs beside it; return its result.
+
+    For a check that only the store thread's bound writer can make. It takes no mutation boundary
+    and writes nothing, so a busy store thread is always a turn to wait for.
+    """
+    return _visit_store_thread(server, check, started=lambda: False, stoppable=True, wake_maintenance=False)
+
+
 def hold_is_spent(boundary: Any, started: float, slowest: float) -> bool:
     """Whether a hold that has run since `started` ends before its next batch of work.
 
-    A writer waits for the boundary, the job was told to stop, or the next batch, which takes as long as
-    the slowest so far, would run past ``HOLD_SECONDS``. A hold always runs one batch first, so a job
-    always progresses.
+    A writer waits for the boundary, a request waits for the store thread that runs this hold
+    (``in_hold``), the job was told to stop, or the next batch, which takes as long as the slowest so
+    far, would run past ``HOLD_SECONDS``. A hold always runs one batch first, so a job always progresses.
     """
+    from .collection_store.source_dependencies import request_server
+
     live = _JOB.get()
+    visited = request_server()
     return (
         boundary.waiter_count() > 0
+        or (visited is not None and visited.thread is threading.current_thread() and visited.has_queued_requests())
         or (live is not None and live.stop.is_set())
         or time.monotonic() - started + slowest >= HOLD_SECONDS
     )
@@ -1445,21 +1618,28 @@ def apply_in_holds(
     from . import foreground_priority
 
     position = 0
+
+    def hold(boundary: Any) -> bool:
+        """Apply batches until the hold is spent; False once `apply` ended the phase."""
+        nonlocal position
+        started = time.monotonic()
+        slowest = 0.0
+        while position < len(items):
+            chunk = items[position : position + batch]
+            began = time.monotonic()
+            position += len(chunk)
+            if apply(chunk) is False:
+                return False
+            slowest = max(slowest, time.monotonic() - began)
+            if hold_is_spent(boundary, started, slowest):
+                break
+        return True
+
     while position < len(items):
         # A writer that queued behind the last hold takes its turn before this job takes the next.
         foreground_priority.yield_to_foreground()
-        with chunk_hold(vault_root, operation) as boundary:
-            started = time.monotonic()
-            slowest = 0.0
-            while position < len(items):
-                chunk = items[position : position + batch]
-                began = time.monotonic()
-                position += len(chunk)
-                if apply(chunk) is False:
-                    return
-                slowest = max(slowest, time.monotonic() - began)
-                if hold_is_spent(boundary, started, slowest):
-                    break
+        if not in_hold(vault_root, operation, hold):
+            return
 
 
 def commit_pages(
@@ -1525,40 +1705,26 @@ def _commit_chunk(
     unknown: list[str] = []
     failure: BaseException | None = None
 
-    def hold() -> int:
+    def hold(boundary: Any) -> int:
         nonlocal unknown
         reached = 0
-        with chunk_hold(vault_root, operation) as boundary:
-            started = time.monotonic()
-            slowest = 0.0
-            while reached < len(window):
-                batch = window[reached : reached + BATCH_PAGES]
-                began = time.monotonic()
-                unknown = [rel for rel, _, _ in batch]
-                _write_batch(vault_root, batch, rewrite, receipt_value, wrote, moved, commit)
-                unknown = []
-                reached += len(batch)
-                slowest = max(slowest, time.monotonic() - began)
-                if hold_is_spent(boundary, started, slowest):
-                    break
+        started = time.monotonic()
+        slowest = 0.0
+        while reached < len(window):
+            batch = window[reached : reached + BATCH_PAGES]
+            began = time.monotonic()
+            unknown = [rel for rel, _, _ in batch]
+            _write_batch(vault_root, batch, rewrite, receipt_value, wrote, moved, commit)
+            unknown = []
+            reached += len(batch)
+            slowest = max(slowest, time.monotonic() - began)
+            if hold_is_spent(boundary, started, slowest):
+                break
         return reached
 
     try:
-        if commit is None:
-            reached = hold()
-        else:
-            # A store-mode vault commits a page only on its store thread, which takes the boundary for it, so the
-            # whole hold runs there (`holding_boundary`) as this job: its stop flag and run id go with it.
-            from .vault_store import media as store_media
-
-            def hold_as_job() -> int:
-                token = _JOB.set(live)
-                try:
-                    return hold()
-                finally:
-                    _JOB.reset(token)
-
-            reached = store_media.holding_boundary(vault_root, operation, hold_as_job, nullcontext)
+        # A store-mode vault commits a page only on its store thread, so the whole hold runs there (`in_hold`).
+        reached = in_hold(vault_root, operation, hold)
     except BaseException as error:
         failure = error
         raise

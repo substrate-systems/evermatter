@@ -11,6 +11,7 @@ read back from the store's rows, never from the importer's own report.
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import hashlib
 import io
 import logging
@@ -46,7 +47,8 @@ from exomem import (
     recover_from_trash,
     reserved_paths,
 )
-from exomem.collection_store import runtime
+from exomem.collection_store import preview, runtime
+from exomem.collection_store.source_dependencies import StoreUnitOutcome
 from exomem.governance.principal import library_scope
 from exomem.init import init_vault
 from exomem.vault_store import batch, derivation, importer, projector, read, write
@@ -66,7 +68,31 @@ MOVED = f"{NOTES}/moved.png"
 
 def serve_through(monkeypatch, thread):
     """The service's one door to the store thread; a bare test has no running service for it."""
-    door = types.SimpleNamespace(call=lambda work, **_options: thread.run(lambda _writer: work()))
+
+    def call_store_unit(work, **_options):
+        """One unit's result as the store server hands it back; a failure raises from ``run``.
+
+        The unit runs in the caller's context with the store thread's writer bound, as the server runs it.
+        """
+        caller = contextvars.copy_context()
+        results = []
+
+        def unit(_writer):
+            bound = preview._BOUND.get()
+
+            def served():
+                preview._BOUND.set(bound)
+                return work()
+
+            results.append(caller.run(served))
+
+        thread.run(unit)
+        return StoreUnitOutcome(results[0])
+
+    door = types.SimpleNamespace(
+        call=lambda work, **_options: thread.run(lambda _writer: work()), call_store_unit=call_store_unit,
+        thread=thread._thread, has_queued_requests=lambda: False,
+    )
     monkeypatch.setattr(runtime, "_server", lambda _root: door)
 
 
