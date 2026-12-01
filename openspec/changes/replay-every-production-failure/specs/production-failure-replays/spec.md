@@ -16,12 +16,17 @@ The incident runner's case files SHALL be the only home of a real-model replay c
 
 ### Requirement: Every case has a committed admission line
 
-The admission record SHALL key on the case digest: one line of kind regression, open or legacy per admitted digest, and a fix PR adds a `fix` line for the same digest whose model is the admission line's. A line records the arms' commits, client class, model, repeats and per-arm counts; a non-legacy line also carries run id and `results.jsonl` SHA-256. Lines with a dirty counted arm are refused. The runner refuses a case whose digest has no line, except an admission run, which writes it.
+The admission record SHALL key on the case digest: one line of kind regression, open or legacy per admitted digest, and a fix PR adds a `fix` line for the same digest whose model is the admission line's. A line records the arms' commits, client class, model, repeats and per-arm counts, and a non-legacy line also its run id and `results.jsonl` SHA-256. Lines with a dirty counted arm are refused. The runner refuses a case whose digest has no line, except an admission run, which writes it.
 
 #### Scenario: A changed case needs a new admission
 
 - **WHEN** a case's turns, seed or checks change after it was admitted
 - **THEN** its digest changes, and the runner refuses it until a new admission line names the new digest
+
+#### Scenario: A second state line for one digest is refused
+
+- **WHEN** an author appends a new regression, open or legacy line for a digest that already has one
+- **THEN** loading the record fails, so the case keeps one current state
 
 #### Scenario: A fix PR shows its replays
 
@@ -30,17 +35,19 @@ The admission record SHALL key on the case digest: one line of kind regression, 
 
 ### Requirement: Cases are admitted on the current product
 
-A case SHALL be admitted from three repeats on the current product: a `regression` line when it passes on at least two, an `open` line when it fails on at least two, and nothing when two or more units are unknown. A fix PR's line SHALL show the open case failing on at least two of three repeats without the fix and passing on at least two with it. Results on the version live at the incident are notes, not a gate. An existing case SHALL get a legacy line that names the commit that added it.
+A case SHALL be admitted from three repeats on the current product: a `regression` line when it passes on at least two, an `open` line when it fails on at least two, and nothing when two or more units are unknown. A fix PR's line SHALL record the open case failing on at least two of three repeats without the fix and passing on at least two with it. Results on the version live at the incident are notes, not a gate. An existing case SHALL get a legacy line that names the commit that added it.
 
 #### Scenario: A passing case becomes a regression guard
 
 - **WHEN** a case passes on at least two of three repeats on the current product
 - **THEN** it is admitted as `regression`, and a change that breaks it later fails its line
+- **AND** the line records the current state only: it does not show that the case reproduced the incident
 
 #### Scenario: An open case flips with its fix
 
 - **WHEN** a case fails on at least two of three repeats on the current product, and a fix PR later shows it failing without the fix and passing with it
 - **THEN** it is admitted as `open`, and the PR adds a `fix` line for the same digest
+- **AND** the fix line is evidence at three repeats, not proof: close counts are rerun with more repeats
 
 #### Scenario: A general-question guard is an ordinary regression case
 
@@ -58,12 +65,12 @@ Each case file SHALL carry an `incident` line with the failure's date and its me
 
 ### Requirement: The runner plays the client class a failure happened on
 
-The incident runner SHALL offer the two skills-only client classes: the uploaded core skill, and the plugin's skills without hooks. In both, the server serves no instructions over either transport, the tools are deferred behind a tool search, and the served surface is claude.ai. A case SHALL name its client class.
+The incident runner SHALL offer the two skills-only client classes: the uploaded core skill, and the plugin's skills without hooks. In both, the server serves no instructions over either transport, the tools are deferred behind a tool search, and the served surface is claude.ai. A skills-only session SHALL get no project `CLAUDE.md` and no learning instruction. A case names its client class; a case that names none runs on the `claude` actor.
 
 #### Scenario: A claude.ai incident replays on its own client class
 
 - **WHEN** a case from a claude.ai conversation runs on the uploaded-skill client class over HTTP
-- **THEN** the agent sees the core skill and a deferred tool list, no server instructions, and the claude.ai surface
+- **THEN** the agent sees the core skill and a deferred tool list, no server instructions, and the claude.ai surface, with no project `CLAUDE.md` in its working directory
 
 ### Requirement: Checks read what was surfaced, when, and what changed
 
@@ -91,7 +98,7 @@ A case SHALL require that a named page is surfaced by a read during a named turn
 
 ### Requirement: A case declares its retrieval condition
 
-A case SHALL declare whether the server serves semantic search, and the case digest SHALL cover that declaration.
+A case that needs semantic search SHALL declare it, and without the declaration the server serves none. The case digest SHALL cover that declaration.
 
 #### Scenario: A semantic-search case builds its index
 

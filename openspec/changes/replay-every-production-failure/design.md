@@ -55,9 +55,9 @@ The admission record is a committed JSON-lines file beside the runner (`admissio
 - the per-arm passed, failed and unknown counts;
 - for a non-legacy line, the run id — the run root's directory name — and the SHA-256 of the run's `results.jsonl`.
 
-An admission run is the one run that may play a case with no matching line, on the one arm that is the current product. It prints, per case, the line its counts decide, or reports the case not admitted, and the author commits the line. A case is admitted on the current product, not the version that was live at the incident: the set measures the current state, and a rollback to an incident's version is not how this product moves. Every other run refuses a case whose digest has no line, so a case cannot change without a new admission. The record keys on the digest: one line of kind regression, open or legacy per admitted digest, and a fix line for the same digest. A line whose counted arms include a dirty arm is refused, because a dirty checkout proves nothing about its commit. A seed directory shared by several cases is part of each case's digest, so editing it needs an admission run for each of those cases. A fix PR shows its replays in its diff: it adds the line with the counts on the arm without the fix and on the fix arm. The run root itself stays local, under `/var/tmp`.
+An admission run is the one run that may play a case with no matching line, on the one arm that is the current product. It prints, per case, the line its counts decide, or reports the case not admitted, and the author commits the line. A case is admitted on the current product, not the version that was live at the incident: the set measures the current state, and a rollback to an incident's version is not how this product moves. Every other run refuses a case whose digest has no line, so a case cannot change without a new admission. The record keys on the digest: one line of kind regression, open or legacy per admitted digest, and a fix line for the same digest. A line whose counted arms include a dirty arm is refused, because a dirty checkout proves nothing about its commit. A seed directory shared by several cases is part of each case's digest, so editing it needs an admission run for each of those cases. A fix PR shows its replays in its diff: it adds the line with the counts on the arm without the fix and on the fix arm. The line records the product commit; the commit that adds the line fixes the runner and case revision that produced it. To re-admit an unchanged digest, for example after a runner fix, the author replaces its line. The run root stays local, so its run id and results hash let the author recheck the counts, not a reviewer.
 
-Two passes of at least three repeats admit a `regression` case; two failures admit a known-`open` one, and two or more unknowns admit nothing. Agent failures are random, so a rule of every repeat would refuse most real intermittent failures. A fix PR's line must show the open case failing on at least two of three repeats without the fix and passing with it, on the admission line's model. Where the counts are close, the README's rule applies: rerun with more repeats before the merge.
+Two passes of at least three repeats admit a `regression` case; two failures admit a known-`open` one, and two or more unknowns admit nothing. Agent failures are random, so a rule of every repeat would refuse most real intermittent failures. A fix PR's line must show the open case failing on at least two of three repeats without the fix and passing with it, on the admission line's model. At three repeats a fix line is evidence, not proof: a case that passes half the time on both arms meets it about one time in four. Where the counts are close, the README's rule applies: rerun with more repeats before the merge. A guard admitted on two of three passes can fail a later one-repeat run; that failure is rerun with more repeats before it is read as a regression.
 
 A case that checks a fix does not over-correct, for example that a general question gets no lookup, is an ordinary regression case. The cases that predate this change (35 when it was designed, 51 when it merged) get legacy lines that name the commit that added them, because nobody recorded their pre-fix arms.
 
@@ -65,7 +65,7 @@ A case that checks a fix does not over-correct, for example that a general quest
 
 The repository is public. A real incident holds a person's turns and facts about their life and the people around them. The privacy gate checks the shape of a file, not its meaning, so it cannot catch a paraphrase. The defence is the authoring process. A lane that never saw the original turns writes each case from the `incident` mechanism alone. The lane invents the people, places, numbers and life facts. The operator's incident record names the case id, and the link stays in the vault.
 
-A rewrite can lose the mechanism, and the record shows it: a rewrite that still fails on the current product is `open`, and one that passes is `regression`.
+A rewrite can lose the mechanism, and an admission line cannot show it: a passing rewrite looks the same as a fixed incident. Only a fix line, which shows the case failing without its fix, ties a case to its mechanism.
 
 ## Client classes
 
@@ -74,9 +74,9 @@ The runner's actors are `claude`, `claude-hookless` and `openai`. The session-cl
 - `deferred-skill` serves the core skill as an uploaded skill.
 - `plugin-skills` serves the plugin's skills.
 
-In both modes the server serves no instructions, the tools are deferred behind a tool search, and the surface is claude.ai. A claude.ai incident with an uploaded skill replays on `deferred-skill`. The 2026-11-27 proofs ran on `plugin-skills`, so their ported cases are admitted again on the class that each incident happened on.
+In both modes the server serves no instructions, the tools are deferred behind a tool search, and the surface is claude.ai. The session gets no project `CLAUDE.md` and no learning instruction, because a chat app has none. A claude.ai incident with an uploaded skill replays on `deferred-skill`. The 2026-11-27 proofs ran on `plugin-skills`, so their ported cases are admitted again on the class that each incident happened on: `deferred-skill` for all 20 ported cases. `plugin-skills` ships with no case yet.
 
-The session-close engine serves no instructions by patching a module global in a stdio launcher. The runner's store cases use its HTTP loopback. So the launcher becomes one module that both engines import, and it serves no instructions on both transports. The surface stays a run variable, recorded per unit, because it changes what a recall returns.
+The session-close engine serves no instructions by patching a module global in a stdio launcher. The runner's store cases use its HTTP loopback. So the launcher becomes one module that both engines import, and it serves no instructions on both transports. For the coding-client actors the surface stays a run variable, recorded per unit, because it changes what a recall returns.
 
 ## Maintained tools checked
 
@@ -102,13 +102,13 @@ A change replays the cases it can reach, under the eval-loop's selection, failur
 
 The targeted cases need three repeats on both arms, because the admission line shows at least two of three failing without the fix and at least two of three passing with it. A case that differs between the arms on one repeat is rerun with more repeats before the merge. The release run plays the whole set once on the release candidate, and reruns its failures.
 
-A run's size is its session count, and its cost follows from the model and the client class. These are the typical sizes:
+A run's size is its unit count: one case on one arm for one repeat. Its cost follows from the model, the client class and the turns: a multi-turn unit plays one session per turn plus the judge, so a ported case costs more per unit than a single-turn one. These are the typical sizes:
 
-| Run | Sessions |
+| Run | Units |
 |---|---|
 | A fix with three targeted cases and no text change | 18 |
 | A change to the shipped skills, which nearly every case loads, plus three targeted cases | about 160 |
-| A change to one workflow skill that only some client classes load, plus three targeted cases | about 68 |
+| A change to one workflow skill that only some client classes load, plus three targeted cases | about 120 |
 | A model or judge change, every case on two arms | 142 |
 | The release run | 71 |
 

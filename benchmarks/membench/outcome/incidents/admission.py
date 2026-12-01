@@ -156,6 +156,18 @@ def load_admissions(path: Path = ADMISSIONS_FILE, case_ids: set[str] | None = No
         )
         _require(line, line.get("run") in ("admission", "fix"), "run is 'admission' or 'fix'")
         lines.append(line)
+    # One state or legacy line per digest: a second one would leave the case's current state ambiguous.
+    seen: set[str] = set()
+    for line in lines:
+        if line["run"] == "admission":
+            _require(line, line["digest"] not in seen, "a second admission line for the same digest")
+            seen.add(line["digest"])
+        if line.get("kind") != "legacy":
+            _require(
+                line,
+                bool(line.get("run_id") and line.get("results_sha256")),
+                "a measured line names its run id and results SHA-256",
+            )
     admitted = {
         line["digest"]: line.get("model") for line in lines if line["run"] == "admission"
     }

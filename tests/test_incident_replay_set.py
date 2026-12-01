@@ -302,6 +302,17 @@ def test_admission_line_rules() -> None:
     assert admission.check_line(_line("legacy", commit="abc123"), ids, {}) is None
 
 
+def test_a_second_admission_line_for_one_digest_is_refused(tmp_path: Path) -> None:
+    # A re-admission appended without removing the old line would leave two states for one case.
+    record = tmp_path / "admissions.jsonl"
+    legacy = json.dumps(_line("legacy", commit="abc123"))
+    record.write_text(legacy + "\n")
+    assert len(admission.load_admissions(record, {"c"})) == 1
+    record.write_text(legacy + "\n" + json.dumps(_line("regression", arms={"main": {"passed": 3}}, run_id="r", results_sha256="s")) + "\n")
+    with pytest.raises(SystemExit, match="second admission line"):
+        admission.load_admissions(record, {"c"})
+
+
 def test_a_fix_run_on_a_different_model_is_refused_before_sessions(
     monkeypatch, tmp_path: Path
 ) -> None:

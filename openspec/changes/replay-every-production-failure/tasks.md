@@ -18,11 +18,11 @@
 
 ## 3. Port
 
-- [x] 3.1 Port the 17 external incident cases and the two held-out follow-up cases. A lane that never saw the original turns or seeds writes each case and its seed vault from the mechanism alone, keeping any wording the mechanism depends on.
+- [x] 3.1 Port the 17 external incident cases, the two held-out follow-up cases and the 2026-11-29 audit case. A lane that never saw the original turns or seeds writes each case and its seed vault from the mechanism alone, keeping any wording the mechanism depends on.
 - [x] 3.2 Admit each ported case on current main with three repeats on the client class its incident happened on, as regression or open. Runs replay-set-state-S2a to replay-set-state-S2d.
 - [x] 3.3 Retire the four out-of-repository scorers for incident cases.
 
 ## 4. Proof and closure
 
-- [ ] 4.1 Run the three 2026-11-27 recall cases on the arm before and after the merged fix with three repeats. Each check that the fix targets fails before and passes after; the open second later-turn lookup still fails and stays reported; each guard passes on both arms.
+- [ ] 4.1 Run the later-claims recall case that the 2026-11-27 fix targeted (`later-claims-mid-thread-with-a-borderline-score-and-two-untested-assertions`) and its two general-question guards (`later-general-garden-frost-rule-applies-and-theory-stays-general`, `later-general-home-quotes-rule-applies-and-theory-stays-general`) on the arm before and after the merged fix with three repeats. Each check that the fix targets fails before and passes after; each guard passes on both arms. A case that does not fail without the fix gets no fix line and is reported as such.
 - [ ] 4.2 Synchronize and archive after merge, with the strict gate before and after.
