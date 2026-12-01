@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar, Token
 from dataclasses import dataclass
@@ -17,7 +17,7 @@ class PendingWitness:
     vault_root: Path
     path: Path
     content: str
-    finalize: Callable[[list[Any], str], str | None] | None = None
+    finalize: Callable[[list[Any], str, Mapping[str, str]], str | None] | None = None
     ready: bool = False
     consumed: bool = False
     native_core: tuple[str, ...] | None = None
@@ -35,7 +35,7 @@ def atomic_witness(
     path: Path,
     content: str,
     *,
-    finalize: Callable[[list[Any], str], str | None] | None = None,
+    finalize: Callable[[list[Any], str, Mapping[str, str]], str | None] | None = None,
     before_publication: Callable[[], None] | None = None,
 ) -> Iterator[PendingWitness]:
     state = PendingWitness(
@@ -76,13 +76,23 @@ def augment_batch(
     *,
     vault_root: Path | None,
     planned_write: Callable[..., Any],
+    landed: Mapping[str, str] | None = None,
 ) -> tuple[list[Any], PendingWitness | None]:
+    """Add the pending witness to a leaf's batch, once its finalizer says the effect stands.
+
+    ``landed`` maps a path to the hash of the bytes that the same commit lands there without a
+    planned write (a store-mode page move). The finalizer reads it; the batch never commits it.
+    """
     state = pending_for(vault_root)
     if state is None:
         return writes, None
     if any(Path(write.path) == state.path for write in writes):
         raise RuntimeError("curation witness target collides with a leaf write")
-    content = state.finalize(writes, state.content) if state.finalize is not None else state.content
+    content = (
+        state.finalize(writes, state.content, landed or {})
+        if state.finalize is not None
+        else state.content
+    )
     if content is None and not state.ready:
         return writes, None
     content = state.content if content is None else content
