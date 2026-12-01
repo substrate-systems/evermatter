@@ -226,3 +226,48 @@ def test_a_snapshot_read_borrows_nothing_that_a_sourced_append_needs(service, mo
     reply = call(root, "record_memory", **QUERY)
 
     assert reply["rows"] and borrowed == [{}], "a store read in flight borrowed the store"
+
+
+def test_a_move_of_the_lease_during_a_read_answers_retryable_busy(service, monkeypatch):
+    """The read decided, then the lease began to move: the owner is told to repeat the read, not that ownership failed."""
+    from exomem import request_budget
+
+    root, manager, server = service.root, service.manager, runtime._server(service.root)
+    admit = server.runtime._admit
+
+    def admit_then_move(token, *, reads=False):
+        admit(token, reads=reads)
+        check = request_budget.store_read_checkpoint()
+        if check is not None and check.wait_for_store_read_slot:  # the release stage of a read
+            with manager._lock:
+                manager._store_handoff = manager._store_lease_moving = True
+
+    monkeypatch.setattr(server.runtime, "_admit", admit_then_move)
+    try:
+        with pytest.raises(OpError) as refused:
+            call(root, "record_memory", **QUERY)
+    finally:
+        with manager._lock:
+            manager._store_handoff = manager._store_lease_moving = False
+    assert refused.value.code == "COLLECTION_STORE_BUSY"
+    assert refused.value.details["status"] == "retryable" and refused.value.details["committed"] is False
+
+
+def test_a_read_that_reruns_beside_the_store_spends_one_row_visit_allowance(service, monkeypatch):
+    """A packed read that keeps failing falls back to the whole-collection read: both attempts charge one allowance."""
+    from exomem.query_engine import packed
+    from exomem.query_engine import runtime as query_runtime
+
+    root = service.root
+    expected = call(root, "record_memory", **QUERY)
+
+    def one_overwide_packet(database, *_args, **_kwargs):
+        database.execute("SELECT hex(zeroblob(524289))").fetchone()  # SQLite rejects the packed result
+
+    with monkeypatch.context() as bounded:
+        bounded.setattr(packed, "rows", one_overwide_packet)
+        assert call(root, "record_memory", **QUERY)["rows"] == expected["rows"], "the rerun answers within the allowance"
+        bounded.setitem(query_runtime.PROFILES["records"], "max_row_visits", 1)
+        with pytest.raises(OpError) as spent:
+            call(root, "record_memory", **QUERY)
+    assert spent.value.code in {"QUERY_COST_LIMIT", "QUERY_TIMEOUT"}

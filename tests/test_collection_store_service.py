@@ -1849,7 +1849,7 @@ def test_a_records_query_reads_the_last_commit_while_the_store_thread_is_busy(se
                     handoff_during_authority = False
                     with service.manager._lock:
                         service.manager._store_handoff = service.manager._store_lease_moving = False
-                assert stale_authority.value.code == "COLLECTION_STORE_UNAVAILABLE"
+                assert stale_authority.value.code == "COLLECTION_STORE_BUSY"
                 assert len(recorded_releases) == 2
                 expired = query_runtime.Deadline.expired
 

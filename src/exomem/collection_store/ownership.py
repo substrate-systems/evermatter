@@ -475,6 +475,7 @@ class ReadScope:
         from .preview import bound_writer, production_bound
 
         check = self.records_snapshot.release_checkpoint() if self.records_snapshot is not None else None
+        refusal = unavailable()
         try:
             # A lend starts with no transaction, and fresh placement bypasses the body's resolution memo,
             # so neither this proof nor the body's WAL snapshot is reused. The binding changes only under the
@@ -495,8 +496,10 @@ class ReadScope:
         except request_budget.ReadBudgetExhausted:
             if check is None:
                 raise
-        except Exception:  # noqa: BLE001 - an unresolved final binding cannot release the earlier payload
-            pass
+        except Exception as error:  # noqa: BLE001 - an unresolved final binding cannot release the earlier payload
+            # A move of the lease is its own retryable refusal; any other failure leaves the binding unproved.
+            if getattr(error, "code", None) == "COLLECTION_STORE_BUSY":
+                refusal = error
         writer = bound_writer(self.root)
         if writer is not None:
             # A projection decision kept in this scope rests on the binding that it could not prove again.
@@ -506,7 +509,7 @@ class ReadScope:
         collector = egress._collector()
         if collector is not None:
             collector.discard_release_outcomes()
-        raise unavailable()
+        raise refusal
 
 
 @contextmanager

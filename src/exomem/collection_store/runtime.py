@@ -2049,12 +2049,24 @@ class StoreServer:
                     return (manager._fencing_token == token and not manager._stop.is_set()
                             and not manager._store_closed and not manager._store_lease_moving)
 
+            def lease_moved():
+                return connection.busy(
+                    "the store's writer lease moved while this read ran; send the same read again shortly")
+
             def verify_query_authority():
+                # A move of the lease ends the read as retryable busy, as the wait for admission does (design D8).
                 capability.require_not_disabled(self.root)
                 if not current_query_writer():
-                    return False
-                runtime._admit(token, reads=True)
-                return current_query_writer()
+                    raise lease_moved()
+                try:
+                    runtime._admit(token, reads=True)
+                except OpError as error:
+                    if error.code != "WRITER_FENCED":
+                        raise
+                    raise lease_moved() from None
+                if not current_query_writer():
+                    raise lease_moved()
+                return True
 
             def verify_release_writer():
                 # The snapshot must be of the store this read was routed to, not of one that replaced it at the path.
