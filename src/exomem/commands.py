@@ -7627,13 +7627,17 @@ def op_activate_context(
                                 upkeep_module.for_packet(vault_root, packet, session=session, after_release=deliveries)
                             # Also outside the cache: each resolved anchor page's sensed status.
                             sensed_model.for_packet(vault_root, packet)
-                            # The citations are decided under the purpose the request declared, as its leads were.
-                            with principal_module.declared_purpose_scope(purpose):
-                                # After the ledger entry, which serves a collection's sums, and the notices: the rows
-                                # then take what room is left, before the leads' citations.
-                                with call_spans_module.span(records_digest.SPAN):
-                                    records_digest.for_packet(vault_root, packet, store_reads)
-                                _cite_packet_leads(vault_root, packet, listed)
+                            # After the ledger entry, which serves a collection's sums, and the notices: the rows
+                            # then take what room is left, before the leads' citations.
+                            with principal_module.declared_purpose_scope(purpose), call_spans_module.span(
+                                records_digest.SPAN
+                            ):
+                                records_digest.for_packet(vault_root, packet, store_reads)
+                        # Outside the shared snapshot, which holds one of the two reader slots: the citation read opens
+                        # its own, and the agent's own query keeps the other. Decided under the purpose the request
+                        # declared, as its leads were.
+                        with principal_module.declared_purpose_scope(purpose):
+                            _cite_packet_leads(vault_root, packet, listed)
                         from . import due_state as due_state_module
 
                         # Guarded material supplies relevance; the agent decides whether to raise it.
