@@ -6,8 +6,8 @@ which route a case takes today and the exit that keeps it off the snapshot route
 a shape flips its row, and a stage that forgets one fails here. Invented names only.
 
 No case exists yet for a curation preview, curation status and work items, episode coverage, or the owner's
-exits inside a query (`projected_links`, `link_index_borrow`, `uniform_release_unproved`, `whole_collection_read`):
-tasks 2.3 and 2.4 of the change still list them as open.
+exits inside a query that no fixture here reaches (`link_index_borrow`, `uniform_release_unproved`,
+`whole_collection_read`): tasks 2.3 and 2.4 of the change still list them as open.
 """
 
 from __future__ import annotations
@@ -22,6 +22,8 @@ from test_collection_store_summary import sqlite_text
 from test_collection_store_writer import manifest_path, manifest_text
 from test_records_reads_last_commit import hold_a_candidate, with_spans
 
+from exomem import memory_refs
+
 
 @dataclass(frozen=True)
 class Shape:
@@ -32,6 +34,8 @@ class Shape:
     exit: str | None
     #: What a stage that moves the shape runs first, such as holding a candidate.
     setup: object = None
+    #: The label of the ordinary path that the read takes on its own snapshot, instead of leaving it.
+    inside: str | None = None
 
 
 PLAN = "Release Plan"
@@ -48,13 +52,31 @@ def a_plan_with_an_item(root):
         "horizon": "week"})
 
 
+LINKED = "88888888-8888-4888-8888-888888888888"
+
+
+def a_collection_with_a_link(root):
+    """A Records collection whose rows declare a link field, with one committed row that holds a link."""
+    text = sqlite_text(manifest_text().replace(CID, LINKED).replace("title: Work", "title: Linked").replace(
+        "    count: {type: integer}\n", "    related: {type: array, items: {type: link}}\n"))
+    call(root, "record_memory", action="create", manifest_path=manifest_path().replace("Work", "Linked"),
+         manifest_text=text, why="rows with links")
+    call(root, "record_memory", action="append", collection=LINKED, why="a row with a link", item={
+        "title": "Lead", "related": [memory_refs.memory_ref(memory_refs.new_id())]})
+
+
 QUERY = dict(action="query", collection=CID, columns=["title"], limit=10)
 SHAPES = [
     Shape("filtered page", "record_memory",
           {**QUERY, "filters": [{"column": "title", "op": "eq", "value": "Canonical"}]}, exit=None),
     Shape("held candidate", "record_memory", QUERY, exit=None, setup=hold_a_candidate),
     Shape("system fields inside the query", "record_memory",
-          {**QUERY, "filters": [{"column": "item_version", "op": "gte", "value": 1}]}, exit="system_fields"),
+          {**QUERY, "filters": [{"column": "item_version", "op": "gte", "value": 1}]}, exit=None,
+          inside="system_fields"),
+    Shape("projected links", "record_memory", {"action": "query", "collection": LINKED, "columns": ["related"]},
+          exit=None, setup=a_collection_with_a_link, inside="projected_links"),
+    Shape("every column of a linked row", "record_memory", {"action": "query", "collection": LINKED}, exit=None,
+          setup=a_collection_with_a_link, inside="projected_links"),
     Shape("inventory", "record_memory", {"action": "inspect"}, exit=None),
     Shape("describe", "record_memory", {"action": "describe"}, exit=None),
     Shape("inspect", "record_memory", {"action": "inspect", "collection": CID}, exit=None),
@@ -96,7 +118,8 @@ def run(root, server, monkeypatch, shape, route):
     beside = names.get("store.read_beside")
     answered = "snapshot" if beside is not None and beside["fields"]["served"] else "queue"
     exits = sorted(name.removeprefix("store.read_exit.") for name in names if name.startswith("store.read_exit."))
-    return reply, answered, exits
+    inside = sorted(name.removeprefix("store.read_inside.") for name in names if name.startswith("store.read_inside."))
+    return reply, answered, exits, inside
 
 
 @pytest.mark.parametrize("shape", SHAPES, ids=lambda shape: shape.name)
@@ -104,10 +127,11 @@ def test_a_read_answers_the_same_on_both_routes(service, monkeypatch, shape):
     root, server = service.root, runtime._server(service.root)
     if shape.setup is not None:
         shape.setup(root)
-    queued, queue_route, _ = run(root, server, monkeypatch, shape, "queue")
-    beside, beside_route, exits = run(root, server, monkeypatch, shape, "snapshot")
+    queued, queue_route, _, _ = run(root, server, monkeypatch, shape, "queue")
+    beside, beside_route, exits, inside = run(root, server, monkeypatch, shape, "snapshot")
 
     assert queue_route == "queue"
     assert normalised(beside) == normalised(queued)
     assert beside_route == ("queue" if shape.exit else "snapshot"), f"{shape.name} moved: flip its exit to None"
     assert exits == ([shape.exit] if shape.exit else []), "the read names the exit that keeps it on the queue"
+    assert inside == ([shape.inside] if shape.inside else []), "the read names the ordinary path it took beside the store"

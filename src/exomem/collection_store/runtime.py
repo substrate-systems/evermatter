@@ -2116,6 +2116,17 @@ class StoreServer:
                 try:
                     return work()
                 except connection.RecordsSnapshotIneligible as exit:
+                    if exit.beside:
+                        # The owner's query needs the ordinary release path, which reads the same commit on this thread
+                        # as it would on the store thread. The Records deadline carries over; the rows the first
+                        # attempt visited are visited again by the ordinary path, so they are not charged twice.
+                        connection.note_read_inside(exit.reason)
+                        if snapshot.query_deadline is not None:
+                            snapshot.query_deadline.records_visits = 0
+                        scope.close()
+                        return self._read_beside(work, initial=initial, collection=collection, progress=progress,
+                                                 queue=queue, records_query=False, exits=exits, borrow=False,
+                                                 refreshing=refreshing)
                     if snapshot.query_deadline is not None and snapshot.query_deadline.records_visits:
                         raise connection.readers_busy("Records needs another reader to finish this query") from None
                     return ordinary(scope, exit.reason, bounded_records=True)

@@ -5249,10 +5249,8 @@ def test_a_records_query_answers_from_its_rows_without_walking_the_vault_for_lin
 @pytest.mark.parametrize("service", [sqlite_text(manifest_text().replace(
     "    count: {type: integer}\n", "    related: {type: array, items: {type: link}}\n",
 ))], indirect=True)
-def test_contended_records_leave_live_link_census_to_ordinary_dispatch(service, monkeypatch):
+def test_a_query_that_projects_links_answers_beside_a_held_store_thread(service, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
-
-    from exomem.collection_store import reader
 
     root, server = service.root, runtime._server(service.root)
     reference = memory_refs.memory_ref(memory_refs.new_id())
@@ -5265,7 +5263,7 @@ def test_contended_records_leave_live_link_census_to_ordinary_dispatch(service, 
         assert release.wait(5)
 
     def live_publication(*_args, **_kwargs):
-        raise AssertionError("a detached query cannot borrow a global corpus generation")
+        raise AssertionError("a query that projects no link cannot borrow a global corpus generation")
 
     with ThreadPoolExecutor(max_workers=1) as worker:
         holder = worker.submit(server.call, occupy, wake_maintenance=False)
@@ -5273,14 +5271,14 @@ def test_contended_records_leave_live_link_census_to_ordinary_dispatch(service, 
             assert occupied.wait(5)
             with monkeypatch.context() as held:
                 held.setattr(service.manager, "_mutation_timeout_seconds", 0.25)
-                held.setattr(semantic_contract, "borrow_link_snapshot", live_publication)
                 query = dict(action="query", collection=CID)
-                titles = call(root, "record_memory", columns=["title"], **query)
+                with monkeypatch.context() as unlinked:
+                    unlinked.setattr(semantic_contract, "borrow_link_snapshot", live_publication)
+                    titles = call(root, "record_memory", columns=["title"], **query)
                 assert {row["title"] for row in titles["rows"]} == {"Canonical", "Linked"}
-                held.setattr(reader._Selecting, "select", live_publication)
-                with pytest.raises(OpError) as busy:
-                    call(root, "record_memory", columns=["related"], **query)
-            assert busy.value.code == "COLLECTION_STORE_BUSY"
+                # A link needs live corpus evidence: the read takes the ordinary path on its own snapshot, not the queue.
+                linked = call(root, "record_memory", columns=["title", "related"], **query)
+                assert {row["title"] for row in linked["rows"]} == {"Canonical", "Linked"}
         finally:
             release.set()
             holder.result(timeout=5)

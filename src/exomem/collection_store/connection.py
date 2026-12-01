@@ -517,11 +517,14 @@ class RecordsSnapshotIneligible(Exception):
 
     ``reason`` is a fixed label that the raising site defines (a closed set that describes this
     protocol, never vault data). The read records it as its exit (``note_read_exit``).
+    ``beside`` is the raising site's declaration that the ordinary path can run over this same commit on the
+    read's own thread, so the read stays on the snapshot route; without it the read queues for the store thread.
     """
 
-    def __init__(self, reason: str = "unlabelled") -> None:
+    def __init__(self, reason: str = "unlabelled", *, beside: bool = False) -> None:
         super().__init__(reason)
         self.reason = reason
+        self.beside = beside
 
 
 def note_read_exit(reason: str) -> None:
@@ -529,6 +532,13 @@ def note_read_exit(reason: str) -> None:
     from .. import call_spans
 
     call_spans.record_span(f"store.read_exit.{reason}", 0.0)
+
+
+def note_read_inside(reason: str) -> None:
+    """Record, in the current call's spans, that a store read took the ordinary path on its own snapshot for ``reason``."""
+    from .. import call_spans
+
+    call_spans.record_span(f"store.read_inside.{reason}", 0.0)
 
 
 def records_snapshot_exit(reader: sqlite3.Connection, cid: str) -> str | None:

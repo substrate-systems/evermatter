@@ -1299,7 +1299,7 @@ class _LinkProjector:
         writer = bound_writer(self.root)
         if writer is not None and getattr(writer.handle, "query_snapshot", None) is not None:
             # Global link candidates can come from a later publication or a live disk walk.
-            raise connection.RecordsSnapshotIneligible("link_index_borrow")
+            raise connection.RecordsSnapshotIneligible("link_index_borrow", beside=True)
         self.borrow_settled = True
         # Lazy: `semantic_contract` imports a module that imports this one.
         from . import semantic_contract
