@@ -16,10 +16,13 @@ cell's prefix in the backup and media buckets, and reports each cell's purge sta
 receiver: pending, hidden, or confirmed, and an anomaly when the purge stalls or comes early.
 
 The deletion watch may also pin a backup lock watch (`lock-cloud-backups-against-deletion` D2). The
-watcher then lists every current version under `cells/` in the locked backup bucket with the deletion
-watch's backup key. It alerts when a lock ends sooner than the pinned margin, which is how the platform
-learns that the lock extender missed a run, failed, or skipped a version, and when a lock ends later
-than the retention period plus a day, which is the runaway extension that the extender's guard stops.
+watcher then lists the current version of every name in the locked backup bucket with the deletion
+watch's backup key. It alerts `BACKUP_LOCK_MISSING` when a version has no lock or a governance-mode lock,
+`BACKUP_LOCK_SHORT` when a compliance-mode lock ends sooner than the pinned margin, and `BACKUP_LOCK_LONG`
+when a lock ends later than the retention period plus a day. Together they tell the platform that the lock
+extender missed a run, failed, or skipped a version, and the long one is the runaway extension that the
+extender's guard stops. The two short states stay apart: a missing lock that stays active would otherwise
+hide a later refused run's short locks, because the receiver does not email an active alert again.
 
 The pinned set may also pin a control-database backup watch (`make-cloud-cells-operator-resistant` D2). With a
 list-only key on the control-database backup bucket, the watcher alerts when the newest finished backup under
@@ -104,6 +107,7 @@ PURGE_KEY_UNEXPECTED = "PURGE_KEY_UNEXPECTED"
 DELETIONS_UNKNOWN = "DELETIONS_UNKNOWN"
 DELETION_LISTING_FAILURE = "DELETION_LISTING_FAILURE"
 # lock-cloud-backups-against-deletion D2: only a deletion watch that pins a backup lock sends these.
+BACKUP_LOCK_MISSING = "BACKUP_LOCK_MISSING"
 BACKUP_LOCK_SHORT = "BACKUP_LOCK_SHORT"
 BACKUP_LOCK_LONG = "BACKUP_LOCK_LONG"
 BACKUP_LOCK_UNKNOWN = "BACKUP_LOCK_UNKNOWN"
@@ -938,8 +942,10 @@ def list_backup_prefixes(
 
 # --- lock-cloud-backups-against-deletion D2: the backup lock watch ------------------
 
-def _lock_flags(entry: Mapping[str, Any], short_before_ms: int, long_after_ms: int) -> tuple[bool, bool] | None:
-    """Whether one current version's lock is short, and whether it is long. None when the watcher
+def _lock_flags(
+    entry: Mapping[str, Any], short_before_ms: int, long_after_ms: int
+) -> tuple[bool, bool, bool] | None:
+    """Whether one current version's lock is missing, short, or long. None when the watcher
     cannot judge it: B2 withholds or garbles the retention, or the entry is not an upload."""
     retention = entry.get("fileRetention")
     value = _dig(retention, "value")
@@ -951,14 +957,14 @@ def _lock_flags(entry: Mapping[str, Any], short_before_ms: int, long_after_ms: i
         return None
     until = value["retainUntilTimestamp"]
     if until is None:
-        return True, False
+        return True, False, False
     if type(until) is not int:
         return None
-    # A governance lock yields to any key with bypassGovernance: it is no lock, so it is short at any
+    # A governance lock yields to any key with bypassGovernance: it is no lock, so it is missing at any
     # end, and never long, because a lock that can be lifted is not the irreversible one.
     if value.get("mode") != "compliance":
-        return True, False
-    return until < short_before_ms, until > long_after_ms
+        return True, False, False
+    return False, until < short_before_ms, until > long_after_ms
 
 
 def check_backup_lock(
@@ -970,18 +976,20 @@ def check_backup_lock(
 ) -> dict[str, bool]:
     """The state of each lock token whose check ran.
 
-    The check covers every name in the bucket, the scope that the extender extends. A lock is short when it is not compliance-mode or ends before now plus the margin, and long when it
-    ends after now plus the retention period and a day: the extender refuses to set one that far ahead,
-    and a compliance lock cannot be shortened. A listing that failed or reached its page cap, a refused
-    key, or a current version whose lock B2 withholds makes the whole check unknown, and an unknown check
-    sends no short or long state: "inactive" would clear a live alert while the watcher is blind.
+    The check covers every name in the bucket, the scope that the extender extends. A lock is missing when
+    the version has none or a governance-mode one, short when a compliance-mode lock ends before now plus the
+    margin, and long when it ends after now plus the retention period and a day: the extender refuses to set
+    one that far ahead, and a compliance lock cannot be shortened. A listing that failed or reached its page
+    cap, a refused key, or a current version whose lock B2 withholds makes the whole check unknown, and an
+    unknown check sends no missing, short or long state: "inactive" would clear a live alert while the
+    watcher is blind.
     """
     key_id = environ.get(watch.backup_key_id_env, "")
     key = environ.get(watch.backup_key_env, "")
     now_ms = int(now.timestamp() * 1000)
     short_before = now_ms + lock.margin_days * DAY_SECONDS * 1000
     long_after = now_ms + (watch.retention_days + 1) * DAY_SECONDS * 1000
-    short = long = False
+    missing = short = long = False
     try:
         if not key_id or not key:
             raise ApiError("credential missing")
@@ -994,11 +1002,17 @@ def check_backup_lock(
             flags = _lock_flags(entry, short_before, long_after)
             if flags is None:
                 return {BACKUP_LOCK_UNKNOWN: True}
-            short = short or flags[0]
-            long = long or flags[1]
+            missing = missing or flags[0]
+            short = short or flags[1]
+            long = long or flags[2]
     except ApiError:
         return {BACKUP_LOCK_UNKNOWN: True}
-    return {BACKUP_LOCK_UNKNOWN: False, BACKUP_LOCK_SHORT: short, BACKUP_LOCK_LONG: long}
+    return {
+        BACKUP_LOCK_UNKNOWN: False,
+        BACKUP_LOCK_MISSING: missing,
+        BACKUP_LOCK_SHORT: short,
+        BACKUP_LOCK_LONG: long,
+    }
 
 
 def cell_states(

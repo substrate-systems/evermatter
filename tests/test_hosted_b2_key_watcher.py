@@ -1253,8 +1253,8 @@ def test_a_deletion_watch_that_cannot_compute_its_window_fails_loudly(mutate: An
 
 LOCK_NOW = datetime(2026, 11, 20, 3, 0, tzinfo=UTC)
 # The pinned bucket default retention is 30 days, so a lock is long when it ends more than 31 days ahead.
-LOCK_TOKENS = {"BACKUP_LOCK_SHORT", "BACKUP_LOCK_LONG", "BACKUP_LOCK_UNKNOWN"}
-LOCK_CLEAR = {"BACKUP_LOCK_SHORT": False, "BACKUP_LOCK_LONG": False, "BACKUP_LOCK_UNKNOWN": False}
+LOCK_TOKENS = {"BACKUP_LOCK_MISSING", "BACKUP_LOCK_SHORT", "BACKUP_LOCK_LONG", "BACKUP_LOCK_UNKNOWN"}
+LOCK_CLEAR = dict.fromkeys(LOCK_TOKENS, False)
 
 
 def backup_version(name: str, action: str, uploaded: datetime, *, retain_until: datetime | None = None,
@@ -1296,13 +1296,9 @@ def lock_alerts(fake: FakeTransport) -> dict[str, bool | None]:
 
 @pytest.mark.parametrize("short", [
     locked_until(22.9),
-    backup_version("data/unlocked", "upload", LOCK_NOW - timedelta(days=7)),
-    backup_version("data/governance", "upload", LOCK_NOW - timedelta(days=7),
-                   retain_until=LOCK_NOW + timedelta(days=29), mode="governance"),
     {**locked_until(5), "fileName": "outside-the-cell-prefixes"},
-], ids=["a lock that ends inside the margin", "a version with no lock", "a governance lock, which a bypass key can lift",
-        "a short lock outside every cell prefix"])
-def test_a_current_version_that_is_not_locked_for_the_margin_alerts_short(short: dict[str, Any]) -> None:
+], ids=["a lock that ends inside the margin", "a short lock outside every cell prefix"])
+def test_a_compliance_lock_that_ends_inside_the_margin_alerts_short(short: dict[str, Any]) -> None:
     """Defect: the lock extender skipped a version, or a run failed, and nobody learns that a mass
     deletion would now leave less than the margin to recover."""
     platform = lock_platform(locked_until(29), short)
@@ -1316,6 +1312,40 @@ def test_a_current_version_that_is_not_locked_for_the_margin_alerts_short(short:
     assert [text for text in ("current", DELETED, "fixture-file-", "data/", "outside-") if text in out] == []
 
 
+@pytest.mark.parametrize("missing", [
+    backup_version("data/unlocked", "upload", LOCK_NOW - timedelta(days=7)),
+    backup_version("data/governance", "upload", LOCK_NOW - timedelta(days=7),
+                   retain_until=LOCK_NOW + timedelta(days=29), mode="governance"),
+    backup_version("data/governance-long", "upload", LOCK_NOW - timedelta(days=7),
+                   retain_until=LOCK_NOW + timedelta(days=40), mode="governance"),
+], ids=["a version with no lock", "a governance lock, which a bypass key can lift",
+        "a governance lock beyond the retention period, which is no irreversible runaway"])
+def test_a_current_version_with_no_lock_or_a_governance_lock_alerts_missing_and_not_short_or_long(
+    missing: dict[str, Any],
+) -> None:
+    """Defect: an upload without the bucket's default lock, or one the extender never converted, stays
+    deletable, and nobody learns that a mass deletion would leave nothing to recover."""
+    platform = lock_platform(locked_until(29), missing)
+
+    fake, code, out = platform.run(LOCK_NOW)
+
+    assert lock_alerts(fake) == {**LOCK_CLEAR, "BACKUP_LOCK_MISSING": True}
+    assert code == 1
+    assert "backup lock: BACKUP_LOCK_MISSING\n" in out
+
+
+def test_a_missing_lock_and_a_short_lock_in_one_run_raise_both_alerts() -> None:
+    """Defect: one short alert covers both states, so a missing lock that stays active hides the short locks
+    of a later refused run, which the receiver would not email again."""
+    unlocked = backup_version("data/unlocked", "upload", LOCK_NOW - timedelta(days=7))
+    platform = lock_platform(unlocked, locked_until(5))
+
+    fake, _, out = platform.run(LOCK_NOW)
+
+    assert lock_alerts(fake) == {**LOCK_CLEAR, "BACKUP_LOCK_MISSING": True, "BACKUP_LOCK_SHORT": True}
+    assert "backup lock: BACKUP_LOCK_MISSING, BACKUP_LOCK_SHORT\n" in out
+
+
 def test_a_current_version_locked_beyond_the_retention_period_alerts_long() -> None:
     """Defect: a runaway extension that cannot be undone goes unseen until the storage bill shows it."""
     platform = lock_platform(locked_until(30), locked_until(32))
@@ -1325,18 +1355,6 @@ def test_a_current_version_locked_beyond_the_retention_period_alerts_long() -> N
     assert lock_alerts(fake) == {**LOCK_CLEAR, "BACKUP_LOCK_LONG": True}
     assert code == 1
     assert "backup lock: BACKUP_LOCK_LONG\n" in out
-
-
-def test_a_governance_lock_beyond_the_retention_period_alerts_short_and_not_long() -> None:
-    """Defect: a lock that a bypass key can lift pages the operator as the irreversible runaway."""
-    governance = backup_version("data/governance", "upload", LOCK_NOW - timedelta(days=7),
-                                retain_until=LOCK_NOW + timedelta(days=40), mode="governance")
-    platform = lock_platform(governance)
-
-    fake, _, out = platform.run(LOCK_NOW)
-
-    assert lock_alerts(fake) == {**LOCK_CLEAR, "BACKUP_LOCK_SHORT": True}
-    assert "backup lock: BACKUP_LOCK_SHORT\n" in out
 
 
 def test_locks_from_the_margin_to_the_retention_period_plus_a_day_raise_no_lock_alert() -> None:
@@ -1404,7 +1422,8 @@ def test_a_lock_watch_that_could_not_read_everything_alerts_unknown_and_reports_
 
     fake, code, out = platform.run(LOCK_NOW)
 
-    assert lock_alerts(fake) == {"BACKUP_LOCK_SHORT": None, "BACKUP_LOCK_LONG": None, "BACKUP_LOCK_UNKNOWN": True}
+    assert lock_alerts(fake) == {"BACKUP_LOCK_MISSING": None, "BACKUP_LOCK_SHORT": None, "BACKUP_LOCK_LONG": None,
+                                 "BACKUP_LOCK_UNKNOWN": True}
     assert code == 1
     assert "backup lock: BACKUP_LOCK_UNKNOWN\n" in out
 
