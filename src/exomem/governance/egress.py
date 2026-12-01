@@ -2690,11 +2690,11 @@ def _decide_path(
                     return None
                 scope_ids = found
             except membership_module.MembershipUnresolved:
-                # Same fail-closed signal as the stat failure above: no decision,
-                # so every consumer withholds. Reached on a TOCTOU race — the page
-                # was stattable one line ago and is not now — which is exactly
-                # when guessing is least defensible.
-                return None
+                # Fail closed: a page that vanished between stat and read has no decision. A class not yet
+                # proven withholds the page only from a caller that something can be withheld from.
+                if not policy.sensitivity_scopes or caller_restricted(vault_root, principal=who, purpose=purpose):
+                    return None
+                scope_ids = frozenset()
     if live_content_hash is None and authorization_context is not None:
         try:
             live_content_hash = hashlib.sha256(_page_bytes(vault_root, rel_path)).hexdigest()
