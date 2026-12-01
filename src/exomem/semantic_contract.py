@@ -7252,6 +7252,8 @@ def _self_mark_findings(
             f'{other.path} ("{other.title}")'
             for other in corpus.pages.values()
             if other.path != page.path and other.frontmatter.get(name) is True
+            # A mark on a type that cannot carry it claims nothing, so it holds nothing either.
+            and types.carries_self_mark(str(other.frontmatter.get("entity_type") or ""))
             and (other.status_class or status_basis.classify(
                 other.frontmatter.get("status"), path=other.path, frontmatter=other.frontmatter
             ).lifecycle_class) in (None, "live")

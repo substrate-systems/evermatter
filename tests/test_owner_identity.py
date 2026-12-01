@@ -160,6 +160,18 @@ def test_a_mark_written_by_hand_on_a_type_that_cannot_carry_it_claims_nothing_an
     assert "one of: organization, person" in finding["proposed_fix"]
 
 
+def test_a_stray_mark_on_a_type_that_cannot_carry_it_does_not_block_the_owners_own_mark(vault: Path) -> None:
+    """The lookup ignores a misplaced mark, so the writer must not refuse the real one because of it."""
+    _page(vault, ADA, entity_type="person", frontmatter=f"exomem_id: {ADA_ID}\n")
+    _mark_by_hand(vault, "Knowledge Base/Entities/Concepts/Envelope.md")
+
+    result = _mark(vault, ADA)
+    _built(vault)
+
+    assert result.get("success", True) is not False, result
+    assert _owner_page(vault)["title"] == "Ada Lovelace"
+
+
 def test_a_page_waiting_to_be_folded_does_not_hide_the_stored_owner(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
