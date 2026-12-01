@@ -430,7 +430,7 @@ def test_title_hydration_bounds_physical_payload_before_materializing_matches(st
                             why="Catalogue an annotated edition")
 
     budget = 1024 * 1024
-    monkeypatch.setattr(title_lookup, "_LIMITS", QueryLimits(profile="records", max_state_bytes=budget))
+    monkeypatch.setattr(title_lookup, "_limits", lambda: QueryLimits(profile="records", max_state_bytes=budget))
     materialize = title_lookup._execute_arms
 
     def observe(*args, **kwargs):
@@ -461,7 +461,7 @@ def test_oversized_enum_metadata_preserves_the_valid_prefix_and_cursor(store, mo
     store.append_record(CID, item_key=OTHER,
                         item={"work_name": TITLE, "edition": "Annotated", **dict.fromkeys(fields, choice)},
                         why="Catalogue an annotated edition")
-    monkeypatch.setattr(title_lookup, "_LIMITS", QueryLimits(profile="records", max_state_bytes=1024 * 1024))
+    monkeypatch.setattr(title_lookup, "_limits", lambda: QueryLimits(profile="records", max_state_bytes=1024 * 1024))
 
     first = lookup(store, limit=2)
     assert first["coverage"] == "complete", first
