@@ -20,7 +20,7 @@ from test_collection_field_admission import GUEST
 from test_connector_boundary import PRIVATE, PUBLIC, configured_boundary  # noqa: F401
 from test_governance_egress import SCOPE_ID, _external, _gov_dir, write_rule
 from test_managed_collections_migration import coordinator_url  # noqa: F401
-from test_record_timeline_query import LAMPS_PATH, build, from_index, manifest, query
+from test_record_timeline_query import LAMPS_PATH, OWNER, build, from_index, manifest, query
 from test_record_timeline_schema import LAMPS
 from test_vault_store_admission_batches import apply_case, exception_corpus
 from test_vault_store_kept_admission import bound
@@ -320,17 +320,20 @@ PLAIN = "Knowledge Base/Notes/Plain.md"
 PUBLIC_NOTE = "Knowledge Base/Notes/Public.md"
 NAMED = "Knowledge Base/Elsewhere/Named.md"
 NAMED_ID = "00000000-0000-4000-8000-0000000000a1"
+CLAIMED = "Knowledge Base/Elsewhere/Claimed.md"
 
 
 @pytest.mark.timeout(300)
 def test_a_scope_that_a_path_alone_cannot_decide_gets_the_same_answer_both_ways(vault):  # noqa: F811
     """Defect: a single-page decision places a Markdown page by its path alone, so a path scope's tag exclusion
     or a scope that names a page by memory ref is skipped, and the batch and the single page disagree: one of
-    them shows a link that a page read withholds, or hides one it releases."""
+    them shows a link that a page read withholds, or hides one it releases. A page that claims a container it
+    does not sit in stays withheld, as a page read withholds it."""
     pages = {
         PLAIN: "---\ntitle: Plain\ntype: note\n---\n\nA plain note.\n",
         PUBLIC_NOTE: "---\ntitle: Public\ntype: note\ntags: [public]\n---\n\nA public note.\n",
         NAMED: f"---\ntitle: Named\ntype: note\nexomem_id: {NAMED_ID}\n---\n\nA named note.\n",
+        CLAIMED: "---\ntitle: Claimed\ncontainer_member: null\n---\n\nA claimed note.\n",
     }
     for rel, text in pages.items():
         (vault / rel).parent.mkdir(parents=True, exist_ok=True)
@@ -342,10 +345,30 @@ def test_a_scope_that_a_path_alone_cannot_decide_gets_the_same_answer_both_ways(
     target.parent.mkdir(parents=True, exist_ok=True)
     cases = (
         # (the only scope, which the external reader may not see; each page's expected answer)
-        ('paths: ["Notes/**"]\nexclude:\n  tags: [public]', {PLAIN: False, PUBLIC_NOTE: True, NAMED: True}),
-        (f'refs: ["exomem://memory/{NAMED_ID}"]', {PLAIN: True, PUBLIC_NOTE: True, NAMED: False}),
+        ('paths: ["Notes/**"]\nexclude:\n  tags: [public]', {PLAIN: False, PUBLIC_NOTE: True, NAMED: True, CLAIMED: False}),
+        (f'refs: ["exomem://memory/{NAMED_ID}"]', {PLAIN: True, PUBLIC_NOTE: True, NAMED: False, CLAIMED: False}),
     )
     for selector, expected in cases:
         target.write_text(f"governance_version: 1\nid: {SCOPE_ID}\nname: Withheld\n{selector}\n")
         assert batch_answers(vault, EXTERNAL, list(pages)) == expected, selector
         assert scalar_answers(vault, EXTERNAL, list(pages)) == expected, selector
+
+
+@pytest.mark.timeout(300)
+def test_a_deleted_pages_history_keeps_its_path_placement(vault):  # noqa: F811
+    """Defect: a page with no bytes left is placed by bytes it does not have, so its history is withheld from
+    every reader, the owner included, where its path alone placed it before."""
+    build_indexes(vault)
+    assert migrate_apply(vault) == 0
+    write_rule(vault, ceiling=0)
+    target = _gov_dir(vault) / "scopes" / "patterns.yaml"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(f'governance_version: 1\nid: {SCOPE_ID}\nname: Withheld\npaths: ["Notes/**"]\n')
+    gone_inside, gone_outside = "Knowledge Base/Notes/Gone-inside.md", "Knowledge Base/Elsewhere/Gone-outside.md"
+
+    def history(who, path):
+        with store_request(vault, who) as held, new_operation(vault, held) as operation:
+            return operation.allows_history_path(path)
+
+    assert [history(OWNER, gone_inside), history(OWNER, gone_outside)] == [True, True]
+    assert [history(EXTERNAL, gone_inside), history(EXTERNAL, gone_outside)] == [False, True]
