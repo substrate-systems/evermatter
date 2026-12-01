@@ -9,7 +9,7 @@ tests. Data is invented.
 from __future__ import annotations
 
 import importlib.util
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 import pytest
@@ -25,6 +25,7 @@ from test_working_set_index import _seed_structure
 
 from exomem import call_spans, commands, records_digest, records_rows, request_budget
 from exomem import structured_collections as collections
+from exomem.collection_store import reader_gate
 from exomem.governance.principal import owner_principal, request_scope
 from exomem.query_engine import route, runtime
 
@@ -326,32 +327,38 @@ def test_a_collection_of_text_fields_alone_still_serves_rows_by_last_change(stor
 # --- reader slots, deadlines and the request budget -------------------------------------------------------------
 
 
-def hold_a_reader(build):
-    """Another request's query, holding one of the store's two reader slots."""
-    return runtime.query_snapshot(build.handle.path, limits=runtime.QueryLimits(profile="interactive"))
+def readers_beyond(build, free):
+    """Other requests' queries, holding every reader slot of the store's gate but ``free`` of them."""
+    gate = reader_gate.gate_for(build.handle.path)
+    stack = ExitStack()
+    for _ in range(gate.slots + gate.reserve - free):
+        stack.enter_context(runtime.query_snapshot(build.handle.path, limits=runtime.QueryLimits(profile="interactive")))
+    return stack
 
 
 def test_with_the_other_reader_busy_the_block_says_unavailable_and_never_waits(store, monkeypatch, corpus_cache_on):
     """The failure this catches: recall queuing behind a long query, or an empty block that reads as "no rows"."""
     build = world(store, monkeypatch, indexes=BY_DAY)
-    with hold_a_reader(build):
+    with readers_beyond(build, free=1):  # the block leaves the last slot free, so it cannot take one
         entry = tab(digest(build.root, packet_of(lead())))
     assert entry["state"] == "unavailable" and "rows" not in entry and "busy" in entry["summary"]
     assert records_rows.BUSY in entry["summary"]
 
 
 def test_the_block_leaves_the_last_reader_slot_to_the_agents_own_query(store, monkeypatch, corpus_cache_on):
-    """The failure this catches: recall filling both slots, so the query it tells the agent to run is refused."""
+    """The failure this catches: recall filling every slot, so the query it tells the agent to run is refused."""
     build = world(store, monkeypatch, indexes=BY_DAY)
     limits = runtime.QueryLimits(profile="records")
-    with records_digest.open_reads(build.root) as reads, reads.session(build.root):
+    gate = reader_gate.gate_for(build.handle.path)
+    with readers_beyond(build, free=2), records_digest.open_reads(build.root) as reads, reads.session(build.root):
         with runtime.query_snapshot(build.handle.path, limits=limits):  # the agent's query gets the last slot
             with pytest.raises(runtime.QueryError, match="in use"):
                 with runtime.query_snapshot(build.handle.path, limits=limits):
                     pass
-    with runtime.query_snapshot(build.handle.path, limits=limits), \
-            runtime.query_snapshot(build.handle.path, limits=limits):
-        pass  # both slots free again once the request ends
+    assert gate.open_slots() == 0
+    with ExitStack() as every:
+        for _ in range(gate.slots + gate.reserve):
+            every.enter_context(runtime.query_snapshot(build.handle.path, limits=limits))  # all free once it ends
 
 
 def test_a_spent_wall_bound_says_timed_out_for_each_collection_and_serves_no_partial_page(store, monkeypatch,
@@ -636,7 +643,7 @@ def test_the_hook_cuts_whole_collections_and_counts_the_ones_it_dropped(store, m
 def test_a_collection_the_block_could_not_read_reaches_the_hook_with_its_state_and_the_call(store, monkeypatch,
                                                                                          corpus_cache_on):
     build = world(store, monkeypatch, indexes=BY_DAY)
-    with hold_a_reader(build):
+    with readers_beyond(build, free=1):
         block = records(digest(build.root, packet_of(lead())))
     reason, line = _hook()._format_records_block(block, 6000).splitlines()
     assert reason.startswith("- records (unavailable): ")
