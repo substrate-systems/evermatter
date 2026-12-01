@@ -1835,6 +1835,56 @@ def cpu_pressure():
         return None
 
 
+def host_identity():
+    """The CPU model of this host and the time of one fixed loop on it.
+
+    Two reports from different hosts differ in their timings for a reason that the code does not carry. The
+    loop does the same work on every host, so its time says how fast this host is at the moment, and the
+    model says what the host is. The model is None where the host does not report it.
+    """
+    import time
+
+    model = None
+    try:
+        with open("/proc/cpuinfo") as cpuinfo:
+            model = next((line.partition(":")[2].strip() for line in cpuinfo if line.startswith("model name")), None)
+    except OSError:
+        pass
+    runs = []
+    for _ in range(3):
+        digest, started = b"calibration", time.perf_counter()
+        for _ in range(100_000):
+            digest = hashlib.sha256(digest).digest()
+        runs.append(time.perf_counter() - started)
+    return {"cpu_model": model, "cpu_count": os.cpu_count(), "calibration_seconds": min(runs)}
+
+
+def timed_scope_pass(root, held):
+    """Run the scope-set pass to its end, and say whether it got there, in how many batches and how long it took.
+
+    A batch is a call that ran: the call that ends the pass runs one too, so it counts.
+    """
+    import time
+
+    retry, batches = scope_pass.Retry(), 0
+    wall, cpu = time.perf_counter(), time.process_time()
+    while (outcome := scope_pass.settle(root, held, retry)) in (rederive.ADVANCED, rederive.DONE):
+        batches += 1
+        if outcome == rederive.DONE:
+            break
+    return {"covered": outcome == rederive.DONE, "batches": batches,
+            "wall": time.perf_counter() - wall, "cpu": time.process_time() - cpu}
+
+
+def scope_row_counts(conn, epoch):
+    """The stored scope-set rows, how many an `epoch` other than theirs leaves old and how many resolved."""
+    rows, stale, resolved = conn.execute(
+        "SELECT COUNT(*), COALESCE(SUM(epoch != ?1), 0), COALESCE(SUM(state = ?2), 0) FROM page_scope_set",
+        (epoch, scope_sets.RESOLVED),
+    ).fetchone()
+    return {"rows": rows, "stale": stale, "resolved": resolved}
+
+
 #: The function that evaluates the ownership rule once; a memoised `classify` calls it only on a miss.
 OWNERSHIP_RULE = "classify_by_rule"
 
@@ -2675,7 +2725,7 @@ def test_restricted_admission_drill(stored, writer):  # noqa: F811
             puts.append(write.PagePut(rel, body))
         write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "drill", puts=tuple(puts)))
     restrict_external(stored, 'tags: ["cohort-0"]')
-    report = {"pages": GENERATED, "hub_links": links,
+    report = {"pages": GENERATED, "hub_links": links, "host": host_identity(),
               "units_per_page": int(os.environ.get("EXOMEM_ADMISSION_DRILL_UNITS", "0")), "samples": {}}
     report_path = Path(os.environ["EXOMEM_ADMISSION_DRILL_REPORT"])
     repeats = int(os.environ.get("EXOMEM_ADMISSION_DRILL_REPEATS", "3"))
@@ -2755,24 +2805,23 @@ def test_restricted_admission_drill(stored, writer):  # noqa: F811
                     [(degree, choose(sample[clock] for sample in found)) for degree, found in swept.items()]
                 )
         report_path.write_text(json.dumps(report, indent=2))
-    # The absence window of D4: how long the scope-set pass takes to cover every page under the epoch that the
-    # drill's policy edits left. The registry pass finishes first, because the scope-set pass waits for it.
+    # The scope-set pass over the epoch that the drill's policy edits left. The registry pass finishes first,
+    # because the scope-set pass waits for it, and it derives each row on its way, so this pass has little to do.
     import time
 
     while rederive.settle(stored, writer) == rederive.ADVANCED:
         pass
-    retry, batches, started = scope_pass.Retry(), 0, time.perf_counter()
-    while (pass_outcome := scope_pass.settle(stored, writer, retry)) == rederive.ADVANCED:
-        batches += 1
-    pass_seconds = time.perf_counter() - started
+    first_pass = timed_scope_pass(stored, writer)
     with read.snapshot(stored) as snapshot:
         report["rows"] = {table: snapshot.connection.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
                           for table in ("store_pages", "semantic_units", "graph_nodes", "graph_edges")}
         if snapshot.connection.execute("SELECT 1 FROM sqlite_master WHERE name = 'page_scope_set'").fetchone():
             report["scope_sets"] = {
                 **scope_sets.census(snapshot.connection, stored, scope_sets.current_basis(stored).epoch),
-                # `covered` is false when the pass could not run to its end, and then the seconds are no window.
-                "pass": {"covered": pass_outcome == rederive.DONE, "seconds": pass_seconds, "batches": batches},
+                # The pass that fills the rows under the epoch the drill left, which the registry pass has just
+                # derived already: `upgrade_pass` below is the window of a release. `covered` is false when the pass
+                # could not run to its end, and then the seconds are no window.
+                "pass": {"covered": first_pass["covered"], "seconds": first_pass["wall"], "batches": first_pass["batches"]},
             }
         if snapshot.connection.execute("SELECT 1 FROM sqlite_master WHERE name = 'page_admission'").fetchone():
             from exomem.governance import page_admission, policy
@@ -2787,6 +2836,37 @@ def test_restricted_admission_drill(stored, writer):  # noqa: F811
                 "distinct_selector_sets": len(sets),
                 "selector_us_per_page": (time.perf_counter() - started) * 1e6 / len(subjects),
             }
+    if "scope_sets" in report:
+        # The absence window of an upgrade (D4): a release moves the epoch and changes no page, so every stored row
+        # is old and the pass derives them all. The epoch digests `VERSION`, so moving it here stands for a release.
+        from unittest import mock
+
+        from exomem.collection_store import runtime
+
+        with mock.patch.object(scope_sets, "VERSION", scope_sets.VERSION + 1):
+            moved = scope_sets.current_basis(stored).epoch
+            while rederive.settle(stored, writer) == rederive.ADVANCED:
+                pass
+            with read.snapshot(stored) as snapshot:
+                before = scope_row_counts(snapshot.connection, moved)
+            assert before["rows"] and before["stale"] == before["rows"], before
+            upgrade = timed_scope_pass(stored, writer)
+            with read.snapshot(stored) as snapshot:
+                after = scope_row_counts(snapshot.connection, moved)
+        assert upgrade["covered"], upgrade
+        assert after["stale"] == 0 and after["resolved"] == before["resolved"], (before, after)
+        report["scope_sets"]["upgrade_pass"] = {
+            "covered": upgrade["covered"], "rows_stale_before": before["stale"], "rows_resolved": after["resolved"],
+            "batches": upgrade["batches"], "seconds": {"wall": upgrade["wall"], "cpu": upgrade["cpu"]},
+            # What a service adds to the loop's own time: each batch waits for the foreground's grace when the
+            # service is idle, and for the defer limit when foreground reads keep it busy. Both come from the runtime.
+            "service_bound_seconds": {
+                "idle": upgrade["batches"] * runtime.FOREGROUND_GRACE_SECONDS + upgrade["wall"],
+                "busy": upgrade["batches"] * runtime.MAINTENANCE_DEFER_SECONDS,
+            },
+            "constants": {"FOREGROUND_GRACE_SECONDS": runtime.FOREGROUND_GRACE_SECONDS,
+                          "MAINTENANCE_DEFER_SECONDS": runtime.MAINTENANCE_DEFER_SECONDS},
+        }
     if profile_path := os.environ.get("EXOMEM_ADMISSION_DRILL_PROFILE"):
         import cProfile
         import pstats
