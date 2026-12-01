@@ -434,14 +434,17 @@ stops before any node starts if the K3s image does not report the role's
 `k3s_version`. The Docker network runs at the Hetzner Cloud network's 1450
 bytes, and the agent lowers its interface to a vSwitch's 1400.
 
-Each node container's first process is a shell that runs K3s. The 5.7 and
-5.8 checks restart K3s by restarting the container, which also recreates the
-node's network namespace and pods. The 1.2 checks stop and start K3s under that
-shell instead. The container, its network namespace and its pods then outlive
-K3s, as they do on a host where systemd stops K3s with `KillMode=process`. The
-switch and the rollback run the steps of the role's handler that recreates the
-flannel device, with the role's device names, but not Ansible itself. The
-inter-node firewall is not modelled; the role's contract tests cover its rules.
+Each node container's first process is a shell that runs K3s. Before it starts
+K3s, the shell moves itself out of the container's root cgroup, as K3s does
+when it is the first process; cgroup v2 refuses the kubelet's cgroups
+otherwise. The 5.7 and 5.8 checks restart K3s by restarting the container,
+which also recreates the node's network namespace and pods. The 1.2 checks stop
+and start K3s under that shell instead. The container, its network namespace
+and its pods then outlive K3s, as they do on a host where systemd stops K3s
+with `KillMode=process`. The switch and the rollback run the steps of the
+role's handler that recreates the flannel device, with the role's device names,
+but not Ansible itself. The inter-node firewall is not modelled; the role's
+contract tests cover its rules.
 
 The checks run in order. A failed 6.5 check blocks the later 6.5 and 1.2
 checks. A failed 5.7 or 5.8 check blocks the later 5.8 checks. A failed 1.2

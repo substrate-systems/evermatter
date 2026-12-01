@@ -140,9 +140,21 @@ def supervisor_script(held: str, pidfile: str) -> str:
     arguments. K3s stopping on its own stops the container with K3s's status,
     so a reconcile fatal still reads as an exited server (5.7). A container
     stop ends K3s and the container. K3s stopped while `held` exists starts
-    again once it is gone, in the same container, network namespace and pods."""
+    again once it is gone, in the same container, network namespace and pods.
 
-    return f"""rm -f {held}
+    As the first process, it first does what K3s does only when it is the first
+    process itself (EvacuateCgroup2 in pkg/cli/cmds, pinned version): it moves
+    every process out of the container's root cgroup and delegates the
+    controllers, without which cgroup v2 refuses the kubelet's kubepods group.
+    K3s's other first-process duty, reaping orphans, is the shell's own."""
+
+    return f"""if [ "$$" = 1 ] && [ -e /sys/fs/cgroup/cgroup.controllers ]; then
+  mkdir -p /sys/fs/cgroup/init || exit 1
+  while read -r p; do echo "$p" 2>/dev/null > /sys/fs/cgroup/init/cgroup.procs || :; done < /sys/fs/cgroup/cgroup.procs
+  read -r controllers < /sys/fs/cgroup/cgroup.controllers
+  for c in $controllers; do echo "+$c" 2>/dev/null > /sys/fs/cgroup/cgroup.subtree_control || :; done
+fi
+rm -f {held}
 trap 'kill -TERM "$pid" 2>/dev/null; wait "$pid"; exit 143' TERM INT
 while :; do
   while [ -e {held} ]; do sleep 1; done
@@ -1502,6 +1514,12 @@ def collect_diagnostics(link: Link) -> None:
     for container in link.stack.containers:
         logs = run(["docker", "logs", "--tail", "400", container], check=False)
         (out / f"{container}.log").write_text(logs.stdout + logs.stderr, encoding="utf-8")
+        state = run(["docker", "inspect", "--format", "{{.State.Status}} {{.State.ExitCode}}", container],
+                    check=False).stdout.strip()
+        if not state.startswith("running"):
+            # A node that stopped is the usual cause of a failed stage; show why in the job log itself.
+            tail = (logs.stdout + logs.stderr).splitlines()[-30:]
+            print(f"[rehearsal] {container} is {state or 'gone'}; last log lines:", *tail, sep="\n", flush=True)
     artifacts = os.environ.get("REHEARSAL_DIAGNOSTICS_DIR")
     if artifacts:
         shutil.copytree(out, Path(artifacts), dirs_exist_ok=True)
