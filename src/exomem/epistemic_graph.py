@@ -750,7 +750,10 @@ def holds_page(vault_root: Path, rel_path: str, *, source_hash: str, reference: 
                 "UNION ALL SELECT 1 FROM graph_parent_refs WHERE path = ? AND parent_ref = ? "
                 "UNION ALL SELECT 1 FROM graph_dependency_coverage "
                 "WHERE source_path = ? AND source_hash = ? LIMIT 1",
-                (rel_path, source_hash, rel_path, context_refs.stored(reference), rel_path, source_hash),
+                (
+                    rel_path, source_hash, rel_path, context_refs.stored(reference),
+                    rel_path, source_hash,
+                ),
             ).fetchone() is not None
         finally:
             conn.close()
@@ -2931,7 +2934,8 @@ def write_page_graph_rows(
     parent = PageGraphRecords(
         "graph_parent_refs", ("path", "parent_ref"),
         # The cache is keyed by the stored reference, so a unit reference in either scheme finds it.
-        ((rel, context_refs.stored(rows.parent_ref)),) if rows.parent_ref is not None else (), replace=True,
+        ((rel, context_refs.stored(rows.parent_ref)),) if rows.parent_ref is not None else (),
+        replace=True,
     )
     if derived_columns:
         dependencies = PageGraphRecords(
@@ -16328,7 +16332,8 @@ def _current_page_unit(
     except (OSError, UnicodeError):
         return unanswered("missing", "parent_unavailable")
     if parent_ref is not None and (
-        context_refs.stored(memory_refs.ref_from_markdown(source)) != context_refs.stored(parent_ref)
+        context_refs.stored(memory_refs.ref_from_markdown(source))
+        != context_refs.stored(parent_ref)
     ):
         return unanswered("missing", "parent_ref_mismatch")
     try:
@@ -17295,7 +17300,8 @@ class GraphView:
                 if (target is None or context_refs.stored(parent.structure.parent_ref)
                         != context_refs.stored(metadata["bound_source_parent"])
                         or (target_ref is not None
-                            and context_refs.stored(target.structure.parent_ref) != context_refs.stored(target_ref))):
+                            and context_refs.stored(target.structure.parent_ref)
+                            != context_refs.stored(target_ref))):
                     return None
                 fragment = metadata.get("target_fragment")
                 if fragment and target.structure.resolve_fragment(fragment).index is None:
@@ -17404,7 +17410,8 @@ class GraphView:
                 path is not None
                 and target is not None
                 and target.structure.parent_ref is not None
-                and context_refs.stored(target.structure.parent_ref) == context_refs.stored(parent_ref)
+                and context_refs.stored(target.structure.parent_ref)
+                == context_refs.stored(parent_ref)
             ):
                 reference = semantic_units._anchored_unit_ref(target.structure.parent_ref, anchor)
                 current = target.structure.resolve_unit(reference)
