@@ -10,9 +10,9 @@
 ### Requirement: A promotion reverts in one call on the user's request
 
 Every `recent_promotions` entry SHALL revert through one call keyed by its ref on a tool that is already destructive.
-Its item context SHALL name that call and serve a `revert_fingerprint`, computed at read time and separate from the entry's review fingerprint.
+Its item context SHALL name that call and serve a `revert_fingerprint`, computed at read time.
 Every revert SHALL require that `revert_fingerprint`; a stale value SHALL refuse the call and change nothing.
-A revert SHALL run only on the user's request, and history and logs SHALL keep both the promotion and its revert.
+A revert SHALL run only on the user's request, which is its confirmation, and history and logs SHALL keep both the promotion and its revert.
 
 #### Scenario: A revert needs the current revert fingerprint
 
@@ -89,12 +89,17 @@ Unavailable usage SHALL refuse removal.
 
 A deprecated entry with a parent SHALL name its parent as replacement.
 A deprecated status SHALL name the first shipped status of the same `class`.
-A deprecated vault relation with no parent SHALL carry no replacement, and its edges SHALL stay readable under its own key.
+A deprecated vault relation, kind or category with no parent SHALL carry no replacement, and pages and edges that use it SHALL stay readable.
 
 #### Scenario: A used status reverts to its class's shipped status
 
 - **WHEN** the user asks to undo the promoted status `parked` of class `pending`, and three pages carry it
 - **THEN** the one save deprecates `parked` with the shipped `draft` status as its replacement and lists the three pages as dependants
+
+#### Scenario: A used category reverts
+
+- **WHEN** the user asks to undo the promoted category `field-note`, which four observations use
+- **THEN** the one save deprecates `field-note` with no replacement, and the four observations keep their category
 
 #### Scenario: A used root relation reverts
 

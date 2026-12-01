@@ -58,6 +58,9 @@ Capabilities:
 - `note-type-registry`: promoted note types and typed creation from the registry.
 - `referent-promotion`: one-call revert on every registry.
 - `domain-profiles`: the maps response serves domain registers.
+- `relation-vocabulary-evolution`: a revert may deprecate a root vault relation without a replacement.
+
+This change builds on `name-every-relation`, which adds the reviewed preview for weak relations.
 
 Related active changes: this change extends `add-vocabulary-registries`, `activate-agent-led-vocabulary-evolution` and `add-note-type-registry` and edits none of them.
 It delivers the work that `add-vocabulary-registries` tasks 4.2, 4.3 and 5.1 and `add-note-type-registry` tasks 2.x planned; those changes drop the tasks and point here.

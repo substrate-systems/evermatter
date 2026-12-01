@@ -57,7 +57,8 @@ A kind deprecated with a replacement SHALL keep parsing as today.
 ### Requirement: A promoted relation may declare behaviours
 
 A vault relation SHALL be able to declare behaviours from the closed set that code implements, in addition to those it inherits.
-A deprecated vault relation SHALL keep its inherited behaviours and SHALL drop the behaviours it declared itself.
+A vault relation deprecated with no replacement SHALL keep its inherited behaviours and SHALL drop the behaviours it declared itself.
+A vault relation deprecated with a replacement SHALL keep all its behaviours.
 
 #### Scenario: A vault marks its own relation as weak
 
@@ -67,7 +68,7 @@ A deprecated vault relation SHALL keep its inherited behaviours and SHALL drop t
 #### Scenario: Reverting a relation removes the behaviour it declared
 
 - **WHEN** the owner reverts the promoted relation `overrules`, which declared `replaces` and which two edges use
-- **THEN** `overrules` is deprecated, the two edges stay readable, and neither edge hides the page it names as superseded
+- **THEN** `overrules` is deprecated with no replacement, the two edges stay readable, and neither edge hides the page it names as superseded
 
 ### Requirement: A self-registering writer skips a deprecated key
 
@@ -132,7 +133,7 @@ A tie SHALL NOT make the tied entry invalid on any page.
 ### Requirement: The relation menu ranks a domain's relations first
 
 The relation menu SHALL sort a relation tied to the subject page's domains, or their ancestors, after tier and before usage.
-The page's domains SHALL be those that its own `topics` and project keys resolve to through the topic carriers, as the context catalogue resolves them, with their ancestors and without membership relations.
+The page's domains SHALL be its own `topics` and the domains that its project keys map to through the topic carriers, with their ancestors. Folder, tag and home carriers and membership relations SHALL NOT count.
 Ranking SHALL read in-memory registry snapshots and SHALL add no query.
 
 #### Scenario: A dentistry page sees health relations first

@@ -50,7 +50,7 @@ They save as deltas, keep history, write promotion records and revert in one cal
 - **Reserved heading.** A kind or alias may not match the relation-section heading that the markdown-relations grammar declares, because the relation parser consumes that section. Note-type sections and claim sections are not reserved: shipped kinds such as `claim` and `decision` already share their names by design.
 - **A reverted kind captures no heading.** A reverted kind that pages use is deprecated with no replacement, and its headings become plain Markdown again. Page bytes do not change. A kind deprecated with a replacement keeps parsing as today.
 - **Order of release.** The reader of saved kind and label sections ships one release before any writer, because older code reads those sections as errors.
-- **Cost.** A kind, label or category save changes the registry hash and re-parses every page, as a category save does today. Task 3.4 measures that re-parse on a generated vault at the load target, with the latency of reads and saves while it runs. The kind and label writer (task 3.2) ships only if reads and saves keep their budgets during the re-parse. Otherwise task 3.5 first binds each page to the kinds whose headings it holds, so a kind save re-parses only those pages.
+- **Cost.** A kind, label or category save changes the registry hash and re-parses every page, as a category save does today. Task 3.4 measures that re-parse on a generated vault at the load target, with the latency of reads and saves while it runs. The kind and label writer (task 3.2) ships only if reads and saves keep their budgets during the re-parse. Otherwise task 3.5 first indexes each page's rich-heading spellings, so a kind save re-parses only the pages whose headings match the changed kind or its aliases.
 
 Every vocabulary set is promotable, semantic kinds included. The line in `activate-agent-led-vocabulary-evolution` that forbids an agent to introduce new semantic kinds does not carry into the canonical specs.
 
@@ -64,7 +64,7 @@ A writer that meets a deprecated key with no replacement writes the value as unr
 Each of the eight registries without a usage check gains one. A usage check reads an index or projection and never walks pages, because the revert preview calls it on every read of a promotion's item context (`promotion_revert.py:441`). Task 4.2 names the projection each check reads, and adds a count kept at write time where none exists.
 The revert rule then holds on every registry: remove an unused vault key, otherwise deprecate it and list the dependants.
 A deprecation names a replacement where its registry needs one: the parent for an entry with a parent, and for a status the first shipped status of the same `class` (`lifecycle_statuses.pack_status_for_class`).
-A vault relation with no parent is deprecated with no replacement; its edges stay readable under its own key. Naming the generic relation instead would turn typed edges into plain links.
+A vault relation, kind or category with no parent is deprecated with no replacement; pages and edges that use it stay readable. Naming the generic relation instead would turn typed edges into plain links. The semantic-language validator's refusal of a deprecated kind or category without a replacement (`semantic_language_registry.py:1698-1704`) is relaxed for this case, and `relation-vocabulary-evolution` gains a requirement for the relation case.
 The canonical requirement "Each promotion reverts in one call" is replaced by one requirement per behaviour, because its refusal of `remove` in a registry without a usage check no longer applies.
 
 ### 6. Teaching new entries
@@ -99,7 +99,7 @@ Rules:
 
 ### 8. Where the register shows
 
-- **Relation menu.** The menu sorts by fallback, tier, usage, rank and order (`relation_options.py:57-67`). A tie to the subject page's domains sorts after tier and before usage. The page's domains are those its own `topics` and project keys resolve to through the topic carriers, as the context catalogue resolves them, with their ancestors. Membership relations are left out, because the catalogue reads them with a query and the menu adds none.
+- **Relation menu.** The menu sorts by fallback, tier, usage, rank and order (`relation_options.py:57-67`). A tie to the subject page's domains sorts after tier and before usage. The page's domains are those its own `topics` and project keys resolve to through the topic carriers, with their ancestors. This is a subset of what the context catalogue reads: folder, tag and home carriers and membership relations are left out, because the menu adds no query or path lookup.
   Ranking by usage within a domain, with no tie, was weighed. Usage already ranks the menu; the tie adds the register that a vault states on purpose.
 - **Maps response.** A `domain_registers` block, beside `domain_profiles`, serves up to eight tied keys for each domain whose profile the response serves, ordered by registry then key, with a count of keys left out. Only a profile page makes a turn touch a domain today, so a domain without a profile page has no register in maps; it still has one in `inspect` and on the menu. The block reads registry data, not pages, so no withheld page affects it.
 - **Inspect.** `schema.inspect` on `vocabulary-topics` filters by domain and marks inherited ties.
@@ -112,7 +112,7 @@ Entity-type resolution is an exact lookup and category offers are not ranked, so
 - `frontmatter_fields`: binding a relation to a frontmatter field changes how every page's frontmatter is read. A later change may open it.
 - `teach`: pack teaching lines are product text; a vault entry is taught from its description.
 - The page-field pointer role protects append-only pages.
-- `behaviours`: pending the owner's decision 2. The recommendation lets a vault relation declare behaviours from the closed set. A deprecated vault relation keeps the behaviours it inherits and drops those it declared, so a revert undoes a wrong behaviour even when edges use the relation; without that rule a deprecated relation's edges keep behaving (`relation_registry.py:316-319`).
+- `behaviours`: pending the owner's decision 2. The recommendation lets a vault relation declare behaviours from the closed set. A vault relation deprecated with no replacement, as a revert of a root relation is, keeps the behaviours it inherits and drops those it declared, so a revert undoes a wrong behaviour even when edges use the relation. A relation deprecated with a replacement keeps them, so a rename does not change old edges; without that rule a deprecated relation's edges keep behaving (`relation_registry.py:316-319`).
 
 ### 10. Note-type contract and status admission
 
@@ -121,10 +121,13 @@ Entity-type resolution is an exact lookup and category offers are not ranked, so
 - The claim store binds to the note-type registry's digest, so a save or restore reaches claim scope at the next read.
 - A caller who cannot admit the status overlay classifies against the shipped pack instead of losing every classification. An unfamiliar label stays opaque, so denied absent and denied present overlays stay indistinguishable.
 
-### 11. Archive order
+### 11. Dependencies and archive order
+
+The weak-relation preview gate (`FALLBACK_RELATION_NEEDS_REVIEW`) comes from `name-every-relation`, which this change builds on.
+The requirement that a promoted relation may declare behaviours follows the recommendation in owner decision 2 and is withdrawn if the owner declines.
 
 `add-note-type-registry` holds the two note-type requirements this change adds, and a claim-store exception that task 1.8 removes, in its own delta.
-That change archives first, without those three pieces; this change archives after it and adds them.
+This change depends on that change archiving first without those three pieces; its owner holds that archive. This change archives after it and adds them.
 
 ## Out of scope
 
