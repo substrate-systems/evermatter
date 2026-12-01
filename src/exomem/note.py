@@ -644,12 +644,15 @@ def _legacy_note(
     except InvalidSlugError as e:
         raise NoteError(code="INVALID_SLUG", missing=["slug"], reason=str(e)) from e
 
-    # Apply per-type default status if caller didn't specify.
+    # Apply per-type default status if caller didn't specify; a promoted type
+    # takes its registered parent's behaviour.
+    type_definition = _definition_for_write(vault_root, note_type)
     if status is None:
-        if note_type == "production-log":
-            status = "planned"
-        else:
-            status = "active"
+        status = (
+            "planned"
+            if (type_definition.parent or note_type) == "production-log"
+            else "active"
+        )
 
     # Auto-register unknown project keys BEFORE validation. This is usually
     # driven through an LLM, so the writer shouldn't force a hand-edit of
@@ -751,7 +754,7 @@ def _legacy_note(
 
     note_path = _resolve_path(
         vault_root=vault_root,
-        note_type=note_type,
+        definition=_definition_for_write(vault_root, note_type),
         project=project,
         slug=filename_slug,
         domain=domain,
@@ -1058,6 +1061,23 @@ def _note_type_refusal(note_type: Any) -> _Err | None:
     )
 
 
+def _definition_for_write(vault_root: Path, note_type: Any) -> note_types.NoteType:
+    """The type's admitted definition for a write, or the refusal an unknown type gets.
+
+    Reads the vault's note-type registry, so a promoted type resolves where the shipped
+    list alone would refuse it; an unregistered or withheld value is refused the same way.
+    """
+    resolution = note_types.Basis(vault_root).resolve(note_type)
+    definition = resolution.require()
+    if definition is None:
+        raise NoteError(
+            "INVALID_NOTE",
+            ["note_type"],
+            f"note_type {note_type!r} is not supported. Valid: {list(NOTE_TYPES)}.",
+        )
+    return definition
+
+
 def note_type_refusal(note_type: Any) -> NoteError | None:
     """The refusal of a note type that this release cannot write; it reads only the request.
 
@@ -1087,6 +1107,7 @@ def _validate(
     vault_root: Path,
     project_registry: project_keys_module.ProjectRegistry | None = None,
     adjust: dict | None = None,
+    basis: note_types.Basis | None = None,
 ) -> _Err | None:
     """Refuse an invalid note; a caller that passes ``adjust`` also gets what was applied or ignored.
 
@@ -1097,8 +1118,20 @@ def _validate(
     missing: list[str] = []
     reasons: list[str] = []
 
-    if (unsupported := _note_type_refusal(note_type)) is not None:
-        return unsupported
+    basis = basis or note_types.Basis(vault_root)
+    resolution = basis.resolve(note_type)
+    if resolution.note_type is None:
+        if not resolution.available:
+            raise note_types.unavailable_error(unassigned=resolution.unassigned)
+        return _Err(
+            code="INVALID_NOTE",
+            missing=["note_type"],
+            reason=(
+                f"note_type {note_type!r} is not supported. "
+                f"Valid: {list(basis.keys(note_types.compiled))}."
+            ),
+        )
+    definition = resolution.note_type
     if not content or not content.strip():
         missing.append("content")
         reasons.append("content is empty")
@@ -1251,6 +1284,26 @@ def _validate(
             missing.append("medium")
             reasons.append("medium is required for production-log (becomes the subfolder)")
 
+    # The closed partition and stem kinds fix which identity a type's filing needs; the
+    # key-dispatched checks above already queued the same requirement for shipped types.
+    if (
+        definition.partition == "project"
+        and not (project or projects)
+        and "project" not in missing
+        and "projects" not in missing
+    ):
+        missing.append("project")
+        reasons.append("project is required (the type files by project)")
+    elif definition.partition == "domain" and not domain and "domain" not in missing:
+        missing.append("domain")
+        reasons.append("domain is required (the type files by domain)")
+    elif definition.partition == "medium" and not medium and "medium" not in missing:
+        missing.append("medium")
+        reasons.append("medium is required (the type files by medium)")
+    if definition.stem == "started" and not started and "started" not in missing:
+        missing.append("started")
+        reasons.append("started (YYYY-MM-DD) is required (the type names by start month)")
+
     if missing:
         return _Err(
             code="INVALID_NOTE",
@@ -1276,7 +1329,7 @@ class _Placement:
 def _type_default(
     *,
     vault_root: Path,
-    note_type: str,
+    definition: note_types.NoteType,
     project: str | None,
     slug: str,
     domain: str | None,
@@ -1286,7 +1339,6 @@ def _type_default(
     project_registry: project_keys_module.ProjectRegistry | None,
 ) -> _Placement:
     """The folder and stem of the type's own layout: its folder, partition and stem kind."""
-    definition = note_types.shipped_registry().types[note_type]
     folder = kb_root(vault_root) / str(definition.folder)
     if definition.partition == "project":
         assert project is not None  # validated above
@@ -1301,7 +1353,7 @@ def _type_default(
         folder /= _medium_folder(medium)
     if definition.stem == "started":
         assert started  # validated above
-    return _Placement(folder, _stem_prefix(note_type, started=started, date_iso=date_iso) + slug)
+    return _Placement(folder, _stem_prefix(definition, started=started, date_iso=date_iso) + slug)
 
 
 def _homes_warnings(home_set: homes_module.HomeSet) -> list[str]:
@@ -1359,7 +1411,7 @@ def _placement_block(
     destination: str,
     home_set: homes_module.HomeSet,
     *,
-    note_type: str,
+    definition: note_types.NoteType,
     topics: Sequence[str],
 ) -> dict[str, Any]:
     """Where the page goes and, when no home serves it, the call that would make its first topic one."""
@@ -1370,7 +1422,7 @@ def _placement_block(
         "basis": f"home:{home.key}" if home is not None else "type_default",
     }
     # A research note is filed by project, so a topic home would not move it.
-    if home is None and topics and note_types.shipped_registry().types[note_type].partition != "project":
+    if home is None and topics and definition.partition != "project":
         offer = homes_module.offer(home_set, topics[0])
         if offer is not None:
             block["make_home"] = offer
@@ -1380,7 +1432,7 @@ def _placement_block(
 def _place(
     *,
     vault_root: Path,
-    note_type: str,
+    definition: note_types.NoteType,
     project: str | None,
     slug: str,
     domain: str | None,
@@ -1401,7 +1453,7 @@ def _place(
     """
     default = _type_default(
         vault_root=vault_root,
-        note_type=note_type,
+        definition=definition,
         project=project,
         slug=slug,
         domain=domain,
@@ -1417,7 +1469,7 @@ def _place(
         parent = (vault_root / predecessor).parent
         if _home_containing(vault_root, parent, home_set) is not None:
             return _Placement(parent, default.stem)
-    if note_types.shipped_registry().types[note_type].partition == "project":
+    if definition.partition == "project":
         home = home_set.by_project.get(project) if project else None
     else:
         home = next((home_set.by_topic[topic] for topic in topics if topic in home_set.by_topic), None)
@@ -1427,7 +1479,7 @@ def _place(
 def _resolve_path(
     *,
     vault_root: Path,
-    note_type: str,
+    definition: note_types.NoteType,
     project: str | None,
     slug: str,
     domain: str | None,
@@ -1443,7 +1495,7 @@ def _resolve_path(
 ) -> Path:
     placement = _place(
         vault_root=vault_root,
-        note_type=note_type,
+        definition=definition,
         project=project,
         slug=slug,
         domain=domain,
@@ -1914,12 +1966,13 @@ def _frontmatter_lines(fields: Mapping[str, str | Sequence[str]]) -> str:
     return "\n".join(lines)
 
 
-def _stem_prefix(note_type: str, *, started: str | None, date_iso: str) -> str:
+def _stem_prefix(
+    definition: note_types.NoteType | None, *, started: str | None, date_iso: str
+) -> str:
     """The `YYYY-MM-` that a type's file name starts with; empty for a type named by its name alone.
 
     A `started` stem takes the month the work started, a `dated` stem the month of the write.
     """
-    definition = note_types.shipped_registry().types.get(note_type)
     if definition is None:
         return ""
     if definition.stem == "started":
@@ -1960,14 +2013,15 @@ def planned_destination(
     """
     root = Path(vault_root)
     date_iso = date_iso or temporal.render_date(temporal.now())
-    name_prefix = _stem_prefix(note_type, started=None, date_iso=date_iso)
+    definition = _definition_for_write(root, note_type)
+    name_prefix = _stem_prefix(definition, started=None, date_iso=date_iso)
     filename_slug, _warnings = resolve_filename_slug(
         title, slug, vault_root=root, date_prefix=name_prefix
     )
     filename_slug = _numbered_slug(filename_slug, name_prefix, name_number)
     path = _resolve_path(
         vault_root=root,
-        note_type=note_type,
+        definition=definition,
         project=project,
         slug=filename_slug,
         domain=domain,
@@ -2071,8 +2125,15 @@ def note(
                 )
             raise NoteError(error.code, ["topics"], error.reason, error.details) from error
         topic_writes = topic_plan.writes
+    type_basis = note_types.Basis(root)
+    type_definition = type_basis.resolve(note_type).require()
+    # A promoted type takes its registered parent's field behaviour; `behaviour` is that
+    # parent's key (closed lineage), or the type's own for a root type.
+    behaviour = (
+        type_definition.parent or note_type if type_definition is not None else note_type
+    )
     if status is None:
-        status = "planned" if note_type == "production-log" else "active"
+        status = "planned" if behaviour == "production-log" else "active"
 
     key_candidates = [value for value in ([project] + list(projects or [])) if value]
     token_value: semantic_writes.DraftToken | None = None
@@ -2085,7 +2146,7 @@ def note(
             raise NoteError(error.code, ["draft_token"], error.reason) from error
         if token_value.writer != "note" or token_value.operation != _preflight_operation:
             raise NoteError("INVALID_DRAFT_TOKEN", ["draft_token"], "draft token writer mismatch")
-        if note_type == "experiment":
+        if behaviour == "experiment":
             if token_value.vocabulary_binding is None:
                 raise NoteError(
                     "STALE_VOCABULARY_BINDING",
@@ -2110,7 +2171,7 @@ def note(
     render_date = token_value.render_date if token_value is not None else temporal.render_date(now)
     stamp_iso = token_value.stamp() if token_value is not None else temporal.stamp(now)
     # A dated type's name starts with the date the path will carry, and the byte cap counts it.
-    name_prefix = _stem_prefix(note_type, started=started, date_iso=_path_date or render_date)
+    name_prefix = _stem_prefix(type_definition, started=started, date_iso=_path_date or render_date)
     try:
         filename_slug, slug_warnings = resolve_filename_slug(
             title, slug, vault_root=vault_root, date_prefix=name_prefix
@@ -2153,11 +2214,12 @@ def note(
         vault_root=root,
         project_registry=key_plan.registry,
         adjust=adjusted_arguments,
+        basis=type_basis,
     )
     if err is not None:
         raise NoteError(err.code, err.missing, err.reason)
     projects = adjusted_arguments.get("projects", projects)
-    if note_type == "experiment" and domain_binding is None:
+    if behaviour == "experiment" and domain_binding is None:
         try:
             domain_binding = vocabulary_resolution.resolve_notes_domain(
                 root, domain, decision=vocabulary_decision
@@ -2197,7 +2259,7 @@ def note(
     if token_value is None:
         note_path = _resolve_path(
             vault_root=root,
-            note_type=note_type,
+            definition=type_definition,
             project=project,
             slug=_numbered_slug(filename_slug, name_prefix, _name_number),
             domain=placement_domain,
@@ -2314,7 +2376,7 @@ def note(
     if home is not None:
         default = _type_default(
             vault_root=root,
-            note_type=note_type,
+            definition=type_definition,
             project=project,
             slug=filename_slug,
             domain=placement_domain,
@@ -2360,7 +2422,7 @@ def note(
         raise _note_error(error) from error
     preflight = dataclass_replace(
         preflight,
-        placement=_placement_block(root, destination, home_set, note_type=note_type, topics=topics or ()),
+        placement=_placement_block(root, destination, home_set, definition=type_definition, topics=topics or ()),
     )
     preflight_ms = (time.perf_counter() - write_started) * 1000.0
     if draft_hash is not None and preflight.draft_hash != draft_hash:
