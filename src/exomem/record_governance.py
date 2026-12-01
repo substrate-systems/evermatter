@@ -11,7 +11,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
 from math import isfinite
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Literal, cast, get_args
 from urllib.parse import quote, unquote
 
@@ -1020,7 +1020,7 @@ egress.register_projector(
 #: Item entries a Records operation will enumerate before it refuses.
 _MAX_ITEM_ENTRIES = 2_000
 
-def full_release_filter(vault_root: Path, *, items: bool = False) -> Callable[[str], bool]:
+def full_release_filter(vault_root: Path, *, items_under: str | None = None) -> Callable[[str], bool]:
     """Return the Records full-content gate without the normal L5 walk floor.
 
     The policy is loaded ONCE for the life of the filter and handed to every
@@ -1043,7 +1043,7 @@ def full_release_filter(vault_root: Path, *, items: bool = False) -> Callable[[s
 
     def allowed(relative: str) -> bool:
         return not _access_refused(root, relative) and _file_mode_full(
-            root, relative, policy=policy, tombstones=tombstones, item=items
+            root, relative, policy=policy, tombstones=tombstones, item=_within(relative, items_under)
         )
 
     return allowed
@@ -1058,6 +1058,8 @@ def _file_mode_full(
     A Markdown page is placed by its bytes, as a read of it places it; this is the one place that
     asks, so the full-content filter and the per-item authorizer cannot disagree. `item` marks a
     Records item reader, the one caller for which the owner keeps an item whose bytes it refuses.
+    Debt: inventory counts, audit sweeps and planning validation snapshots still read items with the
+    plain verdict, so they skip such an item for its owner instead of reporting its error.
     """
     return (
         egress.release_level_for_file(
@@ -1112,9 +1114,15 @@ def authorization_pass(vault_root: Path) -> Iterator[None]:
 
 
 def _authorize(
-    root: Path, relative: str, *, receipt: bool = False, policy: Any | None = None, item: bool = False
+    root: Path, relative: str, *, receipt: bool = False, policy: Any | None = None,
+    items_under: str | None = None,
 ) -> bool:
-    """Whether the caller may read `relative` whole; `item` marks a Records item reader (`_file_mode_full`)."""
+    """Whether the caller may read `relative` whole.
+
+    `items_under` is the item folder of the collection a Records item reader reads; a path inside it is
+    decided as that reader's item (`_file_mode_full`), and any other path, such as a link target the same
+    authorizer is handed, gets the plain verdict.
+    """
     writer = bound_writer(root)
     if writer is not None:
         with writer.read_snapshot():
@@ -1127,7 +1135,13 @@ def _authorize(
         if policy is None:
             policy = active[1]
         tombstones = active[2]
-    return _file_mode_full(root, relative, policy=policy, tombstones=tombstones, receipt=receipt, item=item)
+    return _file_mode_full(root, relative, policy=policy, tombstones=tombstones, receipt=receipt,
+                           item=_within(relative, items_under))
+
+
+def _within(relative: str, folder: str | None) -> bool:
+    """Whether vault-relative `relative` lies inside vault-relative `folder`."""
+    return folder is not None and PurePosixPath(relative).is_relative_to(PurePosixPath(folder))
 
 
 @dataclass(frozen=True, slots=True)
@@ -1931,7 +1945,7 @@ def query_collection_and_links(
                     return _authorize(root, path, receipt=True, policy=policy)
 
                 def authorize_item(path: str) -> bool:
-                    return _authorize(root, path, receipt=True, policy=policy, item=True)
+                    return _authorize(root, path, receipt=True, policy=policy, items_under=manifest.storage.source)
 
                 def visible_path(path: str) -> bool:
                     # A page only consulted to resolve a link is not released by it.
@@ -2324,7 +2338,7 @@ def inspect_collection(
         refused = [False]
 
         def authorize_path(path: str) -> bool:
-            allowed = _authorize(root, path, receipt=True, item=True)
+            allowed = _authorize(root, path, receipt=True, items_under=manifest.storage.source)
             if not allowed:
                 refused[0] = True
             return allowed
@@ -2359,7 +2373,7 @@ def inspect_collection(
             audit = records.inspect_audit_gap(
                 root,
                 manifest,
-                authorize_path=lambda path: _authorize(root, path, receipt=True, item=True),
+                authorize_path=lambda path: _authorize(root, path, receipt=True, items_under=manifest.storage.source),
                 snapshot=shared,
                 snapshot_denied=read_refused,
             )
@@ -2374,7 +2388,9 @@ def inspect_collection(
                     else record_formats.load_adapter(
                         root,
                         manifest,
-                        authorize_path=lambda path: _authorize(root, path, receipt=True, item=True),
+                        authorize_path=lambda path: _authorize(
+                            root, path, receipt=True, items_under=manifest.storage.source
+                        ),
                     ).read()
                 )
                 if not snapshot.diagnostics and all(
@@ -3968,7 +3984,7 @@ def _require_mutation_visibility(
     census: Sequence[vault.DirectoryCensusGuard] | None,
 ) -> None:
     allowed = full_release_filter(root)
-    item_allowed = full_release_filter(root, items=True)
+    item_allowed = full_release_filter(root, items_under=manifest.storage.source)
     if not all(allowed(path) for path in (manifest.path, manifest.storage.source, *planned_paths)):
         raise collections.CollectionError("COLLECTION_NOT_FOUND", "collection was not found")
     if manifest.storage.strategy != "markdown-items":

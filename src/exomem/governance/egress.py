@@ -2504,15 +2504,15 @@ def page_scopes(vault_root: Path, rel_path: str, policy: Policy) -> tuple[frozen
 
 
 def _refused_by_its_reader(vault_root: Path, rel_path: str) -> bool:
-    """Whether a reader refuses the page's own bytes: they cannot be read, do not decode as UTF-8 after
-    one byte-order mark, or fail the strict frontmatter parse that the Records item reader applies."""
-    bom = b"\xef\xbb\xbf"
+    """Whether the Records item reader refuses the page's own bytes: they cannot be read, fail its decode,
+    or fail its strict frontmatter parse. It asks the reader's own functions, so the two cannot drift."""
+    from .. import record_formats, record_item_cache
+    from .. import structured_collections as collections
+
     try:
         raw = _page_bytes(vault_root, rel_path)
-        if raw.startswith(bom + bom):
-            return True
-        vault.parse_frontmatter(raw.removeprefix(bom).decode("utf-8"), strict=True)
-    except (OSError, UnicodeDecodeError, vault.FrontmatterError):
+        record_item_cache.parsed_frontmatter(hashlib.sha256(raw).hexdigest(), record_formats._decode_item_bytes(raw))
+    except (OSError, collections.CollectionError, vault.FrontmatterError):
         return True
     return False
 

@@ -249,9 +249,13 @@ def test_a_page_its_reader_refuses_stays_withheld_from_the_owners_link_checks(tm
     (tmp_path / page).write_text("---\ntitle: [Hidden Plan\ntags: [secret]\n---\n\nA plan.\n", encoding="utf-8")
     _write_scope_and_ceiling_rule(tmp_path, "tags: [secret]")
 
+    items = "Knowledge Base/Records/Items"
+
     with request_scope(owner_principal()):
         assert record_governance._authorize(tmp_path, page) is False
         assert record_governance.full_release_filter(tmp_path)(page) is False
+        # An item reader's authorizer, handed a link target outside its collection, gives the plain verdict.
+        assert record_governance._authorize(tmp_path, page, items_under=items) is False
 
 
 def test_a_readable_part_with_an_undecided_source_stays_withheld_from_its_owner(tmp_path: Path) -> None:
@@ -1171,8 +1175,8 @@ def test_inspection_guard_reload_does_not_read_withheld_item_or_expose_its_path(
     monkeypatch.setattr(
         record_governance,
         "_authorize",
-        lambda root, path, *, receipt, policy=None, item=False: path != hidden_rel
-        and authorize(root, path, receipt=receipt, policy=policy, item=item),
+        lambda root, path, *, receipt, policy=None, items_under=None: path != hidden_rel
+        and authorize(root, path, receipt=receipt, policy=policy, items_under=items_under),
     )
 
     inspection = record_governance.inspect_collection(tmp_path, manifest)
@@ -1197,8 +1201,8 @@ def test_withheld_template_omits_inspection_lifecycle_guards(tmp_path: Path, mon
     monkeypatch.setattr(
         record_governance,
         "_authorize",
-        lambda root, path, *, receipt, policy=None, item=False: path != template_rel
-        and authorize(root, path, receipt=receipt, policy=policy, item=item),
+        lambda root, path, *, receipt, policy=None, items_under=None: path != template_rel
+        and authorize(root, path, receipt=receipt, policy=policy, items_under=items_under),
     )
 
     inspection = record_governance.inspect_collection(tmp_path, manifest)
