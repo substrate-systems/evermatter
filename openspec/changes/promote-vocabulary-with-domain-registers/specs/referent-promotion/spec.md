@@ -3,7 +3,7 @@
 ### Requirement: Each promotion reverts in one call
 
 **Reason**: Split into one requirement per behaviour, and the registry revert now reaches every registry.
-**Migration**: The requirements added below carry every rule and scenario of this requirement except the refusal of `remove` in a registry without a usage check, because every registry now declares one.
+**Migration**: The requirements added below carry every rule and scenario of this requirement except the refusal of `remove` in a registry without a usage check, because such a registry now reverts by deprecation.
 
 ## ADDED Requirements
 
@@ -74,8 +74,8 @@ A revert SHALL NOT restore an older registry version or drop a later save.
 
 ### Requirement: A registry revert removes or deprecates from current usage
 
-Every registry SHALL declare a usage check that reads an index or projection, so the `remove` verb SHALL be allowed in every registry.
-The server SHALL remove the key when it is vault-added and nothing uses it, and otherwise SHALL deprecate it and list the dependants.
+The `remove` verb SHALL be allowed in every registry.
+In a registry with a usage check, the server SHALL remove the key when it is vault-added and nothing uses it, and otherwise SHALL deprecate it and list the dependants.
 Unavailable usage SHALL refuse removal.
 
 #### Scenario: A used type is deprecated, not removed
@@ -93,16 +93,33 @@ Unavailable usage SHALL refuse removal.
 - **WHEN** a revert runs while a registry's usage count cannot be read
 - **THEN** the save is refused and the registry is unchanged
 
+### Requirement: A registry without a usage check reverts by deprecation
+
+In a registry with no usage check, a revert SHALL deprecate the key, always, without counting usage, and SHALL list no dependants.
+Semantic kinds and the label registries (verdicts, belief levels, modalities, inference modes and dimensions) SHALL follow this rule.
+A deprecated sensitivity class SHALL keep applying to every page that carries it, a replacement of that page included, so a revert never strips a label.
+
+#### Scenario: A document form reverts without a count
+
+- **WHEN** the user asks to undo the promoted document form `field-log`
+- **THEN** the one save deprecates `field-log`, reads no usage, lists no dependants, and the registry history records the revert
+
+#### Scenario: A reverted sensitivity class keeps its label on a replacement
+
+- **WHEN** the user reverts the promoted sensitivity class `legal-hold`, and a page that carries it is then replaced
+- **THEN** the class is deprecated, and both the old page and its replacement still carry `legal-hold`
+
 ### Requirement: A deprecation names the replacement its registry needs
 
 A deprecated entry with a parent SHALL name its parent as replacement.
 A deprecated status SHALL name the first shipped status of the same `class`.
-A deprecated vault relation, kind or category with no parent SHALL carry no replacement, and pages and edges that use it SHALL stay readable.
+A deprecation that a revert produces for a vault relation, kind or category with no parent SHALL carry no replacement, and pages and edges that use the entry SHALL stay readable.
+Every other deprecation of a relation, kind or category SHALL keep the canonical rule: an active replacement, with rename chains allowed.
 
 #### Scenario: A used status reverts to its class's shipped status
 
-- **WHEN** the user asks to undo the promoted status `parked` of class `pending`, and three pages carry it
-- **THEN** the one save deprecates `parked` with the shipped `draft` status as its replacement and lists the three pages as dependants
+- **WHEN** the user asks to undo the promoted status `parked` of class `pending`, which pages carry
+- **THEN** the one save deprecates `parked` with the shipped `draft` status as its replacement, without counting the pages, and the pages keep their bytes
 
 #### Scenario: A used category reverts
 

@@ -2,9 +2,9 @@
 
 ### Requirement: A promoted entry behaves like a shipped one
 
-A vault entry SHALL be validated, offered, ranked and recalled through the same code as a shipped pack entry of the same registry.
-Only the fields that the registry schema marks as pack-only SHALL differ.
-A vault entry with a parent SHALL inherit the parent's data that this change moves into registries.
+A vault entry SHALL be validated, offered, ranked and recalled through the same code as a shipped entry of the same registry.
+Only three things SHALL differ: pack-only fields; the relation menu, which ranks an extension before a core relation; and a caller denied the overlay, who classifies against the shipped pack.
+A vault entity type with a parent SHALL inherit the parent's data that this change moves into registries. A promoted note type inherits as `note-type-registry` states.
 
 #### Scenario: A promoted child type behaves like its parent
 
@@ -13,14 +13,13 @@ A vault entry with a parent SHALL inherit the parent's data that this change mov
 
 ### Requirement: Entity-type behaviour is registry data
 
-Behaviour that differs by entity type SHALL read the entity-type registry's `claim_sections`, `optional_frontmatter` and traits.
-An `optional_frontmatter` field MAY name its allowed values, and a write SHALL refuse any other value with an error that names them.
-Code SHALL NOT compare an entity-type key or family to a literal.
-`person` SHALL be a closed entity-type trait that code implements.
+Claim sections, optional frontmatter values and the person family SHALL read the entity-type registry's `claim_sections`, `frontmatter_values` and closed trait `person`, which code implements.
+`frontmatter_values` MAY name an `optional_frontmatter` field's allowed values; a write SHALL refuse any other value and name the allowed ones.
+For these three, code SHALL NOT compare an entity-type key or family to a literal; referent resolution's type-noun lists stay model-judgement debt.
 
 #### Scenario: A vault type declares its own status field
 
-- **WHEN** a vault promotes the entity type `hypothesis` with the optional field `test_status` allowing `open` and `tested`, and a write sets `test_status: maybe`
+- **WHEN** a vault promotes the entity type `hypothesis` with the optional field `test_status`, whose `frontmatter_values` allow `open` and `tested`, and a write sets `test_status: maybe`
 - **THEN** the write is refused with an error that names `open` and `tested`
 
 ### Requirement: Semantic kinds and labels are promoted like other entries
@@ -33,6 +32,19 @@ A release SHALL read saved kind and label sections before any release writes the
 
 - **WHEN** the vault's semantic-language registry file exists and an agent saves the new kind `protocol`
 - **THEN** the save commits, a page with `## Protocol` parses as a rich unit of kind `protocol`, and the next session sees one promotion
+
+### Requirement: A kind save previews the headings it takes over
+
+A save that adds a kind or an alias SHALL first return a preview.
+The preview SHALL name how many existing pages have a heading that the kind or alias would take over, with up to five example paths.
+When that count cannot be read, the preview SHALL say that it is unknown and SHALL NOT report zero.
+The save SHALL commit only when `review` holds that preview's `review_token`, the reviewed-preview pattern that a weak relation uses (`name-every-relation`).
+
+#### Scenario: A kind with a claim trait commits only after its preview
+
+- **WHEN** an agent saves the kind `background` with the trait `assertion` without `review`
+- **THEN** the save changes nothing and returns a preview that names how many pages have a `## Background` heading, up to five of their paths and a `review_token`
+- **AND** the same save with the preview's `review_token` commits
 
 ### Requirement: A kind cannot take a reserved heading
 
@@ -130,13 +142,14 @@ A tie SHALL NOT make the tied entry invalid on any page.
 - **WHEN** a page with no health domain writes a `prescribes` relation
 - **THEN** the write commits
 
-### Requirement: The relation menu ranks a domain's relations first
+### Requirement: The subject page's domains for the relation menu
 
-The relation menu SHALL sort a relation tied to the subject page's domains, or their ancestors, after tier and before usage.
-The page's domains SHALL be its own `topics` and the domains that its project keys map to through the topic carriers, with their ancestors. Folder, tag and home carriers and membership relations SHALL NOT count.
-Ranking SHALL read in-memory registry snapshots and SHALL add no query.
+The relation menu's domain key SHALL read the subject page's own `topics` and the domains that its project keys map to through the topic carriers, with their ancestors.
+Folder, tag and home carriers and membership relations SHALL NOT count.
+The menu SHALL read these domains and the ties from in-memory registry snapshots and SHALL add no query.
+The order of the menu's keys lives in `relation-vocabulary-evolution`.
 
-#### Scenario: A dentistry page sees health relations first
+#### Scenario: A folder carrier does not rank the menu
 
-- **WHEN** an agent writes a relation from a page with `topics: [dentistry]`, and `prescribes` and `treats` share a tier while `treats` has more usage and no tie
-- **THEN** the menu lists `prescribes` before `treats`
+- **WHEN** a page with no `topics` and no project sits in a folder that a topic carrier maps to `health`, and `prescribes` is tied to `health`
+- **THEN** the menu ranks `prescribes` as a relation with no tie

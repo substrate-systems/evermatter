@@ -1,15 +1,21 @@
 ## ADDED Requirements
 
-### Requirement: Promoted note types inherit their parent's role
+### Requirement: Promoted note types inherit their parent's attributes
 
 A promotion SHALL name a registered parent.
-The new type SHALL take its parent's note-type role, `time_bounded` and `sources`, and SHALL declare its own folder when its role is `compiled`.
+The new type SHALL inherit every attribute of its parent except `folder`, `index_row` and `profile`.
+It SHALL declare its own folder when its role is `compiled`, SHALL count in its own notes-index row, and SHALL never be a preference profile.
 A restore SHALL remove a promoted type without changing page bytes.
 
 #### Scenario: A promoted compiled type gets compiled behaviour
 - **WHEN** an owner promotes `meeting-note` under `insight` with folder `Notes/Meetings`, then creates a page through `remember` in a `nested` vault
 - **THEN** the page lands in `Notes/Meetings`, carries the compiled obligations of `insight`, and the notes index counts it
 - **AND** after a restore, the page keeps its bytes and surfaces as unregistered note-type debt
+
+#### Scenario: A promoted child keeps its own index row and is no profile
+- **WHEN** an owner promotes `lab-note` under `research-note` with folder `Notes/Lab`, and `diet-profile` under `profile` with folder `Notes/Diet`
+- **THEN** a `lab-note` page counts in the notes index's `lab-note` row, not in the `research` row
+- **AND** `diet-profile` pages are not served as preference profiles
 
 ### Requirement: Typed creation follows the registry
 

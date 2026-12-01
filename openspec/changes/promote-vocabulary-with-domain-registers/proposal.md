@@ -20,13 +20,13 @@ Five gaps stand in the way.
 
 ## What Changes
 
-- **Promoted note types work in the typed writer.** A promoted type inherits its parent's role and lands in its own folder with its parent's compiled behaviour. This takes over the write-side work of `add-note-type-registry` (S4b).
-- **Entity-type behaviour becomes registry data.** Claim sections, optional frontmatter fields with their allowed values, and a closed `person` trait move into the entity-type pack, so a promoted child inherits them.
-- **Kinds and labels are promoted like other entries.** They join the shared registry contract. A kind cannot take a reserved heading.
-- **Every promotion is recorded and reverts in one call.** Self-registered keys write promotion records. The eight registries without a usage check gain one.
+- **Promoted note types work in the typed writer.** A promoted type inherits its parent's attributes except its folder, index row and profile flag, as one `note-type-registry` requirement states. It lands in its own folder with its parent's compiled behaviour. This takes over the write-side work of `add-note-type-registry` (S4b).
+- **Entity-type behaviour becomes registry data.** Claim sections, the allowed values of optional frontmatter fields (a new `frontmatter_values` attribute) and a closed `person` trait move into the entity-type pack, so a promoted child inherits them.
+- **Kinds and labels are promoted like other entries.** They join the shared registry contract. A kind cannot take a reserved heading. A save that adds a kind or an alias first previews how many pages' headings it would take over, and commits only from that preview.
+- **Every promotion is recorded and reverts in one call.** Self-registered keys write promotion records. A registry without a usage check reverts by deprecation, always, without counting. A deprecated sensitivity class keeps its pages labelled.
 - **New vault entries are taught.** Bootstrap's list of recently added keys carries each key's description, within the section's existing bound.
 - **Domain registers.** One tie table, `_Schema/vocabulary-topics.yaml`, ties registry entries to domains. An untied entry is global. A domain inherits its ancestors' ties. A tie never makes an entry invalid elsewhere.
-- **The register shows where it helps.** The relation menu ranks a domain's relations first on pages of that domain. The maps response serves the registers of the domains a turn touches. `schema.inspect` filters by domain.
+- **The register shows where it helps.** The relation menu ranks a domain's relations first on pages of that domain. The maps response serves the registers of the domains a turn touches, with the budget, continuity and hook rules of domain profiles. `schema.inspect` filters by domain.
 
 Existing pages are not rewritten. The skill's rule "reuse before promotion" stays.
 
@@ -39,6 +39,10 @@ Existing pages are not rewritten. The skill's rule "reuse before promotion" stay
    Today a promoted relation only inherits its parent's behaviours, so a promoted relation with no parent has none, and a vault cannot mark one of its own relations as weak.
    The risk is an agent that gives a relation a behaviour it should not have. Example: a promoted `overrules` that declares `replaces` hides every page it points at as superseded.
    The undo: reverting the relation deprecates it, and a deprecated vault relation drops the behaviours it declared, so its edges stop hiding pages. The edges themselves stay until someone removes them.
+3. **Claim traits on promoted kinds.** May a promoted kind declare claim traits (`assertion`, `page_claim`, `replacement`)?
+   Recommended: yes, behind the takeover preview.
+   The risk is a kind that turns existing sections into claims. Example: saving `background` with `assertion` turns every `## Background` section in the vault into claims.
+   The preview names how many pages that save would change, with up to five example paths, before it commits.
 
 Settled in `design.md` and open to challenge: the tie is soft (a tied entry stays valid on every page), ties live in one table rather than on each entry, and `generic`, `frontmatter_fields`, `teach` and the page-field pointer role stay pack-only.
 
@@ -58,14 +62,15 @@ Capabilities:
 - `note-type-registry`: promoted note types and typed creation from the registry.
 - `referent-promotion`: one-call revert on every registry.
 - `domain-profiles`: the maps response serves domain registers.
-- `relation-vocabulary-evolution`: a revert may deprecate a root vault relation without a replacement.
+- `relation-vocabulary-evolution`: a revert may deprecate a root vault relation without a replacement, and the menu order gains the domain tie.
 
-This change builds on `name-every-relation`, which adds the reviewed preview for weak relations.
+Dependency: this change builds on `name-every-relation` (open PR #3507), which adds the reviewed preview for weak relations. Task 4.3 and the `heard_of` scenario need that change merged first.
 
-Related active changes: this change extends `add-vocabulary-registries`, `activate-agent-led-vocabulary-evolution` and `add-note-type-registry` and edits none of them.
-It delivers the work that `add-vocabulary-registries` tasks 4.2, 4.3 and 5.1 and `add-note-type-registry` tasks 2.x planned; those changes drop the tasks and point here.
-The line in `activate-agent-led-vocabulary-evolution` that forbids an agent to introduce semantic kinds does not carry into the canonical specs.
-Archive order: `add-note-type-registry` archives first, without its two write-side note-type requirements and its claim-store exception; this change archives after it.
+Related active changes:
+
+- `add-note-type-registry`: this change takes over its tasks 2.2 to 2.17 (the write side, S4b), and those tasks name this change as their owner. That change's owner archives it first. Its archive leaves out its two S4b requirements and its claim-store exception sentence, which this change adds. This change archives after it.
+- `add-vocabulary-registries`: this change delivers the work of its tasks 4.2, 4.3 and 5.1 and does not edit that change.
+- `activate-agent-led-vocabulary-evolution`: its line that forbids an agent to introduce semantic kinds does not carry into the canonical specs. This change does not edit that change.
 
 Additional capabilities touched: `note-type-contract` (the experiment outcome becomes a typed field) and `lifecycle-status-registry` (a caller who cannot admit the status overlay classifies against the shipped pack).
 
