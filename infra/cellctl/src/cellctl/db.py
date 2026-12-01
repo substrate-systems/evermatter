@@ -10,10 +10,10 @@ from __future__ import annotations
 
 import json
 import logging
-import re
 from datetime import datetime
 
 import asyncpg
+from keycustodian.cells import CELL_ID_RE
 
 from .capacity import NodeCapacity
 from .exports import ExportRow
@@ -21,12 +21,6 @@ from .imports import ImportRow
 from .state import CellRow, RolloutRow
 
 logger = logging.getLogger("cellctl")
-
-# D4: checked when a row is read, before cell_id can reach a name, a URL, an
-# object-storage prefix or a shell string. Migration 0056 also enforces this
-# with a CHECK; cellctl does not rely on it (SR-M3). Always used with
-# fullmatch: `$` also matches just before a trailing newline.
-CELL_ID_RE = re.compile(r"[a-z2-7]{16}")
 
 OBSERVED_COLUMNS = (
     "observed_generation",

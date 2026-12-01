@@ -10,6 +10,8 @@ from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 
+from keycustodian.cells import cell_id_from_namespace
+
 from .errors import describe_error
 from .k8s_client import VERIFICATION_CENSUS_SECONDS, VerificationCreateRejected
 from .manifests import (
@@ -17,7 +19,6 @@ from .manifests import (
     RESTIC_VERIFICATION_GRACE_SECONDS,
     RESTIC_VERIFICATION_MAX_DEADLINE_SECONDS,
     RESTIC_VERIFICATION_MAX_PARTS,
-    cell_id_from_namespace,
     namespace_name,
     restic_verification_command,
     restic_verification_invocation,

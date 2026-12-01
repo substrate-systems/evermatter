@@ -7,14 +7,14 @@ import re
 from typing import Any
 
 import pytest
-
-from cellctl.manifests import NAMESPACE_PREFIX, OBJECT_STORE_KEY_SECRET
+from keycustodian.cells import NAMESPACE_PREFIX, OBJECT_STORE_KEY_SECRET
 
 from .test_platform_chart_headers import HELM, _find, _helm_template, _helm_template_result
 
 pytestmark = pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
 
-CUSTODIAN = ("--set", "keyCustodian.enabled=true")
+CUSTODIAN_IMAGE = "ghcr.io/substrate-systems/evermatter-key-custodian@sha256:" + "c" * 64
+CUSTODIAN = ("--set", "keyCustodian.enabled=true", "--set", f"keyCustodian.image={CUSTODIAN_IMAGE}")
 CUSTODIAN_NAMESPACE = "exomem-key-custody"
 
 
@@ -98,12 +98,11 @@ def test_the_custodian_pod_is_restricted_and_takes_its_credential_from_a_secret_
     deployment = _find(documents, "Deployment", "key-custodian")
     pod = deployment["spec"]["template"]["spec"]
     container = pod["containers"][0]
-    cellctl_image = _find(documents, "Deployment", "cellctl")["spec"]["template"]["spec"]["containers"][0]["image"]
     namespace = _find(documents, "Namespace", CUSTODIAN_NAMESPACE)
 
     assert deployment["metadata"]["namespace"] == CUSTODIAN_NAMESPACE
-    assert container["image"] == cellctl_image
-    assert container["command"] == ["python3", "-m", "cellctl.custodian"]
+    assert container["image"] == CUSTODIAN_IMAGE
+    assert container["command"] == ["python3", "-m", "keycustodian"]
     assert container["securityContext"]["readOnlyRootFilesystem"] is True
     assert container["securityContext"]["allowPrivilegeEscalation"] is False
     assert pod["securityContext"]["runAsNonRoot"] is True
@@ -133,6 +132,13 @@ def test_the_custodian_accepts_no_traffic_and_reaches_only_dns_the_api_server_an
 def test_the_custodian_will_not_render_without_the_backup_bucket_id() -> None:
     result = _helm_template_result(*CUSTODIAN, "--set-string", "cellData.backupBucketId=")
     assert result.returncode != 0 and "backupBucketId" in result.stderr
+
+
+@pytest.mark.parametrize("image", ["", CUSTODIAN_IMAGE.split("@")[0] + ":1.0.0"])
+def test_the_custodian_will_not_render_without_its_own_digest_pinned_image(image: str) -> None:
+    """Defect: the custodian is switched on with no image of its own, or with a tag that can move."""
+    result = _helm_template_result("--set", "keyCustodian.enabled=true", "--set-string", f"keyCustodian.image={image}")
+    assert result.returncode != 0 and "keyCustodian" in result.stderr and "image" in result.stderr
 
 
 def test_the_chart_refuses_a_staging_bucket_that_is_the_locked_backup_bucket() -> None:

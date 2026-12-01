@@ -1,8 +1,8 @@
 """Deletion grants (automate-cell-storage-deletion D1, D5).
 
 Substrate signs a deletion grant when it deletes a cell. cellctl relays each grant into one ConfigMap and
-cannot forge one. The key custodian verifies each grant here before it acts. The custodian runs the cellctl
-image, which holds no `exomem` package, so the media edge has its own verifier in `src/exomem`.
+cannot forge one. The key custodian verifies each grant here before it acts. The custodian's image holds
+no `exomem` package, so the media edge has its own verifier in `src/exomem`.
 `infra/contracts/cell-deletion-grants-v1.json` holds the grants that both verifiers accept or refuse alike.
 """
 
@@ -18,7 +18,7 @@ import jwt
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
-from .db import CELL_ID_RE
+from .cells import CELL_ID_RE
 
 logger = logging.getLogger(__name__)
 

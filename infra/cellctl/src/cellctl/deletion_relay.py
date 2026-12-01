@@ -19,12 +19,12 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
 import jwt
+from keycustodian.deletion_grant import DELETIONS_CONFIGMAP, GRANTS_KEY, MAX_GRANT_CHARS
+from keycustodian.storage.interface import cell_object_prefix, holds_stored_entry
 
 from .db import CELL_ID_RE
-from .deletion_grant import DELETIONS_CONFIGMAP, GRANTS_KEY, MAX_GRANT_CHARS
 from .errors import describe_error
 from .manifests import GATEWAY_NAMESPACE
-from .storage.interface import cell_object_prefix, holds_stored_entry
 
 logger = logging.getLogger("cellctl")
 

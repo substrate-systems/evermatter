@@ -24,3 +24,14 @@ tests/fixtures/*
 !scripts/
 scripts/*
 !scripts/check-media-samples.py
+# The cellctl image copies the key custodian package from this context
+# (infra/cellctl/Dockerfile, named context `repository`).
+!infra/
+infra/*
+!infra/key-custodian/
+infra/key-custodian/*
+!infra/key-custodian/src/
+infra/key-custodian/src/*
+!infra/key-custodian/src/keycustodian/
+!infra/key-custodian/src/keycustodian/**
+infra/key-custodian/src/keycustodian/**/__pycache__

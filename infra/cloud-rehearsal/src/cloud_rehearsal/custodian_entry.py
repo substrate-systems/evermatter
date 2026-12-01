@@ -1,7 +1,7 @@
 """The key custodian's rehearsal entrypoint: the real watch loop, a double for B2.
 
 Copied into the rehearsal cellctl image as a standalone module, so it imports nothing from the rest
-of this package. It runs `cellctl.custodian.serve`, exactly as `cellctl.custodian.run` does, under the
+of this package. It runs `keycustodian.custodian.serve`, exactly as `keycustodian.custodian.run` does, under the
 chart's key-custodian identity. Only the B2 account is swapped: every key it "creates" is the S3
 double's one credential, so a cell's real backup and restore Jobs authenticate against a live S3
 endpoint. The credential arrives where the chart puts the custodian's own B2 key.
@@ -12,9 +12,9 @@ from __future__ import annotations
 import logging
 import os
 
-from cellctl.custodian import DEFAULT_HEARTBEAT_PATH, serve
-from cellctl.storage.fake_b2_keys import FakeKeyStore
-from cellctl.storage.interface import ObjectStorageKey
+from keycustodian.custodian import DEFAULT_HEARTBEAT_PATH, serve
+from keycustodian.storage.fake_b2_keys import FakeKeyStore
+from keycustodian.storage.interface import ObjectStorageKey
 from kubernetes import client as k8s
 from kubernetes import config as k8s_config
 

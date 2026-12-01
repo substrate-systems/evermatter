@@ -5,9 +5,9 @@ The only process that creates object-store keys. For each cell namespace that ha
 locked backup bucket and `cells/<cell_id>/`, and writes the Secret the cell's backup and restore Jobs
 read. cellctl never holds a key-creating credential and cannot write that Secret.
 
-It runs from the cellctl image with `python3 -m cellctl.custodian`: its own Deployment, ServiceAccount
-and namespace give it the isolation, and a separate image would add a publish and attestation pipeline
-without reducing its power. It takes no inbound traffic.
+It runs from its own image with `python3 -m keycustodian` (adopt-fair-source-licence D8), in its own
+Deployment, ServiceAccount and namespace. This package imports nothing from cellctl, so the image holds
+no controller code. It takes no inbound traffic.
 
 When the provider lists a key for a prefix whose Secret is gone, that key is deleted (its ID read from
 the provider's listing) and a new one is created.
@@ -36,6 +36,13 @@ from kubernetes import config as k8s_config
 from kubernetes import watch
 from kubernetes.client.exceptions import ApiException
 
+from .cells import (
+    OBJECT_STORE_KEY_ID_FIELD,
+    OBJECT_STORE_KEY_SECRET,
+    OBJECT_STORE_KEY_SECRET_FIELD,
+    cell_id_from_namespace,
+    namespace_name,
+)
 from .deletion_grant import (
     DELETIONS_CONFIGMAP,
     GRANTS_KEY,
@@ -45,14 +52,6 @@ from .deletion_grant import (
     verified_grants,
 )
 from .errors import describe_error
-from .manifests import (
-    GATEWAY_NAMESPACE,
-    OBJECT_STORE_KEY_ID_FIELD,
-    OBJECT_STORE_KEY_SECRET,
-    OBJECT_STORE_KEY_SECRET_FIELD,
-    cell_id_from_namespace,
-    namespace_name,
-)
 from .storage.b2 import B2Config
 from .storage.b2_keys import B2KeyStore, B2KeyStoreConfig, B2PrefixHider
 from .storage.interface import (
@@ -149,8 +148,9 @@ class PurgeConfig:
     # Mounted files of the chart-owned policy ConfigMap, read on each sweep.
     grant_keys_path: Path
     hold_path: Path
-    # Where cellctl relays the grants, and the custodian's own namespace for its done marks.
-    deletions_namespace: str = GATEWAY_NAMESPACE
+    # Where cellctl relays the grants: cellctl's own namespace, which the chart passes in.
+    deletions_namespace: str
+    # The custodian's own namespace, for its done marks.
     own_namespace: str = "exomem-key-custody"
     purge_key_seconds: int = PURGE_KEY_SECONDS
 
@@ -381,7 +381,3 @@ def run() -> None:
         ),
     )
     serve(core, key_store, os.environ.get("KEY_CUSTODIAN_HEARTBEAT_PATH", DEFAULT_HEARTBEAT_PATH), purger=purger)
-
-
-if __name__ == "__main__":
-    run()

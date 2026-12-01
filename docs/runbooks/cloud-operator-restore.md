@@ -118,7 +118,7 @@ set -o pipefail
 : "${COMMIT:?the reviewed commit}"
 [[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]] || echo 'not a full commit ID; stop' >&2
 # shellcheck disable=SC2029 # the remote command is built here on purpose; COMMIT was checked above
-git archive --format=tar "$COMMIT" infra/scripts infra/cellctl/src \
+git archive --format=tar "$COMMIT" infra/scripts infra/cellctl/src infra/key-custodian/src \
   | ssh "$NODE" "install -d -m 700 /root/exomem-release-$COMMIT && tar -C /root/exomem-release-$COMMIT -xf -"
 ```
 

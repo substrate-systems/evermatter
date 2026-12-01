@@ -7,15 +7,21 @@ dependencies = [
     "asyncpg>=0.30,<1",
     "boto3>=1.43,<2",
     "cryptography>=48.0.1,<51",
+    # The key custodian's package, by path: it defines the cell names, the B2 client, the error
+    # descriptions and the deletion-grant constants that cellctl imports. It imports nothing from cellctl.
+    "evermatter-key-custodian",
     "httpx>=0.28,<1",
     "kubernetes>=35.0,<36",
     "prometheus-client>=0.26,<1",
-    # automate-cell-storage-deletion D1: the key custodian verifies deletion grants.
+    # automate-cell-storage-deletion D1: the relay reads a grant's cell ID before it relays the grant.
     "pyjwt[crypto]>=2.8,<3",
 ]
 
 [project.scripts]
 exomem-cellctl = "cellctl.main:run"
+
+[tool.uv.sources]
+evermatter-key-custodian = { path = "../key-custodian" }
 
 [dependency-groups]
 dev = [

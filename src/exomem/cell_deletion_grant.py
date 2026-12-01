@@ -2,7 +2,7 @@
 
 Substrate signs a deletion grant when it deletes a cell, and cellctl relays it into a ConfigMap that the
 edge mounts. The edge verifies each grant here before its purge pass acts on the cell. The key custodian
-runs the cellctl image, which holds no `exomem` package, so it has its own verifier in `cellctl`.
+runs its own image, which holds no `exomem` package, so it has its own verifier in `keycustodian`.
 `infra/contracts/cell-deletion-grants-v1.json` holds the grants that both verifiers accept or refuse alike.
 """
 

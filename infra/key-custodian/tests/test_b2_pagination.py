@@ -7,8 +7,8 @@ import json
 import httpx
 import pytest
 
-from cellctl.storage.b2 import B2Config, B2ObjectStorage
-from cellctl.storage.interface import ObjectVersion
+from keycustodian.storage.b2 import B2Config, B2ObjectStorage
+from keycustodian.storage.interface import ObjectVersion
 
 PREFIX = "cells/aaaaaaaaaaaaaaaa/"
 CONFIG = B2Config(key_id="list-key-id", application_key="list-app-key", bucket_id="bucket-1", page_size=2)

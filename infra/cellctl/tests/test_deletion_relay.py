@@ -15,9 +15,9 @@ import asyncpg
 import jwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from keycustodian.deletion_grant import GRANTS_KEY
 
 from cellctl import reconcile
-from cellctl.deletion_grant import GRANTS_KEY
 from cellctl.deletion_relay import RELAY_RECHECK, RelayMemory, relay_grants
 from cellctl.manifests import namespace_name
 from cellctl.storage.fake_b2 import FakeB2

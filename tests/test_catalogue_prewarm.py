@@ -312,6 +312,7 @@ def test_runtime_catalogue_names_remain_covered_by_controller_backup_exclusions(
     import fnmatch
 
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "infra" / "cellctl" / "src"))
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "infra" / "key-custodian" / "src"))
     from cellctl.manifests import CATALOGUE_BACKUP_EXCLUDES
 
     store, stage = _stage(vault)
@@ -342,6 +343,7 @@ def test_backup_exclusions_cover_the_registry_families_without_excluding_vault_n
     import fnmatch
 
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "infra/cellctl/src"))
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "infra/key-custodian/src"))
     from cellctl.manifests import CATALOGUE_BACKUP_EXCLUDES
 
     paths = [f".lexical-staged-{'a' * 16}.sqlite", f".lexical.sqlite.rebuild-{'b' * 32}.tmp"]

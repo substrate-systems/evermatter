@@ -41,6 +41,8 @@ def test_uv_writer_version_is_pinned_across_repository_surfaces() -> None:
     assert f'UV_VERSION: "{UV_VERSION}"' in _read(
         ".github/workflows/hosted-infrastructure.yml"
     )
+    for dockerfile in ("infra/cellctl/Dockerfile", "infra/key-custodian/Dockerfile"):
+        assert f"'uv=={UV_VERSION} --hash=" in _read(dockerfile), dockerfile
 
 
 def test_ci_checks_and_never_rewrites_the_root_lockfile() -> None:

@@ -133,8 +133,8 @@ SCRATCH="exo-scratch-${CELL_ID}-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
 export CELL_ID SNAPSHOT SCRATCH
 ```
 
-Use the reviewed release's `infra/cellctl/src` and its pinned project-local uv
-environment (see `CONTRIBUTING.md`); set `CELLCTL_PYTHON` to that environment's
+Use the reviewed release's `infra/cellctl/src` and `infra/key-custodian/src`, and
+cellctl's pinned project-local uv environment (see `CONTRIBUTING.md`); set `CELLCTL_PYTHON` to that environment's
 Python. Keep shell tracing off. The recipients file holds only the tenant's
 public keys. Do not put the source Secret, archive plaintext or a private age
 identity in an argument, file or transcript.

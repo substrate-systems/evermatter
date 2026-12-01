@@ -14,7 +14,7 @@ resource "b2_application_key" "cellctl_staging" {
 }
 
 # cellctl lists backup versions for bookkeeping only. listBuckets stays because S3-compatible
-# tools need it even on a restricted key (infra/cellctl/src/cellctl/storage/interface.py).
+# tools need it even on a restricted key (infra/key-custodian/src/keycustodian/storage/interface.py).
 resource "b2_application_key" "cellctl_backup_list" {
   key_name     = "exomem-cell-data-cellctl-backup-list"
   bucket_ids   = [b2_bucket.cell_backups.bucket_id]

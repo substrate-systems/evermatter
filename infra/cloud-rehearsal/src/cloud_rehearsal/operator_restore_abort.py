@@ -231,6 +231,8 @@ def _start_operator(ctx: Context, snapshot: str, volume_path: str) -> str:
         "--mount", f"type=bind,source={config},target=/etc/rancher/k3s/k3s.yaml,readonly",
         "--mount", f"type=bind,source={images.REPO_ROOT / 'infra/scripts'},target=/release/infra/scripts,readonly",
         "--mount", f"type=bind,source={images.REPO_ROOT / 'infra/cellctl/src'},target=/release/infra/cellctl/src,readonly",
+        # cellctl's renderer takes the cell names from the key custodian package.
+        "--mount", f"type=bind,source={images.REPO_ROOT / 'infra/key-custodian/src'},target=/release/infra/key-custodian/src,readonly",
         "--tmpfs", "/var/lib/exomem-restore:rw,mode=700,size=64m",
         # The shipped procedure executes its generated break-glass shim under /dev/shm.
         "--tmpfs", "/dev/shm:rw,exec,mode=700,size=64m",
@@ -284,6 +286,7 @@ async def run_abort(ctx: Context) -> None:
     files = [*sorted((images.REPO_ROOT / "infra/scripts").glob("cloud_restore*")),
              images.REPO_ROOT / "infra/scripts/cloud_vault_digest.py",
              images.REPO_ROOT / "infra/cellctl/src/cellctl/manifests.py",
+             images.REPO_ROOT / "infra/key-custodian/src/keycustodian/cells.py",
              Path(__file__), Path(__file__).with_name("restore_abort_observer.py")]
     evidence["release_sha256"] = {str(path.relative_to(images.REPO_ROOT)): hashlib.sha256(path.read_bytes()).hexdigest()
                                   for path in files if path.is_file()}
