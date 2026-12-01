@@ -914,6 +914,10 @@ IMPORT_IDLE_SECONDS = 1.0
 IMPORT_RETRY_SECONDS = 30.0
 #: First retry of a missing derived source; repeated stops back off to IMPORT_RETRY_SECONDS.
 DERIVED_RETRY_SECONDS = 2.0
+#: How long the idle scope-set tick waits before it reads the epoch again. A policy-document edit or a change of
+#: the connector requirement moves the epoch with no write to the store, and an edit of the access file never moves
+#: it. A write wakes every tick; the read costs a policy load and a file read.
+SCOPES_IDLE_SECONDS = 30.0
 #: Rows per derived backfill batch; each tick runs one batch for one building collection.
 BACKFILL_BATCH_ROWS = 128
 #: Paths per pending-view publication window: one collection's summary pages at their bounds.
@@ -1542,8 +1546,9 @@ class StoreServer:
         # When each maintenance tick is next due; between two requests the most overdue one runs.
         self._ticks = {
             "create": 0.0, "import": 0.0, "backfill": 0.0, "views": 0.0, "derived": 0.0,
-            "registry": 0.0, "anchors": 0.0,
+            "registry": 0.0, "anchors": 0.0, "scopes": 0.0,
         }
+        self._scope_retry = None  # when the scope-set pass next tries its unresolved rows, made at its first tick
         self._served_at = 0.0  # when the store thread last finished a request
         self._slice_ended = 0.0  # when the store thread last finished a slice of derivation
         self._slice_cut = False  # whether that slice ended at its deadline with intents still due
@@ -2933,6 +2938,48 @@ class StoreServer:
         return {rederive.ADVANCED: 0.0, rederive.WAITING: DERIVED_RETRY_SECONDS}.get(
             outcome, IMPORT_IDLE_SECONDS
         )
+
+    def _scopes_tick(self):
+        """Derive the stored scope sets that a commit did not write, or that a new epoch made old.
+
+        The job is ``vault_store.scope_pass``: one bounded transaction per tick, resumed from the store's own
+        cursor after a restart, and never while the registry pass or an intent is due. A plain read decides
+        first, as the registry tick does, so a tick with nothing to do opens no writer.
+        """
+        from ..governance import policy, principal
+        from ..vault_store import derivation, rederive, scope_pass
+        from ..vault_store import mode as store_mode
+        from .preview import preview_store
+
+        if self.runtime is None or self._idle_released():
+            return SCOPES_IDLE_SECONDS
+        if self._scope_retry is None:
+            self._scope_retry = scope_pass.Retry()
+        try:
+            if not store_mode.store_mode_for_reads(self.root):
+                return IMPORT_RETRY_SECONDS
+            with connection.store_reader(self.runtime.path, self.runtime.reader_pool()) as reader:
+                outcome = scope_pass.pending(reader, self.root, self._scope_retry)
+                if outcome == rederive.READY and derivation.due(reader):
+                    # Committed pages derive first; the pass derives rows that are current.
+                    outcome = rederive.WAITING
+            if outcome == rederive.READY:
+                # Derived rows only, so the batch holds no vault boundary, as a drain does.
+                with (principal.library_scope(), preview_store(self.root, self.runtime) as writer,
+                      state_paths.outside_resolution_scope(), policy.outside_request_policy_snapshot(),
+                      derivation.scope(self.root)):
+                    outcome = scope_pass.settle(self.root, writer, self._scope_retry)
+        except Exception:  # noqa: BLE001 - a refused batch leaves the rows behind the store, and a later tick retries
+            logger.warning(
+                "the scope sets of the vault store could not advance; retrying later",
+                exc_info=True,
+            )
+            return IMPORT_RETRY_SECONDS
+        if outcome in (rederive.ADVANCED, rederive.WAITING):
+            return 0.0 if outcome == rederive.ADVANCED else DERIVED_RETRY_SECONDS
+        # Rows that stayed unresolved wait for their own delay, which may fall due before the next look at the epoch.
+        retry = self._scope_retry
+        return min(SCOPES_IDLE_SECONDS, retry.wait(time.monotonic())) if retry.due else SCOPES_IDLE_SECONDS
 
     def _aside(self):
         """Whether background work ends after its current batch or window, which only frees the store sooner.

@@ -552,6 +552,57 @@ class RelationMatch:
     history: bool = False
 
 
+#: What a participant's qualifying edge gives its match: (relation type, direction, counterpart,
+#: matched via, matched key, the edge's metadata, whether the edge is history).
+_MatchedEdge = tuple[str | None, str, str, str, str | None, Mapping[str, Any], bool]
+
+
+class _ParticipantMatches(Mapping[str, RelationMatch]):
+    """Each participant's `RelationMatch`, built when a caller reads that participant.
+
+    A hub has thousands of participants and a caller shows the match of the few it returns. The
+    participants and each one's qualifying edge are fixed when the lookup ends; only the match
+    object waits for its first read, and a second read returns the same object.
+    """
+
+    __slots__ = ("_edges", "_identity", "_matches")
+
+    def __init__(
+        self,
+        edges: dict[str, _MatchedEdge],
+        identity: Callable[[str | None, str], tuple[str | None, str | None]],
+    ) -> None:
+        self._edges = edges
+        self._identity = identity
+        self._matches: dict[str, RelationMatch] = {}
+
+    def __getitem__(self, page: str) -> RelationMatch:
+        match = self._matches.get(page)
+        if match is None:
+            (
+                relation_type, direction, counterpart, matched_via, matched_key, facts, history,
+            ) = self._edges[page]
+            match = self._matches[page] = RelationMatch(
+                relation_type, direction, counterpart, matched_via,
+                *self._identity(matched_key, matched_via),
+                as_of=facts.get("as_of"),
+                as_of_precision=facts.get("as_of_precision"),
+                until=facts.get("until"),
+                until_precision=facts.get("until_precision"),
+                history=history,
+            )
+        return match
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._edges)
+
+    def __len__(self) -> int:
+        return len(self._edges)
+
+    def __contains__(self, page: object) -> bool:
+        return page in self._edges
+
+
 @dataclass(frozen=True)
 class RelationFilterResult:
     """Outcome of a relation-participant lookup.
@@ -565,7 +616,7 @@ class RelationFilterResult:
 
     status: str
     paths: frozenset[str] = frozenset()
-    provenance: dict[str, RelationMatch] = dataclass_field(default_factory=dict)
+    provenance: Mapping[str, RelationMatch] = dataclass_field(default_factory=dict)
     reason: str | None = None
 
 
@@ -10834,8 +10885,9 @@ class EpistemicGraphIndex:
         finally:
             conn.close()
 
-        paths: set[str] = set()
-        provenance: dict[str, RelationMatch] = {}
+        # Each participant with its first admitted match, which owns the page's provenance.
+        matched_edges: dict[str, _MatchedEdge] = {}
+        verdict = allowed_paths.get
 
         def _query_identity(
             matched_key: str | None, matched_via: str
@@ -10863,35 +10915,22 @@ class EpistemicGraphIndex:
             matched_key: str | None,
             edge: Mapping[str, Any],
         ) -> None:
+            # The batch pass above admitted most of these pages; any other page is decided here.
             if (
                 (anchor_rel is not None and page == anchor_rel)
-                or not _path_allowed(str(page))
-                or not _path_allowed(str(counterpart))
+                or not (verdict(page) or _path_allowed(page))
+                or not (verdict(counterpart) or _path_allowed(counterpart))
             ):
                 return
-            paths.add(page)
-            facts = edge.get("metadata") or {}
             ended = edge_is_history(edge)
-            held = provenance.get(page)
+            held = matched_edges.get(page)
             # The first admitted match owns page provenance. A current edge replaces an ended
             # one, so a page with both is not described by the relation that has ended.
-            if held is not None and not (held.history and not ended):
+            if held is not None and not (held[6] and not ended):
                 return
-            requested_relation, resolved_relation = _query_identity(
-                matched_key, matched_via
-            )
-            provenance[page] = RelationMatch(
-                relation_type,
-                cand_dir,
-                counterpart,
-                matched_via,
-                requested_relation,
-                resolved_relation,
-                as_of=facts.get("as_of"),
-                as_of_precision=facts.get("as_of_precision"),
-                until=facts.get("until"),
-                until_precision=facts.get("until_precision"),
-                history=ended,
+            matched_edges[page] = (
+                relation_type, cand_dir, counterpart, matched_via, matched_key,
+                edge.get("metadata") or {}, ended,
             )
 
         for src_path, dst_path, relation_type, matched_via, matched_key, symmetric, edge in rows:
@@ -10948,7 +10987,9 @@ class EpistemicGraphIndex:
                     )
 
         return RelationFilterResult(
-            status="available", paths=frozenset(paths), provenance=provenance
+            status="available",
+            paths=frozenset(matched_edges),
+            provenance=_ParticipantMatches(matched_edges, _query_identity),
         )
 
     def relation_edges(

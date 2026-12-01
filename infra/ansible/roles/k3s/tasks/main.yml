@@ -40,8 +40,20 @@
     group: exomem-operators
     mode: "0750"
 
-# Flannel reads this only when K3s starts, and keeps an existing flannel.1
-# whatever its MTU, so a change recreates the device (handlers/main.yml).
+# Flannel needs only the kernel module. The operator's outcome checks after
+# the backend switch read its device with wg
+# (docs/runbooks/cloud-dedicated-host.md, "Switch the flannel backend").
+- name: Install the WireGuard tools that show flannel's device
+  ansible.builtin.apt:
+    name: wireguard-tools
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+  when: k3s_flannel_backend == 'wireguard-native'
+
+# Flannel reads this only when K3s starts. Its VXLAN backend keeps an existing
+# flannel.1 whatever its MTU, and neither backend removes the other's device,
+# so a change recreates the device (handlers/main.yml).
 - name: Install the flannel network configuration
   ansible.builtin.template:
     src: flannel-net-conf.json.j2
@@ -58,26 +70,41 @@
 # starts flannel; K3s then creates it from the configuration.
 - name: Read the running flannel device and subnet MTU
   ansible.builtin.command:
-    argv: [/usr/bin/cat, /sys/class/net/flannel.1/mtu, /run/flannel/subnet.env]
+    argv: [/usr/bin/cat, "/sys/class/net/{{ k3s_flannel_device }}/mtu", /run/flannel/subnet.env]
   register: k3s_flannel_running
   changed_when: false
   failed_when: false
   when: k3s_flannel_mtu is not none
 
-- name: Recreate a flannel device that runs at another MTU
+# The device of a backend the configuration no longer names: K3s still runs
+# that backend, or a restart left the device and its routes behind.
+- name: Look for the device of another flannel backend
+  ansible.builtin.stat:
+    path: "/sys/class/net/{{ item }}"
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  loop: "{{ k3s_flannel_other_devices }}"
+  register: k3s_flannel_leftover
+  when: k3s_flannel_mtu is not none
+
+- name: Recreate a flannel device that differs from the configuration
   ansible.builtin.debug:
     msg: >-
-      flannel on {{ inventory_hostname }} reads {{ k3s_flannel_running.stdout_lines | join(', ') }};
-      recreating it at {{ k3s_flannel_pod_mtu }}.
+      flannel on {{ inventory_hostname }} reads {{ k3s_flannel_running.stdout_lines | join(', ') }}
+      and has {{ k3s_flannel_leftover.results | selectattr('stat.exists') | map(attribute='item')
+                 | join(', ') or 'no device of another backend' }};
+      recreating {{ k3s_flannel_device }} at {{ k3s_flannel_pod_mtu }}.
   register: k3s_flannel_drift
   changed_when: true
   notify: Recreate the flannel device
   when:
     - k3s_flannel_mtu is not none
-    - k3s_flannel_running.rc == 0
     - >-
-      k3s_flannel_running.stdout_lines[0] != k3s_flannel_pod_mtu | string
-      or ('FLANNEL_MTU=' ~ k3s_flannel_pod_mtu) not in k3s_flannel_running.stdout_lines
+      k3s_flannel_leftover.results | selectattr('stat.exists') | list | length > 0
+      or (k3s_flannel_running.rc == 0
+          and (k3s_flannel_running.stdout_lines[0] != k3s_flannel_pod_mtu | string
+               or ('FLANNEL_MTU=' ~ k3s_flannel_pod_mtu) not in k3s_flannel_running.stdout_lines))
 
 - name: Install required K3s kernel settings
   ansible.builtin.copy:

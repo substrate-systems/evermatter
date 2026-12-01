@@ -270,6 +270,110 @@ def test_managed_hook_refresh_check_passes_when_opted_out(monkeypatch: pytest.Mo
     assert "EXOMEM_DISABLE_UPGRADE_HOOK_REFRESH" in check.message
 
 
+def _unattended_unit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """An installed unit whose supervisor runtime directory is private to the test."""
+    config = tmp_path / "config"
+    runtime = tmp_path / "service" / "managed"
+    runtime.mkdir(parents=True, mode=0o700)
+    unit = config / "systemd" / "user" / "exomem.service"
+    unit.parent.mkdir(parents=True)
+    unit.write_text(
+        f'ExecStart="/launcher/bin/python" -m exomem.service_manager serve --runtime-dir "{runtime}" --port 8765\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(config))
+    return runtime
+
+
+def _write_unattended_report(runtime: Path, report: dict, mode: int = 0o600) -> None:
+    path = runtime / "unattended-install.json"
+    path.write_text(json.dumps(report), encoding="utf-8")
+    path.chmod(mode)
+
+
+def test_unattended_upgrade_check_passes_without_a_unit_or_a_report(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "no-config"))
+    assert doctor_module._check_unattended_upgrade().status == "pass"
+
+    _unattended_unit(tmp_path, monkeypatch)
+    check = doctor_module._check_unattended_upgrade()
+    assert check.status == "pass"
+    assert "no unattended install has run" in check.message
+
+
+def test_unattended_upgrade_check_passes_for_a_completed_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runtime = _unattended_unit(tmp_path, monkeypatch)
+    _write_unattended_report(runtime, {"outcome": "completed", "refreshed": True})
+    check = doctor_module._check_unattended_upgrade()
+    assert check.status == "pass"
+    assert "refreshed the launcher" in check.message
+
+
+def test_unattended_upgrade_check_shows_a_failed_run_until_the_next_run_replaces_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An operator who reads only doctor must see that a refresh left the service stopped,
+    and must stop seeing it once a later run writes its own report."""
+    runtime = _unattended_unit(tmp_path, monkeypatch)
+    failed = {
+        "outcome": "failed",
+        "step": "verify",
+        "unit_state": "stopped",
+        "next_step": "Read the journal, then run upgrade.sh --refresh-launcher --resume-stopped-transition.",
+    }
+    _write_unattended_report(runtime, failed)
+    check = doctor_module._check_unattended_upgrade()
+    assert check.status == "fail"
+    assert "verify" in check.message
+    assert check.remediation == failed["next_step"]
+
+    _write_unattended_report(runtime, {**failed, "step": "precondition:backup", "unit_state": "serving"})
+    assert doctor_module._check_unattended_upgrade().status == "warn"
+
+    _write_unattended_report(runtime, {"outcome": "completed", "refreshed": False})
+    assert doctor_module._check_unattended_upgrade().status == "pass"
+
+
+@pytest.mark.parametrize(
+    ("report", "status", "words"),
+    [
+        ({"outcome": "running", "step": "warm_wait", "started_at": "2026-12-01T01:00:00Z"}, "warn", "has not finished"),
+        ({"outcome": "failed", "step": "stop", "unit_state": "unknown"}, "fail", "could not confirm"),
+        (
+            {"outcome": "failed", "step": "post_switch", "unit_state": "serving_new_release"},
+            "warn",
+            "switched to the new release, which serves",
+        ),
+    ],
+    ids=["a_run_that_never_wrote_its_end", "a_stop_that_could_not_be_confirmed", "a_step_that_failed_after_the_switch"],
+)
+def test_unattended_upgrade_check_does_not_read_an_unfinished_or_unconfirmed_run_as_healthy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, report: dict, status: str, words: str
+) -> None:
+    """A killed run, a stop with no confirmation and a failure after the switch must not look like a refusal
+    that changed nothing."""
+    runtime = _unattended_unit(tmp_path, monkeypatch)
+    _write_unattended_report(runtime, report)
+    check = doctor_module._check_unattended_upgrade()
+    assert check.status == status
+    assert words in check.message
+    assert report["step"] in check.message
+
+
+def test_unattended_upgrade_check_refuses_a_report_other_users_can_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runtime = _unattended_unit(tmp_path, monkeypatch)
+    _write_unattended_report(runtime, {"outcome": "completed"}, mode=0o666)
+    check = doctor_module._check_unattended_upgrade()
+    assert check.status == "warn"
+    assert "cannot be read" in check.message
+
+
 def test_lexical_check_uses_escaped_immutable_query_only_snapshot(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

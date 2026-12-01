@@ -127,6 +127,7 @@ from . import ocr_facts as ocr_facts_module
 from . import overview as overview_module
 from . import page_ids as page_ids_module
 from . import page_names as page_names_module
+from . import picture_pointers as picture_pointers_module
 from . import plan_memory as plan_memory_module
 from . import plan_progress as plan_progress_module
 from . import procedure_approval_operation as procedure_approval_operation_module
@@ -3289,6 +3290,12 @@ def op_find(
         with find_module._span(timings, "release_gate"):
             release = egress_module.annotate_hits(vault_root, hits, limit=limit, purpose=purpose)
             hits = release.hits
+            # Per reader, on the released copies only, never on a cached candidate. Each pointer passes
+            # its own release check, so a refused picture drops alone and the hit keeps its content.
+            try:
+                picture_pointers_module.attach(vault_root, hits, purpose=purpose)
+            except Exception:  # noqa: BLE001 - optional enrichment soft-fails
+                log.warning("picture pointers unavailable", exc_info=True)
         # A stopped keyword scan shortens the result only when release kept fewer hits than the limit.
         find_module.settle_partial_coverage(partial_coverage, hits, limit=limit)
         if dimension_groups:
@@ -3643,6 +3650,7 @@ def _search_result_from_hit(hit: dict) -> SearchResult:
         media_type=hit.get("media_type"),
         media_file=hit.get("media_file"),
         capture_date_source=hit.get("capture_date_source"),
+        label=hit.get("label"),
         ref=hit.get("ref"),
         corrected_by=hit.get("corrected_by"),
     )
@@ -7470,10 +7478,10 @@ def op_activate_context(
     response_detail: Literal["compact", "full"] = "compact",
     pending_write_refs: list[str] | None = None,
 ) -> dict:
-    """Recall what memory holds for the user's message; call it before answering about their own life or work. user_summary says what was found and limits what was not checked. Open leads with read_page. Records rows are not read here: check query_records before saying what the person has.
+    """Recall what memory holds for the user's request; call it before answering about their own life or work. user_summary says what was found and limits what was not checked. Open leads with read_page. Records rows are not read here: check query_records before saying what the person has.
 
     Args:
-        turn: The user's message, word for word; never a summary.
+        turn: The current request to find context for, not the conversation.
         max_chars: Text to return, 500 to 8,000 characters.
         purpose: Why you recall, when the user's sharing rules depend on it.
         continuity: Your last recall's continuity value, unchanged; omit in a new conversation.
@@ -7592,6 +7600,16 @@ def op_activate_context(
                         capture_policy = capture_carrier_module.current(
                             continuity, room=requested_chars - read_next_action.MAX_CHARS
                         )
+                        # A ledger the turn touches holds back its own room the same way, so the packet's other
+                        # lanes cannot leave a named person's sums no room. Decided under the declared purpose,
+                        # as the block itself is.
+                        from . import subject_records
+
+                        with principal_module.declared_purpose_scope(purpose):
+                            ledger_reserve = subject_records.reserve(
+                                vault_root, turn, requested_chars - read_next_action.MAX_CHARS
+                                - (capture_policy.reserve if capture_policy else 0),
+                            )
                         packet = _op_activate_context_body(
                             vault_root,
                             turn,
@@ -7607,7 +7625,7 @@ def op_activate_context(
                             observation_timings=observation_timings,
                             trigger=trigger,
                             intent_resolution=intent_resolution,
-                            reserved_chars=(capture_policy.reserve if capture_policy else 0)
+                            reserved_chars=(capture_policy.reserve if capture_policy else 0) + ledger_reserve
                             + read_next_action.later_turns_reserve(continuity, requested_chars),
                             native_skills=vault_skills_module.bounded_native_names(native_skills),
                         )
@@ -7618,6 +7636,11 @@ def op_activate_context(
                         read_next_action.attach_later_turns(packet, continuity)
                         # Outside the packet cache, like `continuity`: the live disposition is read per request.
                         capture_carrier_module.for_packet(packet, capture_policy)
+                        # A named page's ledger rides its lead, so a starved task context cannot drop it, and it is
+                        # charged into its reserve before any carrier without one, so a full packet cannot either.
+                        # The sums are decided under the purpose the request declared, as its citations are.
+                        with principal_module.declared_purpose_scope(purpose):
+                            listed = subject_records.for_packet(vault_root, packet, turn, _packet_leads(packet))
                         # After the guard and outside the packet cache, like `continuity`:
                         # at a caller's session start, at most one upkeep item, and only in
                         # the process whose background worker proposed it. Never raises.
@@ -7634,11 +7657,6 @@ def op_activate_context(
                         sensed_model.for_packet(vault_root, packet)
                         # The citations are decided under the purpose the request declared, as its leads were.
                         with principal_module.declared_purpose_scope(purpose):
-                            # A named page's ledger rides its lead, so a starved task context cannot drop it,
-                            # and it is charged before the leads' citations, so a full packet cannot either.
-                            from . import subject_records
-
-                            listed = subject_records.for_packet(vault_root, packet, turn, _packet_leads(packet))
                             _cite_packet_leads(vault_root, packet, listed)
                         from . import due_state as due_state_module
 
@@ -10268,7 +10286,7 @@ def op_episode_memory(
         worked_on: Max 5 items, 200 characters each.
         decided: Max 5 items, 200 characters each.
         open: Max 5 items, 200 characters each. One of the three lists is required.
-        said: Max 3 verbatim user statements, 300 characters.
+        said: Max 3 facts the person stated, 300 characters.
         about: Max 3 `exomem://` refs.
         sensitivity: `record` only: sensitivity classes you judge the recap to carry. A later revision keeps them.
         candidate: Your stable key for one change.
@@ -11533,6 +11551,9 @@ def _show_images(
     selected = [path] if path is not None else list(paths or [])
     try:
         result = image_view.show(vault_root, selected, max_side=max_side, region=region)
+    except artifact_recovery.RecoveryBusy as error:
+        # Parallel calls compete for the bounded original slots; one call with `paths` shows them in turn.
+        raise ValueError("ORIGINAL_BUSY: other pictures are being shown; show several in one call with `paths`, or retry shortly") from error
     except artifact_recovery.RecoveryUnavailable as error:
         # The custody refusal stays content-free: missing, changed and withheld look the same.
         raise ValueError(f"ORIGINAL_UNAVAILABLE: {selected[0] if len(selected) == 1 else 'an image'} cannot be shown; check the path, or retry if the server was busy") from error
@@ -15749,7 +15770,7 @@ def op_record_memory(
     Args:
         collection: Vault-relative manifest path, collection UUID or memory reference.
             Omit for inventory or new-manifest validate/create.
-        title: Exact work title for find_title. Omit collection to search eligible Records collections.
+        title: The full title as stored, for find_title. Omit collection to search eligible Records collections.
         manifest_text: Manifest for validate/create/revise.
         expand_child: Exact declared child container.
         refresh_presentation: Rebuild managed Markdown with guards.

@@ -46,7 +46,7 @@ from .collection_store.preview import (
 )
 from .governance import egress
 from .governance.principal import OWNER_AUDIENCE, effective_principal
-from .kbdir import managed_split
+from .kbdir import managed_join, managed_split
 
 _PUBLIC_LINK_INDEX_RAW_CANDIDATES = 512
 _INTERNAL_LINK_INDEX_RAW_CANDIDATES = 4_096
@@ -1229,6 +1229,11 @@ class _LinkProjector:
     # one a row ref is withheld, as it was before rows resolved.
     row_label: Callable[[tuple[str, str, str]], Callable[[], str] | None] | None = None
     named_rows: dict[str, Callable[[], str]] = dataclass_field(default_factory=dict)
+    # `authorize_path` for many paths at once, giving its answers (`OperationAuthorization.allows_files`). Only a
+    # projector without `visible_path` takes one: `prime_links` then decides together the pages that links name.
+    authorize_paths: Callable[[Iterable[str]], Mapping[str, bool]] | None = None
+    # The link values `prime_links` has primed, so that projecting each row primes only what is new.
+    primed: set[str] = dataclass_field(default_factory=set)
 
     @classmethod
     def create(
@@ -1242,6 +1247,7 @@ class _LinkProjector:
         visible_path: Callable[[str], bool] | None = None,
         row_label: Callable[[tuple[str, str, str]], Callable[[], str] | None] | None = None,
         link_text: LinkText | None = None,
+        authorize_paths: Callable[[Iterable[str]], Mapping[str, bool]] | None = None,
     ) -> _LinkProjector:
         # Keep the common numeric/event query path independent of vault-wide
         # link lookup. Even link-bearing collections defer that lookup until a
@@ -1261,7 +1267,8 @@ class _LinkProjector:
         empty = vault.WikilinkResolver.from_entries(root, ())
         return cls(root, manifest, empty, {}, {}, None, {}, {}, policy, authorize_path,
                    visible_path, cold_index, row_label=row_label,
-                   link_text=LinkText(root) if link_text is None else link_text)
+                   link_text=LinkText(root) if link_text is None else link_text,
+                   authorize_paths=authorize_paths if visible_path is None else None)
 
     def _borrow_index(self) -> None:
         """Borrow the published generation, once. Without one, settle the index unless this projector walks for it."""
@@ -1487,37 +1494,91 @@ class _LinkProjector:
         return self._project_value(value, collections.FieldSpec("link", link_kind=column.link_kind), id(column))
 
     def prime(self, rows: Iterable[Mapping[str, Any]]) -> None:
-        """Resolve together the row refs that the link values of `rows` hold, before they are projected.
+        """Resolve together what the link values of `rows` name, before they are projected.
 
-        Only a row labeller that resolves many refs at once (`row_labels.RowLabels`) has anything to do here;
-        projecting a primed row then looks up no row. Each site that projects many rows primes them first
-        (`query_data.prime_rows`)."""
+        A row labeller that resolves many refs at once (`row_labels.RowLabels`) reads their rows, and
+        `prime_links` decides the pages they name; projecting a primed row then looks up no row and decides no
+        page alone. Each site that projects many rows primes them first (`query_data.prime_rows`)."""
         prime = getattr(self.row_label, "prime", None)
-        if prime is None or self.manifest is None:
+        if self.manifest is None or (prime is None and self.authorize_paths is None):
             return
-        refs: set[tuple[str, str, str]] = set()
-        for values in rows:
+        values: dict[str, None] = {}
+        for row in rows:
             for name, spec in self.manifest.schema.fields.items():
-                if name in values:
-                    self._row_refs(values[name], spec, refs)
+                if name in row:
+                    self._link_values(row[name], spec, values)
             for table in self.manifest.child_tables:
-                children = values.get(table.field)
+                children = row.get(table.field)
                 for child in children if isinstance(children, list) else ():
                     if isinstance(child, Mapping):
                         for column in table.columns:
-                            self._row_refs(child.get(column.field), collections.FieldSpec(column.type), refs)
-        if refs:
-            prime(refs)
+                            self._link_values(child.get(column.field), collections.FieldSpec(column.type), values)
+        if prime is not None:
+            refs = {ref for raw in values if (ref := collections.parse_row_ref(raw)) is not None
+                    and raw == collections._profile_item_ref(*ref)}  # noqa: SLF001
+            if refs:
+                prime(refs)
+        self.prime_links(values)
 
-    def _row_refs(self, value: Any, spec: collections.FieldSpec, refs: set[tuple[str, str, str]]) -> None:
-        """Add to `refs` each canonical row ref in a link value that this projector has not decided yet."""
+    def _link_values(self, value: Any, spec: collections.FieldSpec, values: dict[str, None]) -> None:
+        """Add to `values` each stripped link value in `value` that this projector has not decided yet."""
         if spec.type == "array" and spec.items is not None and isinstance(value, list | tuple):
             for item in value:
-                self._row_refs(item, spec.items, refs)
+                self._link_values(item, spec.items, values)
         elif spec.type == "link" and type(value) is str and (raw := value.strip()) not in self.by_value:
-            row = collections.parse_row_ref(raw)
-            if row is not None and raw == collections._profile_item_ref(*row):  # noqa: SLF001
-                refs.add(row)
+            values[raw] = None
+
+    def prime_links(self, values: Iterable[str]) -> None:
+        """Decide together whether this reader may see the pages that the stripped link `values` name.
+
+        It asks `authorize_paths` about every page that holds a memory ref's identity in the borrowed index, and
+        about the page that a path-shaped link names as written or under the managed root, when the store holds
+        it. The answers are `authorize_path`'s, kept where `_visible` and `_decide` read them, so they decide
+        exactly as before: a page the links do not name, or that resolves another way, is decided alone. Only a
+        store-mode read primes; a bare title is decided alone.
+        """
+        if self.authorize_paths is None:
+            return
+        from .vault_store import read as store_read
+
+        fresh = [raw for raw in values if raw not in self.primed and raw not in self.by_value]
+        if not fresh or store_read.request_memo(self.root) is None:
+            return
+        self.primed.update(fresh)
+        pages: dict[str, None] = {}
+        for raw in fresh:
+            if collections.parse_row_ref(raw) is not None:
+                continue
+            if raw.lower().startswith(memory_refs.REF_PREFIX):
+                identity = memory_refs.parse_memory_ref(raw)
+                if identity is None or not self._lent_index():
+                    continue
+                pages.update(dict.fromkeys(self.borrowed.reference_owners.get(identity, ())))
+            elif "/" in raw and not raw.startswith(("/", "\\", "exomem://")):
+                key = vault.wikilink_page_key(vault.split_wikilink_target(raw)[0])
+                if "/" in key:
+                    pages.update(dict.fromkeys((f"{key}.md", f"{managed_join(key)}.md")))
+        wanted = [path for path in pages if path not in self.admitted]
+        if not wanted:
+            return
+        store_read.prime_page_metadata(self.root, wanted)
+        held = []
+        for path in wanted:
+            try:
+                if store_read.owned_meta(self.root, path) is not None:
+                    held.append(path)
+            except FileNotFoundError:
+                continue
+        if held:
+            self.admitted.update(self.authorize_paths(held))
+
+    def _lent_index(self) -> bool:
+        """Whether this projector holds a borrowed link index, borrowing it now when no one has asked yet."""
+        try:
+            self._borrow_index()
+        except connection.RecordsSnapshotIneligible:
+            return False  # `_decide` meets the same refusal on the value
+        return self.borrowed is not None
 
     @staticmethod
     def carries_links(spec: collections.FieldSpec) -> bool:
@@ -1864,6 +1925,7 @@ def query_collection_and_links(
                 def visible_path(path: str) -> bool:
                     # A page only consulted to resolve a link is not released by it.
                     return _authorize(root, path, policy=policy)
+                authorize_paths = None  # a receipt claims each page's release alone
                 row_label = None  # Without a store, no row ref names a row this read can find.
             else:
                 if (getattr(writer.handle, "query_snapshot", None) is not None
@@ -1872,6 +1934,7 @@ def query_collection_and_links(
                 manifest = writer._collection(collection, facade_profile=semantic_profile)[1]
                 policy = writer._operation.policy
                 authorize_path = writer._operation.allows_file
+                authorize_paths = writer._operation.allows_files
                 visible_path = None
                 # Imported here: `row_labels` loads the query engine, whose route imports this module.
                 from .collection_store.row_labels import RowLabels
@@ -1895,6 +1958,7 @@ def query_collection_and_links(
                 root, manifest, policy=policy,
                 cold_index="never" if late_link_projection else "unless_corpus_coming",
                 authorize_path=authorize_path, visible_path=visible_path, row_label=row_label,
+                authorize_paths=authorize_paths,
             )
             # Without a store there is no field plan: a collection released to the caller is read whole.
             plan = None if writer is None else writer._operation.field_plan(manifest)

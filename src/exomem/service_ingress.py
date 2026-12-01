@@ -13,6 +13,7 @@ manager's proof.
 from __future__ import annotations
 
 import asyncio
+import heapq
 import json
 import logging
 import re
@@ -144,6 +145,67 @@ class IngressLimits:
                 raise ValueError(f"{name} must be finite and positive")
 
 
+@dataclass(eq=False, slots=True)
+class _Admitted:
+    """What a drain holder's label is derived from, kept by reference so no request pays for it."""
+
+    started: float
+    scope: ASGIMessage
+    #: The queued body, or the bytes `_body_stream` already keeps for a `POST /mcp` call.
+    body: bytes | bytearray | None = None
+    complete: asyncio.Event | None = None
+
+
+#: The MCP tool-name format. A client writes this string, so only a name of that shape is
+#: echoed into a handoff record; anything else reads `unknown`.
+_TOOL_NAME = re.compile(r"[A-Za-z0-9_.\-]{1,128}")
+#: Labels are derived on the ingress's own loop between a failed drain and the resume, so a
+#: larger body is not parsed and its tool reads `unknown`; so does a longer path, which no
+#: worker route has.
+_LABEL_BODY_BYTES = 1024 * 1024
+_LABEL_PATH_CHARS = 200
+
+
+def _holder_label(admitted: _Admitted) -> str:
+    """`METHOD /path`, plus the tool for an MCP call; never the query, the arguments or a header."""
+    scope = admitted.scope
+    method = scope.get("method")
+    raw_path = scope.get("raw_path") or str(scope.get("path") or "").encode("utf-8")
+    try:
+        path = raw_path.decode("ascii")
+    except UnicodeDecodeError:
+        return "unknown"
+    if (
+        not isinstance(method, str)
+        or not method.isalpha()
+        or not path.startswith("/")
+        or len(path) > _LABEL_PATH_CHARS
+        or not path.isprintable()
+        or " " in path
+    ):
+        return "unknown"
+    label = f"{method} {path}"
+    if method != "POST" or scope.get("path") != "/mcp":
+        return label
+    body, complete = admitted.body, admitted.complete
+    if not body or len(body) > _LABEL_BODY_BYTES or complete is None or not complete.is_set():
+        return f"{label} unknown"
+    try:
+        message = json.loads(body)
+    except (UnicodeDecodeError, ValueError):
+        return f"{label} unknown"
+    if not isinstance(message, dict):
+        return f"{label} unknown"
+    # `tools/call` is MCP's method token for a tool call; another method names no tool.
+    if message.get("method") != "tools/call":
+        return label
+    params = message.get("params")
+    name = params.get("name") if isinstance(params, dict) else None
+    if isinstance(name, str) and _TOOL_NAME.fullmatch(name):
+        return f"{label} {name}"
+    return f"{label} unknown"
+
+
 @dataclass(eq=False)
 class _Stream:
     detach: asyncio.Event = field(default_factory=asyncio.Event)
@@ -273,7 +335,8 @@ class ServiceIngress:
         self._closed = False
         self._unavailable = False
         self._ready = asyncio.Event()
-        self._active: set[asyncio.Task[None]] = set()
+        #: Active finite requests and when each was forwarded (D9 of `unattended-managed-installs`).
+        self._active: dict[asyncio.Task[None], _Admitted] = {}
         self._idle = asyncio.Event()
         self._idle.set()
         self._queued = 0
@@ -293,6 +356,25 @@ class ServiceIngress:
             "queued_bytes": self._queued_bytes,
             "streams": len(self._streams),
         }
+
+    def oldest_age(self) -> float | None:
+        """Seconds the oldest active finite request has run, or None when none is active."""
+        if not self._active:
+            return None
+        return time.monotonic() - min(admitted.started for admitted in self._active.values())
+
+    def holders(self, limit: int = 5) -> list[dict[str, Any]]:
+        """The oldest active finite requests as `{call, age_s}`, oldest first.
+
+        A supervisor asks only when a drain fails, so each label is derived here, for
+        these few requests, and never on the request path.
+        """
+        now = time.monotonic()
+        oldest = heapq.nsmallest(limit, self._active.values(), key=lambda admitted: admitted.started)
+        return [
+            {"call": _holder_label(admitted), "age_s": round(now - admitted.started, 1)}
+            for admitted in oldest
+        ]
 
     def pause(self) -> None:
         self._paused = True
@@ -374,8 +456,11 @@ class ServiceIngress:
         else:
             client, body = self._client, None
 
-        task = asyncio.create_task(self._forward(scope, receive, send, client, body, is_get_stream))
-        self._active.add(task)
+        admitted = _Admitted(time.monotonic(), scope)
+        task = asyncio.create_task(
+            self._forward(scope, receive, send, client, body, is_get_stream, admitted)
+        )
+        self._active[task] = admitted
         self._idle.clear()
         task.add_done_callback(lambda done: self._finished(done, is_get_stream))
         await asyncio.shield(task)
@@ -391,7 +476,7 @@ class ServiceIngress:
                 return
 
     def _finished(self, task: asyncio.Task[None], is_get_stream: bool) -> None:
-        self._active.discard(task)
+        self._active.pop(task, None)
         if is_get_stream:
             self._get_slots -= 1
         if not self._active:
@@ -464,6 +549,7 @@ class ServiceIngress:
         client: httpx.AsyncClient,
         body: bytes | None,
         is_get_stream: bool,
+        admitted: _Admitted,
     ) -> None:
         raw_path = scope.get("raw_path") or scope["path"].encode("utf-8")
         query = scope.get("query_string") or b""
@@ -477,6 +563,7 @@ class ServiceIngress:
             body_complete.set()
         # Only an MCP call carries a JSON-RPC id to answer by; uploads are never kept.
         seen = bytearray() if scope.get("method") == "POST" and scope.get("path") == "/mcp" else None
+        admitted.body, admitted.complete = (body if body is not None else seen), body_complete
         request = httpx.Request(
             scope["method"],
             url,
@@ -517,7 +604,7 @@ class ServiceIngress:
         if is_get_stream and response.status_code == 200 and _is_sse(response):
             stream = _Stream(task=asyncio.current_task())
             self._streams.add(stream)
-            self._active.discard(asyncio.current_task())
+            self._active.pop(asyncio.current_task(), None)
             if not self._active:
                 self._idle.set()
 
@@ -658,7 +745,7 @@ class ServiceIngress:
                         "GET", client.base_url.copy_with(raw_path=target), headers=headers
                     )
                     assert stream.task is not None
-                    self._active.add(stream.task)
+                    self._active[stream.task] = _Admitted(time.monotonic(), scope)
                     self._idle.clear()
                     if deadline is None:
                         deadline = time.monotonic() + self.limits.reattach_budget
@@ -684,7 +771,7 @@ class ServiceIngress:
                                 stream.detach.clear()
                                 stream.detached.clear()
                     finally:
-                        self._active.discard(stream.task)
+                        self._active.pop(stream.task, None)
                         if not self._active:
                             self._idle.set()
                     if not retry:

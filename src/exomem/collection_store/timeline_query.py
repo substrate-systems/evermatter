@@ -9,6 +9,7 @@ warming while the store builds the index. Both paths decide a value predicate as
 
 from __future__ import annotations
 
+import contextlib
 import json
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
@@ -20,6 +21,7 @@ from ..governance import egress
 from ..query_compat import DEFAULT_OP, OPS, match
 from ..query_engine import ir, legacy, runtime, scalars, validation
 from ..vault_store import mode as store_mode
+from ..vault_store import read as store_read
 from . import ownership, timeline, timeline_index
 
 #: The keys of a `timeline` argument: closed names that the tool schema fixes.
@@ -258,6 +260,8 @@ _NARROW = ("This read checks access to every page its links name. Select fewer r
 #: Each cause, after the cause itself, of filters that read every row the caller may read (`_scanned`).
 _EVERY_ROW = ", so the filters read every row you may read to select rows. "
 _WITHOUT_FILTERS = "Ask without filters, and narrow the spans with the timeline's value, from and to."
+#: The remediation of an engine scan that ran out of the budget: the filters themselves cost too much.
+_SCAN_SPENT = "The filters' scan used the Records budget, and narrower filters scan the same rows. " + _WITHOUT_FILTERS
 
 
 def _within(deadline, remediation: str = _NARROW) -> None:
@@ -266,6 +270,17 @@ def _within(deadline, remediation: str = _NARROW) -> None:
         refusal = runtime.records_refusal(expired, deadline)
         refusal.details["remediation"] = remediation
         raise refusal
+
+
+@contextlib.contextmanager
+def _remedied(remediation: str):
+    """Name `remediation` on a budget refusal that a page decision raised without one, as `_within` names it."""
+    try:
+        yield
+    except collections.CollectionError as refusal:
+        if refusal.code == "QUERY_TIMEOUT" and not refusal.details.get("remediation"):
+            refusal.details["remediation"] = remediation
+        raise
 
 
 class _Shown:
@@ -291,6 +306,23 @@ class _Shown:
             return value
         _within(self.deadline)
         return value if self.links({self.field: value}).get(self.field) is not None else timeline.MISSING
+
+
+def _prime_links(shown: _Shown, pairs: list[tuple[int, str]]) -> None:
+    """Decide together, for the caller, the pages that the link values among `pairs`, each a (tag, key), name.
+
+    It only readies what `_Shown` decides later, a batch of values per check of the read's Records budget.
+    """
+    if shown.links is None:
+        return
+    found: dict[str, None] = {}
+    for tag, key in pairs:
+        if tag == scalars.LINK_TAG and type(value := timeline_index.value(tag, key)) is str:
+            found[value.strip()] = None
+    values = list(found)
+    for start in range(0, len(values), _SELECT_BATCH):
+        _within(shown.deadline)
+        shown.links.prime_links(values[start:start + _SELECT_BATCH])
 
 
 def _runs(spans: list[tuple[int, timeline.Span]], shown: _Shown) -> dict[tuple[int, int, int], tuple[bool, timeline.Span]]:
@@ -338,7 +370,8 @@ def _links(writer, manifest, field: str, filters, columns):
     # while the index is coming rather than show a link as absent for want of it.
     links = record_governance._LinkProjector.create(
         writer.root, manifest, policy=writer._operation.policy, cold_index="unless_corpus_coming",
-        authorize_path=writer._operation.allows_file, visible_path=None)
+        authorize_path=writer._operation.allows_file, visible_path=None,
+        authorize_paths=writer._operation.allows_files)
     if links.awaits_corpus():
         raise record_governance._link_index_warming(linked)
     return links, linked
@@ -353,9 +386,11 @@ def _current(writer, manifest, row_ids: list[int], snapshot: str, links) -> list
     items, _ = operation.field_rows(manifest.collection_id, [dict(zip(names, row, strict=True)) for row in cursor],
                                     snapshot)
     key_column = collection_profiles.profile_for(manifest.semantic_profile).item_id_property
+    loaded = [(item, json.loads(item["values_json"])) for item in items]
+    if links is not None:
+        query_data.prime_rows(links, [values for _, values in loaded])
     found = []
-    for item in items:
-        values = json.loads(item["values_json"])
+    for item, values in loaded:
         if links is not None:
             values = links(values)
         version = item.get("public_version") or writer._version(item)
@@ -382,7 +417,8 @@ def _scanned(writer, manifest, filters, strings: frozenset[str]) -> tuple[list[i
         return None, "This collection has child tables" + _EVERY_ROW + _WITHOUT_FILTERS
     operation = writer._operation
     if not raw_protection.has_unrestricted_access(operation.root, operation.who):
-        return None, "You are not this collection's owner" + _EVERY_ROW + _WITHOUT_FILTERS
+        return None, ("You are not this collection's owner" + _EVERY_ROW + _WITHOUT_FILTERS
+                      + " Or ask the collection's owner.")
     # A link, list or object field is the last cause that `_selection_roots` meets, so it is named only alone.
     roots = record_formats._selection_reads(manifest, filters=filters, sort_by=None, date_column=None,
                                             date_from=None, date_to=None, aggregate=None, expand_children=False,
@@ -408,7 +444,10 @@ def _scanned(writer, manifest, filters, strings: frozenset[str]) -> tuple[list[i
                                                                          string_columns=strings)), ""
     except runtime.QueryError as error:
         if error.code in {"QUERY_TIMEOUT", "QUERY_CANCELLED"}:
-            raise runtime.records_refusal(error, adapter.deadline) from error
+            refusal = runtime.records_refusal(error, adapter.deadline)
+            if error.code == "QUERY_TIMEOUT":
+                refusal.details["remediation"] = _SCAN_SPENT
+            raise refusal from error
         # Busy readers, or a value past the decode cap: the rows as read decide, as query_records does.
         return None, busy if error.code == "QUERY_BUSY" else cannot
 
@@ -440,18 +479,45 @@ def _selection(writer, manifest, filters, released: Callable[[int, str], bool], 
               for predicate in json.loads(legacy.normalize(columns_available=(), filters=filters).filters_json)]
     versions = dict(rows)
     kept = []
-    for offset in range(0, len(rows), _SELECT_BATCH):
-        # Reading a link value decides its page's access, so each batch spends the read's budget.
-        _within(deadline, remediation)
-        for item, values in _current(writer, manifest, [row for row, _ in rows[offset:offset + _SELECT_BATCH]],
-                                     snapshot, links):
-            if all(match(values, predicate, as_string=as_string) for predicate, as_string in checks):
-                kept.append((item["row_id"], versions[item["row_id"]]))
+    # Page decisions check the budget too, and their refusal names the cause that makes the filters read every row.
+    with _remedied(remediation):
+        for offset in range(0, len(rows), _SELECT_BATCH):
+            # Reading a link value decides its page's access, so each batch spends the read's budget.
+            _within(deadline, remediation)
+            for item, values in _current(writer, manifest, [row for row, _ in rows[offset:offset + _SELECT_BATCH]],
+                                         snapshot, links):
+                if all(match(values, predicate, as_string=as_string) for predicate, as_string in checks):
+                    kept.append((item["row_id"], versions[item["row_id"]]))
     return kept, False
 
 
+def _owner(operation) -> bool:
+    """Whether the caller is the collection's owner. A connector boundary limits what the owner reads, not what the
+    owner's store keeps, so it does not take away the owner's place past the index limit."""
+    from ..governance import raw_protection
+
+    return raw_protection.has_unrestricted_access(operation.root, operation.who)
+
+
 def _warming(writer, manifest, field: str) -> collections.CollectionError:
-    timeline_index.request(writer.handle.path, manifest.collection_id, field)
+    """The refusal of a large selection before its field's index is ready, which asks the store to build it.
+
+    Any reader who may name the field starts its index while the collection keeps fewer than
+    `timeline_index.FIELD_LIMIT`; past that, only the owner does, and anyone else is told to ask the owner.
+    """
+    conn, cid = writer.connection, manifest.collection_id
+    owner = _owner(writer._operation)
+    if (not owner and timeline_index.state(conn, cid, field) is None
+            and timeline_index.held(conn, cid) >= timeline_index.FIELD_LIMIT):
+        return collections.CollectionError(
+            "TIMELINE_INDEX_LIMIT",
+            f"this collection already keeps its maximum of {timeline_index.FIELD_LIMIT} timeline indexes",
+            {"limit": timeline_index.FIELD_LIMIT,
+             "remediation": "Ask the collection's owner to read this timeline; the owner's read starts its index. A "
+                            f"selection whose rows hold up to {DIRECT_BOUND} versions is read without an index, "
+                            "but your filters read every row you may read, so on a large collection they can "
+                            "run out of the Records budget too."})
+    timeline_index.request(writer.handle.path, cid, field, past_limit=owner)
     return collections.CollectionError(
         "TIMELINE_WARMING", f"the {field} timeline index is building for this selection",
         {"retry_after_ms": RETRY_AFTER_MS,
@@ -497,7 +563,8 @@ def read(writer, readable, request: Request, *, filters=None, columns=None, desc
     # once for the read; the ownership binding is proved again when the read ends, as a flat query proves it.
     root = writer._operation.root
     with runtime.deadline_scope(deadline), state_paths.resolution_scope(), store_mode.read_mode_scope(root), \
-            ownership.read_scope(root, finalize=True):
+            store_read.request_snapshot(root), ownership.read_scope(root, finalize=True), _remedied(_NARROW):
+        # A page decision's budget refusal names no remediation of its own, so it takes the read's.
         return _read(writer, readable, request, deadline, filters=filters, columns=columns, descending=descending,
                      limit=limit, continuation=continuation)
 
@@ -540,6 +607,7 @@ def _read(writer, readable, request: Request, deadline, *, filters, columns, des
     if field_key is None:
         source, entries = "versions", []
         folded = list(timeline_index.folded(conn, request.field, kind, [row for row, _ in rows]))
+        _prime_links(shown, [(tag, key) for _, _, tag, key in folded])
         if merging:
             runs = _runs([(row_id, span) for row_id, span, _, _ in folded], shown)
         for index, (row_id, span, tag, key) in enumerate(folded):
@@ -566,8 +634,11 @@ def _read(writer, readable, request: Request, deadline, *, filters, columns, des
         window = {"lo": request.lo, "hi": request.hi, "changes": request.changes,
                   "rows": None if every else [row for row, _ in rows], "by_row": small and not every}
         # The read seeks the values that answer, each decided once, never each span.
-        held = None if request.op is None else sorted(
-            pair for pair in timeline_index.values(conn, field_key, **window) if decide(*pair))
+        held = None
+        if request.op is not None:
+            met = timeline_index.values(conn, field_key, **window)
+            _prime_links(shown, met)
+            held = sorted(pair for pair in met if decide(*pair))
         hidden = None
         if merging:
             # The link values the caller reads as absent, so the index drops the spans `_runs` merges. The list
@@ -575,6 +646,7 @@ def _read(writer, readable, request: Request, deadline, *, filters, columns, des
             # window read also lists a span that ends at the window's start.
             seen = timeline_index.values(conn, field_key, **{**window, "lo": None}) if request.changes else \
                 timeline_index.values(conn, field_key, **window, touching=True)
+            _prime_links(shown, seen)
             # Only a link reads as absent for want of access (`_Shown.key`).
             hidden = [key for tag, key in seen
                       if tag == scalars.LINK_TAG and shown.key(tag, key)[0] == scalars.MISSING_TAG]
@@ -583,6 +655,7 @@ def _read(writer, readable, request: Request, deadline, *, filters, columns, des
     page_rows = sorted({entry[2] for entry in page})
     if source == "index":
         folded = list(timeline_index.folded(conn, request.field, kind, page_rows))
+        _prime_links(shown, [(tag, key) for _, _, tag, key in folded])
         if merging:
             runs = _runs([(row_id, span) for row_id, span, _, _ in folded], shown)
         for row_id, span, _, _ in folded:

@@ -940,6 +940,9 @@ _HIT_FIELDS: frozenset[str] = frozenset(
         "media_type",
         "media_file",
         "capture_date_source",
+        "label",
+        "pictures",
+        "pictures_truncated",
         "clip_match_at",
         "scene_frame",
         "scene_match_at",
@@ -997,7 +1000,7 @@ _UNIT_FIELDS: frozenset[str] = frozenset(
 
 # Fields whose value may name one or more vault paths, and how to read them.
 _PATH_LIST_FIELDS = ("superseded_by", "parent_superseded_by")
-_PATH_DICT_LIST_FIELDS = ("matched_units",)
+_PATH_DICT_LIST_FIELDS = ("matched_units", "pictures")
 
 
 # ---------------------------------------------------------------------------
@@ -3499,6 +3502,67 @@ def _withhold_borrowed(
     return frozenset(refused)
 
 
+def _lends(decision: Decision | None) -> bool:
+    """Whether a page decided so may supply content to another page's hit.
+
+    A page released only with some identities stripped cannot lend its text: a borrowed excerpt is not stripped.
+    """
+    return decision is not None and decision.level >= RELEASE_FLOOR and not decision.release_strip
+
+
+def releases_body(decision: Decision | None) -> bool:
+    """Whether a hit released so shows its reader the whole body; no decision means no policy applies."""
+    return decision is None or (decision.level >= LEVEL_FULL and not decision.release_strip)
+
+
+def pointer_release(
+    vault_root: Path,
+    *,
+    principal: RequestPrincipal | None = None,
+    purpose: str | None = None,
+) -> Callable[[str, str | None], bool]:
+    """Whether this caller may receive, on another page's hit, a pointer that names a page and shows its label and file.
+
+    The verdict is the one `annotate_hits` gives a page that lent a hit its content, and it is
+    decided for each pointer on its own: a refused pointer is dropped and nothing else on the hit
+    changes. The second argument pins the page's snapshot, as a lent page's pin does. Policy,
+    caller and tombstones are read once.
+    """
+    vault_root = Path(vault_root)
+    policy = policy_module.load(vault_root)
+    who = principal if principal is not None else effective_principal()
+    tombstones = lifecycle.tombstoned_paths(vault_root)
+
+    def floored(path: str) -> bool:
+        return lifecycle.is_tombstoned_in(tombstones, path) or not content_permits(vault_root, path, who)
+
+    if _file_policy_empty(vault_root, policy):
+        return lambda path, _pin: not floored(path)
+    if policy.blocked or not who.resolved:
+        return lambda _path, _pin: False
+    declared_purpose = _declared_purpose(vault_root, who, purpose)
+    grants_hash = _grants_hash(policy)
+
+    def releasable(path: str, pin: str | None) -> bool:
+        # `_decide_path` applies the tombstone and content floors itself.
+        return _lends(
+            _decide_path(
+                vault_root,
+                path,
+                policy=policy,
+                principal=who, audience=who.audience_id,
+                purpose=declared_purpose,
+                grants_hash=grants_hash,
+                authorization_session=who.authorization_session_id,
+                authorization_context=who.verified_authorization_session,
+                expected_content_hash=pin,
+                tombstones=tombstones,
+            )
+        )
+
+    return releasable
+
+
 def annotate_hits(
     vault_root: Path,
     hits: list[Any],
@@ -3627,9 +3691,7 @@ def annotate_hits(
     released = permitted[:effective_limit]
 
     def releasable(path: str, pin: str | None) -> bool:
-        decision = decide(path, pin)
-        # A page released only with some identities stripped cannot lend its text: a borrowed excerpt is not stripped.
-        return decision is not None and decision.level >= RELEASE_FLOOR and not decision.release_strip
+        return _lends(decide(path, pin))
 
     refused_sources = _withhold_borrowed(released, releasable)
     # D4: notices occupy a slot only once the over-fetch pool is exhausted —

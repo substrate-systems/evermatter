@@ -746,7 +746,7 @@ _DECLARED_UNBOUNDED_JOINS = {
     (
         "server_runtime.py",
         "_warm_embedding_matrix",
-        "embeddings.get_embedding_index(vault_root).start_corpus_matrix_load().join",
+        "index.start_corpus_matrix_load().join",
     ): "startup warm thread joins the background matrix load it shares; not a request path",
     (
         "server_runtime.py",

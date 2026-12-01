@@ -5303,7 +5303,7 @@ def _resolve_relation_filter(
     snapshot: FreshnessSnapshot,
     keep: Callable[[str], bool] | None = None,
     anchor_visible: Callable[[str], bool] | None = None,
-) -> tuple[frozenset[str] | None, dict[str, Any], tuple[dict[str, str], ...]]:
+) -> tuple[frozenset[str] | None, Mapping[str, Any], tuple[dict[str, str], ...]]:
     """Resolve the relation filter to a participant path set (None when inactive),
     plus per-path provenance and advisory findings. `keep` is the request's content
     admission (`None` for the owner); the edges resolve in the view that adds the
@@ -5364,7 +5364,7 @@ def _resolve_relation_filter(
         # Debt (make-epistemic-language-dynamic design): the outcome advises a retry, though after a
         # direct file edit only a reconcile ends this state.
         raise RetrievalIndexWarming(site="relation_graph_rebuilding", status="warming")
-    return result.paths, dict(result.provenance), plan.findings
+    return result.paths, result.provenance, plan.findings
 
 
 def _request_resolver(
@@ -6933,6 +6933,7 @@ def _browse_hits(
             media_type=page.media_type,
             media_file=page.media_file,
             capture_date_source=page.capture_date_source,
+            label=page.picture_label,
             status=page.status,
             superseded_by=page.superseded_by,
             snapshot_hash=page.snapshot_hash,
@@ -7024,7 +7025,7 @@ def _keyword_hit(
     hit = Hit(
         path=page.rel_path, type=page.page_type, scope=page.scope, title=page.title,
         updated=page.updated, excerpt=excerpt, media_type=page.media_type, media_file=page.media_file,
-        capture_date_source=page.capture_date_source,
+        capture_date_source=page.capture_date_source, label=page.picture_label,
         status=page.status, superseded_by=page.superseded_by,
         scene_frame=scene_frame, scene_frame_ts=scene_frame_ts if scene_frame else None,
         snapshot_hash=page.snapshot_hash, **(part_match or {}),
@@ -7469,6 +7470,7 @@ def _find_semantic(
                 degraded_out.append("graph")
             return None
 
+    store_rows = lexstore.store_rows_serve(vault_root)
     try:
         bundle = find_candidates.collect_candidates(
             vault_root,
@@ -7493,10 +7495,10 @@ def _find_semantic(
             # A store-mode vault's rows are this call's snapshot, so they rank without a parse.
             ranking_metadata=(
                 _ranking_metadata
-                if (snapshot.requires_live_recall and lexstore._catalog_usable())
-                or lexstore.store_rows_serve(vault_root)
+                if (snapshot.requires_live_recall and lexstore._catalog_usable()) or store_rows
                 else None
             ),
+            bounded_ranking=store_rows,
             keyword_match_paths=_keyword_lane,
             outbound_wikilink_paths=_outbound_wikilink_paths,
             get_query_resolver=_optional_graph_resolver,
@@ -7586,7 +7588,6 @@ def _find_semantic(
         )
         return fallback_hits
 
-    fused = bundle.fused
     vector_ranking = bundle.vector_ranking
     bm25_ranking = bundle.bm25_ranking
     keyword_ranking = bundle.keyword_ranking
@@ -7690,7 +7691,7 @@ def _find_semantic(
         )
 
     def ranked_paths() -> Iterable[str]:
-        for path, _score in fused:
+        for path, _score in bundle.in_order():
             if path in seen:
                 continue
             seen.add(path)
@@ -7721,7 +7722,7 @@ def _find_semantic(
     if (
         select_pages is not None and not may_rerank
         and not any((types, projects, tags, speakers, file_types, exclude_file_types))
-        and all(bundle.ranking_pages.get(path) is not None for path, _score in fused)
+        and bundle.every_fused_page_has_row()
     ):
         prefix = []
         for path in paths:
@@ -7895,6 +7896,7 @@ def _find_semantic(
                 media_type=page.media_type,
                 media_file=page.media_file,
                 capture_date_source=page.capture_date_source,
+                label=page.picture_label,
                 status=page.status,
                 superseded_by=page.superseded_by,
                 bm25_rank=bm25_rank_by_path.get(rel_path),
@@ -8554,6 +8556,7 @@ def _find_outside_kb(
                     media_type=page.media_type,
                     media_file=page.media_file,
                     capture_date_source=page.capture_date_source,
+                    label=page.picture_label,
                     status=page.status,
                     superseded_by=page.superseded_by,
                     outside_kb=True,

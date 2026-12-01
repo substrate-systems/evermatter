@@ -1485,14 +1485,23 @@ def routing_targets(
     authorize_path: Any = None,
     principal: Any = None,
     purpose: str | None = None,
+    projected: bool = False,
 ) -> list[Any]:
-    """Recompose routing targets after filtering every supporting item."""
+    """Recompose routing targets after filtering every supporting item.
+
+    A read bound to a store rebuilds the claims from the canonical rows, so an inspection never trails
+    the projection. `projected` reads the maintained projection there instead, for the advisory route
+    of a save: its deltas keep each collection's row, where a rebuild rereads every collection on every
+    save. A store vault with no claims projection yet still gets the rebuild, so it never gets no route.
+    """
     from . import structured_collections as collections_module
     from .collection_store import ownership
 
     root = Path(vault_root)
-    writer = bound_writer(root)
-    state = {"claims": _recompute_claims(root)} if writer is not None else payload or _load_shared(root)
+    bound = bound_writer(root) is not None
+    state = None if bound and not projected else payload or _load_shared(root)
+    if bound and not isinstance((state or {}).get("claims"), Mapping):
+        state = {"claims": _recompute_claims(root)}
     rows = (state or {}).get("claims")
     if not isinstance(rows, Mapping):
         return []
@@ -1548,14 +1557,15 @@ def _routing_targets(
         stored_items = row.get("items")
         if not isinstance(stored_items, list):
             continue
-        visible = [
-            dict(item)
-            for item in stored_items
-            if isinstance(item, Mapping)
-            and type(item.get("path")) is str
-            and (writer._allows_item(manifest.collection_id, str(item.get("key") or ""))
-                 if writer is not None else keep(str(item["path"])))
-        ]
+        items = [item for item in stored_items if isinstance(item, Mapping) and type(item.get("path")) is str]
+        if writer is not None:
+            allowed = writer._allowed_item_keys(
+                manifest.collection_id, [str(item.get("key") or "") for item in items]
+            )
+            items = [item for item in items if str(item.get("key") or "") in allowed]
+        else:
+            items = [item for item in items if keep(str(item["path"]))]
+        visible = [dict(item) for item in items]
         claims = record_governance.effective_claims(
             manifest,
             _observed_claim_counts(manifest, visible) if row.get("complete") is True else None,

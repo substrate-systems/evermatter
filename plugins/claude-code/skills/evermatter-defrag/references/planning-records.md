@@ -184,7 +184,7 @@ views, references or rollups. You author no schema for it:
   `item`, typed from its value (a string, number, boolean or ISO date), creates the collection and adds the row.
   Report both in the same reply. Give every field a plain value: a null, list or object cannot be typed from one
   row.
-- `advisory`: propose the named collection in the user's own words. After one inline confirmation, create it with
+- `advisory`: propose the named collection in the user's own terms. After one inline confirmation, create it with
   `manage_memory(operation="records.create", arguments={...})` (no `automatic`), then call `add_record`.
 - `off`: initiate nothing. A creation the user asks for is served as before.
 
