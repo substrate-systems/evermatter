@@ -834,14 +834,14 @@ def _queued_held_subjects(conn, cid, logical_vault_id, record_visits):
     from .. import request_budget
 
     deadline, limit = record_visits
-    # The collection filter has no leading index, so bound the census before filtering.
-    candidates = conn.execute(
-        "SELECT collection_id,held_id FROM held_candidates LIMIT ?",
-        (deadline.remaining_record_visits(limit) + 1,),
-    ).fetchall()
-    deadline.charge_record_visits(len(candidates), limit)
-    ids = sorted(held_id for collection, held_id in candidates if collection == cid)
-    deadline.charge_record_visits(len(ids), limit)
+    # `held_candidates_by_collection` leads with the collection: the census reads only this collection's held rows,
+    # one more than the allowance leaves so that an overrun is charged and refused.
+    ids = [held_id for (held_id,) in conn.execute(
+        "SELECT held_id FROM held_candidates WHERE collection_id=? ORDER BY held_id LIMIT ?",
+        (cid, deadline.remaining_record_visits(limit) + 1),
+    )]
+    deadline.charge_record_visits(len(ids), limit)  # the census rows
+    deadline.charge_record_visits(len(ids), limit)  # and the subjects read from them
     for offset in range(0, len(ids), 128):
         request_budget.checkpoint()
         yield from iter_subjects(conn, cid, logical_vault_id, held_ids=ids[offset:offset + 128])
@@ -850,7 +850,7 @@ def _queued_held_subjects(conn, cid, logical_vault_id, record_visits):
 def _queued_record_visits():
     from ..query_engine import runtime
 
-    if runtime.current_queued_checkpoint() is not None and (deadline := runtime.current_deadline()) is not None:
+    if (deadline := runtime.records_deadline()) is not None:
         return deadline, runtime.PROFILES["records"]["max_row_visits"]
     return None
 
@@ -1838,6 +1838,9 @@ class OperationAuthorization:
     def _materialize_summary_release(self, cid, selection, memo):
         from ..query_engine import runtime
 
+        # Only a queued read bounds this count. On the snapshot route it is an index count of one collection,
+        # left uncharged so that a full collection still answers its filtered page; a release that decides per
+        # row charges its visits below (``charge_queued_record_visits``).
         query = runtime.current_deadline() if runtime.current_queued_checkpoint() is not None else None
         if selection.derived_rows is not None:
             rows = selection.derived_rows
@@ -3210,7 +3213,7 @@ class OperationAuthorization:
         if release is not None:
             return self._summary_rows(cid, release)
         record_visits = None
-        if runtime.current_queued_checkpoint() is not None and (deadline := runtime.current_deadline()) is not None:
+        if (deadline := runtime.records_deadline()) is not None:
             record_visits = deadline, runtime.PROFILES["records"]["max_row_visits"]
         allowed = self.released_subjects(cid, record_visits=record_visits)
         rows = []

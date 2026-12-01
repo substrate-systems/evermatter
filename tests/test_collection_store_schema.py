@@ -903,6 +903,31 @@ def test_held_bytes_round_trip_exactly(store: connection.WriterConnection) -> No
     assert stored == ("VIEW_CONFLICT", raw)
 
 
+def test_a_release_without_the_held_index_opens_and_uses_a_store_that_has_it(tmp_path, monkeypatch) -> None:
+    """Rolling back to a release that never creates the held-candidate index must still open the store, read
+    and write its held candidates, and leave the index in place (design D14)."""
+    path = tmp_path / "state" / "collections.sqlite"
+    index = "SELECT 1 FROM sqlite_master WHERE type='index' AND name='held_candidates_by_collection'"
+    insert = ("INSERT INTO held_candidates(held_id, collection_id, kind, code, held_bytes)"
+              " VALUES (?, ?, 'view-correction', 'VIEW_CONFLICT', ?)")
+    with connection.open_writer(path, lease_check=_allow) as current:
+        assert current.connection.execute(index).fetchone() == (1,)
+        with current.transaction() as tx:
+            _seed_collection(tx)
+            tx.execute(insert, ("h1", COLLECTION_ID, b"first"))
+    with monkeypatch.context() as previous:
+        previous.setattr(schema, "HELD_BY_COLLECTION_INDEX", "SELECT 1")  # the earlier release has no such statement
+        with closing(connection.open_reader(path)) as reader:
+            assert reader.execute("SELECT held_id FROM held_candidates ORDER BY held_id").fetchall() == [("h1",)]
+        with connection.open_writer(path, lease_check=_allow) as earlier:
+            with earlier.transaction() as tx:
+                tx.execute(insert, ("h2", COLLECTION_ID, b"second"))
+            assert earlier.connection.execute(
+                "SELECT held_id FROM held_candidates WHERE collection_id=? ORDER BY held_id", (COLLECTION_ID,),
+            ).fetchall() == [("h1",), ("h2",)]
+            assert earlier.connection.execute(index).fetchone() == (1,)
+
+
 def test_commit_seq_and_store_head_are_unique(store: connection.WriterConnection) -> None:
     with store.transaction() as tx:
         head = _txn(tx, txn_id=1, commit_seq=1, event_hash="1" * 64, prev_head=None)

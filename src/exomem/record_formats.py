@@ -2702,7 +2702,7 @@ def _selected_query(
     except runtime.QueryError as error:
         if error.code in {"QUERY_TIMEOUT", "QUERY_CANCELLED"}:
             raise runtime.records_refusal(error, adapter.deadline) from error
-        if isinstance(error, runtime.RecordVisitLimit) and runtime.current_queued_checkpoint() is not None:
+        if isinstance(error, runtime.RecordVisitLimit) and runtime.records_deadline() is not None:
             raise runtime.records_refusal(error, adapter.deadline, rows_fit=adapter.rows_fit_records_query()) from error
         # Busy readers, a value past the decode cap, or a refusal the whole read reports in its own words.
         return None

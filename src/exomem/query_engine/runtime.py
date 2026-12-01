@@ -80,7 +80,7 @@ class Deadline:
     of the store request's checkpoint: a query never outlives the request that runs it.
     """
 
-    __slots__ = ("cpu_ms", "wall_ms", "records_visits", "_thread", "_cpu", "_wall")
+    __slots__ = ("cpu_ms", "wall_ms", "records_visits", "records", "_thread", "_cpu", "_wall")
 
     def __init__(self, cpu_ms: int) -> None:
         from .. import request_budget
@@ -91,6 +91,9 @@ class Deadline:
             wall_ms = min(wall_ms, int(checkpoint.remaining() * 1000))
         self.cpu_ms, self.wall_ms = cpu_ms, wall_ms
         self.records_visits = 0
+        # Whether this bounds a Records read, on whichever route runs it: the Records row-visit allowance then
+        # applies to every row it visits (``records_deadline``).
+        self.records = False
         self._thread = threading.get_ident()
         self._cpu, self._wall = time.thread_time(), time.monotonic()
 
@@ -182,7 +185,9 @@ class _QueryCheckpoint(request_budget.ReadCheckpoint):
     def take(self) -> None:
         if self.starts_on_take:
             # On the store thread, so the CPU clock and wall bound are the taken read's own.
+            records = self._query.records
             self._query = Deadline(self._query.cpu_ms)
+            self._query.records = records
             self.budget = request_budget.RequestBudget(seconds=self._query.wall_ms / 1000, entry=self._query._wall)
             self.starts_on_take = False
 
@@ -233,9 +238,15 @@ def queued_worker_scope():
     return deadline_scope(check.worker_deadline()) if check is not None else nullcontext()
 
 
+def records_deadline() -> Deadline | None:
+    """The current deadline when it bounds a Records read on either route, else None."""
+    found = current_deadline()
+    return found if found is not None and found.records else None
+
+
 def charge_queued_record_visits(count: int) -> None:
-    """Charge a whole read to the same allowance as its queued selector."""
-    if current_queued_checkpoint() is not None and (deadline := current_deadline()) is not None:
+    """Charge a whole read's visits to the Records row-visit allowance, on the route that runs it."""
+    if (deadline := records_deadline()) is not None:
         deadline.charge_record_visits(count, PROFILES["records"]["max_row_visits"])
 
 
