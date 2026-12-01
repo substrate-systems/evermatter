@@ -1235,6 +1235,7 @@ def enqueue_offload(vault: Path, path: Path) -> int:
 
 def _enqueue_offload(
     vault: Path, path: Path, *, usage: media_allowance.ReferenceUsage | None = None, census: bool = True,
+    explicit: bool = False,
 ) -> int:
     config = originals.configuration(vault)
     if config is None:
@@ -1249,7 +1250,7 @@ def _enqueue_offload(
     if current is not None and current.do_offload:
         # An outage or a disabled store fails the attempt but keeps its demand;
         # an enabled store returns it to the queue. A disabled one keeps it parked.
-        return int(config.get("enabled") is True and store.rearm_offload(current))
+        return int(config.get("enabled") is True and store.rearm_offload(current, explicit=explicit))
     # A separate row keeps offload runnable without changing extraction verdicts.
     store.enqueue(MediaJob(snapshot.path, snapshot.sidecar_path,
                            OFFLOAD_MEDIA_TYPE,
@@ -2430,7 +2431,7 @@ def retry_offload(vault: Path, path: Path) -> int:
             conn.execute("DELETE FROM media_offload_refusals WHERE binary_rel = ?", (ledger._relative(path),))
     finally:
         conn.close()
-    return enqueue_offload(vault, path)
+    return _enqueue_offload(vault, path, explicit=True)
 
 
 @contextmanager

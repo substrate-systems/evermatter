@@ -12,6 +12,7 @@ import ast
 import contextlib
 import hashlib
 import json
+import math
 import os
 import re
 import sqlite3
@@ -100,7 +101,17 @@ MAX_EXTRACTED_TEXT_BYTES = 128 * 1024 * 1024
 _MAX_RESULT_PAYLOAD_BYTES = 2 * MAX_EXTRACTED_TEXT_BYTES + 256 * 1024
 _MAX_RESULT_TEXT_BYTES = MAX_EXTRACTED_TEXT_BYTES
 _MAX_RESULT_ERROR_BYTES = 4096
-_RESULT_KINDS = frozenset({"extraction", "failure", "pending"})
+_RESULT_KINDS = frozenset({"extraction", "failure", "pending", "offload", "scene_frames"})
+#: The result kinds that ask the serving process to commit what only it can: the media child does
+#: not serve the vault's store, so an offload's publication and a video's scene frames wait for the
+#: parent in a result of their own kind. The parent completes them one at a time, apart from the
+#: batch that publishes sidecar text (`MediaWorker._start_handoff`). Like `_RESULT_KINDS`, a closed set
+#: of this ledger's own protocol values, not vocabulary.
+HANDOFF_KINDS = frozenset({"offload", "scene_frames"})
+#: The result kinds that a claim records after its OCR stage ran or was skipped.
+_OCR_RAN_KINDS = frozenset({"extraction", "scene_frames"})
+_MAX_SCENE_FRAME_BYTES = 16 * 1024 * 1024
+_MAX_CLIP_VECTOR_LENGTH = 4096
 # Typed blocked reasons (the `blocked_reason` column), a closed set this module
 # implements. A row's reason counts only while the row is blocked, and every write
 # that blocks a row sets it.
@@ -215,6 +226,53 @@ def _bounded_text(value: object, limit: int) -> str | None:
     return value
 
 
+def _validated_scene_frames(payload: dict[str, object]) -> dict[str, object] | None:
+    """The scene frames of one video: each encoded JPEG (base64) with its timestamp, and the CLIP vectors."""
+    frames, samples = payload.get("frames"), payload.get("clip_samples")
+    if (
+        not isinstance(frames, list)
+        or not isinstance(samples, list)
+        or not frames  # the sampler bounds the count (`EXOMEM_MAX_VIDEO_KEYFRAMES`); the byte bounds below hold the rest
+        or len(samples) != len(frames)
+    ):
+        return None
+    clean_frames: list[dict[str, object]] = []
+    for frame in frames:
+        if not isinstance(frame, dict):
+            return None
+        timestamp, jpeg = frame.get("rep_ts"), frame.get("jpeg")
+        if jpeg is not None:  # a frame that failed to encode is None; its scene keeps its CLIP vector
+            jpeg = _bounded_text(jpeg, _MAX_SCENE_FRAME_BYTES)
+        if (
+            isinstance(timestamp, bool)
+            or not isinstance(timestamp, (int, float))
+            or not math.isfinite(timestamp)
+            or timestamp < 0
+            or jpeg == ""
+            or (jpeg is None and frame.get("jpeg") is not None)
+        ):
+            return None
+        clean_frames.append({"rep_ts": float(timestamp), "jpeg": jpeg})
+    if all(frame["jpeg"] is None for frame in clean_frames):
+        return None
+    clean_samples: list[dict[str, object]] = []
+    for sample in samples:
+        if not isinstance(sample, dict):
+            return None
+        milliseconds, vector = sample.get("ms"), sample.get("vector")
+        if (
+            isinstance(milliseconds, bool)
+            or not isinstance(milliseconds, int)
+            or milliseconds < 0
+            or not isinstance(vector, list)
+            or not 0 < len(vector) <= _MAX_CLIP_VECTOR_LENGTH
+            or any(isinstance(item, bool) or not isinstance(item, (int, float)) or not math.isfinite(item) for item in vector)
+        ):
+            return None
+        clean_samples.append({"ms": milliseconds, "vector": [float(item) for item in vector]})
+    return {"frames": clean_frames, "clip_samples": clean_samples}
+
+
 def _validated_result_payload(kind: str, payload: object) -> dict[str, object] | None:
     if not isinstance(payload, dict):
         return None
@@ -273,6 +331,10 @@ def _validated_result_payload(kind: str, payload: object) -> dict[str, object] |
                         return None
             result["speakers"] = clean_speakers
         return result
+    if kind == "offload":
+        return {}  # the parent offloads the original itself; the claim's identity says which bytes
+    if kind == "scene_frames":
+        return _validated_scene_frames(payload)
     if kind in {"failure", "pending"}:
         error = _bounded_text(payload.get("error"), _MAX_RESULT_ERROR_BYTES)
         next_action = _bounded_text(payload.get("next_action"), 512)
@@ -667,6 +729,8 @@ def _drop_ocr_stage(conn: sqlite3.Connection, match: str, params: tuple) -> int:
 # A returned job waits 1 minute, doubling with each return, up to 15 minutes (D3, M4).
 RETRY_FIRST_SECONDS = 60
 RETRY_LIMIT_SECONDS = 15 * 60
+#: The wait before a returned row's next claim, in SQL: doubles with each return up to the limit.
+_RETRY_WAIT_SQL = f"MIN({RETRY_LIMIT_SECONDS}, {RETRY_FIRST_SECONDS} * (1 << MIN(returns, 4)))"
 _ORDINARY_JOB = f"media_type != '{PREVIEW_MEDIA_TYPE}'"
 _PENDING_PREVIEW = f"state = 'pending' AND media_type = '{PREVIEW_MEDIA_TYPE}'"
 _PENDING_PREVIEW_RECEIPT = f"{_PENDING_PREVIEW} AND preview_finish_error IS NOT NULL"
@@ -1505,17 +1569,27 @@ class MediaJobStore:
         finally:
             conn.close()
 
-    def rearm_offload(self, job: MediaJob) -> bool:
-        """Return a failed or blocked attempt's retained offload demand to the queue."""
+    def rearm_offload(self, job: MediaJob, *, explicit: bool = False) -> bool:
+        """Return a failed or blocked attempt's retained offload demand to the queue.
+
+        The row waits before its next claim, from `RETRY_FIRST_SECONDS` doubling to `RETRY_LIMIT_SECONDS`,
+        so a scan that arms every failed offload again never lets them crowd out the other stages. The
+        row keeps its last error while it waits, so the reason shows. `explicit` (a person's retry) skips
+        the wait and clears the error.
+        """
         conn = self._connect()
         try:
+            now = time.time()
             with conn:
                 return conn.execute(
-                    "UPDATE jobs SET state = 'pending', last_error = NULL, blocked_reason = NULL, "
-                    "blocked_context = NULL, updated_at = ? WHERE id = ? AND claim_revision = ? "
+                    "UPDATE jobs SET state = 'pending', blocked_reason = NULL, blocked_context = NULL, "
+                    "updated_at = ?, last_error = CASE WHEN ? THEN NULL ELSE last_error END, "
+                    "returns = CASE WHEN ? THEN 0 ELSE returns + 1 END, "
+                    f"retry_at = ? + CASE WHEN ? THEN 0 ELSE {_RETRY_WAIT_SQL} END "
+                    "WHERE id = ? AND claim_revision = ? "
                     "AND do_offload = 1 AND state IN ('failed', 'blocked') AND NOT EXISTS "
                     "(SELECT 1 FROM media_job_results WHERE media_job_results.job_id = jobs.id)",
-                    (time.time(), job.id, job.claim_revision),
+                    (now, int(explicit), int(explicit), now, int(explicit), job.id, job.claim_revision),
                 ).rowcount == 1
         finally:
             conn.close()
@@ -1852,10 +1926,10 @@ class MediaJobStore:
                 now = time.time()
                 return conn.execute(
                     "UPDATE jobs SET state = 'pending', attempts = MAX(0, attempts - ?), pinned = 0, "
-                    "hydrated = 0, retry_at = ? + MIN(?, ? * (1 << MIN(returns, 4))), returns = returns + 1, "
+                    f"hydrated = 0, retry_at = ? + {_RETRY_WAIT_SQL}, returns = returns + 1, "
                     "preview_finish_error = ?, last_error = ?, updated_at = ? "
                     "WHERE id = ? AND state = 'running' AND claim_revision = ?",
-                    (int(preview_finish_error is None), now, RETRY_LIMIT_SECONDS, RETRY_FIRST_SECONDS,
+                    (int(preview_finish_error is None), now,
                      preview_finish_error, (reason or "")[:1000] or None, now, job.id, job.claim_revision),
                 ).rowcount == 1
         finally:
@@ -2277,16 +2351,37 @@ class MediaJobStore:
             conn.close()
 
     def pending_results(
-        self, *, limit: int = STATUS_JOB_LIMIT, keys: list[tuple[int, int]] | None = None
+        self,
+        *,
+        limit: int = STATUS_JOB_LIMIT,
+        keys: list[tuple[int, int]] | None = None,
+        handoff: bool | None = None,
     ) -> list[MediaJobResult]:
-        """The recorded results, oldest update first; `keys` (job id, claim revision) names the ones wanted."""
+        """The recorded results, oldest update first; `keys` (job id, claim revision) names the ones wanted.
+
+        `handoff` narrows them to the kinds the parent completes alone (`HANDOFF_KINDS`) when True, and to
+        the sidecar results that publish in a batch when False.
+        """
         if isinstance(limit, bool) or limit <= 0:
             raise ValueError("media result limit must be a positive integer")
         if keys is not None and not keys:
             return []
-        wanted = "" if keys is None else "WHERE " + " OR ".join(
-            ["(media_job_results.job_id = ? AND media_job_results.claim_revision = ?)"] * len(keys)
-        )
+        conditions: list[str] = []
+        parameters: list[object] = []
+        if keys:
+            conditions.append(
+                "("
+                + " OR ".join(["(media_job_results.job_id = ? AND media_job_results.claim_revision = ?)"] * len(keys))
+                + ")"
+            )
+            parameters.extend(value for key in keys for value in key)
+        if handoff is not None:
+            kinds = sorted(HANDOFF_KINDS)
+            conditions.append(
+                f"media_job_results.kind {'IN' if handoff else 'NOT IN'} ({','.join('?' for _kind in kinds)})"
+            )
+            parameters.extend(kinds)
+        wanted = "WHERE " + " AND ".join(conditions) if conditions else ""
         conn = self._connect()
         try:
             rows = conn.execute(
@@ -2301,7 +2396,7 @@ class MediaJobStore:
                 {wanted}
                 ORDER BY media_job_results.updated_at, jobs.id LIMIT ?
                 """,
-                (*(value for key in keys or () for value in key), limit),
+                (*parameters, limit),
             ).fetchall()
             results: list[MediaJobResult] = []
             for row in rows:
@@ -2311,6 +2406,26 @@ class MediaJobStore:
                     continue
                 results.append(result)
             return results
+        finally:
+            conn.close()
+
+    def pending_result_keys(self, *, handoff: bool, limit: int) -> list[tuple[int, int]]:
+        """The (job id, claim revision) of the oldest results of the kinds `pending_results` narrows by `handoff`.
+
+        It reads no payload, so a caller that works through the results loads one at a time.
+        """
+        kinds = sorted(HANDOFF_KINDS)
+        conn = self._connect()
+        try:
+            rows = conn.execute(
+                f"""
+                SELECT job_id, claim_revision FROM media_job_results
+                WHERE kind {'IN' if handoff else 'NOT IN'} ({','.join('?' for _kind in kinds)})
+                ORDER BY updated_at, job_id LIMIT ?
+                """,
+                (*kinds, limit),
+            ).fetchall()
+            return [(int(row[0]), int(row[1])) for row in rows]
         finally:
             conn.close()
 
@@ -2392,6 +2507,33 @@ class MediaJobStore:
         finally:
             conn.close()
 
+    def return_result_for_retry(self, result: MediaJobResult, reason: str) -> bool:
+        """Drop a handed-off result and return its claim to the queue, refunding the attempt, as `return_for_retry` does."""
+        conn = self._connect()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            now = time.time()
+            changed = conn.execute(
+                "UPDATE jobs SET state = 'pending', attempts = MAX(0, attempts - 1), pinned = 0, hydrated = 0, "
+                f"retry_at = ? + {_RETRY_WAIT_SQL}, returns = returns + 1, last_error = ?, updated_at = ? "
+                "WHERE id = ? AND state = 'running' AND claim_revision = ?",
+                (now, reason[:1000] or None, now, result.job_id, result.claim_revision),
+            ).rowcount
+            deleted = conn.execute(
+                "DELETE FROM media_job_results WHERE job_id = ? AND claim_revision = ? AND payload_hash = ?",
+                (result.job_id, result.claim_revision, result.payload_hash),
+            ).rowcount
+            if changed != 1 or deleted != 1:
+                conn.rollback()
+                return False
+            conn.commit()
+            return True
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
     def persist_prepared_result(
         self, result: MediaJobResult, *, target_hash: str, target_size: int, receipt_revision: int,
         target_evidence_version: str | None = None,
@@ -2445,7 +2587,8 @@ class MediaJobStore:
         """CAS-remove a published result, retaining only stages the child did not own.
 
         `ocr_complete` says the sidecar already holds a completed transcript, so
-        no OCR stage is kept whatever the result or its generation.
+        no OCR stage is kept whatever the result or its generation. A scene-frames result ends the
+        claim's CLIP stage, and comes after its OCR stage like an extraction result does.
         """
         conn = self._connect()
         try:
@@ -2471,18 +2614,19 @@ class MediaJobStore:
                     if ocr_complete
                     else int(row["do_ocr"])
                     if keep_ocr
-                    or result.kind != "extraction"
+                    or result.kind not in _OCR_RAN_KINDS
                     or int(row["ocr_generation"]) > result.ocr_generation
                     else 0
                 )
                 state_placeholders = ",".join("?" for _ in allowed_states)
-                if remaining_ocr or row["do_clip"] or row["do_reembed"] or row["do_offload"]:
+                remaining_clip = 0 if result.kind == "scene_frames" else int(row["do_clip"])
+                if remaining_ocr or remaining_clip or row["do_reembed"] or row["do_offload"]:
                     delete_job = False
                     # A published extraction consumes its request. Pending extraction keeps it.
                     keep_request = bool(remaining_ocr) and result.kind != "extraction"
                     changed = conn.execute(
                         """
-                        UPDATE jobs SET do_ocr = ?, state = 'pending', pinned = 0, returns = 0,
+                        UPDATE jobs SET do_ocr = ?, do_clip = ?, state = 'pending', pinned = 0, returns = 0,
                             retry_at = NULL, last_error = NULL,
                             reprocess = CASE WHEN ? THEN reprocess ELSE 0 END,
                             language = CASE WHEN ? THEN language ELSE NULL END,
@@ -2494,6 +2638,7 @@ class MediaJobStore:
                         """,
                         (
                             remaining_ocr,
+                            remaining_clip,
                             keep_request,
                             keep_request,
                             keep_request,
