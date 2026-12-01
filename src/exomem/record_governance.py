@@ -1139,9 +1139,26 @@ def _authorize(
                            item=_within(relative, items_under))
 
 
+def _items_under(manifest: collections.CollectionManifest) -> str | None:
+    """The item folder of a collection whose items are Markdown files, else None.
+
+    A markdown-log collection's source is its one log file, which every path check would match as "inside" it;
+    only a markdown-items collection has item files that the item reader may keep for their owner.
+    """
+    # "markdown-items" is a storage strategy the adapters implement, not a vocabulary entry.
+    return manifest.storage.source if manifest.storage.strategy == "markdown-items" else None
+
+
 def _within(relative: str, folder: str | None) -> bool:
-    """Whether vault-relative `relative` lies inside vault-relative `folder`."""
-    return folder is not None and PurePosixPath(relative).is_relative_to(PurePosixPath(folder))
+    """Whether vault-relative `relative` lies inside vault-relative `folder`.
+
+    A path that steps through `..` is outside: the text of `<folder>/../../Notes/X.md` starts in the folder,
+    but the file it names does not, and a path the reader would never build gets the plain verdict.
+    """
+    if folder is None:
+        return False
+    path = PurePosixPath(relative)
+    return ".." not in path.parts and path.is_relative_to(PurePosixPath(folder))
 
 
 def released_collection(vault_root: Path, path: str) -> collections.CollectionManifest | None:
@@ -1967,7 +1984,7 @@ def query_collection_and_links(
                     return _authorize(root, path, receipt=True, policy=policy)
 
                 def authorize_item(path: str) -> bool:
-                    return _authorize(root, path, receipt=True, policy=policy, items_under=manifest.storage.source)
+                    return _authorize(root, path, receipt=True, policy=policy, items_under=_items_under(manifest))
 
                 def visible_path(path: str) -> bool:
                     # A page only consulted to resolve a link is not released by it.
@@ -2360,7 +2377,7 @@ def inspect_collection(
         refused = [False]
 
         def authorize_path(path: str) -> bool:
-            allowed = _authorize(root, path, receipt=True, items_under=manifest.storage.source)
+            allowed = _authorize(root, path, receipt=True, items_under=_items_under(manifest))
             if not allowed:
                 refused[0] = True
             return allowed
@@ -2395,7 +2412,7 @@ def inspect_collection(
             audit = records.inspect_audit_gap(
                 root,
                 manifest,
-                authorize_path=lambda path: _authorize(root, path, receipt=True, items_under=manifest.storage.source),
+                authorize_path=lambda path: _authorize(root, path, receipt=True, items_under=_items_under(manifest)),
                 snapshot=shared,
                 snapshot_denied=read_refused,
             )
@@ -2411,7 +2428,7 @@ def inspect_collection(
                         root,
                         manifest,
                         authorize_path=lambda path: _authorize(
-                            root, path, receipt=True, items_under=manifest.storage.source
+                            root, path, receipt=True, items_under=_items_under(manifest)
                         ),
                     ).read()
                 )
@@ -4006,7 +4023,7 @@ def _require_mutation_visibility(
     census: Sequence[vault.DirectoryCensusGuard] | None,
 ) -> None:
     allowed = full_release_filter(root)
-    item_allowed = full_release_filter(root, items_under=manifest.storage.source)
+    item_allowed = full_release_filter(root, items_under=_items_under(manifest))
     if not all(allowed(path) for path in (manifest.path, manifest.storage.source, *planned_paths)):
         raise collections.CollectionError("COLLECTION_NOT_FOUND", "collection was not found")
     if manifest.storage.strategy != "markdown-items":

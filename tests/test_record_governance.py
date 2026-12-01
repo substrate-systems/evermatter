@@ -256,6 +256,31 @@ def test_a_folder_whose_registry_binding_is_unavailable_is_withheld_not_raised(
     assert released is False
 
 
+def test_a_log_source_its_reader_refuses_stays_withheld_from_the_owners_item_authorizer(tmp_path: Path) -> None:
+    """Defect: a markdown-log collection's source is its log file, so it counted as an item folder of itself
+    and the owner kept the log whose frontmatter the item parse refuses; only item collections have items."""
+    fixture = copy_x3_fixture(tmp_path)
+    manifest = collections.load_manifest(tmp_path, fixture / "_collection.md")
+    _write_scope_and_ceiling_rule(tmp_path, "tags: [secret]")
+    (fixture / "Training Log.md").write_text("---\ntitle: [unclosed\n---\n\nA log.\n", encoding="utf-8")
+
+    with request_scope(owner_principal()):
+        released = record_governance._authorize(
+            tmp_path, manifest.storage.source, items_under=record_governance._items_under(manifest)
+        )
+
+    assert released is False
+
+
+def test_a_path_that_steps_out_of_the_item_folder_is_not_inside_it() -> None:
+    """Defect: the folder check compared paths as text, so a path that climbs out through `..` counted as one
+    of the collection's items and got the owner's keep for an item its reader refuses."""
+    items = "Knowledge Base/Records/Items"
+
+    assert record_governance._within(f"{items}/2026-06-01-oil.md", items) is True
+    assert record_governance._within(f"{items}/../../Notes/Hidden Plan.md", items) is False
+
+
 def test_an_undecodable_item_still_reaches_its_owner_as_an_error(tmp_path: Path) -> None:
     """Defect: an item whose bytes do not decode was placed by bytes it does not have and silently left out,
     so the owner got a partial collection instead of the item's own error."""
