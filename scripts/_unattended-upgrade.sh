@@ -23,8 +23,7 @@ UNATTENDED_TERM_WAIT="${EXOMEM_UNATTENDED_TERM_WAIT:-30}"         # for the supe
 # matrix load measured on a large vault, plus margin. 120 is a floor taken from no measurement.
 UNATTENDED_SETTLE="${EXOMEM_UNATTENDED_SETTLE:-120}"
 
-# The run's state. Only this file changes it, with one exception: `die` in upgrade.sh records its message in
-# UNATT_DETAIL. upgrade.sh otherwise reads and changes the state through the functions below.
+# The run's state. Only this file changes it; upgrade.sh reads and changes it through the functions below.
 UNATT_ACTIVE=0             # 1 inside an unattended run, where a death is a stop-and-report outcome (unattended_exit)
 UNATT_DETAIL=""            # what went wrong, for the report
 UNATT_STEP=""              # the step the run is in
@@ -33,6 +32,11 @@ UNATT_NEXT=""              # the operator's next step; empty takes the default o
 
 unattended_active() {
     [[ "$UNATT_ACTIVE" == 1 ]]
+}
+
+# Record what went wrong, for the report.
+unattended_detail() {
+    UNATT_DETAIL="$1"
 }
 
 # Name the step the run is in. The running report follows it, so a run that was killed names the step it reached.

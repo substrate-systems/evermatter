@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck source-path=SCRIPTDIR
 # Upgrade the installed exomem service to the current release, in one command.
 # macOS -> launchd agent (com.exomem);  Linux -> systemd --user service (exomem).
 # Cross-platform counterpart to scripts/upgrade.ps1 (Windows).
@@ -48,7 +49,7 @@ ORIGINAL_ARGS=("$@")
 
 die() {
     echo "upgrade: $*" >&2
-    UNATT_DETAIL="$*"
+    unattended_detail "$*"
     exit 1
 }
 
