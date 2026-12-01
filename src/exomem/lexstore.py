@@ -66,6 +66,7 @@ import hashlib
 import itertools
 import json
 import logging
+import math
 import operator
 import os
 import shutil
@@ -349,6 +350,21 @@ def stopping_at_budget(*, bound_waits: bool = False) -> Iterator[BudgetStop]:
         _STOP_AT_BUDGET.reset(token)
 
 
+def budget_scope() -> BudgetStop | None:
+    """The `stopping_at_budget` scope this request reads in, or None when it reads outside one."""
+    return _STOP_AT_BUDGET.get()
+
+
+def stopped_in_search(readiness: object) -> bool:
+    """Whether `readiness` is a query that the request's deadline stopped inside a search's own scope.
+
+    A search opens its scope with `bound_waits` (`find.reading_within_budget`). Another caller that
+    stops at the budget, such as the activation carry, keeps the outcome and the naming it had.
+    """
+    scope = _STOP_AT_BUDGET.get()
+    return getattr(readiness, "status", None) == DEADLINE_STATUS and scope is not None and scope.bound_waits
+
+
 class _CatalogueDeadline(Exception):
     """Unwind a stopped query before returning its typed result."""
 
@@ -392,7 +408,9 @@ def _interrupt_at_budget(conn: sqlite3.Connection) -> Iterator[None]:
         # call the VM handler while waiting. Fail immediately on contention,
         # or, for a scope that bounds its waits, wait no longer than the budget.
         if original_ms:
-            waited_ms = min(original_ms, int(budget.remaining() * 1000.0)) if scope.bound_waits else 0
+            # Rounded up: a lock wait that ended a fraction of a millisecond before the deadline would
+            # read as a transient failure of the catalogue, not as the deadline.
+            waited_ms = min(original_ms, math.ceil(budget.remaining() * 1000.0)) if scope.bound_waits else 0
             conn.execute(f"PRAGMA busy_timeout={waited_ms}")
         conn.set_progress_handler(check, _BUDGET_CHECK_INSTRUCTIONS)
         try:

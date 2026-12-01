@@ -445,10 +445,14 @@ def _budget_yielded() -> bool:
     """Whether the call's budget skipped or cut any stage, so its hits are this call's alone.
 
     Such a result is never stored in the hot cache: a later call with the time to run every
-    stage would be handed the shorter answer, and nothing in it would say so.
+    stage would be handed the shorter answer, and nothing in it would say so. A catalogue read that
+    the deadline stopped counts even when its lane named no stage, as a lane that declines does.
     """
+    from . import lexstore
+
     budget = request_budget.current()
-    return budget is not None and budget.yielded()
+    stopped = lexstore.budget_scope()
+    return (budget is not None and budget.yielded()) or (stopped is not None and stopped.hit)
 
 
 def _trim_find_cache(size: int) -> None:
@@ -798,7 +802,8 @@ class FreshnessSnapshot:
                     scope, self._expected_recall_checkpoints.get(scope)
                 )
             except lexstore.CatalogUnavailable as exc:
-                # Only the request's deadline stops the admitted rows' read (`reading_within_budget`).
+                if not lexstore.stopped_in_search(exc.readiness):
+                    raise
                 raise _deadline_refusal("projection_unavailable", "recall_projection") from exc
             pending = self._pending
             stable = paths if pending is None or pending.empty else paths - pending.paths
@@ -1044,7 +1049,8 @@ class FreshnessSnapshot:
                     status="temporarily_unavailable",
                 ) from exc
             except lexstore.CatalogUnavailable as exc:
-                # Only the request's deadline stops the admitted rows' read (`reading_within_budget`).
+                if not lexstore.stopped_in_search(exc.readiness):
+                    raise
                 _set_recall_projection_timing_outcome(self._timings, "unavailable")
                 raise _deadline_refusal("projection_unavailable", "recall_projection") from exc
 
@@ -2704,7 +2710,7 @@ def find(
         if (person_paths := _person_paths()) is not None:
             mixed_unit_hits = [u for u in mixed_unit_hits if u.parent_path in person_paths]
 
-    def select_outside(exclude_paths=None, *, defer_finish=False, stage_name="outside_kb"):
+    def select_outside(exclude_paths=None, *, defer_finish=False, stage_name=_OUTSIDE_KB_STAGE):
         return _find_outside_kb(
             vault_root,
             query=query,
@@ -5150,6 +5156,8 @@ class RetrievalIndexWarming(cli_ops.OpError):
     envelope projects them unchanged.
     """
 
+    CODE = "RETRIEVAL_INDEX_WARMING"
+
     def __init__(
         self,
         *,
@@ -5199,23 +5207,44 @@ class RetrievalIndexWarming(cli_ops.OpError):
             "n/a" if waited_ms is None else waited_ms,
             request_id or "unbound",
         )
-        super().__init__("RETRIEVAL_INDEX_WARMING", message, details=details)
+        super().__init__(self.CODE, message, details=details)
 
 
-#: What a search tells its caller when the request's deadline stopped a read that the answer needs.
-_DEADLINE_MESSAGE = (
-    "this search ran out of time before it could finish reading the index; retry it, or narrow it"
-)
+#: How long a caller waits before it asks again. The retry meets the same cold read, which the cut read
+#: only began to warm, so the wait lets other work release the disk instead of inviting an instant repeat.
+_DEADLINE_RETRY_MS = 5000
 
 
-def _deadline_refusal(site: str, stage: str) -> RetrievalIndexWarming:
+class SearchDeadlineReached(RetrievalIndexWarming):
+    """A search that the request's deadline stopped inside a read its answer needs.
+
+    A subclass, so every site that treats a refused recall as an outcome to wait out treats this one
+    the same way. Its code, remediation and retry wait say that time ran out, not that an index is
+    still warming. The message and details are fixed text and the closed `site` vocabulary, so the
+    terminal filter has nothing in them to scan (`OpError.fixed_terminal`). The call's budget names
+    the stopped stage; the refusal names the gate in its `site`.
+    """
+
+    CODE = cli_ops.SEARCH_DEADLINE_REACHED
+    fixed_terminal = True
+
+    def __init__(self, *, site: str) -> None:
+        super().__init__(
+            site=site,
+            status="temporarily_unavailable",
+            retry_after_ms=_DEADLINE_RETRY_MS,
+            message=f"This search ran out of time before it finished reading the index. {cli_ops.remediation_for(self.CODE)}",
+        )
+
+
+def _deadline_refusal(site: str, stage: str) -> SearchDeadlineReached:
     """The refusal of a search whose required read `stage` the request's deadline stopped.
 
     Only a search that a bound budget stops gets here (`reading_within_budget`): its client is about to
     stop listening, so the call ends now and its budget names the cut stage.
     """
     request_budget.note_truncated(stage)
-    return RetrievalIndexWarming(site=site, status="temporarily_unavailable", message=_DEADLINE_MESSAGE)
+    return SearchDeadlineReached(site=site)
 
 
 @contextmanager
@@ -5223,8 +5252,10 @@ def reading_within_budget() -> Iterator[None]:
     """Run a search's catalogue reads within the bound request budget, as a find or ask_memory call does.
 
     Before the deadline every read answers as it would without this scope, lock waits included. At the
-    deadline a read stops: a lane that ranks without it is cut and named on the budget, and a read that
-    the answer needs ends the search (`_deadline_refusal`). Without a bound budget nothing changes.
+    deadline a catalogue read stops: a lane that ranks without it is cut and named on the budget, and a
+    read that the answer needs ends the search (`_deadline_refusal`). Without a bound budget nothing
+    changes. Reads that begin before the deadline and are not catalogue queries run whole, such as a
+    vector lane's matrix load, and the opening and pinning of snapshots.
     """
     from . import lexstore
 
@@ -5236,7 +5267,9 @@ def _raise_catalog_outcome(readiness: object) -> None:
     outcome = str(getattr(readiness, "status", "stale"))
     from . import lexstore
 
-    if outcome == lexstore.DEADLINE_STATUS:
+    # Only a search's own scope ends in the deadline refusal; another caller that stops at the budget
+    # keeps the status it had.
+    if lexstore.stopped_in_search(readiness):
         raise _deadline_refusal("catalog_outcome", "search")
     # Closed `CatalogReadiness` statuses that index warm-up does not resolve.
     public_status = (
@@ -8233,6 +8266,10 @@ def _find_semantic(
     return _SelectedHits(hits, finish) if defer_finish else finish()
 
 
+#: The stage a search's budget names when the deadline drops the managed widening outside the knowledge base.
+_OUTSIDE_KB_STAGE = "outside_kb"
+
+
 def _widening_allowed_paths(
     vault_root: Path,
     *,
@@ -8278,9 +8315,14 @@ def _widening_allowed_paths(
                 scope="vault",
                 freshness=freshness,
             )
+            if lexstore.stopped_in_search(result.readiness):
+                request_budget.note_truncated(_OUTSIDE_KB_STAGE)
             if not result.readiness.complete or result.value is None:
                 return None
             eligible = set(result.value)
+    except SearchDeadlineReached:
+        request_budget.note_truncated(_OUTSIDE_KB_STAGE)
+        return None
     except RetrievalIndexWarming:
         return None
     except structured_filters.FilterError:
@@ -8310,7 +8352,7 @@ def _find_outside_kb(
     timings: FindTimings | None = None,
     defer_finish: bool = False,
     page_memo: dict[str, ParsedPage | None] | None = None,
-    stage_name: str = "outside_kb",
+    stage_name: str = _OUTSIDE_KB_STAGE,
 ) -> list[Hit] | _OutsideSelection:
     """BM25/keyword recall over the vault, RESTRICTED to paths outside
     `Knowledge Base/`. Powers the requested `scope="kb"` widening.
@@ -8426,6 +8468,9 @@ def _find_outside_kb(
             )
             if not catalog_result.readiness.complete:
                 if managed:
+                    if lexstore.stopped_in_search(catalog_result.readiness):
+                        # The widening is optional: the search answers without it and its budget says so.
+                        request_budget.note_truncated(_OUTSIDE_KB_STAGE)
                     _mark_source(timings, stage_name, find_types.SOURCE_DECLINED)
                     return []
                 _raise_catalog_outcome(catalog_result.readiness)
@@ -8856,9 +8901,8 @@ def _keyword_match_paths(
             k=persistent_k,
             allowed_paths=allowed_paths,
         )
-        if catalog_result.readiness.status == lexstore.DEADLINE_STATUS:
-            # The request's deadline stopped the scan (`reading_within_budget`); the search ends with a
-            # retry, and its budget names the lane.
+        if lexstore.stopped_in_search(catalog_result.readiness):
+            # The search ends with a retry (`_raise_catalog_outcome`), and its budget names the lane.
             request_budget.note_truncated("keyword")
         if not catalog_result.readiness.complete:
             _raise_catalog_outcome(catalog_result.readiness)
@@ -9559,8 +9603,9 @@ def recall_resolver_snapshot(
         try:
             entries = lexstore.get_store(root).recall_resolver_entries("vault", checkpoint)
         except lexstore.CatalogUnavailable as exc:
-            # Only the request's deadline stops the admitted rows' read (`reading_within_budget`); an optional
-            # graph lane is then omitted, as for any other refusal at this site.
+            if not lexstore.stopped_in_search(exc.readiness):
+                raise
+            # The graph lane is optional: it omits itself on this refusal, as on any other at this site.
             raise _deadline_refusal("resolver_entries_unavailable", "graph") from exc
         if entries is None:
             if not allow_fallback and not find_corpus.store_serves(root):

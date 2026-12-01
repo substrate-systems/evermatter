@@ -743,9 +743,8 @@ def collect_candidates(
                     )
                     if not catalog_result.readiness.complete:
                         _mark_source(timings, "bm25", find_types.SOURCE_DECLINED)
-                        if catalog_result.readiness.status == lexstore.DEADLINE_STATUS:
-                            # The request's deadline stopped the query (`find.reading_within_budget`);
-                            # the search ends with a retry, and its budget names the lane.
+                        if lexstore.stopped_in_search(catalog_result.readiness):
+                            # The search ends with a retry, and its budget names the lane.
                             request_budget.note_truncated("bm25")
                         raise lexstore.CatalogUnavailable(catalog_result.readiness)
                     _mark_source(timings, "bm25", find_types.SOURCE_INDEX)
@@ -852,7 +851,7 @@ def collect_candidates(
             )
         if hint_result.readiness.complete:
             parent_hints = hint_result.value
-        elif hint_result.readiness.status == lexstore.DEADLINE_STATUS:
+        elif lexstore.stopped_in_search(hint_result.readiness):
             request_budget.note_truncated("parent_hints")
 
     ranking_pages: dict[str, RankingInputs | None] = {}

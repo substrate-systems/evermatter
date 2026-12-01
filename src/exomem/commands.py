@@ -7206,7 +7206,7 @@ def op_ask_memory(
 
         # Inside the measured call, so the whole-call timing covers the shaping too.
         if isinstance(result, (list, dict)):
-            result = _agent_search_reply(result, internals=_search_internals(include_timings, explain))
+            result = _agent_search_reply(result, internals=bool(include_timings or explain))
             # The citations are decided under the purpose the search declared, as its hits were.
             with principal_module.declared_purpose_scope(purpose):
                 _cite_search_hits(vault_root, result["hits"])
@@ -7325,11 +7325,6 @@ def _cite_search_hits(vault_root: Path, hits: list) -> None:
         hit.update(found.get(hit.get("ref"), {}))
 
 
-def _search_internals(include_timings: Any, explain: Any) -> bool:
-    """Whether a search's caller asked to see retrieval internals: its timings or an explanation."""
-    return bool(include_timings or explain)
-
-
 def _agent_search_reply(result: list | dict, *, internals: bool) -> dict:
     """Shape a search result for the agent: a summary, the hits, and one notice when partial.
 
@@ -7379,36 +7374,6 @@ def _agent_search_reply(result: list | dict, *, internals: bool) -> dict:
     if notice is not None:
         reply["notice"] = notice
     return reply
-
-
-def note_reference_gate_cut(command_name: str, result: Any, request_kwargs: Mapping[str, Any]) -> Any:
-    """Say in a search reply that the dispatcher's reference check ran out of time, when it did.
-
-    A search reads its budget before the dispatcher's terminal filter runs. When the request's deadline
-    stops that filter's reference check, the check withholds what it could not judge and names itself on
-    the budget (`egress.ARTIFACT_GATE_STAGE`), and the reply would show the gaps without the reason. The
-    reply is then given what it would carry had the cut come first: `find` its `budget` block, and
-    `ask_memory` its notice sentence, beside the block for a caller that asked for retrieval internals.
-    Both are fixed text and stage names, never vault content, so adding them after the filter releases
-    nothing. Every other reply is returned as it is.
-    """
-    budget = request_budget_module.current()
-    if budget is None or egress_module.ARTIFACT_GATE_STAGE not in budget.truncated:
-        return result
-    block = budget.as_response_block()
-    # The two commands whose reply is a search envelope; each has its own shape for the same fact.
-    if command_name == "find" and isinstance(result, (list, dict)):
-        return {**({"hits": result} if isinstance(result, list) else result), "budget": block}
-    if command_name == "ask_memory" and isinstance(result, dict):
-        reply = dict(result)
-        if _search_internals(request_kwargs.get("include_timings"), request_kwargs.get("explain")):
-            reply["budget"] = block
-        said = reply.get("notice")
-        # The reply may already say why it is partial (`_search_notice`); the cut is a second fact.
-        if not said or _SEARCH_NOTICE_BUDGET not in said:
-            reply["notice"] = " ".join(sentence for sentence in (said, _SEARCH_NOTICE_BUDGET) if sentence)
-        return reply
-    return result
 
 
 #: Bounded own-page FTS corroborators; governed overfetch precedes release.

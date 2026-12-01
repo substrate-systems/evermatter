@@ -1,4 +1,4 @@
 ---
-title: Searches answer within a minute
+title: Searches stop at their time limit
 ---
-A memory search that used to hang for minutes on a busy computer now answers in time, or says it ran out of time so your assistant can try again.
+A search whose page ranking is slow to read now stops at its time limit and says it ran out of time, so your assistant can narrow it or try again.

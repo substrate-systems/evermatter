@@ -1,10 +1,11 @@
 """An ask_memory call on the personal service ends inside its request budget and names the lane it cut.
 
 Calls ran past their budget while the request thread waited on cold reads on paths that checked no
-deadline: a ranking query, the catalogue row fill, the dataset value lane, the reference gate's census
-walk and the semantic-unit matrix load. Each test runs the service's managed recall, injects one slow
+deadline: a ranking query, the catalogue row fill, the dataset value lane and the semantic-unit lane
+that starts after its deadline. Each test runs the service's managed recall, injects one slow
 read at that boundary and holds the call, on a short budget, to its budget plus the delivery reserve.
-Invented names only.
+A read that began before the deadline and is not a catalogue query, such as a cold unit matrix load,
+runs whole and is not tested here. Invented names only.
 """
 
 from __future__ import annotations
@@ -28,13 +29,11 @@ from exomem import (
     embeddings,
     lexstore,
     preserve,
-    readiness,
     request_budget,
     writer_lease,
 )
 from exomem import find as find_module
-from exomem.governance import artifact_census, egress
-from exomem.governance.principal import owner_principal, request_scope
+from exomem.governance import artifact_census
 
 ASK = next(command for command in commands.PRODUCT_COMMANDS if command.name == "ask_memory")
 FIND = next(command for command in commands.COMMANDS if command.name == "find")
@@ -58,13 +57,13 @@ def _ask(
     return result, budget, time.monotonic() - started
 
 
-def _refused(vault: Path, seconds: float) -> tuple[find_module.RetrievalIndexWarming, request_budget.RequestBudget, float]:
+def _refused(vault: Path, seconds: float) -> tuple[find_module.SearchDeadlineReached, request_budget.RequestBudget, float]:
     """The refusal of an ask_memory call on a `seconds` budget, as `_ask` runs it."""
     budget = request_budget.RequestBudget(seconds=seconds)
     token = request_budget.set_current(budget)
     started = time.monotonic()
     try:
-        with pytest.raises(find_module.RetrievalIndexWarming) as refused:
+        with pytest.raises(find_module.SearchDeadlineReached) as refused:
             writer_lease.invoke_command(ASK, vault, query=QUERY)
     finally:
         request_budget.reset_current(token)
@@ -107,8 +106,12 @@ def test_a_slow_ranking_query_stops_at_the_deadline_and_the_budget_names_its_lan
     refusal, budget, elapsed = _refused(managed_vault, BUDGET_SECONDS)
 
     _ends_within(budget, elapsed)
-    assert refusal.code == "RETRIEVAL_INDEX_WARMING" and "retry" in refusal.message
     assert "bm25" in budget.truncated
+    # The refusal says that time ran out, not that an index is warming, and advises a wait that does
+    # not invite an immediate repeat of the same call.
+    assert refusal.code == "SEARCH_DEADLINE_REACHED" and "ran out of time" in refusal.message
+    assert refusal.retry_after_ms > find_module._RETRIEVAL_WARMING_RETRY_MS
+    assert "warming" not in refusal.remediation
 
 
 def test_a_cold_catalogue_row_fill_stops_at_the_deadline(
@@ -130,7 +133,7 @@ def test_a_cold_catalogue_row_fill_stops_at_the_deadline(
     refusal, budget, elapsed = _refused(managed_vault, BUDGET_SECONDS)
 
     _ends_within(budget, elapsed)
-    assert refusal.code == "RETRIEVAL_INDEX_WARMING"
+    assert refusal.code == "SEARCH_DEADLINE_REACHED"
     assert "recall_projection" in budget.truncated
 
 
@@ -204,8 +207,69 @@ def test_slow_dataset_reads_stop_card_by_card_at_the_deadline(
 
     _ends_within(budget, elapsed)
     assert dataset_values.LANE in budget.truncated
-    assert result["notice"]
+    # The reply says that time ran out. A lane cut for time is not a lane that is still starting up.
+    assert "time limit" in result["notice"] and "starting up" not in result["notice"]
     assert 0 < len(reads) < 8
+
+
+def test_the_deadline_refusal_reaches_the_caller_whole_in_a_governed_vault(
+    managed_vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """In a governed vault the terminal filter checks an error's text against a census of the vault's files,
+    and walks the whole vault to build one that is not published. The deadline refusal holds fixed text and
+    no vault content, so the filter passes it as it is: the caller keeps its code and its advice, and the
+    refusal does not wait on a walk of its own."""
+    write_scope(managed_vault)
+    write_rule(managed_vault, ceiling=0)
+    artifact_census.clear()
+    walked: list[object] = []
+    listing = artifact_census._list_directory
+
+    def counted_listing(*args, **kwargs):  # noqa: ANN002, ANN003, ANN202
+        walked.append(args)
+        return listing(*args, **kwargs)
+
+    monkeypatch.setattr(artifact_census, "_list_directory", counted_listing)
+    rank = lexstore.LexicalStore._bm25_query
+
+    def cold_bm25(self, conn, *args, **kwargs):  # noqa: ANN001, ANN202
+        _hold(conn)
+        return rank(self, conn, *args, **kwargs)
+
+    monkeypatch.setattr(lexstore.LexicalStore, "_bm25_query", cold_bm25)
+
+    refusal, budget, elapsed = _refused(managed_vault, BUDGET_SECONDS)
+
+    _ends_within(budget, elapsed)
+    assert refusal.code == "SEARCH_DEADLINE_REACHED" and "ran out of time" in refusal.message
+    assert refusal.remediation and "withheld" not in refusal.message + refusal.remediation
+    assert walked == []
+
+
+def test_a_caller_that_stops_at_the_budget_without_a_search_keeps_the_warming_refusal(
+    managed_vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only a search's own scope ends in the deadline refusal. The activation carry stops its catalogue
+    queries at the budget too and reads the refusal as it did: still warming, with no stage added to the
+    budget's truncated list."""
+    _ask(managed_vault, None)
+    rank = lexstore.LexicalStore._bm25_query
+
+    def cold_bm25(self, conn, *args, **kwargs):  # noqa: ANN001, ANN202
+        _hold(conn)
+        return rank(self, conn, *args, **kwargs)
+
+    monkeypatch.setattr(lexstore.LexicalStore, "_bm25_query", cold_bm25)
+    budget = request_budget.RequestBudget(seconds=BUDGET_SECONDS)
+    token = request_budget.set_current(budget)
+    try:
+        with lexstore.stopping_at_budget(), pytest.raises(find_module.RetrievalIndexWarming) as refused:
+            find_module.find(managed_vault, query=QUERY, limit=5)
+    finally:
+        request_budget.reset_current(token)
+
+    assert type(refused.value) is find_module.RetrievalIndexWarming
+    assert refused.value.status == "warming" and budget.truncated == []
 
 
 def test_a_search_past_its_deadline_leaves_out_the_unit_vector_lane(
@@ -236,59 +300,3 @@ def test_a_search_past_its_deadline_leaves_out_the_unit_vector_lane(
 
     _ends_within(budget, time.monotonic() - started)
     assert "vector" in budget.skipped and hits
-
-
-def test_a_slow_census_walk_stops_at_the_deadline_and_withholds_what_it_could_not_check(
-    managed_vault: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """In a governed vault, the reference gate checks a reply's text against a census of the vault's files.
-    A service that has just started has no published census, so the gate walked the whole vault on the
-    request thread with no deadline, even for a refusal while recall warms. The walk now stops at the
-    deadline, and the gate withholds the text it could not check rather than release it unchecked."""
-    write_scope(managed_vault)
-    write_rule(managed_vault, ceiling=0)
-    artifact_census.clear()
-    listing = artifact_census._list_directory
-
-    def cold_listing(*args, **kwargs):  # noqa: ANN002, ANN003, ANN202
-        time.sleep(SLOW_SECONDS / 40)
-        return listing(*args, **kwargs)
-
-    monkeypatch.setattr(artifact_census, "_list_directory", cold_listing)
-    readiness.begin_warm()  # The service has just started: recall refuses while it warms.
-
-    refusal, budget, elapsed = _refused(managed_vault, BUDGET_SECONDS)
-
-    _ends_within(budget, elapsed)
-    assert egress.ARTIFACT_GATE_STAGE in budget.truncated
-    assert refusal.code == "RETRIEVAL_INDEX_WARMING" and refusal.message == egress.WITHHELD_REFERENCE
-
-
-@pytest.mark.parametrize("command", [ASK, FIND], ids=lambda command: command.name)  # Each shapes its own reply.
-def test_a_reference_check_cut_at_the_deadline_is_named_in_the_reply(
-    managed_vault: Path, monkeypatch: pytest.MonkeyPatch, command: commands.Command
-) -> None:
-    """The reference gate runs after the search has built its reply. When the deadline cut the gate's
-    census walk, the gate withheld the text it could not check and the reply gave no reason, so the
-    owner read the gaps as policy. The reply's budget now names the gate, and ask_memory says in words
-    that part of the search was skipped for time."""
-    write_scope(managed_vault)
-    write_rule(managed_vault, ceiling=0)
-    with request_scope(owner_principal()):
-        _ask(managed_vault, None, command=command)
-        artifact_census.clear()
-        listing = artifact_census._list_directory
-
-        def cold_listing(*args, **kwargs):  # noqa: ANN002, ANN003, ANN202
-            time.sleep(SLOW_SECONDS / 40)
-            return listing(*args, **kwargs)
-
-        monkeypatch.setattr(artifact_census, "_list_directory", cold_listing)
-        # The timings are text the gate must check, and the owner's hits pass without the census.
-        reply, budget, elapsed = _ask(managed_vault, BUDGET_SECONDS, command=command, include_timings=True)
-
-    _ends_within(budget, elapsed)
-    assert reply["hits"] and egress.WITHHELD_REFERENCE in json.dumps(reply["timings"])
-    assert reply["budget"]["truncated"] == [egress.ARTIFACT_GATE_STAGE]
-    if command is ASK:
-        assert "time limit" in reply["notice"]

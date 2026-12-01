@@ -66,6 +66,9 @@ def _not_found_remediation() -> str:
     return f"Check the path; try `{_listed_tool('ask_memory')}` to locate it."
 
 
+#: A search the request's deadline stopped inside a read that its answer needs (`find.SearchDeadlineReached`).
+SEARCH_DEADLINE_REACHED = "SEARCH_DEADLINE_REACHED"
+
 # Stable, machine-readable codes → a one-line remediation. Only the codes worth a
 # pointer are listed; everything else carries `remediation: null`. An entry that
 # names a tool is a function, called when the error renders inside the call, so it
@@ -127,6 +130,9 @@ _REMEDIATION: dict[str, str | Callable[[], str]] = {
     "MUTATION_WARMING": "Retry after semantic corpus warm-up completes.",
     "RETRIEVAL_INDEX_WARMING": (
         "Retry the exact recall after the maintained semantic index finishes warming."
+    ),
+    SEARCH_DEADLINE_REACHED: (
+        "Narrow the search with fewer words, a type filter or a folder filter, or retry after the wait."
     ),
     "ORIGIN_INPUT_LOOKUP_STALE": (
         "Retry the same write shortly; linked names are re-checked in the background."
@@ -211,6 +217,7 @@ _SERVICE_UNAVAILABLE_CODES = frozenset(
         # prove completeness — retryable with bounded `retry_after_ms`, never a
         # client-fault 400.
         "RETRIEVAL_INDEX_WARMING",
+        SEARCH_DEADLINE_REACHED,
         "RECLASSIFICATION_PREVIEW_WARMING",
         "RECLASSIFICATION_PREVIEW_UNAVAILABLE",
         # A name-linked retained input the lookup could not yet check; the refusal
@@ -291,6 +298,10 @@ class OpError(Exception):
     `ValueError`s when surfaced as plain text.
     """
 
+    #: True only on a class whose message and details are fixed text, with no vault content in them:
+    #: the terminal filter has nothing to scan in such an error and returns it unchanged.
+    fixed_terminal = False
+
     def __init__(
         self,
         code: str,
@@ -330,6 +341,8 @@ class OpError(Exception):
 
 class _AuditBudgetExhausted(OpError):
     """A fixed, content-free terminal that needs no artifact reference census."""
+
+    fixed_terminal = True
 
     def __init__(self):
         super().__init__(

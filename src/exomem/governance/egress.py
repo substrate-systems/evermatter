@@ -7293,10 +7293,8 @@ def postfilter_error(
     Mutates in place and returns the same object, so the caller re-raises with
     its original type, error code and traceback intact.
     """
-    from ..cli_ops import _AuditBudgetExhausted
-
-    # Only this fixed internal type contains no content that needs reference scanning.
-    if type(error) is _AuditBudgetExhausted:
+    # Only a fixed internal type contains no content that needs reference scanning.
+    if getattr(type(error), "fixed_terminal", False) is True:
         return error
     vault_root = Path(vault_root)
     gate = _ArtifactReferenceGate(
@@ -8463,8 +8461,6 @@ def _binary_boundary(
 #: What replaces a withheld reference inside free text. Fixed, like the
 #: scrubber's notice: a per-item description would itself carry information.
 WITHHELD_REFERENCE = "[withheld]"
-#: The stage a request budget names when its deadline stopped the reference gate's census.
-ARTIFACT_GATE_STAGE = "artifact_gate"
 
 class _ArtifactReferenceGate:
     """Resolve and gate references against the vault's actual artifact set.
@@ -8507,8 +8503,6 @@ class _ArtifactReferenceGate:
         self._ungoverned: bool | None = None
         self._indexed = False
         self._index_entered = False
-        # The request's deadline stopped the census: references are judged without it (`resolve`).
-        self._cut = False
 
     def _policy_empty(self) -> bool:
         # One request decides under one policy and one bound writer.
@@ -8524,32 +8518,7 @@ class _ArtifactReferenceGate:
         self._indexed = True
         if not self._policy_empty() or self.tombstones:
             with call_spans.span("egress.artifact_gate.index"):
-                self._index_within_budget()
-
-    def _index_within_budget(self) -> None:
-        """Build the census, stopping at the request's deadline when no outer read allowance bounds it.
-
-        The census walk checks an allowance at each directory, and a call that binds none, such as
-        ask_memory, walked a cold vault to the end long after its client had gone. When the deadline stops
-        the walk, the gate keeps no census: it judges each reference on what names its file exactly and
-        withholds every other one (`resolve`, `gate_text`), and the budget names the gate as cut.
-        """
-        budget = request_budget.current()
-        # A committed write's receipt is the only record of what it saved, so its gate finishes the census.
-        if budget is None or request_budget.current_checkpoint() is not None or budget.request.commit_started:
-            self._index()
-            return
-        try:
-            with request_budget.checking(request_budget.ReadCheckpoint(budget)):
                 self._index()
-        except request_budget.ReadBudgetExhausted:
-            self._cut = True
-            self.census = artifact_census.CensusView.empty()
-            self.filings = self.census.filings
-            self.tombstone_paths, self.tombstone_literals = artifact_census.tombstone_aliases(
-                self.tombstones, managed_root_rel()
-            )
-            budget.note_truncated(ARTIFACT_GATE_STAGE)
 
     def _index(self) -> None:
         self._index_entered = True
@@ -8636,8 +8605,6 @@ class _ArtifactReferenceGate:
                 return None
             if len(paths) != 1:
                 return ()
-            if self._cut:
-                return (paths[0],)  # The ref names its page exactly, so the page's verdict decides it.
             token = paths[0]
         else:
             for prefix in _EXOMEM_PATH_PREFIXES:
@@ -8647,12 +8614,6 @@ class _ArtifactReferenceGate:
         token = unquote(token).replace("\\", "/").strip().strip("/")
         if not token:
             return ()
-        if self._cut:
-            # Without the census only a tombstoned alias or a file the token names exactly can be judged.
-            if (tombstoned := self._paths_for(token)) != ():
-                return tombstoned
-            named = self._directly_named(token) if "/" in token else ()
-            return tuple(sorted(named)) if named else None
         # Each lookup also takes the originals that a pooled archive keeps no file for, so that a reference to one
         # resolves to the same paths as a reference to an ordinary file would. `None` withholds the reference.
         if (direct := self._paths_for(token)) != ():
@@ -8732,9 +8693,6 @@ class _ArtifactReferenceGate:
         if not text or (self._policy_empty() and not self.tombstones):
             return text
         self._ensure_index()
-        if self._cut and not self._policy_empty():
-            # A governed vault's text can name a file in words that only the census finds.
-            return WITHHELD_REFERENCE
 
         def _replace_token(token: str) -> str:
             if self.exempt:

@@ -146,7 +146,8 @@ class Lane:
 
     `warming` names the lane while datasets are still being indexed, or while a card or original
     read gave nothing before the private-identity inventory existed; `failed` names it when the
-    sidecar could not answer. Both are visible states, never an empty result.
+    sidecar could not answer. Both are visible states, never an empty result. A lane that the
+    request's deadline stopped carries neither: the request's budget names it as truncated.
     """
 
     hits: list[Hit] = field(default_factory=list)
@@ -343,16 +344,14 @@ class _CardCache(NamedTuple):
 _CARDS: dict[tuple[str, str], _CardCache] = {}
 
 
-def _deadline_passed() -> bool:
-    """Whether the request's budget has run out, so the lane reads nothing more and its budget names it cut.
+def _cut_at_deadline() -> bool:
+    """Whether the request's deadline stopped this lane, which its budget then names as truncated.
 
-    Each card and each original is a read that can wait on a cold disk, so the lane checks before each one.
+    A lane the deadline stopped is not warming: the reply says that time ran out, and the next search
+    with time left reads what this one left (`_CardCache.unread`, `_reconcile`).
     """
     budget = request_budget.current()
-    if budget is None or budget.remaining() > 0:
-        return False
-    budget.note_truncated(LANE)
-    return True
+    return budget is not None and LANE in budget.truncated
 
 
 def _qualify(vault_root: Path, paths: Iterable[str]) -> tuple[list[Card], list[str], list[str]]:
@@ -364,7 +363,7 @@ def _qualify(vault_root: Path, paths: Iterable[str]) -> tuple[list[Card], list[s
     unread: list[str] = []
     ordered = list(paths)
     for index, path in enumerate(ordered):
-        if _deadline_passed():
+        if request_budget.cut_at_deadline(LANE):
             return qualified, unread, ordered[index:]
         page = find_module._resolve_page(vault_root, path)
         if page is None:
@@ -510,7 +509,7 @@ def _reconcile(
     pending = [card for original, card in cards.items() if original not in current]
     missed = False
     for card in pending[:MAX_BUILDS_PER_REQUEST]:
-        if _deadline_passed():
+        if request_budget.cut_at_deadline(LANE):
             return frozenset(current), True, missed
         data = _read_original(vault_root, card)
         if data is None:
@@ -911,7 +910,7 @@ def search(
             finally:
                 conn.close()
         if not cards:
-            return Lane(warming=_loading(settled, unread))
+            return Lane(warming=() if _cut_at_deadline() else _loading(settled, unread))
     except (sqlite3.Error, OSError) as error:
         log.warning("dataset value search unavailable: %s", error)
         return Lane(failed=(LANE,))
@@ -931,10 +930,12 @@ def search(
     ordered = (word + compact_only)[: max(0, min(limit, MAX_VALUE_HITS))]
     hits = []
     for original, match in ordered:
-        if _deadline_passed():
+        if request_budget.cut_at_deadline(LANE):
             break
         if (hit := _hit(vault_root, cards[original], match, needles)) is not None:
             hits.append(hit)
+    if _cut_at_deadline():
+        return Lane(hits)
     # A hit drops when its original reads nothing at this point, as a build read can.
     loading = _loading(settled, unread or missed or len(hits) < len(ordered))
     return Lane(hits, warming=(LANE,) if unindexed else loading)

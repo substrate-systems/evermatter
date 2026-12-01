@@ -8,11 +8,12 @@ the two outcomes a user cannot tell apart from the hits alone.
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 
 import pytest
 
-from exomem import commands, request_budget
+from exomem import commands, lexstore, request_budget
 from exomem import context_pack as context_pack_module
 from exomem import find as find_module
 from exomem.governance.principal import library_scope
@@ -173,6 +174,41 @@ def test_a_search_cut_at_the_deadline_does_not_cache_its_shorter_result(
     full = commands.op_find(vault, **search)
     assert full["timings"]["cache"] == {"enabled": True, "hit": False}
     assert "budget" not in full and full["hits"] == uncut["hits"]
+
+
+@library_scope()
+def test_a_search_that_loses_its_widening_to_the_deadline_names_it_and_is_not_cached(
+    vault: Path, warm_managed_cell, bind_budget, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The managed widening outside the knowledge base is optional: when the deadline stops the read that
+    finds its pages, the search answers without it. It left no word of that on its budget, so the reply
+    looked whole and the cache kept it for the next caller, who has the time to widen."""
+    outside = vault / "Reference" / "widen-outside.md"
+    outside.parent.mkdir(exist_ok=True)
+    outside.write_text("# Widen\n\nwideningbudgetmarker\n", encoding="utf-8")
+    warm_managed_cell(vault)
+    search = {"query": "wideningbudgetmarker", "widen_outside_kb": True, "include_timings": True}
+    # A different limit keeps this call's cached answer from serving the budgeted calls below.
+    uncut = commands.op_find(vault, limit=11, **search)
+    assert _paths(uncut) == ["Reference/widen-outside.md"]
+
+    budget = bind_budget(3600.0)
+    eligible = lexstore.LexicalStore.search_eligible_parent_paths_result
+
+    def at_the_deadline(self, *args, **kwargs):  # noqa: ANN001, ANN002, ANN003, ANN202
+        budget.deadline = time.monotonic()
+        return eligible(self, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(lexstore.LexicalStore, "search_eligible_parent_paths_result", at_the_deadline)
+        cut = commands.op_find(vault, **search)
+
+    assert find_module._OUTSIDE_KB_STAGE in budget.truncated
+    assert _paths(cut) == [] and cut["budget"]
+    bind_budget(3600.0)
+    full = commands.op_find(vault, **search)
+    assert full["timings"]["cache"] == {"enabled": True, "hit": False}
+    assert _paths(full) == _paths(uncut) and "budget" not in full
 
 
 def test_a_warm_reranker_runs_inside_the_same_budget(

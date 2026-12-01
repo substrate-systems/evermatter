@@ -9641,7 +9641,6 @@ def invoke_command(
     from .commands import (
         invocation_is_audit,
         invocation_is_read_only,
-        note_reference_gate_cut,
         validate_process_media_operation,
         writes_through_superseded_maintenance_leaf,
     )
@@ -10036,7 +10035,6 @@ def invoke_command(
                     if detached is not None and (timeout := detached.expired_query_refusal()) is not None:
                         raise timeout
                     result = store_preview.note_withheld_pages(command.name, result, injected[0])
-                    result = note_reference_gate_cut(command.name, result, kwargs)
                     if retained_report is not None:
                         retained_report.require_complete_projection(result)
                 finish_ownership(checkpoint)
