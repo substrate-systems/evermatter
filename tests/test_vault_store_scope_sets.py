@@ -216,3 +216,12 @@ def test_the_census_counts_the_distinct_sets_and_names_each_exception_kind(store
     assert "awaiting_derivation" not in kinds
     assert counts["pages"] == sum(counts["rows"].values()) + counts["other_epoch_rows"] + counts["named_exceptions"]["total"]
     assert counts["named_exceptions"]["total"] == sum(kinds.values())
+
+
+def test_another_spelling_of_the_vault_root_keeps_the_epoch(stored, tmp_path):  # noqa: F811
+    """An epoch that digests the root as spelled: a vault opened through a symlink would see
+    every stored row at an old epoch and leave each page absent for a filtering caller until a
+    full pass re-derives it, though the store's state key resolves both spellings to one vault."""
+    link = tmp_path / "vault-link"
+    link.symlink_to(stored, target_is_directory=True)
+    assert scope_sets.current_basis(link).epoch == scope_sets.current_basis(stored).epoch

@@ -22,7 +22,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from .. import find_corpus
+from .. import find_corpus, state_paths
 from ..find_types import ParsedPage
 from . import connector_boundary, membership, page_admission, policy, raw_protection
 
@@ -94,7 +94,9 @@ def current_basis(root: Path) -> Basis | None:
 
     compiled = policy.load(root)
     try:
-        inputs = membership.subject_inputs(root, compiled)
+        # The resolved root, as the store's state key uses: another spelling of the same vault
+        # (a symlink, a relative path) must not move the epoch and re-derive every row.
+        inputs = membership.subject_inputs(state_paths.resolved_vault_path(root), compiled)
     except connector_boundary.BoundaryUnavailable:
         return None
     epoch = hashlib.sha256(json.dumps(
