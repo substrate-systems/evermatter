@@ -568,6 +568,10 @@ def local_links(text: str) -> tuple[LocalLink, ...]:
     escapes follow CommonMark. A destination with a URL scheme or a network
     location, and a bare `#fragment`, is not a file and is left out.
     """
+    if "](" not in text and "]:" not in text:
+        # An inline link or image has "](", a reference one has a "[label]:" definition, and an
+        # autolink always names a scheme: no other text holds a local link, so it needs no parse.
+        return ()
     links: list[LocalLink] = []
 
     def visit(tokens) -> None:  # noqa: ANN001
