@@ -43,9 +43,7 @@ from exomem.writer_lease import invoke_command
 
 
 def _activate(root: Path, caller=OWNER, **kwargs):
-    command = next(
-        command for command in commands.PRODUCT_COMMANDS if command.name == "activate_context"
-    )
+    command = next(command for command in commands.PRODUCT_COMMANDS if command.name == "activate_context")
     with principal.request_scope(caller):
         return invoke_command(command, root, **kwargs)
 
@@ -67,31 +65,21 @@ def _without_response_id(packet: dict) -> dict:
         for entry in records["entries"]:
             entry = dict(entry)
             if "read_at" in entry:
-                entry["summary"] = entry["summary"].replace(
-                    f"read at {entry['read_at'][11:16]} UTC", "read at <time> UTC"
-                )
+                entry["summary"] = entry["summary"].replace(f"read at {entry['read_at'][11:16]} UTC", "read at <time> UTC")
                 entry["read_at"] = "<time>"
             entries.append(entry)
         out["records"] = {**records, "entries": entries}
     return out
 
 
-def test_the_default_mode_is_maps_and_anchors_is_the_rollback(
-    vault: Path, monkeypatch: pytest.MonkeyPatch, caplog
-) -> None:
+def test_the_default_mode_is_maps_and_anchors_is_the_rollback(vault: Path, monkeypatch: pytest.MonkeyPatch, caplog) -> None:
     """An absent or invalid setting serves maps; `anchors` restores the anchors packet and its token bytes."""
     _seed_structure(vault)
     _built(vault).close()
     # Freeze only caller-local token fields, so the complete packets can be compared.
-    monkeypatch.setattr(
-        working_set_runtime, "new_thread", lambda: ("fixture-thread", 1_800_000_000_000_000_000)
-    )
+    monkeypatch.setattr(working_set_runtime, "new_thread", lambda: ("fixture-thread", 1_800_000_000_000_000_000))
     encode = working_set_runtime.encode_continuity
-    monkeypatch.setattr(
-        working_set_runtime,
-        "encode_continuity",
-        lambda **kw: encode(**{**kw, "minted_ns": 1_800_000_000_000_000_000}),
-    )
+    monkeypatch.setattr(working_set_runtime, "encode_continuity", lambda **kw: encode(**{**kw, "minted_ns": 1_800_000_000_000_000_000}))
     options = {"turn": "What are the Cargo Sled constraints?"}
     _activate(vault, **options)  # warm the published recall inputs before comparing modes
     monkeypatch.delenv("EXOMEM_ACTIVATION_PACKET", raising=False)
@@ -101,56 +89,37 @@ def test_the_default_mode_is_maps_and_anchors_is_the_rollback(
     monkeypatch.setattr(working_set_runtime, "_PACKET_WARNING_EMITTED", False)
     monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "invalid")
     invalid = _activate(vault, **options)
-    assert (
-        _without_response_id(absent)
-        == _without_response_id(explicit)
-        == _without_response_id(invalid)
-    )
+    assert _without_response_id(absent) == _without_response_id(explicit) == _without_response_id(invalid)
     assert _without_response_id(_activate(vault, **options)) == _without_response_id(invalid)
-    assert (
-        sum("invalid EXOMEM_ACTIVATION_PACKET" in record.message for record in caplog.records) == 1
-    )
+    assert sum("invalid EXOMEM_ACTIVATION_PACKET" in record.message for record in caplog.records) == 1
     assert absent["map"]["items"] and "anchors" not in absent
     # The rollback: the one setting restores the anchors packet.
     monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "anchors")
     rollback = _activate(vault, **options)
     assert "map" not in rollback
-    assert [anchor["ref"] for anchor in rollback["anchors"]] == [
-        "Knowledge Base/Products/Cargo Sled.md"
-    ]
+    assert [anchor["ref"] for anchor in rollback["anchors"]] == ["Knowledge Base/Products/Cargo Sled.md"]
     # The old encoder's exact wire shape remains unchanged when map_generation is omitted.
     expected = '{"conventions_hash":"c","generation":2,"identity":"i","refs":["p"],"roles":["r"],"roles_hash":"h","v":1}'
-    assert encode(
-        identity="i", roles_hash="h", conventions_hash="c", generation=2, refs=["p"], roles=["r"]
-    ) == base64.urlsafe_b64encode(expected.encode()).decode().rstrip("=")
+    assert encode(identity="i", roles_hash="h", conventions_hash="c", generation=2, refs=["p"], roles=["r"]) == base64.urlsafe_b64encode(expected.encode()).decode().rstrip("=")
 
 
 def test_a_served_maps_packet_carries_no_empty_anchors_arrays(vault: Path) -> None:
     """An agent read the empty anchors arrays of a maps packet as a recall that found nothing."""
     _seed_structure(vault)
     _built(vault).close()
-    _activate(
-        vault, turn="What are the Cargo Sled constraints?"
-    )  # warm the published recall inputs
+    _activate(vault, turn="What are the Cargo Sled constraints?")  # warm the published recall inputs
     found = _activate(vault, turn="What are the Cargo Sled constraints?")
     assert "map" in found and all(key not in found for key in context_views.ANCHORS_MODE_ARRAYS)
     assert found["turn_slice"]["items"]
 
 
 @pytest.mark.parametrize("mode", ["anchors", "maps"])
-def test_the_kill_switch_disables_both_modes(
-    vault: Path, monkeypatch: pytest.MonkeyPatch, mode: str
-) -> None:
+def test_the_kill_switch_disables_both_modes(vault: Path, monkeypatch: pytest.MonkeyPatch, mode: str) -> None:
     monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", mode)
     monkeypatch.setenv("EXOMEM_DISABLE_WORKING_SET", "1")
     previous = working_set_runtime.encode_continuity(
-        identity="earlier",
-        roles_hash="h",
-        conventions_hash="c",
-        generation=1,
-        refs=[TIDE],
-        roles=[],
-        thread="earlier-thread",
+        identity="earlier", roles_hash="h", conventions_hash="c", generation=1,
+        refs=[TIDE], roles=[], thread="earlier-thread",
     )
     packet = _activate(vault, turn="Show the map", include_timings=True, continuity=previous)
     assert packet["abstention"] == {"reason": "disabled"}
@@ -160,15 +129,11 @@ def test_the_kill_switch_disables_both_modes(
 
 
 @pytest.mark.parametrize("restricted", [False, True])
-def test_an_empty_vault_returns_an_empty_map(
-    vault: Path, monkeypatch: pytest.MonkeyPatch, restricted: bool
-) -> None:
+def test_an_empty_vault_returns_an_empty_map(vault: Path, monkeypatch: pytest.MonkeyPatch, restricted: bool) -> None:
     """An empty caller view is a ready empty map; a cold catalogue remains visibly warming."""
     monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
     # A configured empty registry has no synthetic project anchors.
-    monkeypatch.setattr(
-        project_keys, "load_project_registry", lambda _root: project_keys.ProjectRegistry({}, {})
-    )
+    monkeypatch.setattr(project_keys, "load_project_registry", lambda _root: project_keys.ProjectRegistry({}, {}))
     if restricted:
         _world(vault, with_w=True)
         _built(vault).close()
@@ -181,17 +146,10 @@ def test_an_empty_vault_returns_an_empty_map(
     assert packet["abstained"] is False
     assert packet["map"]["items"] == []
     assert packet["map"]["reason"] == "empty"
-    monkeypatch.setattr(
-        context_catalogue, "ensure_unlisted", lambda *_a, **_kw: ("index_warming", None, False)
-    )
+    monkeypatch.setattr(context_catalogue, "ensure_unlisted", lambda *_a, **_kw: ("index_warming", None, False))
     previous = working_set_runtime.encode_continuity(
-        identity="earlier",
-        roles_hash="h",
-        conventions_hash="c",
-        generation=1,
-        refs=[TIDE],
-        roles=[],
-        thread="earlier-thread",
+        identity="earlier", roles_hash="h", conventions_hash="c", generation=1,
+        refs=[TIDE], roles=[], thread="earlier-thread",
     )
     waiting = _activate(vault, turn="", continuity=previous)
     assert waiting["abstention"]["reason"] == "index_warming"
@@ -207,11 +165,7 @@ def test_the_map_fits_the_budget(vault: Path, monkeypatch: pytest.MonkeyPatch) -
     _world(vault, with_w=True)
     _seed_structure(vault)
     _built(vault).close()
-    before = {
-        str(path.relative_to(vault)): path.read_bytes()
-        for path in vault.rglob("*")
-        if path.is_file()
-    }
+    before = {str(path.relative_to(vault)): path.read_bytes() for path in vault.rglob("*") if path.is_file()}
 
     def forbidden(*_a, **_kw):
         raise AssertionError("maps activation reached anchor resolution")
@@ -222,55 +176,26 @@ def test_the_map_fits_the_budget(vault: Path, monkeypatch: pytest.MonkeyPatch) -
         packet = _activate(vault, turn="", max_chars=budget, include_timings=True)
         assert packet["abstained"] is False, packet.get("abstention")
         block = packet["map"]
-        rendered = [
-            block["description"],
-            *(context_views.map_item_line(item) for item in block["items"]),
-        ]
+        rendered = [block["description"], *(context_views.map_item_line(item) for item in block["items"])]
         if block.get("overflow"):
             rendered.append(block["overflow"])
         if description := packet.get("turn_slice", {}).get("description"):
             rendered.append(description)
-        used = (
-            len("\n".join(rendered))
-            + len((packet.get("next_action") or {}).get("say", ""))
-            + _capture_chars(packet)
-            + len(packet.get("later_turns", ""))
-        )
+        used = (len("\n".join(rendered)) + len((packet.get("next_action") or {}).get("say", "")) + _capture_chars(packet)
+                + len(packet.get("later_turns", "")))
         # `used_chars` charges the prose; `serialized_chars` is the wire size of the packet without that field.
-        sent = json.dumps(
-            {**packet, "budget": {"limit_chars": budget, "used_chars": used}},
-            separators=(",", ":"),
-            ensure_ascii=False,
-        )
-        assert packet["budget"] == {
-            "limit_chars": budget,
-            "used_chars": used,
-            "serialized_chars": len(sent),
-        }
+        sent = json.dumps({**packet, "budget": {"limit_chars": budget, "used_chars": used}}, separators=(",", ":"), ensure_ascii=False)
+        assert packet["budget"] == {"limit_chars": budget, "used_chars": used, "serialized_chars": len(sent)}
         assert packet["budget"]["used_chars"] <= budget
         # A field with nothing to say is absent, not empty or null.
-        assert all(
-            item.get(field, "present") not in ([], None)
-            for item in block["items"]
-            for field in ("topics", "lifecycle_class", "state")
-        )
+        assert all(item.get(field, "present") not in ([], None) for item in block["items"] for field in ("topics", "lifecycle_class", "state"))
         if block.get("overflow"):
             assert "Domain maps:" in block["overflow"]
         decoded = working_set_runtime.decode_continuity(packet["continuity"])
-        assert (
-            decoded["map_generation"]
-            == block["generation"]
-            == packet["generation"]["map_generation"]
-        )
+        assert decoded["map_generation"] == block["generation"] == packet["generation"]["map_generation"]
         assert decoded["refs"] == []
-        assert {"working_set.catalogue", "working_set.map", "working_set.map_state"} <= packet[
-            "timings"
-        ]["stages"].keys()
-    assert before == {
-        str(path.relative_to(vault)): path.read_bytes()
-        for path in vault.rglob("*")
-        if path.is_file()
-    }
+        assert {"working_set.catalogue", "working_set.map", "working_set.map_state"} <= packet["timings"]["stages"].keys()
+    assert before == {str(path.relative_to(vault)): path.read_bytes() for path in vault.rglob("*") if path.is_file()}
     # The owner's cached map is built once and cut to each budget: it serves what a cold compile at that budget serves.
     for budget in (8000, 500, 1000):
         cached = _activate(vault, turn="", max_chars=budget)
@@ -279,9 +204,7 @@ def test_the_map_fits_the_budget(vault: Path, monkeypatch: pytest.MonkeyPatch) -
         assert cached["map"] == _activate(vault, turn="", max_chars=budget)["map"]
 
 
-def test_the_first_requests_map_does_not_pay_for_the_capture_rules_text(
-    vault: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_the_first_requests_map_does_not_pay_for_the_capture_rules_text(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The first request of a session carries the capture block, whose full-rule text has its own bound.
 
     A map that shrank with that text would lose items on the turn where recall matters most.
@@ -300,18 +223,14 @@ def test_the_first_requests_map_does_not_pay_for_the_capture_rules_text(
     assert heavier["budget"]["used_chars"] == served["budget"]["used_chars"]
 
 
-def _first_recall(
-    vault: Path, monkeypatch: pytest.MonkeyPatch, *, surface: str, level: str, caller=None, **kwargs
-):
+def _first_recall(vault: Path, monkeypatch: pytest.MonkeyPatch, *, surface: str, level: str, caller=None, **kwargs):
     monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
     monkeypatch.setenv("EXOMEM_SURFACE", surface)
     monkeypatch.setenv("EXOMEM_PROMINENCE", level)
     _world(vault, with_w=True)
     _seed_structure(vault)
     _built(vault).close()
-    return _activate(
-        vault, caller or principal.owner_principal(surface="mcp"), turn="", max_chars=6000, **kwargs
-    )
+    return _activate(vault, caller or principal.owner_principal(surface="mcp"), turn="", max_chars=6000, **kwargs)
 
 
 def test_a_hookless_agents_first_recall_asks_for_a_lookup_on_each_later_question(
@@ -321,11 +240,7 @@ def test_a_hookless_agents_first_recall_asks_for_a_lookup_on_each_later_question
     knowledge, although the user's recorded view existed. A full map must not crowd that line out."""
     first = _first_recall(vault, monkeypatch, surface="claude-ai", level="balanced")
     later = _activate(
-        vault,
-        principal.owner_principal(surface="mcp"),
-        turn="",
-        max_chars=6000,
-        continuity=first["continuity"],
+        vault, principal.owner_principal(surface="mcp"), turn="", max_chars=6000, continuity=first["continuity"]
     )
 
     assert first["map"]["items"]
@@ -345,21 +260,13 @@ def test_a_hookless_agents_first_recall_asks_for_a_lookup_on_each_later_question
 def test_no_later_turns_move_where_it_does_not_apply(
     vault: Path, monkeypatch: pytest.MonkeyPatch, surface: str, level: str, caller
 ) -> None:
-    assert "later_turns" not in _first_recall(
-        vault, monkeypatch, surface=surface, level=level, caller=caller
-    )
+    assert "later_turns" not in _first_recall(vault, monkeypatch, surface=surface, level=level, caller=caller)
 
 
-def test_no_later_turns_move_names_a_call_the_surface_hides(
-    vault: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_no_later_turns_move_names_a_call_the_surface_hides(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A surface that exposes recall but not search must not be told to search."""
     recall_only = capabilities.ActiveSurfaceDescriptor(
-        surface="mcp",
-        profile="product",
-        tier2_enabled=True,
-        product_commands=("activate_context",),
-        tool_shape="public",
+        surface="mcp", profile="product", tier2_enabled=True, product_commands=("activate_context",), tool_shape="public"
     )
     with capabilities.active_surface(recall_only):
         packet = _first_recall(vault, monkeypatch, surface="claude-ai", level="balanced")
@@ -377,9 +284,7 @@ def test_a_small_first_recall_keeps_its_map_and_the_move_rides_only_on_room_left
     _world(vault, with_w=True)
     _seed_structure(vault)
     _built(vault).close()
-    packet = _activate(
-        vault, principal.owner_principal(surface="mcp"), turn="", max_chars=800
-    )  # holds one map item, but not one item plus the held-back move
+    packet = _activate(vault, principal.owner_principal(surface="mcp"), turn="", max_chars=800)  # holds one map item, but not one item plus the held-back move
 
     assert packet["map"]["items"] and packet["budget"]["used_chars"] <= 800
     assert ("later_turns" in packet) != ("later_turns_unavailable" in packet.get("diagnostics", []))
@@ -390,8 +295,7 @@ def _topic_titles(packet: dict) -> set[str]:
 
 
 def test_an_owner_is_served_the_earlier_map_stale_until_a_background_pass_rebuilds_it(
-    vault: Path,
-    monkeypatch: pytest.MonkeyPatch,
+    vault: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A vault write must not make the owner's activation wait for a rebuild: it serves the map it built before,
     marked stale with the index generation it was built from, and the next activation after the pass sees the edit."""
@@ -401,9 +305,7 @@ def test_an_owner_is_served_the_earlier_map_stale_until_a_background_pass_rebuil
     _built(vault).close()
     pages = sorted((vault / "Knowledge Base").rglob("*.md"))
     freshness.seed(vault, "kb", [(str(page), freshness.stat_signature(page)) for page in pages])
-    for _ in range(
-        3
-    ):  # a managed vault folds its catalogue in the background first, so the first maps are stale
+    for _ in range(3):  # a managed vault folds its catalogue in the background first, so the first maps are stale
         warm = _activate(vault, max_chars=8000)
         working_set_runtime.join_builds(vault)
         if not warm["map"]["stale"]:
@@ -412,10 +314,7 @@ def test_an_owner_is_served_the_earlier_map_stale_until_a_background_pass_rebuil
     assert "Harbour" in _topic_titles(warm)
 
     taxonomy = vault / "Knowledge Base/_Schema/source-taxonomy.yaml"
-    taxonomy.write_text(
-        taxonomy.read_text(encoding="utf-8").replace("label: Harbour,", "label: Quayside,"),
-        encoding="utf-8",
-    )
+    taxonomy.write_text(taxonomy.read_text(encoding="utf-8").replace("label: Harbour,", "label: Quayside,"), encoding="utf-8")
     freshness.on_files_changed(vault, [taxonomy])
     stale = _activate(vault, max_chars=8000)
     assert _topic_titles(stale) == _topic_titles(warm)
@@ -424,9 +323,7 @@ def test_an_owner_is_served_the_earlier_map_stale_until_a_background_pass_rebuil
     # The same items under the stale flag are the map the caller holds, so a token for it stays current.
     assert stale["map"]["generation"] == warm["map"]["generation"]
 
-    for _ in range(
-        3
-    ):  # a pass the activation index took first is not lost: the next stale serve schedules it again
+    for _ in range(3):  # a pass the activation index took first is not lost: the next stale serve schedules it again
         working_set_runtime.join_builds(vault)
         fresh = _activate(vault, max_chars=8000)
         if not fresh["map"]["stale"]:
@@ -437,9 +334,7 @@ def test_an_owner_is_served_the_earlier_map_stale_until_a_background_pass_rebuil
 
 @pytest.mark.parametrize("restricted", [False, True])
 def test_a_caller_that_holds_the_current_map_is_not_sent_it_again(
-    vault: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    restricted: bool,
+    vault: Path, monkeypatch: pytest.MonkeyPatch, restricted: bool,
 ) -> None:
     """The token of the map the caller holds names its generation: while that is still the map this caller
     is served, the block repeats no item. Any other token, or none, gets the whole map and never an error."""
@@ -461,29 +356,17 @@ def test_a_caller_that_holds_the_current_map_is_not_sent_it_again(
 
     def held(**payload) -> str:
         return working_set_runtime.encode_continuity(
-            identity="earlier",
-            roles_hash="h",
-            conventions_hash="c",
-            generation=0,
-            refs=[],
-            roles=[],
-            **payload,
+            identity="earlier", roles_hash="h", conventions_hash="c", generation=0, refs=[], roles=[], **payload
         )
 
-    elsewhere = (
-        _activate(vault, OWNER, **options)["continuity"]
-        if restricted
-        else _activate(vault, _external(), **options)["continuity"]
-    )
+    elsewhere = _activate(vault, OWNER, **options)["continuity"] if restricted else _activate(vault, _external(), **options)["continuity"]
     for token in (held(map_generation="0" * 32), held(), "not a token", elsewhere):
         served = _activate(vault, caller, continuity=token, **options)
         assert served["abstained"] is False and "unchanged" not in served["map"], token
         assert served["map"]["items"] == first["map"]["items"], token
 
 
-def test_a_maps_packet_reports_what_became_of_its_token(
-    vault: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_a_maps_packet_reports_what_became_of_its_token(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A token that carries a map generation was compared with the served map's, so a vault write that moved the
     map is `applied` with the whole map, not `stale`. A token that carries none was ignored."""
     monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
@@ -492,42 +375,24 @@ def test_a_maps_packet_reports_what_became_of_its_token(
     options = {"turn": "", "max_chars": 8000}
     first = _activate(vault, **options)
     assert first["generation"]["continuity"] == "absent"
-    assert (
-        _activate(vault, continuity=first["continuity"], **options)["map"]["unchanged"] is True
-    )  # the control: nothing moved yet
+    assert _activate(vault, continuity=first["continuity"], **options)["map"]["unchanged"] is True  # the control: nothing moved yet
 
-    _page(
-        vault,
-        "dock-roster",
-        "topics: [fleet]\nupdated: 2026-09-20\nsummary: Who works which dock.\n",
-    )
+    _page(vault, "dock-roster", "topics: [fleet]\nupdated: 2026-09-20\nsummary: Who works which dock.\n")
     _built(vault).close()
     moved = _activate(vault, continuity=first["continuity"], **options)
-    assert (
-        moved["generation"]["map_generation"] != first["generation"]["map_generation"]
-    )  # the control: the write moved the map
+    assert moved["generation"]["map_generation"] != first["generation"]["map_generation"]  # the control: the write moved the map
     assert moved["generation"]["continuity"] == "applied"
     assert "unchanged" not in moved["map"] and moved["map"]["items"]
 
     anchors_token = working_set_runtime.encode_continuity(
-        identity="earlier",
-        roles_hash="h",
-        conventions_hash="c",
-        generation=1,
-        refs=[TIDE],
-        roles=[],
-        thread="earlier-thread",
+        identity="earlier", roles_hash="h", conventions_hash="c", generation=1, refs=[TIDE], roles=[], thread="earlier-thread",
     )
     for token in ("not a token", anchors_token):
-        assert (
-            _activate(vault, continuity=token, **options)["generation"]["continuity"] == "stale"
-        ), token
+        assert _activate(vault, continuity=token, **options)["generation"]["continuity"] == "stale", token
     assert _activate(vault, **options)["generation"]["continuity"] == "absent"
 
 
-def test_a_maps_packet_reports_the_conversation_its_slice_read(
-    vault: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_a_maps_packet_reports_the_conversation_its_slice_read(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """`generation.conversation` is what the slice's compile computed: `absent` where no compile reads it."""
     monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
     _world(vault, with_w=True)
@@ -535,10 +400,7 @@ def test_a_maps_packet_reports_the_conversation_its_slice_read(
     _built(vault).close()
     turn = "What are the Cargo Sled constraints?"
     earlier = {"recent": [{"role": "user", "text": "Earlier work on the sled"}]}
-    oversized = {
-        "recent": [{"role": "user", "text": "Earlier work on the sled"}],
-        "focus": "sled " * 100,
-    }
+    oversized = {"recent": [{"role": "user", "text": "Earlier work on the sled"}], "focus": "sled " * 100}
 
     def reported(**options) -> str:
         return _activate(vault, **options)["generation"]["conversation"]
@@ -550,26 +412,17 @@ def test_a_maps_packet_reports_the_conversation_its_slice_read(
     monkeypatch.setenv("EXOMEM_ACTIVATION_TURN_SLICE", "off")
     off = _activate(vault, turn=turn, conversation=earlier)
     assert off["generation"]["conversation"] == "absent" and "turn_slice" not in off
-    assert _without_response_id(off) == _without_response_id(
-        _activate(vault, turn=turn)
-    )  # the map alone: the conversation changes no byte
+    assert _without_response_id(off) == _without_response_id(_activate(vault, turn=turn))  # the map alone: the conversation changes no byte
 
 
 @pytest.mark.parametrize("restricted", [False, True])
 def test_a_pathless_map_anchor_opens_its_profile(
-    vault: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    restricted: bool,
+    vault: Path, monkeypatch: pytest.MonkeyPatch, restricted: bool,
 ) -> None:
     """A project in either map must lead to readable context instead of a dead-end identity ref."""
     monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
     _world(vault, with_w=False)
-    _page(
-        vault,
-        "tide-work",
-        "project: harbour-ops\n",
-        body="- [decision] Work at slack tide ^slack\n",
-    )
+    _page(vault, "tide-work", "project: harbour-ops\n", body="- [decision] Work at slack tide ^slack\n")
     _built(vault).close()
     lexstore.ensure_fresh(vault)
     caller = _external() if restricted else OWNER
@@ -579,15 +432,9 @@ def test_a_pathless_map_anchor_opens_its_profile(
     assert anchor["profile"] == context_views.anchor_profile_ref(anchor["ref"])
     for ref in (context_views.MAP_REF, context_views.topic_ref("harbour")):
         items = _ask(vault, ref, caller)["items"]
-        assert (
-            next(item for item in items if item["ref"] == anchor["ref"])["profile"]
-            == anchor["profile"]
-        )
-        assert all(
-            item["profile"] == context_views.anchor_profile_ref(item["ref"])
-            for item in items
-            if item["kind"] == "anchor"
-        )
+        assert next(item for item in items if item["ref"] == anchor["ref"])["profile"] == anchor["profile"]
+        assert all(item["profile"] == context_views.anchor_profile_ref(item["ref"])
+                   for item in items if item["kind"] == "anchor")
     profile = _ask(vault, anchor["profile"], caller)
     assert profile["state"] == "ready"
     assert any("Work at slack tide" in item.get("text", "") for item in profile["items"])
@@ -598,28 +445,14 @@ def test_conversation_does_not_change_the_map(vault: Path, monkeypatch: pytest.M
     _world(vault, with_w=True)
     _built(vault).close()
     first = _activate(vault, turn="")
-    second = _activate(
-        vault,
-        turn="A different question",
-        conversation={
-            "focus": "Something else",
-            "refs": [TIDE],
-            "recent": [{"role": "user", "text": "Earlier work"}],
-        },
-        trigger="task_refresh",
-    )
+    second = _activate(vault, turn="A different question", conversation={"focus": "Something else", "refs": [TIDE], "recent": [{"role": "user", "text": "Earlier work"}]}, trigger="task_refresh")
     assert first["map"] == second["map"]
     assert first["continuity"] == second["continuity"]
     # The slice reads the conversation of the second request and the first has none; neither changes the map.
-    assert (first["generation"]["conversation"], second["generation"]["conversation"]) == (
-        "absent",
-        "applied",
-    )
+    assert (first["generation"]["conversation"], second["generation"]["conversation"]) == ("absent", "applied")
 
 
-def test_a_withheld_entry_changes_no_byte_of_the_maps_packet(
-    vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_a_withheld_entry_changes_no_byte_of_the_maps_packet(vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """P3's twin includes a hidden newest thread revision, topic member, and relation target."""
     monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
     twin = _second_vault(tmp_path)
@@ -630,25 +463,18 @@ def test_a_withheld_entry_changes_no_byte_of_the_maps_packet(
     owners, guests = [], []
     for root in (vault, twin):
         _cold()
-        owners.append(
-            _activate(root, max_chars=2000)
-        )  # fill the owner cache before a restricted read
+        owners.append(_activate(root, max_chars=2000))  # fill the owner cache before a restricted read
         guests.append(_activate(root, _external(), max_chars=2000))
-    assert json.dumps(_without_response_id(guests[0]), sort_keys=True) == json.dumps(
-        _without_response_id(guests[1]), sort_keys=True
-    )
+    assert json.dumps(_without_response_id(guests[0]), sort_keys=True) == json.dumps(_without_response_id(guests[1]), sort_keys=True)
     assert guests[0]["generation"] == guests[1]["generation"]
-    assert working_set_runtime.decode_continuity(
-        guests[0]["continuity"]
-    ) == working_set_runtime.decode_continuity(guests[1]["continuity"])
+    assert working_set_runtime.decode_continuity(guests[0]["continuity"]) == working_set_runtime.decode_continuity(guests[1]["continuity"])
     assert owners[0]["map"] != owners[1]["map"]
     assert THREAD_W in json.dumps(owners[0])
     assert THREAD_W not in json.dumps(guests[0])
 
 
 def test_a_restricted_caller_is_not_served_the_owner_map_a_write_left_stale(
-    vault: Path,
-    monkeypatch: pytest.MonkeyPatch,
+    vault: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The owner's stale map and its pending refresh are the owner's: a restricted caller's packet is the one
     it would get with no owner map cached."""
@@ -665,14 +491,9 @@ def test_a_restricted_caller_is_not_served_the_owner_map_a_write_left_stale(
         if not owner["map"]["stale"]:
             break
     taxonomy = vault / "Knowledge Base/_Schema/source-taxonomy.yaml"
-    taxonomy.write_text(
-        taxonomy.read_text(encoding="utf-8").replace("label: Harbour,", "label: Quayside,"),
-        encoding="utf-8",
-    )
+    taxonomy.write_text(taxonomy.read_text(encoding="utf-8").replace("label: Harbour,", "label: Quayside,"), encoding="utf-8")
     freshness.on_files_changed(vault, [taxonomy])
-    assert (
-        _activate(vault, max_chars=1000)["map"]["stale"] is True
-    )  # the owner map is cached, behind the write
+    assert _activate(vault, max_chars=1000)["map"]["stale"] is True  # the owner map is cached, behind the write
     working_set_runtime.join_builds(vault)
     guest = _activate(vault, _external(), max_chars=1000)
     with context_views._OWNER_MAPS_LOCK:
@@ -680,65 +501,31 @@ def test_a_restricted_caller_is_not_served_the_owner_map_a_write_left_stale(
     alone = _activate(vault, _external(), max_chars=1000)
     for packet in (guest, alone):
         del packet["continuity"]  # the token carries a thread minted per call
-    assert json.dumps(_without_response_id(guest), sort_keys=True) == json.dumps(
-        _without_response_id(alone), sort_keys=True
-    )
+    assert json.dumps(_without_response_id(guest), sort_keys=True) == json.dumps(_without_response_id(alone), sort_keys=True)
     assert guest["map"]["stale"] is False and "index_stale" not in guest["generation"]
-    assert "Quayside" in _topic_titles(guest) and "Harbour" not in _topic_titles(
-        guest
-    )  # fresh, not the owner's stale labels
+    assert "Quayside" in _topic_titles(guest) and "Harbour" not in _topic_titles(guest)  # fresh, not the owner's stale labels
     assert THREAD_W not in json.dumps(guest)
 
 
-@pytest.mark.parametrize(
-    "forgery",
-    [
-        "path",
-        "description",
-        "state",
-        "anchor",
-        "activity",
-        "lifecycle_class",
-        "state.source",
-        "topics",
-        "superseded_by",
-        "extra.path",
-        "links[].path",
-        "evidence",
-        "profile",
-    ],
-)
-def test_the_guard_drops_a_forged_map_item(
-    vault: Path, monkeypatch: pytest.MonkeyPatch, forgery: str
-) -> None:
+@pytest.mark.parametrize("forgery", [
+    "path", "description", "state", "anchor", "activity", "lifecycle_class", "state.source",
+    "topics", "superseded_by", "extra.path", "links[].path", "evidence", "profile",
+])
+def test_the_guard_drops_a_forged_map_item(vault: Path, monkeypatch: pytest.MonkeyPatch, forgery: str) -> None:
     """The map restores its caller's pinned items before the shared strict path and state decisions."""
     monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
     _world(vault, with_w=True)
-    _write(
-        vault,
-        SECRET,
-        "---\ntype: insight\nstatus: active\n---\n\n# Restricted fixture\n\nHidden.\n",
-    )
+    _write(vault, SECRET, "---\ntype: insight\nstatus: active\n---\n\n# Restricted fixture\n\nHidden.\n")
     _withhold(vault, SECRET, ceiling=0)
     _built(vault).close()
     with principal.request_scope(_external()), principal.invocation_scope():
         packet = _activate(vault, _external())
         original = copy.deepcopy(packet["map"])
         if forgery == "path":
-            forged = {
-                "kind": "note",
-                "path": SECRET,
-                "ref": SECRET,
-                "title": "Restricted fixture",
-                "description": "Hidden.",
-            }
+            forged = {"kind": "note", "path": SECRET, "ref": SECRET, "title": "Restricted fixture", "description": "Hidden."}
             packet["map"]["items"].append(forged)
         else:
-            forged = next(
-                item
-                for item in packet["map"]["items"]
-                if item.get("profile" if forgery == "profile" else "path")
-            )
+            forged = next(item for item in packet["map"]["items"] if item.get("profile" if forgery == "profile" else "path"))
             if forgery == "description":
                 forged["description"] = "Forged [[secret-cluster]] prose."
             elif forgery == "state":
@@ -764,9 +551,7 @@ def test_the_guard_drops_a_forged_map_item(
 
 
 @pytest.mark.parametrize("field", ["overflow", "description", "ref", "reason"])
-def test_the_guard_restores_the_compiled_map_block(
-    vault: Path, monkeypatch: pytest.MonkeyPatch, field: str
-) -> None:
+def test_the_guard_restores_the_compiled_map_block(vault: Path, monkeypatch: pytest.MonkeyPatch, field: str) -> None:
     """Forging block prose or its ref must not change the compiled map sent to the caller."""
     monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
     _world(vault, with_w=True)
@@ -781,9 +566,7 @@ def test_the_guard_restores_the_compiled_map_block(
 
 
 @pytest.mark.parametrize("pointed_at", ["the block", "the block and the packet"])
-def test_a_map_compiled_for_a_larger_packet_is_never_served(
-    vault: Path, monkeypatch: pytest.MonkeyPatch, pointed_at: str
-) -> None:
+def test_a_map_compiled_for_a_larger_packet_is_never_served(vault: Path, monkeypatch: pytest.MonkeyPatch, pointed_at: str) -> None:
     """A 500-character packet carries the map that the same request compiled for 8000 characters.
 
     The guard takes the block that the packet's own `map_generation` names, for the packet's own limit,
@@ -795,26 +578,18 @@ def test_a_map_compiled_for_a_larger_packet_is_never_served(
     with principal.request_scope(_external()), principal.invocation_scope():
         small = _activate(vault, _external(), max_chars=500)
         large = _activate(vault, _external(), max_chars=8000)
-        assert len(large["map"]["items"]) > len(
-            small["map"]["items"]
-        )  # the control: two different maps
+        assert len(large["map"]["items"]) > len(small["map"]["items"])  # the control: two different maps
         forged = copy.deepcopy(small)
         forged["map"] = copy.deepcopy(large["map"])
         if pointed_at == "the block and the packet":
             forged["generation"]["map_generation"] = large["map"]["generation"]
         guarded = egress.guard_working_set(vault, forged, egress.AnnotatedHits(hits=[]))
     assert guarded is not None
-    assert (
-        guarded["abstained"],
-        guarded["abstention"],
-        guarded["generation"]["map_generation"],
-    ) == (True, {"reason": "unavailable"}, None)
+    assert (guarded["abstained"], guarded["abstention"], guarded["generation"]["map_generation"]) == (True, {"reason": "unavailable"}, None)
     assert "map" not in guarded
 
 
-def test_a_map_that_another_request_compiled_is_never_served(
-    vault: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_a_map_that_another_request_compiled_is_never_served(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A packet replayed into a request that compiled no map abstains instead of serving an empty, ready map."""
     monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
     _world(vault, with_w=True)
@@ -824,22 +599,14 @@ def test_a_map_that_another_request_compiled_is_never_served(
     with principal.request_scope(_external()), principal.invocation_scope():
         guarded = egress.guard_working_set(vault, packet, egress.AnnotatedHits(hits=[]))
     assert guarded is not None
-    assert (
-        guarded["abstained"],
-        guarded["abstention"],
-        guarded["generation"]["map_generation"],
-    ) == (True, {"reason": "unavailable"}, None)
+    assert (guarded["abstained"], guarded["abstention"], guarded["generation"]["map_generation"]) == (True, {"reason": "unavailable"}, None)
     assert "map" not in guarded
 
 
-def test_notes_without_map_rows_still_point_to_the_unfiled_map(
-    vault: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_notes_without_map_rows_still_point_to_the_unfiled_map(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A visible ordinary note must not be reported as an empty catalogue."""
     monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
-    monkeypatch.setattr(
-        project_keys, "load_project_registry", lambda _root: project_keys.ProjectRegistry({}, {})
-    )
+    monkeypatch.setattr(project_keys, "load_project_registry", lambda _root: project_keys.ProjectRegistry({}, {}))
     shutil.rmtree(vault / "Knowledge Base")
     _page(vault, "unfiled-note")
     _built(vault).close()
@@ -852,22 +619,15 @@ def test_notes_without_map_rows_still_point_to_the_unfiled_map(
     assert len(unfiled["items"]) == 1
 
 
-@pytest.mark.usefixtures(
-    "no_turn_slice"
-)  # the budget is sized to the whole map; the slice reserve would shrink the map
-def test_equal_rendered_lines_do_not_select_an_extra_entry(
-    vault: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+@pytest.mark.usefixtures("no_turn_slice")  # the budget is sized to the whole map; the slice reserve would shrink the map
+def test_equal_rendered_lines_do_not_select_an_extra_entry(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Copied pages can retain a ref and display; fitting one line must serve only that row."""
     monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
-    monkeypatch.setattr(
-        project_keys, "load_project_registry", lambda _root: project_keys.ProjectRegistry({}, {})
-    )
+    monkeypatch.setattr(project_keys, "load_project_registry", lambda _root: project_keys.ProjectRegistry({}, {}))
     shutil.rmtree(vault / "Knowledge Base")
     for name in ("copy-one", "copy-two"):
         _write(
-            vault,
-            f"Knowledge Base/Entities/People/{name}.md",
+            vault, f"Knowledge Base/Entities/People/{name}.md",
             "---\ntype: entity\nentity_type: person\nstatus: active\n"
             "exomem_id: 2fb2961f-0e12-4f5d-8372-a013bd7c921a\n"
             f"title: {'Copied profile ' * 12}\nsummary: {'Shared description. ' * 12}\n---\n\nBody.\n",
@@ -888,26 +648,20 @@ def test_equal_rendered_lines_do_not_select_an_extra_entry(
     assert packet["budget"]["used_chars"] <= budget
 
 
-def test_a_topic_with_only_a_withheld_member_cannot_be_injected(
-    vault: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_a_topic_with_only_a_withheld_member_cannot_be_injected(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Bypassing the compiler cannot introduce an owner's topic into a guest's served map."""
     monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
     _world(vault, with_w=True)
     _withhold(vault, THREAD_W, ceiling=0)
     _built(vault).close()
     owner = _activate(vault)
-    topic = next(
-        item for item in owner["map"]["items"] if item["ref"] == context_views.topic_ref("fleet")
-    )
+    topic = next(item for item in owner["map"]["items"] if item["ref"] == context_views.topic_ref("fleet"))
     caller = _external("marketing")
     with principal.request_scope(caller), principal.invocation_scope():
         packet = _activate(vault, caller, purpose="marketing")
         original = copy.deepcopy(packet["map"])
         packet["map"]["items"].append(topic)
-        guarded = egress.guard_working_set(
-            vault, packet, egress.AnnotatedHits(hits=[]), purpose="marketing"
-        )
+        guarded = egress.guard_working_set(vault, packet, egress.AnnotatedHits(hits=[]), purpose="marketing")
     assert guarded is not None
     assert guarded["map"] == original
 
@@ -921,15 +675,9 @@ def test_a_withheld_project_registry_edited_after_readiness_leaves_a_restricted_
     """
     monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
     # Freeze only caller-local token fields, so the complete packets can be compared.
-    monkeypatch.setattr(
-        working_set_runtime, "new_thread", lambda: ("fixture-thread", 1_800_000_000_000_000_000)
-    )
+    monkeypatch.setattr(working_set_runtime, "new_thread", lambda: ("fixture-thread", 1_800_000_000_000_000_000))
     encode = working_set_runtime.encode_continuity
-    monkeypatch.setattr(
-        working_set_runtime,
-        "encode_continuity",
-        lambda **kw: encode(**{**kw, "minted_ns": 1_800_000_000_000_000_000}),
-    )
+    monkeypatch.setattr(working_set_runtime, "encode_continuity", lambda **kw: encode(**{**kw, "minted_ns": 1_800_000_000_000_000_000}))
     _world(vault, with_w=False)
     registry = vault / project_keys.registry_relpath()
     _withhold(vault, project_keys.registry_relpath(), ceiling=0)
@@ -941,20 +689,11 @@ def test_a_withheld_project_registry_edited_after_readiness_leaves_a_restricted_
     def prepare_then_edit(*args, **kwargs):
         prepared = prepare(*args, **kwargs)
         assert prepared.state == context_views.READY and not prepared.caller.projects_admitted
-        registry.write_text(
-            registry.read_text(encoding="utf-8")
-            + "\nunused: "
-            + "[" * 1200
-            + "0"
-            + "]" * 1200
-            + "\n"
-        )
+        registry.write_text(registry.read_text(encoding="utf-8") + "\nunused: " + "[" * 1200 + "0" + "]" * 1200 + "\n")
         return prepared
 
     monkeypatch.setattr(context_views, "_prepare", prepare_then_edit)
-    assert _without_response_id(
-        _activate(vault, _external(), max_chars=1000)
-    ) == _without_response_id(before)
+    assert _without_response_id(_activate(vault, _external(), max_chars=1000)) == _without_response_id(before)
 
 
 def test_each_activation_in_a_library_scope_keeps_its_record_only_while_it_runs(
@@ -977,9 +716,7 @@ def test_each_activation_in_a_library_scope_keeps_its_record_only_while_it_runs(
     assert smaller["map"]["items"] == larger["map"]["items"]
 
 
-def test_two_maps_budgeted_in_one_invocation_are_both_served(
-    vault: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_two_maps_budgeted_in_one_invocation_are_both_served(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """One invocation that compiles the same rows for two packet sizes keeps a record for each size."""
     monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
     _world(vault, with_w=False)
@@ -987,10 +724,7 @@ def test_two_maps_budgeted_in_one_invocation_are_both_served(
     with principal.request_scope(_external()), principal.invocation_scope():
         smaller = _activate(vault, _external(), max_chars=7900)
         larger = _activate(vault, _external(), max_chars=8000)
-        guarded = [
-            egress.guard_working_set(vault, packet, egress.AnnotatedHits(hits=[]))
-            for packet in (smaller, larger)
-        ]
+        guarded = [egress.guard_working_set(vault, packet, egress.AnnotatedHits(hits=[])) for packet in (smaller, larger)]
     assert smaller["generation"]["map_generation"] == larger["generation"]["map_generation"]
     assert smaller["map"]["state"] == larger["map"]["state"] == "ready"
     assert [packet["map"] for packet in guarded] == [smaller["map"], larger["map"]]
