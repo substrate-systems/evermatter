@@ -6,14 +6,14 @@ Tasks 1.x take over `add-note-type-registry` tasks 2.2-2.17 and `add-vocabulary-
 
 - [x] 1.1 Red first: promote `meeting-note` under `insight` with folder `Notes/Meetings`, create one through the typed writer, then restore it away with page bytes kept.
 - [x] 1.2 Add promotion under a parent that supplies role, flags, partition and stem kinds; verify promotion, history and restore through `schema.save`.
-- [ ] 1.3 Move folders, partitions, stems, required fields, statuses, sections, claim sections and typed fields onto the registry for `note.py`, `create_file`, `indexes`, `adoption_proposals`, `cloud_plugins` and `commands`. Check: the existing suites pass unchanged.
-- [ ] 1.4 Give the notes index an entry and count for a new compiled folder. Check: a promoted type's pages appear in `Notes/index.md`.
-- [ ] 1.5 Replace the sink exemption of `entity` and `production-log`, the experiment-only lifecycle, the experiment-owned `outcome` rule and the singular `project` finding for `pattern` with declared attributes or typed fields. Check: each affected report and finding is unchanged; `outcome` is refused at every frontmatter write boundary as before.
-- [ ] 1.6 Derive the knowledge-pack primitives from the registry. Check: every shipped pack still loads.
-- [ ] 1.7 Move each single-key comparison on `entity`, `source`, `evidence` and `collection` to a role or attribute predicate. Check: the affected suites pass.
+- [x] 1.3 Move folders, partitions, stems, required fields, statuses, sections, claim sections and typed fields onto the registry for `note.py`, `create_file`, `indexes`, `adoption_proposals`, `cloud_plugins` and `commands`. Check: the existing suites pass unchanged.
+- [x] 1.4 Give the notes index an entry and count for a new compiled folder. Check: a promoted type's pages appear in `Notes/index.md`.
+- [x] 1.5 Replace the sink exemption of `entity` and `production-log`, the experiment-only lifecycle, the experiment-owned `outcome` rule and the singular `project` finding for `pattern` with declared attributes or typed fields. Check: each affected report and finding is unchanged; `outcome` is refused at every frontmatter write boundary as before.
+- [x] 1.6 Derive the knowledge-pack primitives from the registry. Check: every shipped pack still loads.
+- [x] 1.7 Move each single-key comparison on `entity`, `source`, `evidence` and `collection` to a role or attribute predicate. Check: the affected suites pass.
 - [x] 1.8 Bind the claim store to the note-type registry's effective digest. Check: a save and a restore change claim scope at the next claim read, without a page write or rebuild.
 - [x] 1.9 Align statuses with the note-type admission rule: a caller who cannot admit the status overlay classifies against the shipped pack. Check: the denied-caller indistinguishability tests.
-- [ ] 1.11 Unify note-type normalisation: every site case-folds and strips before the lookup. Check: `type: Insight ` resolves as `insight` at every predicate site.
+- [x] 1.11 Unify note-type normalisation: every site case-folds and strips before the lookup. Check: `type: Insight ` resolves as `insight` at every predicate site.
 - [ ] 1.10 Turn 1.1 green and run the full suite.
 
 ## 2. Entity-type behaviour as registry data
