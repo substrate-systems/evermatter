@@ -672,7 +672,15 @@ class Supervisor:
         requests that held the last failed one, labelled only then.
         """
         held = "active requests exceeded the drain budget; current worker is still serving"
+        gone = "the standby exited before the drain finished; current worker is still serving"
         record: dict[str, Any] = {"attempts": 0, "holders": []}
+
+        def standby_exited() -> bool:
+            if standby is None or getattr(self.runtime, "standby_alive", True):
+                return False
+            handoff["reason"] = "exited before the drain finished"
+            return True
+
         handoff["drain"] = record
         # The patience window equals the warm budget, and `_transition_budget()`
         # in `service_upgrade` grows by the same amount for the polling operator.
@@ -686,16 +694,12 @@ class Supervisor:
                 await asyncio.sleep(min(0.1, remaining))
             if time.monotonic() >= patience:
                 return held
-            # A standby kept through a failed attempt can exit while it waits; the
-            # serving worker must not be stopped for a promotion that cannot happen.
-            # The first attempt follows the warm that just proved it ready.
-            if (
-                record["attempts"]
-                and standby is not None
-                and not getattr(self.runtime, "standby_alive", True)
-            ):
-                handoff["reason"] = "exited while the drain was retried"
-                return "the standby exited while the drain was retried; current worker is still serving"
+            # The standby can exit while it waits: before the first pause, between
+            # attempts or during a drain. The serving worker must not be stopped for
+            # a promotion that cannot happen, so every attempt checks before its
+            # pause and again after its drain, which is the last point before the stop.
+            if standby_exited():
+                return gone
             deadline = Deadline(self.transition_timeout)
             paused_at = time.monotonic()
             self.ingress.pause()
@@ -704,6 +708,9 @@ class Supervisor:
                 drained = await self.ingress.drain(deadline.remaining(self.drain_timeout))
             except TimeoutError:
                 drained = False
+            if drained and standby_exited():
+                self.ingress.resume()
+                return gone
             if drained:
                 return deadline, paused_at
             # Labelled before the resume, while the requests that held it still run.

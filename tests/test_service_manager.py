@@ -1541,8 +1541,60 @@ def test_a_standby_that_exits_between_drain_attempts_leaves_the_old_worker_servi
         assert "stop" not in runtime.events
         assert ingress.events == ["pause", "drain", ("resume", None)]
         assert result["handoff"]["standby"] == "discarded"
-        assert result["handoff"]["reason"] == "exited while the drain was retried"
+        assert result["handoff"]["reason"] == "exited before the drain finished"
         assert manager.phase == "ready"
+
+    asyncio.run(scenario())
+
+
+def test_a_standby_that_exits_while_a_long_request_holds_off_the_first_pause_leaves_the_old_worker_serving(
+    tmp_path,
+):
+    """The wait for a long request comes after the warm proved the standby ready, so the standby can exit in
+    it. Fails when the supervisor then drains and stops the serving worker for a promotion that cannot happen,
+    which leaves the service down until an operator resumes."""
+
+    async def scenario():
+        manager, ingress, runtime, target = _standby_supervisor(tmp_path)
+        ingress.oldest = 60.0
+
+        async def the_standby_exits_then_the_request_ends():
+            while runtime.standby_state != "warm":
+                await asyncio.sleep(0.01)
+            await asyncio.sleep(0.15)  # the supervisor is in its wait for the long request
+            runtime.standby_state = "exited"
+            ingress.oldest = None
+
+        exits = asyncio.create_task(the_standby_exits_then_the_request_ends())
+        result = await manager.upgrade(target)
+        await exits
+        assert result["ok"] is False and "the standby exited" in result["error"]
+        assert "stop" not in runtime.events and "promote" not in runtime.events
+        assert ingress.events[-1:] in ([], [("resume", None)]), "admission is open again"
+        assert result["handoff"]["reason"] == "exited before the drain finished"
+        assert manager.phase == "ready" and manager.records.pending() is None
+
+    asyncio.run(scenario())
+
+
+def test_a_standby_that_exits_during_the_drain_leaves_the_old_worker_serving(tmp_path):
+    """The drain can take its whole budget, and its end is the last point before the stop. Fails when a standby
+    that exits in that time is only noticed at promotion, after the serving worker stopped."""
+
+    async def scenario():
+        manager, ingress, runtime, target = _standby_supervisor(tmp_path)
+        drain = ingress.drain
+
+        async def exits_while_draining(timeout):
+            runtime.standby_state = "exited"
+            return await drain(timeout)
+
+        ingress.drain = exits_while_draining
+        result = await manager.upgrade(target)
+        assert result["ok"] is False and "the standby exited" in result["error"]
+        assert "stop" not in runtime.events and "promote" not in runtime.events
+        assert ingress.events == ["pause", "drain", ("resume", None)]
+        assert manager.phase == "ready" and manager.records.pending() is None
 
     asyncio.run(scenario())
 
@@ -1944,6 +1996,7 @@ def test_an_upgrade_is_acknowledged_immediately_and_polled_to_its_outcome(tmp_pa
             runtime.events.append("start-standby")
             warming.set()
             await asyncio.sleep(0.6)
+            runtime.standby_state = "warm"  # the standby runs, as the runtime's own start records
             return "standby-upstream"
 
         runtime.start_standby = slow_standby
@@ -2233,6 +2286,7 @@ def test_a_client_that_disconnects_after_the_acknowledgement_does_not_stop_the_t
         async def slow_standby(candidate, timeout):
             runtime.events.append("start-standby")
             await released.wait()
+            runtime.standby_state = "warm"  # the standby runs, as the runtime's own start records
             return "standby-upstream"
 
         runtime.start_standby = slow_standby
