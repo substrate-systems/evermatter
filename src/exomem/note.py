@@ -114,11 +114,6 @@ from .vocabulary.registry import RegistryError
 log = logging.getLogger(__name__)
 
 
-# The typed writer places only the shipped compiled types until it reads folders,
-# partitions and fields from the registry (S4b of `add-note-type-registry`).
-NOTE_TYPES = tuple(note_type.key for note_type in note_types.shipped(note_types.compiled))
-
-
 def _load_keys(vault_root: Path) -> project_keys_module.ProjectRegistry:
     """Load the live project registry (from `_Schema/project-keys.yaml`)."""
     return project_keys_module.load_project_registry(vault_root)

@@ -474,3 +474,20 @@ def test_product_page_types_are_never_note_type_debt(vault: Path) -> None:
         )
 
     assert _debt(vault) == set()
+
+
+def test_a_type_spelled_with_case_and_padding_is_the_same_type(vault: Path) -> None:
+    from exomem import claims, note_types
+    from exomem.find_types import ParsedPage
+
+    body = "## Claim\n\nThe tide table is the authority.\n"
+
+    def checksum(spelling: str) -> str | None:
+        page = ParsedPage(
+            vault / "page.md", "page.md", {"type": spelling, "status": "active"}, body, "page", 0.0
+        )
+        return claims.claim_checksum_for_page(page, vault_root=vault)
+
+    assert checksum("Insight ") is not None
+    assert checksum("Insight ") == checksum("insight")
+    assert note_types.Basis(vault).selects(" INSIGHT", note_types.compiled)

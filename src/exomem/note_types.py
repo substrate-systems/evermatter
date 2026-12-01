@@ -95,6 +95,8 @@ class NoteType:
     key: str
     role: str | None = None
     folder: str | None = None
+    #: The registry entry's one-line description.
+    description: str = ""
     time_bounded: bool = False
     sources: str = "optional"
     #: What splits the type folder into sub-folders: the page's project, domain or medium.
@@ -129,6 +131,8 @@ class NoteType:
     sink_exempt: bool = False
     #: Pages that record one bounded trial: a start, a window and an outcome.
     trial: bool = False
+    #: The page is a structured collection's manifest, whose frontmatter carries the item schema.
+    collection_manifest: bool = False
 
     def values_of(self, field_name: str) -> tuple[str, ...] | None:
         """The values the type accepts for a field, or None when it takes any."""
@@ -151,6 +155,7 @@ def _note_type(entry: registry.Entry) -> NoteType:
         )
     return NoteType(
         key=entry.key,
+        description=entry.description or "",
         role=attributes.get("role"),
         folder=attributes.get("folder"),
         time_bounded=bool(attributes.get("time_bounded", False)),
@@ -172,6 +177,7 @@ def _note_type(entry: registry.Entry) -> NoteType:
         required_frontmatter=_strings(attributes, "required_frontmatter"),
         projects_only=bool(attributes.get("projects_only", False)),
         sink_exempt=bool(attributes.get("sink_exempt", False)),
+        collection_manifest=bool(attributes.get("collection_manifest", False)),
         trial=bool(attributes.get("trial", False)),
     )
 
@@ -248,6 +254,11 @@ def profile(note_type: NoteType) -> bool:
 def sink_exempt(note_type: NoteType) -> bool:
     """Pages that gather many candidates by design, so the episode sink report skips them."""
     return note_type.sink_exempt
+
+
+def collection_manifest(note_type: NoteType) -> bool:
+    """Pages that are a structured collection's manifest."""
+    return note_type.collection_manifest
 
 
 def trial(note_type: NoteType) -> bool:
@@ -341,7 +352,7 @@ def _check_writer_shape(entry: registry.Entry) -> None:
     def refuse(detail: str) -> registry.RegistryError:
         return registry.RegistryError(f"INVALID_NOTE_TYPE_ATTRIBUTE: {entry.key} {detail}")
 
-    for name in ("projects_only", "sink_exempt", "trial"):
+    for name in ("projects_only", "sink_exempt", "trial", "collection_manifest"):
         if not isinstance(attributes.get(name, False), bool):
             raise refuse(f"{name} must be true or false")
     for name in (

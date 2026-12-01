@@ -346,11 +346,8 @@ def _claim_identity(vault_root: Path) -> tuple[str, str]:
     return version, f"{fingerprint}|note-types:{digest}"
 
 
-# Only compiled CONCLUSIONS carry a claim worth comparing — mirror the exact
-# scope `corpus_aware.detect_contradictions` and `audit` already use so a raw
-# source never enters the claim store.
-def _claim_types(type_basis: note_types.Basis) -> frozenset[str]:
-    return frozenset(type_basis.keys(note_types.ranks_as_compiled))
+# Only compiled CONCLUSIONS carry a claim worth comparing (`ranks_as_compiled`): a raw source never
+# enters the claim store.
 
 
 class _ClaimCache(NamedTuple):
@@ -883,7 +880,6 @@ class ClaimIndex:
         if not kb.is_dir():
             return 0
         basis = producer_basis(self.vault_root)
-        claim_types = _claim_types(basis)
         snapshot = self._projected_recall_snapshot()
         if snapshot is None:
             self._mark_repair_needed()
@@ -905,7 +901,7 @@ class ClaimIndex:
             except OSError:
                 continue
             page = find_module._CACHE.get(md, self.vault_root)
-            if page is None or page.page_type not in claim_types:
+            if page is None or not basis.selects(page.page_type, note_types.ranks_as_compiled):
                 continue
             claim = extract_claim_for_page(page, self.vault_root, language=language, basis=basis)
             if not claim:
@@ -1034,7 +1030,9 @@ def claim_checksum_for_page(
     `vault_root` names the vault whose note types and kinds the claim row was built with. A
     pass that already holds `producer_basis` passes it as `type_basis`.
     """
-    if page.page_type not in _claim_types(type_basis or producer_basis(vault_root)):
+    if not (type_basis or producer_basis(vault_root)).selects(
+        page.page_type, note_types.ranks_as_compiled
+    ):
         return None
     claim = extract_claim_for_page(page, vault_root)
     return _checksum(claim) if claim else None
@@ -1109,7 +1107,6 @@ def upsert_claims_after_write(
         paths=[page.rel_path for page, _signature in pages.values()],
     )
     basis = type_basis or producer_basis(vault_root)
-    claim_types = _claim_types(basis)
     identity = _claim_identity(vault_root)
     language = shared_kinds(vault_root)
 
@@ -1128,7 +1125,7 @@ def upsert_claims_after_write(
         if page is None:
             continue
         # Only compiled conclusions in an indexable tree carry a claim.
-        if page.page_type not in claim_types:
+        if not basis.selects(page.page_type, note_types.ranks_as_compiled):
             idx.delete(page.rel_path)
             continue
         claim = extract_claim_for_page(page, vault_root, language=language, basis=basis)

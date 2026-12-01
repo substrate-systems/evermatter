@@ -1031,9 +1031,13 @@ def _check_source_pointers(
     from . import source_pointers
 
     inspector = source_pointers.Inspector(vault_root)
+    type_basis = note_types.Basis(vault_root)
     findings: list[AuditFinding] = []
     for page in pages:
-        if page.page_type != "source" or in_append_only_tree(page.rel_path) is None:
+        if (
+            not type_basis.selects(page.page_type, note_types.captured_source)
+            or in_append_only_tree(page.rel_path) is None
+        ):
             continue
         request_budget.checkpoint()
         card = str(page.rel_path)
@@ -3841,7 +3845,7 @@ def _check_frontmatter_compliance(
         page_type = fm.get("type")
         if not isinstance(page_type, str):
             continue
-        if page_type == "collection":
+        if type_basis.selects(page_type, note_types.collection_manifest):
             nested_excluded = vault_module.excluded_field_in_collection_frontmatter(fm)
             if nested_excluded is not None:
                 field, _reason = nested_excluded

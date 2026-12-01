@@ -17,7 +17,14 @@ from typing import Any
 
 import yaml
 
-from . import entity_types, memory_refs, relation_registry, semantic_contract, vault
+from . import (
+    entity_types,
+    memory_refs,
+    note_types,
+    relation_registry,
+    semantic_contract,
+    vault,
+)
 from .kbdir import managed_join, managed_root
 from .semantic_contract import _derive_relation_facts
 from .vocabulary import contract, instances
@@ -343,6 +350,7 @@ def classify_additive_effects(
     """
     root = Path(vault_root)
     received = tuple(images)
+    type_basis = note_types.Basis(root)
     active = tuple(image for image in received if image.before != image.after)
     reasons: list[ClassificationReason] = []
     indexed: dict[str, CanonicalWriteImage] = {}
@@ -443,8 +451,8 @@ def classify_additive_effects(
     for image in ordinary:
         old = before_states.get(image.path)
         new = after_states.get(image.path)
-        old_is_entity = old is not None and old.page_type == "entity"
-        new_is_entity = new is not None and new.page_type == "entity"
+        old_is_entity = old is not None and type_basis.selects(old.page_type, note_types.entity_role)
+        new_is_entity = new is not None and type_basis.selects(new.page_type, note_types.entity_role)
         if old_is_entity and image.before != image.after:
             reasons.append(ClassificationReason("existing_entity_changed", image.path))
             continue
