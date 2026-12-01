@@ -1042,14 +1042,29 @@ def full_release_filter(vault_root: Path) -> Callable[[str], bool]:
     tombstones = egress.lifecycle.tombstoned_paths(root)
 
     def allowed(relative: str) -> bool:
-        return not _access_refused(root, relative) and (
-            egress.release_level_for_path_only(
-                root, relative, policy=policy, tombstones=tombstones
-            )
-            == egress.LEVEL_FULL
+        return not _access_refused(root, relative) and _file_mode_full(
+            root, relative, policy=policy, tombstones=tombstones
         )
 
     return allowed
+
+
+def _file_mode_full(
+    root: Path, relative: str, *, policy: Any | None, tombstones: frozenset[str] | None,
+    receipt: bool = False,
+) -> bool:
+    """Whether a vault without a bound store writer releases `relative` whole to the caller.
+
+    A Markdown page is placed by its bytes, as a read of it places it; this is the one place that
+    asks, so the full-content filter and the per-item authorizer cannot disagree.
+    """
+    return (
+        egress.release_level_for_file(
+            root, relative, receipt_decision="release_authorized" if receipt else None,
+            policy=policy, tombstones=tombstones,
+        )
+        == egress.LEVEL_FULL
+    )
 
 
 #: The policy and tombstone set one Records operation decided against, keyed by
@@ -1110,16 +1125,7 @@ def _authorize(
         if policy is None:
             policy = active[1]
         tombstones = active[2]
-    return (
-        egress.release_level_for_path_only(
-            root,
-            relative,
-            receipt_decision="release_authorized" if receipt else None,
-            policy=policy,
-            tombstones=tombstones,
-        )
-        == egress.LEVEL_FULL
-    )
+    return _file_mode_full(root, relative, policy=policy, tombstones=tombstones, receipt=receipt)
 
 
 @dataclass(frozen=True, slots=True)

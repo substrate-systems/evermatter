@@ -137,6 +137,67 @@ def test_withheld_markdown_item_never_reaches_parse_caps_or_authorized_snapshot(
     assert continued.rows
 
 
+def _write_scope_and_ceiling_rule(vault: Path, selector: str) -> None:
+    """One scope chosen by `selector`, which an external reader may not see (ceiling 0)."""
+    root = vault / "Knowledge Base" / "_Governance"
+    (root / "scopes").mkdir(parents=True, exist_ok=True)
+    (root / "rules").mkdir(parents=True, exist_ok=True)
+    (root / "scopes" / "withheld.yaml").write_text(
+        f"governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FAV\nname: Withheld\n{selector}\n", encoding="utf-8")
+    (root / "rules" / "external.yaml").write_text(
+        'governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FB0\nscope_ids: ["01ARZ3NDEKTSV4RRFFQ69G5FAV"]\n'
+        "audience: external\nceiling: 0\n", encoding="utf-8")
+
+
+def test_a_file_mode_item_check_places_a_page_by_its_bytes_as_a_read_does(tmp_path: Path) -> None:
+    """Defect: a vault with no bound store writer places a page by its path alone, so an identity scope's
+    withheld page is released to Records and a path scope's tag exclusion is skipped. A page that claims a
+    container it does not sit in stays withheld, as a page read withholds it."""
+    named_id = "00000000-0000-4000-8000-0000000000a1"
+    pages = {
+        "Knowledge Base/Notes/Plain.md": "---\ntitle: Plain\ntype: note\n---\n\nA plain note.\n",
+        "Knowledge Base/Notes/Public.md": "---\ntitle: Public\ntype: note\ntags: [public]\n---\n\nA public note.\n",
+        "Knowledge Base/Elsewhere/Named.md": f"---\ntitle: Named\ntype: note\nexomem_id: {named_id}\n---\n\nNamed.\n",
+        "Knowledge Base/Elsewhere/Claimed.md": "---\ntitle: Claimed\ncontainer_member: null\n---\n\nClaimed.\n",
+    }
+    for relative, text in pages.items():
+        (tmp_path / relative).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / relative).write_text(text, encoding="utf-8")
+    plain, public, named, claimed = pages
+    cases = (
+        # (the only scope, which the external reader may not see; each page's expected answer)
+        ('paths: ["Notes/**"]\nexclude:\n  tags: [public]', {plain: False, public: True, named: True, claimed: False}),
+        (f'refs: ["exomem://memory/{named_id}"]', {plain: True, public: True, named: False, claimed: False}),
+    )
+    for selector, expected in cases:
+        _write_scope_and_ceiling_rule(tmp_path, selector)
+        with request_scope(RequestPrincipal(audience_id=EXTERNAL, surface="mcp")):
+            authorized = {path: record_governance._authorize(tmp_path, path) for path in pages}
+            released = record_governance.full_release_filter(tmp_path)
+            filtered = {path: released(path) for path in pages}
+        assert authorized == expected, selector
+        assert filtered == expected, selector
+
+
+def test_a_tag_scope_withholds_a_file_mode_item_from_others_and_never_from_its_owner(tmp_path: Path) -> None:
+    """Defect: under a tag scope no Markdown page had tags to place it by, so every item was withheld from
+    every caller, the owner included, and the owner's Records came back empty."""
+    secret = "Knowledge Base/Records/Items/Secret.md"
+    ordinary = "Knowledge Base/Records/Items/Ordinary.md"
+    for relative, tags in ((secret, "[secret]"), (ordinary, "[]")):
+        (tmp_path / relative).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / relative).write_text(f"---\ntype: note\ntags: {tags}\n---\n\nAn item.\n", encoding="utf-8")
+    _write_scope_and_ceiling_rule(tmp_path, "tags: [secret]")
+
+    with request_scope(owner_principal()):
+        owner = {path: record_governance._authorize(tmp_path, path) for path in (secret, ordinary)}
+    with request_scope(RequestPrincipal(audience_id=EXTERNAL, surface="mcp")):
+        external = {path: record_governance._authorize(tmp_path, path) for path in (secret, ordinary)}
+
+    assert owner == {secret: True, ordinary: True}
+    assert external == {secret: False, ordinary: True}
+
+
 def test_log_and_dataset_source_require_full_release_before_read(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

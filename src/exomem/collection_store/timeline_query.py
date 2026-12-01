@@ -515,8 +515,8 @@ def _warming(writer, manifest, field: str) -> collections.CollectionError:
             {"limit": timeline_index.FIELD_LIMIT,
              "remediation": "Ask the collection's owner to read this timeline; the owner's read starts its index. A "
                             f"selection whose rows hold up to {DIRECT_BOUND} versions is read without an index, "
-                            "but your filters read every row you may read, so on a large collection they can "
-                            "run out of the Records budget too."})
+                            "but a query without narrowing filters reads every row you may read, so on a "
+                            "large collection it can run out of the Records budget too."})
     timeline_index.request(writer.handle.path, cid, field, past_limit=owner)
     return collections.CollectionError(
         "TIMELINE_WARMING", f"the {field} timeline index is building for this selection",
