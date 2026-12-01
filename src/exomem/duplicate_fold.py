@@ -369,7 +369,7 @@ def _repoint(
     def swap(match) -> str:
         if inside_carrier(match.start(), match.end()) or memory_refs.normalize_id(match.group(1)) != old_id:
             return match.group(0)
-        return f"{memory_refs.REF_PREFIX}{new_id}"
+        return memory_refs.memory_ref(new_id)
 
     return fold_leaf.MEMORY_REFERENCE.sub(swap, text)
 

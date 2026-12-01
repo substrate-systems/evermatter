@@ -27,6 +27,11 @@ Prepare one private values file for the release. It must set:
   alert evaluator run their mounted scripts on it.
 - the reviewed Cloud values: `cellctl`, `cellData`, `cloudGateway`, `cloudIngress`,
   `artifactBroker`, `edge`, `capacity` and `cells`.
+- `keyCustodian.image` to the release's key custodian image,
+  `ghcr.io/substrate-systems/evermatter-key-custodian@sha256:<digest>`, when `keyCustodian.enabled` is `true`.
+  "Choose the releases" in [Cloud key custody](cloud-key-custody.md#choose-the-releases) says where the digest comes from.
+  The chart refuses to render the key custodian without it. A release without a key custodian image of its
+  own refuses the value: remove it before you roll back to such a release.
 
 
 Keep its mode `0600` outside the repository and set its path in
@@ -212,7 +217,7 @@ dry run there. A render holds the private values, so keep it out of tickets and 
 Helm and kubectl must reach the cluster API from the machine that runs the command.
 
 With `EXOMEM_CELLCTL_DSN` set, the command runs the tag's schema check locally against that DSN.
-Without it, the command streams the tag's cellctl package into the running cellctl pod's writable `/tmp`.
+Without it, the command streams the tag's cellctl package, and the key custodian package that it imports, into the running cellctl pod's writable `/tmp`.
 It runs `/opt/cellctl/bin/python -m cellctl.schema_check --dsn-env CELLCTL_DATABASE_DSN` with `PYTHONPATH` pointing to the temporary copy, then removes it.
 A failed check stops at `schema-check` before the upgrade changes anything. This path needs a running cellctl pod.
 The command's review line says which path ran. In the pod, the tag's code runs on the live image's libraries.

@@ -15,7 +15,10 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any
 
-REVIEW_PREFIX = "exomem://review/vocabulary/"
+from . import context_refs
+
+REVIEW_NAMESPACE = "review/vocabulary/"
+REVIEW_PREFIX = f"{context_refs.SCHEME}://{REVIEW_NAMESPACE}"
 PROJECTION_STATUSES = frozenset({"current", "warming", "unavailable"})
 
 
@@ -295,12 +298,19 @@ def make_item(
     entries = tuple(
         sorted(set(entries), key=lambda entry: (entry.ref, entry.version, entry.origin or ""))
     )
+    # The id and fingerprint hash every reference in its stored spelling, so an item keeps one key
+    # when the emitted scheme changes. `stored` leaves a value that is no reference unchanged.
+    stored_versions = sorted((context_refs.stored(ref), version) for ref, version in versions)
+    stored_evidence = sorted(
+        {(context_refs.stored(entry.ref), entry.version, entry.origin) for entry in entries},
+        key=lambda row: (row[0], row[1], row[2] or ""),
+    )
     identity = {
         "family": family,
         "signal": signal,
-        "logical_identity": logical_identity.strip()
+        "logical_identity": context_refs.stored(logical_identity.strip())
         if logical_identity is not None
-        else {"targets": [ref for ref, _ in versions]},
+        else {"targets": [ref for ref, _ in stored_versions]},
     }
     if question is not None:
         question = question.strip()
@@ -309,9 +319,9 @@ def make_item(
     fingerprint = _hash(
         {
             **identity,
-            "target_versions": versions,
-            "evidence": [entry.to_dict() for entry in entries],
-            "projection_currency": currency,
+            "target_versions": stored_versions,
+            "evidence": [Evidence(*row).to_dict() for row in stored_evidence],
+            "projection_currency": [(key, context_refs.stored(value)) for key, value in currency],
         }
     )
     path_hints = _versions(paths or {})
@@ -528,7 +538,7 @@ def validate_decision(item: WorkItem, payload: Mapping[str, Any]) -> VocabularyD
     ):
         raise ValueError("VOCABULARY_DECISION_INVALID: unsupported outcome or invalid rationale")
     if (
-        payload["item_ref"] != item.ref
+        context_refs.stored(payload["item_ref"]) != context_refs.stored(item.ref)
         or payload["fingerprint"] != item.fingerprint
         or hashes != item.registry_hashes
         or versions != item.target_versions

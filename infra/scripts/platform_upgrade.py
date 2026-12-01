@@ -235,6 +235,11 @@ def schema_check(runner: Runner, env: dict[str, str], checkout: Path) -> str:
         archive = io.BytesIO()
         with tarfile.open(fileobj=archive, mode="w:gz") as source:
             source.add(package, arcname="cellctl")
+            # cellctl imports the cell names from the key custodian package, which a pod
+            # whose image predates that package does not hold. An older tag has none.
+            custodian = checkout / "infra/key-custodian/src/keycustodian"
+            if custodian.is_dir():
+                source.add(custodian, arcname="keycustodian")
         # The runner carries text stdin; base64 preserves the tag's archive through kubectl without a shell.
         bootstrap = """\
 import base64, io, os, subprocess, sys, tarfile, tempfile

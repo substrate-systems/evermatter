@@ -53,6 +53,7 @@ MAX_ABOUT = 3
 MAX_BODY_BYTES = 4096
 _SUBJECT_SLUG_CHARS = 40
 _FALLBACK_SLUG = "episode"
+# Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
 _DIGEST_LABEL = "exomem-episode-recap-v1"
 _HOOK_KEY_LABEL = "exomem-episode-key-v1"
 _ORDER_FORMAT = "%Y%m%dt%H%M%S%f"
@@ -282,13 +283,14 @@ def _lines(value: Any, name: str, *, count: int, maximum: int) -> tuple[str, ...
 
 def _about(value: Any) -> tuple[str, ...]:
     refs = _lines(value, "about", count=MAX_ABOUT * 4, maximum=2048)
-    canonical: list[str] = []
+    # Keyed by id: one page spelled in both schemes is one entry.
+    by_id: dict[str, str] = {}
     for ref in refs:
-        memory_id = memory_refs.parse_memory_ref(ref)
-        if memory_id is None or memory_refs.memory_ref(memory_id) != ref:
+        memory_id = memory_refs.canonical_id(ref)
+        if memory_id is None:
             raise _error("EPISODE_INVALID", "about takes canonical exomem:// memory refs only")
-        canonical.append(ref)
-    unique = tuple(dict.fromkeys(canonical))
+        by_id.setdefault(memory_id, ref)
+    unique = tuple(by_id.values())
     if len(unique) > MAX_ABOUT:
         raise _error("EPISODE_TOO_LARGE", f"about holds at most {MAX_ABOUT} refs")
     return unique
@@ -301,7 +303,7 @@ def _render(sections: dict[str, tuple[str, ...]], said: Sequence[str]) -> str:
         if items:
             blocks.append(f"### {heading}\n\n" + "\n".join(f"- {item}" for item in items))
     if said:
-        blocks.append(f"### {_SAID_HEADING}\n\n" + "\n\n".join(f"> {statement}" for statement in said))
+        blocks.append(f"### {_SAID_HEADING}\n\n" + "\n".join(f"- {statement}" for statement in said))
     return "\n\n".join(blocks)
 
 
@@ -342,14 +344,14 @@ def parse(body: str) -> ParsedRecap | None:
         statements = _lines(said, "said", count=MAX_SAID, maximum=MAX_SAID_CHARS)
     except EpisodeError:
         return None
-    # A later release lists `said` items instead of quoting them, because agents restate them.
-    # This release reads the list form already, so a rollback to it still reads those recaps.
-    quoted = _render(sections, statements)
-    listed = quoted.replace(
-        f"### {_SAID_HEADING}\n\n" + "\n\n".join(f"> {statement}" for statement in statements),
+    # Recaps written before the Said section became a list quote each item. They stay on disk
+    # unchanged, so the quoted form still parses.
+    listed = _render(sections, statements)
+    quoted = listed.replace(
         f"### {_SAID_HEADING}\n\n" + "\n".join(f"- {statement}" for statement in statements),
+        f"### {_SAID_HEADING}\n\n" + "\n\n".join(f"> {statement}" for statement in statements),
     )
-    if not any(sections.values()) or body not in (quoted, listed):
+    if not any(sections.values()) or body not in (listed, quoted):
         return None
     return ParsedRecap(sections, statements)
 

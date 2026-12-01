@@ -41,6 +41,7 @@ from .report import StepFailure, StepRecord, innermost, percentile
 from .scenarios import Context, first_session
 from .shell import DEFAULT_TIMEOUT_SECONDS, CommandFailed, run
 
+# Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
 SEED = "exomem-large-import-v1"
 # The loop-device disk is sparse and attached before K3s starts, so its size must not depend on the
 # data. The volume group's pool is created later, at the size that the measured free disk allows;

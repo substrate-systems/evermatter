@@ -137,6 +137,144 @@ def test_withheld_markdown_item_never_reaches_parse_caps_or_authorized_snapshot(
     assert continued.rows
 
 
+def _write_scope_and_ceiling_rule(vault: Path, selector: str) -> None:
+    """One scope chosen by `selector`, which an external reader may not see (ceiling 0)."""
+    root = vault / "Knowledge Base" / "_Governance"
+    (root / "scopes").mkdir(parents=True, exist_ok=True)
+    (root / "rules").mkdir(parents=True, exist_ok=True)
+    (root / "scopes" / "withheld.yaml").write_text(
+        f"governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FAV\nname: Withheld\n{selector}\n", encoding="utf-8")
+    (root / "rules" / "external.yaml").write_text(
+        'governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FB0\nscope_ids: ["01ARZ3NDEKTSV4RRFFQ69G5FAV"]\n'
+        "audience: external\nceiling: 0\n", encoding="utf-8")
+
+
+def test_a_file_mode_item_check_places_a_page_by_its_bytes_as_a_read_does(tmp_path: Path) -> None:
+    """Defect: a vault with no bound store writer places a page by its path alone, so an identity scope's
+    withheld page is released to Records and a path scope's tag exclusion is skipped. A page that claims a
+    container it does not sit in stays withheld, as a page read withholds it."""
+    named_id = "00000000-0000-4000-8000-0000000000a1"
+    pages = {
+        "Knowledge Base/Notes/Plain.md": "---\ntitle: Plain\ntype: note\n---\n\nA plain note.\n",
+        "Knowledge Base/Notes/Public.md": "---\ntitle: Public\ntype: note\ntags: [public]\n---\n\nA public note.\n",
+        "Knowledge Base/Elsewhere/Named.md": f"---\ntitle: Named\ntype: note\nexomem_id: {named_id}\n---\n\nNamed.\n",
+        "Knowledge Base/Elsewhere/Claimed.md": "---\ntitle: Claimed\ncontainer_member: null\n---\n\nClaimed.\n",
+    }
+    for relative, text in pages.items():
+        (tmp_path / relative).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / relative).write_text(text, encoding="utf-8")
+    plain, public, named, claimed = pages
+    cases = (
+        # (the only scope, which the external reader may not see; each page's expected answer)
+        ('paths: ["Notes/**"]\nexclude:\n  tags: [public]', {plain: False, public: True, named: True, claimed: False}),
+        (f'refs: ["exomem://memory/{named_id}"]', {plain: True, public: True, named: False, claimed: False}),
+    )
+    for selector, expected in cases:
+        _write_scope_and_ceiling_rule(tmp_path, selector)
+        with request_scope(RequestPrincipal(audience_id=EXTERNAL, surface="mcp")):
+            authorized = {path: record_governance._authorize(tmp_path, path) for path in pages}
+            released = record_governance.full_release_filter(tmp_path)
+            filtered = {path: released(path) for path in pages}
+        assert authorized == expected, selector
+        assert filtered == expected, selector
+
+
+def test_a_tag_scope_withholds_a_file_mode_item_from_others_and_never_from_its_owner(tmp_path: Path) -> None:
+    """Defect: under a tag scope no Markdown page had tags to place it by, so every item was withheld from
+    every caller, the owner included, and the owner's Records came back empty."""
+    secret = "Knowledge Base/Records/Items/Secret.md"
+    ordinary = "Knowledge Base/Records/Items/Ordinary.md"
+    for relative, tags in ((secret, "[secret]"), (ordinary, "[]")):
+        (tmp_path / relative).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / relative).write_text(f"---\ntype: note\ntags: {tags}\n---\n\nAn item.\n", encoding="utf-8")
+    _write_scope_and_ceiling_rule(tmp_path, "tags: [secret]")
+
+    with request_scope(owner_principal()):
+        owner = {path: record_governance._authorize(tmp_path, path) for path in (secret, ordinary)}
+    with request_scope(RequestPrincipal(audience_id=EXTERNAL, surface="mcp")):
+        external = {path: record_governance._authorize(tmp_path, path) for path in (secret, ordinary)}
+
+    assert owner == {secret: True, ordinary: True}
+    assert external == {secret: False, ordinary: True}
+
+
+def test_a_tag_scope_leaves_the_owner_their_file_mode_collection(tmp_path: Path) -> None:
+    """Defect: under a tag scope the collection's source folder had no tags to place it by, so the owner's own
+    collection read as missing."""
+    fixture = copy_vehicle_maintenance_fixture(tmp_path)
+    manifest = collections.load_manifest(tmp_path, fixture / "_collection.md")
+    _write_scope_and_ceiling_rule(tmp_path, "tags: [secret]")
+
+    with request_scope(owner_principal()):
+        result = record_governance.query_collection(tmp_path, manifest)
+
+    assert result.rows
+
+
+def test_an_undecodable_item_still_reaches_its_owner_as_an_error(tmp_path: Path) -> None:
+    """Defect: an item whose bytes do not decode was placed by bytes it does not have and silently left out,
+    so the owner got a partial collection instead of the item's own error."""
+    fixture = copy_vehicle_maintenance_fixture(tmp_path)
+    manifest = collections.load_manifest(tmp_path, fixture / "_collection.md")
+    _write_scope_and_ceiling_rule(tmp_path, "tags: [secret]")
+    item = sorted(path for path in fixture.rglob("*.md") if path.name != "_collection.md")[0]
+    item.write_bytes(item.read_bytes() + b"\xff\xfe\xfa")
+
+    with request_scope(owner_principal()), pytest.raises(collections.CollectionError) as raised:
+        record_governance.query_collection(tmp_path, manifest)
+
+    assert raised.value.code == "INVALID_RECORD_ITEM"
+
+
+def test_an_item_with_malformed_frontmatter_still_reaches_its_owner_as_an_error(tmp_path: Path) -> None:
+    """Defect: under an identity scope an item whose frontmatter does not parse was silently left out of
+    its owner's collection instead of refused with its own error."""
+    fixture = copy_vehicle_maintenance_fixture(tmp_path)
+    manifest = collections.load_manifest(tmp_path, fixture / "_collection.md")
+    _write_scope_and_ceiling_rule(tmp_path, 'refs: ["exomem://memory/0b9f3c2e-6a1d-4f7e-9c5b-2d8e1a7f4c3b"]')
+    item = sorted(path for path in fixture.rglob("*.md") if path.name != "_collection.md")[0]
+    item.write_text("---\ntitle: [unclosed\n---\n\nAn item.\n", encoding="utf-8")
+
+    with request_scope(owner_principal()), pytest.raises(collections.CollectionError) as raised:
+        record_governance.query_collection(tmp_path, manifest)
+
+    assert raised.value.code == "INVALID_FRONTMATTER"
+
+
+def test_a_page_its_reader_refuses_stays_withheld_from_the_owners_link_checks(tmp_path: Path) -> None:
+    """Defect: the owner's keep for an item that its reader refuses also released the page to link checks,
+    so a link to a page that a page read withholds read as a page the owner can open."""
+    page = "Knowledge Base/Notes/Hidden Plan.md"
+    (tmp_path / page).parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / page).write_text("---\ntitle: [Hidden Plan\ntags: [secret]\n---\n\nA plan.\n", encoding="utf-8")
+    _write_scope_and_ceiling_rule(tmp_path, "tags: [secret]")
+
+    items = "Knowledge Base/Records/Items"
+
+    with request_scope(owner_principal()):
+        assert record_governance._authorize(tmp_path, page) is False
+        assert record_governance.full_release_filter(tmp_path)(page) is False
+        # An item reader's authorizer, handed a link target outside its collection, gives the plain verdict.
+        assert record_governance._authorize(tmp_path, page, items_under=items) is False
+
+
+def test_a_readable_part_with_an_undecided_source_stays_withheld_from_its_owner(tmp_path: Path) -> None:
+    """Defect: the owner's keep for an item its reader refuses also released a readable part whose source
+    page is gone or does not parse, which a page read withholds."""
+    orphan = "Knowledge Base/Notes/.Gone.parts/part-0001.md"
+    of_malformed = "Knowledge Base/Notes/.Doc.parts/part-0001.md"
+    for part, source in ((orphan, "Gone"), (of_malformed, "Doc")):
+        (tmp_path / part).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / part).write_text(f'---\npart_of: "[[{source}]]"\n---\n\nExtracted text.\n', encoding="utf-8")
+    (tmp_path / "Knowledge Base/Notes/Doc.md").write_text("---\ntitle: [unclosed\n---\n\nA source.\n", encoding="utf-8")
+    _write_scope_and_ceiling_rule(tmp_path, "tags: [secret]")
+
+    with request_scope(owner_principal()):
+        assert {part: record_governance._authorize(tmp_path, part) for part in (orphan, of_malformed)} == {
+            orphan: False, of_malformed: False,
+        }
+
+
 def test_log_and_dataset_source_require_full_release_before_read(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1037,8 +1175,8 @@ def test_inspection_guard_reload_does_not_read_withheld_item_or_expose_its_path(
     monkeypatch.setattr(
         record_governance,
         "_authorize",
-        lambda root, path, *, receipt, policy=None: path != hidden_rel
-        and authorize(root, path, receipt=receipt, policy=policy),
+        lambda root, path, *, receipt, policy=None, items_under=None: path != hidden_rel
+        and authorize(root, path, receipt=receipt, policy=policy, items_under=items_under),
     )
 
     inspection = record_governance.inspect_collection(tmp_path, manifest)
@@ -1063,8 +1201,8 @@ def test_withheld_template_omits_inspection_lifecycle_guards(tmp_path: Path, mon
     monkeypatch.setattr(
         record_governance,
         "_authorize",
-        lambda root, path, *, receipt, policy=None: path != template_rel
-        and authorize(root, path, receipt=receipt, policy=policy),
+        lambda root, path, *, receipt, policy=None, items_under=None: path != template_rel
+        and authorize(root, path, receipt=receipt, policy=policy, items_under=items_under),
     )
 
     inspection = record_governance.inspect_collection(tmp_path, manifest)

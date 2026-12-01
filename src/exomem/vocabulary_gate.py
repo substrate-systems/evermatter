@@ -110,6 +110,7 @@ def deterministic_memory_id() -> str | None:
     logical_vault_id = custody.control.logical_vault_id
     ordinal = context.memory_id_ordinal
     context.memory_id_ordinal += 1
+    # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
     encoded = "\0".join(
         (
             "exomem-vocabulary-generated-memory-id/v1",

@@ -1528,7 +1528,7 @@ def _render_note(
 ) -> str:
     lines = ["---"]
     lines.append(f"type: {note_type}")
-    lines.append(f"exomem_id: {exomem_id}")
+    lines.append(": ".join(memory_refs.identity_entry(exomem_id)))
     lines.append(f"title: {yaml_scalar(title.strip())}")
 
     if summary is not None:
@@ -1641,7 +1641,7 @@ def _normalize_sources(
         if cleaned.startswith("[[") and cleaned.endswith("]]"):
             cleaned = cleaned[2:-2].strip()
         cleaned = cleaned.split("|", 1)[0].strip()
-        if cleaned.lower().startswith(memory_refs.REF_PREFIX):
+        if memory_refs.has_ref_prefix(cleaned):
             try:
                 canonical = memory_refs.resolve_identifier_read_only(
                     vault_root,
@@ -2239,7 +2239,7 @@ def note(
         outcome=outcome,
         frontmatter={
             "type": note_type,
-            "exomem_id": identity,
+            **dict((memory_refs.identity_entry(identity),)),
             "project": project,
             "projects": projects,
             "tags": _clean_tags(tags),

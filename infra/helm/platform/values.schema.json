@@ -9,7 +9,7 @@
   "allOf": [
     {"if": {"required": ["memoryHealth"], "properties": {"memoryHealth": {"required": ["enabled"], "properties": {"enabled": {"const": true}}}}}, "then": {"properties": {"cloudGateway": {"properties": {"image": {"$ref": "#/properties/cloudGateway/then/properties/image"}, "databaseEgressCidrs": {"minItems": 1}}}}}},
     {"if": {"required": ["cellctl"], "properties": {"cellctl": {"required": ["enabled"], "properties": {"enabled": {"const": true}}}}}, "then": {"required": ["cellData"], "properties": {"cellData": {"properties": {"backupBucketName": {"minLength": 1}, "backupBucketId": {"minLength": 1}, "stagingBucketName": {"minLength": 1}, "endpoint": {"minLength": 1}}}}}},
-    {"if": {"required": ["keyCustodian"], "properties": {"keyCustodian": {"required": ["enabled"], "properties": {"enabled": {"const": true}}}}}, "then": {"required": ["cellData"], "properties": {"cellData": {"properties": {"backupBucketName": {"minLength": 1}, "backupBucketId": {"minLength": 1}}}, "cellctl": {"properties": {"image": {"pattern": "^[^\\s]+@sha256:[a-f0-9]{64}$"}}}}}}
+    {"if": {"required": ["keyCustodian"], "properties": {"keyCustodian": {"required": ["enabled"], "properties": {"enabled": {"const": true}}}}}, "then": {"required": ["cellData"], "properties": {"cellData": {"properties": {"backupBucketName": {"minLength": 1}, "backupBucketId": {"minLength": 1}}}, "keyCustodian": {"properties": {"image": {"pattern": "^[^\\s]+@sha256:[a-f0-9]{64}$"}}}}}}
   ],
   "properties": {
     "runtime": false,
@@ -366,9 +366,10 @@
     "keyCustodian": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["enabled", "namespace", "secretName", "nodeSelector", "resources"],
+      "required": ["enabled", "image", "namespace", "secretName", "nodeSelector", "resources"],
       "properties": {
         "enabled": {"type": "boolean"},
+        "image": {"type": "string"},
         "namespace": {"const": "exomem-key-custody"},
         "secretName": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"},
         "nodeSelector": {"type": "object", "additionalProperties": {"type": "string"}},

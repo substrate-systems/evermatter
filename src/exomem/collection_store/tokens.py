@@ -16,6 +16,7 @@ from typing import Any
 
 _HEX64 = re.compile(r"[0-9a-f]{64}")
 
+# Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
 GENERATION_DOMAIN = "exomem-collection-generation:v1"
 ROW_DOMAIN = "exomem-collection-row:v1"
 STORE_HEAD_DOMAIN = "exomem-store-head:v1"

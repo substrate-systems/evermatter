@@ -39,6 +39,7 @@ env:
   IMAGE_CACHE_CUDA: exomem-cuda
   IMAGE_CACHE_CLOUD: exomem-cloud
   IMAGE_CACHE_CELLCTL: cellctl
+  IMAGE_CACHE_KEY_CUSTODIAN: key-custodian
 
 jobs:
   # Every run finds the release it serves and checks which of its artifacts are
@@ -204,12 +205,18 @@ jobs:
             "cloud $image_base:$version-cloud cloud"
             "cellctl $image_base-cellctl:$version -"
           )
+          # A release owns a key custodian image only when its tree builds one. A tag cut
+          # before the key custodian had its own image has none to publish.
+          if git cat-file -e "$source_commit:infra/key-custodian/Dockerfile" 2>/dev/null; then
+            image_list+=("key-custodian $image_base-key-custodian:$version -")
+          fi
           images='{}'
           for entry in "${image_list[@]}"; do
             read -r name ref floating <<<"$entry"
             repository=${ref%:*}
             commit_tag="$repository:$source_commit-$name"
-            [[ "$name" == cellctl ]] && commit_tag="$repository:$source_commit"
+            # An image with a repository of its own needs no role in its commit tag.
+            [[ "$repository" != "$image_base" ]] && commit_tag="$repository:$source_commit"
             floating_tag="$repository:$floating"
             [[ "$floating" == - ]] && floating_tag=""
             images=$(jq -c --arg name "$name" --arg ref "$ref" --arg commit "$commit_tag" --arg floating "$floating_tag" \
@@ -676,7 +683,7 @@ jobs:
   # Native builds push only content addresses; the serialized publisher owns aliases.
   build-cloud-images:
     needs: [plan, build-artifacts]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.build-artifacts.result == 'success' && needs.plan.outputs.publish_images == 'true' && (fromJSON(needs.plan.outputs.images).cloud.publish || fromJSON(needs.plan.outputs.images).cellctl.publish) && (vars.GHCR_PUBLISH_ENABLED == 'true' || needs.plan.outputs.dry_run == 'true') }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.build-artifacts.result == 'success' && needs.plan.outputs.publish_images == 'true' && (fromJSON(needs.plan.outputs.images).cloud.publish || fromJSON(needs.plan.outputs.images).cellctl.publish || fromJSON(needs.plan.outputs.images).key-custodian.publish) && (vars.GHCR_PUBLISH_ENABLED == 'true' || needs.plan.outputs.dry_run == 'true') }}
     strategy:
       fail-fast: false
       matrix:
@@ -815,6 +822,28 @@ jobs:
           cache-from: type=gha,scope=${{ env.IMAGE_CACHE_CELLCTL }}-${{ matrix.arch }}
           cache-to: ${{ env.DRY_RUN != 'true' && format('type=gha,mode=max,scope={0}-{1}', env.IMAGE_CACHE_CELLCTL, matrix.arch) || '' }}
 
+      # The key custodian's own image (adopt-fair-source-licence D8). The plan lists it only
+      # for a tag whose tree has its Dockerfile, so an older tag skips these steps.
+      - name: Build and push native key custodian image
+        id: key-custodian-build
+        if: ${{ !cancelled() && steps.recover.outcome == 'success' && fromJSON(env.IMAGES).key-custodian.publish }}
+        uses: docker/build-push-action@v6
+        with:
+          context: infra/key-custodian
+          file: infra/key-custodian/Dockerfile
+          target: key-custodian
+          build-contexts: repository=.
+          platforms: linux/${{ matrix.arch }}
+          provenance: mode=min,version=v0.2
+          sbom: true
+          outputs: type=image,name=ghcr.io/substrate-systems/evermatter-key-custodian,push-by-digest=true,push=${{ env.DRY_RUN != 'true' }}
+          labels: |
+            org.opencontainers.image.revision=${{ steps.meta.outputs.source_commit }}
+            org.opencontainers.image.version=${{ steps.meta.outputs.version }}
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+          cache-from: type=gha,scope=${{ env.IMAGE_CACHE_KEY_CUSTODIAN }}-${{ matrix.arch }}
+          cache-to: ${{ env.DRY_RUN != 'true' && format('type=gha,mode=max,scope={0}-{1}', env.IMAGE_CACHE_KEY_CUSTODIAN, matrix.arch) || '' }}
+
       # An image that fails its licence check keeps no digest, so the publisher
       # cannot join, attest or tag it.
       - name: Check the Python distribution licences of the native cloud image
@@ -835,13 +864,23 @@ jobs:
         # The digest names an index with one platform; trivy reads linux/amd64 unless told otherwise.
         run: .release-tools/scripts/check-image-licences.sh --platform "$PLATFORM" "$IMAGE"
 
+      - name: Check the Python distribution licences of the native key custodian image
+        id: key-custodian-licences
+        if: ${{ !cancelled() && env.DRY_RUN != 'true' && steps.key-custodian-build.outcome == 'success' }}
+        env:
+          IMAGE: ghcr.io/substrate-systems/evermatter-key-custodian@${{ steps.key-custodian-build.outputs.digest }}
+          PLATFORM: linux/${{ matrix.arch }}
+        # The digest names an index with one platform; trivy reads linux/amd64 unless told otherwise.
+        run: .release-tools/scripts/check-image-licences.sh --platform "$PLATFORM" "$IMAGE"
+
       - name: Retain successful native image digests
         id: digests
-        if: ${{ !cancelled() && env.DRY_RUN != 'true' && (steps.cloud-licences.outcome == 'success' || steps.cellctl-licences.outcome == 'success') }}
+        if: ${{ !cancelled() && env.DRY_RUN != 'true' && (steps.cloud-licences.outcome == 'success' || steps.cellctl-licences.outcome == 'success' || steps.key-custodian-licences.outcome == 'success') }}
         env:
           ARCH: ${{ matrix.arch }}
           CLOUD_DIGEST: ${{ steps.cloud-licences.outcome == 'success' && steps.cloud-build.outputs.digest || '' }}
           CELLCTL_DIGEST: ${{ steps.cellctl-licences.outcome == 'success' && steps.cellctl-build.outputs.digest || '' }}
+          KEY_CUSTODIAN_DIGEST: ${{ steps.key-custodian-licences.outcome == 'success' && steps.key-custodian-build.outputs.digest || '' }}
         run: |
           mkdir -p native-image-digests
           if [[ -n "$CLOUD_DIGEST" ]]; then
@@ -849,6 +888,9 @@ jobs:
           fi
           if [[ -n "$CELLCTL_DIGEST" ]]; then
             printf '%s\n' "$CELLCTL_DIGEST" > "native-image-digests/cellctl-$ARCH.digest"
+          fi
+          if [[ -n "$KEY_CUSTODIAN_DIGEST" ]]; then
+            printf '%s\n' "$KEY_CUSTODIAN_DIGEST" > "native-image-digests/key-custodian-$ARCH.digest"
           fi
 
       - name: Keep native image digests for the serialized publisher
@@ -1075,7 +1117,7 @@ jobs:
           echo "IMAGES=$images" >> "$GITHUB_ENV"
 
       - name: Download this run's native image digests
-        if: ${{ !cancelled() && env.DRY_RUN != 'true' && (fromJSON(env.IMAGES).cloud.publish || fromJSON(env.IMAGES).cellctl.publish) }}
+        if: ${{ !cancelled() && env.DRY_RUN != 'true' && (fromJSON(env.IMAGES).cloud.publish || fromJSON(env.IMAGES).cellctl.publish || fromJSON(env.IMAGES).key-custodian.publish) }}
         uses: actions/download-artifact@v4
         with:
           pattern: release-native-image-digests-*-${{ github.run_id }}
@@ -1269,6 +1311,43 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+      # The platform chart consumes the key custodian by digest (keyCustodian.image).
+      - name: Join native key custodian image digests
+        id: key-custodian-build
+        if: ${{ !cancelled() && steps.recover.outcome == 'success' && fromJSON(env.IMAGES).key-custodian.publish && env.DRY_RUN != 'true' }}
+        env:
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: |
+          digest=$(python3 .release-tools/infra/scripts/release_recovery.py join-image --tag "$TAG" --image key-custodian --directory native-image-digests)
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
+      - name: Attest the exact Evermatter Cloud key custodian image
+        id: key-custodian-attestation
+        if: ${{ !cancelled() && steps.recover.outcome == 'success' && fromJSON(env.IMAGES).key-custodian.publish && env.DRY_RUN != 'true' && steps.key-custodian-build.outcome == 'success' }}
+        uses: actions/attest@508db95dd578ae2727ebd6217d5ba78e4fbda05d # v4
+        with:
+          subject-name: ghcr.io/substrate-systems/evermatter-key-custodian
+          subject-digest: ${{ steps.key-custodian-build.outputs.digest }}
+          push-to-registry: true
+          create-storage-record: false
+
+      - name: Retain original key custodian image evidence
+        if: ${{ !cancelled() && steps.recover.outcome == 'success' && fromJSON(env.IMAGES).key-custodian.publish && env.DRY_RUN != 'true' && steps.key-custodian-attestation.outcome == 'success' }}
+        env:
+          BUNDLE: ${{ steps.key-custodian-attestation.outputs.bundle-path }}
+          DIGEST: ${{ steps.key-custodian-build.outputs.digest }}
+          SOURCE_COMMIT: ${{ steps.meta.outputs.source_commit }}
+        run: cp "$BUNDLE" "image-evidence/exomem-image-key-custodian-${SOURCE_COMMIT}-${DIGEST#sha256:}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.sigstore.json"
+
+      - name: Keep original key custodian image evidence for recovery
+        if: ${{ !cancelled() && steps.recover.outcome == 'success' && fromJSON(env.IMAGES).key-custodian.publish && env.DRY_RUN != 'true' && steps.key-custodian-attestation.outcome == 'success' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-image-evidence-key-custodian-${{ github.run_id }}-${{ github.run_attempt }}
+          path: image-evidence/exomem-image-key-custodian-*.sigstore.json
+          if-no-files-found: error
+          retention-days: 30
+
       - name: Verify the original cloud index and prepare its family assertion
         id: cloud-family
         if: ${{ !cancelled() && steps.recover.outcome == 'success' && env.DRY_RUN != 'true' }}
@@ -1308,6 +1387,29 @@ jobs:
           subject-digest: ${{ steps.cellctl-family.outputs.digest }}
           predicate-type: ${{ steps.cellctl-family.outputs.predicateType }}
           predicate-path: ${{ steps.cellctl-family.outputs.predicatePath }}
+          push-to-registry: true
+          create-storage-record: false
+
+      # The same family assertion as cellctl's. No admission policy reads the key-custodian family yet.
+      # An older tag's plan lists no key custodian image, so its `ref` is empty and this step is skipped.
+      - name: Verify the original key custodian index and prepare its family assertion
+        id: key-custodian-family
+        if: ${{ !cancelled() && steps.recover.outcome == 'success' && env.DRY_RUN != 'true' && fromJSON(env.IMAGES).key-custodian.ref }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: |
+          result=$(python3 .release-tools/infra/scripts/release_recovery.py image-family --tag "$TAG" --image key-custodian --directory image-evidence)
+          jq -r 'to_entries[] | "\(.key)=\(.value)"' <<<"$result" >> "$GITHUB_OUTPUT"
+
+      - name: Attest the verified key custodian image family
+        if: ${{ !cancelled() && steps.key-custodian-family.outcome == 'success' }}
+        uses: actions/attest@508db95dd578ae2727ebd6217d5ba78e4fbda05d # v4
+        with:
+          subject-name: ${{ steps.key-custodian-family.outputs.repository }}
+          subject-digest: ${{ steps.key-custodian-family.outputs.digest }}
+          predicate-type: ${{ steps.key-custodian-family.outputs.predicateType }}
+          predicate-path: ${{ steps.key-custodian-family.outputs.predicatePath }}
           push-to-registry: true
           create-storage-record: false
 

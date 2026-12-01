@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import compiled_history, memory_refs, record_history, registry_history, vault
+from . import compiled_history, context_refs, memory_refs, record_history, registry_history, vault
 
 
 @dataclass(frozen=True)
@@ -97,7 +97,9 @@ def _page(root: Path, path: str, expected: Any, guards: list) -> str | None:
         return None
     registry_history._require_snapshot_admission(root, path, source.encode(), markdown=True)
     guards.append(guard)
-    return source if memory_refs.ref_from_markdown(source) == expected else None
+    # The recorded ref and the page's own compare in one spelling, so a scheme change keeps a match.
+    page_ref = context_refs.stored(memory_refs.ref_from_markdown(source))
+    return source if page_ref == context_refs.stored(expected) else None
 
 
 def _edge_presence(

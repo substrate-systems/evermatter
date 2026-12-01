@@ -18,6 +18,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
+# Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
 SCHEMA = "exomem-cloud-rehearsal-report-v1"
 
 # tasks.md 5.2 (provisioning under 3 minutes) and 5.3 (the other targets).

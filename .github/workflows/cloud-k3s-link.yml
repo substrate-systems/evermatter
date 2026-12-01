@@ -21,9 +21,10 @@ on:
       - "infra/contracts/exomem-hosted-runtime-k3s-gate-v1.json"
       - "infra/tool-versions.env"
       - "infra/cloud-rehearsal/**"
-      # The rehearsal installs cellctl by path from its lockfile.
+      # The rehearsal installs cellctl by path from its lockfile, and the key custodian with it.
       - "infra/cellctl/pyproject.toml"
       - "infra/cellctl/uv.lock"
+      - "infra/key-custodian/pyproject.toml"
       - ".github/workflows/cloud-k3s-link.yml"
   workflow_dispatch:
 

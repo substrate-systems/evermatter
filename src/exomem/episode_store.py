@@ -153,6 +153,7 @@ class EpisodeStore:
 
     def _owner_directory(self) -> str:
         assert self.owner_audience_id is not None
+        # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
         return model._hash("exomem-episode-owner-directory-v2", self.owner_audience_id)
 
     def path(self, identity: str) -> Path:
@@ -232,6 +233,7 @@ class EpisodeStore:
                     or event["previous_hash"] != digest
                 ):
                     raise ValueError("invalid event chain")
+                # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
                 digest = model._hash(
                     "exomem-episode-event-v1",
                     {key: value for key, value in event.items() if key != "hash"},
@@ -460,6 +462,7 @@ class EpisodeStore:
                     raise _error(
                         "EPISODE_TRANSITION_INVALID", "transition values are invalid"
                     ) from error
+                # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
                 event["hash"] = model._hash("exomem-episode-event-v1", event)
                 journal["transitions"].append(event)
                 accepted = {

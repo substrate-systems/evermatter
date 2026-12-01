@@ -35,6 +35,7 @@ _MAX_COLLECTION_BYTES = 8 * 1024 * 1024
 _MAX_TOKEN_PAYLOAD_BYTES = 4 * 1024
 _MAX_TOKEN_ENVELOPE_BYTES = 6 * 1024
 _CURSOR_VERSION = "v1"
+# Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
 _CURSOR_DOMAIN = b"exomem.record-continuation.v1\0"
 _CURSOR_CHUNK_CHARS = 24
 _MAX_HEADING_FIELDS = 8
@@ -538,11 +539,9 @@ class MarkdownItemsAdapter(_BaseAdapter):
             compatibility_envelope = _profile_compatibility_envelope_fields(self.manifest)
             # A record item is a vault note, so ID backfill may stamp the note's own identity on it.
             # That key belongs to the vault, not to the item schema, unless the schema declares it.
-            note_identity = (
-                {memory_refs.ID_FIELD}
-                if memory_refs.ID_FIELD not in self.manifest.schema.fields
-                else set()
-            )
+            note_identity = {
+                key for key in memory_refs.IDENTITY_KEYS if key not in self.manifest.schema.fields
+            }
             values = {
                 name: _json_value(value)
                 for name, value in frontmatter.items()

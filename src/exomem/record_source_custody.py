@@ -34,13 +34,13 @@ def valid_metadata(value: Mapping[str, Any]) -> bool:
         if not isinstance(binding, dict) or set(binding) != {"source_ref", "epoch_id", "payload"}:
             return False
         reference, epoch, payload = binding["source_ref"], binding["epoch_id"], binding["payload"]
-        identity = memory_refs.parse_memory_ref(reference) if isinstance(reference, str) else None
-        if (identity is None or memory_refs.memory_ref(identity) != reference or payload not in PAYLOADS
-                or (reference, payload) in seen):
+        # Keyed by id: one Source spelled in both schemes is one binding.
+        identity = memory_refs.canonical_id(reference)
+        if identity is None or payload not in PAYLOADS or (identity, payload) in seen:
             return False
         if epoch is not None and (not isinstance(epoch, str) or memory_refs.normalize_id(epoch) != epoch):
             return False
-        seen.add((reference, payload))
+        seen.add((identity, payload))
     return True
 
 

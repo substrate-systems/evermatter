@@ -441,6 +441,14 @@ def test_authorized_delete_holds_original_pins_through_the_transition(vault: Pat
     assert originals.original_state(vault, path).state == "missing"
 
 
+def _pass_the_rearm_wait(patch: pytest.MonkeyPatch) -> None:
+    """A scan arms a failed offload again behind a wait; this moves the clock past it, so its claim is due."""
+    from exomem import media_jobs
+
+    after_the_wait = time.time() + media_jobs.RETRY_LIMIT_SECONDS + 1
+    patch.setattr(time, "time", lambda: after_the_wait)
+
+
 @pytest.mark.parametrize("failure", ["outage", "disabled"])
 def test_store_failure_keeps_offload_demand_retryable_through_the_worker(vault: Path, selected_store, monkeypatch, failure):
     """A failed attempt once stranded its demand: the row ended failed and nothing re-queued it."""
@@ -461,9 +469,11 @@ def test_store_failure_keeps_offload_demand_retryable_through_the_worker(vault: 
                 raise OSError("store unavailable")
 
             outage.setattr(media_store.FilesystemStore, "upload", unavailable)
-        # A second discovery retries an outage but leaves a disabled store's demand parked.
-        for _attempt in range(2):
+        # A second discovery arms an outage's demand again behind a wait and leaves a disabled store's demand parked.
+        for attempt in range(2):
             media_store.enqueue_offloads(vault)
+            if attempt:
+                _pass_the_rearm_wait(outage)
             assert media_worker.run_child(vault, parent_pid=os.getpid(), idle_seconds=0.05) == 0
     failed = ledger.get_by_binary(path, media_type=media_jobs.OFFLOAD_MEDIA_TYPE)
     assert failed.do_offload and "MEDIA_STORE_UNAVAILABLE" in failed.last_error
@@ -472,6 +482,7 @@ def test_store_failure_keeps_offload_demand_retryable_through_the_worker(vault: 
         assert captured.execute("SELECT count(*) FROM media_protections").fetchone()[0] == int(failure == "outage")
     config.write_text(json.dumps({"vaults": {str(vault): values}}))
     assert media_store.enqueue_offloads(vault) == 1
+    _pass_the_rearm_wait(monkeypatch)
     assert media_worker.run_child(vault, parent_pid=os.getpid(), idle_seconds=0.05) == 0
     assert originals.original_state(vault, path).state == "cached"
     assert ledger.get_by_binary(path, media_type=media_jobs.OFFLOAD_MEDIA_TYPE) is None
@@ -2336,6 +2347,7 @@ def test_allowance_worker_retains_demand_until_current_quota_admits_it(vault: Pa
     else:
         config.write_text(json.dumps({"vaults": {str(vault): {**values, "allowance_bytes": size + len(original)}}}))
     assert media_store.enqueue_offloads(vault) == 1
+    _pass_the_rearm_wait(monkeypatch)
     assert media_worker.run_child(vault, parent_pid=os.getpid(), idle_seconds=0.05) == 0
     stored = originals.original_state(vault, path)
     assert stored.state == "cached" and stored.binary_sha256 == digest
@@ -2343,7 +2355,7 @@ def test_allowance_worker_retains_demand_until_current_quota_admits_it(vault: Pa
     assert media_jobs.tool_status(vault)["offload_refusals"] == []
 
 
-def test_allowance_refusal_reports_the_current_unknown_or_exceeded_code(vault: Path, selected_store):
+def test_allowance_refusal_reports_the_current_unknown_or_exceeded_code(vault: Path, selected_store, monkeypatch):
     import os
 
     from exomem import media_jobs, media_store, media_worker
@@ -2368,6 +2380,7 @@ def test_allowance_refusal_reports_the_current_unknown_or_exceeded_code(vault: P
     assert refused.value.code == "MEDIA_ALLOWANCE_EXCEEDED"
     config.write_text(json.dumps({"vaults": {str(vault): values}}))
     assert media_store.enqueue_offloads(vault) == 1
+    _pass_the_rearm_wait(monkeypatch)
     assert media_worker.run_child(vault, parent_pid=os.getpid(), idle_seconds=0.05) == 0
     assert originals.original_state(vault, path).state == "cached"
 
@@ -3752,13 +3765,17 @@ def _count_censuses(monkeypatch) -> list[int]:
     from exomem import media_allowance
 
     reads: list[int] = []
-    read = media_allowance.reference_usage
 
-    def counted(*args, **kwargs):
-        reads.append(1)
-        return read(*args, **kwargs)
+    def counting(read):
+        def counted(*args, **kwargs):
+            reads.append(1)
+            return read(*args, **kwargs)
 
-    monkeypatch.setattr(media_allowance, "reference_usage", counted)
+        return counted
+
+    # A batch reads its census with no boundary held (`advisory_reference_usage`), a direct publication under its hold.
+    for name in ("reference_usage", "advisory_reference_usage"):
+        monkeypatch.setattr(media_allowance, name, counting(getattr(media_allowance, name)))
     return reads
 
 
@@ -3799,6 +3816,71 @@ def test_other_writes_land_between_two_members_of_a_batch(vault: Path, selected_
     assert not writer.is_alive() and landed and landed[0].exists()
     assert originals.original_state(vault, second).reference is not None
     assert len(reads) == 1
+
+
+def test_a_write_takes_the_boundary_while_an_offload_counts_the_owner_references(vault: Path, selected_store, monkeypatch):
+    """Defect (2026-11-30): offload admission counted every owner reference inside the boundary, so each count held
+    every write for as long as the vault is large. Here a write lands while the count runs. The member that counted
+    across that commit returns to the queue instead of admitting against the older count, and its next try admits."""
+    import threading
+    from contextlib import suppress
+
+    from exomem import media_allowance, media_publication, media_store
+    from exomem.writer_lease import get_manager
+
+    (path,) = _filed(vault, 1)
+    counting, written = threading.Event(), threading.Event()
+    waited: list[float] = []
+    walk = media_allowance.bound_references
+
+    def slow_walk(*args, **kwargs):
+        counting.set()
+        written.wait(timeout=3 * media_publication.BATCH_HOLD_SECONDS)
+        yield from walk(*args, **kwargs)
+
+    def write() -> None:
+        counting.wait(timeout=30)
+        asked = time.monotonic()
+        with suppress(Exception):  # a write refused as busy waited for the whole of its timeout
+            with get_manager().mutation_guard(vault, operation="test_write_during_census"):
+                pass
+        waited.append(time.monotonic() - asked)
+        written.set()
+
+    monkeypatch.setattr(media_allowance, "bound_references", slow_walk)
+    writer = threading.Thread(target=write, daemon=True)
+    writer.start()
+    batch = media_store.OffloadBatch(vault)
+    try:
+        outcome = media_store.offload(vault, path, batch=batch)
+    except media_store.MediaStoreError as error:
+        outcome = error.code
+    writer.join(timeout=30)
+
+    assert waited and waited[0] < media_publication.BATCH_HOLD_SECONDS, waited
+    assert outcome == media_store.STORE_BUSY_CODE
+    assert originals.original_state(vault, path).reference is None
+
+    monkeypatch.setattr(media_allowance, "bound_references", walk)
+    assert media_store.offload(vault, path, batch=batch) is not None
+
+
+def test_a_batch_counts_again_at_once_when_a_write_landed_after_a_census_that_no_hold_confirmed(
+        vault: Path, selected_store, monkeypatch):
+    """Catches a batch that keeps a census whose generation moved before any hold confirmed it, so that its next
+    member returns to the queue with a backoff instead of counting again at once."""
+    from exomem import media_jobs, media_store
+    from exomem.writer_lease import get_manager
+
+    (path,) = _filed(vault, 1)
+    reads = _count_censuses(monkeypatch)
+    batch = media_store.OffloadBatch(vault)
+    batch.prepare(media_jobs.MediaJobStore(vault))
+    with get_manager().mutation_guard(vault, operation="test_write_after_census"):
+        pass
+
+    assert media_store.offload(vault, path, batch=batch) is not None
+    assert len(reads) == 2
 
 
 def test_a_batch_charges_each_version_it_publishes_to_its_census(vault: Path, selected_store, monkeypatch):
@@ -3876,7 +3958,7 @@ def test_a_census_that_could_not_count_replaces_an_older_known_figure_in_the_sta
 
     _recorded_by_a_batch(vault)
     unreadable = media_allowance.ReferenceUsage(None, "2026-11-01T08:00:00+00:00")
-    monkeypatch.setattr(media_allowance, "reference_usage", lambda *args, **kwargs: unreadable)
+    monkeypatch.setattr(media_allowance, "advisory_reference_usage", lambda *args, **kwargs: unreadable)
     next_member = _filed(vault, 2, category="next")[1]
 
     with pytest.raises(media_store.MediaStoreError) as refused:
@@ -3936,7 +4018,9 @@ def test_a_ledger_that_refuses_the_census_record_does_not_stop_the_batch(vault: 
         def _connect(self, **_options):
             raise error
 
-    usage = media_store.OffloadBatch(vault).usage(RefusingLedger())
+    batch = media_store.OffloadBatch(vault)
+    batch.prepare(RefusingLedger())
+    usage = batch.usage(RefusingLedger())
 
     assert usage.versions is not None
 

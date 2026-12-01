@@ -132,6 +132,7 @@ def visible_basis(session, collection_id: str, *, uniform: bool, layout, depende
     if count is None or count + session._estimated_visits > session.limits.max_row_visits:
         raise QueryError("QUERY_COST_LIMIT")
     session._estimated_visits += count
+    # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
     digest = hashlib.sha256(b"exomem.typed-visible-dependencies.v1\0")
     cursor = session.connection.execute(
         f"SELECT i.row_id,i.item_key FROM {base.items} i WHERE i.collection_id=? AND {base.membership_sql} "

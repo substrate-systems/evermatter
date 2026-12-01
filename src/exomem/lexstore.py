@@ -2485,6 +2485,7 @@ def _remove_lexical_rebuild_artifact(
 
 
 # v5 retires NULL payload hashes derived before legacy Evidence identity support.
+# Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
 _CATALOG_IDENTITY_SCHEMA = "exomem.semantic-catalog.row-identity.v5"
 
 
@@ -6256,8 +6257,9 @@ def _duplicate_index_store(vault_root: Path, *, verify: bool = False) -> Lexical
     canonical pages in the background (`rebuild_atomic`) and reads as None until that lands: the rebuild is
     O(vault) and a storing door asks under its mutation boundary (D5), so the door stores unchecked meanwhile.
     In store mode the owner's bounded background pass repairs old rows, without a file-catalogue rebuild.
-    A store flagged by a failed `record_payload_commit` is reconciled inline, which costs one pass over the
-    pages and never rebuilds whole, because the identity was proved first. `verify` reconciles the catalogue
+    A page whose `record_payload_commit` failed is applied again by its path alone before the lookup answers,
+    and the lookup answers None while that apply fails. It never reconciles the whole catalogue: that pass
+    walks every page and can rebuild whole, all under the door's boundary. `verify` reconciles the catalogue
     against the pages even when nothing flags it, because the audit counts every row and a row lost to a failed
     upsert must not read as complete. None means the index cannot be proven complete, which a caller
     must carry as unavailable and never as empty.
@@ -6271,7 +6273,10 @@ def _duplicate_index_store(vault_root: Path, *, verify: bool = False) -> Lexical
         if not store._reads_store():
             _schedule_repair(vault_root, cause=RepairCause.DUPLICATE_INDEX_NOT_CURRENT)
         return None
-    if store._payload_stale or verify:
+    if verify:
+        # Only the pages pending before the reconcile began are applied by it: a commit that fails during it stays.
+        with store._payload_lock:
+            applied = set(store._payload_pending)
         try:
             reconciled = store.ensure_fresh()
         except OSError as error:
@@ -6279,7 +6284,10 @@ def _duplicate_index_store(vault_root: Path, *, verify: bool = False) -> Lexical
             return None
         if not reconciled or not store.catalogue_current():
             return None
-        store._payload_stale = False
+        with store._payload_lock:
+            store._payload_pending.difference_update(applied)
+    elif not store.retry_payload_commits():
+        return None
     return store
 
 
@@ -6321,7 +6329,7 @@ def record_payload_commit(vault_root: Path, rel_paths: Iterable[str]) -> bool:
 
     A storing door calls this under its mutation boundary, after its canonical write and before it
     releases the boundary. Returns False when it could not; the next lookup in this process then
-    reconciles the catalogue first. A sidecar that does not exist yet needs nothing, because its first
+    applies those pages again first. A sidecar that does not exist yet needs nothing, because its first
     build reads the committed page.
     """
     if not _catalog_usable():
@@ -7104,9 +7112,13 @@ class LexicalStore:
         # Guarded by `_lock`; consumed and cleared by that hand-off.
         self._stranded_scopes: set[str] = set()
         self._failed = False  # runtime-retired for this process
-        # Set when a door's commit could not record its payload hash. The next duplicate lookup in this
-        # process then reconciles the catalogue first. Another process learns it from its own repair pass.
-        self._payload_stale = False
+        # The pages whose payload hash a door's commit could not record. The next duplicate lookup in this
+        # process applies these paths alone before it answers (`retry_payload_commits`); a door asks under
+        # its mutation boundary, so the lookup never reconciles the whole catalogue. Another process learns
+        # of a missing row from its own repair pass. Guarded by `_payload_lock`, never by `_lock`, which a
+        # background reconcile can hold for a whole pass.
+        self._payload_pending: set[str] = set()
+        self._payload_lock = threading.Lock()
         self._last_rebuild_result: str | None = None
         # The step that produced `_last_rebuild_result`, and the path keys the
         # pass's source censuses excused because their own replay re-proved
@@ -14106,39 +14118,75 @@ class LexicalStore:
         Other derived indexes may lag and the inline upsert declines after 50 ms of contention, so this
         waits for the publication barrier as the background repair does. A page whose row already carries
         its current payload hash costs one read and no write. False means a hash may be missing: the next
-        lookup in this process reconciles first.
+        lookup in this process applies these paths again first (`retry_payload_commits`).
+        """
+        missing = self._apply_payload_commits(rel_paths)
+        if missing:
+            with self._payload_lock:
+                self._payload_pending.update(missing)
+        return not missing
+
+    def retry_payload_commits(self) -> bool:
+        """Apply the pages that an earlier `record_payload_commit` missed; True when none is still missing.
+
+        A page whose file is still not on disk leaves the set: the file catalogue holds only pages on disk,
+        which is what a whole reconcile would also leave, so the lookup answers without it. A page that is on
+        disk but cannot be read stays in the set, so the lookup answers None and never an empty match.
+        """
+        with self._payload_lock:
+            pending = sorted(self._payload_pending)
+        if not pending:
+            return True
+        missing = self._apply_payload_commits(pending, absent_is_settled=True)
+        with self._payload_lock:
+            self._payload_pending.difference_update(set(pending) - set(missing))
+        return not missing
+
+    def _apply_payload_commits(self, rel_paths: list[str], *, absent_is_settled: bool = False) -> list[str]:
+        """Probe and upsert the payload rows of `rel_paths` alone; the paths whose hash may still be missing.
+
+        A page whose file is absent stays missing unless `absent_is_settled`; a page that cannot be read for
+        any other reason always stays missing.
         """
         from . import duplicates
 
         if self._reads_store():
             # The commit derived these rows in its own transaction. Reading a page file that store mode
-            # never wrote would flag the catalogue stale, and the next lookup would walk the whole vault.
-            return True
+            # never wrote would leave the page pending, and the next lookup would apply it for nothing.
+            return []
         if self._failed:
-            self._payload_stale = True
-            return False
-        pending: list[Path] = []
+            return list(rel_paths)
+        stale: dict[str, Path] = {}
+        absent: list[str] = []
+        unread: list[str] = []
         try:
             with self._query_connection() as conn:
                 if not self._schema_is_current(conn):
-                    self._payload_stale = True
-                    return False
+                    return list(rel_paths)
                 for rel in rel_paths:
                     path = self.vault_root.joinpath(*rel.split("/"))
-                    payload = duplicates.derive_page_payload(rel, path.read_bytes())
+                    try:
+                        data = path.read_bytes()
+                    except FileNotFoundError:
+                        absent.append(rel)
+                        continue
+                    except OSError as error:
+                        log.info("lexical payload commit probe failed (%s)", error)
+                        unread.append(rel)
+                        continue
+                    payload = duplicates.derive_page_payload(rel, data)
                     if payload is None:
                         continue
                     row = conn.execute("SELECT payload_hash FROM pages WHERE path = ?", (rel,)).fetchone()
                     if row is None or row[0] != payload.sha256:
-                        pending.append(path)
+                        stale[rel] = path
         except (sqlite3.Error, OSError) as error:
             log.info("lexical payload commit probe failed (%s)", error)
-            self._payload_stale = True
-            return False
-        if pending and not self.upsert_paths(pending, timeout=_PUBLICATION_TIMEOUT_BACKGROUND):
-            self._payload_stale = True
-            return False
-        return True
+            return list(rel_paths)
+        missing = unread if absent_is_settled else unread + absent
+        if stale and not self.upsert_paths(list(stale.values()), timeout=_PUBLICATION_TIMEOUT_BACKGROUND):
+            missing += list(stale)
+        return missing
 
     def unit_categories_of(self, paths: Iterable[str]) -> dict[str, frozenset[str]] | None:
         """The categories each page's own semantic units are filed under.

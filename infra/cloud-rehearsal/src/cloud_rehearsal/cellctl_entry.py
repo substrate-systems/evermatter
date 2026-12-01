@@ -31,7 +31,7 @@ from cellctl.media_meter import HIDE, UPLOAD
 from cellctl.reconcile import run_loop
 from cellctl.storage.fake_b2 import FakeB2
 from cellctl.storage.fake_hetzner import FakeHetznerVolumeProvider
-from cellctl.storage.interface import ObjectVersion
+from keycustodian.storage.interface import ObjectVersion
 from kubernetes import client as k8s
 from kubernetes import config as k8s_config
 

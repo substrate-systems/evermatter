@@ -84,6 +84,7 @@ PUBLIC_REQUEST_CLASSES: Mapping[str, PublicRequestClass] = MappingProxyType(
     }
 )
 
+# Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
 _RELEASE_MANIFEST_SCHEMA = "exomem.governed-projection-timing-release/v1"
 _RELEASE_MANIFEST_KEYS = frozenset(
     {

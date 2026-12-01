@@ -987,10 +987,7 @@ def _opaque_causation_id(value: Any) -> bool:
 
 
 def _canonical_memory_ref(value: Any) -> bool:
-    if not isinstance(value, str):
-        return False
-    memory_id = memory_refs.parse_memory_ref(value)
-    return memory_id is not None and memory_refs.memory_ref(memory_id) == value
+    return memory_refs.is_canonical_ref(value)
 
 
 def _canonical_memory_or_unit_ref(value: Any) -> bool:
@@ -999,13 +996,11 @@ def _canonical_memory_or_unit_ref(value: Any) -> bool:
     if not isinstance(value, str):
         return False
     parent, marker, fragment = value.partition("#")
-    memory_id = memory_refs.parse_memory_ref(parent)
     from .. import semantic_units
 
     return bool(
         marker
-        and memory_id is not None
-        and memory_refs.memory_ref(memory_id) == parent
+        and memory_refs.is_canonical_ref(parent)
         and (
             semantic_units._ANCHOR_RE.fullmatch(f"^{fragment}")  # noqa: SLF001
             or re.fullmatch(r"unit-[0-9a-f]{64}", fragment)

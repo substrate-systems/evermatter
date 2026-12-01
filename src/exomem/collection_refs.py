@@ -45,7 +45,7 @@ def is_record_key(value: str) -> bool:
 def names_a_manifest(selector: str) -> bool:
     """Whether `selector` names a collection by reference, path or UUID. Any other spelling is a title."""
     return (
-        selector.lower().startswith("exomem://")
+        memory_refs.names_reference(selector)
         or selector.endswith(".md")
         or "/" in selector
         or memory_refs.normalize_id(selector) is not None

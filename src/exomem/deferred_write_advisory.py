@@ -49,9 +49,6 @@ log = logging.getLogger(__name__)
 
 #: The read-only `review_memory` mode this lane answers.
 MODE = "write-advisory-result"
-#: The result namespace, deliberately distinct from the triageable candidate
-#: namespace `exomem://review/write-advisory/<id>`.
-RESULT_REF_PREFIX = "exomem://write-advisory-result/"
 MAX_RESULT_CANDIDATES = 8
 DUPLICATE_TOP_N = 3
 OVERLAP_TOP_N = 3

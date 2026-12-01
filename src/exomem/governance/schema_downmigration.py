@@ -16,6 +16,7 @@ from .. import held_fs, reserved_paths, state_migration, writer_lease
 from . import authorization_custody, legacy_v3_placement, policy, receipts, schema_v4, store
 
 _OPERATION: Final = "governance_schema_v4_downmigration"
+# Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
 _PLAN_SCHEMA: Final = "exomem.governance-downmigration-plan/v1"
 _PLAN_DOMAIN: Final = b"exomem.governance-downmigration-plan.v1"
 _TARGET_DOMAIN: Final = b"exomem.governance-v3-downmigration-target.v1"
@@ -328,6 +329,7 @@ def _snapshot_from_value(value: object) -> policy.AuthoringSnapshot:
     if source_fingerprint != policy._document_fingerprint(document_map):
         raise DownmigrationUnavailable
     conflict_digest = _digest(value["conflict_set_digest"])
+    # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
     if conflict_digest != policy._path_set_digest(
         b"exomem.governance-conflict-set.v1", ()
     ):
@@ -1152,6 +1154,7 @@ def _terminal_plan(
                 value = json.loads(terminal_json)
             except json.JSONDecodeError:
                 raise DownmigrationUnavailable from None
+            # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
             if (
                 not isinstance(value, dict)
                 or set(value) != _TERMINAL_FIELDS

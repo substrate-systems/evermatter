@@ -1945,7 +1945,7 @@ def _render_source(
     """
     lines = ["---"]
     lines.append("type: source")
-    lines.append(f"exomem_id: {exomem_id}")
+    lines.append(": ".join(memory_refs.identity_entry(exomem_id)))
     lines.append(f"title: {yaml_scalar(title.strip())}")
     lines.append(f"source_type: {source_type}")
     if domain:

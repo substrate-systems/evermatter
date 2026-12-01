@@ -440,16 +440,7 @@ def _ceiling_gate(root: Path, path: str, denied: frozenset[str]) -> bool | None:
 def permits_scope_sets(root: Path, path: str, who: RequestPrincipal,
                        scope_sets: tuple[frozenset[str], ...]) -> bool:
     """`permits` for a caller that already holds the subject scope sets: no bytes, no parse."""
-    try:
-        root = Path(root)
-        current = snapshot(root)
-        denied = current.denied_scopes(who) if current is not None else frozenset()
-    except _ADMISSION_REFUSALS:
-        return False
-    gated = _ceiling_gate(root, path, denied)
-    if gated is not None:
-        return gated
-    return bool(scope_sets) and all(permits_scopes(denied, scopes) for scopes in scope_sets)
+    return _scope_sets_filter(root, who)(path, scope_sets)
 
 
 def scopes_filter(root: Path, who: RequestPrincipal) -> Callable[[str, frozenset[str]], bool]:
@@ -457,16 +448,24 @@ def scopes_filter(root: Path, who: RequestPrincipal) -> Callable[[str, frozenset
 
     An unreadable ceiling refuses every page, as `permits` does.
     """
+    admit_sets = _scope_sets_filter(root, who)
+    return lambda path, scopes: admit_sets(path, (scopes,))
+
+
+def _scope_sets_filter(root: Path, who: RequestPrincipal) -> Callable[[str, tuple[frozenset[str], ...]], bool]:
+    """The one rule behind `permits_scope_sets` and `scopes_filter`; it reads the ceiling once."""
     root = Path(root)
     try:
         current = snapshot(root)
         denied = current.denied_scopes(who) if current is not None else frozenset()
     except _ADMISSION_REFUSALS:
-        return lambda _path, _scopes: False
+        return lambda _path, _scope_sets: False
 
-    def admit(path: str, scopes: frozenset[str]) -> bool:
+    def admit(path: str, scope_sets: tuple[frozenset[str], ...]) -> bool:
         gated = _ceiling_gate(root, path, denied)
-        return gated if gated is not None else permits_scopes(denied, scopes)
+        if gated is not None:
+            return gated
+        return bool(scope_sets) and all(permits_scopes(denied, scopes) for scopes in scope_sets)
 
     return admit
 

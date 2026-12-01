@@ -21,7 +21,7 @@ from datetime import date
 from typing import TYPE_CHECKING, Any
 from urllib.parse import unquote
 
-from . import lifecycle_statuses, relation_registry, semantic_units, vault
+from . import context_refs, lifecycle_statuses, relation_registry, semantic_units, vault
 from .kbdir import managed_split
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -43,7 +43,6 @@ _DEADLINE_CUE = re.compile(
     r"(?:\s+on)?[\s:,-]*$",
     re.IGNORECASE,
 )
-_VAULT_REF_PREFIX = "exomem://vault/"
 
 
 class CurrencyUnavailable(RuntimeError):
@@ -134,7 +133,8 @@ def _target_fragment(
     page, separator, fragment = text.rpartition("#")
     if not separator or not fragment.strip():
         return ""
-    page = unquote(page.strip().removeprefix(_VAULT_REF_PREFIX))
+    encoded = context_refs.parse_ref(page.strip(), context_refs.VAULT)
+    page = unquote(page.strip() if encoded is None else encoded)
     if page and resolve_page is not None:
         if resolve_page(page) != path.removesuffix(".md"):
             return ""

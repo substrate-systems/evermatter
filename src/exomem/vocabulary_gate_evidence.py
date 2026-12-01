@@ -208,7 +208,7 @@ def classify(
 
         def identity_for_path(path: str):
             state = point(path)
-            identifier = memory_refs.normalize_id(state.frontmatter.get("exomem_id"))
+            identifier = memory_refs.read_identity(state.frontmatter).id
             if identifier is None or paths_for_identity(identifier) != (path,):
                 return None
             return memory_refs.memory_ref(identifier)

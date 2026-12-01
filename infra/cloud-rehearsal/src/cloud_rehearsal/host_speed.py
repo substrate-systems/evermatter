@@ -37,6 +37,7 @@ ZLIB_FRESH_BLOCK_BYTES = 16 << 10  # each block of random letters is followed by
 ZLIB_LEVEL = 6
 ZLIB_ROUNDS = 24
 PASSES = 3  # each part's calibration is its fastest pass, so a neighbour's burst on a shared runner does not inflate it
+# Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
 SEED = b"exomem-cloud-rehearsal-host-calibration-v1"
 # The zlib seconds that one pass took when WORKLOAD_ID was defined. Only the ratio of two runs' calibrations
 # matters, so this fixes a scale and says nothing about any runner.

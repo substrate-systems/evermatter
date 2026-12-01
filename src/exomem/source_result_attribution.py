@@ -133,11 +133,10 @@ def bind(
     if frame is None:
         return value
     try:
-        refs = tuple(dict.fromkeys(source_refs))
+        # Two spellings of one page's ref are one source.
+        refs = tuple(dict.fromkeys(map(memory_refs.canonical_memory_ref, source_refs)))
         if not refs:
             raise ValueError("source_result_sources_invalid")
-        for ref in refs:
-            memory_refs.canonical_memory_ref(ref)
         items = tuple(Contribution(path=path, source_refs=refs, action=action) for path in (paths if paths is not None else ((),)))
         _register(value, items)
     except (TypeError, ValueError):

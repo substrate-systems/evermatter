@@ -50,7 +50,7 @@ def test_a_recap_renders_its_sections_and_frontmatter() -> None:
     for heading in ("### Worked on", "### Decided", "### Open", "### Said"):
         assert heading in recap.body
     assert "- Buy the brass Harbor Lamp" in recap.body
-    assert "> I want the brass one, not the chrome." in recap.body
+    assert "- I want the brass one, not the chrome." in recap.body
     assert recap.frontmatter == {
         "summary": "Chose the brass lamp; delivery date still open.",
         "episode": KEY,
@@ -256,7 +256,7 @@ def test_unicode_spaces_collapse_so_every_accepted_line_is_one_the_writer_takes(
     assert recap.summary == "Chose the brass lamp; delivery still open."
     assert recap.frontmatter["summary"] == recap.summary
     assert "- Compared two lamps" in recap.body
-    assert "> I want the brass one." in recap.body
+    assert "- I want the brass one." in recap.body
 
 
 def test_the_order_token_never_goes_back_past_the_newest_revision() -> None:
@@ -292,14 +292,14 @@ def test_a_rendered_recap_parses_back_to_its_fields() -> None:
     assert parsed.said == ("I want the brass one, not the chrome.",)
 
 
-def test_a_recap_that_lists_what_the_person_stated_still_parses() -> None:
-    """A later release lists `said` items instead of quoting them. After a rollback to this
-    release, coverage must still read the Decided lines of a recap that release wrote."""
+def test_a_recap_stored_with_quoted_statements_still_parses() -> None:
+    """Recaps written before the Said section became a list quote each item and stay on
+    disk unchanged; coverage must still read their Decided lines."""
     recap = _prepare(said=["Wants the brass lamp.", "Delivery before Friday."])
-    listed = recap.body.replace("> Wants the brass lamp.\n\n> Delivery before Friday.", "- Wants the brass lamp.\n- Delivery before Friday.")
-    assert listed != recap.body
+    quoted = recap.body.replace("- Wants the brass lamp.\n- Delivery before Friday.", "> Wants the brass lamp.\n\n> Delivery before Friday.")
+    assert quoted != recap.body
 
-    parsed = capture.parse(listed)
+    parsed = capture.parse(quoted)
 
     assert parsed is not None
     assert parsed.sections["decided"] == ("Buy the brass Harbor Lamp",)

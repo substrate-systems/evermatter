@@ -30,7 +30,7 @@ from . import (
 )
 from .cli_ops import OpError
 from .kbdir import managed_join, managed_root, managed_root_rel, managed_split_parts
-from .memory_refs import ID_FIELD, new_id, normalize_id
+from .memory_refs import new_id, normalize_id, read_identity
 from .vault_store import availability as store_availability
 from .vault_store import targets as store_targets
 
@@ -714,8 +714,8 @@ def _validate_identity(source: str, draft_id: str) -> None:
         frontmatter, _, _ = vault.parse_frontmatter(source, strict=True)
     except vault.FrontmatterError as error:
         raise RelationReviewError(error.code, "draft frontmatter is invalid") from error
-    raw = frontmatter.get(ID_FIELD)
-    if type(raw) is not str or raw != draft_id or normalize_id(raw) != raw:
+    held = read_identity(frontmatter)
+    if held.id != draft_id or held.raw != draft_id:
         raise RelationReviewError(
             "DRAFT_IDENTITY_MISMATCH",
             "draft frontmatter identity does not exactly match draft_id",
@@ -2193,7 +2193,7 @@ def _trash_proof_for_prepared(
                 "LIFECYCLE_TRASH_RACE",
                 "trash target changed during lifecycle inspection",
             ) from error
-        if normalize_id(frontmatter.get(ID_FIELD)) != prepared.page_identity:
+        if read_identity(frontmatter).id != prepared.page_identity:
             continue
         proof = LifecycleTrashProof(
             page_identity=prepared.page_identity,
@@ -2729,7 +2729,7 @@ def _validate_exact_lifecycle_trash_proof(
         ) from error
     sidecar_object = sidecar
     snapshot = sidecar_object.get("frontmatter_snapshot")
-    sidecar_identity = snapshot.get(ID_FIELD) if type(snapshot) is dict else None
+    sidecar_identity = read_identity(snapshot).id if type(snapshot) is dict else None
     sidecar_target = proof.sidecar_guard.target
     trash_root = sidecar_target.removesuffix(".meta.json")
     directory_proof = proof.trash_path.startswith(f"{trash_root}/")

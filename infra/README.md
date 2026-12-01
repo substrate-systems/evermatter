@@ -23,6 +23,9 @@ The lifecycle domains are deliberately split:
 - `helm/platform`: cluster-wide CSI, ingress, policy, scheduler, cellctl and the
   Evermatter Cloud gateway.
 - `cellctl`: the Evermatter Cloud cell controller.
+- `key-custodian`: the key custodian, with its own package and image. It creates each cell's
+  object-store key and purges a deleted cell's backups. It imports nothing from `cellctl`;
+  `cellctl` takes it by path for the cell names, the B2 client and the deletion-grant names.
 - `scripts`: non-printing validation, saved-plan, and secret handoff tooling.
 
 Cell controller PostgreSQL tests read the canonical paid-storage migration and grants from the revision in

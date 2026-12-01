@@ -43,13 +43,16 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from . import context_refs
+
 log = logging.getLogger(__name__)
 
 ADVISORY_KIND = "activation-naming"
 #: Registered with `review_state.registered_families()` from this module, the
 #: way `corpus_aware._WRITE_ADVISORY_KINDS` registers the write advisories.
 _ADVISORY_KINDS = frozenset({ADVISORY_KIND})
-_REF_PREFIX = f"exomem://review/{ADVISORY_KIND}/"
+_REF_NAMESPACE = f"review/{ADVISORY_KIND}/"
+_REF_PREFIX = f"{context_refs.SCHEME}://{_REF_NAMESPACE}"
 # Room for one naming and one cue option, each carrying its whole call (about 200 characters each).
 MAX_ADVISORY_CHARS = 1000
 MAX_TURN_TERMS = 8
@@ -292,16 +295,16 @@ def advisory_ref(review_id: str) -> str:
 
 
 def is_advisory_ref(value: str) -> bool:
-    return str(value or "").strip().lower().startswith(_REF_PREFIX)
+    return context_refs.parse_ref(str(value or "").strip(), _REF_NAMESPACE) is not None
 
 
 def parse_advisory_ref(value: str) -> str:
     from . import review_state
 
-    raw = str(value or "").strip()
-    if not raw.lower().startswith(_REF_PREFIX):
+    rest = context_refs.parse_ref(str(value or "").strip(), _REF_NAMESPACE)
+    if rest is None:
         raise ValueError(f"INVALID_REVIEW_REFERENCE: expected {_REF_PREFIX}<id>")
-    return review_state.parse_review_ref(f"{review_state.REVIEW_PREFIX}{raw[len(_REF_PREFIX):]}")
+    return review_state.parse_review_ref(f"{review_state.REVIEW_PREFIX}{rest}")
 
 
 def identity(
@@ -314,6 +317,8 @@ def identity(
     from . import review_state
     from .vault import content_hash
 
+    # The id and fingerprint hash the stored spelling, so a decision holds when the scheme changes.
+    target_ref = context_refs.stored(target_ref)
     category = ADVISORY_KIND
     version = content_hash(
         f"{category}\n{target_ref}\n{klass}\n{bucket}\n{signal_version}\n{turn_hash}"

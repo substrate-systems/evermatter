@@ -38,8 +38,10 @@ PROOF_PUBLIC_KEY_ENV = "EXOMEM_CLOUD_PROOF_PUBLIC_KEY"
 ORIGIN_HEADER = "x-exomem-cloud-origin"
 ROUTE_HEADER = "x-exomem-cloud-upload-route"
 TICKET_HEADER = "x-exomem-cloud-upload-ticket"
+# Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
 TOKEN_PREFIX = "exomem-cloud-upload:v1:"
 MAX_TOKEN_CHARS = 8 * 1024
+# Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
 _ORIGIN_AUDIENCE = "exomem-cloud-origin"
 _ROUTE_AUDIENCE = "exomem-cloud-upload-route"
 # A proof covers one forwarded request; a route covers one handoff's 900 seconds.

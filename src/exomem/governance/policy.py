@@ -40,7 +40,7 @@ from typing import Any
 
 import yaml
 
-from .. import held_fs, memory_refs, reserved_paths
+from .. import context_refs, held_fs, memory_refs, reserved_paths
 from ..kbdir import managed_join, managed_root, managed_split_parts
 from . import artifact_census
 from . import store as store_module
@@ -449,6 +449,7 @@ def observe_authoring_snapshot(vault_root: Path) -> AuthoringSnapshot | None:
     ):
         return None
     documents = dict(read.documents)
+    # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
     return AuthoringSnapshot(
         documents=read.documents,
         source_fingerprint=_document_fingerprint(documents),
@@ -790,6 +791,7 @@ def canonical_compiled_bytes(policy: Policy) -> bytes:
 
     if not isinstance(policy, Policy) or policy.empty or policy.blocked:
         raise ValueError("only a complete compiled policy has canonical authority bytes")
+    # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
     value = {
         "schema": "exomem.compiled-policy/v1",
         "fingerprint": policy.fingerprint,
@@ -1104,6 +1106,7 @@ def _clear_guard_generation(
         if marker_present and marker_event_id != expected_pending_event_id:
             return None
     generation = str(probe.get("generation", ""))
+    # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
     return _path_set_digest(
         b"exomem.governance-authoring-guard.v1",
         (str(probe.get("state")), generation, marker_generation, *event_ids),
@@ -1850,6 +1853,7 @@ def compile_prospective(
         return None
 
     current_documents = dict(read.documents)
+    # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
     snapshot = AuthoringSnapshot(
         documents=read.documents,
         source_fingerprint=_document_fingerprint(current_documents),
@@ -1928,7 +1932,7 @@ def _valid_constraint(value: object) -> bool:
     if not text or len(text) > _CONSTRAINT_MAX_CHARS or "\n" in text or "\r" in text:
         return False
     folded = text.casefold()
-    forbidden = ("[[", "]]", "exomem://", ".md", "\\")
+    forbidden = ("[[", "]]", ".md", "\\", *(f"{scheme}://" for scheme in context_refs.SCHEMES))
     # A constraint must not carry a path under the managed root.
     return not any(marker in folded for marker in forbidden) and managed_join("").casefold() not in folded
 
