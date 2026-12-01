@@ -23,6 +23,8 @@ class ProviderRow:
     extractor: str | None
     keeps: str
     fallback: bool
+    #: The page address of one item as `https://host/path/{id}`, so every form of a link shares one saved address.
+    canonical: str | None = None
 
 
 def parse(entries: Sequence[registry.Entry]) -> tuple[ProviderRow, ...]:
@@ -31,7 +33,7 @@ def parse(entries: Sequence[registry.Entry]) -> tuple[ProviderRow, ...]:
     seen: set[str] = set()
     for entry in entries:
         attributes = entry.attributes
-        unknown = set(attributes) - {"extractor", "keeps", "fallback"}
+        unknown = set(attributes) - {"extractor", "keeps", "fallback", "canonical"}
         if unknown:
             raise registry.RegistryError(
                 f"INVALID_LINK_PROVIDER: {entry.key}: remove the attribute {sorted(unknown)[0]}")
@@ -51,7 +53,17 @@ def parse(entries: Sequence[registry.Entry]) -> tuple[ProviderRow, ...]:
                 raise registry.RegistryError(
                     f"INVALID_LINK_PROVIDER: {entry.key}: extractor must be one new non-empty name")
             seen.add(extractor)
-        rows.append(ProviderRow(extractor=extractor, keeps=keeps, fallback=fallback))
+        canonical = attributes.get("canonical")
+        if canonical is not None and (
+            fallback
+            or not isinstance(canonical, str)
+            or not canonical.startswith("https://")
+            or canonical.count("{id}") != 1
+            or any(character in canonical for character in "?#\n ")
+        ):
+            raise registry.RegistryError(
+                f"INVALID_LINK_PROVIDER: {entry.key}: canonical is one https address with a single {{id}}, on an extractor row")
+        rows.append(ProviderRow(extractor=extractor, keeps=keeps, fallback=fallback, canonical=canonical))
     fallbacks = sum(row.fallback for row in rows)
     if fallbacks != 1:
         raise registry.RegistryError(
@@ -71,3 +83,13 @@ def keeps(extractor: str | None) -> str:
         if row.extractor is not None and row.extractor == extractor:
             return row.keeps
     return next(row.keeps for row in rows() if row.fallback)
+
+
+def canonical_url(extractor: str | None, provider_id: str | None) -> str | None:
+    """The one page address that every form of an item's link shares, or None when its row names none."""
+    if not extractor or not provider_id:
+        return None
+    for row in rows():
+        if row.extractor == extractor and row.canonical:
+            return row.canonical.replace("{id}", provider_id)
+    return None
