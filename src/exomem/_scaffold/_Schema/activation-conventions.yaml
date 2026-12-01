@@ -50,6 +50,7 @@
 #     profile_lexical_floor: 8.5                   # a profile page's keyword score that selects it, 0..100
 #     profile_domains_max: 2                       # domains whose profile one turn selects, 1..8
 #     positions_max_chars: 4000                    # recorded positions per turn, 0..8000
+#     records_max_collections: 2                   # Records collections a turn reads rows for, 0..6 (0 = off)
 #   referential:
 #     # Words that make a turn point back at recent work ("continue", "where
 #     # were we") in YOUR language. A turn is referential only when it speaks
@@ -140,7 +141,12 @@ resolution:
 # `positions_max_chars` caps the person's recorded positions that a turn's leads reach
 # (0..8000). A position is served whole when it fits, so the default leaves room for one
 # long position and a short one; the rest are listed as references within the same
-# bound, and 0 turns the block off. Override any of them with `budgets: {stance_max_chars: 2400}`.
+# bound, and 0 turns the block off. The `records` block serves the newest rows of the Records collections that
+# a turn names or routes to: `records_max_chars` caps it (0..8000), `records_max_collections` is how many
+# collections it reads rows for, the rest getting a header and the call (0..6; 0 turns the block off),
+# `records_rows` is how many newest rows each entry shows (1..10), `records_deadline_ms` bounds the
+# wall-clock time of the whole read (50..2000), and `records_scan_rows` is the largest collection it reads
+# without an index on the order field (0..2000). Override any of them with `budgets: {stance_max_chars: 2400}`.
 budgets:
   stance_max_chars: 1600
   skills_max_chars: 3500
@@ -155,6 +161,11 @@ budgets:
   profile_lexical_floor: 8.5
   profile_domains_max: 2
   positions_max_chars: 3000
+  records_max_chars: 2000
+  records_max_collections: 3
+  records_rows: 5
+  records_deadline_ms: 400
+  records_scan_rows: 200
 
 # The shipped referential seed: what makes a turn point back at recent work.
 # A cue is matched on whole words, never inside a longer one. The filler
