@@ -137,7 +137,7 @@ after activation, use `search_memory` and then `read_page` on selected refs.
 ## Refresh within a turn
 
 Refresh with `trigger="task_refresh"` only when new evidence or a task change makes held context
-incomplete. Keep the human `turn` verbatim and put the task in `conversation.focus`
+incomplete. Keep `turn` as the person's request and put the task in `conversation.focus`
 ([engagement](engagement.md#passing-the-conversation-to-activation) gives the bounds). The packet
 follows that focus, and `intent_resolution` qualifies the human request separately. A focus is your
 cue: an ambiguous human referent stays ambiguous until you have evidence for a visible choice.

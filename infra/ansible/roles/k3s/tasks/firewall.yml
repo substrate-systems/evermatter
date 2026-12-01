@@ -6,6 +6,9 @@
 # filter on it. Every rule carries k3s_firewall_comment, and every run prunes
 # commented rules whose source is no longer a peer, so the set converges to
 # k3s_firewall_peer_ips (the inventory, or the inventory minus a removed node).
+# Flannel's port follows the backend (encrypt-cloud-pod-traffic D3), and the
+# prune closes the other backend's port: with wireguard-native, no rule admits
+# VXLAN's 8472.
 # Each rule names the interface its peer arrives on (k3s_peer_interfaces): the
 # private interface, or WireGuard for a peer outside the Hetzner network.
 - name: Read the inter-node rules this role added earlier
@@ -17,7 +20,9 @@
   register: k3s_firewall_added
   changed_when: false
 
-- name: Find inter-node rules whose source is no longer a peer
+# Flannel's is the only UDP rule the role adds here, so a commented UDP rule on
+# another port belongs to a backend or a port no longer in use.
+- name: Find inter-node rules that no longer apply
   ansible.builtin.set_fact:
     k3s_firewall_stale: >-
       {%- set stale = [] -%}
@@ -28,7 +33,8 @@
         {%- set parsed = found[0] if found else none -%}
         {%- if parsed and (parsed[1] not in k3s_firewall_peer_ips
               or parsed[0] != k3s_peer_interfaces.get(parsed[1])
-              or (parsed[2] == '6443' and k3s_node_role != 'server')) -%}
+              or (parsed[2] == '6443' and k3s_node_role != 'server')
+              or (parsed[3] == 'udp' and parsed[2] != k3s_flannel_port | string)) -%}
           {%- set _ = stale.append({'interface': parsed[0], 'src': parsed[1],
                                     'port': parsed[2], 'proto': parsed[3]}) -%}
         {%- endif -%}
@@ -36,7 +42,7 @@
       {{ stale }}
   changed_when: false
 
-- name: Revoke inter-node rules for former peers
+- name: Revoke inter-node rules that no longer apply
   community.general.ufw:
     rule: allow
     direction: in
@@ -48,13 +54,13 @@
     delete: true
   loop: "{{ k3s_firewall_stale }}"
 
-- name: Admit Flannel VXLAN from the other K3s nodes
+- name: Admit the flannel backend from the other K3s nodes
   community.general.ufw:
     rule: allow
     direction: in
     interface: "{{ k3s_peer_interfaces[item] }}"
     src: "{{ item }}"
-    port: "8472"
+    port: "{{ k3s_flannel_port | string }}"
     proto: udp
     comment: "{{ k3s_firewall_comment }}"
   loop: "{{ k3s_firewall_peer_ips }}"

@@ -2,7 +2,7 @@
 name: evermatter-continue
 description: 'Resume earlier work from Evermatter: what was being done, what was decided and what comes next. Use when the user says continue, pick this back up, where were we, or asks what they were doing on a project or topic.'
 metadata:
-  skill_contract: 34093eaed15067df98ff2dbf9b56ed6f661dbb4ee56fdff2430c437b6a6baa50
+  skill_contract: 4ddfc44b6738cb52d3d10282c247f8664231ddd854a8781063b7739f35691130
   version: "0.2.0"
 ---
 
@@ -22,7 +22,7 @@ Resume prior context from memory, not from guesses about the chat history.
 The user asks to continue, resume or pick up a project, to recover prior state, or what they were doing on a topic.
 
 ## Workflow
-1. Call `recall_context(turn=<the user's message verbatim>)` unless this conversation already holds context for the subject. Follow its `next_action`. Check the `skills` that `recall_context` returned for an owner skill that covers this task. If one does, read it with `read_page` and follow its method through the steps below: it decides what to look at and where it goes.
+1. Call `recall_context(turn=<the request>)` unless this conversation already holds context for the subject. Follow its `next_action`. Check the `skills` that `recall_context` returned for an owner skill that covers this task. If one does, read it with `read_page` and follow its method through the steps below: it decides what to look at and where it goes.
 2. For a subject the packet does not cover, call `search_memory(query=..., detail="compact")`; use `search_memory(query=..., deep=true)` when several pages matter and the state needs synthesis.
 3. Read the pages that the packet or the hits point to with `read_page`, only where an excerpt is not enough.
 4. When the packet names an episode key (`ep-...`), read it with `inspect_memory(operation="episodes.inspect", arguments={"episode": "<ep- key>"})`; an episode is what the previous session decided and left open. Without a key, `search_memory` finds recorded recaps among the Sources; no other episode operation looks one up.

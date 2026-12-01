@@ -412,8 +412,10 @@ script reads that service's vault from the unit's own environment, never from th
 checkout's `.env`, and refuses to continue when the unit names none: pass `--vault`
 then. For a unit that is not the default one, `--cli-sync auto` leaves the uv-tool
 CLI alone, and the managed-install manifest keeps naming the service it already
-names. A CLI sync keeps an operator-owned launcher (a regular file where uv would
-put its symlink) in uv's bin directory.
+names. A CLI sync installs the CLI's entry points into
+`${XDG_DATA_HOME:-~/.local/share}/evermatter/cli-bin` and links them into uv's bin
+directory. It keeps an operator-owned launcher there (a regular file where uv would
+put its symlink), so a later uv reinstall or uninstall never deletes that launcher.
 
 ### Windows upgrade: legacy idempotency runtime DACL
 

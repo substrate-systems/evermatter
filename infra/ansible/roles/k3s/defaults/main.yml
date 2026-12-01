@@ -39,19 +39,55 @@ k3s_kubelet_args:
 k3s_cloud_network_mtu: 1450
 k3s_vswitch_mtu: 1400
 k3s_wireguard_mtu: 1420
-# Flannel's VXLAN packets must fit the smallest link in use (task 6.5). Unset,
-# flannel takes its interface's MTU, so a Cloud node sends 1450-byte packets
-# that a vSwitch or WireGuard link drops; validate.yml refuses a dedicated host
-# until it is set. Setting it recreates flannel.1 on every node, which stops
-# and starts K3s, so the rollout is the reviewed commit that sets it, run in an
-# operator window (docs/runbooks/cloud-dedicated-host.md). Never unset it once
-# set: a plain restart keeps flannel.1 at the old MTU. Undo by setting the Cloud
-# network's 1450, which is what flannel derives when unset.
+# Flannel's packets between nodes must fit the smallest link in use (task 6.5).
+# Unset, flannel takes its interface's MTU, so a Cloud node sends 1450-byte
+# packets that a vSwitch or WireGuard link drops; validate.yml refuses a
+# dedicated host until it is set. Setting it recreates the flannel device on
+# every node, which stops and starts K3s, so the rollout is the reviewed commit
+# that sets it, run in an operator window (docs/runbooks/cloud-dedicated-host.md).
+# Never unset it once set: a plain restart keeps flannel.1 at the old MTU. Undo
+# by setting the Cloud network's 1450, which is what flannel derives when unset.
 k3s_flannel_mtu: null
-# flannel.1 and every pod run below k3s_flannel_mtu by VXLAN's overhead, which
-# flannel fixes at 50 bytes (encapOverhead in its vxlan backend).
-k3s_flannel_pod_mtu: "{{ k3s_flannel_mtu | int - 50 }}"
+# The flannel backend that carries pod traffic between nodes
+# (encrypt-cloud-pod-traffic D1): vxlan sends it in the clear on the private
+# link, wireguard-native encrypts it. A change recreates the flannel device on
+# every node, as a new MTU does, so the switch is the reviewed commit that sets
+# wireguard-native, run in an operator window (the same runbook). Roll back by
+# setting vxlan again with k3s_flannel_mtu kept.
+k3s_flannel_backend: vxlan
+# Flannel's own WireGuard port. Not flannel's default 51820, which is
+# k3s_wireguard_port on a host that joins over the private-link WireGuard.
+k3s_flannel_wireguard_port: 51830
+# What flannel fixes for each backend the role supports: the Type its
+# configuration names, its device, the UDP port that carries it between nodes,
+# and the bytes it adds to each packet (encapOverhead in flannel's vxlan
+# backend, overhead in its wireguard backend). A closed set: K3s's flannel
+# backends, less the two that need no device.
+k3s_flannel_backends:
+  vxlan: {type: vxlan, device: flannel.1, port: 8472, overhead: 50}
+  wireguard-native:
+    type: wireguard
+    device: flannel-wg
+    port: "{{ k3s_flannel_wireguard_port }}"
+    overhead: 80
+k3s_flannel_device: "{{ k3s_flannel_backends[k3s_flannel_backend].device }}"
+k3s_flannel_port: "{{ k3s_flannel_backends[k3s_flannel_backend].port | int }}"
+# The devices of the backends not in use. One left behind keeps its routes to
+# every other node's pods, which win over the device in use.
+k3s_flannel_other_devices: >-
+  {{ k3s_flannel_backends | dict2items | rejectattr('key', 'equalto', k3s_flannel_backend)
+     | map(attribute='value.device') | list }}
+# The flannel device and every pod run below k3s_flannel_mtu by the backend's overhead.
+k3s_flannel_pod_mtu: "{{ k3s_flannel_mtu | int - k3s_flannel_backends[k3s_flannel_backend].overhead }}"
 k3s_flannel_conf_path: /etc/rancher/k3s/flannel-net-conf.json
+# The probe that loads the kernel module flannel's WireGuard device needs
+# (tasks/flannel_backend.yml). The contract test points it at a stand-in.
+k3s_flannel_wireguard_modprobe: [/usr/sbin/modprobe, wireguard]
+# The longest life of a certificate that the CSR API signs
+# (make-cloud-cells-operator-resistant, amendment 2026-11-22: 1h). Empty keeps
+# Kubernetes' one year and adds nothing to the server configuration. Setting it
+# restarts the server, so it is set in the backend window's commit.
+k3s_cluster_signing_duration: ""
 # The pod network: K3s's own default. The server's cluster-cidr and the flannel
 # configuration both render it, and only with k3s_flannel_mtu, so that adding
 # it restarts no server outside the MTU rollout.

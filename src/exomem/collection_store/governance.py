@@ -763,25 +763,25 @@ def _subject_batches(cursor, batch_size, record_visits):
 
 
 def iter_subjects(conn: sqlite3.Connection, cid: str, logical_vault_id: str, *, identity=None,
-                  view_path=None, row_key=None, row_ids=None, held_ids=None, include_held=True, batch_size=128,
-                  query_order=False, retained=False, record_visits=None) -> Iterator[CanonicalSubject]:
-    """Stream canonical metadata; a row key or a set of row ids selects no manifest or held candidate.
+                  view_path=None, row_key=None, row_ids=None, item_keys=None, held_ids=None, include_held=True,
+                  batch_size=128, query_order=False, retained=False, record_visits=None) -> Iterator[CanonicalSubject]:
+    """Stream canonical metadata; a row key, a set of row ids or a set of item keys selects no manifest or held candidate.
 
-    ``row_ids`` selects the rows of a set from one statement, so a reader that decides many known rows
-    reads their subjects once instead of once a row.
+    ``row_ids`` and ``item_keys`` select the rows of a set from one statement, so a reader that decides
+    many known rows reads their subjects once instead of once a row.
     ``held_ids`` selects only the named held candidates.
     ``retained`` also yields a retracted row, which only a reader that judges that row's history or holds
     may ask for; every other caller sees the current rows of the ``items`` view.
     """
     if type(batch_size) is not int or not 1 <= batch_size <= 128:
         raise ValueError("canonical subject batches must contain 1 to 128 rows")
-    if sum(selector is not None for selector in (identity, view_path, row_key, row_ids, held_ids)) > 1:
+    if sum(selector is not None for selector in (identity, view_path, row_key, row_ids, item_keys, held_ids)) > 1:
         raise ValueError("canonical subject lookup must have one selector")
 
     contract = subject_factory(conn, cid, logical_vault_id)
     (path, source_path, layout, view_mode, manifest_meta, declared, make,
      metadata, version, content_hash) = contract
-    if identity in (None, path) and row_key is None and row_ids is None and held_ids is None:
+    if identity in (None, path) and row_key is None and row_ids is None and item_keys is None and held_ids is None:
         yield make(path, None, path, "collection", metadata, version, content_hash, "manifest")
     item_key = identity.rsplit("/", 1)[-1] if identity and identity.startswith(f"exomem://{declared.item_type}/{cid}/") else None
     held_key = identity.rsplit("/", 1)[-1] if identity and identity.startswith(f"exomem://collection-held/{cid}/") else None
@@ -796,6 +796,8 @@ def iter_subjects(conn: sqlite3.Connection, cid: str, logical_vault_id: str, *, 
         item_filter, item_args = " AND item_key=?", (row_key,)
     elif row_ids is not None:
         item_filter, item_args = " AND row_id IN (SELECT value FROM json_each(?))", (json.dumps(list(row_ids)),)
+    elif item_keys is not None:
+        item_filter, item_args = " AND item_key IN (SELECT value FROM json_each(?))", (json.dumps(list(item_keys)),)
     if held_ids is not None:
         held_filter, held_args = " AND held_id IN (SELECT value FROM json_each(?))", (json.dumps(held_ids),)
     else:
@@ -810,7 +812,7 @@ def iter_subjects(conn: sqlite3.Connection, cid: str, logical_vault_id: str, *, 
             for batch in _subject_batches(cursor, batch_size, record_visits):
                 for row in batch:
                     yield _row_subject(cid, contract, row)
-    if not include_held or row_key is not None or row_ids is not None:
+    if not include_held or row_key is not None or row_ids is not None or item_keys is not None:
         return
     # Legacy summary corrections have no persisted floor; canonical source ownership supplies the same held basis.
     with closing(conn.execute(
@@ -2959,6 +2961,82 @@ class OperationAuthorization:
             return projection.level >= 6
         return self._allows_path_metadata(path, content_sha256)
 
+    def allows_files(self, paths: Iterable[str]) -> dict[str, bool]:
+        """`allows_file` for each of `paths`, deciding together the simple pages that stored facts prove (store D13).
+
+        Such a page takes its scopes from one keyed read for every `KEYS_PER_QUERY` pages, and the policy decides each
+        scope set once. Every other path takes `allows_file`, and so does every path under an authorization session or
+        outside a store request. Each answer is the one `allows_file` gives in this operation.
+        """
+        from ..query_engine import runtime
+
+        wanted = list(dict.fromkeys(paths))
+        found = self._allows_simple_pages(wanted)
+        deadline = runtime.current_deadline()
+        answers: dict[str, bool] = {}
+        for path in wanted:
+            if path not in found:
+                # Each page decided alone spends the read's budget, as a batch of simple pages does.
+                if deadline is not None and (expired := deadline.expired()) is not None:
+                    raise runtime.records_refusal(expired, deadline)
+                found[path] = self.allows_file(path)
+            answers[path] = found[path]
+        return answers
+
+    def _allows_simple_pages(self, paths: list[str]) -> dict[str, bool]:
+        # Debt: `egress._stored_admission_many` batches the same facts without the access-exclusion floor or this
+        # operation's `file_decisions`; one decider should serve both (record-value-timeline D8).
+        """`allows_file`'s answer for each of `paths` that the request's stored facts prove a simple page."""
+        from ..cli_ops import OpError
+        from ..governance import page_admission
+        from ..query_engine import runtime
+        from ..vault_store import read as store_read
+        from . import ownership
+
+        # A session grant binds to each page's bytes, and the facts describe only a store request's pinned snapshot.
+        if self.authority is not None or store_read.request_memo(self.root) is None:
+            return {}
+        try:
+            # `allows_file` reads the ownership proof for every path, so its failure is every path's.
+            self.projection_ownership()
+        except (*_PROJECTION_RELEASE_ERRORS, OpError):
+            return {}
+        admit = connector_boundary.scopes_filter(self.root, self.who)
+        # A RAW marking or a collection's placement decides more than a page's scopes, so `allows_file` decides those.
+        plain = [path for path in paths if not raw_protection.marked(path) and not ownership.relevant(path)]
+        deadline = runtime.current_deadline()
+        answers: dict[str, bool] = {}
+        for start in range(0, len(plain), store_read.KEYS_PER_QUERY):
+            if deadline is not None and (expired := deadline.expired()) is not None:
+                raise runtime.records_refusal(expired, deadline)
+            chunk = plain[start:start + store_read.KEYS_PER_QUERY]
+            for path, scopes in page_admission.scopes_many(self.root, chunk, self.policy).items():
+                if not admit(path, scopes):
+                    answers[path] = False
+                    continue
+                decision = self.file_decisions.get(path)
+                if decision is None:
+                    decision = self.file_decisions[path] = (
+                        self._scope_decision(scopes) if self._floors_admit(path) else Decision(0))
+                answers[path] = decision.level >= 6
+        return answers
+
+    def _floors_admit(self, path: str) -> bool:
+        """The read floors of a file that no collection places: a readable snapshot, policy, access file and caller,
+        and no access exclusion or tombstone over `path`."""
+        return not (self.failed or self.policy.blocked or self.access_blocked
+                    or (not self.who.resolved and not self.policy.empty)
+                    or not content_available(path, None, self.access, self.access_blocked, self.tombstones))
+
+    def _scope_decision(self, scopes: frozenset[str]) -> Decision:
+        """The lattice's answer for a file in `scopes` that no session grant names, decided once per scope set."""
+        decision = self.scope_decisions.get(scopes)
+        if decision is None:
+            decision = self.scope_decisions[scopes] = decide(
+                scopes, audience=self.who.audience_id, purpose=self.purpose, policy=self.policy,
+                active_grants=list(self.policy.grants))
+        return decision
+
     def allows_history_path(self, path: str) -> bool:
         """Gate audit topology, not file bytes, including deleted legacy paths."""
         from ..governance import raw_protection
@@ -2969,6 +3047,14 @@ class OperationAuthorization:
         if targets:
             return all(self.decision(subject).level >= 6 for subject in targets)
         return self._allows_path_metadata(path)
+
+    def _page_present(self, path: str) -> bool:
+        """Whether `path` names a page that exists; a path that cannot be checked counts as present, so its bytes decide."""
+        try:
+            vault.resolve_under_vault(self.root, path, must_exist=True, must_be_file=True)
+        except vault.VaultPathError as error:
+            return error.code != "NOT_FOUND"
+        return True
 
     def _allows_path_metadata(
         self, path: str, content_sha256: str | Callable[[], str] | None = None, *, metadata=None,
@@ -2987,20 +3073,23 @@ class OperationAuthorization:
             return self.file_decisions[key].level >= 6
         decision = Decision(0)
         try:
-            if (self.failed or self.policy.blocked or self.access_blocked
-                    or (not self.who.resolved and not self.policy.empty)
-                    or not content_available(path, None, self.access, self.access_blocked, self.tombstones)):
+            if not self._floors_admit(path):
                 return False
             # A renderer supplies canonical metadata; otherwise the path places the file when it can.
             if metadata is not None:
                 scope_ids = membership.evaluate_metadata(metadata, self.policy)
             else:
-                outcome = membership.evaluate_path_only(self.root, path, self.policy)
-                if outcome.state == "classified":
+                # A Markdown page's tags, type, identity and container claim are in its bytes, so under a policy
+                # with scopes its bytes decide below, exactly as a page read does. Other files, and a deleted
+                # page whose history only its path can place, keep the path placement.
+                markdown = (egress._is_markdown_path(path) and not self.policy.empty and bool(self.policy.scopes)
+                            and self._page_present(path))
+                outcome = None if markdown else membership.evaluate_path_only(self.root, path, self.policy)
+                if outcome is not None and outcome.state == "classified":
                     scope_ids = outcome.require_classified()
                 else:
-                    # A scope that selects by page metadata places a Markdown page as a read of it does,
-                    # from its own bytes; anything else it cannot place stays withheld. A caller's proof
+                    # A Markdown page is placed as a read of it places it, from its own bytes; anything else
+                    # that the path cannot place stays withheld. A caller's proof
                     # must name the bytes classified here, or the caller would use other bytes.
                     found = egress.page_scopes(self.root, path, self.policy)
                     if found is None:
@@ -3042,12 +3131,7 @@ class OperationAuthorization:
                                                   grant.audience, grant.ceiling)
                               for identity, grant in matched if identity == path and current[0] in grant.membership)
             if len(grants) == len(self.policy.grants):
-                scopes = frozenset(scope_ids)
-                decision = self.scope_decisions.get(scopes)
-                if decision is None:
-                    decision = self.scope_decisions[scopes] = decide(
-                        scopes, audience=self.who.audience_id, purpose=self.purpose, policy=self.policy,
-                        active_grants=grants)
+                decision = self._scope_decision(frozenset(scope_ids))
             else:
                 decision = decide(scope_ids, audience=self.who.audience_id, purpose=self.purpose,
                                   policy=self.policy, active_grants=grants)

@@ -26,6 +26,7 @@ old blocking boot, the rollback lever for deployments.
 
 from __future__ import annotations
 
+import gc
 import logging
 import os
 import threading
@@ -448,10 +449,24 @@ def warm_method_unit_statistics(vault_root: Path, *, deadline: float) -> None:
     log.info("method-unit statistics warm: %s (%.1f s)", outcome, time.monotonic() - began)
 
 
+def _settle_heap() -> None:
+    """Collect what the warm-up discarded, then freeze what it keeps out of later collections.
+
+    A warm-up leaves its memos resident for the life of the process. Without this, the young
+    collections of the first request escalate into a full collection that walks all of them, a
+    pause that can take a whole interactive budget. Frozen objects are still freed when their last
+    reference goes; only a cycle among them waits for an unfreeze, as with the startup freeze in
+    `server.run`.
+    """
+    gc.collect()
+    gc.freeze()
+
+
 def warm_store_reads(vault_root: Path) -> None:
     """Fill what a store-mode vault's first restricted read would fill: the ownership of every
-    stored page, the scope set of every page with simple selector facts under the live policy, and
-    the name groups of the recall resolver. Reads only.
+    stored page, the scope set of every page with simple selector facts under the live policy, the
+    name groups of the recall resolver and the pending-write coverage. Reads only. It ends by
+    settling the heap, so the first read does not pay a full collection of what the pass left.
 
     Each is a process-wide memo keyed by its whole input, so a commit or a policy change drops what
     it changes, and a request that runs meanwhile reads the same answers, only faster. Each batch is
@@ -459,7 +474,7 @@ def warm_store_reads(vault_root: Path) -> None:
     no request queues behind this step; a stop from `foreground_priority` ends it between them. A
     vault that reads files has nothing here.
     """
-    from . import epistemic_graph, find
+    from . import epistemic_graph, find, freshness
     from .governance import page_admission
     from .governance import policy as policy_module
     from .vault_store import mode, read
@@ -482,7 +497,14 @@ def warm_store_reads(vault_root: Path) -> None:
             epistemic_graph.warm_homonyms(root, foreground_priority.yield_to_foreground)
         except find.RetrievalIndexWarming:
             # No recall resolver yet: the first restricted read groups the names itself, as now.
-            return
+            pass
+        foreground_priority.yield_to_foreground()
+        # Every recall read proves the pending-write coverage first; its first proof opens the
+        # lease manager and the coordination state, so the warm-up takes that one-time cost.
+        freshness.recall_pending_coverage(root)
+        foreground_priority.yield_to_foreground()
+        # The first read after this pass would otherwise pay the full collection that walks its memos.
+        _settle_heap()
 
 
 def prove_store_retrieval(vault_root: Path) -> bool:
@@ -830,6 +852,8 @@ def warm_all(vault_root: Path) -> dict[str, float]:
             "method_units",
             lambda: warm_method_unit_statistics(vault_root, deadline=time.monotonic() + cold_start_budget()),
         )
+        # The steps after the store reads leave caches of their own for the first request to walk.
+        _settle_heap()
     if carried:
         log.info("warm complete: %s carried_from_standby=%s", durations, sorted(carried))
     else:
