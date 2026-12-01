@@ -27,13 +27,17 @@ log = logging.getLogger(__name__)
 
 # Cached negative rows must rebuild when frontmatter recognition changes.
 SCHEMA_VERSION = 6
-# The two keys a note's identity may sit under. A closed pair that the rename of stored identifiers fixes, not vocabulary.
-IDENTITY_KEYS = ("exomem_id", "evermatter_id")  # nosemgrep: ep-word-set -- closed pair fixed by the rename-stored-identifiers-to-evermatter spec
-# The key the one writer emits. The next release of that rename moves this to "evermatter_id"; no reader changes then.
+# The two keys a note's identity may sit under. A closed pair that the rename of stored
+# identifiers fixes, not vocabulary.
+# nosemgrep: ep-word-set -- closed pair fixed by the rename-stored-identifiers-to-evermatter spec
+IDENTITY_KEYS = ("exomem_id", "evermatter_id")
+# The key the one writer emits. The next release of that rename moves this to
+# "evermatter_id"; no reader changes then.
 ID_FIELD = IDENTITY_KEYS[0]
 # The prefix of a memory reference in each scheme a reference may carry, the emitted scheme first.
 REF_PREFIXES = tuple(f"{scheme}://memory/" for scheme in context_refs.SCHEMES)
-# The prefix every emitted memory reference carries: it follows `context_refs.SCHEME`, which the next release flips.
+# The prefix every emitted memory reference carries: it follows `context_refs.SCHEME`,
+# which the next release flips.
 REF_PREFIX = REF_PREFIXES[0]
 _REFERENCE_REBUILD_LOCK = threading.Lock()
 
@@ -110,7 +114,7 @@ def normalize_id(value: object) -> str | None:
 
 
 def memory_ref(identity: str) -> str:
-    """The one emitter of a memory reference: the scheme this release writes, then the normalized id."""
+    """The one emitter of a memory reference: the scheme this release writes, then the id."""
     normalized = normalize_id(identity)
     if normalized is None:
         raise ValueError(f"invalid memory id: {identity!r}")
@@ -118,7 +122,7 @@ def memory_ref(identity: str) -> str:
 
 
 def ref_prefix_of(value: object) -> str | None:
-    """The scheme prefix a reference starts with, in either scheme and any letter case; else None."""
+    """The scheme prefix a reference starts with, in either scheme and any case; else None."""
     lowered = str(value or "").strip().lower()
     return next((prefix for prefix in REF_PREFIXES if lowered.startswith(prefix)), None)
 
@@ -137,7 +141,7 @@ def parse_memory_ref(value: str) -> str | None:
 
 
 def is_canonical_ref(value: object) -> bool:
-    """Whether `value` is a memory ref in either scheme with its id normalized and nothing around it."""
+    """Whether `value` is a memory ref in either scheme, id normalized, nothing around it."""
     if not isinstance(value, str):
         return False
     identity = parse_memory_ref(value)
@@ -145,14 +149,14 @@ def is_canonical_ref(value: object) -> bool:
 
 
 def canonical_memory_ref(value: str) -> str:
-    """`value` unchanged when it is already a canonical memory ref in either scheme; a ValueError otherwise."""
+    """`value` unchanged when it is a canonical memory ref in either scheme; else a ValueError."""
     if not is_canonical_ref(value):
         raise ValueError("memory_ref_not_canonical")
     return value
 
 
 def names_reference(value: object) -> bool:
-    """Whether `value` is a product reference URL rather than a title or a path: any scheme this release reads."""
+    """Whether `value` is a product reference URL, not a title or a path, in any scheme read."""
     lowered = str(value or "").strip().lower()
     return lowered.startswith(tuple(f"{scheme}://" for scheme in context_refs.SCHEMES))
 
@@ -173,7 +177,7 @@ class NoteIdentity:
 
     @property
     def invalid(self) -> bool:
-        """Whether the note names an identity that cannot be used: a malformed value or a conflict."""
+        """Whether the note names an unusable identity: a malformed value or a conflict."""
         return self.status in ("malformed", "conflict")
 
     @property
@@ -188,7 +192,7 @@ class NoteIdentity:
 
 
 def read_identity(frontmatter: Mapping[str, Any] | None) -> NoteIdentity:
-    """The one reader of a note's identity: either key, with two different values an integrity error.
+    """The one reader of a note's identity: either key; two different values are an integrity error.
 
     Both keys with the same value are one identity. Both keys with different values give status
     ``conflict`` and no id, so no caller resolves or indexes either value.
@@ -204,7 +208,9 @@ def read_identity(frontmatter: Mapping[str, Any] | None) -> NoteIdentity:
         same = (
             normalized[0] == normalized[1]
             if normalized[0] is not None and normalized[1] is not None
-            else normalized[0] is None and normalized[1] is None and texts[0].strip() == texts[1].strip()
+            else normalized[0] is None
+            and normalized[1] is None
+            and texts[0].strip() == texts[1].strip()
         )
         if not same:
             both = ", ".join(f"{key}: {text}" for (key, _), text in zip(held, texts, strict=True))
@@ -215,7 +221,7 @@ def read_identity(frontmatter: Mapping[str, Any] | None) -> NoteIdentity:
 
 
 def identity_entry(identity: str) -> tuple[str, str]:
-    """The one writer of a note's identity: the frontmatter key and value to write, never both keys."""
+    """The one writer of a note's identity: the frontmatter key and value, never both keys."""
     return ID_FIELD, identity
 
 
@@ -1574,7 +1580,11 @@ def _pages_without_id(
             held = read_identity(fm)
             if held.present:
                 if held.invalid:
-                    reason = "conflicting identity keys" if held.status == "conflict" else "malformed identity"
+                    reason = (
+                        "conflicting identity keys"
+                        if held.status == "conflict"
+                        else "malformed identity"
+                    )
                     skipped.append({"path": rel, "reason": reason})
                 continue
             reason = access.writable_reason(vault_root, rel)
