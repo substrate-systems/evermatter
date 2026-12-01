@@ -1,4 +1,6 @@
 import json
+import threading
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -362,6 +364,39 @@ def test_one_notice_is_projected_on_compact_and_replay(tmp_path):
     assert compact["vocabulary_advisory"]["ref"].startswith("exomem://review/vocabulary/")
     assert len(json.dumps(compact["vocabulary_advisory"]).encode()) <= 1024
     assert str(tmp_path) not in json.dumps(compact)
+
+
+def test_a_held_reserved_state_boundary_never_delays_the_reply(tmp_path, monkeypatch):
+    """The advice is optional. A scan holding the review state costs the advice, not the reply's wait."""
+    from test_vocabulary_projection import fixture_graph
+
+    from exomem import vocabulary_delivery
+
+    path, _ = fixture_graph(tmp_path)
+    manager = writer_lease.active_manager()
+    # What the service sets to tens of seconds: the wait a held boundary used to cost this reply.
+    monkeypatch.setattr(manager, "_mutation_timeout_seconds", 4.0)
+    holding, release = threading.Event(), threading.Event()
+
+    def scan() -> None:
+        with manager.reserved_identity_guard(tmp_path, domains={"review-state"}, exclusive=True):
+            holding.set()
+            release.wait(timeout=30)
+
+    holder = threading.Thread(target=scan)
+    holder.start()
+    try:
+        assert holding.wait(timeout=10)
+        with library_scope():
+            started = time.monotonic()
+            result = vocabulary_delivery.after_commit(tmp_path, terminal(path))
+            waited = time.monotonic() - started
+    finally:
+        release.set()
+        holder.join(timeout=30)
+    assert waited < 1.0
+    assert result["state"] == "committed" and result["leaf_result"] == {"path": path}
+    assert "vocabulary_advisory" not in result
 
 
 def test_cached_notice_obeys_current_disclosure(tmp_path, monkeypatch):

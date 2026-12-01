@@ -17,6 +17,7 @@ from . import (
     deferred_index,
     envelope,
     foreground_priority,
+    mutation_lock,
     mutation_terminal,
     tag_variants,
     topic_carrier_considerations,
@@ -152,16 +153,18 @@ def _tag_advisory(vault_root: Path, path: str) -> dict[str, Any] | None:
 @call_spans.timed("delivery.vocabulary_after_commit")
 def after_commit(vault_root: Path, result: Any) -> Any:
     """Preserve the canonical terminal even if any optional-guidance step fails."""
-    guided = _after_commit(vault_root, result)
-    if guided is not result:
-        # Early exits (not a committed write, no page path, or an off envelope)
-        # carry no tag guidance either.
-        leaf = result.get("leaf_result")
-        path = deferred_index._safe_markdown_rel_path(leaf.get("path"))
-        # A tag variant outranks a carrier: the carrier fills the slot only when the tag notice left it free.
-        guided = _with_tag_advisory(guided, _tag_advisory(vault_root, path))
-        guided = _with_carrier_advisory(vault_root, guided, path)
-    return guided
+    # The reply waits on this advice, so a held reserved-state boundary costs the advice, never the wait.
+    with mutation_lock.never_waiting():
+        guided = _after_commit(vault_root, result)
+        if guided is not result:
+            # Early exits (not a committed write, no page path, or an off envelope)
+            # carry no tag guidance either.
+            leaf = result.get("leaf_result")
+            path = deferred_index._safe_markdown_rel_path(leaf.get("path"))
+            # A tag variant outranks a carrier: the carrier fills the slot only when the tag notice left it free.
+            guided = _with_tag_advisory(guided, _tag_advisory(vault_root, path))
+            guided = _with_carrier_advisory(vault_root, guided, path)
+        return guided
 
 
 def _after_commit(vault_root: Path, result: Any) -> Any:

@@ -410,6 +410,21 @@ def bound_to(seconds: float | None) -> Iterator[RequestBudget]:
         yield current()
 
 
+@contextmanager
+def window(seconds: float) -> Iterator[RequestBudget]:
+    """Run under a budget of `seconds` from now, whatever the call has left of its own.
+
+    For a step that a write must finish before it can commit, such as a relationship proof. Under
+    `bound_to` a call deadline that the earlier stages already spent leaves such a step nothing, so
+    it refuses at once and discards the preparation before it. The call's own deadline still decides
+    whether the commit may start (`commit_may_start`); this step bounds only its own wait.
+    """
+    parent = current() or RequestBudget(seconds=budget_seconds())
+    now = time.monotonic()
+    with _running_until(parent, now + max(0.0, seconds), now):
+        yield current()
+
+
 class ReadBudgetExhausted(BaseException):
     """Stop owned read work without converting interruption into a fallback scan."""
 

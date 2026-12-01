@@ -349,6 +349,26 @@ def absorbing_busy() -> Iterator[None]:
         _ABSORBING_BUSY.reset(token)
 
 
+# True while optional work runs that a held boundary may cost but never delay: every hold in the
+# window is one try, and a busy boundary raises `_Contended` with no wait and no refusal.
+_NEVER_WAITING: ContextVar[bool] = ContextVar("exomem_never_waiting", default=False)
+
+
+@contextmanager
+def never_waiting() -> Iterator[None]:
+    """Run optional work whose holds each try once instead of waiting for a held boundary.
+
+    A reply's optional guidance would otherwise wait out `EXOMEM_MUTATION_TIMEOUT` per hold, then
+    log a refusal that no client saw. The work that meets a busy boundary raises `_Contended`, which
+    its own optional-failure handling absorbs.
+    """
+    token = _NEVER_WAITING.set(True)
+    try:
+        yield
+    finally:
+        _NEVER_WAITING.reset(token)
+
+
 #: Called once after THIS thread acquires a vault mutation boundary at depth
 #: 0->1 (`on_boundary_acquired`). For a keyed write whose queue turn ends the
 #: moment its attempt holds the boundary, not when its command returns: the
@@ -2704,6 +2724,8 @@ class VaultMutationCoordinator:
         timeout = self.timeout_seconds if timeout_seconds is None else timeout_seconds
         if timeout < 0:
             raise ValueError("mutation lock timeout must be non-negative")
+        if _NEVER_WAITING.get():
+            timeout, probe = 0.0, True
         wait_start = time.monotonic()
         # Clear any prior hold's timing so a mutation that fails BEFORE
         # acquiring can never journal a previous mutation's wait/hold values.
