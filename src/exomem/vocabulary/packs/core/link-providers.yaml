@@ -1,0 +1,18 @@
+schema_version: 1
+registry: link-providers
+# What `evermatter save <link>` keeps for each provider. `extractor` is the resolver's own
+# extractor key; `keeps` is `original` (download the media) or `link` (save the link and the
+# person's note only); exactly one row sets `fallback: true` and covers every other link.
+# The command reads this pack as shipped; a vault overlay changes nothing.
+entries:
+  membership-platform:
+    label: Membership platform
+    description: >-
+      Creators' posts for paying members. The platform's terms license a member to view a creation
+      for private, personal, non-commercial use and say nothing on a private archive copy, so
+      keeping the original is the vault owner's decision.
+    attributes: {extractor: Patreon, keeps: original}
+  other-links:
+    label: Any other link
+    description: Keeps the link and the person's note, and downloads nothing.
+    attributes: {keeps: link, fallback: true}

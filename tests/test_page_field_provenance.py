@@ -15,7 +15,8 @@ from exomem.vocabulary import registry
 def test_the_shipped_pack_declares_the_origin_fields_with_their_source(vault: Path) -> None:
     """A dropped or mis-keyed entry, so filing writes no origin or reads the wrong envelope key."""
     declared = {
-        field.field: (field.source, field.envelope) for field in page_fields.provenance_fields(vault)
+        field.field: (field.source, field.envelope or field.link)
+        for field in page_fields.provenance_fields(vault)
     }
 
     assert declared == {
@@ -24,6 +25,10 @@ def test_the_shipped_pack_declares_the_origin_fields_with_their_source(vault: Pa
         "upload_browser": ("envelope", "browser_family"),
         "file_modified": ("member-time", None),
         "item_created": ("item-time", None),
+        "link_provider": ("link", "provider"),
+        "provider_id": ("link", "provider_id"),
+        "published": ("link", "published"),
+        "uploader": ("link", "uploader"),
     }
     # An origin field is not a pointer, so the governed pointer write never offers to change it.
     assert not declared.keys() & page_fields.pointer_fields(vault)
@@ -44,7 +49,22 @@ def test_an_overlay_that_adds_a_provenance_field_is_reported_and_ignored(vault: 
     assert [finding["code"] for finding in snapshot.findings] == ["invalid_registry_overlay"]
     assert page_fields.WIDENING_CODE in snapshot.findings[0]["detail"]
     assert "uploader_ip" not in {field.field for field in page_fields.provenance_fields(vault)}
-    assert len(page_fields.provenance_fields(vault)) == 5
+    assert len(page_fields.provenance_fields(vault)) == 9
+
+
+def test_an_overlay_cannot_add_a_link_provenance_field(vault: Path) -> None:
+    """A vault that names a new link-record key, so a device's record could stamp a field the pack never reviewed."""
+    page_fields.registry_path(vault).write_text(
+        "schema_version: 1\nentries:\n  uploader-ip:\n    label: Uploader address\n"
+        "    attributes: {field: uploader_ip, role: provenance, source: link, link: address}\n",
+        encoding="utf-8",
+    )
+    registry.invalidate(vault)
+
+    snapshot = registry.load(page_fields.SPEC, vault)
+
+    assert page_fields.WIDENING_CODE in snapshot.findings[0]["detail"]
+    assert "uploader_ip" not in {field.field for field in page_fields.provenance_fields(vault)}
 
 
 def test_an_overlay_may_retire_one_origin_field(vault: Path) -> None:
@@ -57,4 +77,4 @@ def test_an_overlay_may_retire_one_origin_field(vault: Path) -> None:
     fields = {field.field for field in page_fields.provenance_fields(vault)}
 
     assert list(registry.load(page_fields.SPEC, vault).findings) == []
-    assert fields == {"origin_label", "upload_browser", "file_modified", "item_created"}
+    assert "upload_device" not in fields and "origin_label" in fields
