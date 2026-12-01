@@ -55,7 +55,7 @@ The upgrade script SHALL offer an unattended install, run as a transient user un
 
 ### Requirement: An unattended launcher stop requires proven preconditions
 
-Before a launcher refresh stops the unit, the script SHALL prove the opt-in, each trigger read from its named source, a ready supervisor with no transition, a distinct active interpreter with its release intact, the main process as sole listener, no full lexical repair, a resolving launcher install, a working offline install of the launcher's package set, a verified backup under the active interpreter, and quiet ingress over a bounded window. A failed precondition SHALL stop nothing.
+Before a launcher refresh stops the unit, the script SHALL prove the opt-in, each trigger read from its named source, a ready supervisor with no transition in flight, a distinct active interpreter with its release intact, the main process as sole listener, no full lexical repair, a resolving launcher install, a working offline install of the launcher's package set, a verified backup under the active interpreter, and quiet ingress over a bounded window. A failed precondition SHALL stop nothing.
 
 #### Scenario: The install runs without the opt-in
 

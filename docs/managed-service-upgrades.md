@@ -249,7 +249,7 @@ read from a stopped unit, so a new run cannot help there.
 The script then checks these in order. A failed check stops nothing, writes the report and
 exits 1.
 
-1. The supervisor is ready, with no pending transition and no transition receipt left by an
+1. The supervisor is ready, with no transition in flight and no transition receipt left by an
    earlier run.
 2. The active worker runs from its own intact release directory, not the launcher.
 3. The unit's main process is the only listener on its port.

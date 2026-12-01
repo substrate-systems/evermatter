@@ -26,7 +26,7 @@ import pytest
 from benchmark_capabilities import require_posix_executable_scripts
 
 from exomem import doctor as doctor_module
-from exomem import managed_runtime
+from exomem import managed_runtime, runtime_readiness
 
 ROOT = Path(__file__).resolve().parents[1]
 UPGRADE_SH = ROOT / "scripts" / "upgrade.sh"
@@ -520,6 +520,19 @@ def test_a_launcher_that_blocks_the_vaults_state_is_refreshed_and_the_upgrade_ha
     assert not (world.runtime / "unattended-rollback.txt").exists(), "a finished run keeps no rollback set"
 
 
+def test_a_supervisor_that_finished_a_handoff_is_refreshed(tmp_path: Path) -> None:
+    """A supervisor keeps the id of its last accepted transition after the transition ends. Fails when that id
+    alone reads as a transition in flight, which would refuse every refresh after the first handoff."""
+    require_posix_executable_scripts()
+    world = _world(tmp_path)
+    world.set(status=dict(world.config["status"], transition="t1", last_transition={"transition": "t1", "ok": True}))
+    result = world.run("--unattended")
+
+    assert result.returncode == 0, result.stderr + result.stdout
+    assert len(_launcher_installs(world)) == 1
+    assert world.report()["outcome"] == "completed"
+
+
 def test_a_refresh_with_no_trigger_stops_nothing(tmp_path: Path) -> None:
     """A healthy supervisor is upgraded without a restart. Fails when every run restarts the unit."""
     require_posix_executable_scripts()
@@ -647,6 +660,15 @@ def _repairing(world: World) -> None:
     world.set(ready={"retrieval": {"state": "ready", "repair": {"phase": "building"}}})
 
 
+def _repairing_in_a_later_phase(world: World) -> None:
+    # A phase this script does not know counts as a running repair.
+    world.set(ready={"retrieval": {"state": "ready", "repair": {"phase": "reindexing"}}})
+
+
+def _in_flight(world: World) -> None:
+    world.set(status=dict(world.config["status"], transition="t2", last_transition={"transition": "t1", "ok": True}))
+
+
 def _second_listener(world: World) -> None:
     world.set(extra_listeners=[4999])
 
@@ -672,6 +694,8 @@ def _leftover_receipt(world: World) -> None:
         (lambda world: world.set(dry_run_fails=True), "precondition:launcher_install_resolves"),
         (_busy, "precondition:quiet_ingress"),
         (_repairing, "precondition:no_full_repair"),
+        (_repairing_in_a_later_phase, "precondition:no_full_repair"),
+        (_in_flight, "precondition:supervisor_ready"),
         (_second_listener, "precondition:sole_listener"),
         (_pending, "precondition:supervisor_ready"),
         (_launcher_serves, "precondition:active_interpreter"),
@@ -683,6 +707,8 @@ def _leftover_receipt(world: World) -> None:
         "serving_release_does_not_resolve",
         "ingress_stays_busy",
         "full_repair_running",
+        "a_repair_phase_added_later",
+        "a_transition_in_flight",
         "a_second_listener",
         "a_transition_is_pending",
         "launcher_owns_the_active_worker",
@@ -1235,6 +1261,20 @@ def test_a_run_killed_mid_way_leaves_a_running_report_that_names_the_step_it_rea
 
     report = world.report()
     assert report["outcome"] == "running" and report["step"] == "warm_wait"
+
+
+def test_the_shell_names_only_repair_phases_that_readiness_reports() -> None:
+    """The shell names the lexical repair phases in which no full repair runs, and readiness reports the phases.
+    Fails when one of those names is no longer a phase, so the shell would read an idle repair as running."""
+    require_posix_executable_scripts()
+    named = subprocess.run(
+        ["bash", "-c", 'source "$1" && printf %s "$UNATTENDED_NO_FULL_REPAIR_PHASES"', "bash", str(ROOT / "scripts" / "_unattended-upgrade.sh")],
+        text=True,
+        capture_output=True,
+        check=True,
+    )
+
+    assert named.stdout.split() and set(named.stdout.split()) <= runtime_readiness._LEXICAL_REPAIR_PHASES
 
 
 def test_the_shell_names_the_report_file_as_the_reader_does() -> None:
