@@ -2031,13 +2031,10 @@ def test_contended_records_keep_packing_within_one_query_allowance(service, monk
             assert occupied.wait(5)
             with monkeypatch.context() as bounded:
                 bounded.setattr(packed, "rows", one_overwide_packet)
-                if persistent:
-                    with pytest.raises(OpError) as busy:
-                        call(root, "record_memory", **query)
-                    assert busy.value.code == "QUERY_BUSY"
-                else:
-                    actual = call(root, "record_memory", **query)
-                    assert actual["rows"] == expected["rows"] and actual["snapshot"] == expected["snapshot"]
+                # A packed read that keeps failing falls back to the whole-collection read, which the ordinary
+                # release path runs on this thread over the same commit; it does not wait for the held thread.
+                actual = call(root, "record_memory", **query)
+                assert actual["rows"] == expected["rows"] and actual["snapshot"] == expected["snapshot"]
                 assert refused and not holder.done()
         finally:
             release.set()
