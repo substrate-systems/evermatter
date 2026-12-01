@@ -3092,7 +3092,7 @@ class LeaseCoordinatorClient:
         # deadline, and the in-flight GET keeps the sole slot until it finishes or notices it.
         return request_budget.bounded_blocking_call(
             read, remaining=lambda: deadline - time.monotonic(),
-            slots=_PASSIVE_COORDINATOR_READ, wait_for_slot=check.wait_for_store_read_slot,
+            slots=_PASSIVE_COORDINATOR_READ, wait_for_slot=check.wait_for_coordinator_slot,
         )
 
     def _request_json(

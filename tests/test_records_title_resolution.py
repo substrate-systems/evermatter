@@ -12,7 +12,7 @@ from __future__ import annotations
 import contextvars
 import shutil
 import threading
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from pathlib import Path
 
 import pytest
@@ -151,8 +151,10 @@ def test_a_title_while_the_store_opens_waits_for_the_answer_its_path_waits_for(m
         with ThreadPoolExecutor(2) as pool:
             by_path = pool.submit(contextvars.copy_context().run, _answer, migrated, X3)
             by_title = pool.submit(contextvars.copy_context().run, _answer, migrated, STORE_TITLE)
-            _until(lambda: len(server._requests) == 2 or by_title.done())
-            assert not by_title.done(), by_title.result()  # it waits for the store, as the path does
+            # Both wait for the store to open, within the read's deadline, and neither queues for the store thread.
+            settled, _ = wait([by_path, by_title], timeout=0.5)
+            assert not settled, [future.result() for future in settled]
+            assert not server._requests
             opened.set()
 
             assert by_path.result()[1], "the collection must hold rows, or the comparison proves nothing"

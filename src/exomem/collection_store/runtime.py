@@ -1938,7 +1938,8 @@ class StoreServer:
                         "the Records Access policy could not be verified within its read allowance")
                 scope.enter_context(access.bind_bounded_policy(self.root, access_state))
                 if not self.permits_records_snapshot():
-                    return ordinary(scope, self.restricted_reason() or "restricted_caller", bounded_records=records_query)
+                    # The queued allowance serves only the owner's snapshot proof, so another caller keeps the plain queue.
+                    return ordinary(scope, self.restricted_reason() or "restricted_caller")
             checkout = scope.enter_context(ExitStack())
             handle = None
 
