@@ -38,7 +38,7 @@ jobs:
   k3s-link:
     name: Flannel MTU, backend switch, agent-token and client-CA rotation on disposable K3s
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
@@ -57,7 +57,7 @@ jobs:
       # Exit 1 is a recorded finding, 2 a harness failure; both fail the job.
       - name: Run the rehearsal
         working-directory: infra/cloud-rehearsal
-        timeout-minutes: 40
+        timeout-minutes: 25
         env:
           PYTHONUNBUFFERED: "1"
           REHEARSAL_DIAGNOSTICS_DIR: ${{ runner.temp }}/k3s-link-diagnostics
