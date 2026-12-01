@@ -206,7 +206,8 @@ rests on the procedure.
 ## Deletion and what it proves
 
 **Claim.** Deletion revokes sessions and client access, closes routing, and destroys the cell's compute,
-storage and keys. Where the key custodian manages a cell's backups, they expire automatically, normally
+storage and live keys. Platform backups can still hold copies of its keys. They expire on a stated date, or the
+date shows as unknown. Where the key custodian manages a cell's backups, they expire automatically, normally
 within about 40 days. Otherwise an operator deletes them by hand after deletion completes.
 
 **Enforced.**
@@ -220,15 +221,26 @@ within about 40 days. Otherwise an operator deletes them by hand after deletion 
   [deletion grant](../infra/contracts/cell-deletion-grants-v1.json), after a 7-day grace.
 
 **What it proves.** The cell row records when its live keys were retired and destroyed. Its
-`keys_expire_at`, when every copy expires, stays empty unless the deployment declares all three
-retention sources (`_retention_expiry` in `reconcile.py`). The chart declares none.
+`keys_expire_at` is a forecast: the latest end among the control-database backup, datastore snapshot and
+locked-bucket windows (`key_expiry` in [key_expiry.py](../infra/cellctl/src/cellctl/key_expiry.py)).
+The deployment renders each window from the provider's own settings, with the time of the readback.
+The date stays empty while any window is unknown, and until `cellctl`'s own listing shows the purge's hide
+or no backup version. It stays empty for a cell in the legacy bucket. It stays empty for good when a source
+was older than the configured maximum age at the cell's last live key.
+The status reports the copies expired only after the date has passed and `cellctl`'s listings find no backup
+version and no node-local snapshot from before the last live key. It never says that the keys are destroyed.
+Bytes of an updated database row or a freed etcd page can outlive the date until their space is reused.
 
 **Check.** Read the grant contract. Both grant verifiers test against it.
 
 **Limits.**
 - etcd snapshots keep encrypted copies of cell Secrets in object storage for up to 31 days
   ([storage.tf](../infra/terraform/durability/storage.tf#L169-L187)).
-- Control-database backups keep the wrapped keys until their own retention ends.
+- Control-database backups keep the wrapped keys until the backup bucket's age rule ends them. The render
+  reads that rule back from the provider. The age rule needs the nightly backup to run, so the key watcher
+  alerts when the newest backup set is older than 36 hours.
+- Snapshots on the server node keep copies until K3s prunes them. `node_snapshots_cleared_at` records when
+  none taken before the last live key remain.
 - Locked backups stay about 31 days by default, plus the provider's delay, because their 30-day lock
   outlasts the 7-day grace. `backup_retention_days` in
   [variables.tf](../infra/terraform/cell-data/variables.tf) allows a lock of up to 60 days.
