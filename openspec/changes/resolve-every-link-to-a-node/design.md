@@ -21,7 +21,7 @@ Sources: "Effective context engineering for AI agents" (Anthropic, 2025-09-29), 
 - No note text changes.
 - No alias resolution stage; it moves to stage 3 (see D2).
 - No record-row or plan-item graph nodes; they arrive with the programme's walk stage, through the citation reader's per-row visibility.
-- No new tool, argument or result field.
+- No new tool or argument. The relation census report gains its `links` section.
 
 ## Programme
 
@@ -45,12 +45,12 @@ Rules for the whole programme: derive links as graph rows before rewriting any n
 `_LinkProjector` (record_governance) resolves a value in this order:
 
 1. A canonical reference is kept, as today.
-2. A path-shaped value resolves by the path itself. The file must exist, the writer must be allowed to read it, and its own `exomem_id` names it. This needs no vault index. When an index is available, the existing duplicate-identity check still runs.
-3. A bare title uses the borrowed corpus, as today. When the borrow declines, the title resolves from the persisted activation name table through the batched `resolve_names`. The writer's visibility applies, and exactly one visible page must match. The table also holds aliases and folded spellings for activation, so a candidate counts only when the value matches its path, stem or title under the warm resolver's own key. A write therefore resolves the same whether or not the corpus was borrowable, while the stored table is current: a same-title page written after the table's last build is missing from it until the next build. Only then does the capped cold walk run.
+2. A path-shaped value resolves by the path itself. The file must exist, the writer must be allowed to read it, and its own `exomem_id` names it. This needs no vault index. The duplicate-identity check still runs over a borrowed corpus, or over the cold walk when the walk reads the whole vault; only a walk that stops at its cap accepts the page's own identity.
+3. A bare title uses the borrowed corpus, as today. When the borrow declines and the capped cold walk cannot read the whole vault, no index can tell whether another page shares the title, so the title is not resolved. Activation's page-name table is not used: it leaves out pages outside the managed tree and in its skipped folders, so it could call a title unique that the warm resolver calls ambiguous.
 4. When no complete index answers, the value is stored as written, and the warning says the value could not be checked now. The code stays `LINK_UNRESOLVED`. A new code would change the tool surface.
 5. A page without an identity keeps the value as written. The warning says that the page has no stable id yet. A stored path would be invisible to the citation index, which indexes canonical references only.
 
-Acceptance tests force the borrow to decline, so they cannot pass on a warm corpus by chance. A parity test checks that the cold path and the warm resolver decide each value the same way.
+Acceptance tests force the borrow to decline, so they cannot pass on a warm corpus by chance.
 
 D1 is a correctness fix for new writes. It rewrites no stored value, so a frozen-snapshot measurement cannot show it. Values that earlier writes stored as written stay so until the consolidation stage (5) proposes link repairs.
 
@@ -100,7 +100,7 @@ The load target is 20,000 pages, about 100,000 units and 120,000 edges, with a h
 
 - **D1:** one file read for a path value; one indexed name lookup for a title. A write is never slower than today's capped walk.
 - **D3:** a lead's link list keeps its cap of five, so ranking a collection link higher adds no read. The geometric mean of the per-query recall latency ratios may rise by at most 20% (D3 gate).
-- **D4:** an offline report with no request budget. It streams graph rows one page at a time, and the optional duplicate-fact scan probes the store in bounded batches of keys.
+- **D4:** part of the census report, which has no recall latency budget; the audit's census call skips it. It streams graph rows one page at a time, and the optional duplicate-fact scan probes the store in bounded batches of keys.
 
 ## Risks / Trade-offs
 

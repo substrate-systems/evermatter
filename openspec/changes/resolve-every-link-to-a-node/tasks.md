@@ -9,7 +9,7 @@
 ## 2. Records links
 
 - [x] 2.1 Reproduce: a title and a path past the cold walk's cap warn `LINK_UNRESOLVED` today.
-- [x] 2.2 Resolve path values by path and the page's own identity; resolve titles through the persisted name table when the borrow declines, under the warm resolver's spelling rules, with a parity test.
+- [x] 2.2 Resolve path values by path and the page's own identity, keeping the duplicate-identity check wherever an index or a complete walk can run.
 - [x] 2.3 Say "could not be checked now" for an unchecked value, and "no stable id yet" for a page without an identity.
 
 ## 3. Recall

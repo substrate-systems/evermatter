@@ -2,22 +2,17 @@
 
 ### Requirement: A Records link value names its page whenever the writer can see it
 
-A Records or Planning `link` value that names an existing page by vault path SHALL resolve through the path and the page's own identity, without a vault index. When the published corpus cannot be borrowed, a bare title SHALL resolve through the persisted activation name table under the writer's visibility, when exactly one visible page matches it by path, stem or title under the warm resolver's rules. An alias or a folded spelling SHALL NOT resolve it.
+A Records or Planning `link` value that names an existing page by vault path SHALL resolve through the path and the page's own identity, without a vault index. The duplicate-identity check SHALL run over the borrowed corpus, or over a cold walk that reads the whole vault; only when the walk stops at its cap SHALL the page's own identity be accepted without it.
 
 #### Scenario: A path resolves on a vault larger than the cold walk
 
 - **WHEN** the corpus cannot be borrowed and the vault holds more pages than the cold walk reads
 - **THEN** a `link` value naming an existing page by its vault path is stored as that page's memory reference
 
-#### Scenario: A title resolves while the corpus is unavailable
+#### Scenario: A path to a page with a duplicated identity stays as written
 
-- **WHEN** the corpus cannot be borrowed and exactly one visible page carries the value as its title
-- **THEN** the value is stored as that page's memory reference
-
-#### Scenario: The cold path decides as the warm resolver does
-
-- **WHEN** the corpus cannot be borrowed and the value is only a page's alias
-- **THEN** the value is not resolved to that page, as the warm resolver would not resolve it
+- **WHEN** the cold walk reads the whole vault and another page holds the same identity as the page a path names
+- **THEN** the value is stored as written with a warning
 
 ### Requirement: A link warning never calls an unchecked value missing
 
