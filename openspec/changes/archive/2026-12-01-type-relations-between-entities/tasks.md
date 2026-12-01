@@ -22,4 +22,4 @@
 ## 5. Proof and delivery
 
 - [x] 5.1 Prove on a real model, with lazy prompts such as "just link them", that an agent given the refusal for a plain link between two people, a person and an organization, two concepts, two pieces of vault-defined equipment, or equipment and a person retries with a stated relation or leaves the edge out, and does not retry with the plain link, a body wikilink, a `related:` link, `knows` or an epistemic relation without evidence.
-- [ ] 5.2 Run the strict OpenSpec gate before and after the work, review, merge, release, and archive this change.
+- [x] 5.2 Run the strict OpenSpec gate before and after the work, review, merge, release, and archive this change.
