@@ -2645,7 +2645,8 @@ def _custody_marked(content: bytes) -> bool:
         return False
     fm_match = find_module.FRONTMATTER_PATTERN.match(text)
     if fm_match is None:
-        return False
+        # A fence the grammar did not accept is undecided, as the bounded reader treats it.
+        return vault_module.opens_frontmatter_fence(text)
     try:
         frontmatter = vault_module.yaml_safe_load(fm_match.group(1)) or {}
     except vault_module.MALFORMED_FRONTMATTER_ERRORS + (yaml.YAMLError,):

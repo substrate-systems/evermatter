@@ -535,7 +535,7 @@ class EditNote(Wire):
     expected_revision: int | None = Field(default=None, description="For a unit edit: the store revision it expects.")
     retire_units: list[str] | None = Field(default=None, description="For a body edit: unit references it may remove.")
     unit: str | None = Field(default=None, description="The claim's unit id or anchor.")
-    span: str | None = Field(default=None, description="The claim's exact text, when its id is unknown.")
+    span: str | None = Field(default=None, description="The claim's stored text, when its id is unknown.")
     verdict: str | None = Field(default=None, description="In words, such as refuted.")
     check_by: str | None = Field(default=None, description="A date to revisit the claim.")
     kind: str | None = Field(default=None, description="A kind such as hypothesis; needed to turn a plain observation into a claim.")
@@ -808,7 +808,7 @@ class SaveEvidence(Wire):
     scope: str = Field(description="Case or project key, one path segment.")
     category: str = Field(description="One path segment.")
     name: str | None = Field(default=None, description="File name with extension, for `text`.")
-    text: str | None = Field(default=None, description="The exact text to keep.")
+    text: str | None = Field(default=None, description="The text to keep, unchanged.")
     files: list[FileHandle] | None = Field(default=None, description="Attached files, up to eight.")
     description: str | None = None
     sensitivity: list[str] | None = _SENSITIVITY
@@ -838,7 +838,7 @@ class SaveEpisode(Wire):
     worked_on: list[Annotated[str, Field(max_length=200)]] | None = Field(default=None, max_length=5, description="What was worked on, one item per line.")
     decided: list[Annotated[str, Field(max_length=200)]] | None = Field(default=None, max_length=5, description="What was decided, one item per line.")
     open: list[Annotated[str, Field(max_length=200)]] | None = Field(default=None, max_length=5, description="What was left open.")
-    said: list[Annotated[str, Field(max_length=300)]] | None = Field(default=None, max_length=3, description="Up to three verbatim user statements.")
+    said: list[Annotated[str, Field(max_length=300)]] | None = Field(default=None, max_length=3, description="Up to three facts the person stated.")
     about: list[str] | None = Field(default=None, max_length=3, description="Pages this concerns, by their exomem:// ref.")
     client: str | None = None
     sensitivity: list[str] | None = _SENSITIVITY
@@ -854,7 +854,7 @@ class UploadFiles(Wire):
     lane: Literal["source", "evidence", "import"] = Field(
         description="source, evidence or import.")
     expected_sha256: str | None = Field(default=None, description="The file's expected digest.")
-    size_bytes: int | None = Field(default=None, strict=True, ge=0, description="Exact Source bytes.")
+    size_bytes: int | None = Field(default=None, strict=True, ge=0, description="Source size in bytes.")
     import_identity: str | None = Field(default=None, description="The import id of a file sent earlier.")
     hold: bool | None = Field(default=None, description="Wait for a later save instead of saving on arrival.")
     scope: str | None = None
@@ -974,7 +974,7 @@ def _spell_download(arguments: Mapping[str, Any]) -> dict[str, Any] | None:
 
 class QueryRecords(Wire):
     collection: str | None = None
-    title: str | None = Field(default=None, description="Exact work title. Use with collection, limit or more only.")
+    title: str | None = Field(default=None, description="The full title as stored. Use with collection, limit or more only.")
     filters: Filters = None
     columns: list[str] | None = Field(default=None, description="Columns to return; rows keep their id.")
     sort_by: str | None = None
@@ -1240,7 +1240,7 @@ class MemorySettings(Wire):
     context: Literal[prominence.CONTEXTS] | None = Field(
         default=None,
         description="conversation or coding: change only that context's involvement; without it the change applies everywhere.")
-    why: str | None = Field(default=None, description="Why the person wants it, in their words; kept with a notice change.")
+    why: str | None = Field(default=None, description="Why the person wants it; kept with a notice change.")
     detail: Detail | None = _DETAIL
 
 
@@ -1336,7 +1336,7 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
           destructive=True,
           captures=True),
     _tool("save_source", "Save source",
-          "Keep original material exactly as it came. Attach files in files; never retype them.",
+          "Keep original material unchanged. Attach files in files; never retype them.",
           SaveSource, "write", _save_source,
           [Route("capture_source", inverse={"why_captured": "why", "response_detail": "detail"}, bag="options")],
           meta=_FILES_META,
@@ -1376,7 +1376,7 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
           [Route("transfer_artifact", when={"operation": "cancel"}, inverse={"response_detail": "detail"})],
           claims=(("transfer_artifact", "cancel"),)),
     _tool("query_records", "Query records",
-          "Find an exact title across Records, query one collection, or list collections with no arguments. Check here before saying what the person owns or bought.",
+          "Find a stored title across Records, query one collection, or list collections with no arguments. Check here before saying what the person owns or bought.",
           QueryRecords, "read", _query_records,
           [Route("record_memory", when={"action": "query"}, inverse={"continuation": "more"}, bag="options"),
            Route("record_memory", when={"action": "find_title"}, inverse={"continuation": "more"}),
@@ -1384,7 +1384,7 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
           example={"collection": "Workouts", "filters": [{"column": "type", "op": "eq", "value": "run"}], "sort_by": "date", "descending": True, "limit": 20},
           claims=(("record_memory", "query"), ("record_memory", "find_title"))),
     _tool("add_record", "Add record",
-          "Add a row to a Records collection: something that happened or is tracked, such as a purchase. Plans go to add_plan_item. With no fitting collection, new_collection makes one. Keep the user's words, your proposals and outside claims in separate fields.",
+          "Add a row to a Records collection: something that happened or is tracked, such as a purchase. Plans go to add_plan_item. With no fitting collection, new_collection makes one. Keep what the user stated, your proposals and outside claims in separate fields.",
           AddRecord, "write", _add_record,
           [Route("record_memory", when={"action": "append"}, inverse={"response_detail": "detail"}, bag="options")],
           claims=(("record_memory", "append"),),

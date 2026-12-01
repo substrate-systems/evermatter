@@ -452,6 +452,25 @@ def permits_scope_sets(root: Path, path: str, who: RequestPrincipal,
     return bool(scope_sets) and all(permits_scopes(denied, scopes) for scopes in scope_sets)
 
 
+def scopes_filter(root: Path, who: RequestPrincipal) -> Callable[[str, frozenset[str]], bool]:
+    """`permits_scope_sets` for each page of one batch with its one scope set, reading the ceiling once.
+
+    An unreadable ceiling refuses every page, as `permits` does.
+    """
+    root = Path(root)
+    try:
+        current = snapshot(root)
+        denied = current.denied_scopes(who) if current is not None else frozenset()
+    except _ADMISSION_REFUSALS:
+        return lambda _path, _scopes: False
+
+    def admit(path: str, scopes: frozenset[str]) -> bool:
+        gated = _ceiling_gate(root, path, denied)
+        return gated if gated is not None else permits_scopes(denied, scopes)
+
+    return admit
+
+
 def _permits_denied(root: Path, path: str, denied: frozenset[str], who: RequestPrincipal,
                     *, content: bytes | None = None, artifact_copy: reserved_paths.GenericFileCopy | None = None) -> bool:
     gated = _ceiling_gate(root, path, denied)

@@ -15,4 +15,4 @@
 
 ## 3. Follow-up
 
-- [ ] 3.1 In the first week after the merge, measure the pull request verdict time and the main push failure rate again, and compare them with the 2026-11-15 to 2026-11-22 numbers.
+- [x] 3.1 In the first week after the merge, measure the pull request verdict time and the main push failure rate again, and compare them with the 2026-11-15 to 2026-11-22 numbers.

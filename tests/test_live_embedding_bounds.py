@@ -20,7 +20,7 @@ def test_live_embedding_slices_oversized_file_in_order(vault, monkeypatch) -> No
     path = vault / "Knowledge Base" / "Notes" / "large.md"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("# Large\n", encoding="utf-8")
-    page = SimpleNamespace(rel_path="Knowledge Base/Notes/large.md")
+    page = SimpleNamespace(rel_path="Knowledge Base/Notes/large.md", frontmatter={})
     monkeypatch.setattr(find_module._CACHE, "get", lambda *_args: page)
     chunks = [f"chunk-{i}" for i in range(7)]
     monkeypatch.setattr(embeddings, "_chunks_for_page", lambda *_args: chunks)

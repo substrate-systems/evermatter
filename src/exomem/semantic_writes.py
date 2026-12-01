@@ -3094,7 +3094,7 @@ def _records_routing_from_terms(
     try:
         from . import capture_method, collection_claims, due_state
 
-        targets = due_state.routing_targets(vault_root)
+        targets = due_state.routing_targets(vault_root, projected=True)
         routed = collection_claims.route(terms, targets, facets=facets)
         if routed is None:
             return None
