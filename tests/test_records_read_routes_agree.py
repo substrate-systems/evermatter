@@ -5,9 +5,11 @@ route and on the snapshot route at one commit and compares the normalised replie
 which route a case takes today and the exit that keeps it off the snapshot route; a stage that moves
 a shape flips its row, and a stage that forgets one fails here. Invented names only.
 
-No case exists yet for a curation preview, curation status and work items, episode coverage, or the owner's
-exits inside a query that no fixture here reaches (`link_index_borrow`, `uniform_release_unproved`,
-`whole_collection_read`): tasks 2.3 and 2.4 of the change still list them as open.
+The curation preview, the curation status and the episode coverage run on a migrated vault, where a curation run
+holds a Records step. A work item names no run, so no store serves it. Three exits inside a query have no case:
+`uniform_release_unproved` needs a release policy that differs by row, and a non-empty policy leaves the snapshot
+route first (`release_policy`). `whole_collection_read` and `link_index_borrow` need a collection that is not a
+summary, and the route leaves first for it (`collection_not_served`). Task 2.4 of the change says so.
 """
 
 from __future__ import annotations
@@ -16,13 +18,24 @@ import json
 from dataclasses import dataclass
 
 import pytest
+from test_collection_store_file_writers import (
+    container_of,
+    episode,
+    leaf_into_work,
+    maintain,
+    migrated,
+    prepare_and_route,
+    record_an_episode,
+)
+from test_collection_store_migration import env as env  # noqa: F401  (the pytest fixture)
+from test_collection_store_migration import legacy_vault
 from test_collection_store_service import CID, call, runtime
 from test_collection_store_service import service as service  # noqa: F401  (the pytest fixture)
 from test_collection_store_summary import sqlite_text
 from test_collection_store_writer import manifest_path, manifest_text
 from test_records_reads_last_commit import hold_a_candidate, with_spans
 
-from exomem import memory_refs
+from exomem import episode_workflow, memory_refs
 
 
 @dataclass(frozen=True)
@@ -109,11 +122,16 @@ def normalised(reply):
 
 def run(root, server, monkeypatch, shape, route):
     """Run one shape on the named route and report the route that answered it, read from its spans."""
+    return read_on(server, monkeypatch, route, lambda: call(root, shape.tool, **shape.arguments))
+
+
+def read_on(server, monkeypatch, route, read):
+    """Run ``read`` on the named route and report the route that answered it, read from its spans."""
     with monkeypatch.context() as forced:
         if route == "queue":
             forced.setattr(server, "read_beside", lambda work, *, initial=None, **_: server.call(
                 work, wake_maintenance=False, read_only=True, initial=initial))
-        reply, spans = with_spans(lambda: call(root, shape.tool, **shape.arguments))
+        reply, spans = with_spans(read)
     names = {span["name"].split("@", 1)[0]: span for span in spans}
     beside = names.get("store.read_beside")
     answered = "snapshot" if beside is not None and beside["fields"]["served"] else "queue"
@@ -135,3 +153,26 @@ def test_a_read_answers_the_same_on_both_routes(service, monkeypatch, shape):
     assert beside_route == ("queue" if shape.exit else "snapshot"), f"{shape.name} moved: flip its exit to None"
     assert exits == ([shape.exit] if shape.exit else []), "the read names the exit that keeps it on the queue"
     assert inside == ([shape.inside] if shape.inside else []), "the read names the ordinary path it took beside the store"
+
+
+def test_a_curation_preview_status_and_episode_coverage_answer_the_same_on_both_routes(env, capsys, monkeypatch):  # noqa: F811
+    monkeypatch.setenv(episode_workflow.ENABLE_ENV, "1")
+    root = legacy_vault(env)
+    service = migrated(root, capsys)
+    try:
+        record_an_episode(root)
+        run_id, *_ = prepare_and_route(root, leaf_into_work(container_of(root)))
+        server = runtime._server(root)
+        reads = {
+            "preview": lambda: maintain(root, curation_action="preview", run_id=run_id),
+            "status": lambda: maintain(root, curation_action="status", run_id=run_id),
+            "episode coverage": lambda: episode(root, action="coverage"),
+        }
+        for name, read in reads.items():
+            queued, queue_route, _, _ = read_on(server, monkeypatch, "queue", read)
+            beside, beside_route, exits, inside = read_on(server, monkeypatch, "snapshot", read)
+            assert queue_route == "queue", name
+            assert beside_route == "snapshot" and exits == [] and inside == [], f"{name} left the snapshot route: {exits}"
+            assert normalised(beside) == normalised(queued), name
+    finally:
+        service.stop()
