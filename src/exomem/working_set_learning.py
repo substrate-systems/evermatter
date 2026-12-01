@@ -317,6 +317,8 @@ def identity(
     from . import review_state
     from .vault import content_hash
 
+    # The id and fingerprint hash the stored spelling, so a decision holds when the scheme changes.
+    target_ref = context_refs.stored(target_ref)
     category = ADVISORY_KIND
     version = content_hash(
         f"{category}\n{target_ref}\n{klass}\n{bucket}\n{signal_version}\n{turn_hash}"

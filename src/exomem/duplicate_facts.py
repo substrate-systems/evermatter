@@ -34,7 +34,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import page_citations, relation_registry, semantic_index
+from . import context_refs, page_citations, relation_registry, semantic_index
 from . import structured_collections as collections
 from .collection_store import connection, derived_rows, reference_index, schema, typed_storage
 from .collection_store.related_pages import subject_fields, subject_names
@@ -78,8 +78,12 @@ class Candidate:
 
     @property
     def key(self) -> str:
-        """The candidate's identity: the same row, field and unit give the same key whatever the values."""
-        return _digest(self.row_ref, self.field, self.unit_ref)
+        """The candidate's identity: the same row, field and unit give one key whatever the values.
+
+        Both refs hash in their stored spelling, so the key holds when the emitted scheme changes.
+        """
+        row_ref, unit_ref = context_refs.stored(self.row_ref), context_refs.stored(self.unit_ref)
+        return _digest(row_ref, self.field, unit_ref)
 
     @property
     def signal(self) -> str:

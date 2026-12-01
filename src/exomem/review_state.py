@@ -192,6 +192,9 @@ def state_path(vault_root: Path) -> Path:
 
 
 def item_id(target_ref: str, *, partition: str | None = None) -> str:
+    # Hashed in the stored spelling, so an item keeps its id when the emitted scheme changes. A
+    # caller that writes a reference inside a longer key passes that reference through `stored`.
+    target_ref = context_refs.stored(target_ref)
     if partition is not None:
         target_ref = f"{target_ref}:{partition}"
     return hashlib.sha256(target_ref.encode("utf-8")).hexdigest()[:24]
@@ -380,10 +383,11 @@ def fingerprint(
                 "related_paths": sorted(reason.get("related_paths") or []),
             }
         )
+    # References enter in the stored spelling, so a decision holds when the emitted scheme changes.
     payload = {
-        "target_ref": target_ref,
+        "target_ref": context_refs.stored(target_ref),
         "categories": sorted(categories),
-        "related_refs": sorted(related_refs),
+        "related_refs": sorted(context_refs.stored(ref) for ref in related_refs),
         "reasons": sorted(
             reason_versions,
             key=lambda row: (str(row["category"]), str(row["version"])),

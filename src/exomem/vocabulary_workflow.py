@@ -298,12 +298,19 @@ def make_item(
     entries = tuple(
         sorted(set(entries), key=lambda entry: (entry.ref, entry.version, entry.origin or ""))
     )
+    # The id and fingerprint hash every reference in its stored spelling, so an item keeps one key
+    # when the emitted scheme changes. `stored` leaves a value that is no reference unchanged.
+    stored_versions = sorted((context_refs.stored(ref), version) for ref, version in versions)
+    stored_evidence = sorted(
+        {(context_refs.stored(entry.ref), entry.version, entry.origin) for entry in entries},
+        key=lambda row: (row[0], row[1], row[2] or ""),
+    )
     identity = {
         "family": family,
         "signal": signal,
-        "logical_identity": logical_identity.strip()
+        "logical_identity": context_refs.stored(logical_identity.strip())
         if logical_identity is not None
-        else {"targets": [ref for ref, _ in versions]},
+        else {"targets": [ref for ref, _ in stored_versions]},
     }
     if question is not None:
         question = question.strip()
@@ -312,9 +319,9 @@ def make_item(
     fingerprint = _hash(
         {
             **identity,
-            "target_versions": versions,
-            "evidence": [entry.to_dict() for entry in entries],
-            "projection_currency": currency,
+            "target_versions": stored_versions,
+            "evidence": [Evidence(*row).to_dict() for row in stored_evidence],
+            "projection_currency": [(key, context_refs.stored(value)) for key, value in currency],
         }
     )
     path_hints = _versions(paths or {})

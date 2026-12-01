@@ -280,7 +280,10 @@ def write_advisory_identity(
         counterpart_signal = contradiction_stance.page_signal_version(root, candidate_rel)
     if counterpart_signal is None:
         raise ValueError(f"write advisory counterpart is unreadable: {candidate.path}")
-    left_ref, right_ref = sorted((str(refs[self_rel]), str(refs[candidate_rel])))
+    # The id and fingerprint hash the stored spelling, so a decision holds when the scheme changes.
+    left_ref, right_ref = sorted(
+        context_refs.stored(str(refs[rel])) for rel in (self_rel, candidate_rel)
+    )
     category = f"{_WRITE_ADVISORY_NAMESPACE}:{kind}"
     signal_version = content_hash(
         f"{category}\n{left_ref}\n{right_ref}\n{counterpart_signal}"

@@ -66,7 +66,9 @@ def history_root() -> str:
 
 
 def history_dir(parent_ref: str) -> str:
-    return f"{history_root()}/{hashlib.sha256(parent_ref.encode()).hexdigest()}"
+    # Hashed in the stored spelling, so a page keeps its history when the emitted scheme changes.
+    digest = hashlib.sha256(context_refs.stored(parent_ref).encode()).hexdigest()
+    return f"{history_root()}/{digest}"
 
 
 def _read_kept(root: Path, directory: str, name: str) -> str | None:

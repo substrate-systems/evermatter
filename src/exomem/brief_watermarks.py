@@ -11,7 +11,7 @@ from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import sidecar_store, state_paths
+from . import context_refs, sidecar_store, state_paths
 
 SIDECAR_NAME = ".brief-watermarks.sqlite"
 # Resource bounds of the brief-watermark contract, not vault vocabulary.
@@ -45,6 +45,10 @@ class Watermark:
     units_exact: bool
     read_at: float
 
+    def member(self, ref: str) -> str | None:
+        """The kept content hash of the member `ref` names in either scheme; None for no member."""
+        return self.members.get(context_refs.stored(ref))
+
 
 def member_digest(content_hash: str) -> str:
     """The stored form of a member's content hash."""
@@ -52,8 +56,9 @@ def member_digest(content_hash: str) -> str:
 
 
 def unit_digest(unit_ref: str) -> str:
-    """The stored form of a served unit's ref."""
-    return hashlib.sha256(unit_ref.encode("utf-8")).hexdigest()[:UNIT_DIGITS]
+    """The stored form of a served unit's ref, hashed in its stored spelling (`context_refs`)."""
+    digest = hashlib.sha256(context_refs.stored(unit_ref).encode("utf-8")).hexdigest()
+    return digest[:UNIT_DIGITS]
 
 
 def sidecar_path(root: Path) -> Path:
@@ -105,15 +110,19 @@ def write(
 ) -> bool:
     """Advance the view's watermark to the brief just served; False when it could not be kept.
 
-    `members` maps each member ref to its full content hash. A row keeps at most `MAX_UNITS` unit digests.
+    `members` maps each member ref to its full content hash. A row keeps each ref in its stored
+    spelling and at most `MAX_UNITS` unit digests.
     """
     kept = list(dict.fromkeys(unit_digest(ref) for ref in unit_refs))
+    kept_members = {
+        context_refs.stored(ref): member_digest(value) for ref, value in members.items()
+    }
     cut = len(kept) > MAX_UNITS
     try:
         with closing(_connect(root)) as connection, connection:
             connection.execute(
                 "INSERT OR REPLACE INTO brief_watermarks VALUES (?, ?, ?, ?, ?, ?)",
-                (view, seed, json.dumps({ref: member_digest(value) for ref, value in members.items()}, sort_keys=True),
+                (view, seed, json.dumps(kept_members, sort_keys=True),
                  json.dumps(kept[:MAX_UNITS]), int(cut), time.time() if now is None else now),
             )
             connection.execute(

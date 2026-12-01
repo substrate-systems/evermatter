@@ -2008,10 +2008,15 @@ def _sign(secret: bytes, body: str) -> str:
     return hmac.new(secret, body.encode("ascii"), hashlib.sha256).hexdigest()
 
 
+def _token_view(ref: str) -> str:
+    """The view a token binds: its ref hashed in the stored spelling, to survive a scheme change."""
+    return _digest(context_refs.stored(ref))
+
+
 def _mint(secret: bytes, ref: str, caller: CallerView, generation: str, offset: int) -> str:
     payload = {
         "v": _TOKEN_VERSION,
-        "view": _digest(ref),
+        "view": _token_view(ref),
         "caller": caller.binding,
         "generation": generation,
         "offset": offset,
@@ -2038,7 +2043,7 @@ def _open(secret: bytes, token: str, ref: str, caller: CallerView) -> tuple[str,
             or type(minted) is not int
             or offset < 0
             or payload["caller"] != caller.binding
-            or payload["view"] != _digest(ref)
+            or payload["view"] != _token_view(ref)
         ):
             raise ValueError("token is not for this view and caller")
         if not 0 <= _clock() - minted <= CONTINUATION_TTL_SECONDS:
