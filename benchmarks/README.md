@@ -258,14 +258,21 @@ PYTHONPATH=benchmarks uv run python -m recall_parity reach-score --private-dir $
 PYTHONPATH=benchmarks uv run python -m recall_parity reach-stability --private-dir $P --run stage1 --cases $CONTROL --base base --cand cand
 ```
 
-- `reach-capture` sets the vault, state, log and config locations under `$P/reach/<run>/<arm>` before the
-  product loads, copies an optional Records store with the SQLite backup API from a read-only source,
+- `reach-capture` copies the snapshot to `$P/reach/<run>/<arm>/vault` and runs on that copy, because the
+  product writes into the vault it serves (governance receipts, for one). It records the snapshot's digest,
+  and `reach-score` pairs two arms by that digest, so a snapshot may move between captures. It sets the
+  state, log and config locations under the arm before the product loads, copies an optional Records store with the SQLite backup API from a read-only source,
   starts the product's own warm-up (there is no service in process, so nothing else warms the index),
   and waits, bounded by `--ready-timeout` (default 1800 s), until `search_memory` returns a result and
   `recall_context` answers instead of abstaining as warming or unavailable. The manifest records the wait
   and the final probe states. A run that never became ready is invalid and `reach-score` refuses it.
 - The profile is lexical unless `--embeddings` is given, which refuses to run when the model cannot load,
   so a lexical run is never labelled as embeddings. The manifest names the profile.
+- The warm-up loads a semantic index but never builds one, so an embeddings run also takes
+  `--embedding-seed $SEED`: an arm-shaped directory that `exomem index --vault $S` filled once, with
+  `EXOMEM_STATE_ROOT=$SEED/state` and the capture's other isolation settings. The seed must hold the
+  index of one vault, found by its contents rather than its path. Every arm copies the same index, and
+  the manifest records its digest.
 - Each case gets one `recall_context` (`max_chars` 8000) and one `search_memory` (top 10, full detail).
   Raw results and timings stay in `captures.jsonl` under `$P`.
 - `reach-score` reports, per case and per arm, the share of decisive references at A, at A or B, and
