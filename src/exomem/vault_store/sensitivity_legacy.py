@@ -201,10 +201,10 @@ def classes_for_unbound_page(
         definitions = selection.page_definitions(state.path, dict(fields))
     except (OSError, ValueError):
         return None
-    # A recap written before `recap_of` named its subjects in `about`, which no relation maps, because on any
-    # other page `about` is ordinary metadata. Its classes stay unproven, so a restricted reader is refused it.
-    if (fields.get("source_type") == source_taxonomy.EPISODE_KIND
-            and epistemic_graph._frontmatter_links(fields.get("about"))):
+    # A recap written before `recap_of` named its subjects in `about` on the page or only in the recorder's
+    # ledger, neither of which the store can read as a claim. Its classes stay unproven, so a restricted reader
+    # is refused it. A later revision names its episode's earlier subjects from that ledger.
+    if fields.get("source_type") == source_taxonomy.EPISODE_KIND and "recap_of" not in fields:
         return None
     if lineage_claims.claims(state, definitions):
         return None

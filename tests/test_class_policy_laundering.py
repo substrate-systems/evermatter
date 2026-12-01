@@ -205,6 +205,73 @@ def test_a_session_recap_carries_the_class_of_a_page_it_is_about(
     assert "parking follow-up" in json.dumps(_as(served, fenced, "read_memory", path=parking))
 
 
+def test_a_recap_saved_while_the_index_warms_still_carries_its_subjects_class(
+    served, writer, tmp_path, monkeypatch,  # noqa: F811
+):
+    from exomem.find import RetrievalIndexWarming
+    from exomem.governance import egress as egress_module
+
+    _health_policy(served)
+    write.commit(writer, put("Knowledge Base/Sources/Thyroid Panel.md",
+                             b"---\ntype: source\nexomem_id: 5b0f3c1e-8d2a-4f6b-9c7e-1a2b3c4d5e6f\n"
+                             b"sensitivity: [health]\n---\n# Thyroid Panel\n\nTSH reading.\n"))
+    _settle(served, writer)
+
+    def warming(*_args, **_kwargs):
+        raise RetrievalIndexWarming(site="catalog_proof_incomplete")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(egress_module, "visible_memory_ref_paths", warming)
+        saved = _as(served, owner_principal(surface="mcp"), "episode_memory", action="record",
+                    subject="thyroid follow-up", summary="A recap.", worked_on=["Went over the panel"],
+                    about=["exomem://memory/5b0f3c1e-8d2a-4f6b-9c7e-1a2b3c4d5e6f"])
+    _settle(served, writer)
+    fenced = _fenced(served, tmp_path, monkeypatch)
+
+    # The links could not be proven, so the recap keeps the ref and the store binds it under the writer's view.
+    assert saved.get("about_skipped") == 1, saved
+    assert "health" in (_effective(served, saved["path"]) or ()), _effective(served, saved["path"])
+    assert "thyroid follow-up" not in json.dumps(_as(served, fenced, "read_memory", path=saved["path"]))
+
+
+def test_a_recap_from_before_its_subject_field_stays_withheld_from_a_restricted_reader(
+    served, writer, tmp_path, monkeypatch,  # noqa: F811
+):
+    _health_policy(served)
+    # The earlier recorder kept a recap's subjects in its ledger, so the page names none of them.
+    recap = "Knowledge Base/Sources/Episodes/2026-10-01-thyroid-follow-up-epabc-20261001t120000000000-0a1b2c3d.md"
+    write.commit(writer, put(recap, b"---\ntype: source\nsource_type: episode\nsummary: A recap.\n"
+                                    b"episode: ep-0123456789abcdef0123456789abcdef\nepisode_digest: " + b"0" * 64 +
+                                    b"\n---\n# thyroid follow-up\n\n## Capture\n\n### Worked on\n\n- Went over it\n"))
+    _settle(served, writer)
+    fenced = _fenced(served, tmp_path, monkeypatch)
+
+    assert _effective(served, recap) is None
+    assert "thyroid follow-up" not in json.dumps(_as(served, fenced, "read_memory", path=recap))
+    assert "thyroid follow-up" in json.dumps(_as(served, owner_principal(surface="mcp"), "read_memory", path=recap))
+
+
+def test_a_recap_revision_without_subjects_keeps_the_class_of_the_revision_it_replaces(
+    served, writer, tmp_path, monkeypatch,  # noqa: F811
+):
+    _health_policy(served)
+    write.commit(writer, put("Knowledge Base/Sources/Thyroid Panel.md",
+                             b"---\ntype: source\nexomem_id: 5b0f3c1e-8d2a-4f6b-9c7e-1a2b3c4d5e6f\n"
+                             b"sensitivity: [health]\n---\n# Thyroid Panel\n\nTSH reading.\n"))
+    _settle(served, writer)
+    owner = owner_principal(surface="mcp")
+    first = _as(served, owner, "episode_memory", action="record", subject="thyroid follow-up", summary="A recap.",
+                worked_on=["Went over the panel"], about=["exomem://memory/5b0f3c1e-8d2a-4f6b-9c7e-1a2b3c4d5e6f"])
+    _settle(served, writer)
+    second = _as(served, owner, "episode_memory", action="record", episode=first["episode"],
+                 subject="thyroid follow-up", summary="A longer recap.", worked_on=["Went over the panel again"])
+    _settle(served, writer)
+    fenced = _fenced(served, tmp_path, monkeypatch)
+
+    assert "health" in (_effective(served, second["path"]) or ()), _effective(served, second["path"])
+    assert "longer recap" not in json.dumps(_as(served, fenced, "read_memory", path=second["path"]))
+
+
 def test_an_ambiguous_citation_beside_a_resolved_one_keeps_the_note_withheld(
     served, writer, tmp_path, monkeypatch,  # noqa: F811
 ):
@@ -247,6 +314,37 @@ def test_a_restricted_writer_citing_a_shared_title_binds_the_page_it_can_read(
     # The writer cannot read the health page, so the title names one page for it, and its note stays its own.
     assert _effective(served, citing) == frozenset()
     assert "My plan notes" in json.dumps(_as(served, fenced, "read_memory", path=citing))
+
+
+def test_a_row_edited_without_sources_keeps_a_class_its_source_gained_later(
+    served, writer, tmp_path, monkeypatch,  # noqa: F811
+):
+    _health_policy(served)
+    source = "Knowledge Base/Sources/Thyroid Panel.md"
+    with library_scope():
+        writer.create_collection(FINDINGS, manifest_text().replace(CID, FINDINGS_ID).replace("Work", "Findings"),
+                                 why="create records", scaffold=False)
+    write.commit(writer, put(source, b"---\ntype: source\nexomem_id: 5b0f3c1e-8d2a-4f6b-9c7e-1a2b3c4d5e6f\n---\n"
+                                     b"# Thyroid Panel\n\nTSH reading.\n"))
+    _settle(served, writer)
+    with library_scope():
+        first = writer.append_record(FINDINGS_ID, item={"title": "Thyroid row tsh-marker"}, item_key=KEY,
+                                     sources=(source,), why="record finding")
+    _settle(served, writer)
+    owner = owner_principal(surface="mcp")
+    _as(served, owner, "manage_memory_file", operation="classify", path=source,
+        sensitivity=["health"], reason="a lab result")
+    _settle(served, writer)
+    # The edit names no `sources`, so only the earlier version's current classes can carry `health` to it.
+    with library_scope():
+        writer.update_record(FINDINGS_ID, item_key=KEY, changes={"title": "Thyroid row tsh-marker, rechecked"},
+                             expected_container_hash=first["after_container_hash"],
+                             expected_item_version=first["after_item_hash"], why="recheck")
+    _settle(served, writer)
+    fenced = _fenced(served, tmp_path, monkeypatch)
+
+    assert "tsh-marker" not in json.dumps(_as(served, fenced, "record_memory", action="query", collection=FINDINGS))
+    assert "rechecked" in json.dumps(_as(served, owner, "record_memory", action="query", collection=FINDINGS))
 
 
 def test_deleting_cited_sources_keeps_each_rows_last_classes(

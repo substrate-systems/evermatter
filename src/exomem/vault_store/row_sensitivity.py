@@ -117,17 +117,30 @@ def persist(
 
 
 def carry_floor(tx: Connection, execute: Callable, txn_id: int) -> None:
-    """Keep the floor of the preceding version and add classes proved for the new version."""
+    """Keep the preceding version's current classes and add classes proved for the new version.
+
+    The preceding version's classes include those its sources hold now, so a later edit without
+    `sources` keeps a class a source gained after the row cited it. A preceding version whose
+    classes cannot be proven now leaves the new version unproven too.
+    """
     if tx.execute("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?", (FLOOR_TABLE,)).fetchone() is None:
         return
+    before = [(row_id, version) for row_id, version in tx.execute(
+        "SELECT row_id, version_before FROM audit_effects WHERE txn_id = ? AND version_before IS NOT NULL "
+        "AND version_after IS NOT NULL AND version_after IS NOT version_before", (txn_id,))]
+    proved = current(tx, before)
+    carried = [[row_id, version, sorted(proved[(row_id, version)].classes)]
+               for row_id, version in before if (row_id, version) in proved]
     execute(
         "WITH written AS ("
         "SELECT row_id, version_before, version_after, dependency_current_complete FROM audit_effects "
         "WHERE txn_id = ? AND version_after IS NOT NULL AND version_after IS NOT version_before"
+        "), carried AS ("
+        "SELECT value->>0 AS row_id, value->>1 AS row_version, value->2 AS classes FROM json_each(?)"
         "), contributions AS ("
         "SELECT w.row_id, w.version_after, class.value AS class FROM written w "
-        "CROSS JOIN row_sensitivity_floor AS p ON p.row_id = w.row_id AND p.row_version = w.version_before "
-        "CROSS JOIN json_each(p.classes) AS class "
+        "CROSS JOIN carried AS c ON c.row_id = w.row_id AND c.row_version = w.version_before "
+        "CROSS JOIN json_each(c.classes) AS class "
         "UNION "
         "SELECT w.row_id, w.version_after, class.value FROM written w "
         "CROSS JOIN row_sensitivity_sources AS s ON s.row_id = w.row_id AND s.row_version = w.version_after "
@@ -137,14 +150,14 @@ def carry_floor(tx: Connection, execute: Callable, txn_id: int) -> None:
         "FROM contributions GROUP BY row_id, version_after"
         ") INSERT INTO row_sensitivity_floor(row_id, row_version, classes, complete) "
         "SELECT w.row_id, w.version_after, coalesce(f.classes, '[]'), "
-        "w.dependency_current_complete IS 1 AND (w.version_before IS NULL OR p.complete IS 1) "
+        "w.dependency_current_complete IS 1 AND (w.version_before IS NULL OR EXISTS (SELECT 1 FROM carried AS c "
+        "WHERE c.row_id = w.row_id AND c.row_version = w.version_before)) "
         "AND NOT EXISTS (SELECT 1 FROM version_source_bindings AS b "
         "WHERE b.row_id = w.row_id AND b.row_version = w.version_after "
         "AND NOT EXISTS (SELECT 1 FROM row_sensitivity_sources AS proof "
         "WHERE proof.row_id = b.row_id AND proof.row_version = b.row_version AND proof.source_ref = b.canonical_ref)) "
-        "FROM written AS w LEFT JOIN floors AS f ON f.row_id = w.row_id AND f.version_after = w.version_after "
-        "LEFT JOIN row_sensitivity_floor AS p ON p.row_id = w.row_id AND p.row_version = w.version_before",
-        (txn_id,),
+        "FROM written AS w LEFT JOIN floors AS f ON f.row_id = w.row_id AND f.version_after = w.version_after",
+        (txn_id, json.dumps(carried)),
     )
 
 

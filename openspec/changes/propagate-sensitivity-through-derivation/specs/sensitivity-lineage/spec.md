@@ -27,6 +27,11 @@ Every authored write SHALL call one pre-plan step that adds to `inherited_sensit
 - **WHEN** an agent records a session recap whose `about` names a `health` page that the agent can read
 - **THEN** the recap names that page in `recap_of` by its opaque memory ref, and the recap's effective classes include `health`
 
+#### Scenario: A later recap revision names no page
+
+- **WHEN** an agent records a new revision of that episode with no `about` refs
+- **THEN** the new revision still names the `health` page in `recap_of`, and its effective classes include `health`
+
 #### Scenario: A write absorbs and deletes a classified page
 
 - **WHEN** a write moves a `health` page's text into another page and deletes the first page

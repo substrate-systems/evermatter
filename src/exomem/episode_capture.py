@@ -427,9 +427,9 @@ def prepare(
     if label is not None:
         frontmatter["client"] = label
     # The page names its subjects by opaque memory ref, so it carries their sensitivity classes and a reader
-    # learns no title or path. The recorder drops a ref its writer cannot read before the page is written.
-    if refs:
-        frontmatter["recap_of"] = list(refs)
+    # learns no title or path. The field is always written: a recap without it predates it, and its classes
+    # stay unproven (`sensitivity_legacy`).
+    frontmatter["recap_of"] = list(refs)
     return Recap(
         key=key,
         subject=title,

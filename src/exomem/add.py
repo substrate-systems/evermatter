@@ -1828,7 +1828,7 @@ def _episode_frontmatter_lines(
     lines: list[str] = []
     for name, _required in EPISODE_FRONTMATTER_FIELDS:
         value = fields.get(name)
-        if value in (None, "", [], ()):
+        if value in (None, "") or (value in ([], ()) and name not in EPISODE_LIST_FIELDS):
             continue
         lines.append(episode_field_line(name, _line(value, name)))
     return tuple(lines)

@@ -56,6 +56,8 @@ def test_a_recap_renders_its_sections_and_frontmatter() -> None:
         "episode": KEY,
         "episode_digest": recap.digest,
         "client": "claude-code",
+        # Every new recap names its subjects, even none, so a recap without the field is one from before it.
+        "recap_of": [],
     }
 
 

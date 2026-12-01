@@ -6083,8 +6083,11 @@ def _decide_markdown_snapshot(
                 parsed, policy, content_hash=content_hash
             )
         except membership_module.MembershipUnresolved:
-            _record_blocked_outcome(principal.audience_id)
-            return None
+            # An unproven class withholds a page only from a caller that something can be withheld from.
+            if not policy.sensitivity_scopes or caller_restricted(vault_root, principal=principal, purpose=purpose):
+                _record_blocked_outcome(principal.audience_id)
+                return None
+            scope_ids = frozenset()
         active_grants, _session_identity = _active_grants_for_snapshot(
             vault_root,
             policy=policy,

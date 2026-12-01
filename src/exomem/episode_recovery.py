@@ -437,6 +437,20 @@ class EpisodeInputOwner:
             "recovery": "available" if "reference" in evidence else "unavailable",
         }
 
+    def subjects(self, key: str) -> tuple[str, ...]:
+        """The refs every recap revision of episode `key` named in this audience's ledger, oldest first."""
+        store = self._store()
+        try:
+            with store._guard():
+                current = store.read(model.episode_id(key))
+        except curation.CurationError as error:
+            if error.code == "CURATION_RUN_NOT_FOUND":
+                return ()
+            raise
+        refs = (ref for revision in current["state"]["input_revisions"]
+                for ref in revision["evidence"].get("about", ()))
+        return tuple(dict.fromkeys(refs))
+
     def append_input(
         self,
         episode_id: str,

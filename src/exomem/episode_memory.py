@@ -21,7 +21,7 @@ import datetime as dt
 import logging
 import os
 from contextlib import nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -411,6 +411,20 @@ def _write(
     raise AssertionError("unreachable")  # pragma: no cover
 
 
+def _with_earlier_subjects(owner: EpisodeInputOwner, recap: episode_capture.Recap) -> episode_capture.Recap:
+    """`recap` naming every subject its episode's earlier revisions named, so a revision never drops their classes.
+
+    A revision may carry on what an earlier one said about a page. An unreadable ledger leaves the
+    page without `recap_of`, so its classes stay unproven and a restricted reader is refused it.
+    """
+    try:
+        earlier = owner.subjects(recap.key)
+    except (EpisodeError, curation.CurationError, OSError):
+        return replace(recap, frontmatter={k: v for k, v in recap.frontmatter.items() if k != "recap_of"})
+    refs = list(dict.fromkeys([*earlier, *recap.frontmatter["recap_of"]]))
+    return replace(recap, frontmatter={**recap.frontmatter, "recap_of": refs})
+
+
 def argument_refusal(arguments: dict[str, Any]) -> EpisodeError | None:
     """The refusal that a `record` call's own arguments are certain to get, or None.
 
@@ -558,13 +572,20 @@ def record(
                     kept = [ref for ref in recap.about if ref in about_paths]
                     about_skipped = len(recap.about) - len(kept)
                     if about_skipped:
+                        claimed = list(recap.about)
                         recap = episode_capture.prepare(
                             episode=recap.key, about=kept, when=when, audience=audience, **fields
                         )
+                        if about_warnings:
+                            # Unproven refs still carry their classes: the store binds only those the writer
+                            # can read, so a recap saved while the index warms keeps its subjects' classes.
+                            recap = replace(recap, frontmatter={**recap.frontmatter, "recap_of": claimed})
                 # Pending and policy reads can observe another external event.
                 # Reject before the first revision read or any canonical effect.
                 if preparation is not None and not preparation.current(vault_root, diagnostics=diagnostics):
                     continue
+                named = tuple(recap.frontmatter["recap_of"])
+                recap = _with_earlier_subjects(owner, recap)
                 source, idempotent, revision_paths, sensitivity_report = _write(
                     vault_root, source_schema, recap, when, audience, declared
                 )
@@ -573,7 +594,7 @@ def record(
                 try:
                     with call_spans.span("episode.journal_bind"):
                         bound = owner.bind_committed_input(
-                            recap.key, path=source["path"], reference=source["ref"], about=recap.about
+                            recap.key, path=source["path"], reference=source["ref"], about=named
                         )
                 except (EpisodeError, curation.CurationError, OSError) as error:
                     if getattr(error, "code", None) == "EPISODE_OWNER_UNRESOLVED":

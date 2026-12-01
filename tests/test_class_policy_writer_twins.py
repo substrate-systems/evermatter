@@ -141,4 +141,5 @@ def test_a_recap_about_a_class_withheld_page_answers_as_one_about_a_missing_page
     assert {label: answer_.get("about_skipped") for label, answer_ in saved.items()} == {"withheld": 1, "missing": 1}
     assert sorted(saved["withheld"]) == sorted(saved["missing"])
     for answer_ in saved.values():
-        assert "recap_of" not in json.dumps(_as(served, recorder, "read_memory", path=answer_["path"]))
+        page = json.dumps(_as(served, recorder, "read_memory", path=answer_["path"]))
+        assert "7d1e2c3b" not in page and "2f3e4d5c" not in page, page
