@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, TypeVar, overload
 from urllib.parse import unquote
 
-from . import call_spans, foreground_priority, reserved_paths, state_paths
+from . import call_spans, context_refs, foreground_priority, reserved_paths, state_paths
 from . import vault as vault_module
 from .kbdir import managed_join, managed_root, managed_split
 
@@ -26,9 +26,21 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 # Cached negative rows must rebuild when frontmatter recognition changes.
-SCHEMA_VERSION = 5
-REF_PREFIX = "exomem://memory/"
-ID_FIELD = "exomem_id"
+SCHEMA_VERSION = 6
+# The two keys a note's identity may sit under. A closed pair that the rename of stored
+# identifiers fixes, not vocabulary.
+# nosemgrep: ep-word-set -- closed pair fixed by the rename-stored-identifiers-to-evermatter spec
+IDENTITY_KEYS = ("exomem_id", "evermatter_id")
+# The key the one writer emits. The next release of that rename moves this to
+# "evermatter_id"; no reader changes then.
+ID_FIELD = IDENTITY_KEYS[0]
+# The namespace that names a page in a reference: `<scheme>://memory/<id>`.
+NAMESPACE = "memory/"
+# The prefix every emitted memory reference carries. It follows `context_refs.SCHEME`, so the
+# release that flips that scheme flips this too.
+REF_PREFIX = f"{context_refs.SCHEME}://{NAMESPACE}"
+# The canonical prefix of a memory reference in each scheme a reference may carry.
+REF_PREFIXES = context_refs.spellings(REF_PREFIX)
 _REFERENCE_REBUILD_LOCK = threading.Lock()
 
 
@@ -103,31 +115,130 @@ def normalize_id(value: object) -> str | None:
     return str(parsed)
 
 
-def memory_ref(exomem_id: str) -> str:
-    normalized = normalize_id(exomem_id)
+def memory_ref(identity: str) -> str:
+    """The one emitter of a memory reference: the scheme this release writes, then the id."""
+    normalized = normalize_id(identity)
     if normalized is None:
-        raise ValueError(f"invalid exomem_id: {exomem_id!r}")
+        raise ValueError(f"invalid memory id: {identity!r}")
     return f"{REF_PREFIX}{normalized}"
 
 
-def parse_memory_ref(value: str) -> str | None:
-    raw = str(value or "").strip()
-    if not raw.lower().startswith(REF_PREFIX):
+def has_ref_prefix(value: object) -> bool:
+    """Whether `value` starts like a memory reference, in either scheme, whatever follows."""
+    return context_refs.parse_ref(str(value or "").strip(), NAMESPACE) is not None
+
+
+def parse_memory_ref(value: object) -> str | None:
+    """The normalized id a memory reference in either scheme names, else None."""
+    rest = context_refs.parse_ref(str(value or "").strip(), NAMESPACE)
+    return None if rest is None else normalize_id(rest)
+
+
+def canonical_id(value: object) -> str | None:
+    """The id of `value` when it is a canonical memory ref in either scheme, else None.
+
+    Canonical is a lower-case scheme and namespace, then the normalized id, with nothing around
+    it. Compare and key references by this id, never by their text: the two schemes spell one
+    page two ways.
+    """
+    if not isinstance(value, str):
         return None
-    return normalize_id(raw[len(REF_PREFIX) :])
+    identity = parse_memory_ref(value)
+    if identity is None or value not in {prefix + identity for prefix in REF_PREFIXES}:
+        return None
+    return identity
+
+
+def is_canonical_ref(value: object) -> bool:
+    """Whether `value` is a memory ref in either scheme, id normalized, nothing around it."""
+    return canonical_id(value) is not None
 
 
 def canonical_memory_ref(value: str) -> str:
-    """`value` unchanged when it is already a canonical memory ref; a ValueError otherwise."""
-    identity = parse_memory_ref(value)
-    if identity is None or memory_ref(identity) != value:
+    """`value` in the stored spelling when it is a canonical memory ref in either scheme; else a
+    ValueError. A store keys a page by this, so a ref in either scheme finds one entry."""
+    if not is_canonical_ref(value):
         raise ValueError("memory_ref_not_canonical")
-    return value
+    return context_refs.stored(value)
+
+
+def names_reference(value: object) -> bool:
+    """Whether `value` is a product reference URL, not a title or a path, in either scheme."""
+    return context_refs.parse_ref(str(value or "").strip()) is not None
+
+
+@dataclass(frozen=True)
+class NoteIdentity:
+    """What one note's frontmatter says about its identity, read by `read_identity`.
+
+    ``id`` is the normalized UUID and is set only when ``status`` is ``valid``: a ``malformed`` or
+    ``conflict`` note has no identity. ``raw`` is the text as stored, or both values for a conflict.
+    ``present`` is whether the frontmatter names an identity key at all, even with no value.
+    """
+
+    status: Literal["missing", "valid", "malformed", "conflict"]
+    id: str | None = None
+    raw: str = ""
+    present: bool = False
+
+    @property
+    def invalid(self) -> bool:
+        """Whether the note names an unusable identity: a malformed value or a conflict."""
+        return self.status in ("malformed", "conflict")
+
+    @property
+    def error(self) -> ReferenceError | None:
+        """The integrity error of a conflicting note, else None."""
+        if self.status != "conflict":
+            return None
+        return ReferenceError(
+            "IDENTITY_CONFLICT",
+            f"the note holds {self.raw}; keep one value of {' or '.join(IDENTITY_KEYS)}",
+        )
+
+
+def read_identity(frontmatter: Mapping[str, Any] | None) -> NoteIdentity:
+    """The one reader of a note's identity: either key; two different values are an integrity error.
+
+    Both keys with the same value are one identity. Both keys with different values give status
+    ``conflict`` and no id, so no caller resolves or indexes either value.
+    """
+    fields = frontmatter if isinstance(frontmatter, Mapping) else {}
+    named = [(key, fields[key]) for key in IDENTITY_KEYS if key in fields]
+    held = [(key, value) for key, value in named if value is not None]
+    if not held:
+        return NoteIdentity("missing", present=bool(named))
+    normalized = [normalize_id(value) for _, value in held]
+    texts = [str(value) for _, value in held]
+    if len(held) > 1:
+        same = (
+            normalized[0] == normalized[1]
+            if normalized[0] is not None and normalized[1] is not None
+            else normalized[0] is None
+            and normalized[1] is None
+            and texts[0].strip() == texts[1].strip()
+        )
+        if not same:
+            both = ", ".join(f"{key}: {text}" for (key, _), text in zip(held, texts, strict=True))
+            return NoteIdentity("conflict", raw=both, present=True)
+    if normalized[0] is None:
+        return NoteIdentity("malformed", raw=texts[0], present=True)
+    return NoteIdentity("valid", id=normalized[0], raw=texts[0], present=True)
+
+
+def identity_entry(identity: str) -> tuple[str, str]:
+    """The one writer of a note's identity: the frontmatter key and value, never both keys."""
+    return ID_FIELD, identity
+
+
+def identity_from_markdown(markdown: str) -> str | None:
+    """The normalized identity a page's text holds, or None when it has none or a conflict."""
+    fm, _, _ = vault_module.parse_frontmatter(markdown)
+    return read_identity(fm).id
 
 
 def ref_from_markdown(markdown: str) -> str | None:
-    fm, _, _ = vault_module.parse_frontmatter(markdown)
-    normalized = normalize_id(fm.get(ID_FIELD))
+    normalized = identity_from_markdown(markdown)
     return memory_ref(normalized) if normalized else None
 
 
@@ -920,7 +1031,7 @@ def _apply_pending_identity(
             site="pending_visibility_incomplete", status="temporarily_unavailable"
         )
     surviving = [path for path in rows if path not in projection.refs_by_path]
-    pending_paths = projection.paths_by_id.get(memory_ref(exomem_id), ())
+    pending_paths = projection.paths_by_id.get(context_refs.stored(memory_ref(exomem_id)), ())
     for path in pending_paths:
         if path not in surviving:
             surviving.append(path)
@@ -1128,7 +1239,7 @@ def _settled_projection(
         ref = memory_ref(row[1]) if row is not None and row[4] == "valid" and row[1] else None
         refs_by_path[rel] = ref
         if ref is not None:
-            paths_by_id.setdefault(ref, []).append(rel)
+            paths_by_id.setdefault(context_refs.stored(ref), []).append(rel)
     return replace(
         projection,
         paths_by_id={ref: tuple(sorted(paths)) for ref, paths in paths_by_id.items()},
@@ -1353,27 +1464,31 @@ def _reference_owner_view_read_only(
     return _ReferenceOwnerView(_prepared_owners.owners, projection, unprovable)
 
 
+def _path_of_reference(raw: str) -> str:
+    """The vault path a `vault/` or `source/` reference in either scheme names, else `raw`."""
+    if (rest := context_refs.parse_ref(raw, context_refs.VAULT)) is not None:
+        return unquote(rest)
+    if (rest := context_refs.parse_ref(raw, context_refs.SOURCE)) is not None:
+        decoded = unquote(rest)
+        return decoded if decoded.lower().endswith(".md") else decoded + ".md"
+    return raw
+
+
 def resolve_identifier(vault_root: Path, value: str) -> str:
     raw = str(value or "").strip()
     memory_id = parse_memory_ref(raw)
-    if raw.lower().startswith(REF_PREFIX):
+    if has_ref_prefix(raw):
         if memory_id is None:
             raise ReferenceError("INVALID_REFERENCE", f"invalid memory reference: {raw!r}")
         return ReferenceIndex(vault_root).resolve(memory_id)
-    for prefix in ("exomem://vault/", "exomem://source/"):
-        if raw.lower().startswith(prefix):
-            decoded = unquote(raw[len(prefix) :])
-            if prefix.endswith("source/") and not decoded.lower().endswith(".md"):
-                decoded += ".md"
-            return decoded
-    return raw
+    return _path_of_reference(raw)
 
 
 def resolve_identifier_read_only(vault_root: Path, value: str) -> str:
     """Resolve a path/reference without creating or refreshing the ref sidecar."""
     raw = str(value or "").strip()
     memory_id = parse_memory_ref(raw)
-    if raw.lower().startswith(REF_PREFIX):
+    if has_ref_prefix(raw):
         if memory_id is None:
             raise ReferenceError("INVALID_REFERENCE", f"invalid memory reference: {raw!r}")
         stored = _store_identity_owners(Path(vault_root), [memory_id])
@@ -1383,13 +1498,7 @@ def resolve_identifier_read_only(vault_root: Path, value: str) -> str:
         # apply one membership rule, and pending custody applies to either answer.
         rows = paths_for_ids_read_only(Path(vault_root), [memory_id]).get(memory_id, ())
         return _one_owner(memory_id, list(rows))
-    for prefix in ("exomem://vault/", "exomem://source/"):
-        if raw.lower().startswith(prefix):
-            decoded = unquote(raw[len(prefix) :])
-            if prefix.endswith("source/") and not decoded.lower().endswith(".md"):
-                decoded += ".md"
-            return decoded
-    return raw
+    return _path_of_reference(raw)
 
 
 def identifier_resolver_read_only(
@@ -1421,12 +1530,14 @@ def add_id_to_markdown(markdown: str, exomem_id: str | None = None) -> tuple[str
     """Add an identity without reserializing or reordering existing frontmatter."""
     fm, _body, fm_text = vault_module.parse_frontmatter(markdown)
     if fm_text is None:
-        raise ReferenceError("MISSING_FRONTMATTER", "cannot add exomem_id without frontmatter")
-    if ID_FIELD in fm:
-        normalized = normalize_id(fm.get(ID_FIELD))
-        if normalized is None:
-            raise ReferenceError("MALFORMED_ID", f"invalid exomem_id: {fm.get(ID_FIELD)!r}")
-        return markdown, normalized
+        raise ReferenceError("MISSING_FRONTMATTER", "cannot add an identity without frontmatter")
+    held = read_identity(fm)
+    if held.error is not None:
+        raise held.error
+    if held.present:
+        if held.id is None:
+            raise ReferenceError("MALFORMED_ID", f"invalid identity: {held.raw!r}")
+        return markdown, held.id
     identity = normalize_id(exomem_id) if exomem_id else new_id()
     if identity is None:
         raise ReferenceError("INVALID_REFERENCE", f"invalid memory id: {exomem_id!r}")
@@ -1435,14 +1546,14 @@ def add_id_to_markdown(markdown: str, exomem_id: str | None = None) -> tuple[str
     line_break = vault_module.frontmatter_line_break(markdown, match)
     if line_break:
         insertion = match.end(1)
-        line = f"{line_break}{ID_FIELD}: {identity}"
+        line = f"{line_break}{': '.join(identity_entry(identity))}"
         rendered = markdown[:insertion] + line + markdown[insertion:]
     else:
         # An empty block has no line break before its closing fence,
         # so the opening fence's line break ends the new line.
         insertion = match.start(1)
         opening_break = "\r\n" if markdown[:insertion].endswith("\r\n") else "\n"
-        line = f"{ID_FIELD}: {identity}{opening_break}"
+        line = f"{': '.join(identity_entry(identity))}{opening_break}"
         rendered = markdown[:insertion] + line + markdown[insertion:]
     return rendered, identity
 
@@ -1470,9 +1581,17 @@ def _pages_without_id(
             if fm_text is None:
                 skipped.append({"path": rel, "reason": "missing frontmatter"})
                 continue
-            if ID_FIELD in fm:
-                if normalize_id(fm.get(ID_FIELD)) is None:
-                    skipped.append({"path": rel, "reason": "malformed exomem_id"})
+            held = read_identity(fm)
+            if held.present:
+                if held.status == "conflict":
+                    skipped.append({"path": rel, "reason": "conflicting identity keys"})
+                elif held.status == "malformed":
+                    skipped.append({"path": rel, "reason": "malformed identity"})
+                elif held.id is None:
+                    # A key with no value: add_id_to_markdown refuses the page, so the plan
+                    # skips it.
+                    empty = " and ".join(key for key in IDENTITY_KEYS if key in fm)
+                    skipped.append({"path": rel, "reason": f"empty {empty}"})
                 continue
             reason = access.writable_reason(vault_root, rel)
             if reason is None and ownership.owned(vault_root, rel) is not None:
@@ -1691,8 +1810,8 @@ def scan_issues(vault_root: Path) -> list[dict[str, str]]:
     by_id: dict[str, list[str]] = {}
     issues: list[dict[str, str]] = []
     for path, exomem_id, raw_id, _, status in entries:
-        if status == "malformed":
-            issues.append({"kind": "malformed", "value": raw_id, "path": path})
+        if status in ("malformed", "conflict"):
+            issues.append({"kind": status, "value": raw_id, "path": path})
         elif exomem_id:
             by_id.setdefault(exomem_id, []).append(path)
     for exomem_id, paths in by_id.items():
@@ -1903,7 +2022,8 @@ def store_owners_by_prefix(vault_root: Path, prefix: str) -> tuple[str, ...] | N
 def _identity_issues(conn: sqlite3.Connection) -> list[dict[str, str]]:
     """The duplicate and malformed identities that the rows of ``conn`` hold, in one read each."""
     malformed = conn.execute(
-        "SELECT raw_id, path FROM identities WHERE status = 'malformed' ORDER BY raw_id, path"
+        "SELECT raw_id, path, status FROM identities WHERE status IN ('malformed', 'conflict') "
+        "ORDER BY raw_id, path"
     ).fetchall()
     duplicates = conn.execute(
         "SELECT exomem_id, path FROM identities WHERE exomem_id IN ("
@@ -1915,8 +2035,8 @@ def _identity_issues(conn: sqlite3.Connection) -> list[dict[str, str]]:
         for value, path in duplicates
     ]
     issues.extend(
-        {"kind": "malformed", "value": str(value), "path": str(path)}
-        for value, path in malformed
+        {"kind": str(kind), "value": str(value), "path": str(path)}
+        for value, path, kind in malformed
     )
     return sorted(issues, key=lambda item: (item["kind"], item["value"], item["path"]))
 
@@ -2031,7 +2151,7 @@ def prior_path_rows(rel: str, raw: bytes, relayout: Any | None) -> list[PriorRow
     fm, has_block = page_lineage.read_front_of_bytes(raw)
     if not has_block and not relayout:
         return []
-    claimed = page_lineage.iter_claims(rel, fm, normalize_id(fm.get(ID_FIELD)), relayout)
+    claimed = page_lineage.iter_claims(rel, fm, read_identity(fm).id, relayout)
     return [(prior, rel, prior_stem(prior)) for prior in claimed]
 
 
@@ -2093,11 +2213,8 @@ def _identity_from_bytes(rel: str, raw: bytes) -> tuple[str, str | None, str, st
     # stored: recall custody proves a page by the digest of its bytes, so a
     # CRLF page hashed after newline translation could never be proven.
     fm, _, _ = vault_module.parse_frontmatter(text.replace("\r\n", "\n").replace("\r", "\n"))
-    value = fm.get(ID_FIELD)
-    raw_id = "" if value is None else str(value)
-    normalized = normalize_id(value)
-    status = "missing" if value is None else ("valid" if normalized else "malformed")
-    return rel, normalized, raw_id, vault_module.content_hash(text), status
+    held = read_identity(fm)
+    return rel, held.id, held.raw, vault_module.content_hash(text), held.status
 
 
 def identity_row(vault_root: Path, rel: str, raw: bytes) -> IdentityRow | None:

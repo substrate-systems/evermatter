@@ -26,13 +26,14 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
-from . import call_spans, markdown_relations
+from . import call_spans, context_refs, markdown_relations
 from . import review_state as review_state_module
 
 log = logging.getLogger(__name__)
 
 FAMILY = "recent_promotions"
-REF_PREFIX = f"{review_state_module.REVIEW_PREFIX}{FAMILY}/"
+REF_NAMESPACE = f"{review_state_module.REVIEW_NAMESPACE}{FAMILY}/"
+REF_PREFIX = f"{context_refs.SCHEME}://{REF_NAMESPACE}"
 #: Rows older than this leave the ledger on the next write. PROVISIONAL: tune
 #: from how long a notice stays unseen, never from preference.
 RETENTION_DAYS = 30
@@ -51,16 +52,14 @@ def promotion_ref(promotion_id: str) -> str:
 
 
 def is_promotion_ref(value: str) -> bool:
-    return str(value or "").strip().lower().startswith(REF_PREFIX)
+    return context_refs.parse_ref(str(value or "").strip(), REF_NAMESPACE) is not None
 
 
 def parse_promotion_ref(value: str) -> str:
-    raw = str(value or "").strip()
-    if not raw.lower().startswith(REF_PREFIX):
+    rest = context_refs.parse_ref(str(value or "").strip(), REF_NAMESPACE)
+    if rest is None:
         raise ValueError(f"INVALID_REVIEW_REFERENCE: expected {REF_PREFIX}<id>")
-    return review_state_module.parse_review_ref(
-        f"{review_state_module.REVIEW_PREFIX}{raw[len(REF_PREFIX):]}"
-    )
+    return review_state_module.parse_review_ref(f"{review_state_module.REVIEW_PREFIX}{rest}")
 
 
 def identity_fingerprint(promotion_id: str) -> str:
@@ -311,7 +310,7 @@ def record_page_write(
             state = corpus.pages.get(target)
             if state is None or not _is_entity(state.frontmatter):
                 continue
-            target_id = memory_refs.normalize_id(state.frontmatter.get(memory_refs.ID_FIELD))
+            target_id = memory_refs.read_identity(state.frontmatter).id
             if target_id is None:
                 continue
             subjects.append({

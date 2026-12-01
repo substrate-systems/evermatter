@@ -175,6 +175,7 @@ def derive_session_keys(signing_root: str) -> SessionKeys:
     if not signing_root or not signing_root.strip():
         raise ValueError("an explicit signing root is required")
     material = signing_root.encode("utf-8")
+    # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
     hmac_key = _derive(
         material,
         salt=b"exomem-session-proof-v1",
@@ -799,6 +800,7 @@ class SessionAuthority:
         self.codec = SessionTokenCodec(keys.hmac_key)
         self.access_codec = AccessTokenCodec(keys.access_hmac_key)
         self.refresh_codec = RefreshTokenCodec(keys.refresh_hmac_key)
+        # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
         self.sessions_collection = f"exomem-auth-sessions-v1-{keys.fingerprint}"
         self.generations_collection = f"exomem-auth-generations-v1-{keys.fingerprint}"
         self.refresh_families_collection = (

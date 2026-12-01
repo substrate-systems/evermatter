@@ -61,6 +61,7 @@ from . import client_config as client_config_module
 from . import cloud_cell as cloud_cell_module
 from . import compile_proposal as compile_proposal_module
 from . import context_pack as context_pack_module
+from . import context_refs
 from . import context_roles as context_roles_module
 from . import context_views as context_views_module
 from . import contradiction_stance as contradiction_stance_module
@@ -3562,7 +3563,7 @@ def _refuse_withheld_page_seed(vault_root: Path, path: str) -> get_page_module.G
 
 def _snapshot_memory_ref(vault_root: Path, path: str, frontmatter: Mapping[str, Any]) -> str | None:
     """A canonical ref only when the index agrees with this exact snapshot."""
-    normalized = memory_refs_module.normalize_id(frontmatter.get("exomem_id"))
+    normalized = memory_refs_module.read_identity(frontmatter).id
     if normalized is None:
         return None
     expected = memory_refs_module.memory_ref(normalized)
@@ -5491,6 +5492,7 @@ def _replacement_review_hash(
     predecessor_path: str,
     predecessor_hash: str,
 ) -> str:
+    # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
     payload = json.dumps(
         {
             "schema": "exomem.replacement-preview.v1",
@@ -9093,11 +9095,11 @@ def read_memory_stored(
 # `read_memory_stored` and pays nothing for the title view.
 @wraps(read_memory_stored)
 def op_read_memory(vault_root: Path, *args: Any, **kwargs: Any) -> dict:
-    from .write_intake import REF_PREFIX
+    from .write_intake import NAMESPACE
 
     options = inspect.signature(read_memory_stored).bind(vault_root, *args, **kwargs).arguments
     path = options["path"]
-    if path.startswith(REF_PREFIX):
+    if context_refs.parse_ref(path, NAMESPACE) is not None:
         return {"canonical_read": "not_requested"}
     result = read_memory_stored(vault_root, *args, **kwargs)
     # The citations are decided under the purpose the read declared, as the page itself was.
@@ -9616,9 +9618,9 @@ def op_observe_memory(
         # wording, so the reply cannot tell it whether a page it cannot see exists.
         if egress_module.caller_restricted(vault_root):
             return None
-        if not raw_path.lower().startswith("exomem://"):
+        if not memory_refs_module.names_reference(raw_path):
             return raw_path
-        if raw_path.lower().startswith(memory_refs_module.REF_PREFIX):
+        if memory_refs_module.has_ref_prefix(raw_path):
             return memory_refs_module.owner_without_walk(vault_root, raw_path)
         decoded = memory_refs_module.resolve_identifier_read_only(vault_root, raw_path)
         return decoded if is_in_managed_root(decoded) else None
@@ -9643,14 +9645,12 @@ def op_observe_memory(
     )
     if early is not None:
         raise early.leaf_error()
-    if not raw_path.lower().startswith("exomem://"):
+    if not memory_refs_module.names_reference(raw_path):
         path = page_names_module.resolve_page(
             vault_root, path, prefer=page_names_module.prefer_editable, field="path"
         )
     try:
-        if raw_path.lower().startswith(
-            memory_refs_module.REF_PREFIX
-        ) and egress_module.caller_restricted(vault_root):
+        if memory_refs_module.has_ref_prefix(raw_path) and egress_module.caller_restricted(vault_root):
             # A reference only a page withheld from the caller holds resolves as
             # an unknown one, before anything is loaded or validated.
             resolved_path = egress_module.resolve_visible_identifier(vault_root, path)
@@ -9658,7 +9658,7 @@ def op_observe_memory(
             resolved_path = memory_refs_module.resolve_identifier_read_only(vault_root, path)
     except memory_refs_module.ReferenceError as error:
         raise ValueError(f"{error.code}: {error.reason}") from error
-    if raw_path.lower().startswith(("exomem://vault/", "exomem://source/")) and not (
+    if context_refs.encoded_path(raw_path) is not None and not (
         is_in_managed_root(resolved_path)
     ):
         raise ValueError(
@@ -11676,7 +11676,7 @@ def op_review_memory(
                     and (
                         family != "relation-type/v1"
                         or not isinstance(ref, str)
-                        or not ref.startswith("exomem://review/relation/")
+                        or not relation_queue_module.is_relation_ref(ref)
                     )
                 )
             ):
@@ -11807,8 +11807,8 @@ def op_review_memory(
         return relation_queue_module.build_queue(vault_root, limit_pages=limit)
     if mode == "adoption":
         adoption_run_id: str | None = None
-        if ref and ref.startswith("exomem://adoption/run/"):
-            adoption_run_id = ref.rsplit("/", 1)[-1] or None
+        if ref and (run := context_refs.parse_ref(ref, context_refs.ADOPTION_RUN)) is not None:
+            adoption_run_id = run.rsplit("/", 1)[-1] or None
         return adoption_proposals_module.build_queue(
             vault_root, run_id=adoption_run_id, state=state, limit=limit
         )
@@ -11855,7 +11855,7 @@ def op_review_item_context(
         max_evolution_versions: Supersession version cap.
         continuation: Vocabulary evidence only.
     """
-    if ref.startswith("exomem://review/vocabulary/"):
+    if context_refs.parse_ref(ref, vocabulary_workflow_module.REVIEW_NAMESPACE) is not None:
         if (
             max_graph_nodes != 30
             or max_graph_edges != 60
@@ -12451,7 +12451,9 @@ def op_triage_memory(
     if ref is None:
         raise ValueError("INVALID_REVIEW_ACTION: a triage decision requires `ref` or `item_id`")
     normalized_action = str(action or "").strip().lower()
-    vocabulary_ref = ref.startswith("exomem://review/vocabulary/")
+    vocabulary_ref = (
+        context_refs.parse_ref(ref, vocabulary_workflow_module.REVIEW_NAMESPACE) is not None
+    )
     if normalized_action == "decide-vocabulary":
         if not vocabulary_ref:
             raise ValueError(
@@ -12659,7 +12661,7 @@ def _validate_vocabulary_binding(
     if (
         not supported
         or not isinstance(reference, str)
-        or not reference.startswith("exomem://review/vocabulary/")
+        or context_refs.parse_ref(reference, vocabulary_workflow_module.REVIEW_NAMESPACE) is None
         or len(reference) > 256
         or not isinstance(fingerprint, str)
         or len(fingerprint) != 64

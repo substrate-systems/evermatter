@@ -533,10 +533,10 @@ def _guard_tier2_stable_identity(
             "use the explicit backfill/replace workflow",
         ) from error
 
-    before_present = "exomem_id" in before
-    after_present = "exomem_id" in after
-    before_id = memory_refs.normalize_id(before.get("exomem_id"))
-    after_id = memory_refs.normalize_id(after.get("exomem_id"))
+    before_held = memory_refs.read_identity(before)
+    after_held = memory_refs.read_identity(after)
+    before_present, before_id = before_held.present, before_held.id
+    after_present, after_id = after_held.present, after_held.id
     changed = (
         (before_id is not None and after_id != before_id)
         or (before_id is None and after_id is not None)

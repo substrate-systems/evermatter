@@ -41,7 +41,7 @@ from typing import Any, get_args
 
 from filelock import ReadWriteLock, Timeout
 
-from . import call_spans, durable_write, mutation_journal, mutation_lock, request_budget
+from . import call_spans, context_refs, durable_write, mutation_journal, mutation_lock, request_budget
 from . import capabilities as capabilities_module
 from . import curation as curation_module
 from .cli_ops import OpError, leaf_contract_code
@@ -209,6 +209,7 @@ _WINDOWS_SECRET_ENVELOPE_HEADER_BYTES = 10
 _WINDOWS_SECRET_ENVELOPE_MAX_CIPHERTEXT = (
     _WINDOWS_SECRET_ENVELOPE_MAX_BYTES - _WINDOWS_SECRET_ENVELOPE_HEADER_BYTES
 )
+# Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
 _WINDOWS_SECRET_ENTROPY_DOMAIN = b"exomem-graph-commit-receipt-dpapi:v1\0"
 logger = logging.getLogger(__name__)
 _mutation_logger = logging.getLogger("exomem.calls")
@@ -1508,8 +1509,9 @@ def _derived_acknowledgement_pending(result: Any, error: BaseException) -> Any:
     # about; say nothing at all rather than assert `not_required` for a job
     # whose ref could not be resolved.
     advisory_ref = getattr(error, "advisory_result_ref", None)
-    if isinstance(advisory_ref, str) and advisory_ref.startswith(
-        "exomem://write-advisory-result/"
+    if (
+        isinstance(advisory_ref, str)
+        and context_refs.parse_ref(advisory_ref, context_refs.WRITE_ADVISORY_RESULT) is not None
     ):
         terminal["advisory_sync"] = "pending"
         terminal["advisory_result_ref"] = advisory_ref

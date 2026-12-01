@@ -29,7 +29,7 @@ from pathlib import Path
 
 from . import activation as activation_module
 from . import audit as audit_module
-from . import call_spans, fusion, request_budget, review_pass
+from . import call_spans, context_refs, fusion, request_budget, review_pass
 from . import contradiction_stance as contradiction_stance_module
 from . import review_state as review_state_module
 from .audit import AuditFinding
@@ -1271,7 +1271,8 @@ def _apply_review_state(
     for item in report.items:
         target_ref = refs[item.path]
         identity = (
-            f"{identity_namespace}:{target_ref}"
+            # A reference inside a longer key keeps its stored spelling (`review_state.item_id`).
+            f"{identity_namespace}:{context_refs.stored(target_ref)}"
             if identity_namespace
             else target_ref
         )
