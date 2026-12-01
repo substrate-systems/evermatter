@@ -260,7 +260,9 @@ class ResticVerificationJob:
 # The k3s role converges these two Node labels from the node's own checks and removes a label whose
 # check it cannot read; the role defaults k3s_custody_* repeat the keys and values, and
 # test_node_custody.py checks they agree. The prefix is one the kubelet cannot set on its own Node,
-# so a compromised node cannot claim a control it lacks. The values are the custody observation's
+# so the kubelet's credential alone cannot write them. The evidence is still the node's own: root on
+# the node runs the role's checks, so these labels report a node's configuration and do not prove
+# it against that node's root. The values are the custody observation's
 # statuses too: "unknown" is the only status no label carries.
 NODE_CUSTODY_UNKNOWN = "unknown"
 NODE_SWAP_LABEL = "node-restriction.kubernetes.io/exomem-node-swap"
