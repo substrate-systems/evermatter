@@ -8,7 +8,7 @@ This has three consequences for an install that runs with no operator present:
 - The upgrade path pauses ingress, then drains for up to 30 seconds. On a timeout it discards the standby and returns `ok: false`. `upgrade.sh` then points at `--resume`, which answers "no transition to resume" because nothing was recorded.
 - Every failure after the old worker stops discards the standby. `_warm_standby` warms nothing on resume, so `--resume` always starts the target cold.
 
-Items 2 and 3 change the supervisor. Item 1 delivers them, so its logic lives in bash in the checkout (`scripts/upgrade.sh`, `scripts/_service-common.sh`), not in `service_upgrade.py`, which runs under the launcher that may be stale.
+Items 2 and 3 change the supervisor. Item 1 delivers them, so its logic lives in bash in the checkout, not in `service_upgrade.py`, which runs under the launcher that may be stale. `scripts/_unattended-upgrade.sh` holds the run, `scripts/upgrade.sh` sources it, and `scripts/_service-common.sh` holds the helpers that it shares with the installer.
 
 ## Goals / Non-Goals
 
@@ -45,9 +45,9 @@ Items 2 and 3 change the supervisor. Item 1 delivers them, so its logic lives in
 5. Stage the target and hand off, exactly as an ordinary managed upgrade does.
 6. Re-read `--status`. When a blocker appears after the handoff, print that the next unattended upgrade restarts once to update the launcher.
 
-The maintenance writes the existing transition receipt (`exomem_create_transition_receipt`) before the stop and updates its phase at each step. A run killed after the stop leaves that receipt. `upgrade.sh --refresh-launcher --resume-stopped-transition` completes the maintenance only when the receipt proves that the unit and its listeners are stopped, the same authority the installer's bootstrap resume uses.
+The maintenance writes the existing transition receipt (`exomem_create_transition_receipt`) before the stop and updates its phase at each step. A run killed after the stop leaves that receipt. `upgrade.sh --refresh-launcher --resume-stopped-transition` completes the maintenance only when the receipt proves that the unit and its listeners are stopped, the same authority the installer's bootstrap resume uses. While that receipt exists and the unit is stopped, every other unattended or refresh run refuses before it reads a trigger or checks a precondition. The refusal names the resume command and does not replace the report of the run that stopped the unit (D8).
 
-`upgrade.sh --refresh-launcher` runs the same maintenance on request, without `--unattended`.
+`upgrade.sh --refresh-launcher` runs the same maintenance on request, without a trigger: steps 1, 3 and 4, with the preconditions of D3. It refreshes the launcher only. It stages and hands off a release only when the caller also names one with `--package-version`. An operator who refreshes after a worker rollback therefore does not hand off the release that was rolled back.
 
 The rule never calls the launcher's own CLI for a state read. The backup runs under the active worker's interpreter (`status.active.python`).
 
@@ -67,7 +67,7 @@ A refresh is due when any of these holds:
 - **Newer, changed supervisor code.** The serving release's version is newer than the launcher's, and its supervisor revision differs from the launcher's. A worker rollback therefore never refreshes the launcher downward. The revision is a digest of the shipped supervisor and operator modules: `service_manager.py`, `service_ingress.py`, `service_upgrade.py`, `local_ingress.py` (the local listener the supervisor serves) and `artifact_lifecycle.py` (the lifecycle ids the supervisor passes to workers). The script computes it in each venv from the installed module files, under `status.active.python` for the serving release and under the launcher for the launcher. It imports nothing, so a launcher of any age reports a digest. Nobody bumps a number by hand. A comment-only edit to one of these modules costs one extra restart, which is cheaper than a forgotten bump.
 - **Missing lifecycle support.** The worker's `/health/ready` reports the `original_storage` block with reason `launcher_support_unproven`.
 
-The five-file digest is a cost choice, not a complete set. The supervisor also runs code it does not cover: `state_migration`, the collection store's `handoff_state`, `authority`, `connection`, `capability` and `schema`, `writer_lease`, `governance.raw_protection`, `server_auth` and `auth_sessions` through `local_ingress`, and the third-party pins. A digest over that real set would change on nearly every release, which is the rejected option of refreshing on every upgrade. A fix outside the five files reaches a host through `upgrade.sh --refresh-launcher`, or through an edit to one of the hashed files.
+The five-file digest is a cost choice, not a complete set. The supervisor also runs code it does not cover: `state_migration`, the collection store's `handoff_state`, `authority`, `connection`, `capability` and `schema`, `writer_lease`, `governance.raw_protection`, `server_auth` and `auth_sessions` through `local_ingress`, and the third-party pins. A digest over that real set would change on nearly every release, which is the rejected option of refreshing on every upgrade. A fix outside the five files reaches a host through `upgrade.sh --refresh-launcher`, which refreshes the launcher to the serving release and stages nothing, or through an edit to one of the hashed files.
 
 A lifecycle refusal from the operator is not a trigger. It cannot fire through `upgrade.sh`, because the operator and the supervisor share the launcher.
 
@@ -138,7 +138,7 @@ After the maintenance restart, the run waits until `/health/ready` reports the w
 
 ### D7. No automatic resume
 
-The run never resumes as part of the maintenance or the handoff. A failure past the stop stops and reports. The report names the cause-specific step from the runbook before `--resume`. It reads the failed step from the transition record (D10). For a migrator outcome `timed_out`, it says to wait for the lease time-to-live. For `unsafe`, it names the rename of the superseded store.
+The run never resumes as part of the maintenance or the handoff. A failure past the stop stops and reports. The report names the cause-specific step from the runbook before `--resume`. After a failed handoff, the script reads the supervisor's `--status`: the failed step from `pending.failed_step` (D10), and the collections migrator's outcome from the failed transition's handoff record. For the outcome `timed_out`, the report says to wait for the writer lease time-to-live. For `unsafe`, it names the rename of the superseded store. For any other failure, it names the failed step and `upgrade.sh --resume`. A later unattended run that finds the transition still waiting writes the same report and stages nothing.
 
 Item 3 makes that manual resume cheap. `upgrade.sh --resume` runs the private `--resume`, then the post-switch steps: the managed-install manifest, the CLI sync and the diarizer sidecar. One bash function holds these steps, and the handoff path calls the same function. So a resume after a failure completes everything a successful handoff would have done.
 
@@ -146,7 +146,7 @@ Rejected: resume once automatically before reporting. A second automatic attempt
 
 ### D8. Stop and report
 
-Every outcome that leaves work for the operator writes an owner-only report and fails the transient unit. The report file sits in the runtime directory with mode 600. It names the outcome, the failed check or step, the journal unit, the rollback version and the next step. A doctor check, `upgrade.unattended`, reads the latest report, as `upgrade.hook_refresh` does for hook refresh. The failed unit stays failed until the next run resets it (D1).
+Every outcome that leaves work for the operator writes an owner-only report and fails the transient unit. The report file sits in the runtime directory with mode 600. It names the outcome, the failed check or step, the journal unit, the rollback version and the next step. The next step is a command that works from the state the run left. For a refresh that left the unit stopped, it is `upgrade.sh --refresh-launcher --resume-stopped-transition` with the run's own options, never a second `--unattended`. A doctor check, `upgrade.unattended`, reads the latest report, as `upgrade.hook_refresh` does for hook refresh. The failed unit stays failed until the next run resets it (D1).
 
 Nothing pushes an alert. The failed unit, the owner-only report, the journal and the doctor check are local surfaces, the same kind the recall canary uses. An exit status alone is not a report.
 
@@ -185,9 +185,9 @@ When `unrecognized_compatibility_ids` is non-empty, `_vault()` refuses in one li
 "Managed installation uses copied qualification" stays as it is. The standing rule meets it through a script that runs the runbook's rehearsal end to end:
 
 1. Refuse unless every path, port and environment variable is isolated from the live service, and unless the scratch filesystem has free space for the vault, the state and one release environment.
-2. Build the copy's launcher at the live launcher's version, or at a version the caller names.
+2. Build the copy's launcher at the live launcher's version, at a version the caller names, or from a local wheel the caller names. The wheel lets a rehearsal run this release's supervisor before the release is on the package index.
 3. Copy the vault and state through SQLite's backup API, and write the copy's environment file from the runbook template.
-4. Start the transient unit, wait for it to settle, and run `upgrade.sh --unit-file <transient unit> --unattended --package-version TARGET`.
+4. Link the copy's unit file into the user manager's runtime directory and start it. A transient unit vanishes when it stops, and the launcher refresh stops and starts the unit. Wait for the unit to settle, and run `upgrade.sh --unit-file <linked unit file> --unattended --package-version TARGET`.
 5. Run the probe loop through the 45-minute window and judge the four checks.
 6. Write one report that keeps every decline, error and unknown attribution, and exit 1 on a hold.
 7. Remove the copy after a passing run. After a failed run, keep the copy as evidence and name its path in the report.
@@ -212,12 +212,12 @@ This design follows the "Runtime authority and security" pattern. NVIDIA's "Wher
 1. Ship the release. Hosts keep their launcher until a trigger of D2 fires.
 2. Each `upgrade.sh --unattended` refreshes the launcher when a trigger fires, then stages the target.
 
-Rollback: install the previous worker release with `upgrade.sh`. The launcher keeps its newer release, because the digest trigger fires only for a newer serving release. To move the launcher back too, run `upgrade.sh --refresh-launcher` after the worker rollback. No stored data changes.
+Rollback: install the previous worker release with `upgrade.sh`. The launcher keeps its newer release, because the digest trigger fires only for a newer serving release. To move the launcher back too, run `upgrade.sh --refresh-launcher` after the worker rollback. It installs the serving release, now the previous one, into the launcher and stages nothing, so it does not hand off the release that was rolled back. No stored data changes.
 
 ## Proof plan
 
 - Item 3: fault injection in `tests/test_service_manager.py`. The stop proof fails after the standby is ready, `--status` names the failed step, and `--resume` promotes the standby with no second warm. A migrator failure promotes with `migrated=True` and a re-proof. A failed promotion still discards (`test_a_failed_promotion_retains_recovery_state_and_stops_every_owned_process`). A dead retained standby gives a cold start with its reason. A shutdown discards a retained standby.
 - Item 2: `tests/test_managed_service_e2e.py` runs a real request that outlasts one drain. Expect one standby spawn, a completed handoff and a holder recorded without arguments. `tests/test_service_manager.py` replaces `test_a_failed_drain_discards_the_standby_before_resuming` and covers the attempt bound and queued calls served after a failed attempt. `tests/test_service_ingress.py` covers labels and ages.
 - Item 1: `tests/test_unattended_install.py` covers refusal without the flag, a stale backup, the digest trigger, an offline rollback install that fails, busy ingress, the install rollback and a failed start that leaves the unit stopped. A readiness test covers each matrix warm state. `tests/test_service_upgrade.py` covers the drift report.
-- Items 2 and 3 reach the supervisor only through the launcher. One copy rehearsal whose launcher holds this release proves them in place. A rehearsal on the serving release does not run them.
-- Item 1: a copy rehearsal with an older launcher runs `upgrade.sh --unit-file <transient unit> --unattended --package-version TARGET`. Expect one restart, `upgrade_blocker` null, a completed handoff and all four rehearsal checks passing. Repeat with a serving release that does not resolve; expect no stop.
+- Items 2 and 3 reach the supervisor only through the launcher. One copy rehearsal whose launcher holds this release proves them in place; before the release is on the package index, the rehearsal script installs that launcher from a local wheel (`--launcher-wheel`). A rehearsal on the serving release does not run them.
+- Item 1: a copy rehearsal with an older launcher runs `upgrade.sh --unit-file <linked unit file> --unattended --package-version TARGET`. Expect one restart, `upgrade_blocker` null, a completed handoff and all four rehearsal checks passing. Repeat with a serving release that does not resolve; expect no stop.

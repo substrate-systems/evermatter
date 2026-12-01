@@ -192,21 +192,30 @@ start an older release over migrated state.
 
 The offline procedure above restarts the unit, so it needs an operator at the terminal. When
 the launcher has drifted from the release that serves, `scripts/upgrade.sh` can run the same
-procedure as one command, with the same proofs, and then hand off the target release.
+procedure as one command, with the same proofs. An unattended install then hands off the
+target release.
 
 ```sh
 bash scripts/upgrade.sh --unattended
 bash scripts/upgrade.sh --refresh-launcher
+bash scripts/upgrade.sh --refresh-launcher --package-version VERSION
 bash scripts/upgrade.sh --refresh-launcher --resume-stopped-transition
 bash scripts/upgrade.sh --resume
 ```
 
-`--unattended` refreshes the launcher only when a trigger below fires. With no trigger, it
-stages and hands off the target release as a plain `scripts/upgrade.sh` does, and stops
-nothing. `--refresh-launcher` skips the trigger check and always refreshes. Both options take
-the same `--profile`, `--package-version` and `--unit-file` as an ordinary upgrade, and both
+`--unattended` refreshes the launcher only when a trigger below fires, then stages and hands
+off the target release. With no trigger, it stages and hands off the target release as a
+plain `scripts/upgrade.sh` does, and stops nothing.
+
+`--refresh-launcher` skips the trigger check and always refreshes. It refreshes the launcher
+only and stages no release. Add `--package-version VERSION` to stage and hand off that
+release after the refresh. After a worker rollback, a plain `--refresh-launcher` therefore
+moves the launcher to the release that serves and does not hand off the release that you
+rolled back.
+
+Both options take the same `--profile` and `--unit-file` as an ordinary upgrade, and both
 are for managed units only. The launcher receives the release that serves now, with the
-extras of `--profile`. The target release is staged after the refresh.
+extras of `--profile`.
 
 Either option starts the run as a transient user unit named
 `exomem-unattended-upgrade-<service id>.service`, so a closed terminal does not end it
@@ -227,12 +236,18 @@ A refresh is due when any one of these holds. The script reads each from its own
 - `launcher_support_unproven`: the worker's `/health/ready` reports `original_storage` held for
   that reason.
 
-A fix outside those five modules reaches a host through `--refresh-launcher`.
+A fix outside those five modules reaches a host through `--refresh-launcher`, which installs
+the serving release into the launcher and stages nothing.
 
 ### Preconditions
 
-The script checks these in order. A failed check stops nothing, writes the report and exits
-1.
+Before any of these checks, a run refuses when an earlier refresh left its transition
+receipt and the unit is stopped. It prints the resume command, exits 1 and keeps the
+earlier report, so `evermatter doctor` still shows the stopped service. No status can be
+read from a stopped unit, so a new run cannot help there.
+
+The script then checks these in order. A failed check stops nothing, writes the report and
+exits 1.
 
 1. The supervisor is ready, with no pending transition and no transition receipt left by an
    earlier run.
@@ -264,7 +279,8 @@ The script checks these in order. A failed check stops nothing, writes the repor
 8. Check `--status`, `/health/ready` and that unauthenticated `/mcp` answers 401.
 9. Wait for the full warm: the lexical repair is done and the readiness `matrix_warm` field
    is no longer `running`.
-10. Stage the target release and hand off through the managed upgrade path.
+10. For `--unattended`, or when `--package-version` names a release, stage the target
+    release and hand off through the managed upgrade path.
 
 A serving release that predates `matrix_warm` cannot report that state. The script waits for
 the lexical repair, then for a settle window, and records the warm state as `unknown`.
@@ -275,10 +291,24 @@ When the launcher install fails, the script reinstalls the frozen set with `uv p
 --offline`, starts the unit and verifies it. The report names the failed install and the
 version restored. When the reinstall fails too, or the start or the check fails, the script
 leaves the unit stopped and exits 1. It never starts an older worker and never resumes on
-its own. The failure leaves the receipt with its process proof. Correct the cause, then run
-`--refresh-launcher --resume-stopped-transition`, which proves the stop again and continues
-from the install. A failure of the target handoff after a refresh leaves the unit serving:
-read `--status`, then run `bash scripts/upgrade.sh --resume` as for any failed handoff.
+its own. The failure leaves the receipt with its process proof. The report's `next_step`
+names the resume command with the options of the failed run. Correct the cause, then run
+it: `bash scripts/upgrade.sh --refresh-launcher --resume-stopped-transition`. It proves the
+stop again and continues from the install. A second `--unattended` does not work here: it
+refuses, names the same command and keeps the report.
+
+A target handoff can also fail after the refresh. When the old worker still serves, the
+report says so: run the install again. When the old worker stopped, the supervisor waits
+in `recovery-required`, and nothing resumes on its own. The report's `next_step` names the
+step to take before `bash scripts/upgrade.sh --resume`:
+
+- For the collections migrator outcome `timed_out`, wait for the writer lease time-to-live.
+- For the outcome `unsafe`, rename the superseded store, as "A migrator that timed out or
+  left the store unsafe" describes.
+- For any other failure, the report names the step that failed. Fix its cause first.
+
+A later unattended run that finds the transition still waiting writes the same report and
+stages nothing.
 
 ### Where a stopped run shows
 
@@ -292,7 +322,8 @@ job must read them.
   file (0600) in an owner-only directory. It names the outcome (`running`, `completed` or
   `failed`), the step or check that failed, the state of the unit (`unchanged`, `serving`,
   `stopped` or `unknown`), the next step and the warm state. The next run replaces it, so a
-  later success clears an old failure.
+  later success clears an old failure. A run that refuses because an earlier refresh left
+  the unit stopped does not replace it.
 - `evermatter doctor` shows the report as `upgrade.unattended`: `fail` while a run has left
   the service stopped, `warn` for a refusal that changed nothing or a run that never wrote
   its end, `pass` otherwise.
@@ -359,7 +390,12 @@ from a checkout whose environment has the product installed. The script behaves 
 
 - It refuses to start unless every path and port is isolated from the live service, and unless the scratch
   filesystem has room for the vault copy, the state copy and the release environments.
-- It builds the copy's launcher at the live launcher's version, or at `--launcher-version`.
+- It builds the copy's launcher at the live launcher's version, at `--launcher-version`, or
+  from the local wheel that `--launcher-wheel PATH` names. Use the wheel to rehearse a
+  supervisor change before its release is on the package index: build the wheel from the
+  checkout with `uv build --wheel`. The report records the wheel's file name and SHA-256.
+  The wheel's version must not be older than the serving release. An unattended install
+  otherwise refreshes the copy's launcher to the serving release before the handoff.
 - It copies the vault and the state through SQLite's backup API.
 - It runs `upgrade.sh --unit-file <unit> --unattended --package-version VERSION` against the copy.
 - It writes `report.json` in `--out`, with every decline, error and unknown attribution it saw.
@@ -1029,8 +1065,9 @@ interpreter verification failed; current admission unchanged".
 To recover in both cases:
 
 1. Install the serving release into the launcher venv. Run `bash scripts/upgrade.sh --unattended`, which does it and then
-   runs the upgrade, or follow the offline maintenance described above by hand.
-2. If you refreshed by hand, run `bash scripts/upgrade.sh` again with the release you want.
+   runs the upgrade. Or run `bash scripts/upgrade.sh --refresh-launcher`, which does it and stages nothing, or follow the
+   offline maintenance described above by hand.
+2. If you refreshed with `--refresh-launcher` or by hand, run `bash scripts/upgrade.sh` again with the release you want.
 
 The upgrade then runs, and `--status` shows `upgrade_blocker` as `null`.
 

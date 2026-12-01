@@ -38,6 +38,16 @@ The upgrade script SHALL offer an unattended install, run as a transient user un
 - **WHEN** the supervisor reports `upgrade_blocker` after a completed handoff
 - **THEN** the script reports that the next unattended install restarts the unit once to update the launcher
 
+#### Scenario: An explicit refresh names no release
+
+- **WHEN** the operator requests a launcher refresh without naming a release
+- **THEN** the script refreshes the launcher to the serving release and stages no release
+
+#### Scenario: An explicit refresh names a release
+
+- **WHEN** the operator requests a launcher refresh and names a release
+- **THEN** the script refreshes the launcher, then stages and hands off that release
+
 #### Scenario: The backup command meets newer state
 
 - **WHEN** the backup command runs under an interpreter that does not recognize a format the vault's state records
@@ -84,6 +94,13 @@ A launcher refresh SHALL record a transition receipt before the stop. A failed l
 
 - **WHEN** the unit fails to start or to verify after the maintenance
 - **THEN** the unit stays stopped, no older worker starts, and the report names the journal unit and the next step
+- **AND** that next step is the explicit resume of the refresh with the run's own options
+
+#### Scenario: A later run meets a refresh that left the unit stopped
+
+- **WHEN** an unattended or refresh run starts while the receipt of an earlier refresh exists and the unit is stopped
+- **THEN** it refuses before any other check and names the explicit resume of the refresh
+- **AND** the earlier report still shows the unit stopped, so doctor keeps failing
 
 #### Scenario: The caller ends during the install
 
@@ -203,3 +220,6 @@ A resume SHALL promote a retained standby that still reports cutover readiness, 
 #### Scenario: A failure past the stop is reported, not resumed
 - **WHEN** an unattended install's handoff fails after the old worker stopped
 - **THEN** nothing resumes the transition automatically, and the report names the cause-specific step to take before the resume
+- **AND** for a collections migrator that timed out, that step is to wait for the writer lease time-to-live
+- **AND** for a collections migrator that left the store unsafe, that step is the rename of the superseded store
+- **AND** for any other failure, the report names the failed step
