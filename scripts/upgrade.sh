@@ -30,6 +30,9 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
 . "$SCRIPT_DIR/_service-common.sh"
+# The unattended launcher refresh and its run state (UNATT_*).
+# shellcheck source=_unattended-upgrade.sh
+. "$SCRIPT_DIR/_unattended-upgrade.sh"
 
 PROFILE="standard"
 PACKAGE_VERSION=""
@@ -42,9 +45,6 @@ UNATTENDED=0
 REFRESH_LAUNCHER=0
 # The unattended run re-executes this script inside a transient unit with the same arguments.
 ORIGINAL_ARGS=("$@")
-# 1 inside an unattended run, where a death is a stop-and-report outcome (see unattended_exit).
-UNATT_ACTIVE=0
-UNATT_DETAIL=""
 
 die() {
     echo "upgrade: $*" >&2
@@ -141,9 +141,6 @@ if [[ "$CLI_SYNC" == "auto" ]] && ! exomem_unit_is_default "$UNIT_FILE"; then
     CLI_SYNC="never"
 fi
 
-# shellcheck source=_unattended-upgrade.sh
-. "$SCRIPT_DIR/_unattended-upgrade.sh"
-
 # The steps a managed switch owes the installation once a release serves: the
 # managed-install manifest, the uv-tool CLI, the handoff line and the diarizer
 # sidecar. A handoff and a resume both end here, so neither leaves them behind.
@@ -232,10 +229,14 @@ else:
     print("the service reports phase {}; inspect --status before acting".format(phase))
 ' "$resume" 2>/dev/null)" \
         || advice="could not read --status; inspect it with: $VENV_PYTHON -m exomem.service_upgrade --runtime-dir $RUNTIME_DIR --status"
-    if [[ "$UNATT_ACTIVE" == 1 ]]; then
-        # The unattended report names what the operator does next, and whether the unit still serves.
-        UNATT_UNIT_STATE="$([[ "$(json_get "${status:-null}" 'print(s.get("phase"))' 2>/dev/null || true)" == "ready" ]] && echo serving || echo stopped)"
-        UNATT_NEXT="$advice"
+    if unattended_active; then
+        # The unattended report names what the operator does next, and whether the unit still serves. A status
+        # that cannot be read proves neither.
+        case "$(json_get "${status:-null}" 'print(s.get("phase"))' 2>/dev/null || true)" in
+            ready) unattended_outcome serving "$advice" ;;
+            recovery-required) unattended_outcome stopped "$advice" ;;
+            *) unattended_outcome unknown "$advice" ;;
+        esac
     fi
     die "$summary; $advice"
 }
@@ -296,18 +297,19 @@ if exomem_service_is_managed "$UNIT_FILE"; then
     fi
     if [[ "$UNATTENDED" == 1 || "$REFRESH_LAUNCHER" == 1 ]]; then
         [[ "$RESUME_STOPPED_TRANSITION" == 1 ]] || unattended_refuse_after_stop
-        [[ "${EXOMEM_UNATTENDED_RUN:-}" == "$SERVICE_ID" ]] || unattended_in_transient_unit
+        [[ "${EXOMEM_UNATTENDED_RUN:-}" == "$SERVICE_ID" ]] || unattended_in_transient_unit "${ORIGINAL_ARGS[@]}"
         unattended_run
         # `--refresh-launcher` alone refreshes and stages nothing: after a worker rollback, a handoff here would
         # install the rolled-back release again. `--unattended`, or a release the caller names, goes on.
         if [[ "$UNATTENDED" == 0 && -z "$PACKAGE_VERSION" ]]; then
             echo "Launcher refresh complete; no release was staged. Pass --package-version to stage one."
             managed_blocker_notice
-            UNATT_DETAIL="the launcher was refreshed on request; no release was staged${UNATT_DETAIL:+; $UNATT_DETAIL}"
-            unattended_complete
+            unattended_complete "the launcher was refreshed on request; no release was staged"
             exit 0
         fi
-        UNATT_STEP="stage_and_handoff"
+        # While the handoff is in flight, only its result says what serves. A run that dies here knows neither.
+        unattended_outcome unknown
+        unattended_step stage_and_handoff
     fi
     MANAGED_ARGS=(--runtime-dir "$RUNTIME_DIR" --profile "$PROFILE")
     [[ -z "$PACKAGE_VERSION" ]] || MANAGED_ARGS+=(--package-version "$PACKAGE_VERSION")
@@ -316,9 +318,14 @@ if exomem_service_is_managed "$UNIT_FILE"; then
         || managed_failure "managed worker upgrade failed"
     # A retention skip or failure repeats on every upgrade unless someone sees it.
     printf '%s' "$RESULT" | "$VENV_PYTHON" -c 'import json,sys; r=json.load(sys.stdin).get("release_retention"); print("Release retention: removed {} freed_bytes {}{} failures {} skipped {}".format(len(r["removed"]), "at_least " if r.get("bytes_freed_is_lower_bound") else "", r["bytes_freed"], len(r["failures"]), r["skipped"] or "no")) if r else print("Release retention: this operator predates release retention")' || true
+    # The new release serves from here on. A step that fails below must not report the unit as unchanged.
+    if unattended_active; then
+        unattended_outcome serving_new_release
+        unattended_step post_switch
+    fi
     managed_post_switch "$RESULT"
     managed_blocker_notice
-    [[ "$UNATT_ACTIVE" == 0 ]] || unattended_complete
+    ! unattended_active || unattended_complete
     exit 0
 fi
 [[ "$UNATTENDED" == 0 && "$REFRESH_LAUNCHER" == 0 ]] \

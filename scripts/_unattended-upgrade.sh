@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # The unattended launcher refresh behind `scripts/upgrade.sh --unattended` and `--refresh-launcher`.
 #
-# Sourced by upgrade.sh after _service-common.sh; it only defines functions. They read the globals that
-# upgrade.sh sets before a managed run (SERVICE_ID, UNIT_FILE, VENV_PYTHON, RUNTIME_DIR, PROFILE, REPO_ROOT,
-# SCRIPT_DIR, ORIGINAL_ARGS, PACKAGE_VERSION, UNATTENDED, REFRESH_LAUNCHER, RESUME_STOPPED_TRANSITION) and call
-# its `die`, `managed_run_options` and `managed_failure`, so it is not a command of its own.
+# Sourced by upgrade.sh after _service-common.sh; it defines functions and the run's state. The functions read
+# the globals that upgrade.sh sets before a managed run (SERVICE_ID, UNIT_FILE, VENV_PYTHON, RUNTIME_DIR, PROFILE,
+# REPO_ROOT, SCRIPT_DIR, PACKAGE_VERSION, UNATTENDED, REFRESH_LAUNCHER, RESUME_STOPPED_TRANSITION) and call its
+# `die`, `managed_run_options` and `managed_failure`, so it is not a command of its own.
 
 # --- Unattended launcher refresh (D1 to D8 of openspec change unattended-managed-installs) -------
 # The supervisor runs from the launcher venv, which a worker upgrade never replaces. `--unattended`
@@ -22,6 +22,30 @@ UNATTENDED_TERM_WAIT="${EXOMEM_UNATTENDED_TERM_WAIT:-30}"         # for the supe
 # MUST be sized from a large-vault rehearsal (tasks 5.2 and 5.3 of unattended-managed-installs): the
 # matrix load measured on a large vault, plus margin. 120 is a floor taken from no measurement.
 UNATTENDED_SETTLE="${EXOMEM_UNATTENDED_SETTLE:-120}"
+
+# The run's state. Only this file changes it, with one exception: `die` in upgrade.sh records its message in
+# UNATT_DETAIL. upgrade.sh otherwise reads and changes the state through the functions below.
+UNATT_ACTIVE=0             # 1 inside an unattended run, where a death is a stop-and-report outcome (unattended_exit)
+UNATT_DETAIL=""            # what went wrong, for the report
+UNATT_STEP=""              # the step the run is in
+UNATT_UNIT_STATE="unchanged"   # unchanged, serving, handed_off, stopped or unknown
+UNATT_NEXT=""              # the operator's next step; empty takes the default of unattended_report
+
+unattended_active() {
+    [[ "$UNATT_ACTIVE" == 1 ]]
+}
+
+# Name the step the run is in. The running report follows it, so a run that was killed names the step it reached.
+unattended_step() {
+    UNATT_STEP="$1"
+    unattended_report running || true
+}
+
+# Record what a failure left: the unit's state and, when the default does not fit, the operator's next step.
+unattended_outcome() {
+    UNATT_UNIT_STATE="$1"
+    UNATT_NEXT="${2:-}"
+}
 
 unattended_unit_name() {
     printf 'exomem-unattended-upgrade-%s.service\n' "${SERVICE_ID//[^A-Za-z0-9_.-]/-}"
@@ -58,8 +82,9 @@ unattended_refuse_after_stop() {
     die "an earlier launcher refresh left $SERVICE_ID stopped (receipt: $receipt); this run changed nothing and kept its report. Correct the cause, then finish that refresh with: $(unattended_resume_command)"
 }
 
-# Re-execute this script as a transient user unit and wait for it. No --collect, so a failed run stays a
-# failed unit until the next run resets it. No --pipe, so a caller that ends leaves the run going.
+# Re-execute this script as a transient user unit, with the arguments given here, and wait for it. No
+# --collect, so a failed run stays a failed unit until the next run resets it. No --pipe, so a caller that
+# ends leaves the run going.
 unattended_in_transient_unit() {
     local unit name state empty=0 setenv=() outcome
     unit="$(unattended_unit_name)"
@@ -77,7 +102,7 @@ unattended_in_transient_unit() {
     systemd-run --user --quiet --unit="$unit" --service-type=exec \
         --description="Unattended exomem upgrade of $SERVICE_ID" \
         --working-directory="$REPO_ROOT" "${setenv[@]}" \
-        -- bash "$SCRIPT_DIR/upgrade.sh" "${ORIGINAL_ARGS[@]}" \
+        -- bash "$SCRIPT_DIR/upgrade.sh" "$@" \
         || die "could not start the transient unit $unit"
     echo "Unattended install running as $unit; follow it with: journalctl --user -u $unit -f"
     while :; do
@@ -128,6 +153,8 @@ unattended_report() {
 unattended_exit() {
     local status=$?
     trap - EXIT
+    # A second signal must not end the stop or the report half-way.
+    trap '' TERM INT
     if [[ "$status" != 0 && "$UNATT_RECEIPT_OPEN" == 1 ]]; then
         local observed after=0
         observed="$(exomem_service_worker_pid "$SERVICE_ID")"
@@ -144,6 +171,15 @@ unattended_exit() {
     fi
     [[ -z "$UNATT_SCRATCH" ]] || rm -rf -- "$UNATT_SCRATCH"
     exit "$status"
+}
+
+# A signal ends the run as a failure. Without this, the exit path would read the status of the command that
+# was in flight, and a command that exits 0 would hide the death. $1 is the signal, $2 the exit status.
+unattended_signalled() {
+    trap '' TERM INT
+    UNATT_DETAIL="the run was ended by SIG$1 at step $UNATT_STEP"
+    echo "upgrade: $UNATT_DETAIL" >&2
+    exit "$2"
 }
 
 # Stop and report. $1 is the unit's state, $2 the next step for the operator, the rest the message.
@@ -164,14 +200,15 @@ unattended_readiness() {
     curl -sS --max-time 10 "http://127.0.0.1:$PORT/health/ready" 2>/dev/null
 }
 
-# The seconds a cold worker may warm, from the supervisor's own rule and the unit's own setting.
-unattended_cold_start_budget() {
+# The seconds a cold worker may warm: the window the supervisor itself gives a cold start, from its own rule
+# and the unit's own setting. A shorter wait here would stop a unit that the supervisor would still let warm.
+unattended_cold_start_window() {
     local configured
     configured="$(exomem_unit_env_value "$UNIT_FILE" EXOMEM_COLD_START_SECONDS "$VENV_PYTHON")" || return 1
     (
-        # An unset value keeps the supervisor's own default, which cold_start_budget() applies.
+        # An unset value keeps the supervisor's own default, which cold_start_window() applies.
         if [[ -n "$configured" ]]; then exomem_export_setting EXOMEM_COLD_START_SECONDS "$configured"; else unset EXOMEM_COLD_START_SECONDS; fi
-        "$VENV_PYTHON" -c 'from exomem.service_manager import cold_start_budget; print(int(cold_start_budget()))'
+        "$VENV_PYTHON" -c 'from exomem.service_manager import cold_start_window; print(int(cold_start_window()))'
     )
 }
 
@@ -216,7 +253,7 @@ unattended_triggers() {
 # D4: back up, and prove the backup, under the active worker's interpreter and the unit's own settings.
 unattended_backup() {
     local config started result
-    UNATT_STEP="precondition:backup"
+    unattended_step precondition:backup
     config="$(exomem_unit_env_value "$UNIT_FILE" EXOMEM_VAULT_BACKUP_CONFIG "$VENV_PYTHON")" || config=""
     [[ -n "$config" ]] || unattended_die unchanged \
         "configure the vault backup in the service environment (docs/personal-vault-backup.md), then run bash scripts/upgrade.sh --unattended again" \
@@ -251,7 +288,7 @@ sys.exit(0 if ok else 1)' "$started" 2>/dev/null \
 # D3 item 10: consecutive status reads over a bounded window show no active and no queued request.
 unattended_quiet() {
     local reads quiet=0 reading="no reading"
-    UNATT_STEP="precondition:quiet_ingress"
+    unattended_step precondition:quiet_ingress
     # The window is a count of reads, not a clock: a second-resolution deadline can end the window between
     # two reads that were both quiet.
     reads="$(awk -v window="$UNATTENDED_QUIET_WINDOW" -v interval="$UNATTENDED_QUIET_INTERVAL" \
@@ -270,7 +307,7 @@ unattended_quiet() {
 # D3: every precondition of the stop. A failed one stops nothing.
 unattended_preconditions() {
     local main_pid listeners repair body freeze
-    UNATT_STEP="precondition:supervisor_ready"
+    unattended_step precondition:supervisor_ready
     [[ "$(json_get "$STATUS" 'print("ready" if s.get("phase") == "ready" and s.get("pending") is None and s.get("transition") is None else "not ready")')" == "ready" ]] \
         || unattended_die unchanged "read the transition with: $VENV_PYTHON -m exomem.service_upgrade --runtime-dir $RUNTIME_DIR --status" \
             "the supervisor is not ready, or a transition is pending"
@@ -279,7 +316,7 @@ unattended_preconditions() {
             "a transition receipt already exists at $TRANSITION_RECEIPT; an earlier refresh did not finish"
     fi
 
-    UNATT_STEP="precondition:active_interpreter"
+    unattended_step precondition:active_interpreter
     ACTIVE_PYTHON="$(json_get "$STATUS" 'print((s.get("active") or {}).get("python") or "")')" || ACTIVE_PYTHON=""
     SERVING_VERSION="$(json_get "$STATUS" 'print((s.get("active") or {}).get("version") or "")')" || SERVING_VERSION=""
     [[ -n "$ACTIVE_PYTHON" && -n "$SERVING_VERSION" && "$ACTIVE_PYTHON" != "$VENV_PYTHON" ]] \
@@ -289,7 +326,7 @@ unattended_preconditions() {
         || unattended_die unchanged "run bash scripts/upgrade.sh to stage the release again" \
             "the active worker's release directory is not intact: $ACTIVE_PYTHON"
 
-    UNATT_STEP="precondition:sole_listener"
+    unattended_step precondition:sole_listener
     main_pid="$(exomem_service_worker_pid "$SERVICE_ID")"
     listeners="$(exomem_listener_pids "$PORT")" \
         || unattended_die unchanged "check the listeners on port $PORT by hand" "the listeners on port $PORT could not be read"
@@ -299,7 +336,7 @@ unattended_preconditions() {
     UNATT_MAIN_PID="$main_pid"
     LISTENER_PIDS_BEFORE="$listeners"
 
-    UNATT_STEP="precondition:no_full_repair"
+    unattended_step precondition:no_full_repair
     body="$(unattended_readiness || true)"
     repair="$(json_get "${body:-null}" 'print(((s.get("retrieval") or {}).get("repair") or {}).get("phase") or "idle")' 2>/dev/null)" \
         || unattended_die unchanged "check /health/ready on port $PORT" "readiness could not be read to prove that no full lexical repair is running"
@@ -309,7 +346,7 @@ unattended_preconditions() {
                 "a full lexical repair is running (phase $repair)" ;;
     esac
 
-    UNATT_STEP="precondition:launcher_install_resolves"
+    unattended_step precondition:launcher_install_resolves
     command -v uv >/dev/null 2>&1 || unattended_die unchanged "install uv or put it on PATH" "uv was not found on PATH"
     uv pip install --dry-run --python "$VENV_PYTHON" "$LAUNCHER_REQUIREMENT" >/dev/null 2>&1 \
         || unattended_die unchanged "check that $LAUNCHER_REQUIREMENT resolves from the package index" \
@@ -317,7 +354,7 @@ unattended_preconditions() {
 
     # The launcher already holds its own packages, so uv would read no cache for a dry run. A real offline
     # install into a throwaway venv proves that the local cache can rebuild the launcher if the install fails.
-    UNATT_STEP="precondition:offline_rollback_install"
+    unattended_step precondition:offline_rollback_install
     freeze="$UNATT_SCRATCH/launcher-freeze.txt"
     UNATT_ROLLBACK_VERSION="$(exomem_installed_version "$VENV_PYTHON" || true)"
     { [[ -n "$UNATT_ROLLBACK_VERSION" ]] \
@@ -335,7 +372,7 @@ unattended_preconditions() {
 # D6: wait until the catalogue repair is done and the embedding matrix warm is no longer running.
 unattended_wait_full_warm() {
     local deadline=$((SECONDS + WARM_BUDGET)) body summary retrieval repair matrix left pause
-    UNATT_STEP="warm_wait"
+    unattended_step warm_wait
     while (( SECONDS < deadline )); do
         body="$(unattended_readiness || true)"
         if [[ -n "$body" ]] && summary="$(json_get "$body" 'r=s.get("retrieval") or {}; print(r.get("state", "none"), (r.get("repair") or {}).get("phase", "none"), (s.get("matrix_warm") or {}).get("state", "absent"))' 2>/dev/null)"; then
@@ -365,7 +402,7 @@ unattended_wait_full_warm() {
 # D5 steps 6 and 7: start the unit and verify what is serving. A failure leaves the unit stopped.
 unattended_start_and_verify() {
     local worker status_json
-    UNATT_STEP="start"
+    unattended_step start
     exomem_update_transition_receipt "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" "$BINDING_PATH" \
         "$MANAGED_STATE_ROOT" "$VAULT" "$PORT" starting
     exomem_start_service "$UNIT_FILE" "$SERVICE_ID" \
@@ -376,7 +413,7 @@ unattended_start_and_verify() {
         "$MANAGED_STATE_ROOT" "$VAULT" "$PORT" starting "$worker"
     exomem_assert_listener_owned_by_worker "$PORT" "$worker" \
         || unattended_die stopped "" "the unit's main process $worker does not own port $PORT"
-    UNATT_STEP="verify"
+    unattended_step verify
     local deadline=$((SECONDS + WARM_BUDGET)) code
     while :; do
         status_json="$(managed_status 2>/dev/null || true)"
@@ -399,20 +436,44 @@ unattended_start_and_verify() {
 
 # D5: the maintenance. $1 is `fresh` after the preconditions, or `resume` for a stop an earlier run made.
 unattended_maintenance() {
-    local mode="$1" group captured installed
-    UNATT_STEP="maintenance:receipt"
+    local mode="$1" group captured installed stop_status=0
     if [[ "$mode" == "fresh" ]]; then
-        # Kept beside the runtime records, not in the scratch directory, so a resume can still roll back.
-        install -m 600 "$UNATT_SCRATCH/launcher-freeze.txt" "$ROLLBACK_SET"
+        # The cgroup proves the stop afterwards, and it is gone by then. A value that cannot prove it stops nothing.
+        unattended_step precondition:control_group
+        group="$(systemctl --user show "$SERVICE_ID" --property ControlGroup --value 2>/dev/null || true)"
+        exomem_cgroup_is_usable "$group" \
+            || unattended_die unchanged "check the unit with: systemctl --user show $SERVICE_ID --property ControlGroup" \
+                "the unit's control group could not be read (got '$group'), so the stop could not be proven; nothing was stopped"
+    fi
+    unattended_step maintenance:receipt
+    if [[ "$mode" == "fresh" ]]; then
+        # Kept beside the runtime records, not in the scratch directory, so a resume can still roll back. Its
+        # first line records the launcher's release, which the resume reads back below.
+        rm -f -- "$ROLLBACK_SET"
+        (
+            umask 077
+            printf '# launcher-version: %s\n' "$UNATT_ROLLBACK_VERSION" >"$ROLLBACK_SET"
+            cat "$UNATT_SCRATCH/launcher-freeze.txt" >>"$ROLLBACK_SET"
+        )
         exomem_create_transition_receipt "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" "$BINDING_PATH" \
             "$MANAGED_STATE_ROOT" "$VAULT" "$PORT" "$PORT" "$UNATT_MAIN_PID" "$LISTENER_PIDS_BEFORE" \
             || unattended_die unchanged "" "the transition receipt could not be created"
         UNATT_RECEIPT_OPEN=1
-        UNATT_STEP="stop"
-        group="$(systemctl --user show "$SERVICE_ID" --property ControlGroup --value 2>/dev/null || true)"
+        unattended_step stop
         echo "Stopping $SERVICE_ID (main process $UNATT_MAIN_PID) for the launcher refresh..."
-        exomem_stop_managed_unit "$SERVICE_ID" "$UNATT_MAIN_PID" "$UNATTENDED_TERM_WAIT" \
-            || unattended_die unknown "" "the unit could not be stopped"
+        exomem_stop_managed_unit "$SERVICE_ID" "$UNATT_MAIN_PID" "$UNATTENDED_TERM_WAIT" || stop_status=$?
+        if [[ "$stop_status" == 2 ]]; then
+            # No signal was delivered, so the unit still serves. Withdraw the receipt first: with it open, the
+            # exit path would stop the unit.
+            exomem_clear_transition_receipt "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" "$BINDING_PATH" \
+                "$MANAGED_STATE_ROOT" "$VAULT" "$PORT" \
+                || unattended_die unknown "" "the main process $UNATT_MAIN_PID could not be signalled, and the transition receipt could not be withdrawn"
+            UNATT_RECEIPT_OPEN=0
+            rm -f -- "$ROLLBACK_SET"
+            unattended_die unchanged "check the unit with: systemctl --user status $SERVICE_ID; then run bash scripts/upgrade.sh --unattended again" \
+                "neither systemctl nor a direct signal reached the main process $UNATT_MAIN_PID; nothing was stopped"
+        fi
+        [[ "$stop_status" == 0 ]] || unattended_die unknown "" "the unit could not be stopped"
         UNATT_UNIT_STATE="stopped"
         captured="$(exomem_transition_receipt_field "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" \
             "$BINDING_PATH" "$MANAGED_STATE_ROOT" "$VAULT" "$PORT" proof_pids)"
@@ -423,7 +484,7 @@ unattended_maintenance() {
         exomem_update_transition_receipt "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" "$BINDING_PATH" \
             "$MANAGED_STATE_ROOT" "$VAULT" "$PORT" stopped
     else
-        UNATT_STEP="resume:authority"
+        unattended_step resume:authority
         UNATT_UNIT_STATE="stopped"
         exomem_assert_stopped_resume_authority "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" "$BINDING_PATH" \
             "$MANAGED_STATE_ROOT" "$VAULT" "$PORT" \
@@ -435,13 +496,13 @@ unattended_maintenance() {
         [[ -s "$ROLLBACK_SET" ]] \
             || unattended_die stopped "restore the launcher by hand and start the unit, as docs/managed-service-upgrades.md describes; the resume cannot roll back without that set" \
                 "no rollback set was recorded at $ROLLBACK_SET"
-        UNATT_ROLLBACK_VERSION="$(grep -m1 -E '^(exomem|evermatter)==' "$ROLLBACK_SET" | cut -d= -f3 || true)"
+        UNATT_ROLLBACK_VERSION="$(sed -n '1s/^# launcher-version: //p' "$ROLLBACK_SET")"
     fi
-    UNATT_STEP="maintenance:backup_files"
+    unattended_step maintenance:backup_files
     cp -p "$BINDING_PATH" "$BINDING_PATH.before-maintenance"
     cp -p "$UNIT_FILE" "$UNIT_FILE.before-maintenance"
 
-    UNATT_STEP="launcher_install"
+    unattended_step launcher_install
     echo "Installing $LAUNCHER_REQUIREMENT into the stopped launcher..."
     if uv pip install --refresh-package exomem --python "$VENV_PYTHON" "$LAUNCHER_REQUIREMENT" --compile-bytecode \
         && installed="$(exomem_installed_version "$VENV_PYTHON" || true)" \
@@ -451,7 +512,7 @@ unattended_maintenance() {
         unattended_start_and_verify
     else
         echo "Launcher install failed; reinstalling ${UNATT_ROLLBACK_VERSION:-the recorded set} from the local cache, offline..." >&2
-        UNATT_STEP="launcher_install_rollback"
+        unattended_step launcher_install_rollback
         uv pip install --offline --python "$VENV_PYTHON" -r "$ROLLBACK_SET" --compile-bytecode >/dev/null \
             || unattended_die stopped "read the install error in the journal (journalctl --user -u $(unattended_unit_name)); when the package index or the uv cache answers again, run: $(unattended_resume_command). Or restore the launcher by hand from $ROLLBACK_SET, as docs/managed-service-upgrades.md describes" \
                 "the launcher install failed and the offline reinstall of ${UNATT_ROLLBACK_VERSION:-the recorded set} failed too"
@@ -491,6 +552,8 @@ unattended_run() {
         || die "could not resolve an outside-vault transition receipt path"
     ROLLBACK_SET="$RUNTIME_DIR/unattended-rollback.txt"
     trap unattended_exit EXIT
+    trap 'unattended_signalled TERM 143' TERM
+    trap 'unattended_signalled INT 130' INT
     unattended_report running || die "the report could not be written to $RUNTIME_DIR"
     UNATT_SCRATCH="$(mktemp -d "$RUNTIME_DIR/unattended.XXXXXX")"
 
@@ -500,9 +563,9 @@ unattended_run() {
     [[ -n "$VAULT" && -n "$BINDING_PATH" && -n "$MANAGED_STATE_ROOT" ]] \
         || unattended_die unchanged "check EXOMEM_VAULT_PATH and EXOMEM_STATE_ROOT in the service environment" \
             "the vault or the state root could not be read from the service environment"
-    WARM_BUDGET="$(unattended_cold_start_budget)" \
+    WARM_BUDGET="$(unattended_cold_start_window)" \
         || unattended_die unchanged "check EXOMEM_COLD_START_SECONDS in the service environment" \
-            "the cold-start budget could not be read"
+            "the cold-start window could not be read"
     local extras
     extras="$(exomem_profile_extras "$VENV_PYTHON" "$PROFILE")" \
         || unattended_die unchanged "pass a profile the launcher's operator knows" "the profile '$PROFILE' has no extras table entry"
@@ -517,7 +580,7 @@ unattended_run() {
         unattended_wait_full_warm
         return 0
     fi
-    UNATT_STEP="precondition:status"
+    unattended_step precondition:status
     STATUS="$(managed_status)" \
         || unattended_die unchanged "check the supervisor with: $VENV_PYTHON -m exomem.service_upgrade --runtime-dir $RUNTIME_DIR --status" \
             "the supervisor's status could not be read"
@@ -540,8 +603,10 @@ unattended_run() {
     unattended_wait_full_warm
 }
 
-# The run is complete: the target is staged and handed off.
+# The run is complete: the target is staged and handed off, or the run did all that was asked. $1, when
+# given, is a note that leads the report's detail.
 unattended_complete() {
+    [[ -z "${1:-}" ]] || UNATT_DETAIL="$1${UNATT_DETAIL:+; $UNATT_DETAIL}"
     UNATT_STEP="complete"
     UNATT_UNIT_STATE="serving"
     unattended_report completed || echo "upgrade: the unattended report could not be written to $RUNTIME_DIR" >&2

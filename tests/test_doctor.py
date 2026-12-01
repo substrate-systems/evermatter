@@ -343,13 +343,19 @@ def test_unattended_upgrade_check_shows_a_failed_run_until_the_next_run_replaces
     [
         ({"outcome": "running", "step": "warm_wait", "started_at": "2026-12-01T01:00:00Z"}, "warn", "has not finished"),
         ({"outcome": "failed", "step": "stop", "unit_state": "unknown"}, "fail", "could not confirm"),
+        (
+            {"outcome": "failed", "step": "post_switch", "unit_state": "serving_new_release"},
+            "warn",
+            "switched to the new release, which serves",
+        ),
     ],
-    ids=["a_run_that_never_wrote_its_end", "a_stop_that_could_not_be_confirmed"],
+    ids=["a_run_that_never_wrote_its_end", "a_stop_that_could_not_be_confirmed", "a_step_that_failed_after_the_switch"],
 )
 def test_unattended_upgrade_check_does_not_read_an_unfinished_or_unconfirmed_run_as_healthy(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, report: dict, status: str, words: str
 ) -> None:
-    """A killed run and a stop with no confirmation must not look like a refusal that changed nothing."""
+    """A killed run, a stop with no confirmation and a failure after the switch must not look like a refusal
+    that changed nothing."""
     runtime = _unattended_unit(tmp_path, monkeypatch)
     _write_unattended_report(runtime, report)
     check = doctor_module._check_unattended_upgrade()

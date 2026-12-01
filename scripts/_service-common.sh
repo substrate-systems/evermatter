@@ -1016,22 +1016,35 @@ exomem_profile_extras() {
 # supervisor still forwards. So signal the main process alone, wait for it to exit, then stop the unit at
 # once, inside the unit's RestartSec. Args: service id, the captured main pid, seconds to wait for the pid.
 # A main process that outlives the wait is stopped by the unit's own stop.
+# Returns 2 when no signal reached the main process: then nothing was stopped, and the unit still serves.
+# Returns 1 when the unit's stop failed after the signal.
 exomem_stop_managed_unit() {
     local service_id="$1" main_pid="$2" wait_seconds="$3" polls
     polls=$(( wait_seconds * 5 ))
-    systemctl --user kill --kill-whom=main --signal=SIGTERM "$service_id" || true
+    if ! systemctl --user kill --kill-whom=main --signal=SIGTERM "$service_id"; then
+        echo "systemctl could not signal the main process of $service_id; signalling pid $main_pid directly." >&2
+        # Only a process id: `kill` reads 0 and negative numbers as process groups.
+        [[ "$main_pid" =~ ^[1-9][0-9]*$ ]] || return 2
+        kill -TERM "$main_pid" || return 2
+    fi
     while (( polls > 0 )) && exomem_pid_alive "$main_pid"; do
         sleep 0.2
         polls=$(( polls - 1 ))
     done
-    exomem_stop_service "$service_id"
+    exomem_stop_service "$service_id" || return 1
+}
+
+# Whether $1 names one unit's cgroup: an absolute path below the root, with no parent step. A caller
+# checks this before a stop, because an empty or malformed value cannot prove anything after it.
+exomem_cgroup_is_usable() {
+    [[ "$1" == /* && "$1" != "/" && "$1" != *..* ]]
 }
 
 # Prove that no process remains in the stopped unit's cgroup. The service id's ControlGroup is read
 # before the stop, as it is gone after. An absent cgroup directory is a proof of its own.
 exomem_assert_cgroup_empty() {
     local group="$1" root procs
-    if [[ "$group" != /* || "$group" == "/" || "$group" == *..* ]]; then
+    if ! exomem_cgroup_is_usable "$group"; then
         echo "invalid service cgroup '$group'; maintenance refused." >&2
         return 1
     fi
@@ -1046,7 +1059,8 @@ exomem_assert_cgroup_empty() {
 }
 
 # The report of the latest unattended install, in the managed runtime directory. `exomem doctor`
-# reads it as `upgrade.unattended`; managed_runtime.UNATTENDED_REPORT names the same file.
+# reads it as `upgrade.unattended`. The name is managed_runtime.UNATTENDED_REPORT, which the shell cannot
+# import; tests/test_unattended_install.py fails when the two differ.
 EXOMEM_UNATTENDED_REPORT_NAME="unattended-install.json"
 
 # Write the report: owner-only (0600) in the owner-only runtime directory, replaced atomically.

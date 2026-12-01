@@ -4253,9 +4253,11 @@ def _check_unattended_upgrade() -> DoctorCheck:
         )
     unit_state = report.get("unit_state")
     stopped = unit_state in ("stopped", "unknown")
+    # The values are the ones scripts/_unattended-upgrade.sh writes as `unit_state`.
     state = {
         "stopped": "left the service stopped",
         "unknown": "could not confirm that the service is running",
+        "serving_new_release": "switched to the new release, which serves, then failed",
     }.get(unit_state, "stopped without changing the serving release")
     return _check(
         "upgrade.unattended",

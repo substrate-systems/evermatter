@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import stat
 import subprocess
 import sys
@@ -39,6 +40,8 @@ SUPERVISOR_MODULES = (
 LAUNCHER_VERSION = "0.213.0"
 SERVING_VERSION = "0.215.0"
 UNIT_NAME = "exomem-unattended-upgrade-exomem.service"
+# Above the largest process id that Linux can assign, so a real signal sent to it reaches no process.
+NO_SUCH_PID = 4194999
 # What a stopped refresh tells the operator to run. `World.run` passes `--cli-sync never`, and the report repeats it.
 RESUME_COMMAND = "bash scripts/upgrade.sh --refresh-launcher --resume-stopped-transition --cli-sync never"
 
@@ -50,6 +53,7 @@ _WORLD = r'''
 import datetime
 import json
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -103,7 +107,7 @@ def systemctl(args):
         elif prop == "MainPID":
             print(service["pid"] if service["alive"] else 0)
         elif prop == "ControlGroup":
-            print("/user.slice/app.slice/exomem.service")
+            print(CONFIG.get("control_group", "/user.slice/app.slice/exomem.service"))
         return 0
     if verb == "is-active":
         return 0 if state["transient"] == "active" else 3
@@ -113,6 +117,9 @@ def systemctl(args):
         save(state)
         return 0
     if verb == "kill":
+        if CONFIG.get("kill_fails"):
+            print("Failed to kill unit: Access denied", file=sys.stderr)
+            return 1
         if service["state"] == "active" and not CONFIG.get("ignore_term"):
             service.update(state="exiting", exit_at=time.time() + CONFIG["term_exit_delay"])
         save(state)
@@ -127,6 +134,7 @@ def systemctl(args):
         state["next_pid"] += 1
         service.update(pid=state["next_pid"], alive=True, state="active")
         state["starts"] += 1
+        state["started_at"] = time.time()
         save(state)
         return 0
     return 0
@@ -177,6 +185,8 @@ def uv(args):
         (target / "bin").mkdir(parents=True)
         (target / "bin" / "python").write_text("#!/bin/sh\n")
         return 0
+    if args[:1] == ["tool"]:
+        return 1 if args[1] == "install" and CONFIG.get("cli_sync_fails") else 0
     if "--dry-run" in args:
         return 1 if CONFIG.get("dry_run_fails") else 0
     python = args[args.index("--python") + 1]
@@ -191,6 +201,9 @@ def uv(args):
         return 1 if CONFIG.get("offline_proof_fails") else 0
     if CONFIG.get("install_fails"):
         return 1
+    if CONFIG.get("install_signals_the_run"):
+        # The run is this command's parent. The install itself then succeeds and exits 0.
+        os.kill(os.getppid(), signal.SIGTERM)
     state["launcher_version"] = args[args.index("--compile-bytecode") - 1].split("==")[1]
     state["refreshed"] = True
     save(state)
@@ -230,7 +243,11 @@ def launcher_or_active(which, args):
             status = json.loads(json.dumps(CONFIG["status"]))
             if state.get("stage_failed") and CONFIG.get("status_after_failed_stage"):
                 status = CONFIG["status_after_failed_stage"]
-            if state["starts"] and CONFIG.get("never_ready"):
+            if state.get("stage_failed") and CONFIG.get("status_unreadable_after_failed_stage"):
+                print("the control socket did not answer", file=sys.stderr)
+                return 1
+            warming = time.time() < state.get("started_at", 0) + CONFIG.get("ready_delay", 0)
+            if state["starts"] and (CONFIG.get("never_ready") or warming):
                 status["phase"] = "starting"
             if state["refreshed"] and not CONFIG.get("blocker_survives_refresh"):
                 status["upgrade_blocker"] = None
@@ -250,6 +267,10 @@ def launcher_or_active(which, args):
     if args[:1] == ["-c"] and "importlib.metadata" in args[1]:
         print(state["launcher_version"] if which == "launcher" else CONFIG["active_version"])
         return 0
+    if args[:1] == ["-c"] and "cold_start_window" in args[1]:
+        # The supervisor's rule runs as shipped; only its floor shrinks, so that a wait test takes seconds.
+        floor = f"import exomem.service_manager as m; m.COLD_START_FLOOR_SECONDS = {float(CONFIG['cold_start_floor'])}; "
+        os.execv(sys.executable, [sys.executable, "-c", floor + args[1], *args[2:]])
     if which == "active" and args[:3] == ["-m", "exomem", "backup"]:
         trace(
             f"backup {args[3]} vault={os.environ.get('EXOMEM_VAULT_PATH')} "
@@ -402,6 +423,7 @@ def _world(tmp_path: Path, *, backup_configured: bool = True, **options: object)
     config = {
         "restart_sec": 1.5,
         "term_exit_delay": 0.4,
+        "cold_start_floor": 3,
         "launcher_python": str(launcher),
         "active_version": SERVING_VERSION,
         "status": status,
@@ -810,6 +832,67 @@ def test_a_supervisor_that_ignores_sigterm_is_still_stopped(tmp_path: Path) -> N
     assert world.state()["auto_restarts"] == 0
 
 
+def test_a_control_group_that_cannot_be_read_stops_nothing(tmp_path: Path) -> None:
+    """The cgroup proves that the stopped unit left no process, and it can be read only before the stop. Fails
+    when the run stops the unit first and finds out afterwards that it cannot prove the stop."""
+    require_posix_executable_scripts()
+    world = _world(tmp_path)
+    world.set(control_group="")
+    result = world.run("--unattended")
+
+    assert result.returncode != 0
+    assert world.lines("systemctl --user kill") == [] and world.lines("systemctl --user stop") == []
+    assert world.state()["service"]["state"] == "active" and world.receipt() is None
+    report = world.report()
+    assert report["step"] == "precondition:control_group" and report["unit_state"] == "unchanged"
+
+
+def test_a_main_process_that_no_signal_reaches_is_left_serving(tmp_path: Path) -> None:
+    """`systemctl kill` fails and the direct signal fails too. A stop of the whole unit would then signal the
+    worker with the supervisor, which the main-process signal exists to avoid. Fails when the run stops the unit
+    anyway, or leaves a receipt that makes its exit path stop it."""
+    require_posix_executable_scripts()
+    world = _world(tmp_path)
+    world.set(kill_fails=True)
+    world.update_state(
+        service={"state": "active", "pid": NO_SUCH_PID, "alive": True, "exit_at": None, "restart_at": None},
+        next_pid=NO_SUCH_PID,
+    )
+    result = world.run("--unattended")
+
+    assert result.returncode != 0
+    assert world.lines("systemctl --user stop") == []
+    assert world.state()["service"]["state"] == "active" and world.state()["starts"] == 0
+    assert world.receipt() is None
+    report = world.report()
+    assert report["step"] == "stop" and report["unit_state"] == "unchanged"
+    assert "nothing was stopped" in report["detail"]
+
+
+def test_a_systemctl_kill_that_fails_falls_back_to_a_signal_to_the_captured_main_process(tmp_path: Path) -> None:
+    """Fails when a failed `systemctl kill` is ignored: the unit is then stopped with no signal to the main
+    process alone."""
+    require_posix_executable_scripts()
+    world = _world(tmp_path)
+    world.set(kill_fails=True)
+    main_process = subprocess.Popen(["sleep", "300"])
+    try:
+        world.update_state(
+            service={"state": "active", "pid": main_process.pid, "alive": True, "exit_at": None, "restart_at": None},
+            next_pid=main_process.pid,
+        )
+        # The fake host does not see the real signal, so the wait for the main process runs to its bound.
+        result = world.run("--unattended", env={"EXOMEM_UNATTENDED_TERM_WAIT": "1"})
+
+        assert main_process.wait(timeout=30) == -signal.SIGTERM
+    finally:
+        main_process.kill()
+        main_process.wait()
+    assert result.returncode == 0, result.stderr + result.stdout
+    trace = world.trace()
+    assert trace.index("systemctl --user kill") < trace.index("systemctl --user stop")
+
+
 # --- The refresh fails ---------------------------------------------------------------------------------------------
 
 
@@ -872,8 +955,40 @@ def test_a_start_that_never_becomes_ready_leaves_the_unit_stopped_and_resumes_on
     assert resumed.returncode == 0, resumed.stderr + resumed.stdout
     assert world.state()["starts"] == 2 and world.state()["service"]["state"] == "active"
     assert world.report()["outcome"] == "completed"
+    assert world.report().get("rollback_version") == LAUNCHER_VERSION, "the resume reads the release it would roll back to"
     assert world.receipt() is None
     assert world.lines("managed operator") == [], "the resume finishes the refresh; the next install stages"
+
+
+def test_the_start_waits_as_long_as_the_supervisor_gives_a_cold_start(tmp_path: Path) -> None:
+    """The supervisor lets a cold worker warm for its cold-start window, which has a floor above a small
+    configured budget. Here the budget is 3 s, the floor 20 s and the worker ready after 5 s. Fails when the run
+    waits only the configured budget and stops a unit that the supervisor would still let warm."""
+    require_posix_executable_scripts()
+    world = _world(tmp_path)
+    world.set(cold_start_floor=20, ready_delay=5)
+    result = world.run("--unattended")
+
+    assert result.returncode == 0, result.stderr + result.stdout
+    assert world.state()["service"]["state"] == "active" and world.report()["outcome"] == "completed"
+
+
+def test_a_run_ended_by_a_signal_reports_the_stop_even_when_the_command_in_flight_succeeds(tmp_path: Path) -> None:
+    """A signal reaches the run while the launcher install is in flight, and the install then exits 0. Fails when
+    the run reads that status as its own, writes no failed report and leaves the report saying `running` while
+    the unit is stopped."""
+    require_posix_executable_scripts()
+    world = _world(tmp_path)
+    world.set(install_signals_the_run=True)
+    result = world.run("--unattended")
+
+    assert result.returncode != 0
+    assert world.stopped() and world.state()["starts"] == 0
+    report = world.report()
+    assert report["outcome"] == "failed" and report["step"] == "launcher_install"
+    assert report["unit_state"] == "stopped" and "SIGTERM" in report["detail"]
+    assert RESUME_COMMAND in report["next_step"]
+    assert world.receipt()["phase"] == "failed"
 
 
 def test_a_second_unattended_run_after_a_stop_refuses_and_keeps_the_stopped_report(
@@ -990,6 +1105,40 @@ def test_a_later_run_that_meets_a_waiting_handoff_reports_it_again_and_stages_no
     assert world.lines("systemctl --user stop") == [] and world.lines("systemctl --user kill") == []
 
 
+def test_a_failed_handoff_whose_status_cannot_be_read_reports_an_unknown_unit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The stage fails and the supervisor then answers no status, so nothing shows whether a worker serves.
+    Fails when the report claims a state that nobody read."""
+    require_posix_executable_scripts()
+    world = _world(tmp_path)
+    world.set(stage_fails=True, status_unreadable_after_failed_stage=True)
+    result = world.run("--unattended")
+
+    assert result.returncode != 0
+    report = world.report()
+    assert report["step"] == "stage_and_handoff" and report["unit_state"] == "unknown"
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    check = doctor_module._check_unattended_upgrade()
+    assert check.status == "fail" and "could not confirm" in check.message
+
+
+def test_a_step_that_fails_after_the_handoff_reports_that_the_new_release_serves(tmp_path: Path) -> None:
+    """The handoff succeeds and the CLI sync after it fails. Fails when the report says the unit is unchanged,
+    so that the operator believes the old release still serves."""
+    require_posix_executable_scripts()
+    world = _world(tmp_path)
+    world.set(cli_sync_fails=True)
+    result = world.run("--unattended", "--cli-sync", "always")
+
+    assert result.returncode != 0
+    assert len(world.lines("managed operator")) == 1
+    report = world.report()
+    assert report["outcome"] == "failed" and report["step"] == "post_switch"
+    assert report["unit_state"] == "serving_new_release"
+    assert world.state()["service"]["state"] == "active"
+
+
 # --- The warm ----------------------------------------------------------------------------------------------------
 
 
@@ -1058,9 +1207,9 @@ def test_the_report_is_owner_only_whether_the_run_completes_or_fails(tmp_path: P
     assert completed.report()["outcome"] == "completed" and failed.report()["outcome"] == "failed"
 
 
-def test_a_run_killed_mid_way_leaves_a_running_report(tmp_path: Path) -> None:
+def test_a_run_killed_mid_way_leaves_a_running_report_that_names_the_step_it_reached(tmp_path: Path) -> None:
     """A run that dies without writing its end must not look like the last success. Fails when the report of the
-    previous run survives a run that never finished."""
+    previous run survives a run that never finished, or when the report still names the run's first step."""
     require_posix_executable_scripts()
     world = _world(tmp_path)
     assert world.run("--unattended").returncode == 0
@@ -1077,11 +1226,26 @@ def test_a_run_killed_mid_way_leaves_a_running_report(tmp_path: Path) -> None:
     )
     try:
         deadline = time.monotonic() + 60
-        while world.state()["starts"] == 0:
-            assert time.monotonic() < deadline and process.poll() is None, "the run never reached its refresh"
+        while world.report()["step"] != "warm_wait":
+            assert time.monotonic() < deadline and process.poll() is None, "the run never reached its warm wait"
             time.sleep(0.05)
     finally:
         process.kill()
         process.wait()
 
-    assert world.report()["outcome"] == "running"
+    report = world.report()
+    assert report["outcome"] == "running" and report["step"] == "warm_wait"
+
+
+def test_the_shell_names_the_report_file_as_the_reader_does() -> None:
+    """The shell writes the report and `managed_runtime` reads it, and the shell cannot import the name. Fails
+    when the two names differ, so that doctor never sees a report."""
+    require_posix_executable_scripts()
+    named = subprocess.run(
+        ["bash", "-c", 'source "$1" && printf %s "$EXOMEM_UNATTENDED_REPORT_NAME"', "bash", str(ROOT / "scripts" / "_service-common.sh")],
+        text=True,
+        capture_output=True,
+        check=True,
+    )
+
+    assert named.stdout == managed_runtime.UNATTENDED_REPORT

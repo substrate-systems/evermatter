@@ -268,18 +268,23 @@ exits 1.
 
 ### The stop and the refresh
 
-1. Create the transition receipt and capture the main process.
-2. Run `systemctl --user kill --kill-whom=main --signal=SIGTERM` for the unit.
-3. Wait for that process to exit, within a bounded time.
-4. Run `systemctl --user stop` for the unit at once. The unit has `Restart=always` and
+1. Read the unit's control group. A value that cannot prove the stop afterwards ends the run,
+   and nothing stops.
+2. Create the transition receipt and capture the main process.
+3. Run `systemctl --user kill --kill-whom=main --signal=SIGTERM` for the unit. When that
+   fails, the script signals the captured main process directly. When that fails too, it
+   withdraws the receipt and stops nothing.
+4. Wait for that process to exit, within a bounded time.
+5. Run `systemctl --user stop` for the unit at once. The unit has `Restart=always` and
    `RestartSec=5`, so a late stop meets a new supervisor.
-5. Prove the process, the listener and the unit's cgroup are gone.
-6. Copy `service.env` and the unit to `.before-maintenance` files.
-7. Install the serving release into the launcher, then start the unit.
-8. Check `--status`, `/health/ready` and that unauthenticated `/mcp` answers 401.
-9. Wait for the full warm: the lexical repair is done and the readiness `matrix_warm` field
-   is no longer `running`.
-10. For `--unattended`, or when `--package-version` names a release, stage the target
+6. Prove the process, the listener and the unit's cgroup are gone.
+7. Copy `service.env` and the unit to `.before-maintenance` files.
+8. Install the serving release into the launcher, then start the unit.
+9. Check `--status`, `/health/ready` and that unauthenticated `/mcp` answers 401. The wait
+   for `phase: ready` lasts as long as the supervisor's own cold-start window.
+10. Wait for the full warm: the lexical repair is done and the readiness `matrix_warm` field
+    is no longer `running`.
+11. For `--unattended`, or when `--package-version` names a release, stage the target
     release and hand off through the managed upgrade path.
 
 A serving release that predates `matrix_warm` cannot report that state. The script waits for
@@ -298,9 +303,10 @@ stop again and continues from the install. A second `--unattended` does not work
 refuses, names the same command and keeps the report.
 
 A target handoff can also fail after the refresh. When the old worker still serves, the
-report says so: run the install again. When the old worker stopped, the supervisor waits
-in `recovery-required`, and nothing resumes on its own. The report's `next_step` names the
-step to take before `bash scripts/upgrade.sh --resume`:
+report says so: run the install again. When the status cannot be read, the report says
+`unknown`. When the old worker stopped, the supervisor waits in `recovery-required`, and
+nothing resumes on its own. The report's `next_step` names the step to take before
+`bash scripts/upgrade.sh --resume`:
 
 - For the collections migrator outcome `timed_out`, wait for the writer lease time-to-live.
 - For the outcome `unsafe`, rename the superseded store, as "A migrator that timed out or
@@ -309,6 +315,13 @@ step to take before `bash scripts/upgrade.sh --resume`:
 
 A later unattended run that finds the transition still waiting writes the same report and
 stages nothing.
+
+A step after the handoff can fail too, such as the CLI sync. The new release serves by then.
+The report says `serving_new_release` and names the step `post_switch`. Run the install
+again to repeat those steps.
+
+A run that SIGTERM or SIGINT ends writes its failed report first. Past the stop, it leaves
+the unit stopped, and the report names the resume command.
 
 ### Where a stopped run shows
 
@@ -320,13 +333,13 @@ job must read them.
   output.
 - The report, `unattended-install.json` in the managed runtime directory, is an owner-only
   file (0600) in an owner-only directory. It names the outcome (`running`, `completed` or
-  `failed`), the step or check that failed, the state of the unit (`unchanged`, `serving`,
-  `stopped` or `unknown`), the next step and the warm state. The next run replaces it, so a
-  later success clears an old failure. A run that refuses because an earlier refresh left
-  the unit stopped does not replace it.
+  `failed`), the step that the run reached or failed at, the state of the unit (`unchanged`,
+  `serving`, `serving_new_release`, `stopped` or `unknown`), the next step and the warm
+  state. The next run replaces it, so a later success clears an old failure. A run that
+  refuses because an earlier refresh left the unit stopped does not replace it.
 - `evermatter doctor` shows the report as `upgrade.unattended`: `fail` while a run has left
-  the service stopped, `warn` for a refusal that changed nothing or a run that never wrote
-  its end, `pass` otherwise.
+  the service stopped or could not confirm that it runs, `warn` for a refusal that changed
+  nothing, a failure after the switch or a run that never wrote its end, `pass` otherwise.
 
 A report with `unit_state: stopped` means the service is down. Read the journal of the
 service id named in the report, then follow `next_step`.
@@ -434,7 +447,7 @@ runtime directory have a 104-byte limit.
 12. Start the transient unit with the `systemd-run` command below.
 13. Wait until `curl http://127.0.0.1:PORT/health/ready` answers 200 and the latest repair event is `lexical_repair_finished`.
 14. Run `/tmp/xr/launcher/bin/python -m exomem.service_upgrade --runtime-dir /tmp/xr/managed --status` and confirm `phase: ready` with no pending transition.
-15. In a second terminal, start the probe loop below.
+15. In a second terminal, run `rm -f /tmp/xr/stop-probes`, then start the probe loop below.
 16. Note the log-selection time, then switch with the `service_upgrade` command below.
 17. Read `last_transition.handoff` in the printed result; expect the completed handoff record.
 18. After handoff completes and target readiness returns 200, record the observation start; expect both conditions to hold.
@@ -550,7 +563,6 @@ ships in 0.149.0 and later, so rehearse from 0.149.0 or a newer release.
 Run the loop:
 
 ```sh
-rm -f /tmp/xr/stop-probes
 TOKEN=$(cat /tmp/xr/home/local-token); : > /tmp/xr/calls.log
 while [ ! -e /tmp/xr/stop-probes ]; do
   NOW=$(date -u +%H:%M:%S)
