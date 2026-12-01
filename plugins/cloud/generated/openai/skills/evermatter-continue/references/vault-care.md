@@ -54,6 +54,8 @@ rewrite content go through `maintenance.fix` and the other maintenance operation
 
 `maintenance.fix` rewrites wikilinks and frontmatter. `maintenance.backfill_ids` mints stable ids.
 `maintenance.capture_metadata` and `maintenance.convert_originals` repair media pages and original storage.
+`maintenance.markdown_originals` gives a Markdown file that an earlier release stored as `.md.bin` its
+searchable text, and its preview lists the pages it would repair.
 Each of these previews first: pass `dry_run=true` through `inspect_memory`, and write through `manage_memory`.
 `maintenance.reconcile` heals index-count and sidecar drift from out-of-band edits. It is idempotent and
 non-destructive, and it writes unless `dry_run=true` asks for a preview. The local CLI runs these writes in one
@@ -61,9 +63,9 @@ call. A remote client runs the whole curation workflow and the maintenance write
 
 ### Remote maintenance jobs
 
-A remote write of `maintenance.fix`, `backfill_ids`, `capture_metadata`, `reconcile` or `convert_originals` runs
-as a background job, preview and write alike. Only the vault owner can start, read or cancel one, and one job
-runs per vault.
+A remote write of `maintenance.fix`, `backfill_ids`, `capture_metadata`, `markdown_originals`, `reconcile` or
+`convert_originals` runs as a background job, preview and write alike. Only the vault owner can start, read or
+cancel one, and one job runs per vault.
 
 1. Preview with `inspect_memory`, passing `dry_run=true`. The owner gets a `run_id` at once, because a preview of
    a large vault outlasts one request. When the job has completed, its receipt's `result` carries the

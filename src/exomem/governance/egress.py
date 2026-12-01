@@ -7723,6 +7723,7 @@ _SELECTOR_ADAPTERS: dict[tuple[str, str], dict[str, str]] = {
         "backfill-ids": "dry-run-default",
         "capture-metadata": "dry-run-default",
         "convert-originals": "dry-run-default",
+        "markdown-originals": "dry-run-default",
         "maintenance-job": "structure",
         "maintenance-job-cancel": "mutation",
         "held-resolve": "mutation",
