@@ -40,6 +40,17 @@
     group: exomem-operators
     mode: "0750"
 
+# Flannel needs only the kernel module. The operator's outcome checks after
+# the backend switch read its device with wg
+# (docs/runbooks/cloud-dedicated-host.md, "Switch the flannel backend").
+- name: Install the WireGuard tools that show flannel's device
+  ansible.builtin.apt:
+    name: wireguard-tools
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+  when: k3s_flannel_backend == 'wireguard-native'
+
 # Flannel reads this only when K3s starts. Its VXLAN backend keeps an existing
 # flannel.1 whatever its MTU, and neither backend removes the other's device,
 # so a change recreates the device (handlers/main.yml).
