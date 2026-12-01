@@ -125,11 +125,14 @@ No surface SHALL offer the plain link where the predicate refuses it.
 
 ### Requirement: Relation refusals carry ranked options and exact routes
 
-A `GENERIC_RELATION_REFUSED`, `PLAIN_LINK_REFUSED`, `UNTYPED_ENTITY_RELATION_REFUSED` or `FALLBACK_RELATION_NEEDS_REVIEW` refusal SHALL carry up to eight ranked specific relations, each with its key, label, description and parent, and a route to the full list.
-An option whose key a vault alias shadows SHALL carry the spelling to `write`.
-It SHALL carry the retry with a placeholder key, the `propose-relation` and `save-relations` calls, and SHALL offer no plain-link edge where the predicate refuses it.
-Between two pages that are not both entities, it SHALL name the prose link as the route when the evidence states no relation.
+A `GENERIC_RELATION_REFUSED`, `PLAIN_LINK_REFUSED`, `UNTYPED_ENTITY_RELATION_REFUSED` or `FALLBACK_RELATION_NEEDS_REVIEW` refusal SHALL carry up to eight ranked specific relations and a route to the full list.
+It SHALL carry the retry, the propose and save calls, and no plain-link edge where the predicate refuses it.
+Between two pages that are not both entities, it SHALL name the prose link as the route.
 Its code, reason and remediation SHALL agree on the routes it offers.
+
+#### Scenario: An option carries what the agent needs to write it
+- **WHEN** a refusal lists an option whose key a vault alias shadows
+- **THEN** the option carries its key, label, description, parent and the spelling to `write`, and the retry uses a placeholder key
 
 #### Scenario: The untyped-entity refusal offers no plain link
 - **WHEN** a write is refused with `UNTYPED_ENTITY_RELATION_REFUSED`
