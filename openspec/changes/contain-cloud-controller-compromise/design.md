@@ -382,7 +382,7 @@ Method: a search of the cell, `cellctl`, the chart, the rehearsal harness, the o
 
 The cell:
 - `cloud_cell.CloudCellCredentials.from_env` loads `EXOMEM_CLOUD_CELL_TOKEN` and `EXOMEM_CLOUD_CELL_TOKEN_PREVIOUS`. It requires the token: without it, the cell does not start.
-- The cell reads its own ID through `CloudCellCredentials` at startup, in `cloud_origin._serving_cell_id` for every proof check, and in `governance/principal.cloud_owner_binding_matches`, which the write, import and capture paths call. So a cell without the token would also refuse every proof.
+- The cell reads its own ID through `CloudCellCredentials` at startup, in `cloud_origin._serving_cell_id` for every proof check, in `governance/principal.cloud_owner_binding_matches`, which the write, import and capture paths call, and in the scope of `capture_attempts`. So a cell without the token would also refuse every proof.
 - `server_auth.CloudCellTokenVerifier`, the FastMCP auth of `/mcp`, checks the bearer.
 - `register_cloud_upload_route` and `register_cloud_download_route` in `server_transfer.py` check the bearer, then require the gateway's proof bound to the request.
 - `governance/principal.resolve_mcp_principal` binds the owner only from a `CloudCellAccessToken`, which only the bearer check issues.
@@ -400,7 +400,8 @@ Substrate's gateway derives the bearer in one function with the same HMAC. It se
 Callers outside the gateway:
 - The rehearsal harness runs three probes inside a cell: the drill, the scratch probe of `scenarios.py` and the operator-restore abort. Each sends `EXOMEM_CLOUD_CELL_TOKEN` to the cell's own `/mcp` on the loopback address, with no proof.
 - The operator's scratch-restore renderer, `infra/scripts/cloud_restore_manifests.py`, renders a random bearer, because the cell manifest spec requires one.
-- Two local measurement scripts, `scripts/cell_memory_profile.py` and `scripts/passage_evidence_latency.py`, start a local cell with a random token and call it with that token.
+- The rehearsal platform holds the fleet key itself: it seeds the fleet key Secret, gives its own gateway `EXOMEM_CLOUD_CELL_TOKEN_KEY`, and lists that name among the gateway's required settings.
+- Two local measurement scripts, `scripts/cell_memory_profile.py` and `scripts/passage_evidence_latency.py`, and the benchmark worker `benchmarks/import_guidance/record_worker.py` start a local cell with a random token.
 
 What the list shows against D1:
 - Every remote caller is the gateway. The other callers run inside a cell, or start a cell of their own.
@@ -414,11 +415,12 @@ The dual-accept plan for each caller:
 |---|---|---|
 | `/mcp` | Requires the bearer; reports the proof | Task 3.4 accepts a valid proof alone and binds the owner from it. Task 5.1 requires the proof |
 | `/upload`, `/download` | Require the bearer and a proof bound to the request | Task 3.4 accepts the proof alone |
-| Cell startup | Requires the token, and reads its own ID through it | Task 3.4 makes the token optional and reads the ID from `EXOMEM_CLOUD_CELL_ID` |
+| Cell startup and ID readers | Require the token, and read the cell's own ID through it | Task 3.4 makes the token optional, and every reader listed above takes the ID from `EXOMEM_CLOUD_CELL_ID` |
 | Gateway | Sends the bearer and the proof, or the bearer alone when signing fails | Task 5.1 refuses a request without the proof. Task 7.1 stops deriving and sending the bearer |
 | In-cell rehearsal probes | Send the bearer with no proof to the served `/mcp` | Task 5.1 refuses them, so before it they move to a path that carries a valid proof |
 | `scripts/passage_evidence_latency.py` | Calls a local cell through the served middleware with the bearer only | Task 5.1 refuses it, so before it the script sends a proof |
-| Scratch restore, `scripts/cell_memory_profile.py` | Render or start a cell with a random token | Task 7.1 drops the bearer from the manifest spec and from the local cell |
+| Scratch restore, `scripts/cell_memory_profile.py`, the benchmark worker | Render or start a cell with a random token | Task 7.1 drops the bearer from the manifest spec and from the local cells |
+| Rehearsal platform | Seeds the fleet key and gives it to its own gateway | Task 7.1 drops the fleet key from its Secret seed, its gateway and its required settings |
 | `cellctl`, chart | Derive and render the bearer | Task 7.1 stops rendering it and drops the fleet key Secret |
 
 Order: task 5.1 switches only after the rehearsal probes and the latency script carry a proof. Task 7.1 follows task 5.1 and a release whose logs show no bearer-only request (D1 step 2), and it starts only once every cell runs the image of task 3.4. A cell image older than 3.4 does not start without the token.

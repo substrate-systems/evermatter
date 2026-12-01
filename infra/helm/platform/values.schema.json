@@ -3,7 +3,8 @@
   "type": "object",
   "required": ["platformJobs", "scheduler", "observability"],
   "$defs": {
-    "mediaEngineName": {"enum": ["documents", "ocr", "speech", "frames", "previews"]}
+    "mediaEngineName": {"enum": ["documents", "ocr", "speech", "frames", "previews"]},
+    "ed25519PublicKeyPem": {"type": "string", "pattern": "^-----BEGIN PUBLIC KEY-----\\nMCowBQYDK2VwAyEA[A-Za-z0-9+/]{43}=\\n-----END PUBLIC KEY-----\\n?$"}
   },
   "allOf": [
     {"if": {"required": ["memoryHealth"], "properties": {"memoryHealth": {"required": ["enabled"], "properties": {"enabled": {"const": true}}}}}, "then": {"properties": {"cloudGateway": {"properties": {"image": {"$ref": "#/properties/cloudGateway/then/properties/image"}, "databaseEgressCidrs": {"minItems": 1}}}}}},
@@ -382,7 +383,7 @@
       "additionalProperties": false,
       "required": ["grantPublicKeys", "holdCells"],
       "properties": {
-        "grantPublicKeys": {"type": "array", "uniqueItems": true, "maxItems": 2, "items": {"type": "string", "pattern": "^-----BEGIN PUBLIC KEY-----\\n[A-Za-z0-9+/=\\n]+-----END PUBLIC KEY-----\\n?$"}},
+        "grantPublicKeys": {"type": "array", "uniqueItems": true, "maxItems": 2, "items": {"$ref": "#/$defs/ed25519PublicKeyPem"}},
         "holdCells": {"type": "array", "uniqueItems": true, "maxItems": 1024, "items": {"type": "string", "pattern": "^[a-z2-7]{16}$"}}
       }
     },
@@ -391,7 +392,7 @@
       "additionalProperties": false,
       "required": ["grantPublicKeys"],
       "properties": {
-        "grantPublicKeys": {"type": "array", "uniqueItems": true, "maxItems": 1, "items": {"type": "string", "pattern": "^-----BEGIN PUBLIC KEY-----\\n[A-Za-z0-9+/=\\n]+-----END PUBLIC KEY-----\\n?$"}}
+        "grantPublicKeys": {"type": "array", "uniqueItems": true, "maxItems": 1, "items": {"$ref": "#/$defs/ed25519PublicKeyPem"}}
       }
     },
     "artifactBroker": {

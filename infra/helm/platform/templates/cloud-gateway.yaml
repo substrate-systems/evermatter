@@ -87,7 +87,7 @@ spec:
               value: "true"
             {{- end }}
             {{- end }}
-            {{- if or .Values.cloudGateway.artifactTransportEnabled .Values.cloudGateway.uploadCellIds }}
+            {{- if include "exomem.gatewaySigns" . }}
             {{- /* Artifact grants and upload handoffs share this private key. Only the gateway receives it; the broker and the cells get the public half. */}}
             - name: EXOMEM_CLOUD_ARTIFACT_SIGNING_KEY
               valueFrom:

@@ -506,9 +506,9 @@ spec:
             - name: CELLCTL_UPLOAD_CELL_IDS
               value: {{ .Values.cloudGateway.uploadCellIds | toJson | quote }}
             {{- end }}
-            {{- if or .Values.cloudGateway.artifactTransportEnabled .Values.cloudGateway.uploadCellIds }}
+            {{- if include "exomem.gatewaySigns" . }}
             # The gateway signs proofs for every cell whenever it holds the private key, under this same
-            # condition (templates/cloud-gateway.yaml). cellctl then gives every cell the public half as its
+            # helper (templates/_gateway-signing.tpl). cellctl then gives every cell the public half as its
             # proof key, and only the cells in the upload list also get it as their upload key. The Secret
             # entry is the one the broker verifies grants with.
             - name: CELLCTL_UPLOAD_PUBLIC_KEY

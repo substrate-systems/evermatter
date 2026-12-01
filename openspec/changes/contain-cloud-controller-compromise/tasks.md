@@ -18,7 +18,7 @@
 - [x] 3.1 Make the gateway proof mandatory behind a report-mode switch, and log the credential that each request used.
 - [x] 3.2 Add the grant verifier and the URL destination check to `cell-export` and `cell-import` in report mode, and relay the signed grant from the request rows to their Jobs. `cell-restore` takes the same check when task 4.1 adds it, and restore grants wait for a Substrate restore request flow.
 - [x] 3.3 Substrate (separate repository): add the grant key and sign export and import grants on the request rows. Restore grants move to task 3.5.
-- [ ] 3.4 Accept a valid gateway proof without the bearer on `/mcp`, `/upload` and `/download`, and bind the owner from the proof (D1 migration step 1). Let the cell start without the token, reading its own ID from `EXOMEM_CLOUD_CELL_ID`. Evidence: a rehearsal cell serves a request with only a proof, and refuses a request with neither credential.
+- [ ] 3.4 Accept a valid gateway proof without the bearer on `/mcp`, `/upload` and `/download`, and bind the owner from the proof (D1 migration step 1). Let the cell start without the token, and let every reader of the cell's own ID, capture's scope included, take it from `EXOMEM_CLOUD_CELL_ID`. Evidence: a rehearsal cell serves a request with only a proof, and refuses a request with neither credential.
 - [ ] 3.5 Substrate (separate repository): add a restore request flow and sign restore grants on it, before task 5.1 enforces restore.
 
 ## 4. Command pin
@@ -40,7 +40,7 @@
 
 ## 7. Retirements and alerts
 
-- [ ] 7.1 After task 5.1, after a release whose logs show no bearer-only request, and once every cell runs the image of task 3.4: retire the bearer key from the gateway, `cellctl` and the chart, and remove the cell's fallback from the proof key to the upload key. Drop the bearer from the cell manifest spec, the scratch restore and `scripts/cell_memory_profile.py` (design, "Task 2.3").
+- [ ] 7.1 After task 5.1, after a release whose logs show no bearer-only request, and once every cell runs the image of task 3.4: retire the bearer key from the gateway, `cellctl` and the chart, and remove the cell's fallback from the proof key to the upload key. Drop the bearer from the cell manifest spec, the scratch restore, `scripts/cell_memory_profile.py` and the import-guidance benchmark worker, and the fleet key from the rehearsal platform (design, "Task 2.3").
 - [ ] 7.2 Add the attack-signal evaluator to the access record pipeline, once `make-cloud-cells-operator-resistant` task 2 is in force.
 
 ## 8. Egress (later phase)

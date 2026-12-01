@@ -1399,6 +1399,14 @@ def test_the_chart_env_gives_every_cell_the_proof_key_and_only_the_listed_cells_
 PUBLIC_KEY_SECRET = {"name": "exomem-artifact-broker-public-key", "key": "public-key"}
 
 
+def _ec_public_key_pem() -> str:
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+
+    return ec.generate_private_key(ec.SECP256R1()).public_key().public_bytes(
+        serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo).decode("ascii")
+
+
 def _public_key_pem() -> str:
     from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -1460,6 +1468,7 @@ def test_cellctl_gets_no_operation_grant_key_while_the_list_is_empty() -> None:
 @pytest.mark.parametrize("keys", [
     pytest.param(lambda: [_public_key_pem(), _public_key_pem()], id="two keys"),
     pytest.param(lambda: ["not a key"], id="not a PEM"),
+    pytest.param(lambda: [_ec_public_key_pem()], id="an EC key, which cellctl refuses at startup"),
 ])
 def test_the_operation_grant_key_list_refuses_what_cellctl_would_not_start_on(keys) -> None:
     """The cell verifies with one key until the current-plus-next set lands, and cellctl refuses to start on a
