@@ -153,7 +153,7 @@ def test_a_withheld_manifest_reads_like_an_absent_one(tmp_path: Path) -> None:
                 prior=None,
                 prior_corpus=_corpus(tmp_path, registry, *states[1:]),
                 operation="create",
-            )
+            ).refusal
             qualification = semantic_contract.qualify_relation(
                 fact, registry=registry, corpus=corpus
             )
