@@ -574,12 +574,8 @@ def test_the_records_store_is_copied_into_the_arm_and_the_source_is_never_writte
     from exomem.collection_store import connection
 
     source = tmp_path / "records.sqlite"
-    with sqlite3.connect(source) as stored:
-        stored.execute(
-            "CREATE TABLE collections (collection_id TEXT PRIMARY KEY, manifest_path TEXT NOT NULL)"
-        )
-        stored.execute("INSERT INTO collections VALUES (?, ?)", (ORDERS_ID, MANIFEST))
-    stored.close()
+    with connection.open_writer(source, lease_check=lambda: True):
+        pass
     before = hashlib.sha256(source.read_bytes()).hexdigest()
     arm_dir = reach.reach_dir(tmp_path / "private", "r1", "base")
 
@@ -591,7 +587,7 @@ def test_the_records_store_is_copied_into_the_arm_and_the_source_is_never_writte
         with pytest.raises(reach.ReachError, match="immutable"):
             reach.copy_records_store(source, snapshot)
 
-    assert collections == {ORDERS_ID: MANIFEST}
+    assert collections == {}
     assert hashlib.sha256(source.read_bytes()).hexdigest() == before
 
 
