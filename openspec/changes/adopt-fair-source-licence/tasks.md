@@ -26,7 +26,7 @@
 - [x] 3.5 Publish one plain statement: what changed, from which release, that self-hosting stays free, and the two-year Apache-2.0 conversion.
 - [x] 3.6 Give the `cellctl` image the licence label (`FSL-1.1-ALv2`) and `/LICENSE` that every published artifact carries, or take it private with the platform move (section 4), before this change is archived.
 
-## 4. Platform boundary (after `contain-cloud-controller-compromise` and `make-cloud-cells-operator-resistant` ship)
+## 4. Platform boundary (after `contain-cloud-controller-compromise` and `require-attested-cloud-deploys` ship)
 
 - [ ] 4.1 Split the key custodian into its own package and image, built and attested by public CI.
 - [x] 4.2 Rewrite `docs/cloud-security-model.md` so every code link resolves to the trust set or the product, and label operator statements.
