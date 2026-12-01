@@ -1877,14 +1877,12 @@ def test_a_records_query_reads_the_last_commit_while_the_store_thread_is_busy(se
             busy.result(timeout=5)
 
 
-@pytest.mark.parametrize("selection", [{"item_key": ROW}, {"aggregate": "distinct:title"}, {"include_agent_history": True}, {}])
+# An owner read with no free reader slot answers QUERY_BUSY and never queues (see test_records_reads_last_commit).
+@pytest.mark.parametrize("selection", [{"item_key": ROW}, {"aggregate": "distinct:title"}, {"include_agent_history": True}])
 def test_contended_records_queries_without_a_qualified_reader_keep_the_store_refusal(
     service, monkeypatch, selection,
 ):
     from concurrent.futures import ThreadPoolExecutor
-    from contextlib import ExitStack
-
-    from exomem.query_engine import runtime as query_runtime
 
     root = service.root
     entered, release = threading.Event(), threading.Event()
@@ -1893,11 +1891,7 @@ def test_contended_records_queries_without_a_qualified_reader_keep_the_store_ref
         entered.set()
         assert release.wait(10)
 
-    with ThreadPoolExecutor(max_workers=1) as worker, ExitStack() as readers:
-        if not selection:
-            limits = query_runtime.QueryLimits(profile="records")
-            for _ in range(2):
-                readers.enter_context(query_runtime.query_snapshot(connection.store_path(root), limits=limits))
+    with ThreadPoolExecutor(max_workers=1) as worker:
         busy = worker.submit(runtime._server(root).call, occupy, wake_maintenance=False)
         try:
             assert entered.wait(5)
