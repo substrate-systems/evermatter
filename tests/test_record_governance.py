@@ -38,7 +38,12 @@ from exomem import note as note_module
 from exomem import structured_collections as collections
 from exomem.cli_ops import OpError
 from exomem.governance import egress, receipts
-from exomem.governance.principal import RequestPrincipal, library_scope, owner_principal, request_scope
+from exomem.governance.principal import (
+    RequestPrincipal,
+    library_scope,
+    owner_principal,
+    request_scope,
+)
 
 EXTERNAL = "external"
 
