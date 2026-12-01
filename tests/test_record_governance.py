@@ -198,6 +198,19 @@ def test_a_tag_scope_withholds_a_file_mode_item_from_others_and_never_from_its_o
     assert external == {secret: False, ordinary: True}
 
 
+def test_a_tag_scope_leaves_the_owner_their_file_mode_collection(tmp_path: Path) -> None:
+    """Defect: under a tag scope the collection's source folder had no tags to place it by, so the owner's own
+    collection read as missing."""
+    fixture = copy_vehicle_maintenance_fixture(tmp_path)
+    manifest = collections.load_manifest(tmp_path, fixture / "_collection.md")
+    _write_scope_and_ceiling_rule(tmp_path, "tags: [secret]")
+
+    with request_scope(owner_principal()):
+        result = record_governance.query_collection(tmp_path, manifest)
+
+    assert result.rows
+
+
 def test_log_and_dataset_source_require_full_release_before_read(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
