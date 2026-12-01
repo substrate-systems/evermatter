@@ -9579,7 +9579,11 @@ def _collection_store_thread(func):
                                  and all(kwargs.get(key) is None
                                          for key in ("view", "query", "item_key", "aggregate", "timeline"))
                                  and not kwargs.get("include_agent_history"))
-                records_query = records_query and server is not None and server.has_competing_work()
+                # The label that a read answered on the store thread's queue records as its reason (S1 removes the
+                # classes that this routing still keeps off the snapshot route).
+                queued_because = "not_a_snapshot_class"
+                if records_query and not (server is not None and server.has_competing_work()):
+                    records_query, queued_because = False, "idle_store"
                 if records_query:
                     from .governance.authorization_request import (
                         current_records_release,
@@ -9589,6 +9593,8 @@ def _collection_store_thread(func):
 
                     wire = current_records_release()
                     records_query = records_snapshot_principal(effective_principal()) and (wire is None or wire.before[1])
+                    if not records_query:
+                        queued_because = "restricted_caller"
                 if server is not None and read_only and (import_status or records_query):
                     from .governance.egress import disclosure_retry_scope
 
@@ -9602,6 +9608,10 @@ def _collection_store_thread(func):
                             lambda: func(command, *injected, **kwargs),
                             on_refusal=partial(_record_store_queue_refusal, command, kwargs, server.root),
                         )
+                    if read_only:
+                        from .collection_store import connection as store_connection
+
+                        store_connection.note_read_exit(queued_because)
                     return server.call(
                         lambda: func(command, *injected, **kwargs),
                         # A read hands the proof that routed it to the store thread, which skips its own.
@@ -10002,10 +10012,16 @@ def invoke_command(
                             or not lifecycle.receipt_markers_absent(root, request_budget.checkpoint)):
                         request_budget.checkpoint()
                         # A retry starts after this source cutoff and takes the route the new authority allows.
-                        raise store_connection.busy("Records authority changed before the query could be released")
+                        raise release_authority_changed()
                     if transport_release is not None:
                         transport_release.require_boundary(same_as=wire_revision)
                 yield
+
+        def release_authority_changed():
+            """The first change withholds the page for one fresh snapshot; a second, or a queued read, ends it."""
+            if detached is not None and not detached.refreshing:
+                store_governance.OperationAuthorization.refuse(store_governance._StaleQueryHistoryProjection)
+            return store_connection.release_changed("Records authority changed before the query could be released")
 
         def disclosure_committed() -> None:
             if queued_checkpoint is not None:
@@ -10030,7 +10046,7 @@ def invoke_command(
                                 root, request_budget.checkpoint,
                             ))):
                         # Authority changed after routing; a retry takes the route the new authority allows.
-                        raise store_connection.busy("Records authority changed before the query could be released")
+                        raise release_authority_changed()
                     snapshot_scope.enter_context(access.bind_bounded_policy(root, state))
                     queued_access = state[0]
                 if detached:
@@ -10038,7 +10054,7 @@ def invoke_command(
                         Path(injected[0]), request_budget.checkpoint,
                     ))
                     if not empty:
-                        raise store_connection.RecordsSnapshotIneligible
+                        raise store_connection.RecordsSnapshotIneligible("lifecycle_markers")
                 if vault_store_mode.store_mode_for_reads(injected[0]):
                     if detached:
                         snapshot_scope.enter_context(vault_store_read.records_page_snapshot(injected[0],
@@ -10053,7 +10069,7 @@ def invoke_command(
                 if detached:
                     records_proof = store_governance.records_query_release_proof(result)
                     if records_proof is None:
-                        raise store_connection.RecordsSnapshotIneligible
+                        raise store_connection.RecordsSnapshotIneligible("page_proof_missing")
                     record_release_check = detached.release_checkpoint()
                     snapshot_scope.close()
                     if not lifecycle.receipt_markers_absent(Path(injected[0]), record_release_check):

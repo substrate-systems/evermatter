@@ -98,6 +98,31 @@ def busy(message: str):
                    details={"status": "retryable", "committed": False})
 
 
+def release_changed(message: str):
+    """The refusal of a read whose release changed twice during one read: retryable, nothing committed."""
+    from ..cli_ops import OpError
+
+    return OpError("QUERY_RELEASE_CHANGED", message,
+                   "The rules or the writer changed while this read ran; send the same read again.",
+                   details={"status": "retryable", "committed": False})
+
+
+def readers_busy(message: str):
+    """The refusal of a read that no snapshot reader could serve: retryable, nothing committed."""
+    from ..cli_ops import OpError
+
+    return OpError("QUERY_BUSY", message, "Retry shortly; the store's readers are in use.",
+                   details={"status": "retryable", "committed": False})
+
+
+def read_allowance_spent(message: str):
+    """The refusal of a read whose policy or Access check outran its read allowance: retryable, nothing committed."""
+    from ..cli_ops import OpError
+
+    return OpError("QUERY_TIMEOUT", message, "Retry shortly, or narrow the read.",
+                   details={"status": "retryable", "committed": False})
+
+
 def basis_moved(message: str):
     """Another write or a native edit moved what this call prepared: retryable, nothing committed.
 
@@ -112,7 +137,7 @@ def refuse_locked_release(error: BaseException) -> None:
     """Give SQLite busy and locked results one retryable release refusal."""
     primary = getattr(error, "sqlite_errorcode", 0) & 0xff
     if primary in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
-        raise busy("the collection store release read is busy") from None
+        raise readers_busy("the collection store release read is busy") from None
 
 
 def store_path(vault_root: Path) -> Path:
@@ -488,11 +513,29 @@ class WriterConnection:
 
 
 class RecordsSnapshotIneligible(Exception):
-    """The detached reader cannot prove the release without ordinary store work."""
+    """The detached reader cannot prove the release without ordinary store work.
+
+    ``reason`` is a fixed label that the raising site defines (a closed set that describes this
+    protocol, never vault data). The read records it as its exit (``note_read_exit``).
+    """
+
+    def __init__(self, reason: str = "unlabelled") -> None:
+        super().__init__(reason)
+        self.reason = reason
 
 
-def records_snapshot_eligible(reader: sqlite3.Connection, cid: str) -> bool:
-    """Check the prerequisites for a budgeted summary proof without visiting collection rows."""
+def note_read_exit(reason: str) -> None:
+    """Record, in the current call's spans, that a store read left the snapshot route for ``reason``."""
+    from .. import call_spans
+
+    call_spans.record_span(f"store.read_exit.{reason}", 0.0)
+
+
+def records_snapshot_exit(reader: sqlite3.Connection, cid: str) -> str | None:
+    """The label of the first prerequisite of a budgeted summary proof that ``cid`` misses, else None.
+
+    Reads no collection row.
+    """
     from .typed_storage import TYPED_V1
 
     qualified = reader.execute(
@@ -500,11 +543,16 @@ def records_snapshot_eligible(reader: sqlite3.Connection, cid: str) -> bool:
         (cid, TYPED_V1),
     ).fetchone()
     if qualified is None:
-        return False
+        return "collection_not_served"
     # Legacy stores have no collection-leading held-candidate index. Bound the complete check.
     cap = 256
     holds = reader.execute("SELECT collection_id FROM held_candidates LIMIT ?", (cap + 1,)).fetchall()
-    return len(holds) <= cap and all(row[0] != cid for row in holds)
+    return None if len(holds) <= cap and all(row[0] != cid for row in holds) else "held_candidates"
+
+
+def records_snapshot_eligible(reader: sqlite3.Connection, cid: str) -> bool:
+    """Whether a budgeted summary proof can serve ``cid`` beside the store thread."""
+    return records_snapshot_exit(reader, cid) is None
 
 
 class SnapshotHandle:
@@ -530,6 +578,8 @@ class SnapshotHandle:
         self.verify_release_writer = None
         self.pin_release = None
         self.admit_release = None
+        # Whether this snapshot is the one fresh read that a first change of the release allowed.
+        self.refreshing = False
         self._owner_thread = threading.get_ident()
         self._closed = False
         self._release_cache = None

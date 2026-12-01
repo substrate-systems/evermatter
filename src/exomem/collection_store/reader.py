@@ -85,12 +85,12 @@ class StoreAdapter:
     def _uniform_snapshot(self, manifest: collections.CollectionManifest) -> str:
         snapshot = self.writer._operation.uniform_summary_snapshot(manifest.collection_id)
         if snapshot is None:
-            raise connection.RecordsSnapshotIneligible
+            raise connection.RecordsSnapshotIneligible("uniform_release_unproved")
         return snapshot
 
     def _read(self, manifest: collections.CollectionManifest) -> record_formats.AdapterSnapshot:
         if self.detached_records_snapshot:
-            raise connection.RecordsSnapshotIneligible
+            raise connection.RecordsSnapshotIneligible("whole_collection_read")
         with call_spans.span("store.authorized_rows"):
             items, snapshot, _ = self.writer._operation.authorized_rows(manifest.collection_id)
         items.sort(key=governance.input_order(manifest))

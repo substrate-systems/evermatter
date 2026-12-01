@@ -805,10 +805,10 @@ def records_page_snapshot(vault_root: Path, records: QuerySnapshot) -> Iterator[
     root = Path(vault_root)
     reader = records.connection
     if not reader.in_transaction or records.target != connection.store_path(root).resolve():
-        raise connection.RecordsSnapshotIneligible
+        raise connection.RecordsSnapshotIneligible("page_snapshot_unpinned")
     row = reader.execute("SELECT mode, revision FROM store_mode WHERE id = 1").fetchone()
     if row is None or row[0] != mode.STORE_MODE:
-        raise connection.RecordsSnapshotIneligible
+        raise connection.RecordsSnapshotIneligible("store_mode_unreadable")
     view = StoreSnapshot(revision=row[1], connection=reader)
     snapshots = _SNAPSHOTS.set((*_SNAPSHOTS.get(), view))
     request = _REQUEST.set(_RequestScope(root, threading.get_ident(), view))

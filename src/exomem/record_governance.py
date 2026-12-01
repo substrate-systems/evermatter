@@ -1299,7 +1299,7 @@ class _LinkProjector:
         writer = bound_writer(self.root)
         if writer is not None and getattr(writer.handle, "query_snapshot", None) is not None:
             # Global link candidates can come from a later publication or a live disk walk.
-            raise connection.RecordsSnapshotIneligible
+            raise connection.RecordsSnapshotIneligible("link_index_borrow")
         self.borrow_settled = True
         # Lazy: `semantic_contract` imports a module that imports this one.
         from . import semantic_contract
@@ -1952,7 +1952,7 @@ def query_collection_and_links(
             else:
                 if (getattr(writer.handle, "query_snapshot", None) is not None
                         and not writer._operation.permits_records_snapshot()):
-                    raise connection.RecordsSnapshotIneligible
+                    raise connection.RecordsSnapshotIneligible("restricted_caller")
                 manifest = writer._collection(collection, facade_profile=semantic_profile)[1]
                 policy = writer._operation.policy
                 authorize_path = writer._operation.allows_file

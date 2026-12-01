@@ -1151,7 +1151,7 @@ def bind_vault(
                             raise
                         budget = request_budget.current()
                         if refreshed or (budget is not None and budget.remaining() <= 0):
-                            raise connection.busy("the collection changed during its release checks") from None
+                            raise connection.release_changed("the collection changed during its release checks") from None
                         # Discard every old field; the reread must admit the original read again.
                     else:
                         break

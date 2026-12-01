@@ -2416,7 +2416,7 @@ class OperationAuthorization:
         summary_release_basis = None
         if detached:
             if self.uniform_summary_snapshot(manifest.collection_id) is None:
-                raise connection.RecordsSnapshotIneligible
+                raise connection.RecordsSnapshotIneligible("uniform_release_unproved")
             # Preserve the release conditions of the pinned page. A concurrent append can leave them intact.
             summary_release_basis = self._release_dependency()
         current_manifest, current = self._query_source_metadata(manifest, owners, owner_only=detached)

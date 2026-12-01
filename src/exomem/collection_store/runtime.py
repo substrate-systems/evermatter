@@ -1614,7 +1614,9 @@ class StoreServer:
         survives the ledger's span cap. ``pages`` is how many pages the work decides
         (``work.pages``, 1 when it does not say), ``refused`` is 1 when the call raised and
         ``wake`` is 1 when it asked to wake maintenance."""
-        fields = {"pages": getattr(work, "pages", 1), "refused": 0, "wake": int(bool(wake_maintenance))}
+        # `read` marks a read that ran on the store thread's queue, whose exit reason the read's own span names.
+        fields = {"pages": getattr(work, "pages", 1), "refused": 0, "wake": int(bool(wake_maintenance)),
+                  "read": int(bool(read_only))}
         # The frame walk is paid only on the MCP path, where the span records.
         on_path = call_spans.MCP_CALL_TOKEN.get() is not None
         name = f"store.call@{_call_site(sys._getframe(1))}"[:call_spans.NAME_MAX_CHARS] if on_path else "store.call"
@@ -1814,7 +1816,8 @@ class StoreServer:
         """
         # The span carries the asking site and the counts `call` records, so a read moved beside the queue
         # stays attributable; a fallback onto the store thread also records its own `store.call` span.
-        fields = {"pages": getattr(work, "pages", 1), "refused": 0, "wake": 0}  # a read beside never wakes maintenance
+        # A read beside never wakes maintenance; `served` becomes 1 once the snapshot route answers it.
+        fields = {"pages": getattr(work, "pages", 1), "refused": 0, "wake": 0, "served": 0}
         from ..cli_ops import OpError, _AuditBudgetExhausted
 
         on_path = call_spans.MCP_CALL_TOKEN.get() is not None
@@ -1834,8 +1837,11 @@ class StoreServer:
                     deadline = query_runtime.Deadline(query_runtime.PROFILES["records"]["timeout_ms"])
                     bounds.enter_context(query_runtime.deadline_scope(deadline))
                     bounds.enter_context(request_budget.checking(deadline.admission_checkpoint()))
-                return self._read_beside(work, initial=initial, collection=collection, progress=progress, queue=queue,
-                                         records_query=records_query)
+                exits = []
+                answer = self._read_beside(work, initial=initial, collection=collection, progress=progress,
+                                           queue=queue, records_query=records_query, exits=exits)
+                fields["served"] = int(not exits)
+                return answer
             except (request_budget.ReadBudgetExhausted, _AuditBudgetExhausted):
                 fields["refused"] = 1
                 if deadline is not None:
@@ -1847,7 +1853,7 @@ class StoreServer:
                 fields["refused"] = 1
                 raise
 
-    def _read_beside(self, work, *, initial, collection, progress, queue, records_query, refreshing=False):
+    def _read_beside(self, work, *, initial, collection, progress, queue, records_query, exits, refreshing=False):
         from ..cli_ops import OpError
         from ..governance import policy
         from . import capability, derived_rows, ownership
@@ -1855,12 +1861,14 @@ class StoreServer:
 
         manager, runtime = self.manager, self.runtime
 
-        def ordinary(scope, *, bounded_records=False):
+        def ordinary(scope, reason, *, bounded_records=False):
             scope.close()
             if refreshing:
-                raise connection.busy("the collection changed before a fresh snapshot could be admitted")
+                raise connection.release_changed("the collection changed before a fresh snapshot could be admitted")
             if not queue:
                 raise connection.busy("the store has no open writer to read beside, and this read never queues")
+            connection.note_read_exit(reason)
+            exits.append(reason)
             if not records_query:
                 return self.call(work, wake_maintenance=False, read_only=True, initial=initial)
             if not bounded_records:
@@ -1880,17 +1888,19 @@ class StoreServer:
 
                 access_state = access.bounded_policy_state(self.root)
                 if access_state is not None and access_state[1]["excluded"]:
-                    return ordinary(scope)
+                    return ordinary(scope, "access_exclusions")
                 empty_policy = scope.enter_context(policy.bounded_empty_release_policy(self.root))
                 if empty_policy is False:
-                    return ordinary(scope)
+                    return ordinary(scope, "release_policy")
                 if empty_policy is None:
-                    raise connection.busy("the Records release policy could not be verified within its read allowance")
+                    raise connection.read_allowance_spent(
+                        "the Records release policy could not be verified within its read allowance")
                 if access_state is None:
-                    raise connection.busy("the Records Access policy could not be verified within its read allowance")
+                    raise connection.read_allowance_spent(
+                        "the Records Access policy could not be verified within its read allowance")
                 scope.enter_context(access.bind_bounded_policy(self.root, access_state))
                 if not self.permits_records_snapshot():
-                    return ordinary(scope)
+                    return ordinary(scope, self.restricted_reason() or "restricted_caller")
             checkout = scope.enter_context(ExitStack())
             handle = None
             # A service's runtime that is not yet reporting resolves its takeover in a checkout on the store thread.
@@ -1913,10 +1923,10 @@ class StoreServer:
                             raise
                         handle = None  # the store thread's checkout reacquires, as it does for any read
             if handle is None:
-                return ordinary(scope, bounded_records=records_query)
+                return ordinary(scope, "no_admitted_writer", bounded_records=records_query)
             entry = None if initial is None or collection is None else initial.selected(self.root, collection)
             if records_query and entry is None:
-                return ordinary(scope, bounded_records=True)
+                return ordinary(scope, "collection_not_routed", bounded_records=True)
             if not records_query:
                 scope.enter_context(policy.request_policy_snapshot())
             query = None
@@ -1939,12 +1949,13 @@ class StoreServer:
                 except sqlite3.OperationalError as error:
                     if query_runtime._sqlite_refusal(error).code != "QUERY_BUSY":
                         raise
-                    return ordinary(scope, bounded_records=True)
+                    return ordinary(scope, "reader_busy", bounded_records=True)
                 except query_runtime.QueryError:
                     # The ordinary route resolves visibility before it asks for a capped query reader.
-                    return ordinary(scope, bounded_records=True)
+                    return ordinary(scope, "query_reader_refused", bounded_records=True)
                 if not qualified:
-                    return ordinary(scope, bounded_records=True)
+                    return ordinary(scope, connection.records_snapshot_exit(reader, entry["collection_id"])
+                                    or "collection_not_served", bounded_records=True)
             else:
                 reader = scope.enter_context(connection.store_reader(runtime.path, handle.readers))
             # Read before the snapshot begins; a selection this proof cannot name reads the derived file.
@@ -1977,11 +1988,19 @@ class StoreServer:
                     with request_budget.checking(deadline.admission_checkpoint()):
                         manager.validate_fencing_token(token)
 
+            def authority_changed():
+                """The first change withholds the page and lets one fresh snapshot decide; the second ends the read."""
+                if refreshing:
+                    return connection.release_changed("writer authority changed again before the Records release")
+                from .governance import _StaleQueryHistoryProjection
+
+                return _StaleQueryHistoryProjection("COLLECTION_NOT_FOUND", "collection was not found")
+
             @contextmanager
             def pin_query_release():
                 with request_budget.store_read_lock(manager._lock):
                     if not current_query_writer():
-                        raise connection.busy("writer authority changed before the Records release")
+                        raise authority_changed()
                     manager._store_release_pins += 1
                 try:
                     yield
@@ -1995,8 +2014,9 @@ class StoreServer:
                 with request_budget.store_read_lock(manager._lock):
                     if (not current_query_writer(pinned=True)
                             or manager.config.enabled and not manager._grant_fresh()):
-                        raise connection.busy("writer authority changed before the Records release")
+                        raise authority_changed()
 
+            snapshot.refreshing = refreshing
             if records_query:
                 snapshot.verify_release_writer = verify_release_writer
                 snapshot.pin_release = pin_query_release
@@ -2013,14 +2033,15 @@ class StoreServer:
                 checkout.close()
                 try:
                     return work()
-                except connection.RecordsSnapshotIneligible:
+                except connection.RecordsSnapshotIneligible as exit:
                     if snapshot.query_deadline is not None and snapshot.query_deadline.records_visits:
-                        raise connection.busy("Records needs another reader to finish this query") from None
-                    return ordinary(scope, bounded_records=True)
+                        raise connection.readers_busy("Records needs another reader to finish this query") from None
+                    return ordinary(scope, exit.reason, bounded_records=True)
                 except _StaleQueryHistoryProjection:
                     deadline = snapshot.query_deadline
                     if refreshing:
-                        raise connection.busy("the collection changed again before the query could be released") from None
+                        raise connection.release_changed(
+                            "the collection changed again before the query could be released") from None
                     if deadline is None:
                         raise
                     # Retry on this thread so the fresh snapshot shares the original CPU and wall budget.
@@ -2029,7 +2050,7 @@ class StoreServer:
                         try:
                             request_budget.checkpoint()
                             return self._read_beside(work, initial=initial, collection=collection, progress=progress,
-                                                     queue=False, records_query=True, refreshing=True)
+                                                     queue=False, records_query=True, exits=exits, refreshing=True)
                         except request_budget.ReadBudgetExhausted:
                             error = deadline.expired() or query_runtime.QueryError("QUERY_TIMEOUT")
                             refusal = query_runtime.records_refusal(error, deadline)
@@ -2058,6 +2079,10 @@ class StoreServer:
             return bool(self._requests)
 
     def permits_records_snapshot(self):
+        return self.restricted_reason() is None
+
+    def restricted_reason(self):
+        """The fixed label of what keeps this caller's Records read off the snapshot route, else None."""
         from ..governance.authorization_request import records_snapshot_principal
         from ..governance.egress import unrestricted_source_access
         from ..governance.lifecycle import receipt_markers_absent
@@ -2066,10 +2091,12 @@ class StoreServer:
         principal = effective_principal()
         if not records_snapshot_principal(principal):
             # Expired delegated authority can require import history during field resolution.
-            return False
+            delegated = principal.authorization_session_id is not None or principal.verified_authorization_session
+            return "delegated_session" if delegated else "restricted_audience"
         if not receipt_markers_absent(self.root, request_budget.checkpoint):
-            return False  # Lifecycle evidence can require receipt history; ordinary dispatch owns that check.
-        return unrestricted_source_access(self.root, purpose=principal.purpose, principal=principal)
+            return "lifecycle_markers"  # Lifecycle evidence can require receipt history; ordinary dispatch owns that check.
+        return None if unrestricted_source_access(self.root, purpose=principal.purpose, principal=principal) \
+            else "source_access"
 
     def _busy_refusal(self, message):
         """The retryable refusal for a request this store thread did not serve in time."""
